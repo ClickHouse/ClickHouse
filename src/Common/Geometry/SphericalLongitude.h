@@ -12,6 +12,10 @@ namespace DB::Geo::Detail
 /// The longitude in (-180, 180]. A longitude that is equal to 180 or to -180 within the tolerance becomes 180.
 inline Float64 normalizeLongitude(Float64 longitude)
 {
+    /// The usual case: far from 180 none of the branches below changes the longitude.
+    if (std::fabs(longitude) < 179.0) [[likely]]
+        return longitude;
+
     if (Math::equals(std::fabs(longitude), 180.0))
         return 180.0;
 

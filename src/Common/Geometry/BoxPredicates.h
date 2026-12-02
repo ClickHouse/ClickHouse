@@ -39,9 +39,9 @@ inline void segmentBoxSlab(Float64 p0, Float64 p1, Float64 box_min, Float64 box_
 /// The fractions of the segment that are inside the box are kept as numerator and denominator, without division.
 inline bool disjointSegmentBox(const Point & p0, const Point & p1, const Box & box)
 {
-    Float64 t_min;
-    Float64 t_max;
-    Float64 diff;
+    Float64 t_min = 0;
+    Float64 t_max = 0;
+    Float64 diff = 0;
     Detail::segmentBoxSlab(p0.x, p1.x, box.min_corner.x, box.max_corner.x, t_min, t_max, diff);
 
     if (Math::equals(diff, 0.0))
@@ -60,10 +60,10 @@ inline bool disjointSegmentBox(const Point & p0, const Point & p1, const Box & b
         return true;
 
     Float64 t_min_denominator = diff;
-    Float64 t_max_denominator = diff;
+    const Float64 t_max_denominator = diff;
 
-    Float64 ti_min;
-    Float64 ti_max;
+    Float64 ti_min = 0;
+    Float64 ti_max = 0;
     Detail::segmentBoxSlab(p0.y, p1.y, box.min_corner.y, box.max_corner.y, ti_min, ti_max, diff);
 
     if (Math::equals(diff, 0.0))
@@ -85,11 +85,9 @@ inline bool disjointSegmentBox(const Point & p0, const Point & p1, const Box & b
         t_min = ti_min;
         t_min_denominator = diff;
     }
+    /// This is the last axis: `t_max` is only compared with zero after it, so its denominator is not updated.
     if (ti_max * t_max_denominator < t_max_x_diff)
-    {
         t_max = ti_max;
-        t_max_denominator = diff;
-    }
 
     return t_min > t_min_denominator || t_max < 0;
 }

@@ -94,7 +94,9 @@ void writeNumber(Float64 value, String & out)
     /// The digits of the two most significant limbs (more than `PRECISION` digits if the integer has that many).
     char digits[18];
     size_t digits_size = 0;
-    for (UInt32 limb = limbs[size - 1]; limb; limb /= 10)
+    /// The mantissa is not zero (a zero has returned above, and without its trailing zeros it is odd), so there is a limb.
+    /// The analyzer does not know that the shift by `std::countr_zero` leaves a non-zero number.
+    for (UInt32 limb = limbs[size - 1]; limb; limb /= 10) /// NOLINT(clang-analyzer-core.uninitialized.Assign): see above.
         digits[digits_size++] = static_cast<char>('0' + limb % 10);
     std::reverse(digits, digits + digits_size);
 
@@ -229,7 +231,7 @@ void writeSVG(const Point & point, std::string_view style, String & out)
     writeNumber(point.x, out);
     out += "\" cy=\"";
     writeNumber(point.y, out);
-    out += "\" r=\"5\" style=\"";
+    out += R"(" r="5" style=")";
     out += style;
     out += "\"/>";
 }
@@ -258,7 +260,7 @@ void writeSVG(const Ring & ring, std::string_view style, String & out)
 
 void writeSVG(const Polygon & polygon, std::string_view style, String & out)
 {
-    out += "<g fill-rule=\"evenodd\"><path d=\"";
+    out += R"(<g fill-rule="evenodd"><path d=")";
     writePath(polygon.outer, out);
     for (const auto & ring : polygon.inners)
         writePath(ring, out);

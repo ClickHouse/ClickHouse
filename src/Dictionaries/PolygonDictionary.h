@@ -3,6 +3,7 @@
 #include <atomic>
 #include <Core/Block.h>
 
+#include <Common/Geometry/Float32Types.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/IDictionarySource.h>
@@ -108,22 +109,11 @@ public:
     /** Single coordinate type: a dictionary can hold a lot of polygons, so the coordinates are stored in single precision. */
     using Coord = Float32;
     /** A two-dimensional point in Euclidean coordinates. */
-    struct Point
-    {
-        Coord x = 0;
-        Coord y = 0;
-
-        Point() = default;
-        Point(Coord x_, Coord y_) : x(x_), y(y_) {}
-    };
+    using Point = Geo::Float32Point;
     /** A ring used for describing the polygons: a closed sequence of points. */
-    using Ring = VectorWithMemoryTracking<Point>;
+    using Ring = Geo::Float32Ring;
     /** A polygon is an outer ring of points with zero or more cut out inner rings. */
-    struct Polygon
-    {
-        Ring outer;
-        VectorWithMemoryTracking<Ring> inners;
-    };
+    using Polygon = Geo::Float32Polygon;
 
 protected:
     /** Returns true if the given point can be found in the polygon dictionary.

@@ -10,6 +10,9 @@
 #include <Common/Geometry/Turns.h>
 
 #include <algorithm>
+#include <cstddef>
+#include <new>
+#include <span>
 #include <type_traits>
 
 /** The relation of two areal geometries, found the way Boost.Geometry does (`detail::relate::areal_areal`):
@@ -33,6 +36,7 @@ namespace
 using Detail::RelateField;
 using Detail::RelateResult;
 using Operation = TurnOperationType;
+using TurnsView = std::span<const Turn>;
 
 constexpr RelateField interior = RelateField::Interior;
 constexpr RelateField boundary = RelateField::Boundary;
@@ -42,6 +46,7 @@ constexpr RelateField exterior = RelateField::Exterior;
 class PolygonIndex
 {
 public:
+    /// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init, hicpp-member-init): the inline list is written as far as it is read.
     explicit PolygonIndex(const GeometryView & geometry_)
         : geometry(geometry_)
     {
@@ -131,9 +136,65 @@ void updateOutside(RelateResult & result, bool transpose)
     result.update(boundary, exterior, '1', transpose);
 }
 
+/// The turns of two geometries, as they are found. Most pairs of geometries have a few turns or none:
+/// the first ones are kept inside this object, and nothing is allocated for them.
+class TurnsBuffer
+{
+public:
+    /// The inline turns are constructed as they are added.
+    TurnsBuffer() {} /// NOLINT(cppcoreguidelines-pro-type-member-init, hicpp-member-init, modernize-use-equals-default, hicpp-use-equals-default)
+    TurnsBuffer(const TurnsBuffer &) = delete;
+    TurnsBuffer & operator=(const TurnsBuffer &) = delete;
+
+    [[nodiscard]] size_t size() const { return count; }
+    [[nodiscard]] bool empty() const { return count == 0; }
+    [[nodiscard]] size_t capacity() const { return is_inline ? inline_capacity : heap.capacity(); }
+
+    void reserve(size_t new_capacity)
+    {
+        if (new_capacity <= capacity())
+            return;
+
+        heap.reserve(new_capacity);
+        if (is_inline)
+        {
+            heap.assign(turns, turns + count);
+            is_inline = false;
+        }
+        turns = heap.data();
+    }
+
+    Turn & emplace_back() /// NOLINT(readability-identifier-naming)
+    {
+        if (is_inline)
+        {
+            if (count < inline_capacity)
+                return *::new (static_cast<void *>(turns + count++)) Turn();
+            reserve(2 * inline_capacity);
+        }
+
+        heap.emplace_back();
+        turns = heap.data();
+        return turns[count++];
+    }
+
+    [[nodiscard]] TurnsView view() const { return TurnsView(turns, count); }
+
+private:
+    static_assert(std::is_trivially_copyable_v<Turn> && std::is_trivially_destructible_v<Turn>);
+
+    static constexpr size_t inline_capacity = 8;
+
+    alignas(Turn) std::byte inline_storage[inline_capacity * sizeof(Turn)];
+    Vector<Turn> heap;
+    Turn * turns = std::launder(reinterpret_cast<Turn *>(inline_storage));
+    size_t count = 0;
+    bool is_inline = true;
+};
+
 /// What the turns of a pair of segments tell at once, while the turns are being found.
 /// Returns true if the answer is known and the search can stop.
-bool updateByNewTurns(RelateResult & result, const Turns & turns, size_t first_new_turn)
+bool updateByNewTurns(RelateResult & result, TurnsView turns, size_t first_new_turn)
 {
     for (size_t i = first_new_turn; i < turns.size(); ++i)
     {
@@ -247,7 +308,7 @@ private:
 /// Calls the predicate for the polygons of `geometry` that have no turns, until it returns false.
 /// `op_id` tells which operation of a turn is of this geometry.
 template <typename CS>
-void forEachPolygonWithoutTurns(const Turns & turns, size_t op_id, const PolygonIndex & geometry, NoTurnsPredicate<CS> & predicate)
+void forEachPolygonWithoutTurns(TurnsView turns, size_t op_id, const PolygonIndex & geometry, NoTurnsPredicate<CS> & predicate)
 {
     const size_t polygon_count = geometry.polygonCount();
     if (turns.empty())
@@ -432,7 +493,7 @@ public:
     }
 
     /// `order` is the turns in their order along the rings of this geometry.
-    void apply(const Turns & turns, const UInt32 * order, size_t count)
+    void apply(TurnsView turns, const UInt32 * order, size_t count)
     {
         if (count == 0)
             return;
@@ -555,7 +616,7 @@ bool mayLearnFromTurns(const RelateResult & result, bool transpose)
 /// The stages 3 and 4 for one of the geometries. Returns false if the answer is known.
 template <typename CS>
 bool analyseTurns(
-    size_t op_id, const Turns & turns, Detail::RelateTurnOrder & order, const PolygonIndex & geometry, const PointLocator & other, RelateResult & result)
+    size_t op_id, TurnsView turns, Detail::RelateTurnOrder & order, const PolygonIndex & geometry, const PointLocator & other, RelateResult & result)
 {
     const bool transpose = op_id != 0;
     if (!mayLearnFromTurns(result, transpose))
@@ -588,7 +649,7 @@ bool analyseTurns(
 /// The turns of the two geometries, in the order in which Boost.Geometry finds them; `result` learns from every
 /// pair of segments at once, and the search stops when the answer is known.
 template <typename CS>
-void findTurns(const GeometryView & geometry1, const GeometryView & geometry2, RelateResult & result, Turns & turns)
+void findTurns(const GeometryView & geometry1, const GeometryView & geometry2, RelateResult & result, TurnsBuffer & turns)
 {
     const Detail::SectionedGeometry<CS> sections1(geometry1);
     const Detail::SectionedGeometry<CS> sections2(geometry2);
@@ -607,7 +668,7 @@ void findTurns(const GeometryView & geometry1, const GeometryView & geometry2, R
             SegmentId{1, section2.multi_index, section2.ring_index, static_cast<Int32>(index2)},
             turn_policy_relate, turns);
 
-        return turns.size() != size_before && updateByNewTurns(result, turns, size_before);
+        return turns.size() != size_before && updateByNewTurns(result, turns.view(), size_before);
     };
     Detail::forEachIntersectingSegmentPair<CS>(sections1.sectionList(), sections2.sectionList(), visitor);
 }
@@ -624,7 +685,10 @@ void relate(
     if (result.interrupt)
         return;
 
-    Turns turns;
+    TurnsBuffer found_turns;
+    /// The turns of rings that are read backwards are found by the general search, which has a container of its own.
+    Turns turns_of_reversed;
+    TurnsView turns;
     if (!hints.no_turns)
     {
         if (reverse1 || reverse2)
@@ -632,10 +696,14 @@ void relate(
             const ArealGeometry areal1(view1);
             const ArealGeometry areal2(view2);
             auto on_new_turns = [&](const Turns & found, size_t first_new_turn) { return updateByNewTurns(result, found, first_new_turn); };
-            getTurns<CS>(areal1, 0, reverse1, areal2, 1, reverse2, turn_policy_relate, TurnInterrupt::of(on_new_turns), turns);
+            getTurns<CS>(areal1, 0, reverse1, areal2, 1, reverse2, turn_policy_relate, TurnInterrupt::of(on_new_turns), turns_of_reversed);
+            turns = turns_of_reversed;
         }
         else
-            findTurns<CS>(view1, view2, result, turns);
+        {
+            findTurns<CS>(view1, view2, result, found_turns);
+            turns = found_turns.view();
+        }
 
         if (result.interrupt)
             return;
@@ -682,12 +750,15 @@ bool relateAreal(
     RelateHints hints;
     if constexpr (std::is_same_v<CS, Cartesian>)
     {
-        const PlaneExtent extent_a = planeExtent(a);
-        const PlaneExtent extent_b = planeExtent(b);
-        if (extent_a.usable && extent_b.usable)
+        if (!extentsCertainlyOverlap(a, b))
         {
-            hints.all_outside = certainlyApartInX(extent_a, extent_b);
-            hints.no_turns = hints.all_outside || segmentsCertainlyApart(extent_a, extent_b);
+            const PlaneExtent extent_a = planeExtent(a);
+            const PlaneExtent extent_b = planeExtent(b);
+            if (extent_a.usable && extent_b.usable)
+            {
+                hints.all_outside = certainlyApartInX(extent_a, extent_b);
+                hints.no_turns = hints.all_outside || segmentsCertainlyApart(extent_a, extent_b);
+            }
         }
     }
 

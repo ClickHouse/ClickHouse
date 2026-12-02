@@ -9,6 +9,7 @@
 #include <Common/Geometry/SphericalTrig.h>
 #include <Common/Geometry/TurnInfo.h>
 
+#include <algorithm>
 #include <optional>
 
 namespace DB::Geo
@@ -167,8 +168,7 @@ bool turnsInSections(const Section & section1, const Section & section2, TurnSea
             /// If the current segment is past a segment of the second section, the next segments are past it too.
             while (window_begin < end2 && Intersection::isPast(prepared2[window_begin - begin2], prepared1, direction2))
                 ++window_begin;
-            if (window_end < window_begin)
-                window_end = window_begin;
+            window_end = std::max(window_end, window_begin);
             while (window_end < end2 && !Intersection::isPast(prepared1, prepared2[window_end - begin2], direction2))
                 ++window_end;
         }
@@ -177,8 +177,7 @@ bool turnsInSections(const Section & section1, const Section & section2, TurnSea
             /// A segment of the second section that is past the current segment is past the next ones as well.
             while (window_end > begin2 && Intersection::isPast(prepared1, prepared2[window_end - 1 - begin2], direction2))
                 --window_end;
-            if (window_begin > window_end)
-                window_begin = window_end;
+            window_begin = std::min(window_begin, window_end);
             while (window_begin > begin2 && !Intersection::isPast(prepared2[window_begin - 1 - begin2], prepared1, direction2))
                 --window_begin;
         }

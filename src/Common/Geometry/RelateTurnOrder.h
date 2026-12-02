@@ -75,6 +75,7 @@ bool turnsOnTheSamePoint(size_t op_id, const Turn & previous, const Turn & curre
 class RelateTurnOrder
 {
 public:
+    /// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init, hicpp-member-init): the inline list is written as far as it is read.
     explicit RelateTurnOrder(size_t count_)
         : count(count_)
     {
@@ -115,27 +116,31 @@ public:
         mergeSort(sorted.data(), sorted.data() + count, buffer.data(), less);
 
         bool has_ties = false;
-        if (isOrdered(turns, op_id, sorted.data(), less, has_ties))
+        if (!isOrdered(turns, op_id, sorted.data(), less, has_ties))
         {
-            if (has_ties)
-            {
-                /// The order of the turns that compare equal is the one that `std::sort` makes.
-                sortLikeStdWithOrdering(order, order + count, less);
-                return;
-            }
+            /// The comparison is not an ordering of the turns (or it is not known to be one): the order is what
+            /// `std::sort` makes of it, from the order the turns are in, if it makes anything.
+            if (sortLikeStd(order, order + count, less) != SortLikeStdResult::LikeStd)
+                is_undefined = true;
+            return;
         }
-        else
-            is_undefined = true;
 
-        /// Without ties every sort gives this. And if the comparison is not an ordering, nothing better is defined.
+        if (has_ties)
+        {
+            /// The order of the turns that compare equal is the one that `std::sort` makes.
+            sortLikeStdWithOrdering(order, order + count, less);
+            return;
+        }
+
+        /// Without ties every sort gives this.
         std::copy(sorted.begin(), sorted.end(), order);
     }
 
     [[nodiscard]] const UInt32 * data() const { return order; }
     [[nodiscard]] size_t size() const { return count; }
 
-    /// One of the sorts was by a comparison that is not an ordering of the turns (or could not be verified to be one):
-    /// what `std::sort` would make of it is not defined, so the answer of Boost.Geometry for the geometries is not defined.
+    /// One of the sorts was by a comparison that is not an ordering of the turns, and `std::sort` makes nothing of it
+    /// (see `SortLikeStd.h`): the answer of Boost.Geometry for the geometries is not defined.
     [[nodiscard]] bool isUndefined() const { return is_undefined; }
 
 private:

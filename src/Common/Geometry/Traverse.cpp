@@ -37,6 +37,14 @@ using Detail::Scratch;
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Inconsistent turns of the overlay of two geometries: {}", what);
 }
 
+/// The temporary arrays of the traversal have room for as many elements as the turns and the lists of the clusters
+/// can give. One more element would mean that a count is wrong: it must be an exception, not a write out of the array.
+void checkRoom(size_t size, size_t capacity)
+{
+    if (size >= capacity) [[unlikely]]
+        throwInconsistentTurns("a temporary array of the traversal is too small");
+}
+
 /// An operation of a turn: `2 * turn_index + operation_index`.
 /// The order of the codes is the order of the pairs (turn index, operation index).
 using OperationCode = UInt32;
@@ -59,9 +67,9 @@ struct OperationInfo
 /// An edge that a ring can take from a node, with what is needed to compare it with the other edges of the node.
 struct EdgeCandidate
 {
-    OperationCode code;
+    OperationCode code = 0;
     /// The side of `point` relative to the segment that the ring arrives to the node by.
-    int side;
+    int side = 0;
     /// The first point of the boundary after the turn that is apart from the turn.
     Point point;
 };
@@ -138,10 +146,10 @@ public:
     }
 
     /// For every operation (`2 * turn_index + operation_index`): a ring went along it.
-    const UInt8 * finishedOperations() const { return finished; }
+    [[nodiscard]] const UInt8 * finishedOperations() const { return finished; }
 
     /// The ring `i` ends before the point `ringEnds()[i]` of `points`.
-    std::span<const size_t> ringEnds() const { return std::span<const size_t>(ring_ends, ring_count); }
+    [[nodiscard]] std::span<const size_t> ringEnds() const { return std::span<const size_t>(ring_ends, ring_count); }
 
 private:
     /// The union follows the operations of the type `Union`, the intersection and the difference of the type `Intersection`.
@@ -172,7 +180,13 @@ private:
     Int32 * cluster_of_turn = nullptr;
     /// The number of turns of the largest node.
     size_t max_node_turns = 1;
+    /// The total size of the lists of the clusters. It can be more than the number of turns, see `clusters_overlap`.
     size_t listed_turn_count = 0;
+    /// A cluster lists a turn that refers to another cluster or to none. Boost.Geometry makes such clusters where
+    /// the tolerance of its comparisons is as large as the geometry (coordinates of about 1e15 with features of
+    /// a few units): the equality of points is not transitive there, and a turn gets into the lists of two clusters
+    /// while it refers to one of them. Then a turn is a turn of every node that lists it.
+    bool clusters_overlap = false;
     /// Every node has at most one edge: a walk has no choice and no need to know the components.
     bool components_matter = false;
     /// If the components do not matter: for every turn, it is on a cycle of the graph. Only a walk that starts
@@ -225,27 +239,27 @@ private:
     /// Nodes are ordered by their identifiers the same way as Boost.Geometry orders them (it identifies a cluster
     /// by `-cluster_id`): the clusters in the descending order, then the turns.
     /// The node of a turn is decided by the cluster that the turn refers to, and the turns of a node by the list
-    /// of the cluster: the two do not always agree, see `node_clusters`.
+    /// of the cluster: the two do not always agree, see `node_clusters` and `clusters_overlap`.
 
-    Int64 nodeOf(size_t turn_index) const
+    [[nodiscard]] Int64 nodeOf(size_t turn_index) const
     {
         if (cluster_of_turn && cluster_of_turn[turn_index] >= 0)
             return -static_cast<Int64>(cluster_of_turn[turn_index]) - 1;
         return static_cast<Int64>(turn_index);
     }
 
-    Int64 nodeOfChecked(Int64 turn_index) const
+    [[nodiscard]] Int64 nodeOfChecked(Int64 turn_index) const
     {
         if (turn_index < 0 || static_cast<size_t>(turn_index) >= turn_count)
             throwInconsistentTurns("a turn refers to a turn that does not exist");
         return nodeOf(static_cast<size_t>(turn_index));
     }
 
-    const TurnCluster * clusterOf(Int64 node) const { return node_clusters[static_cast<size_t>(-node - 1)]; }
+    [[nodiscard]] const TurnCluster * clusterOf(Int64 node) const { return node_clusters[static_cast<size_t>(-node - 1)]; }
 
     /// The node is a cluster that has no turns for the traversal: it has no list of turns, or it is closed
     /// (and closed clusters are not nodes of this operation).
-    bool isClusterWithoutTurns(Int64 node) const
+    [[nodiscard]] bool isClusterWithoutTurns(Int64 node) const
     {
         if (node >= 0)
             return false;
@@ -260,11 +274,11 @@ private:
         size_t size = 0;
         Int64 single = 0;
 
-        const Int64 * begin() const { return data ? data : &single; }
-        const Int64 * end() const { return begin() + size; }
+        [[nodiscard]] const Int64 * begin() const { return data ? data : &single; }
+        [[nodiscard]] const Int64 * end() const { return begin() + size; }
     };
 
-    NodeTurns turnsOfNode(Int64 node) const
+    [[nodiscard]] NodeTurns turnsOfNode(Int64 node) const
     {
         NodeTurns res;
         if (node >= 0)
@@ -281,12 +295,12 @@ private:
         return res;
     }
 
-    const TurnOperation & operation(OperationCode code) const { return turns[code >> 1].operations[code & 1]; }
+    [[nodiscard]] const TurnOperation & operation(OperationCode code) const { return turns[code >> 1].operations[code & 1]; }
 
 
     /// Which operations are edges.
 
-    bool isIncluded(const TurnOperation & op) const
+    [[nodiscard]] bool isIncluded(const TurnOperation & op) const
     {
         return is_union ? op.enriched.count_left == 0 : op.enriched.count_right >= 2;
     }
@@ -318,7 +332,7 @@ private:
         bool is_ahead = false;
     };
 
-    TargetAhead isTargetAhead(size_t turn_index, int operation_index) const
+    [[nodiscard]] TargetAhead isTargetAhead(size_t turn_index, int operation_index) const
     {
         const Turn & turn = turns[turn_index];
         const Int64 target = turn.operations[operation_index].enriched.travels_to_ip_index;
@@ -345,7 +359,7 @@ private:
         return {true, is_ahead};
     }
 
-    bool isBetterCollinearForIntersection(size_t turn_index, int operation_index) const
+    [[nodiscard]] bool isBetterCollinearForIntersection(size_t turn_index, int operation_index) const
     {
         const TurnOperation & op = turns[turn_index].operations[operation_index];
         const TurnOperation & other_op = turns[turn_index].operations[1 - operation_index];
@@ -362,7 +376,7 @@ private:
         return op.enriched.ahead_distance_of_side_change <= other_op.enriched.ahead_distance_of_side_change;
     }
 
-    bool isTargetOperation(size_t turn_index, int operation_index) const
+    [[nodiscard]] bool isTargetOperation(size_t turn_index, int operation_index) const
     {
         const TurnOperation & op = turns[turn_index].operations[operation_index];
         if (op.enriched.travels_to_ip_index < 0 || op.enriched.travels_to_ip_index >= static_cast<Int64>(turn_count))
@@ -394,6 +408,7 @@ private:
                 if (index <= previous || static_cast<size_t>(index) >= turn_count)
                     throwInconsistentTurns("the turns of a cluster are not ordered or do not exist");
                 previous = index;
+                clusters_overlap |= turns[index].cluster_id != cluster.id;
             }
             max_node_turns = std::max(max_node_turns, cluster.turn_indices.size());
             listed_turn_count += cluster.turn_indices.size();
@@ -614,15 +629,18 @@ private:
     {
         struct Edge
         {
-            Int64 source_node;
-            Int64 target_node;
+            Int64 source_node = 0;
+            Int64 target_node = 0;
             SegmentId seg_id;
 
-            auto key() const { return std::tie(source_node, target_node, seg_id); }
+            [[nodiscard]] auto key() const { return std::tie(source_node, target_node, seg_id); }
         };
 
         /// 1. The edges, in the order of (source, target, segment), without duplicates.
-        Edge * edges = scratch.allocate<Edge>(2 * turn_count);
+        /// A turn gives its edges to every cluster that lists it, and to itself if it refers to no cluster:
+        /// two edges for every entry of the lists of the clusters and two for every turn at most.
+        const size_t edge_capacity = 2 * (listed_turn_count + turn_count);
+        Edge * edges = scratch.allocate<Edge>(edge_capacity);
         size_t edge_count = 0;
 
         auto add_edges_of_turn = [&](size_t turn_index, Int64 node)
@@ -631,7 +649,10 @@ private:
             {
                 const OperationInfo & info = operations[2 * turn_index + j];
                 if (info.usable)
+                {
+                    checkRoom(edge_count, edge_capacity);
                     edges[edge_count++] = Edge{node, info.target_node, turns[turn_index].operations[j].seg_id};
+                }
             }
         };
 
@@ -655,8 +676,8 @@ private:
         /// An edge from a node to itself is a path through an extra vertex, so that it is a cycle of two arcs.
         struct Arc
         {
-            UInt32 source;
-            UInt32 target;
+            UInt32 source = 0;
+            UInt32 target = 0;
             SegmentId seg_id;
         };
 
@@ -794,6 +815,7 @@ private:
                     const UInt32 neighbor = incidence.neighbor;
                     if (colors[neighbor] == White)
                     {
+                        checkRoom(edge_stack_size, arc_count);
                         edge_stack[edge_stack_size++] = StackedEdge{incidence.arc, vertex};
                         predecessors[neighbor] = vertex;
                         colors[neighbor] = Gray;
@@ -804,6 +826,7 @@ private:
                     }
                     if (colors[neighbor] == Gray && neighbor != predecessors[vertex])
                     {
+                        checkRoom(edge_stack_size, arc_count);
                         edge_stack[edge_stack_size++] = StackedEdge{incidence.arc, vertex};
                         low_points[vertex] = std::min(low_points[vertex], discover_times[neighbor]);
                     }
@@ -822,8 +845,11 @@ private:
                 low_points[parent] = std::min(low_points[parent], low_points[vertex]);
                 if (low_points[vertex] >= discover_times[parent])
                 {
-                    while (discover_times[edge_stack[edge_stack_size - 1].source] >= discover_times[vertex])
+                    /// The edge from the parent is on the stack, under the edges of the component.
+                    while (edge_stack_size > 1 && discover_times[edge_stack[edge_stack_size - 1].source] >= discover_times[vertex])
                         arc_components[edge_stack[--edge_stack_size].arc] = component_count;
+                    if (edge_stack_size == 0)
+                        throwInconsistentTurns("the search of the components of the graph has lost an edge");
                     arc_components[edge_stack[--edge_stack_size].arc] = component_count;
                     ++component_count;
                 }
@@ -896,7 +922,29 @@ private:
         return sortUnique(targets, count);
     }
 
+    /// The turn is one of the turns of one of the nodes: it is the node, or the cluster of the node lists it.
+    [[nodiscard]] bool isTurnOfAnyNode(Int64 turn_index, const Int64 * nodes, size_t node_count) const
+    {
+        for (size_t i = 0; i < node_count; ++i)
+        {
+            const Int64 node = nodes[i];
+            if (node >= 0)
+            {
+                if (node == turn_index)
+                    return true;
+            }
+            else if (!isClusterWithoutTurns(node))
+            {
+                const TurnCluster * cluster = clusterOf(node);
+                if (std::binary_search(cluster->turn_indices.begin(), cluster->turn_indices.end(), turn_index))
+                    return true;
+            }
+        }
+        return false;
+    }
+
     /// The edges from a node to some of the nodes, in the ascending order. Edges of every component are taken.
+    /// An edge leads to a node if its next turn is one of the turns of the node.
     size_t operationsTo(Int64 source_node, const Int64 * targets, size_t target_count, OperationCode * codes) const
     {
         size_t count = 0;
@@ -907,10 +955,21 @@ private:
                 const OperationInfo & info = operations[2 * turn_index + j];
                 if (!info.usable)
                     continue;
-                if (std::find(targets, targets + target_count, info.target_node) == targets + target_count)
-                    continue;
-                if (!info.target_listed || isClusterWithoutTurns(info.target_node))
-                    continue;
+
+                if (clusters_overlap)
+                {
+                    /// The next turn can be a turn of a node that it does not refer to.
+                    if (!isTurnOfAnyNode(turns[turn_index].operations[j].enriched.travels_to_ip_index, targets, target_count))
+                        continue;
+                }
+                else
+                {
+                    /// Only the node that the next turn refers to can have it.
+                    if (std::find(targets, targets + target_count, info.target_node) == targets + target_count)
+                        continue;
+                    if (!info.target_listed || isClusterWithoutTurns(info.target_node))
+                        continue;
+                }
                 codes[count++] = static_cast<OperationCode>(2 * turn_index + j);
             }
         }
@@ -920,7 +979,7 @@ private:
 
     /// The ring that is being made: the points of `points` from `ring_begin` on.
 
-    bool isCollinear(const Point & segment_a, const Point & segment_b, const Point & point) const
+    [[nodiscard]] bool isCollinear(const Point & segment_a, const Point & segment_b, const Point & point) const
     {
         /// Most points of a ring are not on one line with the two points before them, and it is proven cheaply.
         if (SideFilter<CS>::certainSide(segment_a, segment_b, point, magnitude) != 0)
@@ -929,7 +988,7 @@ private:
     }
 
     /// The path `segment_a`, `segment_b`, `point` turns back along itself, or `point` repeats `segment_b`.
-    bool isSpikeOrEqual(const Point & segment_a, const Point & segment_b, const Point & point) const
+    [[nodiscard]] bool isSpikeOrEqual(const Point & segment_a, const Point & segment_b, const Point & point) const
     {
         return isCollinear(segment_a, segment_b, point) && DirectionCode<CS>::apply(segment_a, segment_b, point) < 1;
     }
@@ -1012,7 +1071,7 @@ private:
     }
 
     /// The ring of a segment, in the order that the indices of the turns refer to. Empty if there is no such ring.
-    PointsView ringOf(const SegmentId & seg_id) const
+    [[nodiscard]] PointsView ringOf(const SegmentId & seg_id) const
     {
         const ArealGeometry & geometry = seg_id.source_index == 0 ? geometry1 : geometry2;
         if (seg_id.source_index == 0 ? reverse1 : reverse2)
@@ -1058,9 +1117,8 @@ private:
             /// or it is after this one and there are no vertices in between.
             const Turn & next_turn = turns[op.enriched.travels_to_ip_index];
             bool goes_around = false;
-            for (int j = 0; j < 2; ++j)
+            for (const TurnOperation & next_op : next_turn.operations)
             {
-                const TurnOperation & next_op = next_turn.operations[j];
                 if (next_op.seg_id == op.seg_id && next_op.fraction < op.fraction)
                     goes_around = true;
             }
@@ -1076,7 +1134,7 @@ private:
 
     /// The first point of the boundary after the turn of an operation that is apart from the turn:
     /// one of the next 9 vertices (the last of them, if all are near).
-    Point pointAfterTurn(const TurnOperation & op, const Point & turn_point) const
+    [[nodiscard]] Point pointAfterTurn(const TurnOperation & op, const Point & turn_point) const
     {
         Point point;
         if (op.seg_id.source_index != 0 && op.seg_id.source_index != 1)
@@ -1144,7 +1202,7 @@ private:
 
     /// The comparison of two edges that continue the arriving segment straight on. It is not an order:
     /// it is true for most pairs both ways.
-    bool isCollinearEdgeBefore(const EdgeCandidate & a, const EdgeCandidate & b) const
+    [[nodiscard]] bool isCollinearEdgeBefore(const EdgeCandidate & a, const EdgeCandidate & b) const
     {
         const Int64 target_b = operations[b.code].target_node;
 
@@ -1194,21 +1252,11 @@ private:
         /// Boost.Geometry orders these edges with `std::sort` and a comparison that is not always an ordering:
         /// the first edge of what `std::sort` makes of them is taken, see `SortLikeStd.h`. Where its behaviour is undefined
         /// (many edges and a comparison that is not an ordering of them), the choice is still deterministic.
-        SortLikeStdResult result;
-        if (candidates[0].side == 0)
+        const bool is_collinear = candidates[0].side == 0;
+        const SortLikeStdResult result = sortLikeStd(candidates, candidates + same_side_count, [&](const EdgeCandidate & left, const EdgeCandidate & right)
         {
-            result = sortLikeStd(candidates, candidates + same_side_count, [&](const EdgeCandidate & left, const EdgeCandidate & right)
-            {
-                return isCollinearEdgeBefore(left, right);
-            });
-        }
-        else
-        {
-            result = sortLikeStd(candidates, candidates + same_side_count, [&](const EdgeCandidate & left, const EdgeCandidate & right)
-            {
-                return Side<CS>::apply(p2, left.point, right.point) == 1;
-            });
-        }
+            return is_collinear ? isCollinearEdgeBefore(left, right) : Side<CS>::apply(p2, left.point, right.point) == 1;
+        });
 
         if (result != SortLikeStdResult::LikeStd && diagnostics)
             ++diagnostics->undefined_orders;
@@ -1233,7 +1281,7 @@ private:
                 && op0.enriched.rank == op1.enriched.rank)
             {
                 /// Two edges of a cluster that leave it in the same direction.
-                OperationCode result;
+                OperationCode result = 0;
                 if (selectByIncoming(codes[0], codes[1], result))
                     return result;
                 return isBetterCollinearForUnion(op0, op1) ? codes[0] : codes[1];
@@ -1248,7 +1296,7 @@ private:
 
     /// The walk.
 
-    bool isVisited(OperationCode code) const { return visited_stamps[code] == current_stamp; }
+    [[nodiscard]] bool isVisited(OperationCode code) const { return visited_stamps[code] == current_stamp; }
 
     void markVisited(OperationCode code)
     {
@@ -1365,7 +1413,10 @@ private:
         removeSpikesAtClosure();
 
         if (points_size - ring_begin >= 4)
+        {
+            checkRoom(ring_count, 2 * turn_count);
             ring_ends[ring_count++] = points_size;
+        }
         else
             points_size = ring_begin;
 
@@ -1382,6 +1433,7 @@ private:
             if (cluster_starts[i].target_node == target_node && cluster_starts[i].component == component)
                 return false;
 
+        checkRoom(cluster_start_count, 2 * listed_turn_count);
         cluster_starts[cluster_start_count] = Start{target_node, component, head};
         head = static_cast<Int32>(cluster_start_count);
         ++cluster_start_count;
@@ -1430,6 +1482,7 @@ private:
                             found |= turn_starts[i][0] == target_node && turn_starts[i][1] == component;
                         if (found)
                             continue;
+                        checkRoom(turn_start_count, std::size(turn_starts));
                         turn_starts[turn_start_count][0] = target_node;
                         turn_starts[turn_start_count][1] = component;
                         ++turn_start_count;

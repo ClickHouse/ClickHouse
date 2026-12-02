@@ -2,6 +2,7 @@
 
 #include <Common/Geometry/Types.h>
 
+#include <algorithm>
 #include <limits>
 
 /// Bounding boxes of chains of segments, and the relations of the boxes.
@@ -49,11 +50,10 @@ struct SegmentEnvelope<Cartesian>
             Float64 max = first.x;
             for (size_t i = 1; i < point_count; ++i)
             {
+                /// The kept value is the first argument: see `expandPoint`.
                 const Float64 value = points[i].x;
-                if (value < min)
-                    min = value;
-                if (value > max)
-                    max = value;
+                min = std::min(min, value);
+                max = std::max(max, value);
             }
             box.min_corner.x = min;
             box.max_corner.x = max;
@@ -75,11 +75,10 @@ struct SegmentEnvelope<Cartesian>
             Float64 max = first.y;
             for (size_t i = 1; i < point_count; ++i)
             {
+                /// The kept value is the first argument: see `expandPoint`.
                 const Float64 value = points[i].y;
-                if (value < min)
-                    min = value;
-                if (value > max)
-                    max = value;
+                min = std::min(min, value);
+                max = std::max(max, value);
             }
             box.min_corner.y = min;
             box.max_corner.y = max;
@@ -101,16 +100,14 @@ struct SegmentEnvelope<Cartesian>
     }
 
 private:
+    /// The coordinate of the box is the first argument: it is kept when the two are equal (also for zeros
+    /// of different signs) or not comparable, as `if (point.x < box.min_corner.x) box.min_corner.x = point.x` does.
     static void expandPoint(Box & box, const Point & point)
     {
-        if (point.x < box.min_corner.x)
-            box.min_corner.x = point.x;
-        if (point.x > box.max_corner.x)
-            box.max_corner.x = point.x;
-        if (point.y < box.min_corner.y)
-            box.min_corner.y = point.y;
-        if (point.y > box.max_corner.y)
-            box.max_corner.y = point.y;
+        box.min_corner.x = std::min(box.min_corner.x, point.x);
+        box.max_corner.x = std::max(box.max_corner.x, point.x);
+        box.min_corner.y = std::min(box.min_corner.y, point.y);
+        box.max_corner.y = std::max(box.max_corner.y, point.y);
     }
 };
 

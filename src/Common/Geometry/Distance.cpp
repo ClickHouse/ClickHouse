@@ -1,11 +1,16 @@
 #include <Common/Geometry/Distance.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Envelope.h>
 #include <Common/Geometry/Math.h>
+#include <Common/Geometry/PointInGeometry.h>
 #include <Common/Geometry/Relate.h>
 #include <Common/Geometry/Side.h>
+#include <Common/Geometry/SphericalLongitude.h>
+#include <Common/Geometry/SphericalTrig.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -85,40 +90,24 @@ struct Bounds<Cartesian>
 
     static Box ofBox(const Box & box) { return box; }
 
-    static void expandByPoint(Box & box, const Point & point)
-    {
-        expandCoordinate(box.min_corner.x, box.max_corner.x, point.x);
-        expandCoordinate(box.min_corner.y, box.max_corner.y, point.y);
-    }
+    static void expandByPoint(Box & box, const Point & point) { expand(box, point); }
 
     static void expandBySegment(Box & box, const Point & p1, const Point & p2)
     {
         /// The box of the segment is made here in another way than in `ofSegment`: the first point, expanded by the second one.
-        Box envelope{p1, p1};
-        expandByPoint(envelope, p2);
-        expandByBox(box, envelope);
+        Box segment_box{p1, p1};
+        expand(segment_box, p2);
+        expand(box, segment_box);
     }
 
     /// Both corners of the other box are compared with both corners of the box.
-    static void expandByBox(Box & box, const Box & other)
-    {
-        expandByPoint(box, other.min_corner);
-        expandByPoint(box, other.max_corner);
-    }
+    static void expandByBox(Box & box, const Box & other) { expand(box, other); }
 
     static Point centroidOfPoint(const Point & point) { return point; }
 
     static Point centroidOfSegment(const Point & p1, const Point & p2)
     {
         return Point((p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
-    }
-
-    static void expandCoordinate(Float64 & min, Float64 & max, Float64 value)
-    {
-        if (value < min)
-            min = value;
-        if (value > max)
-            max = value;
     }
 };
 
@@ -128,7 +117,10 @@ struct Bounds<Spherical>
 {
     static Box ofPoint(const Point & point) { return Box{point, point}; }
 
-    static Box ofSegment(const Point & p1, const Point & p2)
+    /// `sin_lat1`, `cos_lat1`, `sin_lat2`, `cos_lat2`: the sines and the cosines of the latitudes of the points in radians
+    /// (of the degrees multiplied by `degrees_to_radians`): the caller has them.
+    static Box ofSegment(
+        const Point & p1, const Point & p2, Float64 sin_lat1, Float64 cos_lat1, Float64 sin_lat2, Float64 cos_lat2)
     {
         Float64 lon1 = p1.x;
         Float64 lat1 = p1.y;
@@ -150,7 +142,11 @@ struct Bounds<Spherical>
             /// The segment is on a meridian. Only the latitudes are swapped:
             /// the longitudes can be zeros of different signs, and they remain in the order of the endpoints.
             if (lat1 > lat2)
+            {
                 std::swap(lat1, lat2);
+                std::swap(sin_lat1, sin_lat2);
+                std::swap(cos_lat1, cos_lat2);
+            }
 
             /// The cosines of latitudes in [-90, 90] are positive, see `segmentEnvelope`.
             if (std::fabs(lat1) <= 90.0 && std::fabs(lat2) <= 90.0)
@@ -162,6 +158,8 @@ struct Bounds<Spherical>
             {
                 std::swap(lon1, lon2);
                 std::swap(lat1, lat2);
+                std::swap(sin_lat1, sin_lat2);
+                std::swap(cos_lat1, cos_lat2);
             }
 
             /// The shorter arc crosses the antimeridian: it goes from the eastern endpoint to the western one, moved by a turn.
@@ -170,15 +168,15 @@ struct Bounds<Spherical>
                 lon1 += 360.0;
                 std::swap(lon1, lon2);
                 std::swap(lat1, lat2);
+                std::swap(sin_lat1, sin_lat2);
+                std::swap(cos_lat1, cos_lat2);
             }
         }
 
-        Float64 lat1_rad = lat1 * degrees_to_radians;
-        Float64 lat2_rad = lat2 * degrees_to_radians;
         return segmentEnvelope(
             lon1, lat1, lon2, lat2,
             lon2 * degrees_to_radians - lon1 * degrees_to_radians,
-            std::sin(lat1_rad), std::cos(lat1_rad), std::sin(lat2_rad), std::cos(lat2_rad));
+            sin_lat1, cos_lat1, sin_lat2, cos_lat2);
     }
 
     static Box ofBox(const Box & box) { return box; }
@@ -309,8 +307,8 @@ struct Bounds<Spherical>
             /// the range around the antimeridian, from the east end of the longest gap to its west end, can be shorter.
             if (Math::larger(lon_max - lon_min, 180.0))
             {
-                Float64 gap_left;
-                Float64 gap_right;
+                Float64 gap_left = 0;
+                Float64 gap_right = 0;
                 Float64 gap = maximumGap(intervals, num_intervals, gap_left, gap_right);
                 if (Math::larger(gap, 0.0))
                 {
@@ -338,7 +336,6 @@ struct Bounds<Spherical>
     /// The rest are the parts of the functions above.
 
     static constexpr Float64 half_pi = std::numbers::pi / 2;
-    static constexpr Float64 degrees_to_radians = std::numbers::pi / 180.0;
     static constexpr Float64 radians_to_degrees = 180.0 / std::numbers::pi;
 
     /// 90 degrees in radians is the `Float64` that is the nearest to pi / 2 (it is less than pi / 2),
@@ -357,30 +354,6 @@ struct Bounds<Spherical>
         return equalsTo(std::fabs(lat), 90.0);
     }
 
-    /// Brings a longitude to (-180, 180]. A longitude that is equal to -180 or 180 within the tolerance becomes 180,
-    /// so the result is either 180 or is not equal to -180 or 180 within the tolerance.
-    static void normalizeLongitude(Float64 & lon)
-    {
-        /// The longitude is inside (-180, 180) and is not near its ends.
-        if (std::fabs(lon) < 179.0)
-            return;
-
-        if (Math::equals(std::fabs(lon), 180.0))
-            lon = 180.0;
-        else if (lon > 180.0)
-        {
-            lon = std::fmod(lon + 180.0, 360.0) - 180.0;
-            if (Math::equals(lon, -180.0))
-                lon = 180.0;
-        }
-        else if (lon < -180.0)
-        {
-            /// There is no check of the result here, unlike above, and none is needed: the longitudes are too sparse
-            /// for the result to be that near to -180 or 180 without being 180.
-            lon = std::fmod(lon - 180.0, 360.0) + 180.0;
-        }
-    }
-
     /// Normalizes the longitude of a point; the longitude of a pole is 0. Returns whether the point is a pole.
     /// The latitude is not checked and not changed, whatever it is.
     static bool normalizePoint(Float64 & lon, Float64 lat)
@@ -390,7 +363,7 @@ struct Bounds<Spherical>
             lon = 0;
             return true;
         }
-        normalizeLongitude(lon);
+        lon = Detail::normalizeLongitude(lon);
         return false;
     }
 
@@ -417,8 +390,8 @@ struct Bounds<Spherical>
         Float64 width = std::fabs(lon_min - lon_max);
         bool is_band = width >= 360.0 || equalsTo(width, 360.0);
 
-        normalizeLongitude(lon_min);
-        normalizeLongitude(lon_max);
+        lon_min = Detail::normalizeLongitude(lon_min);
+        lon_max = Detail::normalizeLongitude(lon_max);
 
         if ((equalsTo(lat_min, -90.0) && equalsTo(lat_max, -90.0)) || (equalsTo(lat_min, 90.0) && equalsTo(lat_max, 90.0)))
         {
@@ -462,7 +435,7 @@ struct Bounds<Spherical>
         Float64 x2 = sin_lat2 * cos_lat1 * cos_dlon - cos_lat2 * sin_lat1;
 
         /// The azimuth at the endpoint of the lower latitude.
-        Float64 azimuth;
+        Float64 azimuth = 0;
 
         int side1 = azimuthSide(y1, x1);
         int side2 = azimuthSide(y2, x2);
@@ -493,14 +466,12 @@ struct Bounds<Spherical>
         if (res.min_corner.y + res.max_corner.y < 0)
         {
             Float64 vertex_lat = -vertex_lat_rad * radians_to_degrees;
-            if (res.min_corner.y > vertex_lat)
-                res.min_corner.y = vertex_lat;
+            res.min_corner.y = std::min(res.min_corner.y, vertex_lat);
         }
         else
         {
             Float64 vertex_lat = vertex_lat_rad * radians_to_degrees;
-            if (res.max_corner.y < vertex_lat)
-                res.max_corner.y = vertex_lat;
+            res.max_corner.y = std::max(res.max_corner.y, vertex_lat);
         }
         return res;
     }
@@ -534,7 +505,7 @@ struct Bounds<Spherical>
         LongitudeInterval interval;
         bool is_start;
 
-        Float64 time() const { return is_start ? interval.left : interval.right; }
+        [[nodiscard]] Float64 time() const { return is_start ? interval.left : interval.right; }
     };
 
     /// The order of the queue of the events, as a heap of the standard library wants it: whether `lhs` is after `rhs`.
@@ -751,8 +722,8 @@ inline Float64 cartesianPointToSegment(const Point & p, const Point & s1, const 
     const Float64 wx = p.x - s1.x;
     const Float64 wy = p.y - s1.y;
 
-    Float64 closest_x;
-    Float64 closest_y;
+    Float64 closest_x = 0;
+    Float64 closest_y = 0;
 
     const Float64 c1 = wx * vx + wy * vy;
     if (c1 <= 0)
@@ -822,39 +793,39 @@ inline bool cartesianLess(const Point & left, const Point & right)
 struct CartesianOps
 {
     Point endpoints[2];
-    Float64 box_x[2];
-    Float64 box_y[2];
-    bool negative_slope;
+    Float64 box_x[2] = {0, 0};
+    Float64 box_y[2] = {0, 0};
+    bool negative_slope = false;
 
-    Float64 x(int i) const { return endpoints[i].x; }
-    Float64 y(int i) const { return endpoints[i].y; }
-    Float64 boxX(int ix) const { return box_x[ix]; }
-    Float64 boxY(int iy) const { return box_y[iy]; }
+    [[nodiscard]] Float64 x(int i) const { return endpoints[i].x; }
+    [[nodiscard]] Float64 y(int i) const { return endpoints[i].y; }
+    [[nodiscard]] Float64 boxX(int ix) const { return box_x[ix]; }
+    [[nodiscard]] Float64 boxY(int iy) const { return box_y[iy]; }
 
-    Float64 cornerToSegment(int ix, int iy, int first) const
+    [[nodiscard]] Float64 cornerToSegment(int ix, int iy, int first) const
     {
         return cartesianPointToSegment(Point(box_x[ix], box_y[iy]), endpoints[first], endpoints[1 - first]);
     }
 
-    Float64 endpointToEdge(int i, int ix, int iy_from, int iy_to) const
+    [[nodiscard]] Float64 endpointToEdge(int i, int ix, int iy_from, int iy_to) const
     {
         return cartesianPointToSegment(endpoints[i], Point(box_x[ix], box_y[iy_from]), Point(box_x[ix], box_y[iy_to]));
     }
 
-    Float64 vertical(int i, int iy) const
+    [[nodiscard]] Float64 vertical(int i, int iy) const
     {
         const Float64 diff = std::fabs(endpoints[i].y - box_y[iy]);
         return diff * diff;
     }
 
-    Float64 segmentBelowBox() const
+    [[nodiscard]] Float64 segmentBelowBox() const
     {
         /// The same as for a segment above the box, from the upper endpoint: it is the last one for a segment of
         /// non-negative slope and the first one otherwise.
         return negative_slope ? aboveOfBox(*this, true, 0, 0, 0) : aboveOfBox(*this, false, 1, 1, 0);
     }
 
-    int side(int ix, int iy) const
+    [[nodiscard]] int side(int ix, int iy) const
     {
         return Side<Cartesian>::apply(endpoints[0], endpoints[1], Point(box_x[ix], box_y[iy]));
     }
@@ -866,7 +837,7 @@ struct CartesianOps
 /// The same numbers as `boost::geometry::math::pi`, `two_pi`, `half_pi`, `d2r` and `r2d`.
 /// Degrees are converted to radians by a multiplication by `d2r`; radians are converted to degrees by a multiplication
 /// by `r2d` in some places and by a division by `d2r` in others, and the two differ in the last bit.
-inline constexpr Float64 pi = 3.141592653589793238462643383279502884;
+inline constexpr Float64 pi = std::numbers::pi;
 inline constexpr Float64 two_pi = 2 * pi;
 inline constexpr Float64 half_pi = pi / 2;
 inline constexpr Float64 d2r = pi / 180.0;
@@ -881,6 +852,7 @@ struct Latitude
     Float64 sin = 0;
 
     Latitude() = default;
+
     explicit Latitude(Float64 rad_) : rad(rad_), cos(std::cos(rad_)), sin(std::sin(rad_)) {}
 };
 
@@ -1022,7 +994,7 @@ inline Float64 sphericalPointToBox(Float64 plon, Float64 plat, const Latitude * 
     }
 
     /// Otherwise the nearest of the two vertical edges is chosen by the meridian midway between them outside the box.
-    bool use_left_edge;
+    bool use_left_edge = false;
     if (lon_max > pi)
     {
         const Float64 lon_midway = (lon_min - lon_max) / 2.0 + pi;
@@ -1051,65 +1023,9 @@ inline Float64 sphericalPointToBox(Float64 plon, Float64 plat, const Latitude * 
         plon, known_latitude ? *known_latitude : Latitude(plat), use_left_edge ? lon_min : lon_max, Latitude(lat_min), Latitude(lat_max));
 }
 
-/// Brings a longitude in degrees to (-180, 180]. Longitudes within the tolerance of the antimeridian become 180.
-inline void normalizeLongitude(Float64 & lon)
-{
-    if (Math::equals(std::fabs(lon), 180.0))
-    {
-        lon = 180.0;
-    }
-    else if (lon > 180.0)
-    {
-        lon = std::fmod(lon + 180.0, 360.0) - 180.0;
-        if (Math::equals(lon, -180.0))
-            lon = 180.0;
-    }
-    else if (lon < -180.0)
-    {
-        lon = std::fmod(lon - 180.0, 360.0) + 180.0;
-    }
-}
-
-/// The same with the looser tolerance that the comparison of points for equality uses.
-inline void normalizeLongitudeLoosely(Float64 & lon)
-{
-    constexpr Float64 epsilon = static_cast<Float64>(std::numeric_limits<Float32>::epsilon());
-
-    if (std::fabs(std::fabs(lon) - 180.0) <= epsilon)
-    {
-        lon = 180.0;
-    }
-    else if (lon > 180.0)
-    {
-        lon = std::fmod(lon + 180.0, 360.0) - 180.0;
-        if (std::fabs(lon + 180.0) <= epsilon)
-            lon = 180.0;
-    }
-    else if (lon < -180.0)
-    {
-        lon = std::fmod(lon - 180.0, 360.0) + 180.0;
-    }
-}
-
 inline bool isPole(Float64 lat)
 {
     return Math::equals(std::fabs(lat), 90.0);
-}
-
-/// The points coincide: after the normalization (a pole has the longitude 0) the coordinates are equal within the tolerance.
-inline bool sphericalEquals(const Point & a, const Point & b)
-{
-    Float64 lon_a = a.x;
-    normalizeLongitudeLoosely(lon_a);
-    if (isPole(a.y))
-        lon_a = 0;
-
-    Float64 lon_b = b.x;
-    normalizeLongitudeLoosely(lon_b);
-    if (isPole(b.y))
-        lon_b = 0;
-
-    return Math::equals(lon_a, lon_b) && Math::equals(a.y, b.y);
 }
 
 /// The order of points: by longitude, then by latitude, where all points of the antimeridian have the largest longitude,
@@ -1136,16 +1052,6 @@ inline bool sphericalLess(Float64 left_lon, Float64 left_lat, Float64 right_lon,
     return left_lon < right_lon;
 }
 
-/// The difference of two longitudes in degrees within [0, 360).
-inline Float64 longitudeDistanceUnsigned(Float64 from, Float64 to)
-{
-    Float64 diff = to - from;
-    normalizeLongitude(diff);
-    if (diff < 0)
-        diff += 360.0;
-    return diff;
-}
-
 /// The point is inside or on the border of the box; all in degrees. The box may have the minimum longitude larger than
 /// the maximum one (see `segmentBelowBox`): it covers nothing then.
 inline bool boxCoversPoint(Float64 lon, Float64 lat, Float64 lon_min, Float64 lat_min, Float64 lon_max, Float64 lat_max)
@@ -1157,7 +1063,7 @@ inline bool boxCoversPoint(Float64 lon, Float64 lat, Float64 lon_min, Float64 la
         return true;
     if (lon_max - lon_min >= 360.0)
         return true;
-    return lon_min + longitudeDistanceUnsigned(lon_min, lon) <= lon_max;
+    return lon_min + Geo::Detail::longitudeDistanceUnsigned(lon_min, lon) <= lon_max;
 }
 
 /// The boxes have no common points; all in degrees.
@@ -1171,7 +1077,7 @@ inline bool boxesDisjoint(
     if (diff1 < 360.0 && diff2 < 360.0)
     {
         /// The second box translated to the right of the minimum longitude of the first one.
-        const Float64 lon_min2_translated = lon_min1 + longitudeDistanceUnsigned(lon_min1, lon_min2);
+        const Float64 lon_min2_translated = lon_min1 + Geo::Detail::longitudeDistanceUnsigned(lon_min1, lon_min2);
         Float64 lon_max2_translated = lon_min2_translated - 360.0 + diff2;
         if (std::fabs(lon_max2_translated - lon_max2) < 180.0)
             lon_max2_translated = lon_max2;
@@ -1246,8 +1152,8 @@ inline void arcEnvelope(
         }
     }
 
-    Float64 a1;
-    Float64 a2;
+    Float64 a1 = 0;
+    Float64 a2 = 0;
     azimuths(degrees ? lon1 * d2r : lon1, latitude1, degrees ? lon2 * d2r : lon2, latitude2, a1, a2);
 
     if (lat1 > lat2)
@@ -1266,14 +1172,12 @@ inline void arcEnvelope(
         if (lat1 + lat2 < 0)
         {
             const Float64 vertex_lat = degrees ? -vertex_lat_rad * r2d : -vertex_lat_rad;
-            if (lat1 > vertex_lat)
-                lat1 = vertex_lat;
+            lat1 = std::min(lat1, vertex_lat);
         }
         else
         {
             const Float64 vertex_lat = degrees ? vertex_lat_rad * r2d : vertex_lat_rad;
-            if (lat2 < vertex_lat)
-                lat2 = vertex_lat;
+            lat2 = std::max(lat2, vertex_lat);
         }
     }
 
@@ -1329,14 +1233,19 @@ inline int azimuthSide(Float64 azimuth, Float64 other)
 struct SphereBox
 {
     /// Degrees. Index 0 is the minimum, 1 is the maximum.
-    Float64 lon[2];
-    Float64 lat[2];
+    Float64 lon[2] = {0, 0};
+    Float64 lat[2] = {0, 0};
 
-    Float64 lon_rad[2];
-    Float64 lat_rad[2];
+    Float64 lon_rad[2] = {0, 0};
+    Float64 lat_rad[2] = {0, 0};
 
     Latitude latitudes[2];
     bool has_latitude[2] = {false, false};
+
+    /// The cosines and the sines of the longitudes, when they are needed.
+    Float64 cos_lon[2] = {1, 1};
+    Float64 sin_lon[2] = {0, 0};
+    bool has_longitude[2] = {false, false};
 
     SphereBox(const Box & box, bool mirrored)
     {
@@ -1360,6 +1269,17 @@ struct SphereBox
         }
         return latitudes[iy];
     }
+
+    /// Calculates the cosine and the sine of a longitude of the box (in radians): they are the same for both latitudes.
+    void prepareLongitude(int ix)
+    {
+        if (!has_longitude[ix])
+        {
+            cos_lon[ix] = std::cos(lon_rad[ix]);
+            sin_lon[ix] = std::sin(lon_rad[ix]);
+            has_longitude[ix] = true;
+        }
+    }
 };
 
 }
@@ -1370,7 +1290,7 @@ struct PointQuery<Cartesian>
 {
     explicit PointQuery(const Point & point_) : point(point_) {}
 
-    Float64 comparableDistanceToBox(const Box & box) const
+    [[nodiscard]] Float64 comparableDistanceToBox(const Box & box) const
     {
         return Detail::cartesianPointToBox(point, box);
     }
@@ -1384,7 +1304,7 @@ struct PointQuery<Spherical>
 {
     explicit PointQuery(const Point & point_) : point(point_.x, point_.y) {}
 
-    Float64 comparableDistanceToBox(const Box & box) const
+    [[nodiscard]] Float64 comparableDistanceToBox(const Box & box) const
     {
         return Detail::sphericalPointToBox(point.lon_rad, point.latitude.rad, &point.latitude, box);
     }
@@ -1408,7 +1328,7 @@ struct SegmentQuery<Cartesian>
         negative_slope = endpoints[0].x < endpoints[1].x && endpoints[0].y > endpoints[1].y;
     }
 
-    Float64 comparableDistanceToBox(const Box & box) const
+    [[nodiscard]] Float64 comparableDistanceToBox(const Box & box) const
     {
         /// A segment whose ends coincide within the tolerance is its first point.
         if (degenerate)
@@ -1443,7 +1363,7 @@ template <>
 struct SegmentQuery<Spherical>
 {
     SegmentQuery(const Point & p1, const Point & p2)
-        : degenerate(Detail::sphericalEquals(p1, p2))
+        : degenerate(PointEquals<Spherical>::apply(p1, p2))
     {
         if (degenerate)
         {
@@ -1541,7 +1461,7 @@ private:
             res.zero_length = Math::equals(res.length, 0.0);
             if (!res.zero_length)
             {
-                Float64 reverse;
+                Float64 reverse = 0;
                 Detail::azimuths(a.lon_rad, a.latitude, b.lon_rad, b.latitude, res.crs_ab, reverse);
                 res.crs_ba = reverse - Detail::pi;
             }
@@ -1574,8 +1494,8 @@ private:
     }
 
     /// The ends in the order in which the algorithm for a segment below a box takes them.
-    const Detail::SpherePoint & belowFirst() const { return endpoints[negative_slope ? 1 : 0]; }
-    const Detail::SpherePoint & belowSecond() const { return endpoints[negative_slope ? 0 : 1]; }
+    [[nodiscard]] const Detail::SpherePoint & belowFirst() const { return endpoints[negative_slope ? 1 : 0]; }
+    [[nodiscard]] const Detail::SpherePoint & belowSecond() const { return endpoints[negative_slope ? 0 : 1]; }
 
     const Below & getBelow()
     {
@@ -1585,12 +1505,12 @@ private:
             const Detail::SpherePoint & q2 = belowSecond();
 
             Float64 normalized_lon1 = q1.lon;
-            Detail::normalizeLongitude(normalized_lon1);
+            normalized_lon1 = Geo::Detail::normalizeLongitude(normalized_lon1);
             if (Detail::isPole(q1.lat))
                 normalized_lon1 = 0;
 
             Float64 normalized_lon2 = q2.lon;
-            Detail::normalizeLongitude(normalized_lon2);
+            normalized_lon2 = Geo::Detail::normalizeLongitude(normalized_lon2);
             if (Detail::isPole(q2.lat))
                 normalized_lon2 = 0;
 
@@ -1606,10 +1526,10 @@ private:
                     std::swap(below.lat1, below.lat2);
                 }
 
-                Float64 lon_min;
-                Float64 lat_min;
-                Float64 lon_max;
-                Float64 lat_max;
+                Float64 lon_min = 0;
+                Float64 lat_min = 0;
+                Float64 lon_max = 0;
+                Float64 lat_max = 0;
                 Detail::arcEnvelope<false>(
                     below.lon1, below.lat1.rad, below.lat1, below.lon2, below.lat2.rad, below.lat2, lon_min, lat_min, lon_max, lat_max);
                 below.envelope_lon_min = lon_min / Detail::d2r;
@@ -1623,10 +1543,10 @@ private:
 
             /// The vertex for a box that the check rejects early.
             {
-                Float64 lon_min;
-                Float64 lat_min;
-                Float64 lon_max;
-                Float64 lat_max;
+                Float64 lon_min = 0;
+                Float64 lat_min = 0;
+                Float64 lon_max = 0;
+                Float64 lat_max = 0;
                 Detail::arcEnvelope<true>(
                     normalized_lon1, q1.lat, q1.latitude, normalized_lon2, q2.lat, q2.latitude, lon_min, lat_min, lon_max, lat_max);
 
@@ -1672,10 +1592,10 @@ private:
         SegmentQuery & query;
         Detail::SphereBox box;
 
-        Float64 x(int i) const { return query.endpoints[i].lon; }
-        Float64 y(int i) const { return query.endpoints[i].lat; }
-        Float64 boxX(int ix) const { return box.lon[ix]; }
-        Float64 boxY(int iy) const { return box.lat[iy]; }
+        [[nodiscard]] Float64 x(int i) const { return query.endpoints[i].lon; }
+        [[nodiscard]] Float64 y(int i) const { return query.endpoints[i].lat; }
+        [[nodiscard]] Float64 boxX(int ix) const { return box.lon[ix]; }
+        [[nodiscard]] Float64 boxY(int iy) const { return box.lat[iy]; }
 
         Float64 cornerToSegment(int ix, int iy, int first_index)
         {
@@ -1712,7 +1632,7 @@ private:
             return Detail::pointToMeridianArc(p.lon_rad, p.latitude, box.lon_rad[ix], from, to);
         }
 
-        Float64 vertical(int i, int iy) const
+        [[nodiscard]] Float64 vertical(int i, int iy) const
         {
             return Detail::meridian(std::fabs(query.endpoints[i].latitude.rad - box.lat_rad[iy]));
         }
@@ -1721,9 +1641,9 @@ private:
         {
             const Normal & n = query.getNormal();
             const Detail::Latitude & lat = box.latitude(iy);
-            const Float64 lon = box.lon_rad[ix];
+            box.prepareLongitude(ix);
 
-            const Float64 dist = n.x * lat.cos * std::cos(lon) + n.y * lat.cos * std::sin(lon) + n.z * lat.sin;
+            const Float64 dist = n.x * lat.cos * box.cos_lon[ix] + n.y * lat.cos * box.sin_lon[ix] + n.z * lat.sin;
             return Math::equals(dist, 0.0) ? 0 : (dist > 0 ? 1 : -1);
         }
 
@@ -1853,15 +1773,15 @@ private:
 }
 
 
-/** Whether two segments have a common point, and whether a point lies on a segment.
+/** Whether two segments have a common point.
   *
-  * The answers reproduce `boost::geometry::intersects(segment, segment)` and `!boost::geometry::disjoint(point, segment)`
+  * The answers reproduce `boost::geometry::intersects(segment, segment)`
   * of Boost.Geometry with the default strategies, including every decision that is made with a tolerance
   * (nearly touching, nearly collinear and nearly degenerate segments), so they are not always what exact arithmetic
   * would give, and they depend on the order of the segments and of the endpoints of a segment.
   *
   * The distance between two segments is zero if and only if `segmentsIntersect` is true, so every bit of the distance
-  * between lines and polygons depends on these predicates.
+  * between lines and polygons depends on this predicate.
   */
 namespace SegmentIntersects
 {
@@ -1869,10 +1789,6 @@ namespace SegmentIntersects
 /// The segments from `a1` to `a2` and from `b1` to `b2` have a common point.
 template <typename CS>
 bool segmentsIntersect(const Point & a1, const Point & a2, const Point & b1, const Point & b2);
-
-/// `point` lies on the segment from `s1` to `s2`.
-template <typename CS>
-bool pointIntersectsSegment(const Point & point, const Point & s1, const Point & s2);
 
 
 /// The position of the coordinate `c` on a line relative to the interval that goes from `from` to `to`:
@@ -1977,7 +1893,7 @@ inline bool segmentsIntersect<Cartesian>(const Point & a1, const Point & a2, con
     }
 
     /// Collinear segments are compared by the coordinate along which they are longer.
-    bool use_x;
+    bool use_x = false;
     if (a_is_point)
         use_x = std::fabs(dx_b) >= std::fabs(dy_b);
     else if (b_is_point)
@@ -2024,8 +1940,10 @@ inline bool segmentsIntersect<Cartesian>(const Point & a1, const Point & a2, con
 /// the factor below is not less than `max(|lo_b|, |hi_a|, 1)`, and the multiplication by `eps` is exact.
 inline bool rangesCanIntersect(Float64 min_a, Float64 max_a, Float64 min_b, Float64 max_b)
 {
-    const Float64 factor = std::max(
-        std::max(std::max(std::max(std::fabs(min_a), std::fabs(max_a)), std::fabs(min_b)), std::fabs(max_b)), 1.0);
+    Float64 factor = std::max(std::fabs(min_a), std::fabs(max_a));
+    factor = std::max(factor, std::fabs(min_b));
+    factor = std::max(factor, std::fabs(max_b));
+    factor = std::max(factor, 1.0);
     const Float64 tolerance = std::numeric_limits<Float64>::epsilon() * factor;
     return min_b - max_a <= tolerance && min_a - max_b <= tolerance;
 }
@@ -2038,33 +1956,6 @@ inline bool boxesCanIntersect(const Box & a, const Box & b)
     return rangesCanIntersect(a.min_corner.x, a.max_corner.x, b.min_corner.x, b.max_corner.x)
         && rangesCanIntersect(a.min_corner.y, a.max_corner.y, b.min_corner.y, b.max_corner.y);
 }
-
-template <>
-inline bool pointIntersectsSegment<Cartesian>(const Point & point, const Point & s1, const Point & s2)
-{
-    /// This is one step of the winding number algorithm for a point in a polygon, which reports that the point
-    /// touches the segment. The roles of the coordinates are different: `x` is compared with a tolerance
-    /// to choose the case, and the decision is made by `y` or by the side.
-    const bool eq1 = Math::equals(s1.x, point.x);
-    const bool eq2 = Math::equals(s2.x, point.x);
-
-    /// A vertical segment (within the tolerance): the comparison of `y` is exact.
-    if (eq1 && eq2)
-        return (s1.y <= point.y && s2.y >= point.y) || (s2.y <= point.y && s1.y >= point.y);
-
-    /// The point is above or below an endpoint: it must be that endpoint.
-    if (eq1)
-        return Math::equals(point.y, s1.y);
-    if (eq2)
-        return Math::equals(point.y, s2.y);
-
-    /// Strictly between the endpoints by `x`: it must be on the line.
-    if ((s1.x < point.x && s2.x > point.x) || (s2.x < point.x && s1.x > point.x))
-        return Side<Cartesian>::apply(s1, s2, point) == 0;
-
-    return false;
-}
-
 
 /// Spherical coordinates: the unit sphere, the longitude `x` and the latitude `y` in degrees.
 
@@ -2086,43 +1977,25 @@ inline Vector3 cross(const Vector3 & a, const Vector3 & b)
     return Vector3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
 
-inline constexpr Float64 degrees_to_radians = std::numbers::pi / 180.0;
-
 /// The point of the unit sphere as a vector. The longitude and the latitude are used as they are, without normalization.
-inline Vector3 toVector(const Point & point)
+/// `cos_lat` and `sin_lat` are of the latitude in radians (of the degrees multiplied by `degrees_to_radians`).
+inline Vector3 toVector(const Point & point, Float64 cos_lat, Float64 sin_lat)
 {
     const Float64 lon = point.x * degrees_to_radians;
+    return Vector3{cos_lat * std::cos(lon), cos_lat * std::sin(lon), sin_lat};
+}
+
+inline Vector3 toVector(const Point & point)
+{
     const Float64 lat = point.y * degrees_to_radians;
-    const Float64 cos_lat = std::cos(lat);
-    return Vector3{cos_lat * std::cos(lon), cos_lat * std::sin(lon), std::sin(lat)};
+    return toVector(point, std::cos(lat), std::sin(lat));
 }
 
 /// The form in which points on the sphere are compared: the longitude is brought to (-180, 180],
 /// and it is 0 at the poles. The latitude is not changed.
 inline Point normalizeForComparison(const Point & point)
 {
-    /// The antimeridian is recognized with the tolerance of the single precision.
-    constexpr Float64 tolerance = static_cast<Float64>(std::numeric_limits<float>::epsilon());
-
-    Float64 lon = point.x;
-    if (std::fabs(std::fabs(lon) - 180.0) <= tolerance)
-        lon = 180.0;
-    else if (lon > 180.0)
-    {
-        lon = std::fmod(lon + 180.0, 360.0) - 180.0;
-        if (std::fabs(lon + 180.0) <= tolerance)
-            lon = 180.0;
-    }
-    else if (lon < -180.0)
-    {
-        /// The result can be close to -180 here: it is left as is.
-        lon = std::fmod(lon - 180.0, 360.0) + 180.0;
-    }
-
-    if (Math::equals(std::fabs(point.y), 90.0))
-        lon = 0.0;
-
-    return Point(lon, point.y);
+    return Point(PointEquals<Spherical>::comparableLongitude(point), point.y);
 }
 
 /// The points, already in the form of `normalizeForComparison`, coincide.
@@ -2133,19 +2006,29 @@ inline bool normalizedPointsEqual(const Point & a, const Point & b)
 
 /// What `segmentsIntersect` needs to know about an endpoint of a segment. It depends on the point only,
 /// so it can be calculated once for a vertex and used for both segments that meet in it.
+/// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init): see the default constructor.
 struct SphericalPoint
 {
     Point normalized;
     Vector3 vector;
 
-    SphericalPoint() = default;
+    /// The vector is not valid until the object is assigned. Every element of a search contains such objects, also when
+    /// nothing is tested for intersection, and writing zeros to them first is measurable for small geometries.
+    SphericalPoint() = default; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init): assigned before it is read; zeros would be written for nothing.
     explicit SphericalPoint(const Point & point) : normalized(normalizeForComparison(point)), vector(toVector(point)) {}
+
+    /// With the cosine and the sine of the latitude in radians, if they are calculated already.
+    SphericalPoint(const Point & point, Float64 cos_lat, Float64 sin_lat)
+        : normalized(normalizeForComparison(point)), vector(toVector(point, cos_lat, sin_lat))
+    {
+    }
 };
 
 /// What `segmentsIntersect` needs to know about one segment. It depends on the segment only,
 /// so it can be calculated once and used for every pair with this segment: the result is the same
 /// as of `segmentsIntersect<Spherical>` with the four points, which makes these structures itself.
 /// The direction matters: the segment from the second point to the first one is another `SphericalSegment`.
+/// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init): see the default constructor.
 struct SphericalSegment
 {
     /// The members that `decideBySides` reads go first: most pairs of segments need nothing else.
@@ -2174,7 +2057,8 @@ struct SphericalSegment
     Point normalized1;
     Point normalized2;
 
-    SphericalSegment() = default;
+    /// The vectors are not valid until the object is assigned, for the same reason as in `SphericalPoint`.
+    SphericalSegment() = default; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init): assigned before it is read; zeros would be written for nothing.
 
     SphericalSegment(const SphericalPoint & p1, const SphericalPoint & p2) : SphericalSegment(p1, p2, true) {}
 
@@ -2445,16 +2329,16 @@ inline bool decideByPlanes(const SphericalSegment & a, const SphericalSegment & 
 
     /// A point and a segment: when the endpoints of the degenerate segment have different coordinates, both are tried.
     const bool check_other_end = a.degenerate != a.equal_endpoints || b.degenerate != b.equal_endpoints;
-    Float64 dist;
+    Float64 dist = 0;
     if (a.is_point)
         return collinearPosition(b, a.normalized1, a.vector1, dist, check_other_end ? &a.vector2 : nullptr);
     if (b.is_point)
         return collinearPosition(a, b.normalized1, b.vector1, dist, check_other_end ? &b.vector2 : nullptr);
 
-    Float64 dist_a1_b1;
-    Float64 dist_a1_b2;
-    Float64 dist_b1_a1;
-    Float64 dist_b1_a2;
+    Float64 dist_a1_b1 = 0;
+    Float64 dist_a1_b2 = 0;
+    Float64 dist_b1_a1 = 0;
+    Float64 dist_b1_a2 = 0;
     collinearPosition(a, b.normalized1, b.vector1, dist_a1_b1);
     collinearPosition(a, b.normalized2, b.vector2, dist_a1_b2);
     collinearPosition(b, a.normalized1, a.vector1, dist_b1_a1);
@@ -2481,7 +2365,7 @@ inline bool decideByPlanes(const SphericalSegment & a, const SphericalSegment & 
 inline bool segmentsIntersect(const SphericalSegment & a, const SphericalSegment & b)
 {
     Sides sides;
-    bool result;
+    bool result = false;
     if (decideBySides(a, b, sides, result))
         return result;
     return decideByPlanes(a, b, sides);
@@ -2495,756 +2379,13 @@ inline bool segmentsIntersect<Spherical>(const Point & a1, const Point & a2, con
     SphericalSegment b(SphericalPoint(b1), SphericalPoint(b2), false);
 
     Sides sides;
-    bool result;
+    bool result = false;
     if (decideBySides(a, b, sides, result))
         return result;
 
     a.calculatePlane();
     b.calculatePlane();
     return decideByPlanes(a, b, sides);
-}
-
-
-/// The longitude in degrees brought to (-180, 180]; the antimeridian is recognized with the usual tolerance.
-inline Float64 normalizeLongitude(Float64 lon)
-{
-    if (Math::equals(std::fabs(lon), 180.0))
-        return 180.0;
-
-    if (lon > 180.0)
-    {
-        lon = std::fmod(lon + 180.0, 360.0) - 180.0;
-        if (Math::equals(lon, -180.0))
-            lon = 180.0;
-    }
-    else if (lon < -180.0)
-        lon = std::fmod(lon - 180.0, 360.0) + 180.0;
-
-    return lon;
-}
-
-/// The difference of the longitudes, from `from` to `to`, in (-180, 180].
-inline Float64 longitudeDistance(Float64 from, Float64 to)
-{
-    return normalizeLongitude(to - from);
-}
-
-inline bool longitudesEqual(Float64 lon1, Float64 lon2)
-{
-    return Math::equals(longitudeDistance(lon1, lon2), 0.0);
-}
-
-/// 1 if `p` is on the left of the great circle from `p1` to `p2`, -1 if it is on the right, 0 if it is on the circle.
-/// This is the side that the point in polygon algorithm uses. It is the same value as `sideValue` in exact arithmetic,
-/// but the operations are in another order, so the results differ for points near the circle.
-inline int sideOfGreatCircle(const Point & p1, const Point & p2, const Point & p)
-{
-    const Float64 lambda1 = p1.x * degrees_to_radians;
-    const Float64 delta1 = p1.y * degrees_to_radians;
-    const Float64 lambda2 = p2.x * degrees_to_radians;
-    const Float64 delta2 = p2.y * degrees_to_radians;
-    const Float64 lambda = p.x * degrees_to_radians;
-    const Float64 delta = p.y * degrees_to_radians;
-
-    const Float64 cos_delta1 = std::cos(delta1);
-    const Float64 c1x = cos_delta1 * std::cos(lambda1);
-    const Float64 c1y = cos_delta1 * std::sin(lambda1);
-    const Float64 c1z = std::sin(delta1);
-
-    const Float64 cos_delta2 = std::cos(delta2);
-    const Float64 c2x = cos_delta2 * std::cos(lambda2);
-    const Float64 c2y = cos_delta2 * std::sin(lambda2);
-    const Float64 c2z = std::sin(delta2);
-
-    const Float64 cos_delta = std::cos(delta);
-
-    const Float64 dist
-        = (c1y * c2z - c1z * c2y) * cos_delta * std::cos(lambda)
-        + (c1z * c2x - c1x * c2z) * cos_delta * std::sin(lambda)
-        + (c1x * c2y - c1y * c2x) * std::sin(delta);
-
-    return Math::equals(dist, 0.0) ? 0 : (dist > 0 ? 1 : -1);
-}
-
-template <>
-inline bool pointIntersectsSegment<Spherical>(const Point & point, const Point & s1, const Point & s2)
-{
-    /// This is one step of the winding number algorithm for a point in a polygon on the sphere, which reports
-    /// that the point touches the segment. The segment is classified by the longitudes of its endpoints
-    /// relative to the longitude of the point and to the opposite longitude; only if the point is strictly
-    /// between them by the longitude, the side relative to the great circle decides.
-
-    const Float64 p_lon = point.x;
-    const Float64 p_lat = point.y;
-    const Float64 s1_lon = s1.x;
-    const Float64 s1_lat = s1.y;
-    const Float64 s2_lon = s2.x;
-    const Float64 s2_lat = s2.y;
-
-    const bool eq1_strict = longitudesEqual(s1_lon, p_lon);
-    const bool eq2_strict = longitudesEqual(s2_lon, p_lon);
-    bool eq1_anti = false;
-    bool eq2_anti = false;
-
-    const Float64 anti_p_lon = p_lon + (p_lon <= 0 ? 180.0 : -180.0);
-
-    bool eq1 = eq1_strict || (eq1_anti = longitudesEqual(s1_lon, anti_p_lon));
-    bool eq2 = eq2_strict || (eq2_anti = longitudesEqual(s2_lon, anti_p_lon));
-
-    /// The longitudes of the endpoints differ by 180 degrees: the segment goes through a pole.
-    const bool s_antipodal = Math::equals(longitudeDistance(s1_lon, s2_lon), 180.0);
-    if (s_antipodal)
-    {
-        eq1 = eq2 = eq1 || eq2;
-        if (Math::equals(std::fabs(p_lat), 90.0))
-            eq1 = eq2 = true;
-    }
-
-    /// Whether the search continues with the general case after the special cases below.
-    bool general_case = true;
-
-    /// A segment from a pole along the meridian of the point. Here the comparison of the longitudes is exact,
-    /// and the endpoint that is not a pole is not on the segment.
-    bool from_pole_checked = false;
-    if (longitudeDistance(s2_lon, p_lon) == 0)
-    {
-        const bool s1_north = Math::equals(s1_lat, 90.0);
-        const bool s1_south = Math::equals(s1_lat, -90.0);
-        if (s1_north || s1_south)
-        {
-            if (s1_south ? s2_lat > p_lat : s2_lat < p_lat)
-                return true;
-            from_pole_checked = true;
-        }
-    }
-    if (!from_pole_checked && longitudeDistance(s1_lon, p_lon) == 0)
-    {
-        const bool s2_north = Math::equals(s2_lat, 90.0);
-        const bool s2_south = Math::equals(s2_lat, -90.0);
-        if (s2_north || s2_south)
-        {
-            if (s2_south ? s1_lat > p_lat : s1_lat < p_lat)
-                return true;
-            from_pole_checked = true;
-        }
-    }
-
-    /// A segment along the meridian of the point or along the opposite meridian.
-    if (!from_pole_checked && eq1 && eq2)
-    {
-        if (!s_antipodal)
-        {
-            /// The comparison of the latitudes is exact. A segment on the opposite meridian does not contain the point.
-            return ((s1_lat <= p_lat && s2_lat >= p_lat) || (s2_lat <= p_lat && s1_lat >= p_lat)) && (!eq1_anti || !eq2_anti);
-        }
-
-        if (180.0 - s1_lat - s2_lat <= 180.0)
-        {
-            /// Through the north pole.
-            if ((eq1_strict && s1_lat <= p_lat) || (eq2_strict && s2_lat <= p_lat) || Math::equals(p_lat, 90.0))
-                return true;
-            general_case = !eq1_strict && !eq2_strict && Math::equals(p_lat, -90.0);
-        }
-        else
-        {
-            /// Through the south pole.
-            if ((eq1_strict && s1_lat >= p_lat) || (eq2_strict && s2_lat >= p_lat) || Math::equals(p_lat, -90.0))
-                return true;
-            general_case = !eq1_strict && !eq2_strict && Math::equals(p_lat, 90.0);
-        }
-    }
-
-    if (!general_case)
-        return false;
-
-    const bool s1_is_pole = Math::equals(std::fabs(s1_lat), 90.0);
-    const bool s2_is_pole = Math::equals(std::fabs(s2_lat), 90.0);
-    if (s1_is_pole && s2_is_pole)
-        return false;
-
-    /// A segment through a pole that got here does not contain the point: the point is on one side of it.
-    if (s_antipodal)
-        return false;
-
-    /// The longitude of a pole is replaced by an arbitrary one that differs from the longitude of the point.
-    const Float64 s1_lon_fixed = s1_is_pole ? (p_lon != 0 ? 0.0 : 1.0) : s1_lon;
-    const Float64 s2_lon_fixed = s2_is_pole ? (p_lon != 0 ? 0.0 : 1.0) : s2_lon;
-
-    const Float64 s1_p = longitudeDistance(s1_lon_fixed, p_lon);
-    const Float64 s1_s2 = longitudeDistance(s1_lon_fixed, s2_lon_fixed);
-
-    if (eq1 || eq2)
-    {
-        /// The point is on the meridian of an endpoint (or on the opposite one, then it is not on the segment):
-        /// it must be that endpoint by the latitude, or it must be on the parallel through it,
-        /// which is represented by one degree of a great circle to the east or to the west.
-        if (longitudesEqual(p_lon + 180.0, eq1 ? s1_lon_fixed : s2_lon_fixed))
-            return false;
-
-        const Point & endpoint = eq1 ? s1 : s2;
-        if (Math::equals(p_lat, endpoint.y))
-            return true;
-
-        const Float64 shifted_lon = normalizeLongitude(s1_s2 < 0 ? endpoint.x - 1.0 : endpoint.x + 1.0);
-        return sideOfGreatCircle(endpoint, Point(shifted_lon, endpoint.y), point) == 0;
-    }
-
-    /// Strictly between the endpoints by the longitude: it must be on the great circle.
-    if (Math::sign(s1_p) == Math::sign(s1_s2) && std::fabs(s1_p) < std::fabs(s1_s2))
-        return sideOfGreatCircle(s1, s2, point) == 0;
-
-    return false;
-}
-
-}
-
-
-/** The position of a point relative to a ring, a polygon or a multi-polygon:
-  * 1 if the point is inside, 0 if it is on the boundary, -1 if it is outside.
-  *
-  * The answers reproduce `boost::geometry::detail::within::point_in_geometry` with the default strategies
-  * (`cartesian_winding` and `spherical_winding`) for every input, including the points that are on the boundary
-  * or near it only within a tolerance, and including invalid geometries (self-intersecting rings, holes outside
-  * of the exterior ring, overlapping polygons), for which the answer is not a geometric fact but
-  * the outcome of the procedure below.
-  *
-  * The procedure is the winding rule. The segments of a ring are visited in order. A segment matters
-  * if the vertical line through the point (the meridian of the point on the sphere) passes through it;
-  * then the point is on the left of the segment, on the right of it, or on the segment itself.
-  * A segment that passes the point on the appropriate side winds around it: it adds 2 or -2 to a counter
-  * depending on its direction (1 or -1 if the segment only starts or ends on the vertical line: the adjacent segment
-  * adds the other half or takes it back). The point is outside if the counter is zero in the end.
-  *
-  * Rings are expected to be closed (the last point repeats the first one): the segments are the pairs of
-  * consecutive points, and no segment is added between the last and the first point.
-  * In the plane the orientation of a ring does not matter. On the sphere it matters for a ring that goes
-  * around the globe: if it goes to the west, the points to the north of it are inside (it is a ring around
-  * the north pole), and if it goes to the east, the points to the south of it are.
-  */
-namespace PointInAreal
-{
-
-/// A closed ring with fewer points has neither an interior nor a boundary: every point is outside of it.
-inline constexpr size_t min_ring_size = 4;
-
-/// The state of the winding rule for one point and one ring:
-///     Winding<CS> winding(point);
-///     Vertex vertex(ring_point): what is known about a point of the ring relative to the point;
-///         it is calculated once, although a point of the ring is an end of two segments;
-///     bool apply(s1, s2): takes the segment into account; false if the point is on the segment,
-///         then the point is on the boundary of the ring, whatever the other segments are;
-///     int result(): 1 or -1, if no segment contains the point.
-template <typename CS>
-struct Winding;
-
-
-template <>
-struct Winding<Cartesian>
-{
-    struct Vertex
-    {
-        Point point;
-        /// Where it is relative to the vertical line through the point: -1 on the left, 1 on the right,
-        /// 0 on the line, within the tolerance. Where the coordinates are not equal within the tolerance,
-        /// they are compared exactly.
-        int relation = 0;
-    };
-
-    explicit Winding(const Point & point_)
-        : point(point_)
-        , far_x(2 * std::numeric_limits<Float64>::epsilon() * std::max(std::fabs(point_.x), 1.0))
-    {
-    }
-
-    Vertex vertex(const Point & ring_point) const
-    {
-        /// The tolerance of the comparison is the machine epsilon multiplied by the largest of the two magnitudes and of 1.
-        /// A difference above `far_x` is above this tolerance whatever the magnitude of the point of the ring is
-        /// (if that magnitude is the largest one, it is so because of the difference itself), so most points of a ring
-        /// are classified without the comparison with a tolerance.
-        if (std::fabs(ring_point.x - point.x) > far_x || !Math::equals(ring_point.x, point.x))
-            return Vertex{ring_point, ring_point.x > point.x ? 1 : -1};
-        return Vertex{ring_point, 0};
-    }
-
-    bool apply(const Vertex & s1, const Vertex & s2)
-    {
-        const Float64 py = point.y;
-
-        if (s1.relation == s2.relation)
-        {
-            /// The segment is on one side of the vertical line through the point.
-            if (s1.relation != 0)
-                return true;
-
-            /// A segment along the vertical line through the point does not wind around the point.
-            /// The point is on it if its `y` is between the ends: while `x` is compared with a tolerance,
-            /// `y` is compared exactly here.
-            const Float64 s1y = s1.point.y;
-            const Float64 s2y = s2.point.y;
-            return !((s1y <= py && s2y >= py) || (s2y <= py && s1y >= py));
-        }
-
-        /// How the segment passes the vertical line through the point: 2 from left to right, -2 from right to left,
-        /// 1 and -1 if it only starts or ends on the line.
-        int crossing;
-        int side;
-        if (s1.relation == 0 || s2.relation == 0)
-        {
-            crossing = s1.relation == 0 ? s2.relation : -s1.relation;
-
-            /// The end of the segment is above or below the point. The side of the point is taken from that
-            /// instead of the side of the line through the segment: for a nearly vertical segment whose end is
-            /// equal to the `x` of the point only within the tolerance, the line can pass on the other side of the point.
-            const Float64 end_y = s1.relation == 0 ? s1.point.y : s2.point.y;
-            side = Math::equals(py, end_y) ? 0 : (py < end_y ? -crossing : crossing);
-        }
-        else
-        {
-            crossing = 2 * s2.relation;
-            side = Side<Cartesian>::apply(s1.point, s2.point, point);
-        }
-
-        if (side == 0)
-            return false;
-
-        /// The segment goes to the right and the point is on its left, or the segment goes to the left
-        /// and the point is on its right.
-        if (side * crossing > 0)
-            count += crossing;
-        return true;
-    }
-
-    int result() const
-    {
-        return count == 0 ? -1 : 1;
-    }
-
-private:
-    const Point point;
-    /// See `vertex`.
-    const Float64 far_x;
-    int count = 0;
-};
-
-
-/// Longitudes and latitudes are in degrees. All comparisons of longitudes are made in degrees with the same operations
-/// as in Boost.Geometry; only the side of a point relative to a great circle is calculated from radians.
-/// The usual cases are decided by shortcuts that give the same values as the full calculations.
-
-/// The same as `Math::equals(value, 0.0)`: the tolerance of a comparison with zero is the machine epsilon itself
-/// (a larger value differs from zero by more than the epsilon multiplied by it).
-inline bool equalsZero(Float64 value)
-{
-    return std::fabs(value) <= std::numeric_limits<Float64>::epsilon();
-}
-
-/// Brings a longitude, or a difference of longitudes, to (-180, 180].
-/// A value equal to -180 or 180 within the tolerance becomes exactly 180.
-inline Float64 normalizeLongitude(Float64 longitude)
-{
-    const Float64 abs_longitude = std::fabs(longitude);
-
-    /// The usual case: such a value is neither outside of the range nor near its ends.
-    if (abs_longitude < 179.0)
-        return longitude;
-
-    /// A value that is farther from the ends of the range is not equal to them within the tolerance.
-    if (abs_longitude <= 181.0 && Math::equals(abs_longitude, 180.0))
-        return 180.0;
-
-    if (longitude > 180.0)
-    {
-        /// The remainder `fmod(x, 360)` of `x` in [360, 720) is `x - 360`, and this subtraction is exact:
-        /// the library function is needed only for values that are more than a turn away.
-        const Float64 shifted = longitude + 180.0;
-        longitude = (shifted < 720.0 ? shifted - 360.0 : std::fmod(shifted, 360.0)) - 180.0;
-        if (longitude < -179.0 && Math::equals(longitude, -180.0))
-            return 180.0;
-        return longitude;
-    }
-
-    if (longitude < -180.0)
-    {
-        /// Likewise. The remainder of -360 is -0 while the sum is +0, which makes no difference after the addition of 180.
-        const Float64 shifted = longitude - 180.0;
-        return (shifted > -720.0 ? shifted + 360.0 : std::fmod(shifted, 360.0)) + 180.0;
-    }
-
-    return longitude;
-}
-
-/// How far to the east the second longitude is from the first one, in (-180, 180].
-inline Float64 longitudeDistanceSigned(Float64 longitude1, Float64 longitude2)
-{
-    return normalizeLongitude(longitude2 - longitude1);
-}
-
-inline bool longitudesEqual(Float64 longitude1, Float64 longitude2)
-{
-    return equalsZero(longitudeDistanceSigned(longitude1, longitude2));
-}
-
-
-/// On which side of the great circle through two points of a ring the point is: 1 on the left, -1 on the right,
-/// 0 on the great circle (the "spherical side formula": the sign of the triple product of the three unit vectors).
-/// The point is the same for all segments of a ring, so its part of the formula is calculated once,
-/// and only when the first segment needs it: most segments of a ring do not.
-struct SphericalSideOfPoint
-{
-    explicit SphericalSideOfPoint(const Point & point_) : point(point_) {}
-
-    int apply(Float64 lon1, Float64 lat1, Float64 lon2, Float64 lat2)
-    {
-        const Float64 delta1 = lat1 * degrees_to_radians;
-        const Float64 delta2 = lat2 * degrees_to_radians;
-        return apply(lon1, std::cos(delta1), std::sin(delta1), lon2, std::cos(delta2), std::sin(delta2));
-    }
-
-    /// The same for two points of the same latitude.
-    int applyOnParallel(Float64 lon1, Float64 lon2, Float64 lat)
-    {
-        const Float64 delta12 = lat * degrees_to_radians;
-        const Float64 cos_delta12 = std::cos(delta12);
-        const Float64 sin_delta12 = std::sin(delta12);
-        return apply(lon1, cos_delta12, sin_delta12, lon2, cos_delta12, sin_delta12);
-    }
-
-private:
-    /// The value is rounded in this division and in every conversion below in the same way as in Boost.Geometry.
-    static constexpr Float64 degrees_to_radians = std::numbers::pi / 180.0;
-
-    const Point point;
-    bool prepared = false;
-    Float64 cos_delta = 0;
-    Float64 sin_delta = 0;
-    Float64 cos_lambda = 0;
-    Float64 sin_lambda = 0;
-
-    int apply(Float64 lon1, Float64 cos_delta1, Float64 sin_delta1, Float64 lon2, Float64 cos_delta2, Float64 sin_delta2)
-    {
-        const Float64 lambda1 = lon1 * degrees_to_radians;
-        const Float64 lambda2 = lon2 * degrees_to_radians;
-
-        const Float64 c1x = cos_delta1 * std::cos(lambda1);
-        const Float64 c1y = cos_delta1 * std::sin(lambda1);
-        const Float64 c1z = sin_delta1;
-
-        const Float64 c2x = cos_delta2 * std::cos(lambda2);
-        const Float64 c2y = cos_delta2 * std::sin(lambda2);
-        const Float64 c2z = sin_delta2;
-
-        if (!prepared)
-        {
-            const Float64 lambda = point.x * degrees_to_radians;
-            const Float64 delta = point.y * degrees_to_radians;
-            cos_delta = std::cos(delta);
-            sin_delta = std::sin(delta);
-            cos_lambda = std::cos(lambda);
-            sin_lambda = std::sin(lambda);
-            prepared = true;
-        }
-
-        /// The order of the operations matters for the last bits, and the last bits decide near the great circle.
-        const Float64 dist
-            = (c1y * c2z - c1z * c2y) * cos_delta * cos_lambda
-            + (c1z * c2x - c1x * c2z) * cos_delta * sin_lambda
-            + (c1x * c2y - c1y * c2x) * sin_delta;
-
-        return equalsZero(dist) ? 0 : (dist > 0 ? 1 : -1);
-    }
-};
-
-
-template <>
-struct Winding<Spherical>
-{
-    struct Vertex
-    {
-        Float64 lon = 0;
-        Float64 lat = 0;
-        /// How far to the east the point is from the vertex, in (-180, 180].
-        Float64 lon_to_point = 0;
-        /// It is on the meridian of the point, within the tolerance.
-        bool on_meridian = false;
-        /// It is not, but it is on the opposite meridian, within the tolerance.
-        bool on_anti_meridian = false;
-        /// It is a pole, within the tolerance; then its longitude means nothing.
-        bool north = false;
-        bool south = false;
-
-        bool isPole() const { return north || south; }
-    };
-
-    explicit Winding(const Point & point_)
-        : p_lon(point_.x)
-        , p_lat(point_.y)
-        , anti_p_lon(point_.x + (point_.x <= 0 ? 180.0 : -180.0))
-        , side_of_point(point_)
-    {
-    }
-
-    Vertex vertex(const Point & ring_point) const
-    {
-        Vertex res;
-        res.lon = ring_point.x;
-        res.lat = ring_point.y;
-        res.lon_to_point = longitudeDistanceSigned(res.lon, p_lon);
-        res.on_meridian = equalsZero(res.lon_to_point);
-        res.on_anti_meridian = !res.on_meridian && longitudesEqual(res.lon, anti_p_lon);
-        /// Only a latitude near 90 or -90 can be equal to it within the tolerance.
-        if (std::fabs(res.lat) >= 89.0)
-        {
-            res.north = Math::equals(res.lat, 90.0);
-            res.south = Math::equals(res.lat, -90.0);
-        }
-        return res;
-    }
-
-    bool apply(const Vertex & s1, const Vertex & s2)
-    {
-        /// The ends of the segment are on the great circle of the meridian of the point.
-        bool eq1 = s1.on_meridian || s1.on_anti_meridian;
-        bool eq2 = s2.on_meridian || s2.on_anti_meridian;
-
-        /// A segment between opposite meridians goes through a pole, so it is a part of both meridians
-        /// and has no direction to the east or to the west.
-        const Float64 s_lon_diff = longitudeDistanceSigned(s1.lon, s2.lon);
-        const bool s_antipodal = s_lon_diff > 179.0 && Math::equals(s_lon_diff, 180.0);
-        if (s_antipodal)
-        {
-            eq1 = eq2 = eq1 || eq2;
-            if (Math::equals(std::fabs(p_lat), 90.0))
-                eq1 = eq2 = true;
-        }
-
-        /// A segment along the great circle of the meridian of the point does not wind around the point:
-        /// it either contains the point or does not matter. There are exceptions, which fall through to counting.
-
-        if (s2.lon_to_point == 0 && s1.isPole())
-        {
-            /// A segment from a pole along the meridian of the point (exactly that meridian: no tolerance here).
-            /// The latitudes are compared strictly, so the other end of the segment is not on the segment for this check.
-            if (s1.south ? s2.lat > p_lat : s2.lat < p_lat)
-                return false;
-        }
-        else if (s1.lon_to_point == 0 && s2.isPole())
-        {
-            if (s2.south ? s1.lat > p_lat : s1.lat < p_lat)
-                return false;
-        }
-        else if (eq1 && eq2)
-        {
-            if (!s_antipodal)
-            {
-                /// A segment of a meridian. If it is on the opposite meridian, the point is not on it.
-                if (((s1.lat <= p_lat && s2.lat >= p_lat) || (s2.lat <= p_lat && s1.lat >= p_lat))
-                    && (!s1.on_anti_meridian || !s2.on_anti_meridian))
-                    return false;
-                return true;
-            }
-
-            /// Through which pole does the segment go: by the shorter way.
-            if (180.0 - s1.lat - s2.lat <= 180.0)
-            {
-                if ((s1.on_meridian && s1.lat <= p_lat) || (s2.on_meridian && s2.lat <= p_lat) || Math::equals(p_lat, 90.0))
-                    return false;
-                /// The opposite pole is counted as a point on a side of the segment.
-                if (s1.on_meridian || s2.on_meridian || !Math::equals(p_lat, -90.0))
-                    return true;
-            }
-            else
-            {
-                if ((s1.on_meridian && s1.lat >= p_lat) || (s2.on_meridian && s2.lat >= p_lat) || Math::equals(p_lat, -90.0))
-                    return false;
-                if (s1.on_meridian || s2.on_meridian || !Math::equals(p_lat, 90.0))
-                    return true;
-            }
-        }
-
-        /// How the segment passes the meridian of the point, as in the plane: 2 to the east, -2 to the west,
-        /// 1 and -1 if it starts or ends on the meridian, 0 if it does not reach it.
-        /// A segment that passes the opposite meridian instead is counted separately (`is_anti`):
-        /// it matters only for a ring that goes around the globe.
-
-        const bool s1_is_pole = s1.isPole();
-        const bool s2_is_pole = s2.isPole();
-        if (s1_is_pole && s2_is_pole)
-            return true;
-
-        /// A pole takes an arbitrary longitude different from the longitude of the point.
-        Float64 s1_lon = s1.lon;
-        Float64 s2_lon = s2.lon;
-        Float64 s1_p = s1.lon_to_point;
-        if (s1_is_pole)
-        {
-            s1_lon = (p_lon != 0) ? 0.0 : 1.0;
-            s1_p = longitudeDistanceSigned(s1_lon, p_lon);
-        }
-        if (s2_is_pole)
-            s2_lon = (p_lon != 0) ? 0.0 : 1.0;
-
-        int crossing;
-        bool is_anti = false;
-        if (s_antipodal)
-        {
-            crossing = s1_p < 0 ? -2 : 2;
-        }
-        else
-        {
-            const Float64 s1_s2 = (s1_is_pole || s2_is_pole) ? longitudeDistanceSigned(s1_lon, s2_lon) : s_lon_diff;
-
-            if (eq1 || eq2)
-            {
-                crossing = s1_s2 < 0 ? -1 : 1;
-                is_anti = longitudesEqual(p_lon + 180.0, eq1 ? s1_lon : s2_lon);
-            }
-            else if (Math::sign(s1_p) == Math::sign(s1_s2) && std::fabs(s1_p) < std::fabs(s1_s2))
-            {
-                crossing = s1_s2 < 0 ? -2 : 2;
-            }
-            else
-            {
-                const Float64 s1_p_anti = longitudeDistanceSigned(s1_lon, p_lon + 180.0);
-                if (Math::sign(s1_p_anti) == Math::sign(s1_s2) && std::fabs(s1_p_anti) < std::fabs(s1_s2))
-                {
-                    crossing = s1_s2 < 0 ? -2 : 2;
-                    is_anti = true;
-                }
-                else
-                    return true;
-            }
-        }
-
-        if (is_anti)
-        {
-            /// The segment is on the other side of the globe, where it goes in the opposite direction
-            /// relative to the point.
-            count_anti -= crossing;
-            return true;
-        }
-
-        int side;
-        if (crossing == 1 || crossing == -1)
-        {
-            /// The end of the segment is on the meridian of the point, to the north or to the south of it.
-            /// As in the plane, the side is not taken from the great circle of the segment, which can pass
-            /// on the other side of the point when the longitudes are equal only within the tolerance,
-            /// but from the great circle that leaves the end of the segment in the direction of the segment (east or west).
-            const Vertex & end = eq1 ? s1 : s2;
-            if (Math::equals(p_lat, end.lat))
-                side = 0;
-            else
-                side = side_of_point.applyOnParallel(end.lon, normalizeLongitude(crossing > 0 ? end.lon + 1.0 : end.lon - 1.0), end.lat);
-        }
-        else if (!s_antipodal)
-        {
-            side = side_of_point.apply(s1.lon, s1.lat, s2.lon, s2.lat);
-        }
-        else
-        {
-            /// A segment through a pole: every point to the east of it is on the right if it goes through
-            /// the north pole and on the left if it goes through the south pole.
-            side = (crossing > 0 ? 1 : -1) * (180.0 - s1.lat - s2.lat <= 180.0 ? -1 : 1);
-        }
-
-        if (side == 0)
-            return false;
-
-        if (side * crossing > 0)
-            count += crossing;
-        raw_count += crossing;
-        return true;
-    }
-
-    int result() const
-    {
-        /// The ring passes both the meridian of the point and the opposite one: it goes around the globe, around a pole.
-        /// If it goes to the east on this side, it is taken as a ring around the south pole: every segment
-        /// on the other side of the globe winds around the point. Otherwise (around the north pole) none of them does.
-        if (raw_count > 0 && count_anti != 0)
-            return (count + count_anti) == 0 ? -1 : 1;
-        return count == 0 ? -1 : 1;
-    }
-
-private:
-    const Float64 p_lon;
-    const Float64 p_lat;
-    /// The opposite meridian.
-    const Float64 anti_p_lon;
-
-    SphericalSideOfPoint side_of_point;
-
-    /// The windings of the segments that pass the meridian of the point on the appropriate side.
-    int count = 0;
-    /// All passes of the meridian of the point.
-    int raw_count = 0;
-    /// All passes of the opposite meridian.
-    int count_anti = 0;
-};
-
-
-/// The position of the point relative to the ring: 1 inside, 0 on the boundary, -1 outside.
-template <typename CS>
-inline int pointInRing(const Point & point, PointsView ring)
-{
-    if (ring.size() < min_ring_size)
-        return -1;
-
-    Winding<CS> winding(point);
-    auto previous = winding.vertex(ring[0]);
-    for (size_t i = 1; i < ring.size(); ++i)
-    {
-        const auto current = winding.vertex(ring[i]);
-        if (!winding.apply(previous, current))
-            return 0;
-        previous = current;
-    }
-    return winding.result();
-}
-
-/// The same for a polygon: `rings[0]` is the exterior ring, the others are the interior rings (holes).
-/// The holes are examined only for a point strictly inside the exterior ring, and the first hole
-/// that has the point inside or on its boundary decides.
-template <typename CS>
-inline int pointInPolygon(const Point & point, std::span<const Part> rings)
-{
-    if (rings.empty())
-        return -1;
-
-    const int code = pointInRing<CS>(point, rings[0].points());
-    if (code == 1)
-    {
-        for (size_t i = 1; i < rings.size(); ++i)
-        {
-            const int interior_code = pointInRing<CS>(point, rings[i].points());
-            if (interior_code != -1)
-                return -interior_code;
-        }
-    }
-    return code;
-}
-
-/// The same for a multi-polygon: the parts are the rings of all polygons in order, `starts_polygon` marks
-/// the exterior ring of every polygon. The first polygon that has the point inside or on its boundary decides:
-/// if polygons overlap, a point on the boundary of one polygon and inside a later one is on the boundary.
-template <typename CS>
-inline int pointInMultiPolygon(const Point & point, std::span<const Part> parts)
-{
-    size_t begin = 0;
-    while (begin < parts.size())
-    {
-        size_t end = begin + 1;
-        while (end < parts.size() && !parts[end].starts_polygon)
-            ++end;
-
-        const int code = pointInPolygon<CS>(point, parts.subspan(begin, end - begin));
-        if (code >= 0)
-            return code;
-
-        begin = end;
-    }
-    return -1;
 }
 
 }
@@ -3272,15 +2413,14 @@ struct DistanceStrategy<Cartesian>
     };
 
     static Vertex vertex(const Point & point) { return point; }
+    /// NOLINTNEXTLINE(bugprone-return-const-ref-from-parameter): the callers pass vertices that outlive the result; a copy is slower.
     static const Point & point(const Vertex & vertex) { return vertex; }
 
     static Segment segment(const Vertex & s1, const Vertex & s2)
     {
-        Segment res;
-        res.vx = s2.x - s1.x;
-        res.vy = s2.y - s1.y;
-        res.c2 = res.vx * res.vx + res.vy * res.vy;
-        return res;
+        const Float64 vx = s2.x - s1.x;
+        const Float64 vy = s2.y - s1.y;
+        return Segment{vx, vy, vx * vx + vy * vy};
     }
 
     /// The square of the distance.
@@ -3324,10 +2464,8 @@ struct DistanceStrategy<Cartesian>
 template <>
 struct DistanceStrategy<Spherical>
 {
-    static constexpr Float64 pi = 3.14159265358979323846;
-    static constexpr Float64 degrees_to_radians = pi / 180.0;
-
     /// A point with what is calculated once for it: the coordinates in radians, the sine and the cosine of the latitude.
+    /// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init): `vertex` fills every member; the vertices of the elements of a search are not zeroed first.
     struct Vertex
     {
         Point point;
@@ -3384,11 +2522,9 @@ struct DistanceStrategy<Spherical>
 
     static Segment segment(const Vertex & s1, const Vertex & s2)
     {
-        Segment res;
+        Segment res{};
         res.d3 = comparable(s1, s2);
         res.degenerate = Math::equals(res.d3, 0.0);
-        res.crs_ab = 0;
-        res.crs_ba = 0;
         if (!res.degenerate)
         {
             const Float64 dlon = s2.lon - s1.lon;
@@ -3402,7 +2538,7 @@ struct DistanceStrategy<Spherical>
             {
                 const Float64 y = sin_dlon * s1.cos_lat;
                 const Float64 x = s2.sin_lat * s1.cos_lat * cos_dlon - s2.cos_lat * s1.sin_lat;
-                res.crs_ba = std::atan2(y, x) - pi;
+                res.crs_ba = std::atan2(y, x) - std::numbers::pi;
             }
         }
         return res;
@@ -3478,7 +2614,7 @@ struct IntersectionTest<Cartesian>
     struct PreparedPoint {};
     struct Prepared {};
 
-    static PreparedPoint preparePoint(const Point &) { return {}; }
+    static PreparedPoint preparePoint(const DistanceStrategy<Cartesian>::Vertex &) { return {}; }
     static Prepared prepare(const PreparedPoint &, const PreparedPoint &) { return {}; }
 
     static bool intersect(const Point & a1, const Point & a2, const Prepared &, const Point & b1, const Point & b2, const Prepared &)
@@ -3493,7 +2629,12 @@ struct IntersectionTest<Spherical>
     using PreparedPoint = SegmentIntersects::SphericalPoint;
     using Prepared = SegmentIntersects::SphericalSegment;
 
-    static PreparedPoint preparePoint(const Point & point) { return PreparedPoint(point); }
+    /// The vertex has the cosine and the sine of the latitude already.
+    static PreparedPoint preparePoint(const DistanceStrategy<Spherical>::Vertex & vertex)
+    {
+        return PreparedPoint(vertex.point, vertex.cos_lat, vertex.sin_lat);
+    }
+
     static Prepared prepare(const PreparedPoint & p1, const PreparedPoint & p2) { return Prepared(p1, p2); }
 
     static bool intersect(const Point &, const Point &, const Prepared & a, const Point &, const Point &, const Prepared & b)
@@ -3608,8 +2749,7 @@ Float64 pointToRange(const typename DistanceStrategy<CS>::Vertex & point, Points
             min_distance = distance;
             break;
         }
-        if (distance < min_distance)
-            min_distance = distance;
+        min_distance = std::min(min_distance, distance);
     }
     return Strategy::fromComparable(min_distance);
 }
@@ -3639,8 +2779,7 @@ Float64 comparablePointToSegments(const typename DistanceStrategy<CS>::Vertex & 
             min_distance = distance;
             return false;
         }
-        if (distance < min_distance)
-            min_distance = distance;
+        min_distance = std::min(min_distance, distance);
         return true;
     });
     return min_distance;
@@ -3669,11 +2808,31 @@ Float64 comparablePointToPoints(const typename DistanceStrategy<CS>::Vertex & po
             min_distance = distance;
             return false;
         }
-        if (distance < min_distance)
-            min_distance = distance;
+        min_distance = std::min(min_distance, distance);
         return true;
     });
     return min_distance;
+}
+
+/// The position of a point relative to polygons that are given as their rings: 1 inside, 0 on the boundary, -1 outside.
+/// The first ring starts a polygon whatever its mark is, the next polygons start with the rings marked as exterior.
+template <typename CS>
+int pointInPolygons(const Point & point, std::span<const Part> parts)
+{
+    return Detail::pointInPolygons(
+        parts.size(),
+        [&](size_t position) { return parts[position].starts_polygon; },
+        [&](size_t position) { return PointInRing<CS>::apply(point, parts[position].points()); });
+}
+
+/// The same for one polygon: the first ring is the exterior one, the others are holes whatever their marks are.
+template <typename CS>
+int pointInPolygon(const Point & point, std::span<const Part> rings)
+{
+    return Detail::pointInPolygons(
+        rings.size(),
+        [](size_t position) { return position == 0; },
+        [&](size_t position) { return PointInRing<CS>::apply(point, rings[position].points()); });
 }
 
 /// The rings of one polygon: from `begin` to the next exterior ring.
@@ -3707,7 +2866,7 @@ Float64 pointToGeometry(const Point & point, const GeometryView & geometry)
         case GeometryType::Ring:
         {
             const PointsView ring = parts.empty() ? PointsView() : parts[0].points();
-            if (PointInAreal::pointInRing<CS>(point, ring) > 0)
+            if (PointInRing<CS>::apply(point, ring) > 0)
                 return 0;
             return pointToRange<CS>(vertex, ring);
         }
@@ -3717,18 +2876,18 @@ Float64 pointToGeometry(const Point & point, const GeometryView & geometry)
             /// Outside of the exterior ring: the distance to it. The interior rings are not looked at,
             /// even if the polygon is not valid and they are closer.
             const PointsView exterior = parts.empty() ? PointsView() : parts[0].points();
-            if (PointInAreal::pointInRing<CS>(point, exterior) < 0)
+            if (PointInRing<CS>::apply(point, exterior) < 0)
                 return pointToRange<CS>(vertex, exterior);
 
             /// Inside of a hole: the distance to the first such hole.
             for (size_t i = 1; i < parts.size(); ++i)
-                if (PointInAreal::pointInRing<CS>(point, parts[i].points()) > 0)
+                if (PointInRing<CS>::apply(point, parts[i].points()) > 0)
                     return pointToRange<CS>(vertex, parts[i].points());
             return 0;
         }
 
         case GeometryType::MultiPolygon:
-            if (PointInAreal::pointInMultiPolygon<CS>(point, parts) >= 0)
+            if (pointInPolygons<CS>(point, parts) >= 0)
                 return 0;
             return Strategy::fromComparable(comparablePointToSegments<CS>(vertex, parts));
 
@@ -3745,7 +2904,11 @@ bool rangeIntersectsSegment(PointsView range, const Point & s1, const Point & s2
     if (range.empty())
         return true;
     if (range.size() == 1)
-        return SegmentIntersects::pointIntersectsSegment<CS>(range[0], s1, s2);
+    {
+        /// The point is on the segment: the winding rule says so for the line of the two ends of the segment.
+        const Point segment[2] = {s1, s2};
+        return PointInRing<CS>::applyToLine(range[0], PointsView(segment, 2)) == 0;
+    }
     for (size_t i = 0; i + 1 < range.size(); ++i)
         if (SegmentIntersects::segmentsIntersect<CS>(range[i], range[i + 1], s1, s2))
             return true;
@@ -3771,7 +2934,7 @@ bool geometryIntersectsSegment(const GeometryView & geometry, const Point & s1, 
         case GeometryType::Ring:
         {
             const PointsView ring = parts.empty() ? PointsView() : parts[0].points();
-            return rangeIntersectsSegment<CS>(ring, s1, s2) || PointInAreal::pointInRing<CS>(s1, ring) >= 0;
+            return rangeIntersectsSegment<CS>(ring, s1, s2) || PointInRing<CS>::apply(s1, ring) >= 0;
         }
 
         case GeometryType::Polygon:
@@ -3784,7 +2947,7 @@ bool geometryIntersectsSegment(const GeometryView & geometry, const Point & s1, 
                 for (size_t i = begin; i < end; ++i)
                     if (rangeIntersectsSegment<CS>(parts[i].points(), s1, s2))
                         return true;
-                if (PointInAreal::pointInPolygon<CS>(s1, parts.subspan(begin, end - begin)) >= 0)
+                if (pointInPolygons<CS>(s1, parts.subspan(begin, end - begin)) >= 0)
                     return true;
                 begin = end;
             }
@@ -3825,8 +2988,7 @@ Float64 segmentToGeometry(const Point & p1, const Point & p2, const GeometryView
     /// From the ends of the segment to the segments of the geometry.
     Float64 min_from_ends = comparablePointToSegments<CS>(s1, geometry.parts);
     const Float64 from_second_end = comparablePointToSegments<CS>(s2, geometry.parts);
-    if (from_second_end < min_from_ends)
-        min_from_ends = from_second_end;
+    min_from_ends = std::min(min_from_ends, from_second_end);
 
     return Strategy::fromComparable(min_from_points < min_from_ends ? min_from_points : min_from_ends);
 }
@@ -3834,8 +2996,11 @@ Float64 segmentToGeometry(const Point & p1, const Point & p2, const GeometryView
 
 /// An element of a geometry: a point (only `a` is used) or a segment, with what is calculated once for it.
 /// The elements of one geometry are searched for the nearest one to every element of the other geometry (to a query).
+/// The members are written by the code that makes an element (`b` and `seg` only for a segment, `intersection` only
+/// if the segments are tested for intersection) before they are read; nothing is zeroed first: a search keeps an array
+/// of elements for one node, and the zeros are measurable for small geometries.
 template <typename CS>
-struct Element
+struct Element /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init): written before it is read; zeros would be written for nothing.
 {
     typename DistanceStrategy<CS>::Vertex a;
     typename DistanceStrategy<CS>::Vertex b;
@@ -3844,7 +3009,9 @@ struct Element
 };
 
 /// Calls `f(element, continues)` for every segment of the geometry; stops if it returns false.
-template <typename CS, typename F>
+/// `with_intersection`: the segments will be tested for intersection with other segments, so what that test needs
+/// is prepared (otherwise `intersection` of the elements is not filled).
+template <typename CS, bool with_intersection, typename F>
 bool forEachSegmentElement(std::span<const Part> parts, F && f)
 {
     using Strategy = DistanceStrategy<CS>;
@@ -3859,10 +3026,14 @@ bool forEachSegmentElement(std::span<const Part> parts, F && f)
         element.b = s2;
         element.seg = Strategy::segment(s1, s2);
 
-        /// The end of the previous segment is the start of this one.
-        const typename Intersection::PreparedPoint start = continues ? previous_end : Intersection::preparePoint(Strategy::point(s1));
-        previous_end = Intersection::preparePoint(Strategy::point(s2));
-        element.intersection = Intersection::prepare(start, previous_end);
+        if constexpr (with_intersection)
+        {
+            /// The end of the previous segment is the start of this one.
+            const typename Intersection::PreparedPoint start
+                = continues ? previous_end : Intersection::preparePoint(s1);
+            previous_end = Intersection::preparePoint(s2);
+            element.intersection = Intersection::prepare(start, previous_end);
+        }
 
         return f(element, continues);
     });
@@ -3872,22 +3043,20 @@ bool forEachSegmentElement(std::span<const Part> parts, F && f)
 struct EndDistances
 {
     /// From the ends of the searched segment to the query segment.
-    Float64 from_element[2];
+    Float64 from_element[2] = {0, 0};
     /// From the ends of the query segment to the searched segment.
-    Float64 from_query[2];
+    Float64 from_query[2] = {0, 0};
 };
 
-/// The first minimum of four numbers in this order, found by comparisons with `<` like `std::min_element` does:
+/// The first minimum of four numbers in this order, found by comparisons with `<` like `std::min_element` does
+/// (`std::min(res, d)` is `d` only if `d < res`):
 /// the order matters if there are NaNs or zeros of different signs among them.
 inline Float64 firstMinimum(Float64 d0, Float64 d1, Float64 d2, Float64 d3)
 {
     Float64 res = d0;
-    if (d1 < res)
-        res = d1;
-    if (d2 < res)
-        res = d2;
-    if (d3 < res)
-        res = d3;
+    res = std::min(res, d1);
+    res = std::min(res, d2);
+    res = std::min(res, d3);
     return res;
 }
 
@@ -3917,6 +3086,7 @@ public:
     /// A query is an element of the other geometry.
     using Query = Element<CS>;
 
+    /// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init): the arrays for one node are written as far as they are read.
     explicit NearestSearch(std::span<const Part> parts)
     {
         if constexpr (tree_points)
@@ -3935,23 +3105,31 @@ public:
             count = iteratedSegmentCount(parts);
             reserve();
             size_t filled = 0;
-            forEachSegmentElement<CS>(parts, [&](const ElementType & segment, bool continues)
+            forEachSegmentElement<CS, true>(parts, [&](const ElementType & segment, bool continues)
             {
                 ElementType & element = elements[filled];
                 element = segment;
 
                 if (count <= max_node_size)
                 {
-                    /// The ends that consecutive segments share are counted once.
+                    /// The ends that consecutive segments share are counted once, and so is the last point of a ring,
+                    /// which repeats its first point: what is calculated for a vertex depends only on its coordinates.
                     if (continues)
                         vertex_a[filled] = vertex_b[filled - 1];
                     else
                     {
                         vertex_a[filled] = static_cast<UInt8>(vertex_count);
                         vertices[vertex_count++] = &element.a;
+                        first_vertex_of_part = vertex_a[filled];
                     }
-                    vertex_b[filled] = static_cast<UInt8>(vertex_count);
-                    vertices[vertex_count++] = &element.b;
+
+                    if (samePoint(element.b, *vertices[first_vertex_of_part]))
+                        vertex_b[filled] = first_vertex_of_part;
+                    else
+                    {
+                        vertex_b[filled] = static_cast<UInt8>(vertex_count);
+                        vertices[vertex_count++] = &element.b;
+                    }
                 }
                 else
                 {
@@ -3986,8 +3164,8 @@ public:
     NearestSearch(const NearestSearch &) = delete;
     NearestSearch & operator=(const NearestSearch &) = delete;
 
-    size_t size() const { return count; }
-    const ElementType & front() const { return elements[0]; }
+    [[nodiscard]] size_t size() const { return count; }
+    [[nodiscard]] const ElementType & front() const { return elements[0]; }
 
     /// `continues`: the query is a segment that starts where the previous query ended.
     Nearest nearest(const Query & query, bool continues)
@@ -4010,6 +3188,8 @@ public:
         }
         else if constexpr (!tree_points)
             scanSegments(query, continues, best, best_distance, best_ends);
+        else if constexpr (!query_points)
+            scanPoints(query, continues, best, best_distance);
         else
         {
             for (size_t i = 0; i < count; ++i)
@@ -4071,7 +3251,7 @@ public:
                 }
                 else
                 {
-                    forEachSegmentElement<CS>(query_parts, [&](const ElementType & segment, bool)
+                    forEachSegmentElement<CS, !tree_points>(query_parts, [&](const ElementType & segment, bool)
                     {
                         queries[filled++] = segment;
                         return true;
@@ -4083,7 +3263,8 @@ public:
             Float64 max_abs = 0;
             auto account = [&](const Point & point)
             {
-                max_abs = std::max(max_abs, std::max(std::fabs(point.x), std::fabs(point.y)));
+                const Float64 largest = std::max(std::fabs(point.x), std::fabs(point.y));
+                max_abs = std::max(max_abs, largest);
             };
             for (size_t i = 0; i < count; ++i)
             {
@@ -4109,7 +3290,7 @@ public:
             const Node & root_node = nodes[root];
             Box root_box = children[root_node.begin].box;
             for (UInt32 i = root_node.begin + 1; i < root_node.end; ++i)
-                extendBox(root_box, children[i].box);
+                expand(root_box, children[i].box);
 
             visitPair(state, root, leafs_level, root_box, 0);
             if (state.failed || !(state.best < std::numeric_limits<Float64>::infinity()))
@@ -4136,8 +3317,8 @@ private:
     struct QueryRange
     {
         Box box;
-        UInt32 begin;
-        UInt32 end;
+        UInt32 begin = 0;
+        UInt32 end = 0;
         UInt32 left = 0;
         UInt32 right = 0;
     };
@@ -4151,14 +3332,6 @@ private:
         size_t best_query = 0;
         bool failed = false;
     };
-
-    static void extendBox(Box & box, const Box & other)
-    {
-        box.min_corner.x = std::min(box.min_corner.x, other.min_corner.x);
-        box.min_corner.y = std::min(box.min_corner.y, other.min_corner.y);
-        box.max_corner.x = std::max(box.max_corner.x, other.max_corner.x);
-        box.max_corner.y = std::max(box.max_corner.y, other.max_corner.y);
-    }
 
     static Box boxOf(const ElementType & element)
     {
@@ -4179,7 +3352,7 @@ private:
         {
             Box box = boxOf(state.queries[begin]);
             for (UInt32 i = begin + 1; i < end; ++i)
-                extendBox(box, boxOf(state.queries[i]));
+                expand(box, boxOf(state.queries[i]));
             state.ranges[index].box = box;
         }
         else
@@ -4188,7 +3361,7 @@ private:
             const UInt32 left = buildRanges(state, begin, middle);
             const UInt32 right = buildRanges(state, middle, end);
             Box box = state.ranges[left].box;
-            extendBox(box, state.ranges[right].box);
+            expand(box, state.ranges[right].box);
             state.ranges[index].box = box;
             state.ranges[index].left = left;
             state.ranges[index].right = right;
@@ -4217,7 +3390,7 @@ private:
     void evaluatePair(ClosestPair & state, UInt32 query_index, const ElementType & element)
     {
         const ElementType & query = state.queries[query_index];
-        Float64 value;
+        Float64 value = 0;
         if constexpr (tree_points && query_points)
             value = Strategy::comparable(query.a, element.a);
         else if constexpr (tree_points)
@@ -4307,27 +3480,26 @@ private:
         }
     }
 
-private:
     static constexpr size_t max_node_size = 8;
     static constexpr size_t min_node_size = 2;
 
     struct Entry
     {
         Point centroid;
-        UInt32 index;
+        UInt32 index = 0;
     };
 
     struct Child
     {
         Box box;
-        UInt32 node;
+        UInt32 node = 0;
     };
 
     struct Node
     {
         /// The children of an internal node are `children[begin .. end)`, the values of a leaf are `values[begin .. end)`.
-        UInt32 begin;
-        UInt32 end;
+        UInt32 begin = 0;
+        UInt32 end = 0;
     };
 
     struct Waiting
@@ -4510,7 +3682,8 @@ private:
     }
 
     /// All elements are segments of one node. The distances from an end of a query segment to the elements, and from
-    /// the ends of the elements to the query segment, are calculated once for the segments that share the end:
+    /// the ends of the elements to the query segment, are calculated once for the segments that share the end
+    /// (consecutive segments, and the last and the first segment of a ring):
     /// each of them is the same function of the same arguments as without sharing.
     void scanSegments(const Query & query, bool continues, size_t & best, Float64 & best_distance, EndDistances & best_ends)
     {
@@ -4525,20 +3698,38 @@ private:
             for (size_t i = 0; i < count; ++i)
                 previous_from_query[i] = Strategy::comparable(
                     query.a, elements[i].a, elements[i].b, elements[i].seg, to_first_end[vertex_a[i]], to_first_end[vertex_b[i]]);
+
+            /// A line of queries starts here. If it is a ring, its last point repeats this one: keep what is calculated for it.
+            first_query_point = query.a;
+            for (size_t i = 0; i < count; ++i)
+                first_from_query[i] = previous_from_query[i];
+            for (size_t v = 0; v < vertex_count; ++v)
+                first_links[v] = previous_links[v];
+            has_first = true;
         }
 
-        Link to_second_end[2 * max_node_size];
         Link links[2 * max_node_size];
-        for (size_t v = 0; v < vertex_count; ++v)
-        {
-            to_second_end[v] = Strategy::link(*vertices[v], query.b);
-            links[v] = Strategy::link(query.b, *vertices[v]);
-        }
-
         Float64 from_query[max_node_size];
-        for (size_t i = 0; i < count; ++i)
-            from_query[i] = Strategy::comparable(
-                query.b, elements[i].a, elements[i].b, elements[i].seg, to_second_end[vertex_a[i]], to_second_end[vertex_b[i]]);
+        if (has_first && samePoint(query.b, first_query_point))
+        {
+            for (size_t i = 0; i < count; ++i)
+                from_query[i] = first_from_query[i];
+            for (size_t v = 0; v < vertex_count; ++v)
+                links[v] = first_links[v];
+        }
+        else
+        {
+            Link to_second_end[2 * max_node_size];
+            for (size_t v = 0; v < vertex_count; ++v)
+            {
+                to_second_end[v] = Strategy::link(*vertices[v], query.b);
+                links[v] = Strategy::link(query.b, *vertices[v]);
+            }
+
+            for (size_t i = 0; i < count; ++i)
+                from_query[i] = Strategy::comparable(
+                    query.b, elements[i].a, elements[i].b, elements[i].seg, to_second_end[vertex_a[i]], to_second_end[vertex_b[i]]);
+        }
 
         Float64 from_vertex[2 * max_node_size];
         for (size_t v = 0; v < vertex_count; ++v)
@@ -4568,11 +3759,54 @@ private:
         has_previous = true;
     }
 
+    /// All elements are points of one node, and the queries are segments. The link from an end of a query to a point
+    /// is calculated once for the two consecutive queries that share the end, and for the last and the first query
+    /// of a ring: the distances are the same functions of the same arguments as without sharing.
+    void scanPoints(const Query & query, bool continues, size_t & best, Float64 & best_distance)
+    {
+        if (!(continues && has_previous))
+        {
+            for (size_t i = 0; i < count; ++i)
+                previous_links[i] = Strategy::link(query.a, elements[i].a);
+
+            first_query_point = query.a;
+            for (size_t i = 0; i < count; ++i)
+                first_links[i] = previous_links[i];
+            has_first = true;
+        }
+
+        Link links[max_node_size];
+        if (has_first && samePoint(query.b, first_query_point))
+        {
+            for (size_t i = 0; i < count; ++i)
+                links[i] = first_links[i];
+        }
+        else
+        {
+            for (size_t i = 0; i < count; ++i)
+                links[i] = Strategy::link(query.b, elements[i].a);
+        }
+
+        for (size_t i = 0; i < count; ++i)
+        {
+            const Float64 distance = Strategy::comparable(elements[i].a, query.a, query.b, query.seg, previous_links[i], links[i]);
+            if (i == 0 || distance < best_distance)
+            {
+                best = i;
+                best_distance = distance;
+            }
+        }
+
+        for (size_t i = 0; i < count; ++i)
+            previous_links[i] = links[i];
+        has_previous = true;
+    }
+
     /// On the sphere the box of a segment takes trigonometry, and a box is extended with a segment
     /// by extending it with the box of the segment: the boxes of the segments are calculated once.
     static constexpr bool keeps_boxes = !tree_points && std::is_same_v<CS, Spherical>;
 
-    Box elementBounds(size_t index) const
+    [[nodiscard]] Box elementBounds(size_t index) const
     {
         const ElementType & element = elements[index];
         if constexpr (tree_points)
@@ -4594,7 +3828,7 @@ private:
             RTreeBounds::Bounds<CS>::expandBySegment(box, Strategy::point(element.a), Strategy::point(element.b));
     }
 
-    Point elementCentroid(const ElementType & element) const
+    [[nodiscard]] Point elementCentroid(const ElementType & element) const
     {
         if constexpr (tree_points)
             return RTreeBounds::Bounds<CS>::centroidOfPoint(Strategy::point(element.a));
@@ -4623,7 +3857,12 @@ private:
         {
             element_boxes.resize(count);
             for (size_t i = 0; i < count; ++i)
-                element_boxes[i] = RTreeBounds::Bounds<CS>::ofSegment(Strategy::point(elements[i].a), Strategy::point(elements[i].b));
+            {
+                const ElementType & element = elements[i];
+                element_boxes[i] = RTreeBounds::Bounds<CS>::ofSegment(
+                    Strategy::point(element.a), Strategy::point(element.b),
+                    element.a.sin_lat, element.a.cos_lat, element.b.sin_lat, element.b.cos_lat);
+            }
         }
 
         /// The box of all elements: it is used only to choose the sides to divide along.
@@ -4812,14 +4051,28 @@ private:
     ElementType local[max_node_size];
     Vector<ElementType> storage;
 
-    /// For one node of segments: the distinct ends of the segments, and what is kept from the previous query.
+    /// The points have the same coordinates, bit for bit: everything that is calculated from them is the same.
+    static bool samePoint(const Vertex & v1, const Vertex & v2)
+    {
+        const Point & p1 = Strategy::point(v1);
+        const Point & p2 = Strategy::point(v2);
+        return std::bit_cast<UInt64>(p1.x) == std::bit_cast<UInt64>(p2.x) && std::bit_cast<UInt64>(p1.y) == std::bit_cast<UInt64>(p2.y);
+    }
+
+    /// For one node: the distinct ends of the segments (if the elements are segments), and what is kept
+    /// from the previous query and from the first query of the current line of queries.
     const Vertex * vertices[2 * max_node_size];
     UInt8 vertex_a[max_node_size];
     UInt8 vertex_b[max_node_size];
     size_t vertex_count = 0;
+    UInt8 first_vertex_of_part = 0;
     bool has_previous = false;
     Float64 previous_from_query[max_node_size];
     Link previous_links[2 * max_node_size];
+    bool has_first = false;
+    Vertex first_query_point;
+    Float64 first_from_query[max_node_size];
+    Link first_links[2 * max_node_size];
 
     /// For the tree of segments: the distinct ends of the segments, and what is kept for them from the last queries.
     /// It is worth it only if the links take something to calculate.
@@ -4829,8 +4082,8 @@ private:
     {
         UInt32 to_id = 0;
         UInt32 from_id = 0;
-        Link to;
-        Link from;
+        Link to{};
+        Link from{};
     };
 
     struct VertexCache
@@ -4928,7 +4181,8 @@ Float64 rangeToGeometry(std::span<const Part> tree_parts, const GeometryView & q
     }
     else
     {
-        forEachSegmentElement<CS>(query.parts, [&](const Element<CS> & element, bool continues)
+        /// The queries are tested for intersection only with segments.
+        forEachSegmentElement<CS, !tree_points>(query.parts, [&](const Element<CS> & element, bool continues)
         {
             return process(search.nearest(element, continues));
         });
@@ -4950,48 +4204,6 @@ Float64 linearToLinear(const GeometryView & geometry1, const GeometryView & geom
     return rangeToGeometry<CS, false, false>(geometry1.parts, geometry2);
 }
 
-/// What is known about a ring to tell at once, for most points outside of it, that they are outside.
-template <typename CS>
-struct RingBounds;
-
-/// In the plane: the range of `x`. The winding rule looks only at the segments that are not entirely on one side
-/// of the vertical line through the point, where the sides are decided with a tolerance. If the `x` of the point is
-/// less than the least `x` of the ring and is not equal to it within the tolerance, it is so for every point
-/// of the ring (numbers between two numbers that are equal within the tolerance are equal to them within it too).
-template <>
-struct RingBounds<Cartesian>
-{
-    static constexpr bool available = true;
-
-    Float64 min_x = std::numeric_limits<Float64>::infinity();
-    Float64 max_x = -std::numeric_limits<Float64>::infinity();
-
-    static RingBounds of(PointsView ring)
-    {
-        RingBounds res;
-        for (const Point & point : ring)
-        {
-            res.min_x = std::min(res.min_x, point.x);
-            res.max_x = std::max(res.max_x, point.x);
-        }
-        return res;
-    }
-
-    bool certainlyOutside(const Point & point) const
-    {
-        return Math::smaller(point.x, min_x) || Math::larger(point.x, max_x);
-    }
-};
-
-template <>
-struct RingBounds<Spherical>
-{
-    static constexpr bool available = false;
-
-    static RingBounds of(PointsView) { return {}; }
-    bool certainlyOutside(const Point &) const { return false; }
-};
-
 /// A point of the multi-point is inside the areal geometry or on its boundary.
 template <typename CS>
 bool anyPointCovered(const GeometryView & multi_point, const GeometryView & areal)
@@ -5000,14 +4212,18 @@ bool anyPointCovered(const GeometryView & multi_point, const GeometryView & area
     if (parts.empty())
         return false;
 
-    /// The bounds of the exterior rings pay off if there are many points.
-    Vector<RingBounds<CS>> bounds;
-    if (RingBounds<CS>::available && pointCount(multi_point.parts) >= 8)
+    /// On the sphere the test looks at the sines and the cosines of the coordinates of the same points many times.
+    const TrigCacheFor<CS> trig_cache(pointCount(multi_point.parts) + pointCount(parts));
+
+    /// What tells at once, for most points outside of a ring, that they are outside: the bounds of the exterior rings.
+    /// They pay off if there are many points.
+    Vector<typename PointInRing<CS>::Bounds> bounds;
+    if (pointCount(multi_point.parts) >= 8)
     {
         bounds.resize(parts.size());
         for (size_t i = 0; i < parts.size(); ++i)
             if (i == 0 || (areal.type == GeometryType::MultiPolygon && parts[i].starts_polygon))
-                bounds[i] = RingBounds<CS>::of(parts[i].points());
+                bounds[i] = PointInRing<CS>::bounds(parts[i].points());
     }
 
     for (const Part & part : multi_point.parts)
@@ -5015,6 +4231,7 @@ bool anyPointCovered(const GeometryView & multi_point, const GeometryView & area
         for (size_t i = 0; i < part.size; ++i)
         {
             const Point & point = part.data[i];
+            const auto probe = PointInRing<CS>::probe(point);
             if (areal.type == GeometryType::MultiPolygon)
             {
                 /// The first polygon that has the point inside or on its boundary decides.
@@ -5022,8 +4239,8 @@ bool anyPointCovered(const GeometryView & multi_point, const GeometryView & area
                 while (begin < parts.size())
                 {
                     const size_t end = polygonEnd(parts, begin);
-                    if ((bounds.empty() || !bounds[begin].certainlyOutside(point))
-                        && PointInAreal::pointInPolygon<CS>(point, parts.subspan(begin, end - begin)) >= 0)
+                    if ((bounds.empty() || !PointInRing<CS>::certainlyOutside(bounds[begin], probe))
+                        && pointInPolygon<CS>(point, parts.subspan(begin, end - begin)) >= 0)
                         return true;
                     begin = end;
                 }
@@ -5031,11 +4248,11 @@ bool anyPointCovered(const GeometryView & multi_point, const GeometryView & area
             else
             {
                 /// A point outside of the exterior ring is outside of the polygon.
-                if (!bounds.empty() && bounds[0].certainlyOutside(point))
+                if (!bounds.empty() && PointInRing<CS>::certainlyOutside(bounds[0], probe))
                     continue;
                 const int position = areal.type == GeometryType::Ring
-                    ? PointInAreal::pointInRing<CS>(point, parts[0].points())
-                    : PointInAreal::pointInPolygon<CS>(point, parts);
+                    ? PointInRing<CS>::apply(point, parts[0].points())
+                    : pointInPolygon<CS>(point, parts);
                 if (position >= 0)
                     return true;
             }
@@ -5143,6 +4360,10 @@ Float64 distance(const GeometryView & a, const GeometryView & b)
 
     if (distanceStartsWithIntersectionTest(a.type, b.type))
     {
+        /// On the sphere the test for intersection looks at the sines and the cosines of the coordinates
+        /// of the same points many times: they are calculated once.
+        const TrigCacheFor<CS> trig_cache(pointCount(a.parts) + pointCount(b.parts));
+
         /// The order of the arguments of the test: a linear geometry before an areal one,
         /// two areal geometries in the order of their types.
         const Dimension dimension_a = dimensionOf(a.type);

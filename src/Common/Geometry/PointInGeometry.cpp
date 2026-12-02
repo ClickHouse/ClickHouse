@@ -69,15 +69,15 @@ int PointInRing<Cartesian>::applyToLine(const Point & point, PointsView ring)
         zone = band.zone(current.x);
         ++index;
 
-        int segment_count;
-        int side;
+        int segment_count = 0;
+        int side = 0;
         if (previous_zone != 0 && zone != 0)
         {
             /// The segment crosses the line and neither end is near to it.
+            /// (If a coordinate is not a number, the filter does not know the side, whatever the magnitude is.)
             segment_count = previous_zone < 0 ? 2 : -2;
             const Float64 magnitude = std::max(
-                std::max(std::max(std::fabs(previous.x), std::fabs(previous.y)), std::max(std::fabs(current.x), std::fabs(current.y))),
-                std::max(std::max(std::fabs(px), std::fabs(py)), 1.0));
+                {std::fabs(previous.x), std::fabs(previous.y), std::fabs(current.x), std::fabs(current.y), std::fabs(px), std::fabs(py), 1.0});
             side = SideFilter<Cartesian>::certainSide(previous, current, point, magnitude);
             if (side == 0)
                 side = Side<Cartesian>::apply(previous, current, point);

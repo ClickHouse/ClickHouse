@@ -49,7 +49,7 @@ bool PolygonDictionarySimple::find(const Point & point, size_t & polygon_index) 
     bool found = false;
     for (size_t i = 0; i < polygons.size(); ++i)
     {
-        if (polygonCovers(polygons[i], point))
+        if (Geo::float32PointInPolygon(point, polygons[i]) >= 0)
         {
             polygon_index = i;
             found = true;

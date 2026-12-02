@@ -31,6 +31,18 @@ struct RelateMask
     char patterns[max_patterns][entries] = {};
     size_t pattern_count = 0;
 
+    /// What the patterns say about every entry, found once for a mask (at the compile time for the masks below):
+    /// - the values that no pattern accepts there (bits 0, 1, 2 for the dimensions and bit 3 for 'T'): when an entry
+    ///   gets such a value, the answer is known;
+    /// - which kinds of elements the patterns have there.
+    static constexpr UInt8 all_values = 0x0F;
+    static constexpr UInt8 kind_false = 1;
+    static constexpr UInt8 kind_true = 2;
+    static constexpr UInt8 kind_dimension = 4;
+
+    UInt8 interrupting_values[entries] = {};
+    UInt8 pattern_kinds[entries] = {};
+
     constexpr explicit RelateMask(const char * pattern1, const char * pattern2 = nullptr, const char * pattern3 = nullptr, const char * pattern4 = nullptr)
     {
         for (const char * pattern : {pattern1, pattern2, pattern3, pattern4})
@@ -44,55 +56,15 @@ struct RelateMask
                 patterns[pattern_count][length] = '*';
             ++pattern_count;
         }
-    }
-};
 
-/// The first geometry is inside the second one: their interiors intersect, and no point of the first is outside the second.
-inline constexpr RelateMask relate_mask_within{"T*F**F***"};
-/// No point of the first geometry is outside the second one.
-inline constexpr RelateMask relate_mask_covered_by{"T*F**F***", "*TF**F***", "**FT*F***", "**F*TF***"};
-/// The geometries are the same set of points.
-inline constexpr RelateMask relate_mask_equals{"T*F**FFF*"};
-/// The interiors intersect, or the interior of one geometry intersects the boundary of the other one:
-/// what two rings of a valid polygon, or two polygons of a valid multi-polygon, must not do.
-inline constexpr RelateMask relate_mask_interiors_intersect{"T", "*T", "***T"};
-
-namespace Detail
-{
-
-/// What the tests want to know about how an answer was found.
-struct RelateDiagnostics
-{
-    /// The turns were sorted by a comparison that is not an ordering of them, in a range too long for the result
-    /// of `std::sort` to be defined: the answer of Boost.Geometry for these geometries is not defined either.
-    bool undefined_turn_order = false;
-};
-
-enum class RelateField : UInt8
-{
-    Interior = 0,
-    Boundary = 1,
-    Exterior = 2,
-};
-
-/// The matrix under calculation, for one mask. The algorithms report what they find with `update`
-/// and ask with `mayUpdate` whether it still makes sense to look for something.
-class RelateResult
-{
-public:
-    explicit RelateResult(const RelateMask & mask_)
-        : mask(mask_)
-    {
-        for (size_t entry = 0; entry < RelateMask::entries; ++entry)
+        for (size_t entry = 0; entry < entries; ++entry)
         {
-            matrix[entry] = 'F';
-
             /// A value interrupts if every pattern rejects it.
             UInt8 interrupting = all_values;
             UInt8 kinds = 0;
-            for (size_t i = 0; i < mask.pattern_count; ++i)
+            for (size_t i = 0; i < pattern_count; ++i)
             {
-                const char element = mask.patterns[i][entry];
+                const char element = patterns[i][entry];
                 UInt8 rejected = 0;
                 if (element == 'F')
                 {
@@ -117,6 +89,54 @@ public:
             pattern_kinds[entry] = kinds;
         }
     }
+};
+
+/// The first geometry is inside the second one: their interiors intersect, and no point of the first is outside the second.
+inline constexpr RelateMask relate_mask_within{"T*F**F***"};
+/// No point of the first geometry is outside the second one.
+inline constexpr RelateMask relate_mask_covered_by{"T*F**F***", "*TF**F***", "**FT*F***", "**F*TF***"};
+/// The geometries are the same set of points.
+inline constexpr RelateMask relate_mask_equals{"T*F**FFF*"};
+/// The interiors intersect, or the interior of one geometry intersects the boundary of the other one:
+/// what two rings of a valid polygon, or two polygons of a valid multi-polygon, must not do.
+inline constexpr RelateMask relate_mask_interiors_intersect{"T", "*T", "***T"};
+
+namespace Detail
+{
+
+/// What the tests want to know about how an answer was found.
+struct RelateDiagnostics
+{
+    /// The turns were sorted by a comparison that is not an ordering of them, and `std::sort` makes nothing of it
+    /// (its algorithm leaves the range or does not stop, see `SortLikeStd.h`): the answer of Boost.Geometry
+    /// for these geometries is not defined.
+    bool undefined_turn_order = false;
+    /// The same about the vectors of two areal geometries that are compared by `equals`,
+    /// and about the points of two sets of points.
+    bool undefined_vector_order = false;
+    bool undefined_point_order = false;
+
+    [[nodiscard]] bool undefined() const { return undefined_turn_order || undefined_vector_order || undefined_point_order; }
+};
+
+enum class RelateField : UInt8
+{
+    Interior = 0,
+    Boundary = 1,
+    Exterior = 2,
+};
+
+/// The matrix under calculation, for one mask. The algorithms report what they find with `update`
+/// and ask with `mayUpdate` whether it still makes sense to look for something.
+class RelateResult
+{
+public:
+    explicit RelateResult(const RelateMask & mask_)
+        : mask(mask_)
+    {
+        for (char & value : matrix)
+            value = 'F';
+    }
 
     /// An entry got a value with which no pattern can match: the answer is false, whatever else is found.
     bool interrupt = false;
@@ -127,11 +147,11 @@ public:
     {
         const size_t entry = entryIndex(field1, field2, transpose);
         const size_t value_index = value == 'T' ? 3 : static_cast<size_t>(value - '0');
-        if (interrupting_values[entry] & (1U << value_index))
+        if (mask.interrupting_values[entry] & (1U << value_index))
         {
             interrupt = true;
         }
-        else if (pattern_kinds[entry])
+        else if (mask.pattern_kinds[entry])
         {
             /// The entries that no pattern looks at are not kept.
             const char current = matrix[entry];
@@ -144,11 +164,11 @@ public:
     [[nodiscard]] bool mayUpdate(RelateField field1, RelateField field2, char dimension, bool transpose = false) const
     {
         const size_t entry = entryIndex(field1, field2, transpose);
-        const UInt8 kinds = pattern_kinds[entry];
+        const UInt8 kinds = mask.pattern_kinds[entry];
         const char current = matrix[entry];
-        return (kinds & kind_false)
-            || ((kinds & kind_true) && current == 'F')
-            || ((kinds & kind_dimension) && (dimension > current || current > '9'));
+        return (kinds & RelateMask::kind_false)
+            || ((kinds & RelateMask::kind_true) && current == 'F')
+            || ((kinds & RelateMask::kind_dimension) && (dimension > current || current > '9'));
     }
 
     /// The matrix matches one of the patterns.
@@ -178,17 +198,8 @@ public:
     }
 
 private:
-    static constexpr UInt8 all_values = 0x0F;
-    static constexpr UInt8 kind_false = 1;
-    static constexpr UInt8 kind_true = 2;
-    static constexpr UInt8 kind_dimension = 4;
-
     const RelateMask & mask;
-    char matrix[RelateMask::entries];
-    /// For every entry: the values (bits 0, 1, 2 for the dimensions and bit 3 for 'T') that interrupt.
-    UInt8 interrupting_values[RelateMask::entries];
-    /// For every entry: which kinds of elements the patterns have there.
-    UInt8 pattern_kinds[RelateMask::entries];
+    char matrix[RelateMask::entries] = {};
 
     static size_t entryIndex(RelateField field1, RelateField field2, bool transpose)
     {

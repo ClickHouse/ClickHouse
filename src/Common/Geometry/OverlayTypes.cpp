@@ -3,7 +3,7 @@
 namespace DB::Geo
 {
 
-ArealGeometry::ArealGeometry(const GeometryView & geometry) /// NOLINT(cppcoreguidelines-pro-type-member-init): the inline lists are written before they are read.
+ArealGeometry::ArealGeometry(const GeometryView & geometry) /// NOLINT(cppcoreguidelines-pro-type-member-init, hicpp-member-init): the inline lists are written before they are read.
 {
     ArealRing * ring_list = inline_rings;
     size_t * polygon_list = inline_polygon_first_ring;

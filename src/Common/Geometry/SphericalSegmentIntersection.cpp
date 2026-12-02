@@ -145,20 +145,24 @@ struct Crossing
     {
     }
 
-    bool possible() const { return is_on || is_near_start || is_near_end; }
+    [[nodiscard]] bool possible() const { return is_on || is_near_start || is_near_end; }
 };
 
 }
 
 Prepared SegmentIntersection<Spherical>::prepare(const Point & p1, const Point & p2)
 {
-    Prepared prepared;
+    Prepared prepared{};
     prepared.v1 = toVector(p1);
     prepared.v2 = toVector(p2);
     prepared.raw_normal = cross(prepared.v1, prepared.v2);
     prepared.normal = prepared.raw_normal;
     prepared.length = 0;
-    prepared.is_point = PointEquals<Spherical>::apply(p1, p2);
+    /// Far from the antimeridian and from the poles the points are compared by their coordinates as they are:
+    /// this is what `PointEquals<Spherical>` comes to there.
+    const bool is_plain = p1.x > -179.0 && p1.x < 179.0 && p2.x > -179.0 && p2.x < 179.0
+        && p1.y > -89.0 && p1.y < 89.0 && p2.y > -89.0 && p2.y < 89.0;
+    prepared.is_point = is_plain ? (Math::equals(p1.x, p2.x) && Math::equals(p1.y, p2.y)) : PointEquals<Spherical>::apply(p1, p2);
     prepared.is_point_by_length = false;
     prepared.has_no_plane = false;
     /// A degenerate arc keeps the normal as it is.
@@ -259,7 +263,7 @@ bool SegmentIntersection<Spherical>::relate(
     {
         if (p_is_point)
         {
-            Float64 distance;
+            Float64 distance = 0;
             if (!collinearPosition(q1, q2, prepared_q, p1, prepared_p.v1, prepared_p.v2, distance, degenerate_by_length))
                 return false;
             Detail::setIntersectionWithPoint(result, p1, SegmentRatio(distance, prepared_q.length), true);
@@ -268,7 +272,7 @@ bool SegmentIntersection<Spherical>::relate(
 
         if (q_is_point)
         {
-            Float64 distance;
+            Float64 distance = 0;
             if (!collinearPosition(p1, p2, prepared_p, q1, prepared_q.v1, prepared_q.v2, distance, degenerate_by_length))
                 return false;
             Detail::setIntersectionWithPoint(result, q1, SegmentRatio(distance, prepared_p.length), false);
@@ -279,10 +283,10 @@ bool SegmentIntersection<Spherical>::relate(
         const Float64 dist_b1_b2 = prepared_q.length;
 
         /// The positions of the ends of each arc on the other one.
-        Float64 dist_a1_b1;
-        Float64 dist_a1_b2;
-        Float64 dist_b1_a1;
-        Float64 dist_b1_a2;
+        Float64 dist_a1_b1 = 0;
+        Float64 dist_a1_b2 = 0;
+        Float64 dist_b1_a1 = 0;
+        Float64 dist_b1_a2 = 0;
         collinearPosition(p1, p2, prepared_p, q1, prepared_q.v1, prepared_q.v2, dist_a1_b1);
         collinearPosition(p1, p2, prepared_p, q2, prepared_q.v2, prepared_q.v1, dist_a1_b2);
         collinearPosition(q1, q2, prepared_q, p1, prepared_p.v1, prepared_p.v2, dist_b1_a1);

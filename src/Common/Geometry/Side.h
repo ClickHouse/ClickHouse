@@ -43,7 +43,7 @@ struct Side<Cartesian>
         /// only on the set of points), so that the same three points give the same value with the opposite sign
         /// when the segment is reversed, whatever the rounding.
         Float64 factor = 1;
-        Float64 value;
+        Float64 value = 0;
         if (lessPoint(p, p1))
         {
             if (lessPoint(p, p2))
@@ -90,6 +90,11 @@ struct PointEquals<Spherical>
 {
     static bool apply(const Point & a, const Point & b)
     {
+        /// Away from the antimeridian and the poles the comparable longitude is the longitude itself
+        /// (none of the branches below is taken), so the coordinates are compared as they are.
+        if (std::fabs(a.x) < 179.0 && std::fabs(b.x) < 179.0 && std::fabs(a.y) < 89.0 && std::fabs(b.y) < 89.0) [[likely]]
+            return Math::equals(a.x, b.x) && Math::equals(a.y, b.y);
+
         return Math::equals(comparableLongitude(a), comparableLongitude(b)) && Math::equals(a.y, b.y);
     }
 

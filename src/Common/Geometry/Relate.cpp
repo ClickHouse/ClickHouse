@@ -1,12 +1,15 @@
 #include <Common/Geometry/Relate.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/BoxPredicates.h>
+#include <Common/Geometry/Envelope.h>
 #include <Common/Geometry/Math.h>
 #include <Common/Geometry/Measures.h>
 #include <Common/Geometry/PointInGeometry.h>
 #include <Common/Geometry/RelateAreal.h>
 #include <Common/Geometry/RelateLinear.h>
 #include <Common/Geometry/RelateLinearTurns.h>
+#include <Common/Geometry/RelatePartition.h>
 #include <Common/Geometry/RelatePoints.h>
 #include <Common/Geometry/RelateSegments.h>
 #include <Common/Geometry/Side.h>
@@ -17,7 +20,9 @@
 #include <Common/Geometry/TraverseStrategies.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <type_traits>
 
@@ -139,53 +144,93 @@ bool disjointPointMultiPoint(const Point & point, PointsView points)
     return true;
 }
 
-/// Sorts points by `PointLess`, as `std::sort` does where its result is defined.
+/// Sorts points of the plane by the plain order of their coordinates, which is fast, and tells whether it is the order
+/// of `PointLess`: it is so if no two different coordinates that `PointLess` compares are equal within the tolerance
+/// (such values would be neighbours in the plain order). Then `PointLess` is an ordering of these points, and every
+/// sort by it gives this order, up to the order of equal points.
+/// Returns false if it is not so, or if a coordinate is not a number: the points are left in an unspecified order.
+bool sortPointsInPlainOrder(Vector<Point> & points)
+{
+    const size_t size = points.size();
+
+    bool all_numbers = true;
+    for (const Point & point : points)
+        all_numbers &= !std::isnan(point.x) && !std::isnan(point.y);
+    if (!all_numbers)
+        return false;
+
+    sortLikeStdWithOrdering(points.data(), points.data() + size, [](const Point & left, const Point & right)
+    {
+        return left.x != right.x ? left.x < right.x : left.y < right.y;
+    });
+
+    for (size_t i = 1; i < size; ++i)
+    {
+        const Point & previous = points[i - 1];
+        const Point & current = points[i];
+        if (previous.x != current.x)
+        {
+            if (Math::equals(previous.x, current.x))
+                return false;
+        }
+        else if (previous.y != current.y)
+        {
+            if (Math::equals(previous.y, current.y))
+                return false;
+        }
+    }
+    return true;
+}
+
+/// Sorts points by `PointLess`, as `std::sort` does. `points` are the points of `source` in the same order.
+/// Returns false if `std::sort` makes nothing of them (see `SortLikeStd.h`).
 template <typename CS>
-void sortPoints(Vector<Point> & points)
+bool sortPoints(Vector<Point> & points, PointsView source)
 {
     const auto less = [](const Point & left, const Point & right) { return PointLess<CS>::apply(left, right); };
     const size_t size = points.size();
 
     if constexpr (std::is_same_v<CS, Cartesian>)
     {
-        /// Many points are sorted by the plain order of the coordinates, which is fast. It is the order of `PointLess`
-        /// if no two different coordinates that it compares are equal within the tolerance (such values would be
-        /// neighbours in the plain order); then the sorted order is the same for every sort, up to the order of equal points.
+        /// Many points are sorted by the plain order of the coordinates if it is the same order.
         if (size > Detail::max_size_for_insertion_sort)
         {
-            bool all_numbers = true;
-            for (const Point & point : points)
-                all_numbers &= (point.x == point.x) & (point.y == point.y);
-
-            if (all_numbers)
-            {
-                Vector<Point> sorted(points);
-                sortLikeStdWithOrdering(sorted.data(), sorted.data() + size, [](const Point & left, const Point & right)
-                {
-                    return left.x != right.x ? left.x < right.x : left.y < right.y;
-                });
-
-                bool is_plain_order = true;
-                for (size_t i = 1; i < size && is_plain_order; ++i)
-                {
-                    const Point & previous = sorted[i - 1];
-                    const Point & current = sorted[i];
-                    if (previous.x != current.x)
-                        is_plain_order = !Math::equals(previous.x, current.x);
-                    else if (previous.y != current.y)
-                        is_plain_order = !Math::equals(previous.y, current.y);
-                }
-
-                if (is_plain_order)
-                {
-                    points.swap(sorted);
-                    return;
-                }
-            }
+            if (sortPointsInPlainOrder(points))
+                return true;
+            /// Back to the initial order: the result of the sort depends on it.
+            std::copy(source.begin(), source.end(), points.begin());
         }
     }
 
-    sortLikeStd(points.data(), points.data() + size, less);
+    return sortLikeStd(points.data(), points.data() + size, less) == SortLikeStdResult::LikeStd;
+}
+
+/// Two sets of the same number of points in the plane are the same points, possibly in another order
+/// (the usual case of equal sets), and `PointLess` is an ordering of them.
+bool sameSetOfPointsInPlainOrder(PointsView points1, PointsView points2)
+{
+    /// Sets of different points are told apart at once, most of the time: the bits of all coordinates of a set
+    /// are combined in a way that does not depend on the order of the points.
+    const auto fingerprint = [](PointsView points)
+    {
+        UInt64 sum = 0;
+        for (const Point & point : points)
+            sum += std::bit_cast<UInt64>(point.x) * 0x9E3779B97F4A7C15ULL + std::bit_cast<UInt64>(point.y);
+        return sum;
+    };
+    if (fingerprint(points1) != fingerprint(points2))
+        return false;
+
+    Vector<Point> sorted1(points1.begin(), points1.end());
+    Vector<Point> sorted2(points2.begin(), points2.end());
+    if (!sortPointsInPlainOrder(sorted1) || !sortPointsInPlainOrder(sorted2))
+        return false;
+
+    for (size_t i = 0; i < sorted1.size(); ++i)
+        if (std::bit_cast<UInt64>(sorted1[i].x) != std::bit_cast<UInt64>(sorted2[i].x)
+            || std::bit_cast<UInt64>(sorted1[i].y) != std::bit_cast<UInt64>(sorted2[i].y))
+            return false;
+    return true;
 }
 
 template <typename CS>
@@ -204,7 +249,7 @@ bool disjointMultiPoints(PointsView points1, PointsView points2)
 
     /// For a few points it is the same as comparing every pair, but the answers must be those of the search.
     Vector<Point> sorted_points(points1.begin(), points1.end());
-    sortPoints<CS>(sorted_points);
+    sortPoints<CS>(sorted_points, points1);
 
     for (const Point & point : points2)
         if (containsPoint<CS>(sorted_points, point))
@@ -212,66 +257,190 @@ bool disjointMultiPoints(PointsView points1, PointsView points2)
     return true;
 }
 
-/// Many points against many segments in the plane: the points are sorted by `x`, and a segment is compared only
-/// with the points that are in its range of `x`, widened by more than the tolerance. A point outside of that range
-/// is on one side of both ends of the segment, and not near to them: it is not on the segment.
-/// Returns false if the points cannot be sorted (a coordinate is not a number); `disjoint` is the answer otherwise.
-bool disjointManyPointsLinearInPlane(PointsView points, const GeometryView & linear, bool & disjoint)
+/// The number of segments of the lines, as they are counted where every segment is looked at on its own:
+/// a line of one point is a segment without length.
+size_t segmentCount(const GeometryView & linear)
 {
-    bool all_numbers = true;
-    for (const Point & point : points)
-        all_numbers &= (point.x == point.x) & (point.y == point.y);
-    if (!all_numbers)
-        return false;
-
-    Vector<Point> sorted(points.begin(), points.end());
-    sortLikeStdWithOrdering(sorted.data(), sorted.data() + sorted.size(), [](const Point & left, const Point & right) { return left.x < right.x; });
-
-    const auto less_x = [](const Point & point, Float64 x) { return point.x < x; };
-    constexpr Float64 margin = 16 * std::numeric_limits<Float64>::epsilon();
-
-    disjoint = false;
+    size_t count = 0;
     for (const Part & line : linear.parts)
+        count += line.size == 1 ? 1 : (line.size == 0 ? 0 : line.size - 1);
+    return count;
+}
+
+/// The points of a set and the segments of lines in the plane, for `PairPartition`: the boxes and the tests
+/// of Boost.Geometry for a point and for a segment.
+struct PlanePointsAndSegments
+{
+    const Point * points = nullptr;
+    const Detail::PlaneSegment * segments = nullptr;
+    /// The margin of the shortcuts of `PlaneSegment::overlaps`, if all coordinates are numbers that are not too large:
+    /// then so are the bounds of every box of the partition, and they are ordered (a box is made of coordinates
+    /// of the items and of half-sums of its bounds). A negative number otherwise.
+    Float64 shortcut_margin = -1;
+    /// The margin of `PlaneSegment::canHavePoint`.
+    Float64 point_margin = std::numeric_limits<Float64>::infinity();
+
+    void expandFirst(Box & box, UInt32 index) const { expand(box, points[index]); }
+
+    void expandSecond(Box & box, UInt32 index) const
     {
-        /// A line of one point is a segment without length.
-        const size_t segment_count = line.size == 1 ? 1 : (line.size == 0 ? 0 : line.size - 1);
-        for (size_t i = 0; i < segment_count; ++i)
-        {
-            const Point segment[2] = {line.data[i], line.data[line.size == 1 ? i : i + 1]};
-            const Float64 low = std::min(segment[0].x, segment[1].x);
-            const Float64 high = std::max(segment[0].x, segment[1].x);
-            const Float64 width = margin * std::max({std::fabs(low), std::fabs(high), 1.0});
-
-            const Point * begin = sorted.data();
-            const Point * end = sorted.data() + sorted.size();
-            /// If the range is not made of numbers, all points are compared.
-            if (low - width <= high + width)
-            {
-                begin = std::lower_bound(begin, end, low - width, less_x);
-                end = std::lower_bound(begin, end, std::nextafter(high + width, std::numeric_limits<Float64>::infinity()), less_x);
-            }
-
-            for (const Point * point = begin; point != end; ++point)
-                if (pointOnLine<Cartesian>(*point, PointsView(segment, 2)))
-                    return true;
-        }
+        /// The box of the segment is made first: it matters if a coordinate is not a number.
+        const Detail::PlaneSegment & segment = segments[index];
+        Box segment_box(*segment.first, *segment.first);
+        expand(segment_box, *segment.second);
+        expand(box, segment_box);
     }
 
-    disjoint = true;
-    return true;
+    /// `EnvelopeStrategy<Cartesian>::covers`, without branches: where a point goes is not predictable.
+    [[nodiscard]] bool overlapsFirst(const Box & box, UInt32 index) const
+    {
+        using Detail::flag;
+        const Point & point = points[index];
+        return (flag(point.x >= box.min_corner.x) & flag(point.x <= box.max_corner.x)
+            & flag(point.y >= box.min_corner.y) & flag(point.y <= box.max_corner.y)) != 0;
+    }
+
+    [[nodiscard]] bool overlapsSecond(const Box & box, UInt32 index) const { return segments[index].overlaps(box, shortcut_margin); }
+
+    [[nodiscard]] bool visit(UInt32 first, UInt32 second) const
+    {
+        const Point & point = points[first];
+        const Detail::PlaneSegment & segment = segments[second];
+        if (!segment.canHavePoint(point, point_margin))
+            return false;
+        const Point ends[2] = {*segment.first, *segment.second};
+        return pointOnLine<Cartesian>(point, PointsView(ends, 2));
+    }
+};
+
+/// The same on the sphere.
+struct SpherePointsAndSegments
+{
+    const Point * points = nullptr;
+    const Detail::SphereSegment * segments = nullptr;
+    Detail::SphereBoxTrig box_trig;
+
+    void expandFirst(Box & box, UInt32 index) const { Detail::expandSphereBoxByPoint(box, points[index]); }
+
+    void expandSecond(Box & box, UInt32 index) const { SegmentEnvelope<Spherical>::expandBox(box, segments[index].envelope); }
+
+    [[nodiscard]] bool overlapsFirst(const Box & box, UInt32 index) const { return Detail::sphereBoxCovers(box, points[index]); }
+
+    [[nodiscard]] bool overlapsSecond(const Box & box, UInt32 index) { return segments[index].overlaps(box, box_trig); }
+
+    [[nodiscard]] bool visit(UInt32 first, UInt32 second) const
+    {
+        const Point & point = points[first];
+        const Detail::SphereSegment & segment = segments[second];
+        if (PointInRing<Spherical>::certainlyOutside(segment.bounds, PointInRing<Spherical>::probe(point)))
+            return false;
+        return pointOnLine<Spherical>(point, PointsView(segment.points, 2));
+    }
+};
+
+/// The segments of the lines, as items of the partition.
+Vector<Detail::PlaneSegment> segmentsOf(const GeometryView & linear, size_t segment_count)
+{
+    Vector<Detail::PlaneSegment> segments;
+    segments.reserve(segment_count);
+    for (const Part & line : linear.parts)
+    {
+        if (line.size == 1)
+            segments.push_back(Detail::PlaneSegment{line.data, line.data});
+        for (size_t i = 1; i < line.size; ++i)
+            segments.push_back(Detail::PlaneSegment{line.data + i - 1, line.data + i});
+    }
+    return segments;
+}
+
+/// The same for arcs. The functions of the latitude of a point are found once for the two arcs that meet in it.
+Vector<Detail::SphereSegment> arcsOf(const GeometryView & linear, size_t segment_count)
+{
+    using LatitudeTrig = Detail::SphereSegment::LatitudeTrig;
+
+    Vector<Detail::SphereSegment> segments;
+    segments.reserve(segment_count);
+    for (const Part & line : linear.parts)
+    {
+        if (line.size == 0)
+            continue;
+
+        LatitudeTrig trig(line.data[0]);
+        if (line.size == 1)
+            segments.emplace_back(line.data[0], line.data[0], trig, trig);
+        for (size_t i = 1; i < line.size; ++i)
+        {
+            const LatitudeTrig next_trig(line.data[i]);
+            segments.emplace_back(line.data[i - 1], line.data[i], trig, next_trig);
+            trig = next_trig;
+        }
+    }
+    return segments;
+}
+
+/// Many points against many segments in the plane: the pairs to compare are found by `PairPartition`.
+bool disjointManyPointsLinearInPlane(PointsView points, const GeometryView & linear, size_t segment_count)
+{
+    Detail::PlaneExtent extent_points;
+    bool all_numbers = true;
+    Detail::accumulateExtent(points.data(), points.size(), extent_points.min_x, extent_points.max_x, extent_points.min_y, extent_points.max_y, all_numbers);
+    extent_points.usable = all_numbers;
+    const Detail::PlaneExtent extent_lines = Detail::planeExtent(linear);
+
+    /// Sets that are apart in `x` have no pair to find, whichever pairs are compared.
+    if (extent_points.usable && extent_lines.usable && Detail::certainlyApartInX(extent_points, extent_lines))
+        return true;
+
+    const Vector<Detail::PlaneSegment> segments = segmentsOf(linear, segment_count);
+
+    PlanePointsAndSegments policy{points.data(), segments.data()};
+    Detail::PairPartition<PlanePointsAndSegments> partition(policy);
+
+    /// The box of everything is the ranges of all coordinates, if all of them are numbers.
+    if (extent_points.usable && extent_lines.usable)
+    {
+        const Box total(
+            Point(std::min(extent_points.min_x, extent_lines.min_x), std::min(extent_points.min_y, extent_lines.min_y)),
+            Point(std::max(extent_points.max_x, extent_lines.max_x), std::max(extent_points.max_y, extent_lines.max_y)));
+
+        /// The margins are taken of the largest coordinate.
+        const Float64 magnitude = std::max(
+            {std::fabs(total.min_corner.x), std::fabs(total.max_corner.x), std::fabs(total.min_corner.y), std::fabs(total.max_corner.y)});
+        policy.point_margin = Detail::PlaneSegment::margin(magnitude);
+        if (magnitude <= Detail::PlaneSegment::max_magnitude_for_shortcuts)
+            policy.shortcut_margin = policy.point_margin;
+
+        return !partition.run(points.size(), segments.size(), &total);
+    }
+    return !partition.run(points.size(), segments.size());
+}
+
+/// Many points against many segments.
+template <typename CS>
+bool disjointManyPointsLinear(PointsView points, const GeometryView & linear, size_t segment_count)
+{
+    if constexpr (std::is_same_v<CS, Spherical>)
+    {
+        const Vector<Detail::SphereSegment> segments = arcsOf(linear, segment_count);
+        SpherePointsAndSegments policy{points.data(), segments.data(), {}};
+        Detail::PairPartition<SpherePointsAndSegments> partition(policy);
+        return !partition.run(points.size(), segments.size());
+    }
+    else
+    {
+        return disjointManyPointsLinearInPlane(points, linear, segment_count);
+    }
 }
 
 template <typename CS>
 bool disjointMultiPointLinear(PointsView points, const GeometryView & linear)
 {
-    if constexpr (std::is_same_v<CS, Cartesian>)
+    /// Of a few points or a few segments every pair is compared.
+    if (points.size() > 16)
     {
-        if (points.size() > 16 && pointCount(linear) > 16)
-        {
-            bool disjoint = false;
-            if (disjointManyPointsLinearInPlane(points, linear, disjoint))
-                return disjoint;
-        }
+        const size_t segment_count = segmentCount(linear);
+        if (segment_count > 16)
+            return disjointManyPointsLinear<CS>(points, linear, segment_count);
     }
 
     for (const Point & point : points)
@@ -290,6 +459,179 @@ void expandByEpsilon(Box & box)
     box.max_corner.y += std::max(std::fabs(box.max_corner.y), 1.0) * epsilon;
 }
 
+/// The box of the exterior ring of a polygon, extended by the smallest noticeable amount: a point is looked for
+/// in the polygon only if it is in this box.
+template <typename CS>
+Box boxOfExteriorRing(PointsView ring)
+{
+    Box box;
+    bool is_found = false;
+    if constexpr (std::is_same_v<CS, Cartesian>)
+    {
+        /// The smallest and the largest coordinates, found several at a time if all of them are numbers. They are
+        /// the bounds that the comparisons one by one give, but for the sign of a bound that is zero,
+        /// and the extension makes the same number of both zeros.
+        Float64 min_x = std::numeric_limits<Float64>::infinity();
+        Float64 max_x = -std::numeric_limits<Float64>::infinity();
+        Float64 min_y = std::numeric_limits<Float64>::infinity();
+        Float64 max_y = -std::numeric_limits<Float64>::infinity();
+        bool all_numbers = true;
+        Detail::accumulateExtent(ring.data(), ring.size(), min_x, max_x, min_y, max_y, all_numbers);
+        if (all_numbers)
+        {
+            box = Box(Point(min_x, min_y), Point(max_x, max_y));
+            is_found = true;
+        }
+    }
+    if (!is_found)
+        box = EnvelopeStrategy<CS>::envelope(ring);
+    expandByEpsilon(box);
+    return box;
+}
+
+/// A point of the set is in the box: `EnvelopeStrategy<Cartesian>::covers` for some of the points.
+/// Most of the time none is, and it is found by a pass without branches, several points at a time.
+bool anyPointInPlaneBox(PointsView points, const Box & box)
+{
+    using Detail::flag;
+    UInt32 any = 0;
+    for (const Point & point : points)
+        any |= flag(point.x >= box.min_corner.x) & flag(point.x <= box.max_corner.x)
+            & flag(point.y >= box.min_corner.y) & flag(point.y <= box.max_corner.y);
+    return any != 0;
+}
+
+/// A polygon of a multi-polygon as an item of `PairPartition`: its rings (a range of the parts of the geometry)
+/// and its box.
+struct PolygonItem
+{
+    Box box;
+    UInt32 begin = 0;
+    UInt32 end = 0;
+};
+
+/// The points of a set and the polygons of a multi-polygon, for `PairPartition`: a polygon is known by its box
+/// until a point in the box is found.
+template <typename CS>
+struct PointsAndPolygons
+{
+    const Point * points = nullptr;
+    const PolygonItem * polygons = nullptr;
+    std::span<const Part> parts;
+
+    void expandFirst(Box & box, UInt32 index) const
+    {
+        if constexpr (std::is_same_v<CS, Cartesian>)
+            expand(box, points[index]);
+        else
+            Detail::expandSphereBoxByPoint(box, points[index]);
+    }
+
+    void expandSecond(Box & box, UInt32 index) const
+    {
+        if constexpr (std::is_same_v<CS, Cartesian>)
+            expand(box, polygons[index].box);
+        else
+            SegmentEnvelope<Spherical>::expandBox(box, polygons[index].box);
+    }
+
+    [[nodiscard]] bool overlapsFirst(const Box & box, UInt32 index) const
+    {
+        const Point & point = points[index];
+        if constexpr (std::is_same_v<CS, Cartesian>)
+        {
+            using Detail::flag;
+            return (flag(point.x >= box.min_corner.x) & flag(point.x <= box.max_corner.x)
+                & flag(point.y >= box.min_corner.y) & flag(point.y <= box.max_corner.y)) != 0;
+        }
+        else
+        {
+            return Detail::sphereBoxCovers(box, point);
+        }
+    }
+
+    [[nodiscard]] bool overlapsSecond(const Box & box, UInt32 index) const
+    {
+        const Box & polygon_box = polygons[index].box;
+        if constexpr (std::is_same_v<CS, Cartesian>)
+        {
+            using Detail::flag;
+            return (flag(polygon_box.max_corner.x < box.min_corner.x) | flag(polygon_box.min_corner.x > box.max_corner.x)
+                | flag(polygon_box.max_corner.y < box.min_corner.y) | flag(polygon_box.min_corner.y > box.max_corner.y)) == 0;
+        }
+        else
+        {
+            return !SegmentEnvelope<Spherical>::disjoint(polygon_box, box);
+        }
+    }
+
+    [[nodiscard]] bool visit(UInt32 first, UInt32 second) const
+    {
+        const Point & point = points[first];
+        const PolygonItem & polygon = polygons[second];
+        if (!EnvelopeStrategy<CS>::covers(polygon.box, point))
+            return false;
+        /// A ring of less than four points has nothing inside and nothing on it.
+        if (parts[polygon.begin].size < 4)
+            return false;
+        return pointInGeometry<CS>(point, GeometryView{Dimension::Areal, parts.subspan(polygon.begin, polygon.end - polygon.begin), GeometryType::Polygon}) >= 0;
+    }
+};
+
+/// Many points against many polygons: the pairs of a point and a polygon to look at are found by `PairPartition`,
+/// with the boxes of the polygons. Returns false if a box cannot be found here as Boost.Geometry finds it:
+/// the box of a polygon on the sphere that has holes and no exterior ring.
+template <typename CS>
+bool disjointManyPointsManyPolygons(PointsView points, const GeometryView & areal, size_t polygon_count, bool & disjoint)
+{
+    const auto & parts = areal.parts;
+
+    Vector<PolygonItem> polygons;
+    polygons.reserve(polygon_count);
+
+    size_t begin = 0;
+    while (begin < parts.size())
+    {
+        size_t end = begin + 1;
+        while (end < parts.size() && !parts[end].starts_polygon)
+            ++end;
+
+        /// The box of a polygon is the one of its exterior ring; without it, of the holes; without any point it is
+        /// the box that has nothing. Then it is extended by the smallest noticeable amount.
+        PolygonItem polygon;
+        polygon.begin = static_cast<UInt32>(begin);
+        polygon.end = static_cast<UInt32>(end);
+        const Part & outer = parts[begin];
+        if (outer.size != 0)
+        {
+            polygon.box = boxOfExteriorRing<CS>(outer.points());
+        }
+        else
+        {
+            if constexpr (std::is_same_v<CS, Cartesian>)
+            {
+                polygon.box = envelope(GeometryView{Dimension::Areal, parts.subspan(begin, end - begin), GeometryType::Polygon});
+            }
+            else
+            {
+                for (size_t i = begin + 1; i < end; ++i)
+                    if (parts[i].size != 0)
+                        return false;
+                polygon.box = inverseBox();
+            }
+            expandByEpsilon(polygon.box);
+        }
+        polygons.push_back(polygon);
+
+        begin = end;
+    }
+
+    PointsAndPolygons<CS> policy{points.data(), polygons.data(), parts};
+    Detail::PairPartition<PointsAndPolygons<CS>> partition(policy);
+    disjoint = !partition.run(points.size(), polygons.size());
+    return true;
+}
+
 template <typename CS>
 bool disjointMultiPointAreal(PointsView points, const GeometryView & areal)
 {
@@ -297,6 +639,19 @@ bool disjointMultiPointAreal(PointsView points, const GeometryView & areal)
         return true;
 
     const auto & parts = areal.parts;
+
+    /// Of many points and many polygons of a multi-polygon not every pair is looked at.
+    if (areal.type == GeometryType::MultiPolygon && points.size() > 16 && parts.size() > 16)
+    {
+        size_t polygon_count = 0;
+        for (size_t i = 0; i < parts.size(); ++i)
+            polygon_count += i == 0 || parts[i].starts_polygon;
+
+        bool disjoint = false;
+        if (polygon_count > 16 && parts.size() <= std::numeric_limits<UInt32>::max() && disjointManyPointsManyPolygons<CS>(points, areal, polygon_count, disjoint))
+            return disjoint;
+    }
+
     size_t begin = 0;
     while (begin < parts.size())
     {
@@ -309,13 +664,19 @@ bool disjointMultiPointAreal(PointsView points, const GeometryView & areal)
         const Part & outer = parts[begin];
         if (outer.size >= 4)
         {
-            Box box = EnvelopeStrategy<CS>::envelope(outer.points());
-            expandByEpsilon(box);
+            const Box box = boxOfExteriorRing<CS>(outer.points());
 
-            const GeometryView polygon{Dimension::Areal, parts.subspan(begin, end - begin), GeometryType::Polygon};
-            for (const Point & point : points)
-                if (EnvelopeStrategy<CS>::covers(box, point) && pointInGeometry<CS>(point, polygon) >= 0)
-                    return false;
+            bool can_have_point = true;
+            if constexpr (std::is_same_v<CS, Cartesian>)
+                can_have_point = anyPointInPlaneBox(points, box);
+
+            if (can_have_point)
+            {
+                const GeometryView polygon{Dimension::Areal, parts.subspan(begin, end - begin), GeometryType::Polygon};
+                for (const Point & point : points)
+                    if (EnvelopeStrategy<CS>::covers(box, point) && pointInGeometry<CS>(point, polygon) >= 0)
+                        return false;
+            }
         }
 
         begin = end;
@@ -507,7 +868,7 @@ bool disjointOrdered(const GeometryView & a, const GeometryView & b)
     bool segments_apart = false;
     if constexpr (std::is_same_v<CS, Cartesian>)
     {
-        if (a.dimension != Dimension::Pointlike && b.dimension != Dimension::Pointlike)
+        if (a.dimension != Dimension::Pointlike && b.dimension != Dimension::Pointlike && !Detail::extentsCertainlyOverlap(a, b))
         {
             const Detail::PlaneExtent extent_a = Detail::planeExtent(a);
             const Detail::PlaneExtent extent_b = Detail::planeExtent(b);
@@ -654,11 +1015,16 @@ size_t collectVectors(PointsView ring, CollectedVector * collection, size_t size
     return size;
 }
 
-size_t collectVectors(const GeometryView & geometry, CollectedVector * collection)
+/// `ring_ends`, if given, receives the number of vectors after every ring.
+size_t collectVectors(const GeometryView & geometry, CollectedVector * collection, UInt32 * ring_ends = nullptr)
 {
     size_t size = 0;
-    for (const Part & part : geometry.parts)
-        size = collectVectors(part.points(), collection, size);
+    for (size_t i = 0; i < geometry.parts.size(); ++i)
+    {
+        size = collectVectors(geometry.parts[i].points(), collection, size);
+        if (ring_ends)
+            ring_ends[i] = static_cast<UInt32>(size);
+    }
     return size;
 }
 
@@ -747,7 +1113,7 @@ bool sortVectorsByGroups(CollectedVector * vectors, size_t size)
     for (size_t i = 0; i < size; ++i)
     {
         const CollectedVector & vector = vectors[i];
-        if (!((vector.x == vector.x) & (vector.y == vector.y) & (vector.dx == vector.dx) & (vector.dy == vector.dy)))
+        if (std::isnan(vector.x) || std::isnan(vector.y) || std::isnan(vector.dx) || std::isnan(vector.dy))
             return false;
     }
 
@@ -777,15 +1143,18 @@ bool sortVectorsByGroups(CollectedVector * vectors, size_t size)
     return sortGroups(vectors, size, [](const CollectedVector & vector) { return vector.x; }, lessFromY, by_y);
 }
 
-void sortVectors(const GeometryView & geometry, CollectedVector * vectors, size_t size)
+/// The general case: the same call of the sort as Boost.Geometry makes, from the same initial order
+/// (the vectors are collected again). Returns false if `std::sort` makes nothing of these vectors.
+bool sortVectorsLikeStd(const GeometryView & geometry, CollectedVector * vectors, size_t size)
 {
-    if (sortVectorsByGroups(vectors, size))
-        return;
-
-    /// The general case: the same call of the sort as Boost.Geometry makes, from the same initial order.
     collectVectors(geometry, vectors);
     const auto less = [](const CollectedVector & left, const CollectedVector & right) { return left < right; };
-    sortLikeStd(vectors, vectors + size, less);
+    return sortLikeStd(vectors, vectors + size, less) == SortLikeStdResult::LikeStd;
+}
+
+bool sortVectors(const GeometryView & geometry, CollectedVector * vectors, size_t size)
+{
+    return sortVectorsByGroups(vectors, size) || sortVectorsLikeStd(geometry, vectors, size);
 }
 
 /** The ranges of the coordinates of the rings that have vectors, to tell geometries apart before anything
@@ -854,7 +1223,15 @@ struct RingsExtent
 
         if (!all_numbers || !(std::isfinite(min_x) && std::isfinite(max_x) && std::isfinite(min_y) && std::isfinite(max_y)))
             uncertain = uncertain || has_vectors || !all_numbers;
+
+        /// The length of an edge is found from the squares of the differences of its coordinates. If they overflow,
+        /// the edges have no directions, all of them are joined into one vector, and the extremes tell nothing.
+        if (has_vectors && !(min_x >= -max_coordinate && max_x <= max_coordinate && min_y >= -max_coordinate && max_y <= max_coordinate))
+            uncertain = true;
     }
+
+    /// The square of a difference of two coordinates up to this magnitude is a number.
+    static constexpr Float64 max_coordinate = 1e150;
 
     /// How far from an extreme the nearest first point of a vector can be.
     [[nodiscard]] Float64 slack() const { return 1e-12 * ((max_x - min_x) + (max_y - min_y)) + 1e-150; }
@@ -887,26 +1264,181 @@ bool certainlyDifferentVectors(const RingsExtent & a, const RingsExtent & b)
         || certainlyLess(b.max_y, a.max_y - slack_a) || certainlyLess(a.max_y, b.max_y - slack_b);
 }
 
-bool equalsArealCartesian(const GeometryView & a, const GeometryView & b)
+/// The same vectors bit by bit: the same numbers, where zeros of different signs are different numbers.
+bool sameBits(const CollectedVector * vectors1, const CollectedVector * vectors2, size_t size)
 {
-    /// Most pairs of geometries differ already by where they are.
-    if (certainlyDifferentVectors(RingsExtent(a), RingsExtent(b)))
-        return false;
+    static_assert(sizeof(CollectedVector) == 4 * sizeof(Float64));
+    /// NOLINTNEXTLINE(bugprone-suspicious-memory-comparison, cert-exp42-c, cert-flp37-c): the representations are what is compared.
+    return std::memcmp(vectors1, vectors2, size * sizeof(CollectedVector)) == 0;
+}
 
-    if (!Math::equals(area<Cartesian>(a), area<Cartesian>(b)))
-        return false;
+/// The vectors of a ring are the vectors of another ring, from another first vector on: the same numbers, bit by bit.
+bool isRotationOf(const CollectedVector * ring1, const CollectedVector * ring2, size_t size)
+{
+    if (sameBits(ring1, ring2, size))
+        return true;
 
-    /// The vectors of small geometries are kept on the stack.
+    /// The first vector of the second ring can be found at several places of the first ring only if the ring
+    /// goes along the same edge several times; a few places are tried.
+    size_t attempts = 0;
+    for (size_t shift = 1; shift < size && attempts < 4; ++shift)
+    {
+        if (!sameBits(ring1 + shift, ring2, 1))
+            continue;
+        ++attempts;
+        if (sameBits(ring1 + shift, ring2, size - shift) && sameBits(ring1, ring2 + (size - shift), shift))
+            return true;
+    }
+    return false;
+}
+
+/// The two collections are the same vectors ring by ring, up to the first vector of every ring.
+bool sameVectorsByRings(
+    const CollectedVector * vectors1, const UInt32 * ring_ends1, size_t ring_count1,
+    const CollectedVector * vectors2, const UInt32 * ring_ends2, size_t ring_count2)
+{
+    size_t ring1 = 0;
+    size_t ring2 = 0;
+    size_t begin1 = 0;
+    size_t begin2 = 0;
+    while (true)
+    {
+        /// The next rings that have vectors.
+        while (ring1 < ring_count1 && ring_ends1[ring1] == begin1)
+            ++ring1;
+        while (ring2 < ring_count2 && ring_ends2[ring2] == begin2)
+            ++ring2;
+
+        if (ring1 == ring_count1 || ring2 == ring_count2)
+            return ring1 == ring_count1 && ring2 == ring_count2;
+
+        const size_t size = ring_ends1[ring1] - begin1;
+        if (size != ring_ends2[ring2] - begin2 || !isRotationOf(vectors1 + begin1, vectors2 + begin2, size))
+            return false;
+
+        begin1 = ring_ends1[ring1];
+        begin2 = ring_ends2[ring2];
+        ++ring1;
+        ++ring2;
+    }
+}
+
+bool hasNotNumbers(const CollectedVector * vectors, size_t size)
+{
+    for (size_t i = 0; i < size; ++i)
+        if (std::isnan(vectors[i].x) || std::isnan(vectors[i].y) || std::isnan(vectors[i].dx) || std::isnan(vectors[i].dy))
+            return true;
+    return false;
+}
+
+/// The areas of two rings, each as `ringArea<Cartesian>` finds it: the sum of `(x1 + x2) * (y1 - y2)` over the segments,
+/// halved; a ring of less than four points has no area. The additions of a sum are done one by one, in the order
+/// of the segments, so each sum is a chain of operations that wait for one another. The two chains do not wait
+/// for each other: in one loop they take the time of one.
+void areasOfTwoRings(PointsView ring1, PointsView ring2, Float64 & area1, Float64 & area2)
+{
+    constexpr size_t min_ring_size = 4;
+    const Point * points1 = ring1.data();
+    const Point * points2 = ring2.data();
+    const size_t size1 = ring1.size() < min_ring_size ? 0 : ring1.size();
+    const size_t size2 = ring2.size() < min_ring_size ? 0 : ring2.size();
+
+    Float64 sum1 = 0;
+    Float64 sum2 = 0;
+    size_t i = 1;
+    for (const size_t common_size = std::min(size1, size2); i < common_size; ++i)
+    {
+        sum1 += (points1[i - 1].x + points1[i].x) * (points1[i - 1].y - points1[i].y);
+        sum2 += (points2[i - 1].x + points2[i].x) * (points2[i - 1].y - points2[i].y);
+    }
+    for (size_t j = i; j < size1; ++j)
+        sum1 += (points1[j - 1].x + points1[j].x) * (points1[j - 1].y - points1[j].y);
+    for (size_t j = i; j < size2; ++j)
+        sum2 += (points2[j - 1].x + points2[j].x) * (points2[j - 1].y - points2[j].y);
+
+    area1 = sum1 / 2;
+    area2 = sum2 / 2;
+}
+
+/// Two areal geometries in the plane have the same vectors. The areas and the places of the geometries are compared
+/// before it; it is apart from that, and not inlined into it, because of its large frame (the vectors of small
+/// geometries are kept on the stack), which the geometries that are told apart by the first tests do not need.
+NO_INLINE bool equalVectors(const GeometryView & a, const GeometryView & b, Detail::RelateDiagnostics * diagnostics)
+{
     Detail::Scratch scratch;
     CollectedVector * vectors1 = scratch.allocate<CollectedVector>(pointCount(a));
     CollectedVector * vectors2 = scratch.allocate<CollectedVector>(pointCount(b));
-    const size_t size = collectVectors(a, vectors1);
-    if (size != collectVectors(b, vectors2))
+    UInt32 * ring_ends1 = scratch.allocate<UInt32>(a.parts.size());
+    UInt32 * ring_ends2 = scratch.allocate<UInt32>(b.parts.size());
+    const size_t size = collectVectors(a, vectors1, ring_ends1);
+    if (size != collectVectors(b, vectors2, ring_ends2))
         return false;
 
-    sortVectors(a, vectors1, size);
-    sortVectors(b, vectors2, size);
+    /// The same polygons, stored the same way (the usual case of equal geometries): the two sets are the same
+    /// numbers in the same order, and so they are after the same sort. The geometries are equal, unless a vector
+    /// has a number that is not a number: it is not equal to anything, itself included.
+    if (sameBits(vectors1, vectors2, size))
+        return !hasNotNumbers(vectors1, size);
+
+    bool defined1 = false;
+    bool defined2 = false;
+    if (sameVectorsByRings(vectors1, ring_ends1, a.parts.size(), vectors2, ring_ends2, b.parts.size()))
+    {
+        /// The same polygons from other first points of their rings: the two sets are the same numbers. If the comparison
+        /// is an ordering of them (the sort by groups tells that), the sort of the other set gives the same order,
+        /// up to the order of the vectors that the comparison does not tell apart, and those are equal to each other:
+        /// the geometries are equal. If it is not, each set is sorted from its own initial order, and the results
+        /// can differ. (The sort by groups looks only at which numbers there are: it goes the same way for both sets.)
+        if (sortVectorsByGroups(vectors1, size))
+            return true;
+        defined1 = sortVectorsLikeStd(a, vectors1, size);
+        defined2 = sortVectorsLikeStd(b, vectors2, size);
+    }
+    else
+    {
+        defined1 = sortVectors(a, vectors1, size);
+        defined2 = sortVectors(b, vectors2, size);
+    }
+
+    if (diagnostics)
+        diagnostics->undefined_vector_order = !(defined1 && defined2);
     return std::equal(vectors1, vectors1 + size, vectors2);
+}
+
+/// `equals` of two areal geometries in the plane.
+bool equalsArealInPlane(const GeometryView & a, const GeometryView & b, Detail::RelateDiagnostics * diagnostics)
+{
+    const bool single_rings = a.parts.size() == 1 && b.parts.size() == 1;
+
+    /// Two tests tell most geometries that are not equal, each with one pass over the points: by where they are,
+    /// and by their areas. Either can go first; the one that is more likely to tell is tried first:
+    /// geometries of many points whose first looks are at different places are compared by the places.
+    const size_t point_count = single_rings ? a.parts[0].size + b.parts[0].size : pointCount(a) + pointCount(b);
+    const bool places_first = point_count >= 64 && Detail::extentsLikelyDiffer(a, b);
+    if (places_first && certainlyDifferentVectors(RingsExtent(a), RingsExtent(b)))
+        return false;
+
+    /// Geometries of different areas are not equal.
+    /// The area of a geometry of one ring is the area of the ring (up to the sign of a zero, which does not matter here).
+    Float64 area_a = 0;
+    Float64 area_b = 0;
+    if (single_rings)
+    {
+        areasOfTwoRings(a.parts[0].points(), b.parts[0].points(), area_a, area_b);
+    }
+    else
+    {
+        area_a = area<Cartesian>(a);
+        area_b = area<Cartesian>(b);
+    }
+    if (!Math::equals(area_a, area_b))
+        return false;
+
+    /// Most geometries of the same area differ by where they are.
+    if (!places_first && certainlyDifferentVectors(RingsExtent(a), RingsExtent(b)))
+        return false;
+
+    return equalVectors(a, b, diagnostics);
 }
 
 /// The relation of two sets of points: which points of one set are in the other one.
@@ -914,7 +1446,7 @@ template <typename CS>
 class MultiPointRelation
 {
 public:
-    explicit MultiPointRelation(RelateResult & result_) : result(result_) {}
+    MultiPointRelation(RelateResult & result_, Detail::RelateDiagnostics * diagnostics_) : result(result_), diagnostics(diagnostics_) {}
 
     void apply(PointsView points1, PointsView points2)
     {
@@ -933,6 +1465,20 @@ public:
             return;
         }
 
+        if constexpr (std::is_same_v<CS, Cartesian>)
+        {
+            /// The same points in another order: sorted by `PointLess`, which is an ordering of them, either set is
+            /// in the plain order, up to the order of equal points, and every point of a set is found in the other one.
+            /// This is all that the searches below would tell, and it is found without them.
+            if (points1.size() == points2.size() && sameSetOfPointsInPlainOrder(points1, points2))
+            {
+                if (mayLearn())
+                    result.update(RelateField::Interior, RelateField::Interior, '0');
+                result.update(RelateField::Exterior, RelateField::Exterior, '2');
+                return;
+            }
+        }
+
         /// The smaller set is sorted first.
         if (points1.size() < points2.size())
             searchBoth(false, points1, points2);
@@ -944,6 +1490,7 @@ public:
 
 private:
     RelateResult & result;
+    Detail::RelateDiagnostics * diagnostics;
 
     [[nodiscard]] bool mayLearn() const
     {
@@ -969,7 +1516,9 @@ private:
     bool search(bool transpose, PointsView sorted, PointsView iterated)
     {
         Vector<Point> sorted_points(sorted.begin(), sorted.end());
-        sortPoints<CS>(sorted_points);
+        const bool defined = sortPoints<CS>(sorted_points, sorted);
+        if (diagnostics && !defined)
+            diagnostics->undefined_point_order = true;
 
         bool found_inside = false;
         bool found_outside = false;
@@ -1028,8 +1577,7 @@ bool coveredBy(const GeometryView & a, const GeometryView & b)
     return relateAreal<CS>(a, b, relate_mask_covered_by);
 }
 
-template <>
-bool equals<Cartesian>(const GeometryView & a, const GeometryView & b)
+bool Detail::equalsInPlane(const GeometryView & a, const GeometryView & b, RelateDiagnostics * diagnostics)
 {
     if (a.dimension != b.dimension)
         return false;
@@ -1037,13 +1585,13 @@ bool equals<Cartesian>(const GeometryView & a, const GeometryView & b)
     switch (a.dimension)
     {
         case Dimension::Areal:
-            return equalsArealCartesian(a, b);
+            return equalsArealInPlane(a, b, diagnostics);
 
         case Dimension::Linear:
             /// The relation is found with the arguments in the order of their types.
             if (typeOrder(a.type) > typeOrder(b.type))
-                return relateLinear<Cartesian>(b, a, relate_mask_equals);
-            return relateLinear<Cartesian>(a, b, relate_mask_equals);
+                return Detail::relateLinear<Cartesian>(b, a, relate_mask_equals, diagnostics);
+            return Detail::relateLinear<Cartesian>(a, b, relate_mask_equals, diagnostics);
 
         case Dimension::Pointlike:
         {
@@ -1053,11 +1601,17 @@ bool equals<Cartesian>(const GeometryView & a, const GeometryView & b)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "The predicate `equals` is not implemented for a point and a set of points");
 
             RelateResult result(relate_mask_equals);
-            MultiPointRelation<Cartesian>(result).apply(pointsOf(a), pointsOf(b));
+            MultiPointRelation<Cartesian>(result, diagnostics).apply(pointsOf(a), pointsOf(b));
             return result.result();
         }
     }
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected kinds of geometries");
+}
+
+template <>
+bool equals<Cartesian>(const GeometryView & a, const GeometryView & b)
+{
+    return Detail::equalsInPlane(a, b, nullptr);
 }
 
 template bool intersects<Cartesian>(const GeometryView &, const GeometryView &);

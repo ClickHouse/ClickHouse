@@ -49,6 +49,10 @@ struct OverlayInputKinds
 /// `turns` are enriched; `is_traversed` is set for the operations that the rings of the result went along
 /// (and `component_id`, for the operations whose component had to be found).
 /// The two operations of a turn can belong to the geometries in any order.
+/// The turns and the clusters do not have to agree with each other, as they do not always agree in Boost.Geometry:
+/// a turn can refer to a cluster that does not list it or does not exist (a discarded turn), and a cluster can list
+/// a turn that refers to another cluster (where the tolerance of the comparisons is as large as the geometries,
+/// a turn gets into the lists of two clusters). The lists of the clusters are in ascending order.
 /// `reverse1` and `reverse2` tell that the segments of the turns refer to the rings of the geometry read backwards.
 /// For the union and the intersection of geometries with clockwise exterior rings both are false,
 /// for the difference `reverse2` is true.

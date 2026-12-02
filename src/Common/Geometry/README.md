@@ -24,6 +24,8 @@ for the data that ClickHouse has:
 | `Relate.h`, `RelateAreal.h`, `Distance.h`, `PointInGeometry.h`, `Validity.h` | `intersects`, `within`, `coveredBy`, `equals`, `distance`, a point in a geometry, the validity check. |
 | `BoxIndex.h`, `BoxPredicates.h`, `ClipLines.h` | A packed index of boxes; a box against a geometry; clipping of lines by a box. |
 | `WKT.h`, `SVG.h` | Reading of Well-Known Text; writing of SVG. |
+| `Float32Types.h`, `Float32Polygon.h` | Points and polygons in single precision, and the point-in-polygon test, the area and the correction of rings for them, with the tolerances of single precision: for the polygon dictionaries, which keep their points in `Float32`. |
+| `SortLikeStd.h` | Sorting that gives what `std::sort` gives, safely for comparisons that are not orderings. |
 
 ## Results depend on `std::sort` {#results-depend-on-std-sort}
 
@@ -32,8 +34,9 @@ Boost.Geometry sorts turns and the edges that meet in one point with `std::sort`
 in which the equivalent elements come out, so it depends on the algorithm of `std::sort`. The kernel calls `std::sort`
 in the same places with the same comparisons, and therefore gives the result of Boost.Geometry built with the same
 standard library. Where the comparison is not an ordering of a long range, the behaviour of `std::sort` is undefined
-(the hardened libc++ terminates the program), and the kernel sorts in a deterministic way of its own instead:
-see `SortLikeStd.h`.
+(the hardened libc++ terminates the program). The kernel then runs the same algorithm with checked access:
+it gives what the unchecked `std::sort` gives if that stays inside the array, and a deterministic order of its own
+otherwise. See `SortLikeStd.h`.
 
 ## Origin and licenses {#origin-and-licenses}
 

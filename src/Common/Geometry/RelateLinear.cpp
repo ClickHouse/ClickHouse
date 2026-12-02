@@ -102,7 +102,7 @@ private:
 
         /// Only the number of points at one place matters, not their order.
         const auto less = [](const Point & left, const Point & right) { return Detail::PointLess<CS>::apply(left, right); };
-        sortLikeStd(end_points.data(), end_points.data() + end_points.size(), less, 0);
+        sortLikeStd(end_points.data(), end_points.data() + end_points.size(), less);
         is_filled = true;
     }
 };

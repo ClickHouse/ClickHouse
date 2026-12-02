@@ -149,7 +149,7 @@ struct InnerRectangle
     Float64 min_y;
     Float64 max_y;
 
-    bool contains(const Point & p) const
+    [[nodiscard]] bool contains(const Point & p) const
     {
         return (p.x >= min_x) & (p.x <= max_x) & (p.y > min_y) & (p.y < max_y);
     }
@@ -260,7 +260,7 @@ struct InnerRegion
 
     /// `side` is the side of `p` relative to the line from the leftmost point to the rightmost one. Returns true if `p` is
     /// under the upper chain or over the lower one for certain: on the other side of the edge of the chain that is above or below it.
-    bool isInsideChains(int side, const Point & p) const
+    [[nodiscard]] bool isInsideChains(int side, const Point & p) const
     {
         const Point * chain = side > 0 ? upper : lower;
         const size_t edge = (p.x >= chain[1].x) + (p.x >= chain[2].x) + (p.x >= chain[3].x);

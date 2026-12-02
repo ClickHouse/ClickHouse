@@ -45,18 +45,9 @@ struct DirectionCode<Spherical>
             : std::min(is_opposite1 ? 0.0 : std::fabs(longitude_difference1), is_opposite2 ? 0.0 : std::fabs(longitude_difference2));
         const Float64 latitude_extent = std::min(std::fabs(latitude_difference1), std::fabs(latitude_difference2));
 
-        int sign1;
-        int sign2;
-        if (longitude_extent >= latitude_extent)
-        {
-            sign1 = longitude_difference1 > 0 ? 1 : -1;
-            sign2 = longitude_difference2 > 0 ? 1 : -1;
-        }
-        else
-        {
-            sign1 = latitude_difference1 > 0 ? 1 : -1;
-            sign2 = latitude_difference2 > 0 ? 1 : -1;
-        }
+        const bool by_longitude = longitude_extent >= latitude_extent;
+        const int sign1 = (by_longitude ? longitude_difference1 : latitude_difference1) > 0 ? 1 : -1;
+        const int sign2 = (by_longitude ? longitude_difference2 : latitude_difference2) > 0 ? 1 : -1;
 
         return sign1 == sign2 ? -1 : 1;
     }

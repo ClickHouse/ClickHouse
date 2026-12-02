@@ -55,7 +55,9 @@ void overlay(OverlayType type, const GeometryView & a, const GeometryView & b, b
     /// The union and the intersection have their arguments ordered already; the difference does not.
     const bool swap = typeOrder(a.type) > typeOrder(b.type);
 
+    /// Room for the turns of two small polygons at once: the array does not grow step by step.
     Turns turns;
+    turns.reserve(16);
     if (!geometry1.needsSelfTurns() && !geometry2.needsSelfTurns())
     {
         if (swap)

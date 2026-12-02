@@ -297,16 +297,16 @@ struct ExactSum
     /// than `2^-53` of the smallest length: it has no more than 100 significant bits, so it is not rounded.
     ///
     /// A NaN or infinite length and an overflow make the total not finite. A negative length is impossible.
-    bool matchesLongDouble() const
+    [[nodiscard]] bool matchesLongDouble() const
     {
         Float64 total = hi + lo;
         return std::isfinite(total) && min_length > 0 && total <= min_length * 0x1p46;
     }
 
-    Float64 result() const { return hi + lo; }
+    [[nodiscard]] Float64 result() const { return hi + lo; }
 
     /// The same sum in `long double`, if it matches: the conversion is exact.
-    long double resultInLongDouble() const { return static_cast<long double>(hi) + static_cast<long double>(lo); }
+    [[nodiscard]] long double resultInLongDouble() const { return static_cast<long double>(hi) + static_cast<long double>(lo); }
 };
 
 constexpr bool long_double_is_quadruple = std::numeric_limits<long double>::digits == 113;
@@ -339,8 +339,8 @@ struct LineSum
             value += static_cast<long double>(lengths[i]);
     }
 
-    long double result() const { return is_exact ? exact.resultInLongDouble() : value; }
-    Float64 resultInFloat64() const { return is_exact ? exact.result() : static_cast<Float64>(value); }
+    [[nodiscard]] long double result() const { return is_exact ? exact.resultInLongDouble() : value; }
+    [[nodiscard]] Float64 resultInFloat64() const { return is_exact ? exact.result() : static_cast<Float64>(value); }
 };
 
 /// Adds the lengths of the segments of the line to the sum, in order.
@@ -398,7 +398,7 @@ inline void addSegmentLengths(PointsView line, Sum & sum, Spherical)
 
         /// The same latitude as of the previous point (a segment along a parallel) or of the first one
         /// (the end of a closed ring) gives the same cosine.
-        Float64 cur_cos;
+        Float64 cur_cos = 0;
         if (sameBits(lat, prev_lat))
             cur_cos = prev_cos;
         else if (sameBits(points[i].y, points[0].y))

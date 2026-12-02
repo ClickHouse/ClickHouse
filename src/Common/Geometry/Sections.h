@@ -49,6 +49,7 @@ namespace Detail
 {
 
 /// It takes exactly one cache line.
+/// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init): `sectionalizeRing` assigns every field of a section it appends; zeros first would be written for nothing.
 struct Section
 {
     /// Slightly enlarged, see `enlargeSectionBox`.
@@ -71,8 +72,8 @@ struct Section
     /// All segments of the section have zero length.
     bool duplicate;
 
-    UInt32 segmentCount() const { return segment_count; }
-    UInt32 endIndex() const { return begin_index + segment_count; }
+    [[nodiscard]] UInt32 segmentCount() const { return segment_count; }
+    [[nodiscard]] UInt32 endIndex() const { return begin_index + segment_count; }
 };
 
 static_assert(sizeof(Section) == 64);
@@ -99,10 +100,11 @@ inline void enlargeSectionBox(Box & box)
 
 /// The list of sections of a geometry. Geometries of a few rings with a few points are the most frequent,
 /// so the first sections are kept in place, without an allocation.
+/// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init): the storage of the first sections is not initialized on purpose (see `inline_storage`).
 class SectionList
 {
 public:
-    SectionList() = default; /// NOLINT(cppcoreguidelines-pro-type-member-init): the storage is not initialized on purpose.
+    SectionList() = default; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init): the storage is not initialized on purpose.
     SectionList(const SectionList &) = delete;
     SectionList & operator=(const SectionList &) = delete;
 
@@ -120,12 +122,12 @@ public:
         return heap_items.emplace_back();
     }
 
-    size_t size() const { return heap_items.empty() ? inline_count : heap_items.size(); }
-    bool empty() const { return size() == 0; }
-    const Section * data() const { return heap_items.empty() ? inlineItems() : heap_items.data(); }
+    [[nodiscard]] size_t size() const { return heap_items.empty() ? inline_count : heap_items.size(); }
+    [[nodiscard]] bool empty() const { return size() == 0; }
+    [[nodiscard]] const Section * data() const { return heap_items.empty() ? inlineItems() : heap_items.data(); }
     const Section & operator[](size_t index) const { return data()[index]; }
-    const Section * begin() const { return data(); }
-    const Section * end() const { return data() + size(); }
+    [[nodiscard]] const Section * begin() const { return data(); }
+    [[nodiscard]] const Section * end() const { return data() + size(); }
 
 private:
     static constexpr size_t inline_capacity = 32;
@@ -136,7 +138,7 @@ private:
     Vector<Section> heap_items;
 
     Section * inlineItems() { return reinterpret_cast<Section *>(inline_storage); }
-    const Section * inlineItems() const { return reinterpret_cast<const Section *>(inline_storage); }
+    [[nodiscard]] const Section * inlineItems() const { return reinterpret_cast<const Section *>(inline_storage); }
 };
 
 /// Where the segment goes, as the sections tell it: the directions in both dimensions,

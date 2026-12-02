@@ -134,7 +134,7 @@ struct Winding<Cartesian>
 
         if (count != 0)
         {
-            int side;
+            int side = 0;
             if (count == 1 || count == -1)
             {
                 /// The point against the end of the segment that is on its vertical line.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/SortLikeStdUnchecked.h>
 #include <Common/Geometry/Types.h>
 
 #include <base/defines.h>
@@ -9,35 +10,44 @@
 #include <compare>
 #include <cstddef>
 #include <cstring>
+#include <exception>
 #include <iterator>
+#include <limits>
 #include <new>
 #include <type_traits>
 
-/** Sorting with the same result as `std::sort`, where `std::sort` can be called, and safely where it cannot.
+/** Sorting with the same result as `std::sort`, whatever the comparison is.
   *
   * Boost.Geometry sorts with `std::sort` in many places where the result depends on the algorithm of `std::sort`,
   * not only on the comparison:
   * - the comparison has ties (turns are sorted by `y` alone; segments that leave a point along the same line
   *   are equivalent), and what is done next depends on the order of the equivalent elements;
   * - the comparison is not always an ordering: it is made of equalities with a tolerance and of sides of points
-  *   relative to segments, which are not transitive in degenerate configurations (of invalid polygons mostly).
+  *   relative to segments, which are not transitive in degenerate configurations (of invalid polygons, and of any
+  *   polygons whose coordinates are so large that the tolerances are as large as the polygons).
   *
   * So the same result needs the same algorithm, and the functions below call `std::sort` in the same way: for the same
-  * initial order and the same answers of the comparison it makes the same permutation (its algorithm depends neither on
-  * the type of the elements nor on the type of the iterator, if the comparison is not `std::less` of numbers).
+  * initial order and the same answers of the comparison it makes the same permutation. Its algorithm does not depend
+  * on the type of the iterator, and it depends on the type of the elements in one respect only: whether they are
+  * numbers or records (libc++ has other algorithms for numbers compared by `std::less`, and builds the heap of its
+  * heap sort in another way for numbers compared by anything). Boost.Geometry sorts records, so what is sorted here
+  * is always records, also when the caller has numbers (the indices of what Boost.Geometry sorts).
   * It means that the result is the one of Boost.Geometry built with the same standard library: libc++ and libstdc++
   * order equivalent elements differently, if there are more than 16 elements.
   *
   * But `std::sort` requires a strict weak ordering. With a comparison that is not one, its behaviour is undefined:
-  * the implementations leave the range, and the hardened libc++ terminates the program. So `std::sort` is called only if
+  * the algorithm can leave the range, and the hardened libc++ checks for that inside the algorithm and terminates
+  * the program. Still, most of the time the algorithm stays in the range and makes some permutation, and that
+  * permutation is the result of Boost.Geometry. So `std::sort` is called this way:
   * - the range is short: up to `max_size_for_insertion_sort` elements every implementation sorts by insertion or by
   *   a network of comparisons, which stay in the range whatever the comparison answers (the iterators are checked
-  *   anyway, so the memory safety does not depend on the implementation), or
-  * - the comparison is known to be a strict weak ordering of the range: the caller guarantees it
-  *   (`sortLikeStdWithOrdering`), or it is checked by comparing all pairs of elements (`sortLikeStd`, for ranges
-  *   that are not too long for that).
-  * Otherwise the result of Boost.Geometry is not defined (or cannot be known at a reasonable cost), and the range
-  * is sorted by a stable merge sort, which needs nothing from the comparison. The caller is told which way it went.
+  *   anyway, so the memory safety does not depend on the implementation);
+  * - the comparison is known to be a strict weak ordering of the range (`sortLikeStdWithOrdering`): directly;
+  * - otherwise: by `stdSortOfIndices`, which runs the algorithm of the library without the checks of the library,
+  *   over iterators that do not let it leave the range, and with a limit of the number of comparisons.
+  * If the algorithm has left the range or has reached the limit (the cases where Boost.Geometry with the hardened
+  * library terminates the program, or does not finish), the range is sorted by a stable merge sort, which needs
+  * nothing from the comparison. The caller is told which way it went.
   *
   * The elements are plain records (trivially copyable).
   */
@@ -115,7 +125,7 @@ void mergeSort(T * begin, T * end, T * buffer, Less && less)
 }
 
 /// `std::sort` has left the range or does not stop.
-struct StdSortFailure
+struct StdSortFailure : public std::exception
 {
 };
 
@@ -222,37 +232,85 @@ bool tryStdSortOfShortRange(T * data, size_t size, Less && less)
     }
 }
 
-/// Whether a comparison is a strict weak ordering of the elements, so that `std::sort` may be called with it.
-/// `sorted` are the elements in an order that would be the sorted one (it is made by `mergeSort`).
-/// `relation(a, b)` is -1 if `a` is less than `b`, 1 if `b` is less than `a`, 0 if neither is, 2 if both are.
-/// It is called for all pairs: `size * (size + 1) / 2` times.
-template <typename T, typename Relation>
-bool isStrictWeakOrdering(const T * sorted, size_t size, Relation && relation)
+/// The limit of the number of comparisons for `stdSortOfIndices`.
+/// `std::sort` makes about `size * log2(size)` comparisons if the comparison is an ordering. If it is not,
+/// the passes that insert the elements one by one can move every element across the whole range, which is about
+/// `size * size` comparisons. The limit is far above that: it is only for the case that an algorithm does not stop.
+inline size_t maxComparisonsOfStdSort(size_t size)
 {
-    for (size_t i = 0; i < size; ++i)
-        if (relation(sorted[i], sorted[i]) != 0)
-            return false;
+    constexpr size_t max_size_without_overflow = size_t(1) << 28;
+    return size < max_size_without_overflow ? 64 * size * size : std::numeric_limits<size_t>::max();
+}
 
-    /// The classes of equivalent elements are found by comparing the neighbours;
-    /// then every pair must compare as their classes do.
-    Vector<UInt8> starts_class(size);
-    starts_class[0] = true;
-    for (size_t i = 1; i < size; ++i)
+/// `std::sort` of a range of any size with a comparison that is possibly not an ordering.
+/// Returns false if `std::sort` has left the range or has not stopped; the range is not changed then.
+/// It is not inlined: long ranges are rare, and the callers stay small.
+template <typename T, typename Less>
+NO_INLINE bool tryStdSortOfLongRange(T * begin, size_t size, Less & less)
+{
+    /// The highest bit of an index is free for a mark.
+    constexpr UInt32 mark = 0x80000000;
+    if (size >= mark)
+        return false;
+
+    /// The indices of the elements are sorted, and the elements stay where the indices refer to.
+    constexpr size_t inline_capacity = 64;
+    ElementIndex inline_indices[inline_capacity];
+    Vector<ElementIndex> heap_indices;
+    ElementIndex * indices = inline_indices;
+    if (size > inline_capacity)
     {
-        const int result = relation(sorted[i - 1], sorted[i]);
-        if (result > 0)
+        heap_indices.resize(size);
+        indices = heap_indices.data();
+    }
+    for (size_t i = 0; i < size; ++i)
+        indices[i].value = static_cast<UInt32>(i);
+
+    struct Context
+    {
+        const T * elements;
+        Less * less;
+    };
+    Context context{begin, &less};
+    const auto less_of_indices = [](ElementIndex left, ElementIndex right, void * context_) -> bool
+    {
+        const Context & elements_and_less = *static_cast<const Context *>(context_);
+        return (*elements_and_less.less)(elements_and_less.elements[left.value], elements_and_less.elements[right.value]);
+    };
+
+    if (!stdSortOfIndices(indices, size, less_of_indices, &context, maxComparisonsOfStdSort(size)))
+        return false;
+
+    /// Whatever the algorithm has done, the elements are neither lost nor repeated: the indices must be a permutation.
+    /// (An algorithm that only swaps and moves the elements of its range always leaves one. It is cheap to make sure.)
+    for (size_t i = 0; i < size; ++i)
+    {
+        const UInt32 index = indices[i].value & ~mark;
+        if (index >= size || (indices[index].value & mark))
             return false;
-        starts_class[i] = result < 0;
+        indices[index].value |= mark;
     }
 
-    for (size_t i = 0; i + 2 < size; ++i)
+    /// The elements are put in the order of the indices, in place: the element at `i` becomes the former element
+    /// at `indices[i]`. Every index is marked now; an index whose place is filled loses the mark.
+    for (size_t i = 0; i < size; ++i)
     {
-        bool same_class = !starts_class[i + 1];
-        for (size_t j = i + 2; j < size; ++j)
+        if (!(indices[i].value & mark))
+            continue;
+
+        const T first = begin[i];
+        size_t to = i;
+        while (true)
         {
-            same_class = same_class && !starts_class[j];
-            if (relation(sorted[i], sorted[j]) != (same_class ? 0 : -1))
-                return false;
+            const size_t from = indices[to].value & ~mark;
+            indices[to].value = static_cast<UInt32>(from);
+            if (from == i)
+            {
+                begin[to] = first;
+                break;
+            }
+            begin[to] = begin[from];
+            to = from;
         }
     }
     return true;
@@ -265,33 +323,52 @@ enum class SortLikeStdResult : UInt8
 {
     /// The order is the one that `std::sort` gives.
     LikeStd,
-    /// The comparison is not a strict weak ordering of the range, so the behaviour of `std::sort` is undefined
-    /// (and the result of an algorithm that calls it there, too). The order is the one of a stable merge sort.
-    NotAnOrdering,
-    /// The range is too long to check the comparison. The order is the one of a stable merge sort: if the comparison
-    /// is an ordering, it differs from the one of `std::sort` only in the order of equivalent elements.
-    NotChecked,
+    /// `std::sort` has left the range or has not stopped (it happens only with a comparison that is not a strict weak
+    /// ordering of the range): there is no result of `std::sort`. The order is the one of a stable merge sort.
+    Fallback,
 };
-
-/// Ranges of more elements than this are not checked by default: the check compares all pairs.
-constexpr size_t default_max_size_to_check_ordering = 256;
 
 
 /// `std::sort` for a comparison that the caller knows to be a strict weak ordering of the range (possibly with ties).
 template <typename T, typename Less>
 void sortLikeStdWithOrdering(T * begin, T * end, Less && less)
 {
-    if (static_cast<size_t>(end - begin) <= Detail::max_size_for_insertion_sort)
+    const size_t size = end - begin;
+    if (size <= Detail::max_size_for_insertion_sort)
+    {
         Detail::insertionSort(begin, end, less);
+        return;
+    }
+
+    if constexpr (std::is_arithmetic_v<T>)
+    {
+        /// Numbers are sorted as records of one number: see the comment at the top.
+        struct Record
+        {
+            T value;
+        };
+        Vector<Record> records(size);
+        for (size_t i = 0; i < size; ++i)
+            records[i].value = begin[i];
+        std::sort(records.begin(), records.end(), [&](const Record & left, const Record & right) { return less(left.value, right.value); });
+        for (size_t i = 0; i < size; ++i)
+            begin[i] = records[i].value;
+    }
     else
         std::sort(begin, end, less);
 }
 
-namespace Detail
-{
-
-template <typename T, typename Less, typename Relation>
-SortLikeStdResult sortLikeStdImpl(T * begin, T * end, Less && less, Relation && relation, size_t max_size_to_check)
+/** Sorts a range as `std::sort(begin, end, less)` does, whenever that call finishes inside the range; otherwise
+  * by a stable merge sort. `less` can be any deterministic function of two elements: nothing but its answers
+  * is relied on.
+  *
+  * - Up to `Detail::max_size_for_insertion_sort` elements: `std::sort` is called on a copy of the range (it cannot
+  *   leave the range); the cost is the one of `std::sort` and of the copy.
+  * - More elements: `std::sort` is called for the indices of the elements, and `less` is called through a pointer
+  *   to a function (see `Detail::stdSortOfIndices`); the indices are allocated if there are more than 64 of them.
+  */
+template <typename T, typename Less>
+SortLikeStdResult sortLikeStd(T * begin, T * end, Less && less)
 {
     static_assert(std::is_trivially_copyable_v<T>);
 
@@ -299,80 +376,36 @@ SortLikeStdResult sortLikeStdImpl(T * begin, T * end, Less && less, Relation && 
     if (size < 2)
         return SortLikeStdResult::LikeStd;
 
-    if (size <= max_size_for_insertion_sort)
+    if (size <= Detail::max_size_for_insertion_sort)
     {
         /// A copy is sorted: if `std::sort` fails, the contents of its range are lost.
-        alignas(T) std::byte storage[sizeof(T) * max_size_for_insertion_sort];
+        alignas(T) std::byte storage[sizeof(T) * Detail::max_size_for_insertion_sort];
         std::memcpy(storage, begin, sizeof(T) * size);
         T * copy = std::launder(reinterpret_cast<T *>(storage));
-        if (tryStdSortOfShortRange(copy, size, less))
+        if (Detail::tryStdSortOfShortRange(copy, size, less))
         {
             std::memcpy(begin, copy, sizeof(T) * size);
             return SortLikeStdResult::LikeStd;
         }
-        insertionSort(begin, end, less);
-        return SortLikeStdResult::NotAnOrdering;
+        Detail::insertionSort(begin, end, less);
+        return SortLikeStdResult::Fallback;
     }
 
-    Vector<T> sorted(begin, end);
+    if (Detail::tryStdSortOfLongRange(begin, size, less))
+        return SortLikeStdResult::LikeStd;
+
     Vector<T> buffer(begin, end);
-    mergeSort(sorted.data(), sorted.data() + size, buffer.data(), less);
-
-    SortLikeStdResult result = SortLikeStdResult::NotChecked;
-    if (size <= max_size_to_check)
-    {
-        if (isStrictWeakOrdering(sorted.data(), size, relation))
-        {
-            std::sort(begin, end, less);
-            return SortLikeStdResult::LikeStd;
-        }
-        result = SortLikeStdResult::NotAnOrdering;
-    }
-
-    std::copy(sorted.begin(), sorted.end(), begin);
-    return result;
+    Detail::mergeSort(begin, end, buffer.data(), less);
+    return SortLikeStdResult::Fallback;
 }
 
-}
-
-/** Sorts a range as `std::sort(begin, end, less)` does, if that call is safe; otherwise by a stable merge sort.
-  * `less` can be any deterministic function of two elements: nothing but its answers is relied on.
-  *
-  * - Up to `Detail::max_size_for_insertion_sort` elements: `std::sort` is called (it cannot leave the range);
-  *   the cost is the one of `std::sort` and a copy of the range.
-  * - Up to `max_size_to_check` elements: the range is sorted by a merge sort, and the comparison is checked to be
-  *   a strict weak ordering by `size * (size + 1)` more calls of `less` (two for every pair of elements: about 131 000
-  *   for 256 elements); if it is, `std::sort` is called. Two temporary copies of the range are allocated.
-  * - More elements: a merge sort (`size * log2(size)` calls of `less`), the result is `NotChecked`.
-  */
-template <typename T, typename Less>
-SortLikeStdResult sortLikeStd(T * begin, T * end, Less && less, size_t max_size_to_check = default_max_size_to_check_ordering)
-{
-    auto relation = [&](const T & left, const T & right)
-    {
-        const bool left_is_less = less(left, right);
-        const bool right_is_less = less(right, left);
-        return left_is_less ? (right_is_less ? 2 : -1) : (right_is_less ? 1 : 0);
-    };
-    return Detail::sortLikeStdImpl(begin, end, less, relation, max_size_to_check);
-}
-
-/** The same for a comparison given as `compare(a, b)`: negative if `a` is less than `b`, positive if `b` is less
-  * than `a`, zero if they are equivalent; `std::sort` is called with `compare(a, b) < 0`.
-  * The answer for swapped arguments must be the opposite one by construction (if the function computes something from
-  * `a` and `b`, it computes the same for `b` and `a`): the check relies on it and calls `compare` once for a pair
-  * (`size * (size + 1) / 2` calls: about 33 000 for 256 elements). It pays off when the comparison is expensive.
-  */
+/// The same for a comparison given as `compare(a, b)`: negative if `a` is less than `b`, positive if `b` is less
+/// than `a`, zero if they are equivalent; `std::sort` is called with `compare(a, b) < 0`.
 template <typename T, typename Compare>
-SortLikeStdResult sortLikeStdThreeWay(T * begin, T * end, Compare && compare, size_t max_size_to_check = default_max_size_to_check_ordering)
+SortLikeStdResult sortLikeStdThreeWay(T * begin, T * end, Compare && compare)
 {
     auto less = [&](const T & left, const T & right) { return compare(left, right) < 0; };
-    auto relation = [&](const T & left, const T & right)
-    {
-        const auto result = compare(left, right);
-        return result < 0 ? -1 : (result > 0 ? 1 : 0);
-    };
-    return Detail::sortLikeStdImpl(begin, end, less, relation, max_size_to_check);
+    return sortLikeStd(begin, end, less);
 }
 
 }

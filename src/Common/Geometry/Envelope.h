@@ -2,6 +2,7 @@
 
 #include <Common/Geometry/Types.h>
 
+#include <algorithm>
 #include <limits>
 
 /// Bounding boxes in Cartesian coordinates, calculated the way Boost.Geometry does: it matters for coordinates that are
@@ -20,14 +21,12 @@ inline Box inverseBox()
 
 inline void expand(Box & box, const Point & point)
 {
-    if (point.x < box.min_corner.x)
-        box.min_corner.x = point.x;
-    if (point.x > box.max_corner.x)
-        box.max_corner.x = point.x;
-    if (point.y < box.min_corner.y)
-        box.min_corner.y = point.y;
-    if (point.y > box.max_corner.y)
-        box.max_corner.y = point.y;
+    /// The order of the arguments matters: the coordinate of the box is kept unless the one of the point is
+    /// strictly less (greater), so a NaN and a zero of the other sign do not replace it.
+    box.min_corner.x = std::min(box.min_corner.x, point.x);
+    box.max_corner.x = std::max(box.max_corner.x, point.x);
+    box.min_corner.y = std::min(box.min_corner.y, point.y);
+    box.max_corner.y = std::max(box.max_corner.y, point.y);
 }
 
 inline void expand(Box & box, const Box & other)

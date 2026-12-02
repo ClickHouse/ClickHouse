@@ -194,7 +194,7 @@ String geographyWKT(const DataTypePtr & type, const IColumn & column, size_t row
     auto value_column = column_variant.getVariantByGlobalDiscriminator(discriminator).cut(column_variant.offsetAt(row), 1);
 
     const GeometryKind kind = getGeometryKind(variant_type);
-    ColumnGeometries geometries(std::move(value_column), kind, RingCorrection::None, 1);
+    ColumnGeometries geometries(value_column, kind, RingCorrection::None, 1);
     WriteBufferFromOwnString out;
     writeWKT(out, geometries.get(0), kind);
     return out.str();

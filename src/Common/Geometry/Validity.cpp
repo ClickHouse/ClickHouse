@@ -812,8 +812,8 @@ private:
     {
         const Point * first = ring.data() + chain.begin;
         const Point * last = ring.data() + chain.end;
-        const Point * from;
-        const Point * to;
+        const Point * from = nullptr;
+        const Point * to = nullptr;
         if (chain.increasing)
         {
             from = std::partition_point(first + 1, last + 1, [&](const Point & point) { return point.x < lower; });
@@ -1205,10 +1205,10 @@ private:
         for (const UInt32 turn_index : turn_indexes)
         {
             const Turn & turn = turns[turn_index];
-            graph.addTurn(
-                static_cast<size_t>(turn.operations[0].seg_id.ring_index + 1),
-                static_cast<size_t>(turn.operations[1].seg_id.ring_index + 1),
-                turn.point);
+            /// The exterior ring (its index is -1) is the vertex 0 of the graph, the interior ring `i` is the vertex `i + 1`.
+            const Int32 vertex1 = turn.operations[0].seg_id.ring_index + 1;
+            const Int32 vertex2 = turn.operations[1].seg_id.ring_index + 1;
+            graph.addTurn(static_cast<size_t>(vertex1), static_cast<size_t>(vertex2), turn.point);
         }
         return !graph.hasCycles();
     }

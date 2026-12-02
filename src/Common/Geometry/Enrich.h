@@ -26,6 +26,22 @@ namespace DB::Geo
   * `reverse1`, `reverse2`: the segment indices of the turns refer to the rings of the geometry read backwards
   * (the second geometry of a difference).
   *
+  * What the result guarantees, whatever the turns are (the tolerances of the comparisons grow with the coordinates,
+  * and far from zero they are larger than the geometries, so nothing else can be assumed about a cluster or an order):
+  * - The number and the order of the turns do not change. A turn that was discarded stays discarded.
+  * - `clusters` are in ascending order of `id`, the ids are positive, the turns of a cluster are in ascending order,
+  *   exist and are not discarded. A cluster has no turns (it has lost them all: it keeps its id) or at least two.
+  * - A turn that is not discarded has `cluster_id` -1 or the id of a cluster that has this turn. But a turn of
+  *   a cluster can have another `cluster_id`, or -1: the equality of points is not transitive, so a turn can be
+  *   in several clusters, and it keeps the id of the last one while that cluster exists. `cluster_id` of
+  *   a discarded turn means nothing.
+  * - `travels_to_ip_index` of an operation is -1 or the index of a turn that exists, is not discarded and has
+  *   an operation on the same ring (it can be the turn itself); then `travels_to_vertex_index` is the index of
+  *   the segment of that operation. Operations of discarded turns travel nowhere (-1).
+  * - `rank` of an operation is 0 if its turn is in no cluster; otherwise it is less than twice the number of
+  *   the operations of one of the clusters that have the turn.
+  * - A turn refers to a segment that does not exist: an exception (`LOGICAL_ERROR`), nothing is read.
+  *
   * It is defined for the coordinate systems `Cartesian` and `Spherical`.
   */
 template <typename CS>

@@ -139,8 +139,8 @@ public:
     /// With `reverse` the rings are read backwards. The geometry must live while the sections are used.
     TurnSections(const ArealGeometry & geometry, bool reverse);
 
-    const Detail::SectionList & sections() const { return list; }
-    size_t pointCount() const { return point_count; }
+    [[nodiscard]] const Detail::SectionList & sections() const { return list; }
+    [[nodiscard]] size_t pointCount() const { return point_count; }
 
 private:
     Detail::SectionList list;

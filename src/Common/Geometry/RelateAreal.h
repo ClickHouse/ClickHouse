@@ -25,6 +25,9 @@ template <typename CS>
 bool relateAreal(
     const GeometryView & a, const GeometryView & b, const RelateMask & mask, bool reverse_a, bool reverse_b, RelateDiagnostics * diagnostics);
 
+/// `equals` in the plane, for geometries of every kind, with the diagnostics for the tests (see `Relate.cpp`).
+bool equalsInPlane(const GeometryView & a, const GeometryView & b, RelateDiagnostics * diagnostics);
+
 }
 
 }

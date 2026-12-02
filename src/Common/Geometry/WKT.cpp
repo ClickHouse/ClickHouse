@@ -321,7 +321,7 @@ bool parseHexadecimal(std::string_view digits, bool negative, Float64 & value)
     /// The number of bits of the number that are above the least significant bit of `Float64` numbers of this magnitude.
     Int64 bits = std::clamp<Int64>(32 + exponent - MIN_EXPONENT, 0, 53);
 
-    UInt64 mantissa;
+    UInt64 mantissa = 0;
     if (bits >= 32)
     {
         /// Rounding to the nearest, ties to even.
@@ -353,10 +353,8 @@ bool parseHexadecimal(std::string_view digits, bool negative, Float64 & value)
     if (mantissa == 0)
         return false;
 
-    Float64 magnitude;
-    if (exponent < MIN_EXPONENT)
-        magnitude = 0;
-    else
+    Float64 magnitude = 0;
+    if (exponent >= MIN_EXPONENT)
         magnitude = std::ldexp(static_cast<Float64>(mantissa), static_cast<int>(exponent));
 
     value = negative ? -magnitude : magnitude;
@@ -631,7 +629,7 @@ private:
         const char * token_end = findTokenEnd(pos);
         std::string_view token(pos, token_end - pos);
 
-        bool accepted;
+        bool accepted = false;
         if (number_end == token_end)
         {
             /// Subnormal numbers are accepted only if no bits are lost.

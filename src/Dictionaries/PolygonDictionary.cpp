@@ -357,8 +357,8 @@ void IPolygonDictionary::loadData()
     for (size_t i = 0; i < polygons.size(); ++i)
     {
         auto & polygon = polygons[i];
-        correctPolygon(polygon);
-        areas[i] = polygonArea(polygon);
+        Geo::float32Correct(polygon);
+        areas[i] = Geo::float32Area(polygon);
         order[i] = i;
     }
 

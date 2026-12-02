@@ -16,35 +16,35 @@ namespace DB::Geo::Detail
 namespace
 {
 
+constexpr Int32 no_parent = -1;
+
 /// A ring that can take part in the result.
 struct RingEntry
 {
     /// The points as they are stored: of an input ring, they are not reversed even if `reversed` is set.
     PointsView points;
     /// The signed area of `points`: positive for clockwise.
-    Float64 area;
+    Float64 area = 0;
     /// 0 or 1: a ring of the first or of the second geometry; 2: a ring made by the traversal.
-    UInt32 source;
+    UInt32 source = 0;
     /// The position of the ring in its geometry (see `ArealGeometry::ring`), or the number of the ring of the traversal.
-    UInt32 position;
+    UInt32 position = 0;
     /// The ring is written to the result backwards.
-    bool reversed;
+    bool reversed = false;
     /// The ring that this ring is a hole of, or -1.
-    Int32 parent;
+    Int32 parent = no_parent;
     /// The absolute area of the parent, if it was found by the search.
-    Float64 parent_area;
+    Float64 parent_area = -1;
     /// A ring of the other geometry that has the first point of this ring inside (1) or on it (0): the exterior ring
     /// of the polygon that decided if this ring is inside the other geometry. Remembered, because the same question
     /// is asked again if that ring can be the parent of this one.
     PointsView containing_ring;
-    Int8 containing_ring_result;
+    Int8 containing_ring_result = -1;
 
     /// The area of the ring as it is written to the result. (If the ring is reversed, the area of the points
     /// in the reverse order can differ from it in the last bits: only the sign and the magnitude are used.)
-    Float64 realArea() const { return reversed ? -area : area; }
+    [[nodiscard]] Float64 realArea() const { return reversed ? -area : area; }
 };
-
-constexpr Int32 no_parent = -1;
 
 template <typename CS>
 void initEntry(RingEntry & entry, PointsView points, UInt32 source, size_t position, bool reversed)
@@ -138,7 +138,7 @@ private:
     const bool use_bounds;
     Bounds * bounds = nullptr;
 
-    int pointInRing(const Point & point, const Probe & probe, size_t position) const
+    [[nodiscard]] int pointInRing(const Point & point, const Probe & probe, size_t position) const
     {
         if (use_bounds && PointInRing<CS>::certainlyOutside(bounds[position], probe))
             return -1;
@@ -202,7 +202,7 @@ void selectRings(
         int containing_ring_result = -1;
         const bool within_other = ringInGeometry<CS>(ring[0], own_geometry, other_geometry, containing_ring, containing_ring_result) > 0;
 
-        bool include;
+        bool include = false;
         bool reversed = false;
         switch (type)
         {
@@ -408,7 +408,7 @@ private:
             EnvelopeStrategy<CS>::expand(box, envelopes[index]);
     }
 
-    Box boxOf(const Indices & input) const
+    [[nodiscard]] Box boxOf(const Indices & input) const
     {
         Box box = inverseBox();
         expandWithElements(box, input);

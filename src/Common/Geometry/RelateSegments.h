@@ -14,6 +14,7 @@
 #include <base/defines.h>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -177,6 +178,66 @@ inline bool segmentsCertainlyApart(const PlaneExtent & a, const PlaneExtent & b)
 {
     return Math::smaller(a.max_x, b.min_x) || Math::smaller(b.max_x, a.min_x)
         || Math::smaller(a.max_y, b.min_y) || Math::smaller(b.max_y, a.min_y);
+}
+
+/// The ranges of the coordinates of a few points of a geometry: of up to eight points, spread evenly, of each
+/// of its first parts. They are inside the ranges of all points and cost almost nothing to find.
+/// A coordinate that is not a number is left out.
+inline PlaneExtent sampleExtent(const GeometryView & geometry)
+{
+    PlaneExtent res;
+    size_t part_count = 0;
+    for (const Part & part : geometry.parts)
+    {
+        if (part.size == 0)
+            continue;
+
+        const size_t count = std::min<size_t>(part.size, 8);
+        const size_t step = part.size / count;
+        for (size_t i = 0; i < count; ++i)
+        {
+            const Point & point = part.data[i * step];
+            res.min_x = std::min(res.min_x, point.x);
+            res.max_x = std::max(res.max_x, point.x);
+            res.min_y = std::min(res.min_y, point.y);
+            res.max_y = std::max(res.max_y, point.y);
+        }
+
+        if (++part_count == 4)
+            break;
+    }
+    return res;
+}
+
+/// The ranges of the coordinates of two geometries certainly overlap in both dimensions: a few points of each
+/// show it already. The ranges of all points are wider than the ranges of a few, so they overlap too:
+/// neither `certainlyApartInX` nor `segmentsCertainlyApart` can hold, and the ranges of all points, which take
+/// a pass over the points to find, would tell nothing. (This is the case of geometries that overlap or are nested;
+/// for geometries that are apart, the points do not show an overlap, and the pass is made.)
+inline bool extentsCertainlyOverlap(const GeometryView & a, const GeometryView & b)
+{
+    /// For a few points the pass costs less than this.
+    if (pointCount(a) + pointCount(b) < 64)
+        return false;
+
+    /// (If a coordinate is not a number, the ranges of all points are not used either.)
+    const PlaneExtent sample_a = sampleExtent(a);
+    const PlaneExtent sample_b = sampleExtent(b);
+    return sample_a.min_x <= sample_b.max_x && sample_b.min_x <= sample_a.max_x
+        && sample_a.min_y <= sample_b.max_y && sample_b.min_y <= sample_a.max_y;
+}
+
+/// A guess that two geometries are at different places or of different sizes: the ranges of a few points of each
+/// differ by more than a quarter of the size. Nothing follows from it; it is used to choose which test to make first.
+inline bool extentsLikelyDiffer(const GeometryView & a, const GeometryView & b)
+{
+    const PlaneExtent sample_a = sampleExtent(a);
+    const PlaneExtent sample_b = sampleExtent(b);
+    const Float64 size = std::max(
+        {sample_a.max_x - sample_a.min_x, sample_a.max_y - sample_a.min_y, sample_b.max_x - sample_b.min_x, sample_b.max_y - sample_b.min_y});
+    const Float64 threshold = size / 4;
+    return std::fabs(sample_a.min_x - sample_b.min_x) > threshold || std::fabs(sample_a.max_x - sample_b.max_x) > threshold
+        || std::fabs(sample_a.min_y - sample_b.min_y) > threshold || std::fabs(sample_a.max_y - sample_b.max_y) > threshold;
 }
 
 /// The lines or the rings of a geometry, cut into sections.

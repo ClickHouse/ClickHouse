@@ -4,6 +4,7 @@
 #include <Common/Geometry/Side.h>
 #include <Common/Geometry/Types.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -115,12 +116,11 @@ struct EnvelopeStrategy<Cartesian>
     }
 
 private:
+    /// A bound stays as it is if the value is equal to it or is not a number.
     static void expandCoordinate(Float64 & min, Float64 & max, Float64 value)
     {
-        if (value < min)
-            min = value;
-        if (value > max)
-            max = value;
+        min = std::min(min, value);
+        max = std::max(max, value);
     }
 };
 
@@ -147,7 +147,9 @@ struct SideFilter<Cartesian>
         const Float64 determinant = dx * dpy - dy * dpx;
 
         /// The differences between `p2` and `p` are not larger than the sums of the differences from `p1`.
-        const Float64 m = 2 * std::max(std::max(std::fabs(dx), std::fabs(dy)), std::max(std::fabs(dpx), std::fabs(dpy)));
+        const Float64 largest_of_segment = std::max(std::fabs(dx), std::fabs(dy));
+        const Float64 largest_of_point = std::max(std::fabs(dpx), std::fabs(dpy));
+        const Float64 m = 2 * std::max(largest_of_segment, largest_of_point);
         const Float64 bound = std::numeric_limits<Float64>::epsilon() * (m * (16 * m + 4 * magnitude + 2) + 2);
         if (determinant > bound)
             return 1;
@@ -160,19 +162,30 @@ struct SideFilter<Cartesian>
     /// Coordinates that are not numbers are skipped: the filter does not know anything about their points anyway.
     static Float64 magnitudeOf(PointsView points, Float64 magnitude)
     {
-        /// Several maximums at once: a single one would wait for itself.
+        /// Several maximums at once: a single one would wait for itself. The larger coordinate of a point is found
+        /// before the point is compared with the running maximum, for the same reason.
         const Point * data = points.data();
         size_t size = points.size();
         if (size >= 8)
         {
             Float64 maximums[4] = {magnitude, magnitude, magnitude, magnitude};
             for (; size >= 4; size -= 4, data += 4)
+            {
                 for (size_t i = 0; i < 4; ++i)
-                    maximums[i] = std::max(maximums[i], std::max(std::fabs(data[i].x), std::fabs(data[i].y)));
-            magnitude = std::max(std::max(maximums[0], maximums[1]), std::max(maximums[2], maximums[3]));
+                {
+                    const Float64 largest_of_point = std::max(std::fabs(data[i].x), std::fabs(data[i].y));
+                    maximums[i] = std::max(maximums[i], largest_of_point);
+                }
+            }
+
+            /// (All four are numbers: a running maximum stays when it is compared with a value that is not a number.)
+            magnitude = std::max({maximums[0], maximums[1], maximums[2], maximums[3]});
         }
         for (size_t i = 0; i < size; ++i)
-            magnitude = std::max(magnitude, std::max(std::fabs(data[i].x), std::fabs(data[i].y)));
+        {
+            const Float64 largest_of_point = std::max(std::fabs(data[i].x), std::fabs(data[i].y));
+            magnitude = std::max(magnitude, largest_of_point);
+        }
         return magnitude;
     }
 };

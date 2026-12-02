@@ -131,7 +131,7 @@ struct SegmentIntersection<Cartesian>
 
     static Prepared prepare(const Point & p1, const Point & p2)
     {
-        Prepared prepared;
+        Prepared prepared{};
         prepared.min_x = p1.x;
         prepared.max_x = p2.x;
         if (prepared.min_x > prepared.max_x)

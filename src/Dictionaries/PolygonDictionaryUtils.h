@@ -12,7 +12,7 @@
 #include <cmath>
 #include <numeric>
 
-#include <Common/Geometry/BoxPredicates.h>
+#include <Common/Geometry/Float32Polygon.h>
 #include <Common/Geometry/Relate.h>
 #include <Common/Geometry/Types.h>
 #include <Dictionaries/PolygonDictionary.h>
@@ -47,8 +47,13 @@ struct Box
     Box(const Point & min_corner_, const Point & max_corner_) : min_corner(min_corner_), max_corner(max_corner_) {}
 };
 
-/// The predicates and the clipping of polygons by the cells of the grid are calculated in double precision:
-/// in single precision the differences of coordinates of small polygons lose too much.
+/// The cells of the grid have double precision: in single precision the differences of coordinates of small polygons
+/// lose too much. Whether a cell and a polygon intersect is decided the way Boost.Geometry decides it for a box of
+/// double precision and a polygon of single precision (`Geo::float32Intersects`). Whether a polygon covers a cell,
+/// and the parts of the polygons inside a cell, are calculated from the polygon converted to double precision.
+/// (Boost.Geometry does parts of these two calculations in single precision when the polygon has it, so its answers
+/// differ for polygons whose points are as near to each other as the tolerance of single precision,
+/// and its clipped coordinates can differ in the last bit.)
 using PointF64 = Geo::Point;
 using BoxF64 = Geo::Box;
 using PolygonF64 = Geo::Polygon;
@@ -70,18 +75,6 @@ PolygonF64 toPolygonF64(const BoxF64 & box);
 
 /// The number of points of all rings of a polygon.
 size_t pointCount(const Polygon & polygon);
-
-/// Closes the rings of a polygon and orients them: the outer ring clockwise, the inner rings counterclockwise.
-/// The first and the last point of a ring are compared with the tolerance of single precision;
-/// the orientation is decided by the sign of the area calculated in double precision.
-void correctPolygon(Polygon & polygon);
-
-/// The area of a polygon whose rings are oriented: the area of the outer ring minus the areas of the inner rings.
-Float64 polygonArea(const Polygon & polygon);
-
-/// The point is inside the polygon or on its boundary. The test is the same as for the polygons of the geometry functions
-/// (`Geo::PointInRing`), in double precision, reading the single precision points of the polygon in place.
-bool polygonCovers(const Polygon & polygon, const Point & point);
 
 /** SlabsPolygonIndex builds index based on shooting ray down from point.
   * When this ray crosses odd number of edges in single polygon, point is considered inside.
@@ -371,8 +364,7 @@ private:
         PolygonF64 polygon_f64;
         std::erase_if(possible_ids, [&](const auto id)
         {
-            toPolygonF64(polygons[id], polygon_f64);
-            return !Geo::intersects(current_box_f64, Geo::GeometryParts(polygon_f64));
+            return !Geo::float32Intersects(current_box_f64, polygons[id]);
         });
         int covered = 0;
         auto it = std::find_if(possible_ids.begin(), possible_ids.end(), [&](const auto id)

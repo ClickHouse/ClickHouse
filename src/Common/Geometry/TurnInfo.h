@@ -106,12 +106,15 @@ public:
     using Info = SegmentIntersectionResult;
 
     /// Appends the turns (none, one or two) of the segments of `range_p` and `range_q`, whose intersection is `info`.
+    /// `Output` is `Turns` or another container of turns with `size`, `capacity`, `empty`, `reserve` and `emplace_back`
+    /// (one that keeps the first turns in itself, for a caller that expects a few).
+    template <typename Output>
     static void apply(
         const Range & range_p, const Range & range_q, const Info & info, const SegmentId & seg_id_p, const SegmentId & seg_id_q,
-        const TurnPolicy & policy, Turns & turns)
+        const TurnPolicy & policy, Output & turns)
     {
         const Sides sides{range_p, range_q};
-        const Appender append{turns, seg_id_p, seg_id_q};
+        const Appender<Output> append{turns, seg_id_p, seg_id_q};
 
         switch (info.how)
         {
@@ -206,9 +209,10 @@ private:
     using Operation = TurnOperationType;
 
     /// Appends a turn of the two segments, to be filled.
+    template <typename Output>
     struct Appender
     {
-        Turns & turns;
+        Output & turns;
         const SegmentId & seg_id_p;
         const SegmentId & seg_id_q;
 
@@ -232,20 +236,20 @@ private:
         const Range & p;
         const Range & q;
 
-        int piWrtQ1() const { return Side<CS>::apply(q.i(), q.j(), p.i()); }
+        [[nodiscard]] int piWrtQ1() const { return Side<CS>::apply(q.i(), q.j(), p.i()); }
 
-        int pjWrtQ1() const { return Side<CS>::apply(q.i(), q.j(), p.j()); }
-        int pjWrtQ2() const { return Side<CS>::apply(q.j(), q.k(), p.j()); }
-        int qjWrtP1() const { return Side<CS>::apply(p.i(), p.j(), q.j()); }
-        int qjWrtP2() const { return Side<CS>::apply(p.j(), p.k(), q.j()); }
+        [[nodiscard]] int pjWrtQ1() const { return Side<CS>::apply(q.i(), q.j(), p.j()); }
+        [[nodiscard]] int pjWrtQ2() const { return Side<CS>::apply(q.j(), q.k(), p.j()); }
+        [[nodiscard]] int qjWrtP1() const { return Side<CS>::apply(p.i(), p.j(), q.j()); }
+        [[nodiscard]] int qjWrtP2() const { return Side<CS>::apply(p.j(), p.k(), q.j()); }
 
-        int pkWrtP1() const { return Side<CS>::apply(p.i(), p.j(), p.k()); }
-        int pkWrtQ1() const { return Side<CS>::apply(q.i(), q.j(), p.k()); }
-        int qkWrtP1() const { return Side<CS>::apply(p.i(), p.j(), q.k()); }
-        int qkWrtQ1() const { return Side<CS>::apply(q.i(), q.j(), q.k()); }
+        [[nodiscard]] int pkWrtP1() const { return Side<CS>::apply(p.i(), p.j(), p.k()); }
+        [[nodiscard]] int pkWrtQ1() const { return Side<CS>::apply(q.i(), q.j(), p.k()); }
+        [[nodiscard]] int qkWrtP1() const { return Side<CS>::apply(p.i(), p.j(), q.k()); }
+        [[nodiscard]] int qkWrtQ1() const { return Side<CS>::apply(q.i(), q.j(), q.k()); }
 
-        int pkWrtQ2() const { return Side<CS>::apply(q.j(), q.k(), p.k()); }
-        int qkWrtP2() const { return Side<CS>::apply(p.j(), p.k(), q.k()); }
+        [[nodiscard]] int pkWrtQ2() const { return Side<CS>::apply(q.j(), q.k(), p.k()); }
+        [[nodiscard]] int qkWrtP2() const { return Side<CS>::apply(p.j(), p.k(), q.k()); }
     };
 
     /// The sides are opposite (and none of them is zero).
@@ -747,7 +751,8 @@ private:
     /// Collinear segments of opposite directions: a turn at the end of each segment that ends inside the other one.
     /// If its ring goes straight on after it, both operations would be blocked: such a turn is useless and is not made,
     /// unless `include_opposite` is set.
-    static void collinearOpposite(const Appender & append, const Info & info, const Sides & side, bool include_opposite)
+    template <typename Output>
+    static void collinearOpposite(const Appender<Output> & append, const Info & info, const Sides & side, bool include_opposite)
     {
         const int arrival_p = info.arrival[0];
         const int arrival_q = info.arrival[1];

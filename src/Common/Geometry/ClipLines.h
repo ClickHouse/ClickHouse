@@ -3,6 +3,8 @@
 #include <Common/Geometry/Side.h>
 #include <Common/Geometry/Types.h>
 
+#include <algorithm>
+
 namespace DB::Geo
 {
 
@@ -11,6 +13,8 @@ namespace Detail
 
 /// One side of the box in the Liang-Barsky algorithm: narrows the visible part `[t1, t2]` of the segment.
 /// Returns false if nothing of the segment is visible.
+/// The order of the arguments of `std::max` and `std::min` matters: a bound is replaced only by a value
+/// that is strictly greater (less), so it is kept if the other one is equal to it or is NaN.
 inline bool clipByEdge(Float64 p, Float64 q, Float64 & t1, Float64 & t2)
 {
     if (p < 0)
@@ -18,16 +22,14 @@ inline bool clipByEdge(Float64 p, Float64 q, Float64 & t1, Float64 & t2)
         const Float64 r = q / p;
         if (r > t2)
             return false;
-        if (r > t1)
-            t1 = r;
+        t1 = std::max(t1, r);
     }
     else if (p > 0)
     {
         const Float64 r = q / p;
         if (r < t1)
             return false;
-        if (r < t2)
-            t2 = r;
+        t2 = std::min(t2, r);
     }
     else if (q < 0)
         return false;

@@ -63,7 +63,7 @@ struct PointInRing<Cartesian>
         Float64 upper;
 
         /// -1: certainly on the left of the point; 1: certainly on the right; 0: has to be compared with the tolerance.
-        int zone(Float64 x) const { return x < lower ? -1 : (x > upper ? 1 : 0); }
+        [[nodiscard]] int zone(Float64 x) const { return x < lower ? -1 : (x > upper ? 1 : 0); }
     };
 
     static Probe probe(const Point & point)

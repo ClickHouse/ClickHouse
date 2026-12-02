@@ -1,16 +1,11 @@
 #include <Dictionaries/PolygonDictionaryUtils.h>
 
-#include <Common/Geometry/Math.h>
-#include <Common/Geometry/Measures.h>
 #include <Common/Geometry/Overlay.h>
-#include <Common/Geometry/Side.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
 
 #include <algorithm>
-#include <cmath>
-#include <limits>
 #include <numeric>
 
 
@@ -43,101 +38,11 @@ void convertPolygon(const Geo::FlatMultiPolygon & pieces, size_t piece, Polygon 
         convert_ring(pieces.ring(i), dst.inners[i - ring_begin - 1]);
 }
 
-/// Equality of coordinates with the tolerance of single precision: one machine epsilon relative to the larger of 1
-/// and the magnitudes of the numbers.
-bool equalsWithTolerance(Coord a, Coord b)
-{
-    if (a == b)
-        return true;
-    if (std::isfinite(a) && std::isfinite(b))
-        return std::fabs(a - b) <= std::numeric_limits<Coord>::epsilon() * std::max({std::fabs(a), std::fabs(b), Coord(1)});
-    return false;
-}
-
 void toPointsF64(const Ring & ring, Geo::Ring & res)
 {
     res.resize(ring.size());
     for (size_t i = 0; i < ring.size(); ++i)
         res[i] = Geo::Point(static_cast<Float64>(ring[i].x), static_cast<Float64>(ring[i].y));
-}
-
-/// Closes a ring and orients it: see `correctPolygon`. A ring of one or two points is left as it is.
-void correctRing(Ring & ring, bool is_outer, Geo::Ring & buffer)
-{
-    if (ring.size() > 2
-        && !(equalsWithTolerance(ring.front().x, ring.back().x) && equalsWithTolerance(ring.front().y, ring.back().y)))
-    {
-        /// A copy: `push_back` may reallocate.
-        const Point first = ring.front();
-        ring.push_back(first);
-    }
-
-    toPointsF64(ring, buffer);
-    const Float64 area = Geo::ringArea<Geo::Cartesian>(buffer);
-    if (is_outer ? area < 0 : area > 0)
-        std::reverse(ring.begin(), ring.end());
-}
-
-/// The position of a point relative to a ring: 1 inside, 0 on the ring, -1 outside.
-/// The winding number is counted in halves by the segments that are above the point.
-int pointInRing(const Ring & ring, const Geo::Point & point)
-{
-    const size_t size = ring.size();
-    if (size < 4)
-        return -1;
-
-    int count = 0;
-    Geo::Point previous(static_cast<Float64>(ring[0].x), static_cast<Float64>(ring[0].y));
-    for (size_t i = 1; i < size; ++i)
-    {
-        const Geo::Point current(static_cast<Float64>(ring[i].x), static_cast<Float64>(ring[i].y));
-        const Geo::Point from = previous;
-        previous = current;
-
-        const bool equal1 = Geo::Math::equals(from.x, point.x);
-        const bool equal2 = Geo::Math::equals(current.x, point.x);
-
-        if (equal1 && equal2)
-        {
-            /// The segment is vertical: the point is on it or the segment does not count.
-            if ((from.y <= point.y && current.y >= point.y) || (current.y <= point.y && from.y >= point.y))
-                return 0;
-            continue;
-        }
-
-        int segment_count;
-        if (equal1)
-            segment_count = current.x > point.x ? 1 : -1;
-        else if (equal2)
-            segment_count = from.x > point.x ? -1 : 1;
-        else if (from.x < point.x && current.x > point.x)
-            segment_count = 2;
-        else if (current.x < point.x && from.x > point.x)
-            segment_count = -2;
-        else
-            continue;
-
-        int side;
-        if (equal1 || equal2)
-        {
-            /// One end is on the vertical line of the point: only the height of this end tells the side.
-            const Float64 end_y = equal1 ? from.y : current.y;
-            if (Geo::Math::equals(point.y, end_y))
-                side = 0;
-            else
-                side = point.y < end_y ? -segment_count : segment_count;
-        }
-        else
-            side = Geo::Side<Geo::Cartesian>::apply(from, current, point);
-
-        if (side == 0)
-            return 0;
-
-        if (side * segment_count > 0)
-            count += segment_count;
-    }
-
-    return count == 0 ? -1 : 1;
 }
 
 }
@@ -166,39 +71,6 @@ size_t pointCount(const Polygon & polygon)
     for (const Ring & inner : polygon.inners)
         count += inner.size();
     return count;
-}
-
-void correctPolygon(Polygon & polygon)
-{
-    Geo::Ring buffer;
-    correctRing(polygon.outer, true, buffer);
-    for (Ring & inner : polygon.inners)
-        correctRing(inner, false, buffer);
-}
-
-Float64 polygonArea(const Polygon & polygon)
-{
-    PolygonF64 polygon_f64;
-    toPolygonF64(polygon, polygon_f64);
-    return Geo::area<Geo::Cartesian>(Geo::GeometryParts(polygon_f64));
-}
-
-bool polygonCovers(const Polygon & polygon, const Point & point)
-{
-    const Geo::Point point_f64(static_cast<Float64>(point.x), static_cast<Float64>(point.y));
-
-    const int outer_position = pointInRing(polygon.outer, point_f64);
-    if (outer_position != 1)
-        return outer_position == 0;
-
-    /// Inside the outer ring: a hole that has the point strictly inside excludes it.
-    for (const Ring & inner : polygon.inners)
-    {
-        const int inner_position = pointInRing(inner, point_f64);
-        if (inner_position != -1)
-            return inner_position == 0;
-    }
-    return true;
 }
 
 FinalCell::FinalCell(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> &, const Box &, bool is_last_covered_):

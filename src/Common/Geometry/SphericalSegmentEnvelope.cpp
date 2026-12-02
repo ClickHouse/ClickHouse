@@ -85,7 +85,7 @@ struct GapEvent
     const Interval * interval;
     bool is_start;
 
-    Float64 time() const { return is_start ? interval->left : interval->right; }
+    [[nodiscard]] Float64 time() const { return is_start ? interval->left : interval->right; }
 
     bool operator<(const GapEvent & other) const
     {
@@ -197,8 +197,8 @@ Box envelopeOfBoxes(const Box & box0, const Box & box1)
         {
             /// The intervals span more than a half of the globe. If there is a gap between them
             /// that is larger than the gap across the antimeridian, the box goes across the antimeridian instead.
-            Float64 gap_left;
-            Float64 gap_right;
+            Float64 gap_left = 0;
+            Float64 gap_right = 0;
             const Float64 gap = maximumGap(intervals, count, gap_left, gap_right);
             if (Math::larger(gap, 0.0))
             {
@@ -438,6 +438,36 @@ ALWAYS_INLINE bool assignChainOfSimpleArcs(Box & box, const Point * points, size
     return true;
 }
 
+/// The same for one arc, which is what many sections of small polygons are: nothing to check between arcs,
+/// and the box is the box of the ends (with the order of equal coordinates as in `assignArc`).
+ALWAYS_INLINE bool assignSimpleArc(Box & box, const Point & p0, const Point & p1)
+{
+    const Float64 x0 = p0.x;
+    const Float64 y0 = p0.y;
+    const Float64 x1 = p1.x;
+    const Float64 y1 = p1.y;
+
+    const bool is_plain = (x0 > -179.0) & (x0 < 179.0) & (x1 > -179.0) & (x1 < 179.0)
+        & (y0 > -89.0) & (y0 < 89.0) & (y1 > -89.0) & (y1 < 89.0);
+
+    const Float64 dlon = std::fabs(x1 * degrees_to_radians - x0 * degrees_to_radians);
+    const Float64 dlat = std::fabs(y1 * degrees_to_radians - y0 * degrees_to_radians);
+    const bool is_in_range = (dlon > 1e-200) & (dlon < 1.0);
+    const bool is_meridian = x0 == x1;
+    const bool is_steep = is_in_range & (dlat < 1.5) & (0.6 * dlat > dlon * (0.5 * dlon + 1.01e-6) + 4e-15);
+    const bool is_equator = is_in_range & (y0 == 0) & (y1 == 0);
+    if (!(is_plain & (is_meridian | is_steep | is_equator)))
+        return false;
+
+    const bool is_westward = x0 > x1;
+    const Float64 west_lat = is_westward ? y1 : y0;
+    const Float64 east_lat = is_westward ? y0 : y1;
+    const bool is_southward = west_lat > east_lat;
+    box.min_corner = Point(is_westward ? x1 : x0, is_southward ? east_lat : west_lat);
+    box.max_corner = Point(is_westward ? x0 : x1, is_southward ? west_lat : east_lat);
+    return true;
+}
+
 bool assignArc(Box & box, const Point & p1, const Point & p2);
 
 /// The box of a chain of arcs the general way: the box of the first arc, extended with every next arc.
@@ -597,15 +627,14 @@ bool assignArc(Box & box, const Point & p1, const Point & p2)
         const Float64 vertex_latitude = std::acos(std::fabs(cos_lat * std::sin(azimuth)));
         if (lat1 + lat2 < 0)
         {
+            /// The latitude of the end is the first argument: it is kept when the two are equal or not comparable.
             const Float64 lat_min = -vertex_latitude * radians_to_degrees;
-            if (lat1 > lat_min)
-                lat1 = lat_min;
+            lat1 = std::min(lat1, lat_min);
         }
         else
         {
             const Float64 lat_max = vertex_latitude * radians_to_degrees;
-            if (lat2 < lat_max)
-                lat2 = lat_max;
+            lat2 = std::max(lat2, lat_max);
         }
     }
 
@@ -659,7 +688,12 @@ void SegmentEnvelope<Spherical>::expandSegment(Box & box, const Point & p1, cons
 
 void SegmentEnvelope<Spherical>::assignChain(Box & box, const Point * points, size_t point_count, const Int8 /*directions*/[2])
 {
-    if (likely(assignChainOfSimpleArcs(box, points, point_count)))
+    if (point_count == 2)
+    {
+        if (likely(assignSimpleArc(box, points[0], points[1])))
+            return;
+    }
+    else if (likely(assignChainOfSimpleArcs(box, points, point_count)))
         return;
 
     assignChainOfAnyArcs(box, points, point_count);

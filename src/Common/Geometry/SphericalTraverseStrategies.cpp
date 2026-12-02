@@ -110,7 +110,7 @@ private:
         int raw_count_opposite = 0;
         bool touches = false;
 
-        int code() const
+        [[nodiscard]] int code() const
         {
             if (touches)
                 return 0;
@@ -461,18 +461,17 @@ Box arcEnvelope(const Point & point1, const Point & point2)
     const bool has_vertex = azimuth1 < azimuth2 ? (azimuth1 < half_pi && half_pi < azimuth2) : (azimuth1 > half_pi && half_pi > azimuth2);
     if (has_vertex)
     {
+        /// (A bound stays as it is if the latitude of the vertex is equal to it or is not a number.)
         const Float64 vertex_latitude = std::acos(std::fabs(cos_lat1 * std::sin(azimuth1)));
         if (lat1 + lat2 < 0)
         {
             const Float64 lat_min = -vertex_latitude * radians_to_degrees;
-            if (lat1 > lat_min)
-                lat1 = lat_min;
+            lat1 = std::min(lat1, lat_min);
         }
         else
         {
             const Float64 lat_max = vertex_latitude * radians_to_degrees;
-            if (lat2 < lat_max)
-                lat2 = lat_max;
+            lat2 = std::max(lat2, lat_max);
         }
     }
 
@@ -591,8 +590,8 @@ Box envelopeOfTwoBoxes(const Box boxes[2])
 
         if (Math::larger(lon_max - lon_min, 180.0))
         {
-            Float64 gap_left;
-            Float64 gap_right;
+            Float64 gap_left = 0;
+            Float64 gap_right = 0;
             maximumGap(intervals, count, gap_left, gap_right);
             const Float64 gap = gap_right - gap_left;
 

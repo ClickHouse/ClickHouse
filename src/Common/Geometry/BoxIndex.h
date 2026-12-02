@@ -126,8 +126,8 @@ private:
         const size_t level_begin = level_offsets[level];
         const size_t level_count = level_offsets[level + 1] - level_begin;
 
-        size_t begin;
-        size_t end;
+        size_t begin = 0;
+        size_t end = 0;
         if (level + 2 == level_offsets.size())
         {
             /// The top level: all its nodes (there is one, unless the whole index is one box per node).

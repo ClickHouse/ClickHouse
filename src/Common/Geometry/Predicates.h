@@ -81,9 +81,9 @@ inline void twoProduct(Float64 a, Float64 b, Float64 & product, Float64 & error)
 /// where each pair is a number with its rounding error.
 inline void twoTwoDiff(Float64 a, Float64 a_tail, Float64 b, Float64 b_tail, Float64 * h)
 {
-    Float64 q;
-    Float64 r;
-    Float64 j;
+    Float64 q = 0;
+    Float64 r = 0;
+    Float64 j = 0;
     twoDiff(a_tail, b_tail, q, h[0]);
     twoSum(a, q, j, r);
     twoDiff(r, b, q, h[1]);
@@ -94,8 +94,8 @@ inline void twoTwoDiff(Float64 a, Float64 a_tail, Float64 b, Float64 b_tail, Flo
 /// Returns the number of components written to `h`: from 1 to `m + n`.
 inline int fastExpansionSum(const Float64 * e, int m, const Float64 * f, int n, Float64 * h)
 {
-    Float64 q;
-    Float64 r;
+    Float64 q = 0;
+    Float64 r = 0;
     int i_e = 0;
     int i_f = 0;
     int i_h = 0;
@@ -211,10 +211,10 @@ inline Float64 sideExactAdaptive(Point p1, Point p2, Point p)
     /// of the rounding errors, and two of the mixed ones.
     auto determinant = [](Float64 a1, Float64 a2, Float64 a3, Float64 a4, Float64 * h)
     {
-        Float64 left;
-        Float64 left_tail;
-        Float64 right;
-        Float64 right_tail;
+        Float64 left = 0;
+        Float64 left_tail = 0;
+        Float64 right = 0;
+        Float64 right_tail = 0;
         Expansion::twoProduct(a1, a2, left, left_tail);
         Expansion::twoProduct(a3, a4, right, right_tail);
         Expansion::twoTwoDiff(left, left_tail, right, right_tail, h);

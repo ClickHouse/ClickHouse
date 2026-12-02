@@ -2,7 +2,7 @@
 
 #include <Common/Geometry/Types.h>
 
-#include <new>
+#include <memory>
 #include <type_traits>
 
 namespace DB::Geo::Detail
@@ -12,10 +12,10 @@ namespace DB::Geo::Detail
 /// (so, on the stack of the caller) while they fit, and from the heap after that.
 /// The overlay of two small polygons, the most frequent case by far, then needs no allocation at all.
 /// Everything is released at once, when the object is destroyed.
-class Scratch
+class Scratch /// NOLINT(cppcoreguidelines-pro-type-member-init, hicpp-member-init): the buffer is not initialized on purpose
 {
 public:
-    Scratch() = default; /// NOLINT(cppcoreguidelines-pro-type-member-init): the buffer is not initialized on purpose
+    Scratch() = default; /// NOLINT(cppcoreguidelines-pro-type-member-init, hicpp-member-init): the buffer is not initialized on purpose
     Scratch(const Scratch &) = delete;
     Scratch & operator=(const Scratch &) = delete;
 
@@ -27,7 +27,7 @@ public:
         static_assert(alignof(T) <= alignof(Word));
 
         const size_t words = (count * sizeof(T) + sizeof(Word) - 1) / sizeof(Word);
-        void * memory;
+        void * memory = nullptr;
         if (words <= inline_words - used_words)
         {
             memory = inline_storage + used_words * sizeof(Word);
@@ -38,7 +38,12 @@ public:
             heap_blocks.emplace_back(words);
             memory = heap_blocks.back().data();
         }
-        return ::new (memory) T[count];
+
+        /// The elements are created one by one: a new-expression for an array is allowed to take more memory
+        /// than the elements need.
+        T * res = static_cast<T *>(memory);
+        std::uninitialized_default_construct_n(res, count);
+        return res;
     }
 
     /// An array of `count` copies of `value`.

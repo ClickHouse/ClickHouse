@@ -39,10 +39,12 @@ template <typename T, size_t inline_capacity>
 class ScratchVector
 {
 public:
-    ScratchVector() = default; /// NOLINT(cppcoreguidelines-pro-type-member-init): the elements are written before they are read.
+    /// The elements in place are not initialized: they are written before they are read, and most of them are never used.
+    ScratchVector() = default; /// NOLINT(hicpp-member-init, cppcoreguidelines-pro-type-member-init)
     ScratchVector(const ScratchVector &) = delete;
     ScratchVector & operator=(const ScratchVector &) = delete;
 
+    /// Named as the method of `std::vector` is.
     void push_back(const T & value) /// NOLINT(readability-identifier-naming)
     {
         if (count == capacity)
@@ -61,13 +63,13 @@ public:
 
     void clear() { count = 0; }
 
-    size_t size() const { return count; }
-    bool empty() const { return count == 0; }
+    [[nodiscard]] size_t size() const { return count; }
+    [[nodiscard]] bool empty() const { return count == 0; }
 
     T * begin() { return items; }
     T * end() { return items + count; }
-    const T * begin() const { return items; }
-    const T * end() const { return items + count; }
+    [[nodiscard]] const T * begin() const { return items; }
+    [[nodiscard]] const T * end() const { return items + count; }
 
     T & operator[](size_t index) { return items[index]; }
     const T & operator[](size_t index) const { return items[index]; }
@@ -91,11 +93,8 @@ private:
 
 
 /// See `SortLikeStd.h` about sorting in this stage.
-using Detail::insertionSort;
-using Detail::max_size_for_insertion_sort;
 using Detail::mergeSort;
 using Detail::min_size_for_merge_sort;
-using Detail::tryStdSortOfShortRange;
 
 
 /// Whether two points are at the same location for the overlay: the difference of the coordinates is within
@@ -123,7 +122,7 @@ constexpr Float64 relative_reach_of_equality = 128 * std::numeric_limits<Float64
 
 inline Float64 reachOfEquality(Float64 x, Float64 y)
 {
-    return relative_reach_of_equality * std::max(std::max(std::fabs(x), std::fabs(y)), 1.0);
+    return relative_reach_of_equality * std::max({std::fabs(x), std::fabs(y), 1.0});
 }
 
 
@@ -140,7 +139,7 @@ struct Sources
     static UInt64 segmentKey(UInt64 ring, Int32 segment_index) { return (ring << 32) | static_cast<UInt32>(segment_index); }
 
     /// The number of segments of the ring of the segment.
-    UInt64 segmentCount(UInt64 key) const
+    [[nodiscard]] UInt64 segmentCount(UInt64 key) const
     {
         const UInt64 ring = key >> 32;
         const size_t ring_count0 = geometries[0]->ringCount();
@@ -149,37 +148,37 @@ struct Sources
     }
 
     /// The next and the previous segments of the ring.
-    UInt64 nextSegment(UInt64 key) const
+    [[nodiscard]] UInt64 nextSegment(UInt64 key) const
     {
         return (key & 0xFFFFFFFF) + 1 == segmentCount(key) ? key & ~0xFFFFFFFFULL : key + 1;
     }
 
-    UInt64 previousSegment(UInt64 key) const
+    [[nodiscard]] UInt64 previousSegment(UInt64 key) const
     {
         return (key & 0xFFFFFFFF) == 0 ? key + segmentCount(key) - 1 : key - 1;
     }
 
     /// `second` is the same segment as `first` or the next one of the same ring.
-    bool isConsecutive(UInt64 first, UInt64 second) const
+    [[nodiscard]] bool isConsecutive(UInt64 first, UInt64 second) const
     {
         return second == first || second == nextSegment(first);
     }
 
-    PointsView ring(const SegmentId & id) const
+    [[nodiscard]] PointsView ring(const SegmentId & id) const
     {
         const ArealGeometry & geometry = *geometries[id.source_index];
         return geometry.ring(static_cast<size_t>(geometry.ringPosition(id.multi_index, id.ring_index))).points;
     }
 
     /// The number of segments of the ring.
-    Int64 segmentCount(const SegmentId & id) const
+    [[nodiscard]] Int64 segmentCount(const SegmentId & id) const
     {
         return static_cast<Int64>(ring(id).size()) - 1;
     }
 
     /// The point of the ring that is `offset` points after the first point of the segment (before it,
     /// if `offset` is negative), going around the ring.
-    Point segmentPoint(const SegmentId & id, Int64 offset) const
+    [[nodiscard]] Point segmentPoint(const SegmentId & id, Int64 offset) const
     {
         const PointsView points = ring(id);
         const Int64 segment_count = static_cast<Int64>(points.size()) - 1;
@@ -190,7 +189,7 @@ struct Sources
     }
 
     /// How many segments further along the ring `second` is than `first`. Both are segments of the same ring.
-    Int64 segmentDistance(const SegmentId & first, const SegmentId & second) const
+    [[nodiscard]] Int64 segmentDistance(const SegmentId & first, const SegmentId & second) const
     {
         const Int64 result = static_cast<Int64>(second.segment_index) - first.segment_index;
         if (second.segment_index >= first.segment_index)
@@ -209,14 +208,14 @@ struct RingOperation
     /// the index of the turn (30 bits), the index of the operation (1 bit), whether the turn is discarded (1 bit).
     UInt64 order;
 
-    UInt64 ring() const { return segment_key >> 32; }
-    Int64 segmentIndex() const { return static_cast<Int64>(segment_key & 0xFFFFFFFF); }
-    UInt32 position() const { return static_cast<UInt32>(order >> 32); }
-    UInt32 turnIndex() const { return static_cast<UInt32>(order >> 2) & 0x3FFFFFFF; }
-    size_t operationIndex() const { return (order >> 1) & 1; }
-    bool discarded() const { return order & 1; }
+    [[nodiscard]] UInt64 ring() const { return segment_key >> 32; }
+    [[nodiscard]] Int64 segmentIndex() const { return static_cast<Int64>(segment_key & 0xFFFFFFFF); }
+    [[nodiscard]] UInt32 position() const { return static_cast<UInt32>(order >> 32); }
+    [[nodiscard]] UInt32 turnIndex() const { return static_cast<UInt32>(order >> 2) & 0x3FFFFFFF; }
+    [[nodiscard]] size_t operationIndex() const { return (order >> 1) & 1; }
+    [[nodiscard]] bool discarded() const { return order & 1; }
     /// The turn and the operation as one number.
-    UInt32 operationKey() const { return static_cast<UInt32>(order >> 1) & 0x7FFFFFFF; }
+    [[nodiscard]] UInt32 operationKey() const { return static_cast<UInt32>(order >> 1) & 0x7FFFFFFF; }
 
     /// `SegmentRatio::approximation` (from 0 to 1 000 000 along the segment) in units of 1 / 4096, as an integer:
     /// its order is the order of the approximations, except that close ones can become equal.
@@ -234,7 +233,11 @@ struct RingOperation
 
 /// The stage reads the points of segments by the identifiers kept in the turns, so the identifiers are checked once.
 /// Fills `segment_key` of the operations: two elements for every turn.
-void checkTurns(const Sources & sources, const Turns & turns, RingOperation * operations)
+///
+/// What the stage is about to assign (`enriched` of every operation) is reset, so that what the next stage reads
+/// does not depend on what was there: an operation that gets no next turn has none (-1), whatever the input was.
+/// (The turns come with these fields untouched, so nothing changes for them.)
+void checkTurns(const Sources & sources, Turns & turns, RingOperation * operations)
 {
     if (turns.size() > RingOperation::max_turns)
         throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many turns in an overlay of geometries: {}", turns.size());
@@ -280,6 +283,7 @@ void checkTurns(const Sources & sources, const Turns & turns, RingOperation * op
                     id.source_index, id.multi_index, id.ring_index, id.segment_index);
 
             operations[i * 2 + j].segment_key = Sources::segmentKey(known.ring, id.segment_index);
+            turns[i].operations[j].enriched = TurnEnrichment();
         }
     }
 }
@@ -354,7 +358,7 @@ void getClusters(Turns & turns, TurnClusters & clusters)
         const Float64 y = turn.point.y;
         points.push_back(SweepPoint{x, y, static_cast<UInt32>(i)});
         has_nan |= std::isnan(x) || std::isnan(y);
-        max_magnitude = std::max(max_magnitude, std::max(std::fabs(x), std::fabs(y)));
+        max_magnitude = std::max({max_magnitude, std::fabs(x), std::fabs(y)});
     }
 
     const size_t size = points.size();
@@ -740,7 +744,7 @@ public:
     }
 
 private:
-    int locateImpl(const Point & point) const
+    [[nodiscard]] int locateImpl(const Point & point) const
     {
         if constexpr (Winding<CS>::only_segments_at_x_matter)
         {
@@ -750,7 +754,7 @@ private:
         return pointInGeometry<CS>(point, geometry);
     }
 
-    int locateInSlab(const Point & point) const
+    [[nodiscard]] int locateInSlab(const Point & point) const
     {
         /// As in `pointInGeometry`; rings that are not in the slab do not have the point inside or on the boundary.
         const size_t slab = slabOf(point.x);
@@ -832,7 +836,7 @@ private:
     Vector<SegmentInSlab> segments;
 
     /// It is monotonic: a point between two others is in a slab between theirs.
-    size_t slabOf(Float64 x) const
+    [[nodiscard]] size_t slabOf(Float64 x) const
     {
         const Float64 position = (x - origin) * slabs_per_unit;
         if (!(position > 0))
@@ -874,7 +878,7 @@ private:
         {
             const Float64 low = std::min(a.x, b.x);
             const Float64 high = std::max(a.x, b.x);
-            const Float64 margin = 1e-9 * std::max(std::max(std::fabs(low), std::fabs(high)), 1.0);
+            const Float64 margin = 1e-9 * std::max({std::fabs(low), std::fabs(high), 1.0});
             return std::pair<size_t, size_t>(slabOf(low - margin), slabOf(high + margin));
         };
 
@@ -1091,7 +1095,7 @@ struct LessOnSegment
         return left.turnIndex() < right.turnIndex();
     }
 
-    bool lessByRelativeOrder(const RingOperation & left, const RingOperation & right) const
+    [[nodiscard]] bool lessByRelativeOrder(const RingOperation & left, const RingOperation & right) const
     {
         const SegmentId & subject_id = turns[left.turnIndex()].operations[left.operationIndex()].seg_id;
         const SegmentId & left_other_id = turns[left.turnIndex()].operations[1 - left.operationIndex()].seg_id;
@@ -1120,6 +1124,37 @@ struct LessOnSegment
             return side_rj_s < side_sj_r;
 
         return left.turnIndex() < right.turnIndex();
+    }
+
+    /// A cheap sufficient condition for the comparison to be an ordering of a run of operations of one segment
+    /// that is sorted by it: all of them are at the same end of the segment (the position is exactly 0, or exactly 1),
+    /// and at most one of them is of a crossing. Then every pair is compared by the kinds of the operations of
+    /// the turns and by the indices of the turns (the last lines of `operator()`), which is an ordering, and
+    /// a strict one if no turn is there twice (equal elements of a sorted run are neighbours). It is the usual case
+    /// of several turns at a vertex shared by polygons.
+    [[nodiscard]] bool isOrderingAtEndOfSegment(const RingOperation * run, size_t size) const
+    {
+        bool all_at_start = true;
+        bool all_at_end = true;
+        size_t crossings = 0;
+        const Float64 first_approximation = turns[run[0].turnIndex()].operations[run[0].operationIndex()].fraction.approximation;
+        for (size_t i = 0; i < size; ++i)
+        {
+            const Turn & turn = turns[run[i].turnIndex()];
+            const SegmentRatio & fraction = turn.operations[run[i].operationIndex()].fraction;
+
+            /// The quotient is exactly 0 or exactly 1 then, and the approximations of every two operations are close.
+            if (!(std::isfinite(fraction.denominator) && fraction.denominator != 0
+                && std::fabs(fraction.approximation - first_approximation) < max_distance_of_close_approximations / 2))
+                return false;
+
+            all_at_start &= fraction.numerator == 0;
+            all_at_end &= fraction.numerator == fraction.denominator;
+            crossings += turn.method == TurnMethod::Crosses;
+            if (i > 0 && run[i].turnIndex() == run[i - 1].turnIndex())
+                return false;
+        }
+        return (all_at_start || all_at_end) && crossings <= 1;
     }
 };
 
@@ -1242,8 +1277,8 @@ void sortOperations(RingOperation * operations, size_t size, Vector<RingOperatio
 ///
 /// The comparison is not always an ordering: at the same position a crossing is compared with another crossing
 /// by the sides of the segments, and with a turn of another kind by the indices of the turns, and the equality of
-/// positions has a tolerance. Then the result of Boost.Geometry is whatever `std::sort` makes of it, and the same
-/// is done here if `std::sort` can be called (see `SortLikeStd.h`).
+/// positions has a tolerance. Then the result of Boost.Geometry is whatever `std::sort` makes of the operations of
+/// the ring, and the same is done here (see `SortLikeStd.h`).
 template <typename CS>
 void assignTravelTargets(const Sources & sources, Turns & turns, RingOperation * operations)
 {
@@ -1263,6 +1298,11 @@ void assignTravelTargets(const Sources & sources, Turns & turns, RingOperation *
     constexpr UInt32 min_distance_of_distinct = 51 * RingOperation::position_unit;
     const LessOnSegment<CS> less_on_segment{sources, turns};
 
+    /// Whether the comparison is an ordering of a run of operations is found by comparing all pairs of the run.
+    /// It is worth it while it costs less than the sort of the whole ring by `std::sort`, which answers the same
+    /// question in its own way: about `log2` of the size of the ring comparisons for every operation.
+    constexpr size_t max_checked_pairs_per_operation = 16;
+
     for (size_t ring_begin = 0; ring_begin < size;)
     {
         size_t ring_end = ring_begin + 1;
@@ -1273,7 +1313,9 @@ void assignTravelTargets(const Sources & sources, Turns & turns, RingOperation *
         const size_t ring_size = ring_end - ring_begin;
 
         /// Runs of operations of one segment with close approximate positions.
+        /// `is_ordering`: the comparison is known to be an ordering of the operations of the ring.
         bool is_ordering = true;
+        size_t pairs_to_check_left = max_checked_pairs_per_operation * ring_size;
         for (size_t begin = 0; begin < ring_size;)
         {
             size_t end = begin + 1;
@@ -1281,19 +1323,35 @@ void assignTravelTargets(const Sources & sources, Turns & turns, RingOperation *
                 && ring[end].position() - ring[end - 1].position() < min_distance_of_distinct)
                 ++end;
 
-            if (end - begin > 1)
+            const size_t run_size = end - begin;
+            if (run_size > 1)
             {
-                if (end - begin >= min_size_for_merge_sort)
-                    buffer.resize(end - begin);
+                if (run_size >= min_size_for_merge_sort)
+                    buffer.resize(run_size);
                 mergeSort(ring + begin, ring + end, buffer.data(), less_on_segment);
 
                 /// The comparison of two operations is consistent with itself, so only three or more of them
-                /// can be compared in a way that is not an ordering. It is worth to know only if the ring
-                /// can be sorted by `std::sort` then.
-                if (end - begin > 2 && ring_size <= max_size_for_insertion_sort)
-                    for (size_t i = begin; i < end && is_ordering; ++i)
-                        for (size_t j = i + 1; j < end && is_ordering; ++j)
-                            is_ordering = less_on_segment(ring[i], ring[j]);
+                /// can be compared in a way that is not an ordering.
+                if (run_size > 2 && is_ordering)
+                {
+                    const size_t pairs = run_size * (run_size - 1) / 2;
+                    if (less_on_segment.isOrderingAtEndOfSegment(ring + begin, run_size))
+                    {
+                        /// Known without comparing the pairs.
+                    }
+                    else if (pairs > pairs_to_check_left)
+                    {
+                        /// Too many pairs: it stays unknown.
+                        is_ordering = false;
+                    }
+                    else
+                    {
+                        pairs_to_check_left -= pairs;
+                        for (size_t i = begin; i < end && is_ordering; ++i)
+                            for (size_t j = i + 1; j < end && is_ordering; ++j)
+                                is_ordering = less_on_segment(ring[i], ring[j]);
+                    }
+                }
             }
 
             begin = end;
@@ -1302,9 +1360,9 @@ void assignTravelTargets(const Sources & sources, Turns & turns, RingOperation *
         if (!is_ordering)
         {
             /// As Boost.Geometry does: `std::sort` of the operations of the ring, initially in the order of the turns.
-            RingOperation sorted[max_size_for_insertion_sort];
-            std::copy(ring, ring + ring_size, sorted);
-            insertionSort(sorted, sorted + ring_size, [](const RingOperation & left, const RingOperation & right)
+            /// If `std::sort` gives no result, the order made above stays.
+            buffer.assign(ring, ring + ring_size);
+            sortLikeStdWithOrdering(buffer.data(), buffer.data() + ring_size, [](const RingOperation & left, const RingOperation & right)
             {
                 return left.operationKey() < right.operationKey();
             });
@@ -1315,8 +1373,8 @@ void assignTravelTargets(const Sources & sources, Turns & turns, RingOperation *
                     return left.segment_key < right.segment_key;
                 return less_on_segment(left, right);
             };
-            if (tryStdSortOfShortRange(sorted, ring_size, less))
-                std::copy(sorted, sorted + ring_size, ring);
+            if (sortLikeStd(buffer.data(), buffer.data() + ring_size, less) == SortLikeStdResult::LikeStd)
+                std::copy(buffer.data(), buffer.data() + ring_size, ring);
         }
 
         assignTravelTargetsOnRing(ring, ring_size, turns);
@@ -1447,7 +1505,7 @@ struct OrderAroundCluster
 
     /// Negative if `left` goes before `right`, positive if it goes after, zero if they are equivalent.
     /// The result for swapped arguments is the opposite one by construction.
-    int compare(const Connection & left, const Connection & right) const
+    [[nodiscard]] int compare(const Connection & left, const Connection & right) const
     {
         if (left.position_code != right.position_code)
             return left.position_code < right.position_code ? -1 : 1;

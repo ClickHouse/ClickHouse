@@ -48,8 +48,8 @@ inline Float64 sideValue(const Point & p1, const Point & p2, const Point & p, Fl
 /// so that it does not depend on which of the points is called the first.
 inline int sideOfDistinctPoints(const Point & s1, const Point & s2, const Point & p, bool p_less_s1, bool p_less_s2, bool s1_less_s2)
 {
-    Float64 factor;
-    Float64 value;
+    Float64 factor = 0;
+    Float64 value = 0;
     if (p_less_s1)
         value = p_less_s2 ? sideValue(p, s1, s2, factor) : sideValue(s2, p, s1, factor);
     else
@@ -85,9 +85,9 @@ void setDirectionWithoutSides(Result & result, SegmentRelation how, bool opposit
     result.dir_b = 0;
     result.arrival[0] = 0;
     result.arrival[1] = 0;
-    for (size_t i = 0; i < 2; ++i)
-        for (size_t j = 0; j < 2; ++j)
-            result.sides[i][j] = 0;
+    for (auto & sides_of_segment : result.sides)
+        for (auto & side : sides_of_segment)
+            side = 0;
 }
 
 void setPoint(Result & result, size_t index, const Point & point, const SegmentRatio & fraction_a, const SegmentRatio & fraction_b)
@@ -177,10 +177,10 @@ void setDirectionOfCrossing(Result & result, const int sides[2][2])
 /// on the lines of the segments (when the segments are not collinear).
 struct SegmentsInfo
 {
-    Float64 dx_a;
-    Float64 dy_a;
-    Float64 dx_b;
-    Float64 dy_b;
+    Float64 dx_a = 0;
+    Float64 dy_a = 0;
+    Float64 dx_b = 0;
+    Float64 dy_b = 0;
     SegmentRatio ra;
     SegmentRatio rb;
 };
@@ -503,7 +503,7 @@ bool SegmentIntersection<Cartesian>::relate(
         const Float64 abs_dx_b = std::fabs(info.dx_b);
         const Float64 abs_dy_b = std::fabs(info.dy_b);
 
-        bool use_x;
+        bool use_x = false;
         bool significant = true;
         if (p_is_point)
             use_x = abs_dx_b >= abs_dy_b;
