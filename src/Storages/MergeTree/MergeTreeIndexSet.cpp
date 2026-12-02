@@ -469,10 +469,20 @@ std::string MergeTreeIndexConditionSet::getDescription() const
 
 bool MergeTreeIndexConditionSet::bulkFilteringPreservesPartialDisjunctions() const
 {
-    return max_rows == 0
-        && std::ranges::all_of(
-               index_data_types,
-               [](const DataTypePtr & type) { return !type->lowCardinality() && removeNullable(type)->isValueRepresentedByNumber(); });
+    auto is_number = [](const DataTypePtr & type) { return !type->lowCardinality() && removeNullable(type)->isValueRepresentedByNumber(); };
+    if (max_rows != 0 || !std::ranges::all_of(index_data_types, is_number))
+        return false;
+
+    return isUseless()
+        || std::ranges::all_of(
+               actions->getActionsDAG().getNodes(),
+               [&](const ActionsDAG::Node & node)
+               {
+                   if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->hasObservableSideEffects())
+                       return false;
+                   return node.type == ActionsDAG::ActionType::COLUMN || (node.column && isColumnConst(*node.column))
+                       || is_number(node.result_type);
+               });
 }
 
 MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPossibleGranules(

@@ -113,9 +113,9 @@ public:
         const MergeTreeIndexBulkGranulesPtr & idx_granules,
         const CreateUpdatePartialDisjunctionResultFn & create_update_partial_disjunction_result_fn) const override;
 
-    /// A `set(N)` granule with more than N values is stored empty, after which `mayBeTrueOnGranule` keeps
-    /// the rest of the part unevaluated (#101832), so only `set(0)` gives the per-granule result in bulk.
-    /// Only numbers: a batch of strings can be far larger than one granule, and a filtered `LowCardinality` batch keeps its dictionary.
+    /// The per-granule result in bulk needs `set(0)` (a `set(N)` granule over N values is stored empty, #101832), only numbers,
+    /// stored and computed (a batch of strings can far outgrow a granule, a filtered `LowCardinality` keeps its dictionary),
+    /// and no function with observable side effects.
     [[nodiscard]] bool bulkFilteringPreservesPartialDisjunctions() const override;
 
     [[nodiscard]] std::string getDescription() const override;

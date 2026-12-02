@@ -1,4 +1,5 @@
 -- Tags: no-parallel-replicas
+-- Random settings limits: compile_expressions=(0, 0)
 DROP TABLE IF EXISTS tbulk;
 CREATE TABLE tbulk (
     g UInt64, s Int32, k Int64, x UInt64,
@@ -99,6 +100,20 @@ SELECT count() FROM tbulk_or_c WHERE (an IN (1, 2, 3) OR isNull(an)) AND (b = 7 
 SELECT count() FROM tbulk_or_c WHERE (an IN (1, 2, 3) OR isNull(an)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0, log_comment = '03633_c6_dr0_b1';
 SELECT count() FROM tbulk_or_c WHERE (an IN (1, 2, 3) OR isNull(an)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 1, log_comment = '03633_c6_dr1_b0';
 SELECT count() FROM tbulk_or_c WHERE (an IN (1, 2, 3) OR isNull(an)) AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1, log_comment = '03633_c6_dr1_b1';
+
+-- A `String` computed from a number is still evaluated per granule.
+SELECT count() FROM tbulk_or_c WHERE toString(a) IN ('1', '2', '3') AND (b = 7 OR c = 9) SETTINGS use_skip_indexes = 0;
+SELECT count() FROM tbulk_or_c WHERE toString(a) IN ('1', '2', '3') AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 0, log_comment = '03633_c7_dr0_b0';
+SELECT count() FROM tbulk_or_c WHERE toString(a) IN ('1', '2', '3') AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0, log_comment = '03633_c7_dr0_b1';
+SELECT count() FROM tbulk_or_c WHERE toString(a) IN ('1', '2', '3') AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 1, log_comment = '03633_c7_dr1_b0';
+SELECT count() FROM tbulk_or_c WHERE toString(a) IN ('1', '2', '3') AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1, log_comment = '03633_c7_dr1_b1';
+
+-- So is a condition with a function that has observable side effects.
+SELECT count() FROM tbulk_or_c WHERE a IN (1, 2, 3) AND sleepEachRow(0) = 0 AND (b = 7 OR c = 9) SETTINGS use_skip_indexes = 0;
+SELECT count() FROM tbulk_or_c WHERE a IN (1, 2, 3) AND sleepEachRow(0) = 0 AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 0, log_comment = '03633_c8_dr0_b0';
+SELECT count() FROM tbulk_or_c WHERE a IN (1, 2, 3) AND sleepEachRow(0) = 0 AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0, log_comment = '03633_c8_dr0_b1';
+SELECT count() FROM tbulk_or_c WHERE a IN (1, 2, 3) AND sleepEachRow(0) = 0 AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 1, log_comment = '03633_c8_dr1_b0';
+SELECT count() FROM tbulk_or_c WHERE a IN (1, 2, 3) AND sleepEachRow(0) = 0 AND (b = 7 OR c = 9) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1, log_comment = '03633_c8_dr1_b1';
 
 -- A bounded `set(N)` index is still evaluated per granule with an `OR`. 8 rows per granule, so it never overflows.
 DROP TABLE IF EXISTS tbulk_or_n;
