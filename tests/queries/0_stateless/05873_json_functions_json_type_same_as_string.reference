@@ -34,6 +34,14 @@ tx	1085	217	230	0
 1	1	1	1	1	1	1	1	1	1
 1
 1
+-- numbers
+d	10014	0
+f	10014	0
+g	10014	0
+-- numbers, date_time_overflow_behavior = throw
+d	10014	0
+f	10014	0
+g	10014	0
 -- examples: the call, on JSON, on String
 JSONLength(j)	3	3
 JSONLength(j, 'a')	2	2

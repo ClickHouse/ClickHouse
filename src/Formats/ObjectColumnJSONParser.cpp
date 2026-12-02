@@ -30,11 +30,11 @@
 #include <IO/WriteBufferFromStringWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
 #include <Common/Exception.h>
-#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
+#include <Common/digits10.h>
+#include <Common/intExp.h>
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 
 #include <zmij.h>
@@ -388,23 +388,22 @@ ObjectColumnJSONParser::Element ObjectColumnJSONParser::makeValue(const IColumn 
             return;
         }
 
-        DoubleConverter<false>::BufferType buffer;
-        const char * text = buffer;
-        const char * text_end = text + writeFloatTextFastPath(stored, buffer, false);
-        bool negative = *text == '-';
-        if (!std::all_of(text + negative, text_end, isNumericASCII))
+        /// The text is the shortest decimal, see `writeFloatTextFastPath`, with an exponent from 10^21.
+        auto decimal = zmij::to_decimal(static_cast<std::conditional_t<std::is_same_v<T, Float64>, Float64, Float32>>(stored));
+        UInt64 significand = decimal.sig;
+        int exponent = decimal.exp;
+        while (significand % 10 == 0)
+        {
+            significand /= 10;
+            ++exponent;
+        }
+        if (exponent < 0 || exponent + common::digits10(significand) > 21)
         {
             set_double();
             return;
         }
-        Int64 int_value = 0;
-        UInt64 uint_value = 0;
-        if (std::from_chars(text, text_end, int_value).ec == std::errc{})
-            set_int(int_value);
-        else if (!negative && std::from_chars(text, text_end, uint_value).ec == std::errc{})
-            set_uint(uint_value);
-        else
-            set_column_value(Element::Kind::LazyString);
+        Int128 magnitude = static_cast<Int128>(significand) * intExp10OfSize<Int128>(exponent);
+        set_big_int(decimal.negative ? -magnitude : magnitude);
     };
 
     /// The text of a decimal without a fraction is an integer.
