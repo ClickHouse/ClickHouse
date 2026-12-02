@@ -28,6 +28,10 @@ SELECT B FROM format(MySQLDump, 'B UInt64', $$CREATE TABLE `t` (`b` BIT(8) NOT N
 INSERT INTO `t` (`B`) VALUES (_binary 'A');
 $$);
 
+SELECT `Ä` FROM format(MySQLDump, '`Ä` UInt64', $$CREATE TABLE `t` (`ä` BIT(8) NOT NULL);
+INSERT INTO `t` (`Ä`) VALUES (_binary 'A');
+$$);
+
 SELECT b FROM format(MySQLDump, $$CREATE TABLE `t` (`b` BIT(64) NOT NULL);
 INSERT INTO `t` VALUES (_binary 'ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ');
 $$); -- { serverError INCORRECT_DATA }

@@ -215,7 +215,7 @@ static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_defini
             String type_name_upper = Poco::toUpper(data_type_node->name);
 
             if (bit_columns && type_name_upper == "BIT")
-                bit_columns->insert(Poco::toLower(declare_column->name));
+                bit_columns->insert(declare_column->name);
 
             if (is_unsigned)
             {
@@ -439,10 +439,9 @@ static String readQuotedBytes(ReadBuffer & in)
     assertChar('\'', in);
     while (!in.eof())
     {
-        if (bytes.size() > sizeof(UInt64))
-            throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
-
         char * pos = find_first_symbols<'\\', '\''>(in.position(), in.buffer().end());
+        if (bytes.size() + (pos - in.position()) > sizeof(UInt64))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
         bytes.append(in.position(), pos - in.position());
         in.position() = pos;
         if (pos == in.buffer().end())
@@ -463,6 +462,8 @@ static String readQuotedBytes(ReadBuffer & in)
             bytes.push_back(*in.position() == 'Z' ? '\x1A' : parseEscapeSequence(*in.position()));
         }
         ++in.position();
+        if (bytes.size() > sizeof(UInt64))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
     }
     throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected EOF while parsing a quoted BIT value in MySQLDump format");
 }
@@ -490,6 +491,15 @@ static void skipEndOfRow(ReadBuffer & in, String & table_name)
         ++in.position();
 
     skipEndOfInsertQueryIfNeeded(in, table_name);
+}
+
+/// Poco decodes every invalid UTF-8 sequence to the same code point, so a name that is not valid UTF-8 is compared ignoring ASCII case only.
+static bool namesEqualCaseInsensitive(const String & lhs, const String & rhs)
+{
+    auto is_valid_utf8 = [](const String & s) { return UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(s.data()), s.size()); };
+    if (is_valid_utf8(lhs) && is_valid_utf8(rhs))
+        return Poco::UTF8::icompare(lhs, rhs) == 0;
+    return Poco::icompare(lhs, rhs) == 0;
 }
 
 static void readFirstCreateAndInsertQueries(
@@ -523,15 +533,6 @@ static void readFirstCreateAndInsertQueries(
         return;
 
     /// MySQL column names are case-insensitive, so take the spelling from CREATE. A name in the header or not in CREATE stays as is.
-    /// Poco decodes every invalid UTF-8 sequence to the same code point, so a name that is not valid UTF-8 is compared ignoring ASCII case only.
-    auto is_valid_utf8 = [](const String & s) { return UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(s.data()), s.size()); };
-    auto names_equal = [&](const String & create_name, const String & name)
-    {
-        if (is_valid_utf8(create_name) && is_valid_utf8(name))
-            return Poco::UTF8::icompare(create_name, name) == 0;
-        return Poco::icompare(create_name, name) == 0;
-    };
-
     if (!structure_from_create.empty())
     {
         for (auto & name : insert_column_names)
@@ -540,7 +541,7 @@ static void readFirstCreateAndInsertQueries(
                 continue;
             if (header_names && header_names->find(name) != header_names->end())
                 continue;
-            auto it = std::ranges::find_if(column_names, [&](const String & create_name) { return names_equal(create_name, name); });
+            auto it = std::ranges::find_if(column_names, [&](const String & create_name) { return namesEqualCaseInsensitive(create_name, name); });
             if (it != column_names.end())
                 name = *it;
         }
@@ -565,7 +566,8 @@ void MySQLDumpRowInputFormat::readPrefix()
     for (size_t file_column = 0; file_column < column_mapping->column_indexes_for_input_fields.size() && file_column < column_names.size(); ++file_column)
     {
         const auto & column_index = column_mapping->column_indexes_for_input_fields[file_column];
-        if (column_index && bit_columns.contains(Poco::toLower(column_names[file_column]))
+        if (column_index
+            && std::ranges::any_of(bit_columns, [&](const String & bit_column) { return namesEqualCaseInsensitive(bit_column, column_names[file_column]); })
             && isUInt64(removeLowCardinalityAndNullable(types[*column_index])))
             is_bit_column[*column_index] = true;
     }
@@ -624,8 +626,6 @@ bool MySQLDumpRowInputFormat::readField(IColumn & column, size_t column_idx)
     if (!in->eof() && *in->position() == '\'' && is_bit_column[column_idx])
     {
         String bytes = readQuotedBytes(*in);
-        if (bytes.size() > sizeof(UInt64))
-            throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has {} bytes, expected at most {}", bytes.size(), sizeof(UInt64));
         UInt64 value = 0;
         for (unsigned char byte : bytes)
             value = (value << 8) | byte;
