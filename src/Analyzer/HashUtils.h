@@ -39,10 +39,10 @@ inline bool operator==(const QueryTreeNodeWithHash<T, compare_aliases, local> & 
     if (lhs.hash != rhs.hash)
         return false;
 
-    if (local)
+    if constexpr (local)
         return lhs.node->isEqualLocal(*rhs.node, {.compare_aliases = compare_aliases});
-
-    return lhs.node->isEqual(*rhs.node, {.compare_aliases = compare_aliases});
+    else
+        return lhs.node->isEqual(*rhs.node, {.compare_aliases = compare_aliases});
 }
 
 template <typename T, bool compare_aliases, bool local>
