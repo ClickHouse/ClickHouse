@@ -1388,6 +1388,7 @@ class RuntimeFilterLookup : public IRuntimeFilterLookup
 public:
     void add(const String & key, const String & display_name, UniqueRuntimeFilterPtr runtime_filter) override
     {
+        SharedRuntimeFilterPtr incoming(std::move(runtime_filter));
         SharedRuntimeFilterPtr published;
         bool created = false;
         {
@@ -1395,12 +1396,11 @@ public:
             auto it = filters_by_name.find(key);
             if (it == filters_by_name.end())
             {
-                SharedRuntimeFilterPtr candidate(std::move(runtime_filter));
                 /// Record the readable structural name once because the map is keyed by the opaque rendezvous key.
                 auto [name_it, name_inserted] = display_names.try_emplace(key, display_name);
                 try
                 {
-                    filters_by_name.emplace(key, candidate);
+                    filters_by_name.emplace(key, incoming);
                 }
                 catch (...)
                 {
@@ -1409,7 +1409,7 @@ public:
                     throw;
                 }
                 ProfileEvents::increment(ProfileEvents::RuntimeFiltersCreated);
-                published = std::move(candidate);
+                published = incoming;
                 created = true;
             }
             else
@@ -1425,7 +1425,7 @@ public:
         else
         {
             LOG_TRACE(getLogger("RuntimeFilter"), "Merged a partial into runtime filter '{}' under key '{}'", display_name, key);
-            published->merge(*runtime_filter);
+            published->merge(*incoming);
         }
 
         /// The registration above already makes the filter findable by the probe side, so skipping
