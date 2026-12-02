@@ -66,7 +66,7 @@ private:
     /// `FLOAT(M, D)` and `DOUBLE(M, D)`: a value has `D` digits after the point in MySQL. It is rounded so when it is
     /// stored, but a value which was in the column before the column got `(M, D)` is only shown rounded, and it is
     /// in the binary log as it is stored.
-    Float64 roundFloat(Float64 value) const;
+    [[nodiscard]] Float64 roundFloat(Float64 value) const;
 
     ColumnDefinition definition;
     DataTypePtr type;
