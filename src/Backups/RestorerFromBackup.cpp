@@ -34,6 +34,7 @@
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
+#include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsBackup.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
@@ -68,6 +69,7 @@ namespace Setting
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
+    extern const SettingsBool restore_replace_external_table_functions_to_null;
 }
 
 namespace ServerSetting
@@ -133,6 +135,7 @@ namespace
     }
 
     constexpr auto REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING = "restore_replace_external_engines_to_null";
+    constexpr auto REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING = "restore_replace_external_table_functions_to_null";
 
     /// Engine name if the database is skipped by the restore, so neither it nor any table under it
     /// is created; empty otherwise.
@@ -559,8 +562,17 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     }
                     if (create.as_table_function)
                     {
-                        if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-                                create.as_table_function->ptr(), context, /*is_replayed_definition=*/ false))
+                        const auto properties = TableFunctionFactory::instance().tryGetProperties(
+                            create.as_table_function->as<const ASTFunction &>().name);
+                        /// The hosts replace the function as `setEngine` does.
+                        const bool hosts_replace_table_function_to_null
+                            = context->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null]
+                            && restore_settings.core_settings.tryGet(REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING) != nullptr
+                            && !(properties && properties->allow_readonly);
+                        if (hosts_replace_table_function_to_null)
+                            required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
+                        else if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
+                                     create.as_table_function->ptr(), context, /*is_replayed_definition=*/ false))
                             required_access.push_back(std::move(*access));
                     }
                 }

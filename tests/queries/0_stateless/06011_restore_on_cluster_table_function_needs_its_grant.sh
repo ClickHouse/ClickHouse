@@ -26,4 +26,9 @@ ${CLICKHOUSE_CLIENT} --user "$user" -q "RESTORE TABLE $db.src AS $db.local_copy 
 ${CLICKHOUSE_CLIENT} --user "$user" -q "RESTORE TABLE $db.src AS $db.cluster_copy ON CLUSTER test_shard_localhost FROM $backup FORMAT Null" 2>&1 | grep -o -m1 "ACCESS_DENIED"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '$db' AND name IN ('local_copy', 'cluster_copy')"
 
+# Replaced by `Null` on the hosts, the table function needs only the grant for `Null`.
+${CLICKHOUSE_CLIENT} -q "GRANT TABLE ENGINE ON Null TO $user"
+${CLICKHOUSE_CLIENT} --user "$user" -q "RESTORE TABLE $db.src AS $db.null_copy ON CLUSTER test_shard_localhost FROM $backup SETTINGS restore_replace_external_table_functions_to_null = 1, allow_different_table_def = 1 FORMAT Null"
+${CLICKHOUSE_CLIENT} -q "SELECT engine FROM system.tables WHERE database = '$db' AND name = 'null_copy'"
+
 ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS $user"

@@ -497,9 +497,14 @@ StorageKeeperMap::StorageKeeperMap(
 
     if (attach)
     {
-        /// A definition supplied by the user must match the stored one, as on `CREATE`.
-        if (fresh_definition && getTableStatus(context_) == TableStatus::INVALID_METADATA)
-            isMetadataStringCompatible(getClient()->get(zk_metadata_path), metadata_string, /*throw_on_error=*/ true);
+        /// A definition supplied by the user must match the stored one, as on `CREATE`. An unknown status means Keeper did not
+        /// answer, and the definition is not accepted unverified: the read below throws if Keeper is still unavailable.
+        if (fresh_definition)
+        {
+            const auto status = getTableStatus(context_);
+            if (status == TableStatus::INVALID_METADATA || status == TableStatus::UNKNOWN)
+                isMetadataStringCompatible(getClient()->get(zk_metadata_path), metadata_string, /*throw_on_error=*/ true);
+        }
         checkTable<false>(context_);
         return;
     }

@@ -4680,7 +4680,19 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreat
     /// Without a user, `processSQLSecurityOption` resolves `CURRENT_USER` to `NONE` for a materialized view.
     if (*type == SQLSecurityType::NONE || (created_without_user && definer_is_current_user && create.is_materialized_view))
         required_access.emplace_back(AccessType::ALLOW_SQL_SECURITY_NONE);
-    if (!definer.empty() && !definer_is_current_user && definer != context_->getUserName())
+    /// `processSQLSecurityOption` replaces an ephemeral current user with its persistent copy `<user>:definer`.
+    const String & current_user_name = context_->getUserName();
+    const auto is_current_user = [&]
+    {
+        if (definer == current_user_name)
+            return true;
+        if (current_user_name.empty() || definer != current_user_name + ":definer")
+            return false;
+        const auto & access_control = context_->getAccessControl();
+        const auto id = access_control.find<User>(current_user_name);
+        return id && access_control.isEphemeral(*id);
+    };
+    if (!definer.empty() && !definer_is_current_user && !is_current_user())
         required_access.emplace_back(AccessType::SET_DEFINER, definer);
     return required_access;
 }
