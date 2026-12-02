@@ -9,7 +9,7 @@ DROP TABLE IF EXISTS t_expand;
 
 SELECT '--- a filter inserts fewer rows than it reads';
 CREATE TABLE t_filter (x Int64) ENGINE = IcebergLocal({CLICKHOUSE_DATABASE:String} || '/t_filter/', 'Parquet');
-INSERT INTO t_filter SELECT number FROM numbers(1000) WHERE number % 10 = 0 SETTINGS iceberg_insert_snapshots_count = 4;
+INSERT INTO t_filter SELECT number FROM numbers(10000) WHERE number % 10 = 0 SETTINGS iceberg_insert_snapshots_count = 4;
 SELECT count(), sum(toUInt64(summary['added-records'])) FROM system.iceberg_history WHERE database = currentDatabase() AND table = 't_filter';
 SELECT count(), sum(x) FROM t_filter;
 
