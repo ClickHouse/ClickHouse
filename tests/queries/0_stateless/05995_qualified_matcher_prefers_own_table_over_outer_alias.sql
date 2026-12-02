@@ -17,6 +17,8 @@ SELECT tuple(5) AS one, * FROM (SELECT one.* FROM system.one);
 SELECT tuple(5) AS s, * FROM (SELECT s.COLUMNS('a') FROM (SELECT 7 AS a, 8 AS b) AS s);
 SELECT tuple(5) AS s, * FROM (SELECT arrayMap(x -> s.*, [1]) FROM (SELECT 7 AS a) AS s);
 SELECT tuple(x) AS s FROM (SELECT 1 AS x) AS t1, (SELECT s.* FROM (SELECT 7 AS a) AS s) AS t2;
+-- A qualifier naming two tables of the subquery is ambiguous there, as in the subquery on its own.
+SELECT tuple(5) AS one, * FROM (SELECT one.* FROM system.one CROSS JOIN system.one); -- { serverError AMBIGUOUS_IDENTIFIER }
 
 -- Without a table `s` in the subquery the alias of the enclosing query is expanded.
 SELECT tuple(5) AS s, * FROM (SELECT s.* FROM (SELECT 7 AS a) AS t);
