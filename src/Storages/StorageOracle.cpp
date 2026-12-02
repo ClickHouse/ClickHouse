@@ -132,6 +132,9 @@ struct ComparedConstants
     /// A number. Oracle does not compare a date with a number, and ClickHouse compares it with the number of seconds.
     bool has_number = false;
 
+    /// A date or a date and time. It is sent as a text, which Oracle does not compare with a number.
+    bool has_time = false;
+
     /// A string. It is sent to Oracle only for a column of dates, and only in the format below,
     /// so the text of a string from a query never gets into the query for Oracle as it is.
     bool has_text = false;
@@ -147,6 +150,8 @@ struct ComparedConstants
 
         if (which.isInteger() || which.isFloat() || which.isDecimal())
             has_number = true;
+        if (which.isDate() || which.isDate32() || which.isDateTime() || which.isDateTime64())
+            has_time = true;
 
         if (which.isFloat())
         {
@@ -382,6 +387,21 @@ FilterAnalysis analyzeFilter(const SelectQueryInfo & query_info)
         {
             /// A comparison of columns with constants: every constant is compared with every column of it.
             const auto & arguments = function_node->getArguments().getNodes();
+
+            /// A comparison of columns with each other: Oracle does not compare a date with a number,
+            /// and ClickHouse compares it with the number of seconds or days.
+            bool has_time_column = false;
+            bool has_number_column = false;
+            for (const auto & argument : arguments)
+            {
+                if (!argument->as<ColumnNode>())
+                    continue;
+                const WhichDataType which(removeNullable(removeLowCardinality(argument->getResultType())));
+                has_time_column |= which.isDate() || which.isDate32() || which.isDateTime() || which.isDateTime64();
+                has_number_column |= which.isInteger() || which.isFloat() || which.isDecimal();
+            }
+            if (has_time_column && has_number_column)
+                collectColumnNames(node, res.columns_of_invalid_conditions);
             for (const auto & column_argument : arguments)
             {
                 const auto * column_node = column_argument->as<ColumnNode>();
@@ -522,7 +542,7 @@ private:
                 {
                     if (which.isDecimal() && constants->second.has_float)
                         safe = false;
-                    if (!is_time && constants->second.has_text)
+                    if (!is_time && (constants->second.has_text || constants->second.has_time))
                         safe = false;
                     if (is_time
                         && (constants->second.has_number

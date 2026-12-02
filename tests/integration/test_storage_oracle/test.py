@@ -246,6 +246,9 @@ def test_pushdown(started_cluster):
             "CREATED = 1704070800 OR ID = 5",
             "(toDateTime64('2024-01-01 00:00:00', 0) + INTERVAL number HOUR) = 1704070800 OR number = 5",
         ),
+        # The same for a date column compared with a number column, and for a number column compared with a date.
+        ("CREATED = ID OR ID = 7", "number = 7"),
+        ("ID = toDateTime('1970-01-01 00:00:05', 'UTC')", "number = 5"),
         # The constant on the left, and a number written as a string.
         ("29990 < ID AND 3 >= GRP", "number > 29990 AND number % 7 <= 3"),
         ("ID = '29991' OR GRP = '5'", "number = 29991 OR number % 7 = 5"),

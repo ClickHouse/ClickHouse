@@ -28,7 +28,6 @@ namespace OracleSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int INCORRECT_QUERY;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -67,10 +66,9 @@ private:
 StoragePtr TableFunctionOracle::executeImpl(
     const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const
 {
-    /// Reject the insert before constructing the storage, so that the description of the query is not asked from Oracle in vain.
-    if (is_insert_query && configuration->table_or_query.isQuery())
-        throw Exception(ErrorCodes::INCORRECT_QUERY,
-            "Cannot INSERT into the 'oracle' table function: it represents the result of a query passed to Oracle, which is read-only");
+    /// An insert into the result of a query passed to Oracle is refused by the storage when something is written.
+    /// It is not refused here by `is_insert_query`: `CREATE TABLE ... AS oracle(...)` sets it as well, and such a table is read.
+    UNUSED(is_insert_query);
 
     auto result = std::make_shared<StorageOracle>(
         StorageID(getDatabaseName(), table_name),
@@ -106,7 +104,10 @@ void TableFunctionOracle::parseArguments(const ASTPtr & ast_function, ContextPtr
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function 'oracle' must have arguments.");
 
     /// The settings of the connection may follow the arguments as a `SETTINGS` clause, like on the table engine.
-    auto & args = func_args.arguments->children;
+    /// They are taken out of a copy of the list of the arguments: the query itself is kept as it is, because it becomes
+    /// the definition of a table that is created from the table function, and the settings must be there
+    /// when the table is loaded again.
+    ASTs args = func_args.arguments->children;
     ASTPtr settings_ast;
     for (auto it = args.begin(); it != args.end(); ++it)
     {

@@ -48,7 +48,22 @@ CREATE TABLE oracle_table (X Int64) ENGINE = Oracle('127.0.0.1:1', 'service', qu
 INSERT INTO oracle_table VALUES (1); -- { serverError INCORRECT_QUERY }
 DROP TABLE oracle_table;
 
-INSERT INTO FUNCTION oracle('127.0.0.1:1', 'service', query('SELECT 1 AS x FROM dual'), 'user', 'password') VALUES (1); -- { serverError INCORRECT_QUERY }
+-- A table that is created from the table function with a query is read (it gets as far as connecting), and is read-only.
+CREATE TABLE oracle_table (X Int64) AS oracle('127.0.0.1:1', 'service', query('SELECT 1 AS x FROM dual'), 'user', 'password');
+SELECT X FROM oracle_table; -- { serverError ALL_CONNECTION_TRIES_FAILED }
+INSERT INTO oracle_table VALUES (1); -- { serverError INCORRECT_QUERY }
+DROP TABLE oracle_table;
+
+-- The structure is asked from Oracle before the insert is refused.
+INSERT INTO FUNCTION oracle('127.0.0.1:1', 'service', query('SELECT 1 AS x FROM dual'), 'user', 'password') VALUES (1); -- { serverError ALL_CONNECTION_TRIES_FAILED }
+
+-- The settings of the table function are kept in the definition of a table that is created from it.
+CREATE TABLE oracle_table (X Int64) AS oracle('127.0.0.1:1', 'service', 'employees', 'user', 'password', SETTINGS connect_timeout = 3, fetch_size = 100);
+SELECT extract(create_table_query, 'SETTINGS .*\)') FROM system.tables WHERE database = currentDatabase() AND name = 'oracle_table';
+DETACH TABLE oracle_table;
+ATTACH TABLE oracle_table;
+SELECT extract(create_table_query, 'SETTINGS .*\)') FROM system.tables WHERE database = currentDatabase() AND name = 'oracle_table';
+DROP TABLE oracle_table;
 
 SELECT name FROM system.table_functions WHERE name = 'oracle';
 SELECT name FROM system.table_engines WHERE name = 'Oracle';
