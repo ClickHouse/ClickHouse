@@ -39,7 +39,6 @@ namespace DB
 class PartitionedRecordBuffer
 {
 public:
-    /// The size of a combining line (see `startCombining`).
     static constexpr size_t combine_line_bytes = 64;
     /// The range of a partition's first chunk. The largest keeps the appends of a dense partition to few chunks, and
     /// the smallest holds a small record or two besides the chunk's header and tail padding.
@@ -89,24 +88,18 @@ public:
     /// Prefetches the storage of a later record, whose append can target any partition.
     ALWAYS_INLINE void prefetchAppend(size_t partition) const { __builtin_prefetch(cursors[partition].pos, 1); }
 
-    /// Write-combining of appends of records of one size. With thousands of partitions, consecutive appends write to
-    /// thousands of chunks on as many pages, so each append can miss the TLB and the cache, and its store waits for
-    /// both. Combined appends write their records to one cache line per partition, in a contiguous array that stays in
-    /// the cache, and a full line goes to the partition's chunk with one append of all its records, copied as a whole
-    /// line. A record still never straddles two chunks, and `finishAppending` writes the lines that are not full into
-    /// the room reserved when they started. `record_bytes` is the size of every record, and `written_bytes` the most
-    /// bytes that writing a record stores from its start: the bytes past a record stay in its line. Returns false, and
-    /// leaves combining off, where a line would hold fewer than two records. Plain appends that follow combined ones
-    /// come after `stopCombining` (or a `startCombining` that changes the record size), so a line's reserved room stays
-    /// its own and `finishAppending` allocates nothing; the records of a partition then keep their append order.
+    /// Write-combining of appends of records of `record_bytes` each: combined appends go to one cache line per
+    /// partition, a full line is appended to the partition's chunk whole, and `finishAppending` writes the rest.
+    /// `written_bytes` is the most bytes that writing a record stores from its start. Returns false, leaving combining
+    /// off, where a line would hold fewer than two records. Plain appends after combined ones must come after
+    /// `stopCombining` (or a `startCombining` that changes the record size), so `finishAppending` allocates nothing.
     bool startCombining(size_t record_bytes, size_t written_bytes);
 
     /// Writes the records of the combining lines to their chunks and leaves combining off until the next `startCombining`.
     void stopCombining();
 
-    /// Prefetches the chunk position that the partition's line goes to. The line copied there spans two cache lines.
-    /// The position is null while the partition has no chunk, so the addresses are computed as integers: a prefetch of
-    /// any address is harmless, but an offset from a null pointer is undefined.
+    /// Prefetches the two cache lines that the partition's line is copied to. The position is null while the partition
+    /// has no chunk, so the addresses are computed as integers: an offset from a null pointer is undefined.
     ALWAYS_INLINE void prefetchCombinedFlush(size_t partition) const
     {
         const uintptr_t to = reinterpret_cast<uintptr_t>(cursors[partition].pos);
@@ -114,10 +107,7 @@ public:
         __builtin_prefetch(reinterpret_cast<const char *>(to + combine_line_bytes - 1), 1);
     }
 
-    /// Combined appends for a loop that keeps their state in locals: the records are written through `char *`, which
-    /// may alias any memory whose address escaped, so the members of the buffer would be reloaded after every store.
-    /// A line that becomes full prefetches its chunk position, which the next record of the partition copies it to,
-    /// typically a round over all the partitions later.
+    /// Combined appends with the buffer's state copied into locals, which the stores of records through `char *` cannot alias.
     struct CombiningAppender
     {
         PartitionedRecordBuffer * buffer;
@@ -126,8 +116,7 @@ public:
         size_t record_bytes;
         UInt32 records_per_line;
 
-        /// The same with the record size and the records per line of `startCombining` given by a caller that may know
-        /// them at compile time.
+        /// `record_bytes_` and `records_per_line_` equal the members, so a caller may pass compile-time constants.
         [[nodiscard]] ALWAYS_INLINE char * append(size_t partition, size_t record_bytes_, UInt32 records_per_line_) const
         {
             chassert(record_bytes_ == record_bytes && records_per_line_ == records_per_line);
@@ -144,7 +133,6 @@ public:
         }
     };
 
-    /// The records per line of `startCombining` for records of `record_bytes` that write `written_bytes` each.
     static constexpr size_t combinedRecordsPerLine(size_t record_bytes, size_t written_bytes)
     {
         return (combine_line_bytes - written_bytes) / record_bytes + 1;
@@ -257,7 +245,6 @@ private:
         combine_fill[partition] = combine_line_unreserved;
     }
 
-    /// Writes every line that holds records to its chunk.
     void flushAllCombined();
 
     /// Writes the partition's full line to its chunk, if it holds one, and makes room in the chunk for the next line.
@@ -283,8 +270,7 @@ private:
     std::unique_ptr<Chain[]> chains;
     std::vector<Carver> carvers;
     size_t allocated_chunk_bytes = 0;
-    /// The combining lines (see `startCombining`): `combine_lines` is aligned to a cache line within `combine_storage`,
-    /// and `combine_fill` counts the records in each partition's line.
+    /// `combine_lines` is `combine_storage` aligned to a cache line; `combine_fill` counts the records of each line.
     size_t combine_record_bytes = 0;
     UInt8 combine_records_per_line = 0;
     std::unique_ptr<UInt8[]> combine_fill;

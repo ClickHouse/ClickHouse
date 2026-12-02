@@ -820,12 +820,9 @@ void NO_INLINE Aggregator::executeFrozenImpl(
     }
 }
 
-/// Stages the count or key-only records of a fixed-width key through the partitions' combining lines (see
-/// `PartitionedRecordBuffer::startCombining`) and returns how many records it staged. It keeps what it reads in
-/// parameters and locals, which the stores of the records cannot alias. The key is copied whole, as `write_key` does,
-/// so a record writes up to `sizeof(RecordKey)` bytes past its header. `constant_stride` is the record size when it is
-/// known at compile time, that of a key stored whole, or 0, which keeps the loop's live values few enough for the
-/// registers.
+/// Stages the count or key-only records of a fixed-width key through the combining lines and returns how many records
+/// it staged. The key is copied whole, as `write_key` does, so a record writes up to `sizeof(RecordKey)` bytes past its
+/// header. `constant_stride` is the record size when it is known at compile time, or 0.
 template <typename RecordKey, typename Record, size_t constant_stride>
 static NO_INLINE size_t appendCombinedKeyRecords(
     const Record & format,
@@ -843,8 +840,7 @@ static NO_INLINE size_t appendCombinedKeyRecords(
         : appender.records_per_line;
     chassert(stride == format.bytesForKey(0, 0));
 
-    /// A count past the format's `max_count` continues in further records of the key, which the rare second pass
-    /// below writes, so this loop carries no state from one row to the next.
+    /// A count past the format's `max_count` continues in further records of the key, written by the second pass below.
     bool has_large_counts = false;
     for (size_t i = 0; i < rows; ++i)
     {
@@ -886,8 +882,7 @@ static NO_INLINE size_t appendCombinedKeyRecords(
 }
 
 /// Stages a batch of count or key-only records of a fixed-width key through the combining lines, or returns nothing when
-/// its records do not combine. It is out of line, so the loops of the other records in `appendDelayedRecords` compile as
-/// without it.
+/// its records do not combine.
 template <typename Method>
 static NO_INLINE std::optional<AdaptiveStagedBytes> appendCombinedKeyBatch(
     const AdaptiveArgumentLayout * argument_layout,
