@@ -49,6 +49,9 @@ private:
 
     /// Write block of rows into .bin file and marks in .mrk files
     /// `block_bytes` is the uncompressed size of the block estimated by `getBlockSizeForGranularity`.
+    /// The estimated sizes of the granules of the block, to split it into stripes (see `writeDataBlock`).
+    std::vector<size_t> getGranulesBytes(const Block & block, size_t block_bytes, const Granules & granules, size_t max_granules_per_stripe) const;
+
     void writeDataBlock(const Block & block, size_t block_bytes, const Granules & granules);
 
     /// Write a stripe: the given granules of the block, column after column.

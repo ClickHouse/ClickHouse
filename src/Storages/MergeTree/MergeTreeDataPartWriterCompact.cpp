@@ -316,6 +316,57 @@ void MergeTreeDataPartWriterCompact::writeDataBlockPrimaryIndexAndSkipIndices(co
     calculateAndSerializeSkipIndices(skip_indices_block, granules_to_write);
 }
 
+std::vector<size_t> MergeTreeDataPartWriterCompact::getGranulesBytes(
+    const Block & block, size_t block_bytes, const Granules & granules, size_t max_granules_per_stripe) const
+{
+    std::vector<size_t> granules_bytes(granules.size(), 0);
+
+    /// A subset of the granules is never bigger than the whole block, so if the block fits into a stripe, or there is
+    /// only one granule per stripe, the sizes of the granules do not matter.
+    if (granules.size() < 2 || max_granules_per_stripe < 2 || block_bytes <= settings.compact_parts_max_bytes_to_buffer)
+        return granules_bytes;
+
+    /// The size of the block is split between the granules in proportion to the sizes of their rows. An average size
+    /// of a row of the block would underestimate a few granules of big rows followed by many small rows, and the stripe
+    /// with these granules could exceed `compact_parts_max_bytes_to_buffer`. The total stays `block_bytes`, which,
+    /// unlike `IColumn::byteSizeAt`, includes the states of `AggregateFunction` columns.
+    std::vector<size_t> weights(granules.size(), 0);
+    size_t total_weight = 0;
+    for (const auto & column : block)
+    {
+        if (!column.column)
+            continue;
+
+        const IColumn & col = *column.column;
+        bool fixed_size = col.valuesHaveFixedSize();
+        size_t value_size = fixed_size ? col.sizeOfValueIfFixed() : 0;
+        for (size_t i = 0; i < granules.size(); ++i)
+        {
+            const auto & granule = granules[i];
+            size_t weight = 0;
+            if (fixed_size)
+            {
+                weight = granule.rows_to_write * value_size;
+            }
+            else
+            {
+                for (size_t row = granule.start_row; row < granule.start_row + granule.rows_to_write; ++row)
+                    weight += col.byteSizeAt(row);
+            }
+            weights[i] += weight;
+            total_weight += weight;
+        }
+    }
+
+    if (total_weight == 0)
+        return granules_bytes;
+
+    for (size_t i = 0; i < granules.size(); ++i)
+        granules_bytes[i] = static_cast<size_t>(static_cast<long double>(block_bytes) * weights[i] / total_weight);
+
+    return granules_bytes;
+}
+
 void MergeTreeDataPartWriterCompact::writeDataBlock(const Block & block, size_t block_bytes, const Granules & granules)
 {
     /// The block is written in stripes of at most `compact_parts_max_granules_to_buffer` granules and about
@@ -323,17 +374,17 @@ void MergeTreeDataPartWriterCompact::writeDataBlock(const Block & block, size_t 
     /// block that is written directly may need several). When all columns of a granule must share a compressed
     /// block, the columns of a granule have to be adjacent, so every granule is written as a separate stripe.
     size_t max_granules_per_stripe = settings.compress_per_column_in_compact_parts ? settings.compact_parts_max_granules_to_buffer : 1;
-    size_t bytes_per_row = block.rows() ? block_bytes / block.rows() : 0;
+    std::vector<size_t> granules_bytes = getGranulesBytes(block, block_bytes, granules, max_granules_per_stripe);
 
     size_t begin = 0;
     while (begin < granules.size())
     {
         size_t end = begin + 1;
-        size_t stripe_bytes = granules[begin].rows_to_write * bytes_per_row;
+        size_t stripe_bytes = granules_bytes[begin];
         while (end < granules.size() && end - begin < max_granules_per_stripe
-            && stripe_bytes + granules[end].rows_to_write * bytes_per_row <= settings.compact_parts_max_bytes_to_buffer)
+            && stripe_bytes + granules_bytes[end] <= settings.compact_parts_max_bytes_to_buffer)
         {
-            stripe_bytes += granules[end].rows_to_write * bytes_per_row;
+            stripe_bytes += granules_bytes[end];
             ++end;
         }
 
