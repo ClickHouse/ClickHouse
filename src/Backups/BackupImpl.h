@@ -204,8 +204,10 @@ private:
     UInt64 size_of_entries = 0;
     UInt64 uncompressed_size = 0;
     UInt64 compressed_size = 0;
-    mutable size_t num_read_files = 0;
-    mutable UInt64 num_read_bytes = 0;
+    /// Reported by `system.backups`, and bumped once per file on every read and copy path. Atomic rather
+    /// than guarded by `mutex`, so a restore running parts in parallel does not take it to count.
+    mutable std::atomic<size_t> num_read_files = 0;
+    mutable std::atomic<UInt64> num_read_bytes = 0;
     int version{};
     mutable std::optional<BackupInfo> base_backup_info;
     mutable std::shared_ptr<const IBackup> base_backup;
