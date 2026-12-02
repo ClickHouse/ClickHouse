@@ -371,7 +371,8 @@ ExpressionStatistics StatisticsDerivation::deriveJoinStatistics(
                 key_distinct_values.add(
                     column_statistics->second.num_distinct_values,
                     column_statistics->second.num_distinct_values,
-                    column_statistics->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata);
+                    column_statistics->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata,
+                    column_statistics->second.ndv_provenance.origin == ColumnStatsOrigin::SyntheticFallback ? row_count : 0);
             else
                 key_distinct_values.add(std::nullopt, row_count, false);
         };
