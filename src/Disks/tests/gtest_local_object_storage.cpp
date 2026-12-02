@@ -1012,6 +1012,29 @@ TEST(LocalObjectStorage, StartupRemovesAbandonedStagingFiles)
     EXPECT_EQ(listDirectory(directory).size(), 5u);
 }
 
+/// A writer clears the mark of its file only when it has published the file and removed the staging name. A process killed
+/// in between leaves a marked object and, after a publication by a link, a marked staging name of the same file.
+/// The next startup removes the staging name and keeps the object.
+TEST(LocalObjectStorage, StartupKeepsObjectPublishedByKilledWriter)
+{
+    ScopedTempDir tmp("ch_gtest_local_object_storage_killed_after_publish");
+    const auto & root = tmp.path;
+
+    auto storage = makeLocalObjectStorage(root.string());
+    const auto directory = root / "__meta" / "directory";
+    const auto path = directory / "prefix.path";
+
+    writeObject(storage, path, "published", DB::WriteSettings{});
+    fs::permissions(path, fs::perms::sticky_bit, fs::perm_options::add);
+    fs::create_hard_link(path, directory / ".tmp_prefix.path_abcdefgh");
+
+    storage->startup();
+
+    EXPECT_EQ(listDirectory(directory), std::vector<std::string>{"prefix.path"})
+        << "the staging name must be removed, and the object must be kept";
+    EXPECT_EQ(readObject(storage, path).data, "published");
+}
+
 /// A disk attached with `read_only` keeps a writable object storage, see `ReadOnlyDiskWrapper`. Its startup must not
 /// remove the abandoned staging files: the reader may have no permission to, or the directory may be mounted read-only.
 TEST(LocalObjectStorage, StartupOfReadOnlyDiskKeepsAbandonedStagingFiles)

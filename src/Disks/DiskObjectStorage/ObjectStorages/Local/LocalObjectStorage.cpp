@@ -156,7 +156,8 @@ bool isStagingFileName(std::string_view name)
 
 /// A name alone does not tell a staging file from an object: any key, also one like `.tmp_<name>_<suffix>`, can be written
 /// and published. So a staging file also carries a mark in its inode, the sticky bit, which has no meaning for a regular
-/// file on Linux and which nothing else sets on objects. The writer clears it right before it publishes the file.
+/// file on Linux and which nothing else sets on objects. The writer clears it when it has published the file,
+/// see `WriteBufferToConditionallyPublishedFile::finalizeImpl`.
 /// Other systems do not let an unprivileged process set the bit on a regular file, so there staging files are not marked,
 /// and the ones left by a killed process are not removed.
 void setStagingMark(int fd, const String & path, bool mark)
@@ -220,7 +221,7 @@ bool removeAbandonedStagingFile(const String & path)
     if (locked_stat.st_dev != path_stat.st_dev || locked_stat.st_ino != path_stat.st_ino)
         return false;
 
-    /// The writer clears the mark right before it publishes the file, so check it again under the lock.
+    /// The writer may clear the mark before it publishes the file, so check it again under the lock.
     if (!S_ISREG(locked_stat.st_mode) || !(locked_stat.st_mode & S_ISVTX))
         return false;
 
@@ -659,11 +660,23 @@ private:
         WriteBufferFromFileDecorator::finalizeImpl();
 
         const size_t data_size = count();
-        /// The published object must not look like a staging file. If the process is killed right after this,
-        /// the staging file stays, but it is never mistaken for an object.
-        setStagingMark(assert_cast<const WriteBufferFromFile &>(getImpl()).getFD(), temp_path, false);
+        const int fd = assert_cast<const WriteBufferFromFile &>(getImpl()).getFD();
+
+        /// The file keeps its mark while it is published, and the staging name is removed before the mark is cleared,
+        /// so a process killed at any point leaves nothing unmarked under the staging name: either a marked staging file,
+        /// which the next startup removes, see `removeAbandonedStagingFile`, or, after the publication, a mark on the
+        /// object, which has no meaning under a name that does not look like a staging file. But an object whose name
+        /// looks like a staging file must never carry the mark, or the next startup would remove it. For such an object
+        /// the mark is cleared before it is published, and a process killed in between leaves an unmarked staging file.
+        const bool target_looks_like_staging_file = isStagingFileName(fs::path(target_path).filename().string());
+        if (target_looks_like_staging_file)
+            setStagingMark(fd, temp_path, false);
+
         publishConditionally(temp_path, target_path, mode, if_match_etag);
         removeTemporaryFile();
+
+        if (!target_looks_like_staging_file)
+            setStagingMark(fd, target_path, false);
 
         if (blob_log)
         {
