@@ -1799,8 +1799,9 @@ public:
     PatchPartMetadata getPatchPartMetadata(const IMergeTreeDataPart & patch_part, ContextPtr local_context) const;
 
     /// Returns the effective sorting key for applying a v2 patch part:
-    /// the longest common prefix of the patch's persisted sorting key and the table's current sorting key.
-    std::shared_ptr<const KeyDescription> getPatchPartSortingKey(const IMergeTreeDataPart & patch_part) const;
+    /// the longest common prefix of the patch's persisted sorting key and the table's current sorting key,
+    /// and whether rows with equal values of that key are sorted by `(_block_number, _block_offset)` in the patch.
+    std::pair<std::shared_ptr<const KeyDescription>, bool> getPatchPartSortingKey(const IMergeTreeDataPart & patch_part) const;
 
     static MergingParams getMergingParamsForPatchParts();
 

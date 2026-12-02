@@ -345,12 +345,14 @@ Block getBlockWithSortingKey(const Block & block, const Block & key_columns, con
 }
 
 /// Read results of MergeOnKey patches that share one sorting key and are applied in one merge pass.
-/// `updated_columns[i]` is the set of result columns updated from `read_results[i]`.
+/// `updated_columns[i]` is the set of result columns updated from `blocks[i]`.
+/// `sorted_by_identity[i]` is `PatchPartInfo::sorted_by_identity_within_keys` of the patch of `blocks[i]`.
 struct MergeOnKeyGroup
 {
     const KeyDescription * sorting_key = nullptr;
     std::vector<const Names *> updated_columns;
-    std::vector<const PatchMergeOnKeyReadResult *> read_results;
+    std::vector<const Block *> blocks;
+    std::vector<bool> sorted_by_identity;
 };
 
 /// Combined patches, one per distinct set of updated columns.
@@ -374,7 +376,7 @@ struct BlockCursor
     size_t row = 0;
     /// End of the current run of equal sort keys.
     size_t run_end = 0;
-    /// Rows with equal sort keys are sorted by identity, see `isSortedByIdentityWithinKeys`.
+    /// Rows with equal sort keys are sorted by identity, see `PatchPartInfo::sorted_by_identity_within_keys`.
     bool sorted_by_identity = false;
 
     BlockCursor(const Block & block, const KeyDescription & sorting_key)
@@ -768,7 +770,7 @@ std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, 
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ApplyPatchMergeOnKeyMicroseconds);
     size_t main_rows = result_block.rows();
 
-    if (main_rows == 0 || group.read_results.empty())
+    if (main_rows == 0 || group.blocks.empty())
         return {};
 
     const auto & sorting_key = *group.sorting_key;
@@ -781,17 +783,17 @@ std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, 
     std::vector<Block> patch_blocks; // Keeps columns referenced by cursors alive.
     std::vector<BlockCursor> cursors;
 
-    patch_blocks.reserve(group.read_results.size());
-    cursors.reserve(group.read_results.size());
-    chassert(group.read_results.size() == group.updated_columns.size());
+    patch_blocks.reserve(group.blocks.size());
+    cursors.reserve(group.blocks.size());
+    chassert(group.blocks.size() == group.updated_columns.size());
+    chassert(group.blocks.size() == group.sorted_by_identity.size());
 
-    for (size_t block_idx = 0; block_idx < group.read_results.size(); ++block_idx)
+    for (size_t block_idx = 0; block_idx < group.blocks.size(); ++block_idx)
     {
-        const auto & read_result = *group.read_results[block_idx];
-        if (read_result.block.rows() == 0)
+        if (group.blocks[block_idx]->rows() == 0)
             continue;
 
-        Block patch_block = read_result.block;
+        Block patch_block = *group.blocks[block_idx];
         for (auto & column : patch_block)
             column.column = removeSpecialRepresentations(column.column);
 
@@ -824,7 +826,7 @@ std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, 
 
         cursor.group_idx = group_it->second;
         cursor.block_idx_in_group = static_cast<UInt32>(columns_group->patch_blocks.size());
-        cursor.sorted_by_identity = read_result.sorted_by_identity_within_keys;
+        cursor.sorted_by_identity = group.sorted_by_identity[block_idx];
         cursor.advanceRowToCursor(result_cursor, reverse_flags);
 
         columns_group->patch_blocks.push_back(std::move(updated_block));
@@ -847,40 +849,6 @@ std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, 
     return result;
 }
 
-}
-
-bool isSortedByIdentityWithinKeys(const Block & block, const KeyDescription & sorting_key)
-{
-    const size_t num_rows = block.rows();
-    if (num_rows <= 1)
-        return true;
-
-    const auto * block_number_column = block.findByName(BlockNumberColumn::name);
-    const auto * block_offset_column = block.findByName(BlockOffsetColumn::name);
-
-    if (!block_number_column || !block_offset_column)
-        return false;
-
-    const auto * block_number = typeid_cast<const ColumnUInt64 *>(block_number_column->column.get());
-    const auto * block_offset = typeid_cast<const ColumnUInt64 *>(block_offset_column->column.get());
-
-    if (!block_number || !block_offset)
-        return false;
-
-    const auto & block_number_data = block_number->getData();
-    const auto & block_offset_data = block_offset->getData();
-    auto sorting_key_columns = extractRawColumns(block, sorting_key.column_names);
-
-    for (size_t i = 1; i < num_rows; ++i)
-    {
-        if (makeBlockIdentity(block_number_data[i - 1], block_offset_data[i - 1]) <= makeBlockIdentity(block_number_data[i], block_offset_data[i]))
-            continue;
-
-        if (compareSortKeyRows(sorting_key_columns, i - 1, sorting_key_columns, i, sorting_key.reverse_flags) == 0)
-            return false;
-    }
-
-    return true;
 }
 
 void applyPatchesToBlock(
@@ -912,8 +880,9 @@ void applyPatchesToBlock(
         }
 
         const auto & patch_data = typeid_cast<const PatchMergeOnKeyReadResult &>(*read_result);
-        group_it->read_results.emplace_back(&patch_data);
+        group_it->blocks.emplace_back(&patch_data.block);
         group_it->updated_columns.emplace_back(&updated_columns);
+        group_it->sorted_by_identity.push_back(patch.sorted_by_identity_within_keys);
     }
 
     /// A combined MergeOnKey patch already has version-resolved row indices
