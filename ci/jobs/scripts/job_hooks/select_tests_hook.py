@@ -34,8 +34,10 @@ from ci.praktika.utils import Shell
 # watchdog covers only the container run, see ci/praktika/runner.py), so a
 # stalled selector — a hung smoke process or an unresponsive CIDB/GitHub — would
 # otherwise run unbounded, past the job's hard timeout, without starting any
-# test. Bound the whole selection with a wall-clock alarm; on expiry the job
-# skips and reruns, exactly as it does for a slow CIDB.
+# test. Bound each part by this deadline: the smoke subprocess through Shell's
+# own `timeout=` (which kills the process group), the in-process live selection
+# through a wall-clock alarm. On the live-selection path expiry the job skips and
+# reruns, exactly as it does for a slow CIDB.
 PREHOOK_SELECTION_TIMEOUT_SECONDS = 10 * 60
 
 
@@ -70,8 +72,6 @@ def check():
     targeter = Targeting(info=info)
     assert targeter.job_type, f"Unsupported job type for [{info.job_name}]"
 
-    signal.signal(signal.SIGALRM, _raise_selection_timeout)
-    signal.alarm(PREHOOK_SELECTION_TIMEOUT_SECONDS)
     try:
         # The selector self-test must pass before any live CIDB query: a selector
         # regression it catches (e.g. a coverage-query file-pruning bug) would
@@ -79,19 +79,30 @@ def check():
         # of the in-docker selection; selection now runs here, so the guard moves
         # here with it.
         if targeter.selection_code_changed():
-            # The alarm bounds the whole hook, but it only unblocks this process;
-            # give the subprocess its own timeout so a hung smoke run is killed
-            # and reaped here rather than orphaned when the alarm fires.
+            # The subprocess is bounded (and, on timeout, SIGTERM/SIGKILLed on its
+            # whole process group) by Shell's own watchdog. The wall-clock alarm
+            # below is deliberately NOT armed around it: were the alarm to
+            # interrupt Shell.run's reader join, Shell would retire its watchdog
+            # without killing the child, and the child's still-open pipe would
+            # keep this process from ever exiting.
             Shell.check(
                 "python3 -m ci.jobs.scripts.test_selection_smoke",
                 strict=True,
                 timeout=PREHOOK_SELECTION_TIMEOUT_SECONDS,
             )
-        # Stateless adds the PR's changed/new tests; integration ignores the
-        # flag. This is the same call both targeted jobs made in-docker.
-        tests, selection_result = targeter.get_all_relevant_tests_with_info(
-            include_changed_tests=True
-        )
+        # The live CIDB/GitHub selection runs in-process (no subprocess, no reader
+        # threads), so a wall-clock alarm unwinds it cleanly and the process can
+        # exit. Bound the whole of it.
+        signal.signal(signal.SIGALRM, _raise_selection_timeout)
+        signal.alarm(PREHOOK_SELECTION_TIMEOUT_SECONDS)
+        try:
+            # Stateless adds the PR's changed/new tests; integration ignores the
+            # flag. This is the same call both targeted jobs made in-docker.
+            tests, selection_result = targeter.get_all_relevant_tests_with_info(
+                include_changed_tests=True
+            )
+        finally:
+            signal.alarm(0)
         payload = {
             "status": "ok",
             "tests": tests,
@@ -100,8 +111,8 @@ def check():
         }
         print(f"[{info.job_name}] selected {len(tests)} tests")
     except (CIDBTimeoutError, _SelectionTimeout) as ex:
-        # A slow or stalled selection is transient: skip and rerun (not cached),
-        # as the job does for a CIDB timeout.
+        # A slow or stalled live selection is transient: skip and rerun (not
+        # cached), as the job does for a CIDB timeout.
         payload = {"status": "cidb_timeout", "message": str(ex)}
         print(f"WARNING: [{info.job_name}] test selection unavailable: {ex}")
     except GitHubUnavailableError as ex:
@@ -110,8 +121,6 @@ def check():
     except Exception as ex:  # noqa: BLE001 - classified and handed to the job
         payload = {"status": "error", "message": f"{ex}\n{traceback.format_exc()}"}
         print(f"ERROR: [{info.job_name}] test selection failed: {ex}")
-    finally:
-        signal.alarm(0)
 
     PREHOOK_SELECTION_MANIFEST.parent.mkdir(parents=True, exist_ok=True)
     PREHOOK_SELECTION_MANIFEST.write_text(json.dumps(payload) + "\n")
