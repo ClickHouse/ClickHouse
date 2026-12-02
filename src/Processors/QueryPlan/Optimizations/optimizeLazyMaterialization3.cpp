@@ -432,6 +432,15 @@ public:
             source_numbers.emplace(merged.sources[source].plan_node, source);
         for (const auto & [padded_side, source] : mask_sources)
             sources_with_mask.insert(source);
+
+        top_down_nodes = collectNodes();
+        for (auto * node : top_down_nodes)
+        {
+            if (source_numbers.contains(node))
+                continue;
+            for (const auto * child : node->children)
+                parent_of.emplace(child, node);
+        }
     }
 
     bool prepare()
@@ -453,7 +462,7 @@ public:
         if (!collectCarriedValues(sort_key_nodes, kept_by_read))
             return false;
 
-        if (!keepColumnsThePruningKeeps(findUnneededColumns(collectNodes()), kept_by_read))
+        if (!keepColumnsThePruningKeeps(findUnneededColumns(), kept_by_read))
             return false;
 
         if (!collectCarriedValues(sort_key_nodes, kept_by_read))
@@ -478,16 +487,6 @@ public:
             added_names.erase(carrying.name);
         carried.clear();
         carried_from.clear();
-
-        /// The node above each node of the subtree, as `collectNodes` walks it.
-        UnorderedMapWithMemoryTracking<const QueryPlan::Node *, QueryPlan::Node *> parent_of;
-        for (auto * node : collectNodes())
-        {
-            if (source_numbers.contains(node))
-                continue;
-            for (const auto * child : node->children)
-                parent_of.emplace(child, node);
-        }
 
         /// The position of `value` in the header of `plan_node`. An alias has the values of what it names, so the step
         /// outputting an alias of the value outputs the value, as an `ARRAY JOIN` does its elements; but not an output with
@@ -824,13 +823,13 @@ private:
     /// left to right.
     [[nodiscard]] VectorWithMemoryTracking<QueryPlan::Node *> collectNodes() const
     {
-        VectorWithMemoryTracking<QueryPlan::Node *> top_down_nodes;
+        VectorWithMemoryTracking<QueryPlan::Node *> found;
         VectorWithMemoryTracking<QueryPlan::Node *> stack{chain_top};
         while (!stack.empty())
         {
             auto * node = stack.back();
             stack.pop_back();
-            top_down_nodes.push_back(node);
+            found.push_back(node);
 
             if (source_numbers.contains(node))
                 continue;
@@ -838,7 +837,7 @@ private:
             for (auto * child : node->children)
                 stack.push_back(child);
         }
-        return top_down_nodes;
+        return found;
     }
 
     /// Picks the columns each source reads lazily. A column the frontier wants read lazily that something below the `LIMIT`
@@ -1050,7 +1049,7 @@ private:
     /// What each node between `chain_top` and the sources, `top_down_nodes`, need not output, top-down, as `assemble`
     /// prunes them: what the step above does not need of it, less the columns values are carried from. The chain hands
     /// over the sort keys and the copies of the values crossing the `LIMIT`; its header is the outputs of the merged DAG.
-    [[nodiscard]] UnorderedMapWithMemoryTracking<const QueryPlan::Node *, VectorWithMemoryTracking<size_t>> findUnneededColumns(const VectorWithMemoryTracking<QueryPlan::Node *> & top_down_nodes) const
+    [[nodiscard]] UnorderedMapWithMemoryTracking<const QueryPlan::Node *, VectorWithMemoryTracking<size_t>> findUnneededColumns() const
     {
         VectorWithMemoryTracking<size_t> chain_top_unneeded;
         auto next_sort_key = sort_key_positions.begin();
@@ -1087,8 +1086,7 @@ private:
     /// the joins pass through, and prunes a step once its children are built, with their real headers.
     Assembled assemble(QueryPlan::Nodes & nodes)
     {
-        const auto top_down_nodes = collectNodes();
-        const auto unneeded_of = findUnneededColumns(top_down_nodes);
+        const auto unneeded_of = findUnneededColumns();
 
         UnorderedMapWithMemoryTracking<const QueryPlan::Node *, Assembled> assembled;
         for (auto * node : top_down_nodes | std::views::reverse)
@@ -1354,6 +1352,10 @@ private:
     QueryPlan::Node * const chain_top;
     const VectorWithMemoryTracking<size_t> & sort_key_positions;
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, size_t> source_numbers;
+    /// The nodes of `collectNodes`, and the node above each of them but `chain_top`. The rebuild changes the headers of
+    /// the steps, not which nodes are below which, so they are found once.
+    VectorWithMemoryTracking<QueryPlan::Node *> top_down_nodes;
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, QueryPlan::Node *> parent_of;
     MapWithMemoryTracking<size_t, LazySource> lazy_by_source;
 
     /// What a column of the block holds from the columns crossing the `LIMIT` on: a value of the merged DAG, the row index
