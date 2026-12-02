@@ -118,7 +118,7 @@ void BenchmarkOutput::initializeFromConfig(const Poco::Util::AbstractConfigurati
         if (config.has(output_file_key + ".path"))
         {
             file_output = config.getString(output_file_key + ".path");
-            output_file_with_timestamp = config.getBool(output_file_key + ".with_timestamp");
+            output_file_with_timestamp = config.getBool(output_file_key + ".with_timestamp", false);
         }
         else
             file_output = config.getString(output_file_key);
