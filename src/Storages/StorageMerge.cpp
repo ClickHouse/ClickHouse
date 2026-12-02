@@ -334,7 +334,7 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
     ColumnsDescription res;
     /// The types of each column in all source tables. The common type is derived from all of them at once
     /// (as for `UNION`), so that each table can be cast to it.
-    std::unordered_map<String, DataTypes> source_column_types;
+    UnorderedMapWithMemoryTracking<String, DataTypes> source_column_types;
 
     traverseTablesUntilImpl(query_context, ignore_self, database_name_or_regexp, [&table_num, &access, &res, &source_column_types, max_tables_to_look, &query_context, source_metadata](auto && t)
     {
