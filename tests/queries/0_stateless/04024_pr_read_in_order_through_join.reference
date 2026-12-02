@@ -1,9 +1,16 @@
 Without parallel replicas:
 ['ReadType: InOrder']
+Without parallel replicas, full_sorting_merge join:
+['ReadType: InOrder','ReadType: InOrder']
 With parallel replicas, sorting through JOIN:
 ['ReadType: Default']
 With parallel replicas, aggregation through JOIN:
 ['ReadType: Default']
 With parallel replicas, distinct through JOIN:
 ['ReadType: Default']
+With parallel replicas, full_sorting_merge join:
+['ReadType: Default','ReadType: InOrder']
+With plan-based parallel replicas, full_sorting_merge join:
+['ReadType: InOrder','ReadType: InOrder']
+1000
 OK

@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -81,3 +83,58 @@ def test_initiator_snapshot_is_used_for_reading(start_cluster):
             )
             == f"{expected}\n"
         )
+
+
+# Only node0 has the hash table statistics of the filtered right side, so it keeps the full_sorting_merge join
+# while the other replicas swap it to a hash join. The coordinated read of `l` must not depend on that choice.
+def test_merge_join_read_mode_does_not_depend_on_replica_statistics(start_cluster):
+    suffix = uuid.uuid4().hex[:8]
+    l_table = f"l_{suffix}"
+    r_table = f"r_{suffix}"
+    query = (
+        f"SELECT count() FROM {l_table} AS a LEFT JOIN "
+        f"(SELECT * FROM {r_table} WHERE cityHash64(z) % 1000 = 0) AS b ON a.k = b.k"
+    )
+    try:
+        for node in nodes:
+            node.query(
+                f"""
+                CREATE TABLE {l_table} (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+                CREATE TABLE {r_table} (k UInt64, w UInt64, z UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+                INSERT INTO {l_table} SELECT number, number FROM numbers(500);
+                INSERT INTO {l_table} SELECT number, number FROM numbers(500, 500);
+                INSERT INTO {r_table} SELECT number, number, number FROM numbers(200000);
+                """
+            )
+
+        nodes[0].query(
+            query,
+            settings={"query_plan_join_swap_table": "false", "join_algorithm": "hash"},
+        )
+        nodes[0].query("SYSTEM ENABLE FAILPOINT slowdown_parallel_replicas_local_plan_read")
+
+        assert (
+            nodes[0].query(
+                query,
+                settings={
+                    "enable_parallel_replicas": 1,
+                    "max_parallel_replicas": 6,
+                    "cluster_for_parallel_replicas": "parallel_replicas",
+                    "parallel_replicas_for_non_replicated_merge_tree": 1,
+                    "parallel_replicas_plan_based": 0,
+                    "automatic_parallel_replicas_mode": 0,
+                    "parallel_replicas_mark_segment_size": 1,
+                    "merge_tree_min_rows_for_concurrent_read": 1,
+                    "merge_tree_min_bytes_for_concurrent_read": 1,
+                    "join_algorithm": "full_sorting_merge,parallel_hash",
+                    "join_runtime_filter_min_probe_rows": 0,
+                    "query_plan_join_swap_table": "auto",
+                },
+            )
+            == "1000\n"
+        )
+    finally:
+        nodes[0].query("SYSTEM DISABLE FAILPOINT slowdown_parallel_replicas_local_plan_read")
+        for node in nodes:
+            node.query(f"DROP TABLE IF EXISTS {l_table} SYNC")
+            node.query(f"DROP TABLE IF EXISTS {r_table} SYNC")
