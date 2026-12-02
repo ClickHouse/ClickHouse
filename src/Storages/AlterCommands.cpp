@@ -2113,11 +2113,14 @@ void AlterCommands::apply(
             if (!is_valid)
             {
                 /// As it is read from `PREVIOUS ORDER BY tuple()`, see `StorageInMemoryMetadata::setPreviousSortingKeysFromAST`:
-                /// the sorting key keeps the columns that the engine adds to it (the version column of `VersionedCollapsingMergeTree`).
-                const auto empty_key_ast = makeASTOperator("tuple");
-                previous_key.sorting_key = KeyDescription::getKeyFromAST(
-                    empty_key_ast, metadata_copy.columns, metadata_copy.virtuals, key_context, metadata_copy.sorting_key.additional_columns);
-                previous_key.primary_key = KeyDescription::getKeyFromAST(empty_key_ast, metadata_copy.columns, metadata_copy.virtuals, key_context);
+                /// a key without columns, which tells nothing about the order of the parts. It does not have the columns that
+                /// the engine adds to the sorting key either (the version column of `VersionedCollapsingMergeTree`): the parts
+                /// are sorted by them only after the columns of the key that is not known anymore. The key only remembers
+                /// that the engine has such columns, because an assignment of a key must not lose them.
+                auto empty_sorting_key = KeyDescription::buildEmptyKey();
+                empty_sorting_key.additional_columns = metadata_copy.sorting_key.additional_columns;
+                previous_key.sorting_key = empty_sorting_key;
+                previous_key.primary_key = KeyDescription::buildEmptyKey();
                 previous_key.primary_key.definition_ast = nullptr;
             }
         }

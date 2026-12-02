@@ -1248,6 +1248,18 @@ void StorageInMemoryMetadata::setPreviousSortingKeysFromAST(const ASTPtr & previ
                 previous_key.primary_key.definition_ast = nullptr;
             }
 
+            /// A key without columns of its own (`PREVIOUS ORDER BY tuple()`) tells nothing about the order of the parts:
+            /// it is what a previous key becomes when its columns are altered (see `AlterCommands::apply`). Such parts are not
+            /// known to be sorted even by the columns that the engine adds to the sorting key (the version column
+            /// of `VersionedCollapsingMergeTree`), so the key does not have them. It only remembers that the engine
+            /// has such columns, because an assignment of a key must not lose them.
+            if (previous_key.sorting_key.column_names.size() == previous_key.sorting_key.additional_columns.size())
+            {
+                auto empty_sorting_key = KeyDescription::buildEmptyKey();
+                empty_sorting_key.additional_columns = sorting_key.additional_columns;
+                previous_key.sorting_key = empty_sorting_key;
+            }
+
             previous_sorting_keys.push_back(std::move(previous_key));
         }
     }
