@@ -1040,52 +1040,66 @@ String childRequestPath(const String & path, std::string_view name)
 }
 
 /// The type requested for the decoded column of type `type` at the dotted `path` (below `array_depth` arrays)
-/// by the requested column of that name, or else assembled from the requested subcolumns below it, with the
-/// decoded types of the parts no request mentions (`Tuple(s IPv6)` for the keys `Tuple(s String)` of a map `t`
-/// with `t.keys.s Array(IPv6)` requested). Null when neither the column nor a subcolumn of it is requested.
+/// by the requested column of that name, or else by `requested` (the part of the type requested for an enclosing
+/// column that describes this one, may be null), with the requested subcolumns below it merged in, and the decoded
+/// types of the parts no request mentions (`Tuple(s IPv6)` for the keys `Tuple(s String)` of a map `t` with
+/// `t.keys.s Array(IPv6)` requested). A request for a deeper subcolumn takes precedence over the one for an
+/// enclosing column (`t.keys.s Array(IPv6)` over `t Map(Tuple(s String), UInt8)` or `t.keys Array(Tuple(s String))`),
+/// so a subcolumn is read in the same representation whether or not the enclosing column is requested too.
+/// Null when neither the column, nor an enclosing column, nor a subcolumn of it is requested.
 DataTypePtr requestedTypeOrSubcolumns(
     const DataTypePtr & type, const String & path, size_t array_depth, const FindRequestedType & find_requested,
-    bool case_insensitive)
+    bool case_insensitive, DataTypePtr requested = nullptr)
 {
-    if (DataTypePtr requested = peelArrays(find_requested(path), array_depth))
-        return requested;
+    if (DataTypePtr exact = peelArrays(find_requested(path), array_depth))
+        requested = std::move(exact);
     const DataTypePtr stripped = removeNullable(type);
+    const DataTypePtr requested_stripped = ArrowIPC::stripHint(requested);
     if (const auto * array = typeid_cast<const DataTypeArray *>(stripped.get()))
     {
-        DataTypePtr element = requestedTypeOrSubcolumns(array->getNestedType(), path, array_depth + 1, find_requested, case_insensitive);
-        return element ? std::make_shared<DataTypeArray>(element) : nullptr;
+        const DataTypePtr requested_element = ArrowIPC::arrayElementHint(requested_stripped);
+        DataTypePtr element = requestedTypeOrSubcolumns(
+            array->getNestedType(), path, array_depth + 1, find_requested, case_insensitive, requested_element);
+        if (element.get() == requested_element.get())
+            return requested;
+        return std::make_shared<DataTypeArray>(element);
     }
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(stripped.get()))
     {
+        const DataTypes element_hints = ArrowIPC::tupleElementHints(
+            requested_stripped, tuple->getElementNames(), /*by_position=*/!tuple->hasExplicitNames(), case_insensitive);
         DataTypes elements = tuple->getElements();
-        bool found = false;
+        bool merged = false;
         for (size_t i = 0; i < elements.size(); ++i)
         {
-            if (DataTypePtr element = requestedTypeOrSubcolumns(
-                    elements[i], childRequestPath(path, tuple->getNameByPosition(i + 1)), array_depth,
-                    find_requested, case_insensitive))
-            {
+            DataTypePtr element = requestedTypeOrSubcolumns(
+                elements[i], childRequestPath(path, tuple->getNameByPosition(i + 1)), array_depth,
+                find_requested, case_insensitive, element_hints[i]);
+            if (element.get() != element_hints[i].get())
+                merged = true;
+            if (element)
                 elements[i] = std::move(element);
-                found = true;
-            }
         }
-        if (!found)
-            return nullptr;
+        if (!merged)
+            return requested;
         if (tuple->hasExplicitNames())
             return std::make_shared<DataTypeTuple>(std::move(elements), tuple->getElementNames());
         return std::make_shared<DataTypeTuple>(std::move(elements));
     }
     if (const auto * map = typeid_cast<const DataTypeMap *>(stripped.get()))
     {
+        const auto * requested_map = typeid_cast<const DataTypeMap *>(requested_stripped.get());
+        const DataTypePtr requested_key = requested_map ? requested_map->getKeyType() : nullptr;
+        const DataTypePtr requested_value = requested_map ? requested_map->getValueType() : nullptr;
         DataTypePtr key = requestedTypeOrSubcolumns(
-            map->getKeyType(), childRequestPath(path, "keys"), array_depth + 1, find_requested, case_insensitive);
+            map->getKeyType(), childRequestPath(path, "keys"), array_depth + 1, find_requested, case_insensitive, requested_key);
         DataTypePtr value = requestedTypeOrSubcolumns(
-            map->getValueType(), childRequestPath(path, "values"), array_depth + 1, find_requested, case_insensitive);
-        if (!key && !value)
-            return nullptr;
+            map->getValueType(), childRequestPath(path, "values"), array_depth + 1, find_requested, case_insensitive, requested_value);
+        if (key.get() == requested_key.get() && value.get() == requested_value.get())
+            return requested;
         return std::make_shared<DataTypeMap>(key ? key : map->getKeyType(), value ? value : map->getValueType());
     }
-    return nullptr;
+    return requested;
 }
 
 /// `column` of type `type`, decoded at `position` of a top-level field, without the null maps of the structs at
@@ -1523,8 +1537,9 @@ DataTypePtr keyLookupSourceHint(
     DataTypePtr requested, const String & path, size_t array_depth, const FindRequestedType & find_requested,
     bool case_insensitive, const FormatSettings & format_settings)
 {
-    if (!requested)
-        requested = peelArrays(find_requested(path), array_depth);
+    /// A request for the column itself takes precedence over the part of the request for an enclosing column.
+    if (DataTypePtr exact = peelArrays(find_requested(path), array_depth))
+        requested = std::move(exact);
     const DataTypePtr stripped = removeNullable(type);
     const DataTypePtr requested_stripped = ArrowIPC::stripHint(requested);
     const size_t dot = subcolumn.find('.');
@@ -1597,12 +1612,12 @@ DataTypePtr keyLookupSourceHint(
         const auto * requested_map = typeid_cast<const DataTypeMap *>(requested_stripped.get());
         if (component.starts_with("key_"))
         {
-            DataTypePtr key_hint = map->getKeyType();
-            if (requested_map)
-                key_hint = requested_map->getKeyType();
-            else if (DataTypePtr requested_keys = requestedTypeOrSubcolumns(
-                         map->getKeyType(), child_path("keys"), array_depth + 1, find_requested, case_insensitive))
-                key_hint = requested_keys;
+            /// The requests for the keys and for their parts take precedence over the one for the map.
+            DataTypePtr key_hint = requestedTypeOrSubcolumns(
+                map->getKeyType(), child_path("keys"), array_depth + 1, find_requested, case_insensitive,
+                requested_map ? requested_map->getKeyType() : nullptr);
+            if (!key_hint)
+                key_hint = map->getKeyType();
             /// The whole rest of the name is the serialized key, so the looked-up value has the requested type.
             return std::make_shared<DataTypeMap>(key_hint, subcolumn_type);
         }
