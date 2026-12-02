@@ -216,9 +216,47 @@ namespace
         return count;
     }
 
+    void collectAliases(const IAST & ast, NameSet & aliases)
+    {
+        if (auto alias = ast.tryGetAlias(); !alias.empty())
+            aliases.insert(alias);
+        for (const auto & child : ast.children)
+            collectAliases(*child, aliases);
+    }
+
+    /// The names that the right side of `IN` may refer to without naming another table: the columns of the source
+    /// (also qualified with the name or the alias of the source) and the aliases of the query. The analyzer resolves
+    /// the identifier as an expression first, and only then as a table.
+    struct InOperandScope
+    {
+        NameSet aliases;
+        NameSet source_qualifiers;
+        ColumnsDescription source_columns;
+    };
+
+    /// Whether the identifier on the right side of `IN` names a table and not a column or an alias of the query.
+    bool isTableOperand(const ASTIdentifier & identifier, const InOperandScope & scope, const ContextPtr & context)
+    {
+        const auto & parts = identifier.name_parts;
+        if (parts.empty() || parts.size() > 2)
+            return false;
+        if (scope.aliases.contains(parts[0]))
+            return false;
+        /// A column or a subcolumn of the source, e.g. `allowed` or `json.ids`.
+        if (scope.source_columns.has(parts[0]))
+            return false;
+        /// A column qualified with the source, e.g. `src.allowed`.
+        if (parts.size() == 2 && scope.source_qualifiers.contains(parts[0]))
+            return false;
+
+        StorageID table_id = parts.size() == 2 ? StorageID(parts[0], parts[1]) : StorageID("", parts[0]);
+        table_id = context->tryResolveStorageID(table_id);
+        return !table_id.database_name.empty() && DatabaseCatalog::instance().isTableExist(table_id, context);
+    }
+
     /// Finds a table that the query reads not through a table expression: `x IN table` (also `GLOBAL IN` and the other
     /// variants of `IN`) and `joinGet`. Returns its name for the error message.
-    std::optional<String> findTableOperand(const IAST & ast, const ContextPtr & context)
+    std::optional<String> findTableOperand(const IAST & ast, const InOperandScope & scope, const ContextPtr & context)
     {
         if (const auto * function = ast.as<ASTFunction>())
         {
@@ -229,23 +267,18 @@ namespace
             if (functionIsInOrGlobalInOperator(function->name) && arguments && arguments->children.size() > 1)
             {
                 const auto & operand = arguments->children[1];
-                /// The name of a table is qualified with the database as `ASTTableIdentifier`.
-                if (operand->as<ASTTableIdentifier>())
-                    return operand->as<ASTTableIdentifier>()->name();
-                if (const auto * identifier = operand->as<ASTIdentifier>())
-                {
-                    /// A compound name is a table. A short name may also be an alias of an expression, e.g. of `WITH`.
-                    if (identifier->compound())
-                        return identifier->name();
-                    auto table_id = context->tryResolveStorageID(StorageID("", identifier->name()));
-                    if (!table_id.database_name.empty() && DatabaseCatalog::instance().isTableExist(table_id, context))
-                        return identifier->name();
-                }
+                /// `AddDefaultDatabaseVisitor` turns the identifier into `ASTTableIdentifier` (qualified with the database if
+                /// it is short) unless it is an alias of the query, so the form of the AST does not tell a table from a column.
+                const ASTIdentifier * identifier = operand->as<ASTTableIdentifier>();
+                if (!identifier)
+                    identifier = operand->as<ASTIdentifier>();
+                if (identifier && isTableOperand(*identifier, scope, context))
+                    return identifier->name();
             }
         }
 
         for (const auto & child : ast.children)
-            if (auto table = findTableOperand(*child, context))
+            if (auto table = findTableOperand(*child, scope, context))
                 return table;
         return {};
     }
@@ -261,7 +294,21 @@ namespace
 
         /// The same for a table read by `IN table` or `joinGet`: the rows that the first refresh filtered out with
         /// the old contents of the table would never be reconsidered after the table changes.
-        if (auto table = findTableOperand(*select_with_union, context))
+        InOperandScope in_operand_scope;
+        collectAliases(*select_with_union, in_operand_scope.aliases);
+        if (const auto * source_identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>())
+        {
+            const auto source_id = context->tryResolveStorageID(source_identifier->getTableId());
+            in_operand_scope.source_qualifiers.insert(source_id.table_name);
+            if (auto alias = source_table_expr.database_and_table_name->tryGetAlias(); !alias.empty())
+                in_operand_scope.source_qualifiers.insert(alias);
+            if (auto source_table = DatabaseCatalog::instance().tryGetTable(source_id, context))
+            {
+                const auto source_metadata = source_table->getInMemoryMetadataPtr(context, false);
+                in_operand_scope.source_columns = source_metadata->getColumns();
+            }
+        }
+        if (auto table = findTableOperand(*select_with_union, in_operand_scope, context))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Incremental refresh requires exactly one source table, but the query references another table ({}) in `IN` or `joinGet`",
                 *table);
