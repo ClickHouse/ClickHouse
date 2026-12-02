@@ -131,6 +131,17 @@ $CLICKHOUSE_CLIENT -m -q "
 $CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same WHERE (d, x) IN plain_shard_database" 2>&1 \
     | grep -o -m1 'NOT_IMPLEMENTED'
 
+echo '-- another Distributed table is not replaced by the local table of a table with moves after the moves are removed'
+set_moves "format version: 1\n"
+version=$((version + 1))
+wait_for_version $version dist_same
+$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM plain_other AS a INNER JOIN dist_same AS b USING (x)" 2>&1 \
+    | grep -o -m1 'NOT_IMPLEMENTED'
+$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM plain_other WHERE x IN (SELECT x FROM dist_same)" 2>&1 \
+    | grep -o -m1 'NOT_IMPLEMENTED'
+$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same AS a INNER JOIN dist_same AS b USING (x)"
+$CLICKHOUSE_CLIENT --distributed_product_mode global -q "SELECT count() FROM plain_other WHERE x IN (SELECT x FROM dist_same)"
+
 $CLICKHOUSE_CLIENT -m -q "
     DROP TABLE plain_shard_database;
     DROP TABLE plain_other_database;

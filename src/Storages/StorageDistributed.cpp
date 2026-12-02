@@ -1186,9 +1186,10 @@ static void checkPartitionMovesOfReplacedTables(const QueryTreeNodePtr & node, c
     if (dummy && dummy->getReplacedDistributedTable() && !(*dummy->getReplacedDistributedTable() == distributed_table))
     {
         const auto & other_table = *dummy->getReplacedDistributedTable();
-        if (dummy->replacedDistributedTableSkipsPartitions())
+        /// A moved partition is not on the shard of its sharding key, and stays there after the move is removed.
+        if (dummy->replacedDistributedTableHasPartitionMoves())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Table {} cannot be read by a query of table {} with `distributed_product_mode = 'local'` while its partitions are moved between shards",
+                "Table {} cannot be read by a query of table {} with `distributed_product_mode = 'local'` because its partitions can be moved between shards",
                 other_table.getNameForLogs(), distributed_table.getNameForLogs());
 
         /// A name without a database can be the same table on a shard, a name with another database cannot.
@@ -2249,11 +2250,6 @@ size_t StorageDistributed::getShardCount() const
 ClusterPtr StorageDistributed::getCluster() const
 {
     return owned_cluster ? owned_cluster : getContext()->getCluster(cluster_name);
-}
-
-bool StorageDistributed::skipsPartitions() const
-{
-    return partition_moves_watcher && !partition_moves_watcher->get()->partitions_to_skip_by_shard.empty();
 }
 
 std::shared_ptr<const std::unordered_map<UInt32, Strings>> StorageDistributed::getPartitionsToSkipByShard(const ClusterPtr & cluster) const

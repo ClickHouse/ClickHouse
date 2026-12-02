@@ -65,18 +65,18 @@ public:
 
     bool supportsReplication() const override { return supports_replication; }
 
-    /// The `Distributed` table that this table replaced in the query for a shard, and whether it skips partitions now.
-    void setReplacedDistributedTable(const StorageID & table, bool skips_partitions)
+    /// The `Distributed` table that this table replaced in the query for a shard, and whether it has partition moves.
+    void setReplacedDistributedTable(const StorageID & table, bool has_partition_moves)
     {
         replaced_distributed_table = table;
-        replaced_distributed_table_skips_partitions = skips_partitions;
+        replaced_distributed_table_has_partition_moves = has_partition_moves;
     }
     [[nodiscard]] const std::optional<StorageID> & getReplacedDistributedTable() const { return replaced_distributed_table; }
-    [[nodiscard]] bool replacedDistributedTableSkipsPartitions() const { return replaced_distributed_table_skips_partitions; }
+    [[nodiscard]] bool replacedDistributedTableHasPartitionMoves() const { return replaced_distributed_table_has_partition_moves; }
 
 private:
     std::optional<StorageID> replaced_distributed_table;
-    bool replaced_distributed_table_skips_partitions = false;
+    bool replaced_distributed_table_has_partition_moves = false;
 
     /// The original storage snapshot which is replaced during planning. See collectFiltersForAnalysis for example.
     StorageSnapshotPtr original_storage_snapshot;
