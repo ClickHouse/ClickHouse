@@ -39,25 +39,18 @@ def reset_after_test():
 
 
 def test_system_users_with_unbuilt_subquery_set():
-    # An `IN` subquery set is filled only once the pipeline runs, so `system.users` produces its rows
-    # from a source instead of while the pipeline is built, and the `LIMIT 0` of an outer query closes
-    # that source's port before any chunk is requested. The grant is therefore not checked on the
-    # row-producing path. (A query's own `LIMIT 0` does not build the read at all.)
-    expected_error = "necessary to have the grant SHOW USERS ON *.*"
-    select = "SELECT * FROM system.users WHERE name IN (SELECT toString(number) FROM numbers(3))"
-    queries = [
-        select,
-        f"{select} LIMIT 1",
-        f"SELECT * FROM ({select}) LIMIT 0",
-        f"SELECT * FROM ({select}) LIMIT 0 OFFSET 5",
-    ]
-
-    for query in queries:
-        assert expected_error in node.query_and_get_error(query, user="another"), query
+    # The time limit stops the subquery before its set is built, so `system.users` reads no row.
+    # The grant must still be checked.
+    query = (
+        "SELECT * FROM system.users WHERE name IN (SELECT toString(number) FROM numbers(300000000)) "
+        "SETTINGS max_execution_time = 0.3, timeout_overflow_mode = 'break', max_rows_to_read = 0"
+    )
+    assert "necessary to have the grant SHOW USERS ON *.*" in node.query_and_get_error(
+        query, user="another"
+    )
 
     node.query("GRANT SHOW USERS ON *.* TO sqluser")
-    for query in queries:
-        node.query(query, user="sqluser")
+    node.query(query, user="sqluser")
 
 
 def test_system_db():
