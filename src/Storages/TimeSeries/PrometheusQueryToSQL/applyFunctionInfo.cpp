@@ -61,10 +61,15 @@ namespace
         return lit(Array{"instance", "job"});
     }
 
+    /// The tags of a group as an array of pairs (name, value) sorted by name: `timeSeriesGroupToTags` returns a map.
+    ASTPtr tagPairs(ASTPtr group)
+    {
+        return makeASTFunction("_CAST", makeASTFunction("timeSeriesGroupToTags", std::move(group)), lit("Array(Tuple(String, String))"));
+    }
+
     ASTPtr labelNames(ASTPtr group)
     {
-        return makeASTFunction(
-            "arrayMap", lambda("x", makeASTFunction("tupleElement", col("x"), lit(1u))), makeASTFunction("timeSeriesGroupToTags", group));
+        return makeASTFunction("mapKeys", makeASTFunction("timeSeriesGroupToTags", std::move(group)));
     }
 
     /// values[step + 1]
@@ -572,7 +577,7 @@ SQLQueryPiece applyFunctionInfo(
             col(ColumnNames::Group),
             makeASTFunction(
                 "timeSeriesTagsToGroup",
-                makeASTFunction("arrayConcat", makeASTFunction("timeSeriesGroupToTags", col(ColumnNames::Group)), col("info_tags")))));
+                makeASTFunction("arrayConcat", tagPairs(col(ColumnNames::Group)), col("info_tags")))));
         builder.select_list.back()->setAlias(ColumnNames::NewGroup);
         builder.select_list.push_back(col("idxs"));
         builder.select_list.push_back(col("step_values"));
@@ -595,7 +600,7 @@ SQLQueryPiece applyFunctionInfo(
                     lambda("t", makeFunction("and", std::move(keep_tag))),
                     makeASTFunction(
                         "arrayFlatten",
-                        makeASTFunction("arrayMap", lambda("g", makeASTFunction("timeSeriesGroupToTags", col("g"))), col("info_groups")))))));
+                        makeASTFunction("arrayMap", lambda("g", tagPairs(col("g"))), col("info_groups")))))));
         builder.select_list.back()->setAlias("info_tags");
 
         builder.from_table = series_parts;
