@@ -100,7 +100,6 @@ add_contrib (consistent-hashing)
 add_contrib (zmij-cmake zmij)
 add_contrib (vectorscan-cmake vectorscan)
 add_contrib (jemalloc-cmake jemalloc)
-add_contrib (libcpuid-cmake libcpuid)
 add_contrib (libdivide-cmake)
 add_contrib (libmetrohash)
 add_contrib (lz4-cmake lz4)
@@ -309,8 +308,6 @@ else()
 endif()
 
 add_contrib (jwt-cpp-cmake jwt-cpp)
-
-add_contrib (sha3iuf-cmake SHA3IUF)
 
 add_contrib (xgboost-cmake xgboost dmlc-core)
 
