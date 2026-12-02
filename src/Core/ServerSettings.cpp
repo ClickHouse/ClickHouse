@@ -1364,7 +1364,7 @@ Defines behaviour on access to unknown WORKLOAD with query setting 'workload'.
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(Bool, use_query_slot_to_refresh_materialized_view, false, R"(
-When enabled, a refresh of a refreshable materialized view waits for a query slot of the workload set in its stored `SELECT` before it starts. When disabled, refreshes do not wait for a query slot. Requires a server restart.
+When enabled, a refresh of a refreshable materialized view waits for a query slot of the workload set in its stored `SELECT` before it starts. When disabled, refreshes do not wait for a query slot. Can be changed without a server restart: a change applies to refreshes scheduled after it.
 )", 0) \
     DECLARE(Bool, cpu_slot_preemption, true, R"(
 Defines how workload scheduling for CPU resources (MASTER THREAD and WORKER THREAD) is done.
@@ -3987,6 +3987,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"mutation_workload", {context->getMutationWorkload(), ChangeableWithoutRestart::Yes}},
             {"show_license_expiration_warnings", {std::to_string(context->getShowLicenseExpirationWarnings()), ChangeableWithoutRestart::Yes}},
             {"throw_on_unknown_workload", {std::to_string(context->getThrowOnUnknownWorkload()), ChangeableWithoutRestart::Yes}},
+            {"use_query_slot_to_refresh_materialized_view", {std::to_string(context->getUseQuerySlotToRefreshMaterializedView()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_preemption", {std::to_string(context->getCPUSlotPreemption()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_quantum_ns", {std::to_string(context->getCPUSlotQuantum()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_preemption_timeout_ms", {std::to_string(context->getCPUSlotPreemptionTimeout()), ChangeableWithoutRestart::Yes}},

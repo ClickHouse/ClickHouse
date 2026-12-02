@@ -77,7 +77,6 @@ namespace ServerSetting
     extern const ServerSettingsString default_replica_name;
     extern const ServerSettingsString default_replica_path;
     extern const ServerSettingsBool disable_insertion_and_mutation;
-    extern const ServerSettingsBool use_query_slot_to_refresh_materialized_view;
 }
 
 namespace RefreshSetting
@@ -1572,7 +1571,7 @@ void RefreshTask::doScheduling(bool is_shutdown)
         execution.admission_exception = nullptr;
         try
         {
-            if (view->getContext()->getServerSettings()[ServerSetting::use_query_slot_to_refresh_materialized_view])
+            if (view->getContext()->getUseQuerySlotToRefreshMaterializedView())
             {
                 ASTPtr select_query;
                 auto admission_context = view->createRefreshContext("refresh workload admission", select_query);

@@ -156,6 +156,40 @@ def test_async_admission_uses_select_workload():
     wait_metric(node, "ConcurrentQueryAcquired", 0)
 
 
+def set_query_slot_to_refresh(enabled):
+    old, new = ("false", "true") if enabled else ("true", "false")
+    node.replace_in_config(
+        "/etc/clickhouse-server/config.d/query_slots.xml",
+        f"<use_query_slot_to_refresh_materialized_view>{old}<",
+        f"<use_query_slot_to_refresh_materialized_view>{new}<",
+    )
+    node.query("SYSTEM RELOAD CONFIG")
+    wait_query(
+        node,
+        "SELECT value FROM system.server_settings WHERE name='use_query_slot_to_refresh_materialized_view'",
+        int(enabled),
+    )
+
+
+def test_setting_change_without_restart():
+    create_workload(node)
+    create_view(node)
+    set_query_slot_to_refresh(False)
+    try:
+        with occupied_slot(node):
+            # The refresh does not wait for the slot taken by the blocker.
+            node.query("SYSTEM REFRESH VIEW mv")
+            node.query("SYSTEM WAIT VIEW mv", timeout=30)
+            assert node.query("SELECT workload, x FROM mv") == "all\t1\n"
+    finally:
+        set_query_slot_to_refresh(True)
+    with occupied_slot(node):
+        node.query("SYSTEM REFRESH VIEW mv")
+        wait_status(node, "WaitingForResource")
+    node.query("SYSTEM WAIT VIEW mv", timeout=30)
+    assert node.query("SELECT count() FROM mv") == "2\n"
+
+
 @pytest.mark.parametrize("query_resource", [False, True])
 def test_uncontended_refresh(query_resource):
     if query_resource:
