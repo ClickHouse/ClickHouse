@@ -32,4 +32,9 @@ SELECT * FROM format(BSONEachRow, 'x Array(UInt8)', unhex('140000000478000C00000
 -- The same after a valid document `{x: 1}`.
 SELECT * FROM format(BSONEachRow, 'x UInt8', unhex('0C0000001078000100000000' || '0C0000001078')) SETTINGS input_format_allow_errors_num = 1;
 
+-- A field name runs past the end of the document into the next one: the reader must stop at the end of the document.
+SELECT * FROM format(BSONEachRow, 'x UInt8', unhex('0C00000010781111111111110C0000001078000200000000')) SETTINGS input_format_allow_errors_num = 1;
+-- The same for a nested field name that runs past the end of the nested document.
+SELECT * FROM format(BSONEachRow, 'x Tuple(a UInt8)', unhex('0F00000003780007000000106100' || '00' || '140000000378000C000000106100020000000000')) SETTINGS input_format_allow_errors_num = 1;
+
 SELECT 'ok';

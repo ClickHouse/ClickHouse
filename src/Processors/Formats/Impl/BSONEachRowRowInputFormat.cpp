@@ -105,37 +105,61 @@ static void ignoreBSONBytes(ReadBuffer & in, size_t n)
 }
 
 /// Read a null-terminated string into `out`, or skip it if `out` is null.
-static void readBSONNullTerminated(ReadBuffer & in, String * out)
+/// At most `max_size` bytes, including the terminator, are consumed: a string that does not end within them
+/// would run past the end of the enclosing document, which is an error.
+static void readBSONNullTerminated(ReadBuffer & in, String * out, size_t max_size = std::numeric_limits<size_t>::max())
 {
     while (true)
     {
+        if (max_size == 0)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read a null-terminated string in BSON data: it runs past the end of the document");
+
         if (in.eof())
             throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read a null-terminated string in BSON data: unexpected end of data");
 
-        char * next_pos = find_first_symbols<0>(in.position(), in.buffer().end());
+        char * end = in.buffer().end();
+        if (static_cast<size_t>(end - in.position()) > max_size)
+            end = in.position() + max_size;
+
+        char * next_pos = find_first_symbols<0>(in.position(), end);
         if (out)
             out->append(in.position(), next_pos);
 
-        if (next_pos != in.buffer().end())
+        if (next_pos != end)
         {
             in.position() = next_pos + 1;
             return;
         }
 
+        max_size -= next_pos - in.position();
         in.position() = next_pos;
     }
 }
 
+/// The number of bytes left before the terminating byte of a document that starts at `document_start`
+/// and has size `document_size`, or zero if the read position is already past it.
+static size_t remainingInBSONDocument(const ReadBuffer & in, size_t document_start, size_t document_size)
+{
+    size_t document_end = document_start + document_size - sizeof(BSON_DOCUMENT_END);
+    size_t position = in.count();
+    return position < document_end ? document_end - position : 0;
+}
+
 /// Read the field name. Resulting std::string_view is valid only before next read from buf.
-static std::string_view readBSONKeyName(ReadBuffer & in, String & key_holder)
+/// The name, including its terminator, must fit into `max_size` bytes, see `readBSONNullTerminated`.
+static std::string_view readBSONKeyName(ReadBuffer & in, String & key_holder, size_t max_size)
 {
     // This is just an optimization: try to avoid copying the name into key_holder
 
     if (!in.eof())
     {
-        char * next_pos = find_first_symbols<0>(in.position(), in.buffer().end());
+        char * end = in.buffer().end();
+        if (static_cast<size_t>(end - in.position()) > max_size)
+            end = in.position() + max_size;
 
-        if (next_pos != in.buffer().end())
+        char * next_pos = find_first_symbols<0>(in.position(), end);
+
+        if (next_pos != end)
         {
             std::string_view res(in.position(), next_pos - in.position());
             in.position() = next_pos + 1;
@@ -144,7 +168,7 @@ static std::string_view readBSONKeyName(ReadBuffer & in, String & key_holder)
     }
 
     key_holder.clear();
-    readBSONNullTerminated(in, &key_holder);
+    readBSONNullTerminated(in, &key_holder, max_size);
     return key_holder;
 }
 
@@ -410,6 +434,15 @@ static void readAndInsertUUID(ReadBuffer & in, IColumn & column, BSONType bson_t
     assert_cast<ColumnUUID &>(column).insertValue(value);
 }
 
+size_t BSONEachRowRowInputFormat::nestedNameMaxSize(size_t document_start, size_t document_size) const
+{
+    /// A name in a nested document must end both within that document and within the top-level one,
+    /// whose size is the only one `syncAfterError` relies on.
+    return std::min(
+        remainingInBSONDocument(*in, document_start, document_size),
+        remainingInBSONDocument(*in, current_document_start, current_document_size));
+}
+
 void BSONEachRowRowInputFormat::readArray(IColumn & column, const DataTypePtr & data_type, BSONType bson_type)
 {
     /// Nested Array/Tuple/Map recurse through readField; the depth is bounded by the declared column
@@ -436,7 +469,7 @@ void BSONEachRowRowInputFormat::readArray(IColumn & column, const DataTypePtr & 
         while (in->count() - document_start + sizeof(BSON_DOCUMENT_END) != document_size)
         {
             auto nested_bson_type = getBSONType(readBSONType(*in));
-            readBSONKeyName(*in, current_key_name);
+            readBSONKeyName(*in, current_key_name, nestedNameMaxSize(document_start, document_size));
             readField(nested_column, nested_type, nested_bson_type);
         }
 
@@ -473,7 +506,7 @@ void BSONEachRowRowInputFormat::readTuple(IColumn & column, const DataTypePtr & 
         while (in->count() - document_start + sizeof(BSON_DOCUMENT_END) != document_size)
         {
             auto nested_bson_type = getBSONType(readBSONType(*in));
-            auto name = readBSONKeyName(*in, current_key_name);
+            auto name = readBSONKeyName(*in, current_key_name, nestedNameMaxSize(document_start, document_size));
 
             size_t index = read_nested_columns;
             if (use_key_names)
@@ -542,7 +575,7 @@ void BSONEachRowRowInputFormat::readMap(IColumn & column, const DataTypePtr & da
         while (in->count() - document_start + sizeof(BSON_DOCUMENT_END) != document_size)
         {
             auto nested_bson_type = getBSONType(readBSONType(*in));
-            auto name = readBSONKeyName(*in, current_key_name);
+            auto name = readBSONKeyName(*in, current_key_name, nestedNameMaxSize(document_start, document_size));
             ReadBufferFromMemory buf(name);
             key_data_type->getDefaultSerialization()->deserializeWholeText(key_column, buf, format_settings);
             readField(value_column, value_data_type, nested_bson_type);
@@ -905,7 +938,7 @@ bool BSONEachRowRowInputFormat::readRow(MutableColumns & columns, RowReadExtensi
     while (in->count() - current_document_start + sizeof(BSON_DOCUMENT_END) != current_document_size)
     {
         auto type = getBSONType(readBSONType(*in));
-        auto name = readBSONKeyName(*in, current_key_name);
+        auto name = readBSONKeyName(*in, current_key_name, remainingInBSONDocument(*in, current_document_start, current_document_size));
         auto index = columnIndex(name, key_index);
 
         if (index == UNKNOWN_FIELD)
