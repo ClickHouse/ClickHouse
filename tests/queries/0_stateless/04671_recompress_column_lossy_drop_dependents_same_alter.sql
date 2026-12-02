@@ -16,6 +16,10 @@ SET enable_sz3_codec = 1;
 SET mutations_sync = 2;
 SET check_query_single_value_result = 1;
 
+-- `val` is checked against 0.05 rather than 0: the row with `key = 0` stores exactly 0, and the lossy codec may
+-- round it to either side of 0 depending on how the rows are laid out in the compressed blocks (for example,
+-- the order of the rows is reversed with `force_primary_key_reverse_order = 1`). The next row stores 0.1.
+
 DROP TABLE IF EXISTS t_recompress_drop_projection;
 CREATE TABLE t_recompress_drop_projection
 (
@@ -29,7 +33,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_recompress_drop_projection SELECT number, sin(number / 1000.) * 100 FROM numbers(1000);
 
 ALTER TABLE t_recompress_drop_projection DROP PROJECTION p, RECOMPRESS COLUMN val;
-SELECT 'drop projection then recompress', count(), countIf(val > 0) FROM t_recompress_drop_projection;
+SELECT 'drop projection then recompress', count(), countIf(val > 0.05) FROM t_recompress_drop_projection;
 CHECK TABLE t_recompress_drop_projection;
 
 DROP TABLE t_recompress_drop_projection;
@@ -47,7 +51,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_recompress_drop_index SELECT number, sin(number / 1000.) * 100 FROM numbers(1000);
 
 ALTER TABLE t_recompress_drop_index DROP INDEX idx, RECOMPRESS COLUMN val;
-SELECT 'drop index then recompress', count(), countIf(val > 0) FROM t_recompress_drop_index;
+SELECT 'drop index then recompress', count(), countIf(val > 0.05) FROM t_recompress_drop_index;
 CHECK TABLE t_recompress_drop_index;
 
 DROP TABLE t_recompress_drop_index;
@@ -67,7 +71,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_recompress_drop_both SELECT number, sin(number / 1000.) * 100 FROM numbers(1000);
 
 ALTER TABLE t_recompress_drop_both DROP INDEX idx, DROP PROJECTION p, RECOMPRESS COLUMN val;
-SELECT 'drop both then recompress', count(), countIf(val > 0) FROM t_recompress_drop_both;
+SELECT 'drop both then recompress', count(), countIf(val > 0.05) FROM t_recompress_drop_both;
 CHECK TABLE t_recompress_drop_both;
 
 DROP TABLE t_recompress_drop_both;
