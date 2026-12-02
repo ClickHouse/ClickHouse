@@ -112,3 +112,9 @@ WITH (x -> sum(x)) AS f SELECT f(number IN (SELECT 1)) AS s, toTypeName(s) FROM 
 WITH (x -> sum(x IN (SELECT 1))) AS f SELECT f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 WITH (x -> sum(x)) AS f SELECT f(arrayExists(y -> y IN (SELECT 1), [number])) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 SELECT * APPLY (x -> x IN (SELECT 1)) APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+
+SELECT 'totals';
+WITH (x -> sum(x)) AS f SELECT f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH ROLLUP WITH TOTALS ORDER BY ALL;
+WITH (x -> sum(x)) AS f SELECT f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH CUBE WITH TOTALS ORDER BY ALL;
+WITH (x -> (x, sum(x))) AS f SELECT f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH ROLLUP WITH TOTALS ORDER BY ALL;
+WITH (x -> sum(x)) AS f SELECT f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH TOTALS ORDER BY ALL;
