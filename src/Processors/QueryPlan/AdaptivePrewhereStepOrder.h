@@ -32,11 +32,11 @@ using PrewhereInfoPtr = std::shared_ptr<PrewhereInfo>;
 class AdaptivePrewhereStepOrder
 {
 public:
-    /// The conditions the split runs as one step
+    /// The conditions the split runs as one step.
     /// Example:
     ///   PREWHERE a < 90 AND a >= 5 AND b < 10
-    ///    splitIntoSteps → step 1: a < 90 AND a >= 5   (reads a)  -> Step{condition = 0, num_conditions = 2, key(a < 90, a >= 5)},
-    ///                     step 2: b < 10              (reads b)  -> Step{condition = 2, num_conditions = 1, key(b < 10)}
+    ///   tryBuildPrewhereSteps → step 1: a < 90 AND a >= 5   (reads a) → Step{condition = 0, num_conditions = 2, key(a < 90, a >= 5)},
+    ///                           step 2: b < 10              (reads b) → Step{condition = 2, num_conditions = 1, key(b < 10)}
     struct Step
     {
         size_t condition = 0;
