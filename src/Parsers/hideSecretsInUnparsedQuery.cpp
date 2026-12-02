@@ -3,6 +3,8 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/HiddenSecret.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -14,8 +16,6 @@
 #include <Parsers/parseQuery.h>
 
 #include <algorithm>
-#include <unordered_map>
-#include <vector>
 
 
 namespace DB
@@ -303,9 +303,9 @@ String valueOfToken(const Token & token)
   * Only the values are compared, not the keywords: a query that sets a password is formatted without
   * the whole `BY 'qwerty'`, and it is not `BY` that is secret there.
   */
-std::unordered_map<String, bool> findHiddenValues(const IAST & ast)
+UnorderedMapWithMemoryTracking<String, bool> findHiddenValues(const IAST & ast)
 {
-    std::unordered_map<String, Int64> counts;
+    UnorderedMapWithMemoryTracking<String, Int64> counts;
 
     auto count_values = [&](bool show_secrets, Int64 weight)
     {
@@ -325,7 +325,7 @@ std::unordered_map<String, bool> findHiddenValues(const IAST & ast)
     count_values(/*show_secrets=*/ false, -1);
 
     /// The value is whether a token of the query has this value.
-    std::unordered_map<String, bool> res;
+    UnorderedMapWithMemoryTracking<String, bool> res;
     for (const auto & [value, count] : counts)
         if (count > 0)
             res.emplace(value, false);
@@ -333,7 +333,7 @@ std::unordered_map<String, bool> findHiddenValues(const IAST & ast)
 }
 
 /// Closes the brackets that the first `num_tokens` tokens leave open.
-void appendClosingBrackets(String & text, const std::vector<Token> & tokens, size_t num_tokens)
+void appendClosingBrackets(String & text, const VectorWithMemoryTracking<Token> & tokens, size_t num_tokens)
 {
     String closing_brackets;
     for (size_t i = 0; i < num_tokens; ++i)
@@ -387,7 +387,7 @@ String hideSecretsInQueryWithSyntaxError(
     const char * const begin = query.data();
     const char * const end = begin + query.size();
 
-    std::vector<Token> tokens;
+    VectorWithMemoryTracking<Token> tokens;
     {
         Lexer lexer(begin, end);
         for (Token token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken())
@@ -483,7 +483,7 @@ String hideSecretsInQueryWithSyntaxError(
     if (!ast)
         num_parsed_tokens = 0;
 
-    std::vector<bool> hidden_tokens(num_parsed_tokens);
+    VectorWithMemoryTracking<UInt8> hidden_tokens(num_parsed_tokens);
     if (ast && ast->hasSecretParts())
     {
         auto hidden_values = findHiddenValues(*ast);
