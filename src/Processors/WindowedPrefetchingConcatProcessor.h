@@ -4,8 +4,8 @@
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
 
-#include <deque>
-#include <vector>
+#include <Common/DequeWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -65,7 +65,7 @@ public:
 private:
     struct Buffer
     {
-        std::deque<Chunk> chunks;
+        DequeWithMemoryTracking<Chunk> chunks;
         size_t num_rows = 0;
         size_t num_bytes = 0;
         size_t num_virtual_rows = 0;
@@ -87,7 +87,7 @@ private:
     size_t max_rows_to_buffer;
     size_t max_bytes_to_buffer;
     size_t max_prefetch_inputs;
-    std::vector<Buffer> buffers;
+    VectorWithMemoryTracking<Buffer> buffers;
 
     /// A virtual row was forwarded and downstream has not demanded data since.
     bool wait_for_demand_after_virtual_row = false;
