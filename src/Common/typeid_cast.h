@@ -28,10 +28,15 @@ template <typename To, typename From>
 requires std::is_reference_v<To>
 To typeid_cast(From & from) noexcept(false)
 {
-    if (typeidEquals(typeid(From), typeid(To)) || typeidEquals(typeid(from), typeid(To)))
+    if constexpr (std::is_same_v<std::remove_cv_t<From>, std::remove_cvref_t<To>>)
         return static_cast<To>(from);
+    else
+    {
+        if (typeidEquals(typeid(from), typeid(To)))
+            return static_cast<To>(from);
 
-    throwBadTypeidCast(typeid(from), typeid(To));
+        throwBadTypeidCast(typeid(from), typeid(To));
+    }
 }
 
 
@@ -39,9 +44,14 @@ template <typename To, typename From>
 requires std::is_pointer_v<To>
 To typeid_cast(From * from) noexcept
 {
-    if (typeidEquals(typeid(From), typeid(std::remove_pointer_t<To>)) || (from && typeidEquals(typeid(*from), typeid(std::remove_pointer_t<To>))))
+    if constexpr (std::is_same_v<std::remove_cv_t<From>, std::remove_cv_t<std::remove_pointer_t<To>>>)
         return static_cast<To>(from);
-    return nullptr;
+    else
+    {
+        if (from && typeidEquals(typeid(*from), typeid(std::remove_pointer_t<To>)))
+            return static_cast<To>(from);
+        return nullptr;
+    }
 }
 
 namespace detail
@@ -66,7 +76,12 @@ template <typename To, typename From>
 requires detail::is_shared_ptr_v<To>
 To typeid_cast(const std::shared_ptr<From> & from) noexcept
 {
-    if (typeidEquals(typeid(From), typeid(typename To::element_type)) || (from && typeidEquals(typeid(*from), typeid(typename To::element_type))))
+    if constexpr (std::is_same_v<std::remove_cv_t<From>, std::remove_cv_t<typename To::element_type>>)
         return std::static_pointer_cast<typename To::element_type>(from);
-    return nullptr;
+    else
+    {
+        if (from && typeidEquals(typeid(*from), typeid(typename To::element_type)))
+            return std::static_pointer_cast<typename To::element_type>(from);
+        return nullptr;
+    }
 }
