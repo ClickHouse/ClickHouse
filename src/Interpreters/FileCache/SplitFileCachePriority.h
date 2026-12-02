@@ -129,15 +129,6 @@ public:
         IFileCachePriority::setOnEvictCallback(std::move(callback));
     }
 
-protected:
-    [[noreturn]] CachePriorityGuard & getPriorityGuard() const override;
-
-    void setMaintenance(const Maintenance & maintenance_) override
-    {
-        getPriority(SegmentType::Data).setMaintenance(maintenance_);
-        getPriority(SegmentType::System).setMaintenance(maintenance_);
-    }
-
     void applyAllPendingPriorityIncreases() override
     {
         getPriority(SegmentType::Data).applyAllPendingPriorityIncreases();
@@ -150,10 +141,13 @@ protected:
             + getPriority(SegmentType::System).getPendingPriorityIncreasesApprox();
     }
 
-    bool hasHalfFullPriorityIncreasesBufferApprox() const override
+protected:
+    [[noreturn]] CachePriorityGuard & getPriorityGuard() const override;
+
+    void setMaintenance(const Maintenance & maintenance_) override
     {
-        return getPriority(SegmentType::Data).hasHalfFullPriorityIncreasesBufferApprox()
-            || getPriority(SegmentType::System).hasHalfFullPriorityIncreasesBufferApprox();
+        getPriority(SegmentType::Data).setMaintenance(maintenance_);
+        getPriority(SegmentType::System).setMaintenance(maintenance_);
     }
 
     size_t removeInvalidatedEntries(size_t max_batch) override

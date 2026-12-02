@@ -23,14 +23,14 @@ struct FileCachePrioritySettings
     std::atomic<std::chrono::milliseconds> invalidated_entries_cleanup_interval;
     std::atomic<size_t> invalidated_entries_cleanup_max_batch;
 
-    /// Whether a hit records its priority increase so that increases are applied in batches, and the most increases
-    /// applied under one lock of a queue.
+    /// Whether a hit records its priority increase so that increases are applied in batches, the most increases applied
+    /// under one lock of a queue, and the interval of the maintenance job which applies them.
     std::atomic<bool> batch_priority_increase_enabled;
     std::atomic<size_t> batch_priority_increase_max_batch_size;
+    std::atomic<std::chrono::milliseconds> batch_priority_increase_max_delay;
 
-    /// Not reloadable, so `set` keeps them.
-    const std::chrono::milliseconds priority_increase_max_delay;
-    const size_t priority_increase_buffer_size;
+    /// Not reloadable, because the buffers are allocated once, so `set` keeps it.
+    const size_t batch_priority_increase_buffer_size;
 };
 
 }

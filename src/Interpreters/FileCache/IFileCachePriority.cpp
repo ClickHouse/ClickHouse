@@ -51,11 +51,13 @@ void IFileCachePriority::registerMaintenanceJobs(FileCacheMaintenanceTask & task
                 next_due_time = now;
         });
 
-    const auto priority_increases_job = task.addJob(
+    maintenance_holder->priority_increases_job = task.addJob(
         "apply priority increases",
         [this](FileCacheMaintenanceTask::TimePoint now, FileCacheMaintenanceTask::TimePoint & next_due_time)
-        { applyPriorityIncreasesIfDue(now, next_due_time, maintenance_holder->settings.priority_increase_max_delay); });
-    maintenance_holder->wake_priority_increases_job = [priority_increases_job] { priority_increases_job.wake(); };
+        {
+            next_due_time = now + maintenance_holder->settings.batch_priority_increase_max_delay.load(std::memory_order_relaxed);
+            applyAllPendingPriorityIncreases();
+        });
 
     setMaintenance(*maintenance_holder);
 }
@@ -66,28 +68,8 @@ void IFileCachePriority::reloadSettings(const FileCacheSettings & settings)
     maintenance_holder->settings.set(settings);
     /// A threshold lowered below the current number of invalidated entries is not reached by a later invalidation.
     maintenance_holder->invalidated_entries_cleanup_job.wake();
-}
-
-void IFileCachePriority::applyPriorityIncreasesIfDue(
-    FileCacheMaintenanceTask::TimePoint now, FileCacheMaintenanceTask::TimePoint & next_due_time, std::chrono::milliseconds max_delay)
-{
-    /// The first increase after an apply wakes the task, so with nothing pending the job waits for that. The apply resets
-    /// that wake, which a hit applying a full buffer by itself leaves set.
-    if (!getPendingPriorityIncreasesApprox())
-    {
-        next_due_time = FileCacheMaintenanceTask::until_next_wake;
-        applyAllPendingPriorityIncreases();
-        return;
-    }
-
-    /// The maximum delay starts with the first increase since the last apply.
-    if (next_due_time == FileCacheMaintenanceTask::until_next_wake)
-        next_due_time = now + max_delay;
-    if (now < next_due_time && !hasHalfFullPriorityIncreasesBufferApprox())
-        return;
-
-    next_due_time = FileCacheMaintenanceTask::until_next_wake;
-    applyAllPendingPriorityIncreases();
+    /// The job waits for a time computed from the old maximum delay.
+    maintenance_holder->priority_increases_job.wake();
 }
 
 IFileCachePriority::Entry::Entry(

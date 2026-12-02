@@ -190,6 +190,13 @@ protected:
         cache_usage = usage.get();
     }
 
+    void applyAllPendingPriorityIncreases() override;
+
+    size_t getPendingPriorityIncreasesApprox() const override
+    {
+        return pending_priority_increases ? pending_priority_increases->getSizeApprox() : 0;
+    }
+
 private:
     class LRUIterator;
     using LRUQueue = std::list<EntryPtr>;
@@ -219,12 +226,6 @@ private:
     void setMaintenance(const Maintenance & maintenance_) override;
 
     bool isBatchPriorityIncreaseEnabled() const;
-
-    void applyAllPendingPriorityIncreases() override;
-
-    size_t getPendingPriorityIncreasesApprox() const override { return pending_priority_increases.getSizeApprox(); }
-
-    bool hasHalfFullPriorityIncreasesBufferApprox() const override { return pending_priority_increases.hasHalfFullBufferApprox(); }
 
     /// Throws if `sealStructure` was called. Called from every operation which mutates or reads
     /// `queue`, so a wrapper missing an override throws instead of silently using the sealed, unused base queue.
@@ -256,9 +257,8 @@ private:
     /// this queue without taking `invalidated_mutex` when there is nothing to clean up.
     std::atomic<size_t> invalidated_count = 0;
 
-    PendingPriorityIncreases pending_priority_increases;
-    /// Whether an increase woke the maintenance task since the last `applyAllPendingPriorityIncreases`.
-    std::atomic<bool> maintenance_task_woken_since_last_apply = false;
+    /// Created by `setMaintenance`, before other threads use this priority.
+    std::optional<PendingPriorityIncreases> pending_priority_increases;
 
     /// Id of the current priority queue.
     /// Used to find its eviction info in collected eviction info map
@@ -322,7 +322,7 @@ private:
 
     /// Moves the entry of `increase` to the queue tail, unless the entry was removed from the queue in the meantime.
     /// Returns whether the entry was moved.
-    bool applyPriorityIncrease(const PendingPriorityIncrease & increase, const CachePriorityGuard::WriteLock &)
+    bool applyPriorityIncrease(const PriorityIncrease & increase, const CachePriorityGuard::WriteLock &)
         TSA_REQUIRES(eviction_pos_mutex);
     void applyPriorityIncreases(const PriorityIncreases & increases, const CachePriorityGuard::WriteLock &);
     /// Pops up to `max_increases` pending increases, applies them and returns their number.

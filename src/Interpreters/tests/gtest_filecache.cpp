@@ -4959,16 +4959,15 @@ namespace ProfileEvents
 
 TEST_F(FileCacheTest, LRUPendingPriorityIncreasesBuffer)
 {
-    /// A queue without a cache, so that no maintenance task applies the increases while the test checks them.
+    /// The maintenance task is not started, so that it does not apply the increases while the test checks them.
     ServerUUID::setRandomForUnitTests();
+    FileCacheMaintenanceTask maintenance_task(*Context::getGlobalContextInstance()->getSchedulePool(), "test");
     LRUFileCachePriority priority(IFileCachePriority::QueueType::Main, /* max_size */100, /* max_elements */10);
     FileCacheSettings settings;
     settings[FileCacheSetting::lru_batch_priority_increase] = true;
     settings[FileCacheSetting::lru_batch_priority_increase_buffer_size] = 2;
     settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size] = 64;
-    LRUFileCachePriority::Maintenance maintenance(settings);
-    maintenance.wake_priority_increases_job = [] {};
-    priority.setMaintenance(maintenance);
+    priority.registerMaintenanceJobs(maintenance_task, settings);
 
     std::string cache_path = std::filesystem::path(caches_dir) / "test_pending_priority_increases_buffer";
     CacheMetadata cache_metadata(cache_path, 0, 0, false, false, 1, 1);
@@ -5003,14 +5002,14 @@ TEST_F(FileCacheTest, LRUPendingPriorityIncreasesBuffer)
     ASSERT_EQ(priority.getPendingPriorityIncreasesApprox(), 2u);
     ASSERT_EQ(queue_offsets(), (std::vector<size_t>{0, 10, 20, 30}));
 
-    /// The ring is full: the hit applies the ring and itself.
+    /// The buffer is full: the hit applies the buffer and itself.
     hit(2);
     ASSERT_EQ(events[ProfileEvents::FilesystemCachePriorityIncreaseBufferFull], buffer_full_before + 1);
     ASSERT_EQ(events[ProfileEvents::FilesystemCacheAppliedPriorityIncreases], applied_before + 3);
     ASSERT_EQ(priority.getPendingPriorityIncreasesApprox(), 0u);
     ASSERT_EQ(queue_offsets(), (std::vector<size_t>{30, 0, 10, 20}));
 
-    /// The emptied ring fills to half again.
+    /// The emptied buffer fills to half again.
     hit(3);
     priority.applyAllPendingPriorityIncreases();
     ASSERT_EQ(priority.getPendingPriorityIncreasesApprox(), 0u);
@@ -5045,23 +5044,25 @@ std::vector<QueueNodes::iterator> makeIterators(QueueNodes & nodes)
 
 }
 
-TEST_F(FileCacheTest, PendingPriorityIncreasesRing)
+TEST_F(FileCacheTest, PendingPriorityIncreasesOneThread)
 {
-    /// The increases of one thread go to one buffer. Over many passes around the ring it fills, wakes once per
+    /// The increases of one thread go to one buffer. Over many passes around the buffer it fills, reports half full once per
     /// filling, reports full and is popped in order, whole or up to a limit.
     constexpr size_t buffer_size = 4;
     constexpr size_t passes = 100;
     QueueNodes nodes(buffer_size * passes + 1);
     const auto iterators = makeIterators(nodes);
 
-    PendingPriorityIncreases pending;
-    pending.allocateBuffers(buffer_size);
-    size_t notifications = 0;
-    const std::function<void()> notify = [&] { ++notifications; };
+    PendingPriorityIncreases pending(buffer_size);
+    CachePriorityGuard guard;
+    const auto lock = guard.writeLock();
+    size_t half_full_adds = 0;
     auto add = [&](size_t i)
     {
-        PendingPriorityIncrease increase{{}, iterators[i]};
-        return pending.tryAdd(increase, notify);
+        PriorityIncrease increase{{}, iterators[i]};
+        const auto result = pending.tryAdd(increase);
+        half_full_adds += result == PendingPriorityIncreases::AddResult::AddedAndHalfFull;
+        return result != PendingPriorityIncreases::AddResult::Full;
     };
 
     for (size_t pass = 0; pass < passes; ++pass)
@@ -5070,19 +5071,19 @@ TEST_F(FileCacheTest, PendingPriorityIncreasesRing)
         for (size_t i = 0; i < buffer_size; ++i)
             ASSERT_TRUE(add(first + i));
         ASSERT_FALSE(add(first + buffer_size));
-        ASSERT_EQ(notifications, pass + 1);
+        ASSERT_EQ(half_full_adds, pass + 1);
         ASSERT_EQ(pending.getSizeApprox(), buffer_size);
 
         PriorityIncreases increases;
         if (pass % 2 == 0)
         {
-            pending.popBufferOfCurrentThread(increases);
+            pending.popBufferOfCurrentThread(increases, lock);
         }
         else
         {
-            pending.pop(increases, 1);
+            pending.pop(increases, 1, lock);
             ASSERT_EQ(increases.size(), 1u);
-            pending.pop(increases, buffer_size);
+            pending.pop(increases, buffer_size, lock);
         }
         ASSERT_EQ(increases.size(), buffer_size);
         for (size_t i = 0; i < buffer_size; ++i)
@@ -5104,10 +5105,9 @@ TEST_F(FileCacheTest, PendingPriorityIncreasesConcurrent)
     for (size_t i = 0; i < iterators.size(); ++i)
         index_of_node[&*iterators[i]] = i;
 
-    PendingPriorityIncreases pending;
-    pending.allocateBuffers(buffer_size);
-    std::atomic<size_t> notifications = 0;
-    const std::function<void()> notify = [&] { ++notifications; };
+    PendingPriorityIncreases pending(buffer_size);
+    CachePriorityGuard guard;
+    std::atomic<size_t> half_full_adds = 0;
     std::atomic<size_t> finished_writers = 0;
 
     std::vector<std::thread> writers;
@@ -5117,9 +5117,11 @@ TEST_F(FileCacheTest, PendingPriorityIncreasesConcurrent)
         {
             for (size_t i = 0; i < increases_per_writer; ++i)
             {
-                PendingPriorityIncrease increase{{}, iterators[writer * increases_per_writer + i]};
-                while (!pending.tryAdd(increase, notify))
+                PriorityIncrease increase{{}, iterators[writer * increases_per_writer + i]};
+                PendingPriorityIncreases::AddResult result;
+                while ((result = pending.tryAdd(increase)) == PendingPriorityIncreases::AddResult::Full)
                     std::this_thread::yield();
+                half_full_adds += result == PendingPriorityIncreases::AddResult::AddedAndHalfFull;
             }
             ++finished_writers;
         });
@@ -5131,7 +5133,7 @@ TEST_F(FileCacheTest, PendingPriorityIncreasesConcurrent)
     {
         const bool all_finished = finished_writers == writers_count;
         PriorityIncreases increases;
-        pending.pop(increases, PriorityIncreases::capacity());
+        pending.pop(increases, PriorityIncreases::capacity(), guard.writeLock());
         for (const auto & increase : increases)
         {
             const size_t index = index_of_node.at(&*increase.iterator);
@@ -5153,7 +5155,7 @@ TEST_F(FileCacheTest, PendingPriorityIncreasesConcurrent)
         writer.join();
     ASSERT_EQ(popped, writers_count * increases_per_writer);
     ASSERT_EQ(pending.getSizeApprox(), 0u);
-    ASSERT_GT(notifications, 0u);
+    ASSERT_GT(half_full_adds, 0u);
 }
 
 namespace

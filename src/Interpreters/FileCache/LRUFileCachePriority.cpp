@@ -27,6 +27,7 @@ namespace ProfileEvents
     extern const Event FilesystemCacheEvictionReusedIterator;
     extern const Event FilesystemCacheBackgroundRemovedInvalidatedEntries;
     extern const Event FilesystemCachePriorityIncreaseBufferFull;
+    extern const Event FilesystemCachePriorityIncreaseBufferHalfFull;
     extern const Event FileSegmentFailToIncreasePriority;
     extern const Event FilesystemCacheAppliedPriorityIncreases;
     extern const Event FilesystemCacheApplyPriorityIncreasesMicroseconds;
@@ -360,7 +361,7 @@ void LRUFileCachePriority::setMaintenance(const Maintenance & maintenance_)
 {
     /// Allocated here rather than by the first hit, so that a query neither pays for them nor gets an exception from a hit.
     /// Allocated even if batching is disabled, so that a reload which enables it needs no allocation.
-    pending_priority_increases.allocateBuffers(maintenance_.settings.priority_increase_buffer_size);
+    pending_priority_increases.emplace(maintenance_.settings.batch_priority_increase_buffer_size);
     IFileCachePriority::setMaintenance(maintenance_);
 }
 
@@ -371,10 +372,11 @@ bool LRUFileCachePriority::isBatchPriorityIncreaseEnabled() const
 
 void LRUFileCachePriority::applyAllPendingPriorityIncreases()
 {
-    maintenance_task_woken_since_last_apply.store(false, std::memory_order_relaxed);
+    if (!pending_priority_increases)
+        return;
 
     /// Only what is pending now, so that the task ends while hits keep adding.
-    size_t increases_to_apply_count = pending_priority_increases.getSizeApprox();
+    size_t increases_to_apply_count = pending_priority_increases->getSizeApprox();
     if (!increases_to_apply_count)
         return;
 
@@ -865,36 +867,37 @@ bool LRUFileCachePriority::tryIncreasePriority(
         return true;
     }
 
-    PendingPriorityIncrease increase{entry, lru_iterator.get()};
-    if (pending_priority_increases.tryAdd(increase, maintenance->wake_priority_increases_job))
+    PriorityIncrease increase{entry, lru_iterator.get()};
+    switch (pending_priority_increases->tryAdd(increase))
     {
-        /// So that the task applies within its maximum delay even if no buffer becomes half full. Checked before exchanging,
-        /// so that hits do not write a shared cache line. A hit which misses the reset is caught up by the next one.
-        if (!maintenance_task_woken_since_last_apply.load(std::memory_order_relaxed)
-            && !maintenance_task_woken_since_last_apply.exchange(true, std::memory_order_relaxed))
-            maintenance->wake_priority_increases_job();
-        return true;
+        case PendingPriorityIncreases::AddResult::Added:
+            return true;
+        case PendingPriorityIncreases::AddResult::AddedAndHalfFull:
+            ProfileEvents::increment(ProfileEvents::FilesystemCachePriorityIncreaseBufferHalfFull);
+            maintenance->priority_increases_job.wake();
+            return true;
+        case PendingPriorityIncreases::AddResult::Full:
+            break;
     }
 
-    /// The buffer is full because the maintenance task did not keep up. Apply it if the queue is not locked, otherwise
-    /// lose this increase rather than wait, as without batching.
+    /// The maintenance task did not keep up. Apply the buffer if the queue is not locked, otherwise lose the increase rather than wait.
     ProfileEvents::increment(ProfileEvents::FilesystemCachePriorityIncreaseBufferFull);
     PriorityIncreases increases;
     auto lock = getPriorityGuard().tryWriteLock();
     if (!lock.owns_lock())
     {
         ProfileEvents::increment(ProfileEvents::FileSegmentFailToIncreasePriority);
-        /// Only a buffer reaching half wakes the maintenance task, and a run of the task may leave this buffer above half.
-        maintenance->wake_priority_increases_job();
+        /// A run of the task may have left this buffer above half, so no half-full wake would come.
+        maintenance->priority_increases_job.wake();
         return false;
     }
-    pending_priority_increases.popBufferOfCurrentThread(increases);
+    pending_priority_increases->popBufferOfCurrentThread(increases, lock);
     increases.push_back(std::move(increase));
     applyPriorityIncreases(increases, lock);
     return true;
 }
 
-bool LRUFileCachePriority::applyPriorityIncrease(const PendingPriorityIncrease & increase, const CachePriorityGuard::WriteLock & lock)
+bool LRUFileCachePriority::applyPriorityIncrease(const PriorityIncrease & increase, const CachePriorityGuard::WriteLock & lock)
 {
     /// The iterator is valid while the entry is in the queue, and `remove` sets `Removed` under the write lock.
     const auto entry = increase.entry.lock();
@@ -925,7 +928,7 @@ void LRUFileCachePriority::applyPriorityIncreases(const PriorityIncreases & incr
 size_t LRUFileCachePriority::applyPendingPriorityIncreases(size_t max_increases, const CachePriorityGuard::WriteLock & lock)
 {
     PriorityIncreases increases;
-    pending_priority_increases.pop(increases, max_increases);
+    pending_priority_increases->pop(increases, max_increases, lock);
     applyPriorityIncreases(increases, lock);
     return increases.size();
 }

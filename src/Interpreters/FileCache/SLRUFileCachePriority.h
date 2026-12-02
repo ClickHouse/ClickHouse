@@ -126,16 +126,6 @@ public:
     /// For tests which put entries into a chosen sub-queue with `addForRestore`.
     CachePriorityGuard & getPriorityGuardForTests() { return getPriorityGuard(); }
 
-protected:
-    void setMaintenance(const Maintenance & maintenance_) override
-    {
-        /// Stored in this priority too: `OvercommitFileCachePriority` copies it from here into the per-user
-        /// priorities which it creates later.
-        IFileCachePriority::setMaintenance(maintenance_);
-        protected_queue.setMaintenance(maintenance_);
-        probationary_queue.setMaintenance(maintenance_);
-    }
-
     void applyAllPendingPriorityIncreases() override
     {
         protected_queue.applyAllPendingPriorityIncreases();
@@ -147,9 +137,14 @@ protected:
         return protected_queue.getPendingPriorityIncreasesApprox() + probationary_queue.getPendingPriorityIncreasesApprox();
     }
 
-    bool hasHalfFullPriorityIncreasesBufferApprox() const override
+protected:
+    void setMaintenance(const Maintenance & maintenance_) override
     {
-        return protected_queue.hasHalfFullPriorityIncreasesBufferApprox() || probationary_queue.hasHalfFullPriorityIncreasesBufferApprox();
+        /// Stored in this priority too: `OvercommitFileCachePriority` copies it from here into the per-user
+        /// priorities which it creates later.
+        IFileCachePriority::setMaintenance(maintenance_);
+        protected_queue.setMaintenance(maintenance_);
+        probationary_queue.setMaintenance(maintenance_);
     }
 
     size_t removeInvalidatedEntries(size_t max_batch) override

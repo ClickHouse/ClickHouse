@@ -7,14 +7,8 @@
 #include <vector>
 #include <Common/CacheLine.h>
 #include <Common/Exception.h>
-#include <Common/ProfileEvents.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Interpreters/FileCache/FileCache_fwd.h>
-
-namespace ProfileEvents
-{
-    extern const Event FilesystemCachePriorityIncreaseBufferHalfFull;
-}
 
 namespace DB
 {
@@ -24,7 +18,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-/// Ring buffers which many threads add to and one thread pops from. A writer takes the next position by incrementing
+/// Buffers which many threads add to and one reader at a time pops from. A writer takes the next position by incrementing
 /// `write_position`, writes its increase into the slot, then sets the slot's `sequence` to mark it written. The reader
 /// pops slots in order while they are marked written, and sets `sequence` so that each slot is free for the next pass.
 class PendingPriorityIncreases::Buffers
@@ -45,14 +39,9 @@ public:
         return size;
     }
 
-    [[nodiscard]] bool hasHalfFullBufferApprox() const
+    AddResult tryAdd(PriorityIncrease & increase)
     {
-        return std::ranges::any_of(buffers, [](const auto & buffer) { return buffer.isHalfFullApprox(); });
-    }
-
-    bool tryAdd(PendingPriorityIncrease & increase, const std::function<void()> & on_half_full)
-    {
-        return getBufferOfCurrentThread().tryAdd(increase, on_half_full);
+        return getBufferOfCurrentThread().tryAdd(increase);
     }
 
     void pop(PriorityIncreases & increases, size_t max_increases)
@@ -77,7 +66,7 @@ private:
         /// For a write position `position` which maps to this slot, `sequence` equals `position` while the slot is free,
         /// `position + 1` once its increase is written, and `position + slots.size()` once popped (free for the next pass).
         std::atomic<size_t> sequence = 0;
-        PendingPriorityIncrease increase;
+        PriorityIncrease increase;
     };
 
     class Buffer
@@ -90,10 +79,10 @@ private:
                 slots[i].sequence.store(i, std::memory_order_relaxed);
         }
 
-        bool tryAdd(PendingPriorityIncrease & increase, const std::function<void()> & on_half_full)
+        AddResult tryAdd(PriorityIncrease & increase)
         {
             /// If the move threw after the slot is taken, the slot would never be marked written, and the reader would stop at it forever.
-            static_assert(std::is_nothrow_move_assignable_v<PendingPriorityIncrease>);
+            static_assert(std::is_nothrow_move_assignable_v<PriorityIncrease>);
 
             size_t position = write_position.load(std::memory_order_relaxed);
             while (true)
@@ -102,7 +91,7 @@ private:
                 const size_t sequence = slot.sequence.load(std::memory_order_acquire);
                 /// The slot still holds an increase from the previous pass, not popped yet: the buffer is full.
                 if (sequence < position)
-                    return false;
+                    return AddResult::Full;
 
                 if (sequence > position)
                 {
@@ -116,17 +105,12 @@ private:
 
                 slot.increase = std::move(increase);
                 slot.sequence.store(position + 1, std::memory_order_release);
-                if (on_half_full && isHalfFullWith(position))
-                {
-                    ProfileEvents::increment(ProfileEvents::FilesystemCachePriorityIncreaseBufferHalfFull);
-                    on_half_full();
-                }
-                return true;
+                return isHalfFullWith(position) ? AddResult::AddedAndHalfFull : AddResult::Added;
             }
         }
 
-        /// Whether adding the increase at `position` made the buffer exactly half full. Checking for exactly half calls
-        /// `on_half_full` once per filling. A filling skips the call if a pop left the buffer above half, or runs at the same time.
+        /// Whether adding the increase at `position` made the buffer exactly half full. Checking for exactly half returns
+        /// `AddedAndHalfFull` once per filling. A filling skips it if a pop left the buffer above half, or runs at the same time.
         bool isHalfFullWith(size_t position) const
         {
             return position + 1 - read_position.load(std::memory_order_relaxed) == (slots.size() + 1) / 2;
@@ -134,7 +118,7 @@ private:
 
         size_t pop(PriorityIncreases & increases, size_t max_increases)
         {
-            static_assert(std::is_nothrow_move_constructible_v<PendingPriorityIncrease>);
+            static_assert(std::is_nothrow_move_constructible_v<PriorityIncrease>);
 
             const size_t max_count = std::min({max_increases, slots.size(), PriorityIncreases::capacity() - increases.size()});
             size_t position = read_position.load(std::memory_order_relaxed);
@@ -162,8 +146,6 @@ private:
             return write > read ? write - read : 0;
         }
 
-        [[nodiscard]] bool isHalfFullApprox() const { return getSizeApprox() >= (slots.size() + 1) / 2; }
-
     private:
         std::vector<Slot> slots;
         alignas(CH_CACHE_LINE_SIZE) std::atomic<size_t> write_position = 0;
@@ -183,56 +165,35 @@ private:
     size_t first_buffer_to_pop = 0;
 };
 
-PendingPriorityIncreases::PendingPriorityIncreases() = default;
-PendingPriorityIncreases::~PendingPriorityIncreases() = default;
-
-void PendingPriorityIncreases::allocateBuffers(size_t buffer_size)
+PendingPriorityIncreases::PendingPriorityIncreases(size_t buffer_size)
 {
-    if (allocated_buffers)
-        return;
-
     /// `FileCacheSettings::validate` rejects such a size.
     if (buffer_size < FILECACHE_MIN_BATCH_PRIORITY_INCREASE_BUFFER_SIZE || buffer_size > FILECACHE_MAX_BATCH_PRIORITY_INCREASE_BUFFER_SIZE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Buffer size of priority increases is out of range: {}", buffer_size);
 
-    allocated_buffers = std::make_unique<Buffers>(std::max(1u, getNumberOfCPUCoresToUse()), buffer_size);
-    buffers.store(allocated_buffers.get(), std::memory_order_release);
+    buffers = std::make_unique<Buffers>(std::max(1u, getNumberOfCPUCoresToUse()), buffer_size);
 }
 
-PendingPriorityIncreases::Buffers & PendingPriorityIncreases::getAllocatedBuffers()
+PendingPriorityIncreases::~PendingPriorityIncreases() = default;
+
+PendingPriorityIncreases::AddResult PendingPriorityIncreases::tryAdd(PriorityIncrease & increase)
 {
-    auto * current_buffers = buffers.load(std::memory_order_acquire);
-    if (!current_buffers)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Buffers of priority increases are not allocated");
-    return *current_buffers;
+    return buffers->tryAdd(increase);
 }
 
-bool PendingPriorityIncreases::tryAdd(PendingPriorityIncrease & increase, const std::function<void()> & on_half_full)
+void PendingPriorityIncreases::pop(PriorityIncreases & increases, size_t max_increases, const CachePriorityGuard::WriteLock &)
 {
-    return getAllocatedBuffers().tryAdd(increase, on_half_full);
+    buffers->pop(increases, max_increases);
 }
 
-void PendingPriorityIncreases::pop(PriorityIncreases & increases, size_t max_increases)
+void PendingPriorityIncreases::popBufferOfCurrentThread(PriorityIncreases & increases, const CachePriorityGuard::WriteLock &)
 {
-    if (auto * current_buffers = buffers.load(std::memory_order_acquire))
-        current_buffers->pop(increases, max_increases);
-}
-
-void PendingPriorityIncreases::popBufferOfCurrentThread(PriorityIncreases & increases)
-{
-    getAllocatedBuffers().popBufferOfCurrentThread(increases);
+    buffers->popBufferOfCurrentThread(increases);
 }
 
 size_t PendingPriorityIncreases::getSizeApprox() const
 {
-    const auto * current_buffers = buffers.load(std::memory_order_acquire);
-    return current_buffers ? current_buffers->getSizeApprox() : 0;
-}
-
-bool PendingPriorityIncreases::hasHalfFullBufferApprox() const
-{
-    const auto * current_buffers = buffers.load(std::memory_order_acquire);
-    return current_buffers && current_buffers->hasHalfFullBufferApprox();
+    return buffers->getSizeApprox();
 }
 
 }

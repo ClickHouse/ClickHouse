@@ -414,13 +414,11 @@ public:
     /// Applies the settings of this priority which can be changed at runtime. Called on the top-level priority.
     void reloadSettings(const FileCacheSettings & settings);
 
+    /// Applies the priority increases pending at the time of the call.
     virtual void applyAllPendingPriorityIncreases() = 0;
 
     /// The number of priority increases recorded and not applied yet.
     virtual size_t getPendingPriorityIncreasesApprox() const = 0;
-
-    /// Whether a buffer of pending priority increases is at least half full, so that they are worth applying now.
-    virtual bool hasHalfFullPriorityIncreasesBufferApprox() const = 0;
 
     struct UsageStat
     {
@@ -537,9 +535,8 @@ protected:
         FileCachePrioritySettings settings;
         /// Woken by a queue in which the number of invalidated entries reaches the threshold.
         FileCacheMaintenanceTask::JobHandle invalidated_entries_cleanup_job;
-        /// Wakes the job which applies pending priority increases: called by the first increase after an apply and by a
-        /// buffer of increases which becomes half full.
-        std::function<void()> wake_priority_increases_job;
+        /// Woken by a buffer of priority increases which becomes half full or is found full.
+        FileCacheMaintenanceTask::JobHandle priority_increases_job;
     };
 
     /// Gives this priority the `Maintenance` of its top-level priority. A wrapper must pass the call on to its
@@ -562,11 +559,6 @@ protected:
     const Maintenance * maintenance = nullptr;
 
 private:
-    /// Applies pending priority increases once a buffer is half full or the first of them has waited for `max_delay`.
-    /// A job of the maintenance task.
-    void applyPriorityIncreasesIfDue(
-        FileCacheMaintenanceTask::TimePoint now, FileCacheMaintenanceTask::TimePoint & next_due_time, std::chrono::milliseconds max_delay);
-
     /// Set only in the top-level priority of a cache.
     std::unique_ptr<Maintenance> maintenance_holder;
 };
