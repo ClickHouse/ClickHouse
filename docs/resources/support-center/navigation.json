@@ -79,7 +79,10 @@
             "resources/support-center/knowledge-base/integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
             "resources/support-center/knowledge-base/integrations/python-clickhouse-connect-example",
             "resources/support-center/knowledge-base/integrations/python-http-requests",
-            "resources/support-center/knowledge-base/integrations/terraform-example"
+            "resources/support-center/knowledge-base/integrations/terraform-example",
+            "resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size",
+            "resources/support-center/knowledge-base/integrations/python-clickhouse-connect-arrow-stream-chunk-size",
+            "resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps"
           ]
         },
         {
@@ -158,7 +161,13 @@
             "resources/support-center/knowledge-base/security/remove-default-user",
             "resources/support-center/knowledge-base/security/row-column-policy",
             "resources/support-center/knowledge-base/security/set-role-not-persisting-in-sql-console",
-            "resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles"
+            "resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles",
+            "resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select",
+            "resources/support-center/knowledge-base/security/grants-for-advanced-dashboard",
+            "resources/support-center/knowledge-base/security/create-read-only-user",
+            "resources/support-center/knowledge-base/security/grafana-dashboard-grants",
+            "resources/support-center/knowledge-base/security/remove-default-user-in-cluster-use-secret",
+            "resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings"
           ]
         },
         {
