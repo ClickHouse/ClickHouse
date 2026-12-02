@@ -6,14 +6,19 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/castColumn.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+#include <optional>
 
 
 namespace DB
@@ -108,6 +113,15 @@ public:
             *  then convert them to full columns.
             */
 
+        /// `CAST` wrappers read the `FunctionCast` that created them, so both are kept until the end of the call.
+        struct PreparedCast
+        {
+            FunctionBasePtr function;
+            ExecutableFunctionPtr executable;
+        };
+        UnorderedMapWithMemoryTracking<String, PreparedCast> casts;
+        std::optional<ColumnWithTypeAndName> elem_type_name;
+
         Columns columns_holder(num_elements);
         ColumnRawPtrs column_ptrs(num_elements);
         for (size_t i = 0; i < num_elements; ++i)
@@ -117,7 +131,22 @@ public:
             ColumnPtr preprocessed_column = arg.column;
 
             if (!arg.type->equals(*elem_type))
-                preprocessed_column = castColumn(arg, elem_type);
+            {
+                if (!elem_type_name)
+                    elem_type_name.emplace(
+                        DataTypeString().createColumnConst(input_rows_count, elem_type->getName()), std::make_shared<DataTypeString>(), "");
+
+                ColumnsWithTypeAndName cast_arguments{arg, *elem_type_name};
+                PreparedCast & cast = casts[arg.type->getName()];
+                if (!cast.executable)
+                {
+                    cast.function = createInternalCast(arg, elem_type, CastType::nonAccurate, {}, nullptr);
+                    cast.executable = cast.function->prepare(cast_arguments);
+                }
+                preprocessed_column = cast.executable->execute(cast_arguments, elem_type, input_rows_count, /* dry_run = */ false);
+            }
+            else if (!haveSameAggregateStateVersions(*arg.type, *elem_type))
+                preprocessed_column = relabelAggregateStateVersions(preprocessed_column, elem_type);
 
             preprocessed_column = preprocessed_column->convertToFullColumnIfConst();
 
@@ -354,6 +383,66 @@ private:
         auto & out_offsets = out_array->getOffsets();
         auto & out_nested = out_array->getData();
         out_offsets.reserve(out_offsets.size() + input_rows_count * arrays.size());
+
+        /// When only one argument has elements, the nested column of the result consists of all its elements in order.
+        const ColumnArray * only_array_with_elements = nullptr;
+        size_t arrays_with_elements = 0;
+        for (const auto * array : arrays)
+        {
+            if (!array->getData().empty())
+            {
+                ++arrays_with_elements;
+                only_array_with_elements = array;
+            }
+        }
+
+        if (arrays_with_elements == 1 && out_nested.empty())
+        {
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                for (const auto * array : arrays)
+                {
+                    const auto & offsets = array->getOffsets();
+                    out_offsets.push_back(out_offsets.back() + offsets[i] - offsets[ssize_t(i) - 1]);
+                }
+            }
+            out_array->getDataPtr() = only_array_with_elements->getDataPtr();
+            return true;
+        }
+
+        /// Above this average number of bytes per array, the elements are copied with one `insertRangeFrom` per array: its
+        /// virtual call is cheap compared with the copy, and it does not fill the result with defaults first.
+        static constexpr size_t max_average_bytes_to_copy_raw = 128;
+        size_t source_elements = 0;
+        for (const auto * array : arrays)
+            source_elements += array->getData().size();
+
+        if (out_nested.isFixedAndContiguous()
+            && source_elements * out_nested.sizeOfValueIfFixed() <= input_rows_count * arrays.size() * max_average_bytes_to_copy_raw)
+        {
+            const size_t value_size = out_nested.sizeOfValueIfFixed();
+            VectorWithMemoryTracking<const char *> sources(arrays.size());
+            for (size_t k = 0; k < arrays.size(); ++k)
+                sources[k] = arrays[k]->getData().getRawData().data();
+
+            const size_t old_size = out_nested.size();
+            out_nested.insertManyDefaults(source_elements);
+            char * out = const_cast<char *>(out_nested.getRawData().data()) + old_size * value_size;
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                for (size_t k = 0; k < arrays.size(); ++k)
+                {
+                    const auto & offsets = arrays[k]->getOffsets();
+                    const size_t offset = offsets[ssize_t(i) - 1];
+                    const size_t bytes = (offsets[i] - offset) * value_size;
+                    memcpy(out, sources[k] + offset * value_size, bytes);
+                    out += bytes;
+                    out_offsets.push_back(out_offsets.back() + offsets[i] - offset);
+                }
+            }
+            return true;
+        }
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             for (const auto * array : arrays)
