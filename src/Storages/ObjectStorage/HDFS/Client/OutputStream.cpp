@@ -397,6 +397,11 @@ private:
                     nodes[*bad_index].toString(), toString(ack.statuses[i - 1]), ack.seqno, describe());
             }
         }
+        /// Without errors, each datanode of the pipeline replied: the datanodes only shorten the list of statuses with an error.
+        /// See `BlockReceiver.PacketResponder.sendAckUpstream` in Hadoop.
+        if (ack.statuses.size() != nodes.size())
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Acknowledgement of the packet {} of the {} has {} statuses for {} datanodes",
+                ack.seqno, describe(), ack.statuses.size(), nodes.size());
         if (unacked.empty() || ack.seqno != unacked.front().seqno)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected acknowledgement of the packet {} of the {}, expected {}",
                 ack.seqno, describe(), unacked.empty() ? -1 : unacked.front().seqno);
