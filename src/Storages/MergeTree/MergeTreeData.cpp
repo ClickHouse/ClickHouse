@@ -6022,7 +6022,7 @@ size_t MergeTreeData::clearEmptyParts()
 
 size_t MergeTreeData::clearUnusedPatchParts()
 {
-    if (!supportsLightweightUpdate() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
+    if (!supportsPatchParts() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
         return 0;
 
     auto patch_parts = getPatchPartsVectorForInternalUsage();
@@ -15774,7 +15774,7 @@ MergeTreeData::MergingParams MergeTreeData::getMergingParamsForPatchParts()
     return params;
 }
 
-std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() const
 {
     /// TODO(unique-key): support lightweight updates.
     if (auto uk_metadata = getInMemoryMetadataPtr(getContext(), false); uk_metadata->hasUniqueKey())
@@ -15800,7 +15800,16 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
             "Lightweight updates are supported only for tables with materialized _block_offset column. "
             "Run 'MODIFY SETTING enable_block_offset_column = 1' command to enable it"));
 
+    return {};
+}
+
+std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+{
+    if (auto supports = supportsPatchParts(); !supports)
+        return supports;
+
     /// Patch parts read these virtual columns by name, so a table column with the same name hides them.
+    const auto metadata = getInMemoryMetadataPtr(getContext(), false);
     const auto & columns = metadata->getColumns();
     for (const auto & column : getAllPatchPartSystemColumns())
     {

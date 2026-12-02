@@ -12,6 +12,7 @@ DROP TABLE IF EXISTS t_lwu_reserved_2;
 DROP TABLE IF EXISTS t_lwu_reserved_3;
 DROP TABLE IF EXISTS t_lwu_reserved_4;
 DROP TABLE IF EXISTS t_lwu_reserved_5;
+DROP TABLE IF EXISTS t_lwu_reserved_6;
 
 CREATE TABLE t_lwu_reserved (_part UInt32, k UInt32, x UInt32) ENGINE = MergeTree ORDER BY k
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
@@ -70,8 +71,20 @@ ALTER TABLE t_lwu_reserved_5 DROP COLUMN _part_offset;
 UPDATE t_lwu_reserved_5 SET x = 999 WHERE k = 2;
 SELECT k, x FROM t_lwu_reserved_5 ORDER BY k;
 
+-- A column added when a patch part already exists: new lightweight updates are rejected, the patch part is still handled.
+CREATE TABLE t_lwu_reserved_6 (k UInt32, x UInt32) ENGINE = MergeTree ORDER BY k
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+SYSTEM STOP MERGES t_lwu_reserved_6;
+INSERT INTO t_lwu_reserved_6 VALUES (1, 100), (2, 200);
+UPDATE t_lwu_reserved_6 SET x = 999 WHERE k = 2;
+ALTER TABLE t_lwu_reserved_6 ADD COLUMN _part_data_version UInt64;
+UPDATE t_lwu_reserved_6 SET x = 1 WHERE k = 1; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE t_lwu_reserved_6 DETACH PARTITION tuple(); -- { serverError SUPPORT_IS_DISABLED }
+SELECT count() FROM t_lwu_reserved_6;
+
 DROP TABLE t_lwu_reserved;
 DROP TABLE t_lwu_reserved_2;
 DROP TABLE t_lwu_reserved_3;
 DROP TABLE t_lwu_reserved_4;
 DROP TABLE t_lwu_reserved_5;
+DROP TABLE t_lwu_reserved_6;
