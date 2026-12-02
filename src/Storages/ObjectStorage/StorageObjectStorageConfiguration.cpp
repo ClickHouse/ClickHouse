@@ -262,9 +262,11 @@ void StorageObjectStorageConfiguration::initialize(
         /// structure argument when a `*AzureCluster` table function forwards the query to the
         /// other nodes of the cluster.
         const auto is_codec = [](const String & method) { return !method.empty() && !boost::iequals(method, "auto"); };
+        /// On a disk, the engine arguments are the only source of `compression_method`.
+        const bool explicit_compression_method = configuration_to_initialize.compression_method_user_provided || !disk_name.empty();
         if (mode == LoadingStrictnessLevel::CREATE
             && !is_restore_from_backup
-            && ((configuration_to_initialize.compression_method_user_provided && is_codec(configuration_to_initialize.compression_method))
+            && ((explicit_compression_method && is_codec(configuration_to_initialize.compression_method))
                 || is_codec(configuration_to_initialize.ignored_compression_argument)))
         {
             throw Exception(
