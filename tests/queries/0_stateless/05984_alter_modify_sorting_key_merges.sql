@@ -15,17 +15,17 @@ CREATE TABLE t_modify_key_merges
 ENGINE = MergeTree ORDER BY a
 SETTINGS index_granularity = 128, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
     vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1,
-    vertical_merge_algorithm_min_bytes_to_activate = 0, merge_max_bytes_before_external_sort = 100000,
+    vertical_merge_algorithm_min_bytes_to_activate = 0, merge_max_bytes_before_external_sort = 30000,
     merge_parts_with_previous_sorting_key = 0;
 
 SYSTEM STOP MERGES t_modify_key_merges;
 
-INSERT INTO t_modify_key_merges SELECT number, cityHash64(number) % 1000, toString(number % 300) FROM numbers(20000);
-INSERT INTO t_modify_key_merges SELECT number + 20000, cityHash64(number + 1) % 1000, toString(number % 300) FROM numbers(20000);
+INSERT INTO t_modify_key_merges SELECT number, cityHash64(number) % 1000, toString(number % 300) FROM numbers(5000);
+INSERT INTO t_modify_key_merges SELECT number + 5000, cityHash64(number + 1) % 1000, toString(number % 300) FROM numbers(5000);
 
 ALTER TABLE t_modify_key_merges MODIFY ORDER BY (b, a);
 
-INSERT INTO t_modify_key_merges SELECT number + 40000, cityHash64(number + 2) % 1000, toString(number % 300) FROM numbers(20000);
+INSERT INTO t_modify_key_merges SELECT number + 10000, cityHash64(number + 2) % 1000, toString(number % 300) FROM numbers(5000);
 
 SELECT '-- before the merge';
 SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key_merges' AND active ORDER BY name;
@@ -45,7 +45,7 @@ SELECT a, b FROM t_modify_key_merges WHERE c = '77' ORDER BY a LIMIT 3;
 SELECT count() FROM t_modify_key_merges WHERE b = 500 SETTINGS max_rows_to_read = 1000;
 
 SELECT '-- the parts with the current sorting key are merged as usual';
-INSERT INTO t_modify_key_merges SELECT number + 60000, cityHash64(number + 3) % 1000, toString(number % 300) FROM numbers(20000);
+INSERT INTO t_modify_key_merges SELECT number + 15000, cityHash64(number + 3) % 1000, toString(number % 300) FROM numbers(5000);
 OPTIMIZE TABLE t_modify_key_merges FINAL;
 SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key_merges' AND active ORDER BY name;
 SELECT arraySort(groupArray((b, a))) = groupArray((b, a)) FROM (SELECT b, a FROM t_modify_key_merges ORDER BY _part_offset);

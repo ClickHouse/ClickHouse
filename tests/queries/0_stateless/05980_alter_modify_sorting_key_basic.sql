@@ -37,7 +37,8 @@ SELECT count(), sum(a) FROM t_modify_key WHERE b = 12345 SETTINGS use_primary_ke
 SELECT count(), sum(a) FROM t_modify_key WHERE b = 2345 SETTINGS use_primary_key = 0;
 
 SELECT '-- the order of rows in the parts with a previous sorting key is not the order of the table';
-SELECT countIf(explain LIKE '%Read type: InOrder%') FROM (EXPLAIN actions = 1 SELECT b, a FROM t_modify_key ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1);
+-- (A read that is coordinated with other replicas reads in order anyway and sorts the rows of such parts, see 05987.)
+SELECT countIf(explain LIKE '%Read type: InOrder%') FROM (EXPLAIN actions = 1 SELECT b, a FROM t_modify_key ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1, enable_parallel_replicas = 0);
 SELECT b, a FROM t_modify_key ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1;
 SELECT b, a FROM t_modify_key ORDER BY b DESC, a DESC LIMIT 3 SETTINGS optimize_read_in_order = 1;
 SELECT b, a FROM t_modify_key WHERE b >= 9998 ORDER BY b, a LIMIT 4 SETTINGS optimize_read_in_order = 1;
