@@ -56,6 +56,12 @@ namespace ProfileEvents
     extern const Event FilesystemCacheFreeSpaceKeepingThreadRun;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadErrors;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadNothingToEvict;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadNoCandidates;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadCollectedBatches;
+    extern const Event FilesystemCacheBackgroundEvictionFailedFileSegments;
     extern const Event FilesystemCacheFailToReserveSpaceBecauseOfCacheResize;
     extern const Event FilesystemCacheFailToReserveSpaceBecauseOfLockContention;
     extern const Event FilesystemCacheBackgroundEvictedFileSegments;
@@ -1677,13 +1683,17 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
         auto lock = cache_state_guard.tryLockFor(std::chrono::milliseconds(keep_up_free_space_state_lock_timeout_ms.load(std::memory_order_relaxed)));
         if (!lock)
         {
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts);
             reschedule_ms = free_space_keeping_retry_reschedule_ms;
             return;
         }
         eviction_info = collectFreeSpaceEvictionInfo(lock, 0, 0);
     }
     if (!eviction_info)
+    {
+        ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadNothingToEvict);
         return;
+    }
 
     ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadRun);
 
@@ -1733,6 +1743,7 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
                 const auto failed = batch->candidates->getFailedCandidates();
                 evicted_size += batch->candidates->bytes() - failed.total_cache_size;
                 evicted_elements += batch->candidates->size() - failed.total_cache_elements;
+                ProfileEvents::increment(ProfileEvents::FilesystemCacheBackgroundEvictionFailedFileSegments, failed.total_cache_elements);
             }
             catch (...)
             {
@@ -1807,6 +1818,7 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
                 auto lock = cache_state_guard.tryLockFor(std::chrono::milliseconds(keep_up_free_space_state_lock_timeout_ms.load(std::memory_order_relaxed)));
                 if (!lock)
                 {
+                    ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts);
                     reschedule_ms = free_space_keeping_retry_reschedule_ms;
                     status = IFileCachePriority::CollectStatus::CANNOT_EVICT;
                     break;
@@ -1838,6 +1850,7 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
                 /// Eviction was required (`eviction_info` was non-null) but nothing could be
                 /// collected: the cache is still above the target with no releasable candidates.
                 /// Report CANNOT_EVICT so the final log line does not claim the target was drained.
+                ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadNoCandidates);
                 status = IFileCachePriority::CollectStatus::CANNOT_EVICT;
                 break;
             }
@@ -1858,6 +1871,7 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
             }
             if (!pushed)
             {
+                ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts);
                 LOG_WARNING(
                     log, "Background eviction workers take too much time to evict "
                     "(max_push_attempts: {}, push_timeout_ms: {})",
@@ -1868,6 +1882,7 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
                 break;
             }
 
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadCollectedBatches);
             in_flight_size += batch_bytes;
             in_flight_elements += batch_size;
         }
