@@ -1305,7 +1305,7 @@ private:
             {
                 Word * words = reinterpret_cast<Word *>(block.data());
                 /// Centre only the `used_dims` real lanes of each row. A non-strided `QBit` whose `dimension` is not a multiple
-                /// of 8 leaves a padded tail (`[used_dims, padded_array_size)`) in every row; it was `memset` to zero and the
+                /// of 8 leaves a padded tail (`[used_dims, padded_array_size)`) in every row; it is zero and the
                 /// distance kernel is asked for exactly `used_dims` elements, so leaving the tail zero (instead of OR-ing
                 /// `centre_fill` into it) keeps the padding unable to contribute to any distance, independent of how a given
                 /// kernel handles trailing lanes.

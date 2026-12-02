@@ -308,8 +308,7 @@ ALWAYS_INLINE inline void untransposeChunk(
         return;
     }
 
-    /// Only a partial chunk collects its words here: a full one ORs each batch straight into `dst`.
-    Words words[8] = {};
+    const size_t skip = 16 - count;
     for (size_t batch = 0; batch < batches; ++batch)
     {
         Bytes x[8];
@@ -318,7 +317,7 @@ ALWAYS_INLINE inline void untransposeChunk(
             const size_t plane = batch * 8 + 7 - r;
             x[r] = plane < precision ? loadChunk<full>(planes[plane] + offset + first_byte, count) : Bytes{};
         }
-        /// Lane `m` holds group `begin + m`, or `begin + m - (16 - count)` in a partial chunk.
+        /// Lane `m` holds group `begin + m - skip`; the lanes below `skip` of a partial chunk are padding.
         for (auto & v : x)
             v = __builtin_shufflevector(v, v, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
         transposeBitMatrices(x);
@@ -326,26 +325,36 @@ ALWAYS_INLINE inline void untransposeChunk(
         interleaveBytes(x, interleaved);
         /// Batch 0 holds the most significant planes.
         const unsigned shift = static_cast<unsigned>(8 * (word_bytes - 1 - batch));
-        for (size_t o = 0; o < 8; ++o)
+        /// Vector `o` holds lanes `2 * o` and `2 * o + 1`.
+        for (size_t o = skip / 2; o < 8; ++o)
         {
             Words v = __builtin_convertvector(interleaved[o], Words) << shift;
-            if constexpr (full)
+            if (2 * o + 1 == skip)
             {
-                T * out = dst + 8 * begin + 16 * o;
+                /// Only the second lane of this vector, group `begin`, is in the chunk.
+                using HalfWords [[gnu::vector_size(sizeof(Words) / 2)]] = T;
+                HalfWords h;
+                memcpy(&h, reinterpret_cast<const char *>(&v) + sizeof(h), sizeof(h));
+                T * out = dst + 8 * begin;
                 if (batch != 0)
                 {
-                    Words prev;
+                    HalfWords prev;
                     memcpy(&prev, out, sizeof(prev));
-                    v |= prev;
+                    h |= prev;
                 }
-                memcpy(out, &v, sizeof(v));
+                memcpy(out, &h, sizeof(h));
+                continue;
             }
-            else
-                words[o] |= v;
+            T * out = dst + 8 * (begin + 2 * o - skip);
+            if (batch != 0)
+            {
+                Words prev;
+                memcpy(&prev, out, sizeof(prev));
+                v |= prev;
+            }
+            memcpy(out, &v, sizeof(v));
         }
     }
-    if constexpr (!full)
-        memcpy(dst + 8 * begin, reinterpret_cast<const T *>(words) + 8 * (16 - count), 8 * count * sizeof(T));
 }
 
 }
