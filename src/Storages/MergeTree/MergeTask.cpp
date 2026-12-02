@@ -225,7 +225,7 @@ bool typeIsAmbiguousForMergePrune(const DataTypePtr & type)
         if (tuple->hasExplicitNames())
         {
             for (const auto & name : tuple->getElementNames())
-                if (name.find('.') != String::npos)
+                if (name.contains('.'))
                     return true;
         }
         for (const auto & elem : tuple->getElements())
@@ -258,7 +258,7 @@ void collectAllLeafSubstreams(const DataTypePtr & type, const String & path, Nam
             /// never matches a "missing leaf" and never prunes anything inside it.
             for (const auto & name : names)
             {
-                if (name.find('.') != String::npos)
+                if (name.contains('.'))
                 {
                     out.insert(path);
                     return;

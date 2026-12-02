@@ -541,7 +541,7 @@ void collectExpiredLeavesRecursive(
         const auto & elements = tuple_type->getElements();
         for (const auto & name : names)
         {
-            if (name.find('.') != String::npos)
+            if (name.contains('.'))
                 return;
         }
         for (size_t i = 0; i < elements.size(); ++i)
