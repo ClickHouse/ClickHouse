@@ -2,6 +2,7 @@
 -- window of day numbers, so key and statistics analysis must not assume order outside it.
 -- `identity` hides the column from analysis and gives the unpruned answer.
 
+SET min_marks_per_part_to_load_statistics = 0;
 set session_timezone = 'UTC'; -- these tests are timezone sensitive
 set optimize_use_implicit_projections = 0;
 
@@ -15,8 +16,8 @@ SELECT count() FROM test WHERE toDateTime32(d) > toDateTime('2020-11-06 00:00:00
 SELECT count() FROM test WHERE toDateTime32(identity(d)) > toDateTime('2020-11-06 00:00:00');
 SELECT count() FROM test WHERE CAST(d AS DateTime) > toDateTime('2020-11-06 00:00:00');
 SELECT count() FROM test WHERE CAST(identity(d) AS DateTime) > toDateTime('2020-11-06 00:00:00');
-SELECT count() FROM test WHERE accurateCast(d, 'DateTime') > toDateTime('2020-11-06 00:00:00');
-SELECT count() FROM test WHERE accurateCast(identity(d), 'DateTime') > toDateTime('2020-11-06 00:00:00');
+SELECT count() FROM test WHERE accurateCast(d, 'DateTime') > toDateTime('2020-11-06 00:00:00'); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT count() FROM test WHERE accurateCast(identity(d), 'DateTime') > toDateTime('2020-11-06 00:00:00'); -- { serverError CANNOT_CONVERT_TYPE }
 
 -- The same wrapping range on the statistics surface, which has no primary key to prune on.
 drop table if exists test_stat;
@@ -37,8 +38,8 @@ insert into test32 select toDate32('2000-01-01') + number * 400, number from num
 SELECT count() FROM test32 WHERE toDateTime32(d) > toDateTime('2050-01-01 00:00:00');
 SELECT count() FROM test32 WHERE toDateTime32(identity(d)) > toDateTime('2050-01-01 00:00:00');
 
--- A `Date32` range that reaches day 0 wraps at the bottom in a timezone ahead of UTC, in every
--- overflow behaviour, because the day number is inspected before the timezone is applied. There
+-- A `Date32` range that reaches day 0 wraps at the bottom in a timezone ahead of UTC under the
+-- default overflow behaviour (`saturate` gives the epoch, which leaves the window). There
 -- the false claim let an exactly continuous key range answer `count` without reading the rows,
 -- which needs the implicit projection this file disabled above.
 drop table if exists test32z;

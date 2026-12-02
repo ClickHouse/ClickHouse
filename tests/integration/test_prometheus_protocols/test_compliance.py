@@ -42,9 +42,10 @@ node = cluster.add_instance(
 
 # ── Query time parameters ────────────────────────────────────────────────────
 
-QUERY_START = BASE_TIME - 120
+# A 10 minute range at 10 second steps, the defaults of the upstream compliance tester.
+QUERY_START = BASE_TIME - 600
 QUERY_END = BASE_TIME
-QUERY_STEP = 60
+QUERY_STEP = 10
 
 FLOAT_FRACTION = 0.00001
 FLOAT_MARGIN = 0.0001
@@ -272,14 +273,15 @@ COMPLIANCE_TEST_CASES = [
     ('label_replace(demo_num_cpus, "job", "value-$1", "instance", "non-matching-regex")', [], False),
     ('label_replace(demo_num_cpus, "job", "", "dst", ".*")', [], False),
     ('label_replace(demo_num_cpus, "job", "value-$1", "src", "(.*")', [], True),
-    ('label_replace(demo_num_cpus, "~invalid", "", "src", "(.*)")', [], True),
+    # Prometheus 3 accepts `~invalid` as a valid UTF-8 label name.
+    ('label_replace(demo_num_cpus, "~invalid", "", "src", "(.*)")', [], False),
     ('label_replace(demo_num_cpus, "instance", "", "", "")', [], True),
 
     # label_join
     ('label_join(demo_num_cpus, "new_label", "-", "instance", "job")', [], False),
     ('label_join(demo_num_cpus, "job", "-", "instance", "job")', [], False),
     ('label_join(demo_num_cpus, "job", "-", "instance")', [], False),
-    ('label_join(demo_num_cpus, "~invalid", "-", "instance")', [], True),
+    ('label_join(demo_num_cpus, "~invalid", "-", "instance")', [], False),
 
     # Date functions
     ("{{.dateFunc}}()", ["dateFunc"], False),
