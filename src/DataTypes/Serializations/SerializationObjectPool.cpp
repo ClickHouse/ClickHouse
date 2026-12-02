@@ -72,12 +72,24 @@ SerializationPtr getOrCreate(UInt128 key, SerializationCreator creator)
     auto tmp = std::unique_ptr<const ISerialization>(creator());
     auto allocated_bytes = static_cast<Int64>(tmp->allocatedBytes());
 
+    /// No allocation under the lock may throw: Abseil corrupts the table if growing it throws,
+    /// and if the control block of `ret` throws, its deleter takes the lock again.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+    std::lock_guard write_lock(shard.mutex);
+    size_t capacity_before = shard.map.capacity();
+    auto [it, inserted] = shard.map.emplace(key, std::weak_ptr<const ISerialization>());
+    if (!inserted)
+        if (auto res = it->second.lock())
+            return res;
+
+    /// Metrics are maintained incrementally rather than recomputed with `set`,
+    /// because other shards update them concurrently. `erase` never shrinks the
+    /// table, so capacity can only grow here, under this shard's write lock.
+    Int64 capacity_delta = static_cast<Int64>((shard.map.capacity() - capacity_before) * Shard::SLOT_SIZE);
     CurrentMetrics::add(CurrentMetrics::SerializationCacheCount);
     CurrentMetrics::add(CurrentMetrics::SerializationCacheBytesInMemory, allocated_bytes);
-    CurrentMetrics::add(CurrentMetrics::SerializationCacheBytesInMemoryAllocated, allocated_bytes);
+    CurrentMetrics::add(CurrentMetrics::SerializationCacheBytesInMemoryAllocated, allocated_bytes + capacity_delta);
 
-    /// Built before `write_lock` (and destroyed after it): the deleter takes the shard mutex, and it runs
-    /// both when the control block allocation throws and when a live entry wins the race below.
     SerializationPtr ret
     (
         tmp.release(),
@@ -97,26 +109,6 @@ SerializationPtr getOrCreate(UInt128 key, SerializationCreator creator)
             delete ptr;
         }
     );
-
-    std::lock_guard write_lock(shard.mutex);
-    size_t capacity_before = shard.map.capacity();
-    std::pair<Shard::SerializationMap::iterator, bool> emplaced;
-    {
-        /// Abseil sets the new capacity before allocating the grown table, so a throwing allocation corrupts the table.
-        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
-        emplaced = shard.map.emplace(key, std::weak_ptr<const ISerialization>());
-    }
-    auto [it, inserted] = emplaced;
-
-    /// Maintained incrementally rather than recomputed with `set`, because other shards update it
-    /// concurrently. `erase` never shrinks the table, so capacity can only grow here, under this shard's write lock.
-    CurrentMetrics::add(
-        CurrentMetrics::SerializationCacheBytesInMemoryAllocated,
-        static_cast<Int64>((shard.map.capacity() - capacity_before) * Shard::SLOT_SIZE));
-
-    if (!inserted)
-        if (auto res = it->second.lock())
-            return res;
 
     it->second = ret;
     return ret;
