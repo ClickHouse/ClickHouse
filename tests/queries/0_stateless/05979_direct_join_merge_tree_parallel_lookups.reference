@@ -1,0 +1,12 @@
+Parallel lookups
+300000	30012906686	128970443190
+300000	30012906686	128970443190
+196641	12897044319	128970443190
+1
+A join of many rows for a key keeps blocks of max_block_size
+1
+LIMIT does not wait for a full block
+Keys of one granule are looked up once
+330732100
+1
+1

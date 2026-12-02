@@ -720,13 +720,16 @@ void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
     }
 
     /// A lookup reads data whatever the number of its keys, so small blocks are squashed as the left side of other joins is.
+    /// Unlike other joins, this one returns all the matches of a block at once, so a block is complete at `max_block_size`
+    /// rows, the size the join gets without squashing. The first rows pass at once: a `LIMIT` above the join may need no more.
     if (lookup_key && (min_block_size_rows > 0 || min_block_size_bytes > 0))
     {
+        const size_t squashed_rows = min_block_size_rows > 0 ? std::min(min_block_size_rows, max_block_size) : max_block_size;
         pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
         {
             if (stream_type != QueryPipelineBuilder::StreamType::Main)
                 return nullptr;
-            return std::make_shared<SimpleSquashingChunksTransform>(header, min_block_size_rows, min_block_size_bytes);
+            return std::make_shared<ProgressiveSquashingChunksTransform>(header, squashed_rows, min_block_size_bytes);
         });
     }
 

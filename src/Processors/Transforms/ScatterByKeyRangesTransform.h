@@ -6,7 +6,7 @@
 namespace DB
 {
 
-/// Splits every chunk by ranges of a key column into parts for the outputs: equal shares of its rows in the order of the key.
+/// Splits every chunk by ranges of a key column into parts for the outputs: equal shares of its distinct keys in their order.
 /// For a join that looks its keys up in a storage where a lookup reads the data around its keys (see `IJoin::getLookupBatching`):
 /// the parts are looked up in parallel and read disjoint granules.
 /// The order of rows is kept within a part, but not between the outputs.

@@ -13,8 +13,40 @@ namespace DB
 namespace
 {
 
-/// A lookup pays a fixed price to plan its read, so fewer keys are not worth a lookup of their own.
-constexpr size_t min_rows_per_part = 16;
+/// A lookup pays a fixed price to plan its read and reads at least a granule. Fewer distinct keys are likely
+/// to be in the same granules, which every lookup would read again, so they are not worth a lookup of their own.
+constexpr size_t min_keys_per_part = 256;
+
+/// Sets in `selector` the part of every row, and returns the number of parts: 1 if the chunk is not worth a split.
+size_t splitByKeyRanges(const IColumn & key, size_t max_parts, IColumn::Selector & selector)
+{
+    const size_t rows = key.size();
+    if (max_parts == 1 || rows < 2 * min_keys_per_part)
+        return 1;
+
+    IColumn::Permutation permutation;
+    key.getPermutation(IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortStability::Unstable, 0, 1, permutation);
+
+    /// The rank of the key of every row among the distinct keys.
+    selector.resize(rows);
+    size_t num_keys = 1;
+    selector[permutation[0]] = 0;
+    for (size_t i = 1; i < rows; ++i)
+    {
+        if (key.compareAt(permutation[i - 1], permutation[i], key, 1) != 0)
+            ++num_keys;
+        selector[permutation[i]] = num_keys - 1;
+    }
+
+    const size_t num_parts = std::min(num_keys / min_keys_per_part, max_parts);
+    if (num_parts <= 1)
+        return 1;
+
+    /// Equal keys are in one part, so that no two lookups read the rows of a key.
+    for (auto & part : selector)
+        part = part * num_parts / num_keys;
+    return num_parts;
+}
 
 }
 
@@ -75,8 +107,8 @@ bool ScatterByKeyRangesTransform::pushParts()
 
 void ScatterByKeyRangesTransform::work()
 {
-    const size_t rows = chunk.getNumRows();
-    const size_t num_parts = std::clamp<size_t>(rows / min_rows_per_part, 1, outputs.size());
+    IColumn::Selector selector;
+    const size_t num_parts = splitByKeyRanges(*chunk.getColumns()[key_position], outputs.size(), selector);
 
     /// A chunk that is not split passes as it is, with its `ChunkInfo`.
     if (num_parts == 1)
@@ -85,14 +117,6 @@ void ScatterByKeyRangesTransform::work()
         chunk.clear();
         return;
     }
-
-    IColumn::Permutation permutation;
-    chunk.getColumns()[key_position]->getPermutation(
-        IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortStability::Unstable, 0, 1, permutation);
-
-    IColumn::Selector selector(rows);
-    for (size_t i = 0; i < rows; ++i)
-        selector[permutation[i]] = i * num_parts / rows;
 
     VectorWithMemoryTracking<MutableColumns> part_columns(num_parts);
     for (const auto & column : chunk.getColumns())
