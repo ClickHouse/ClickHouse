@@ -184,11 +184,11 @@ if (OS_LINUX)
     #   and whatever is poisoning it by LD_PRELOAD should not link to our symbols.
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--no-export-dynamic -Wl,--gc-sections")
 
-    if (LINKER_NAME MATCHES "lld")
+    if (LINKER_IS_LLD)
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--fatal-warnings")
     endif ()
 
-    if (LINKER_NAME MATCHES "lld" AND NOT SANITIZE AND NOT SANITIZE_COVERAGE AND NOT WITH_COVERAGE)
+    if (LINKER_IS_LLD AND NOT SANITIZE AND NOT SANITIZE_COVERAGE AND NOT WITH_COVERAGE)
         # Fold identical code and data sections to reduce binary size.
         # `all` also folds the functions whose address is taken (`safe` keeps them distinct, as C and C++ require).
         # This only matters for code that compares the addresses of two different functions with identical bodies.
@@ -278,8 +278,7 @@ if (BUILD_STANDALONE_KEEPER)
 endif ()
 
 # Create BuildID when using lld. For other linkers it is created by default.
-# (NOTE: LINKER_NAME can be either path or name, and in different variants)
-if (LINKER_NAME MATCHES "lld" AND NOT LINKER_NAME MATCHES "ld64")
+if (LINKER_IS_LLD AND NOT OS_DARWIN)
     # SHA1 is not cryptographically secure but it is the best what lld is offering.
     # ld64.lld (MachO linker) does not support --build-id.
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--build-id=sha1")
@@ -401,7 +400,7 @@ option (ENABLE_BUILD_PROFILING "Enable profiling of build time" OFF)
 if (ENABLE_BUILD_PROFILING)
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -ftime-trace")
 
-    if (LINKER_NAME MATCHES "lld")
+    if (LINKER_IS_LLD)
         set (LINK_TIME_TRACE_GRANULARITY 50000 CACHE STRING "Minimum duration in microseconds of an event recorded in the linker time trace (lld --time-trace-granularity)")
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--time-trace -Wl,--time-trace-granularity=${LINK_TIME_TRACE_GRANULARITY}")
         set (CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,--time-trace -Wl,--time-trace-granularity=${LINK_TIME_TRACE_GRANULARITY}")
@@ -693,7 +692,7 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
     # in the ThinLTO cache includes the hash of every module it imports from, and native objects are not imported.
     set (NO_LTO_COMPILE_OPTIONS -fno-lto -fno-whole-program-vtables)
 
-    if(LINKER_NAME MATCHES "lld")
+    if (LINKER_IS_LLD)
         # Do not verify every module with debug info again on each load and import; the LTO pipeline still verifies each module.
         set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-disable-auto-upgrade-debug-info")
         set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--lto-whole-program-visibility")
@@ -1095,7 +1094,7 @@ if (FUZZER)
                 # already `-gz=zlib`, gated by the same option). `llvm-symbolizer`, which ASan and
                 # libFuzzer use for reports, reads compressed sections transparently; the in-process
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
-                if (LINKER_NAME MATCHES "lld" AND COMPRESS_DEBUG_SECTIONS)
+                if (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS)
                     target_link_options(${target} PRIVATE "-Wl,--compress-debug-sections=zlib")
                 endif ()
                 # Add to fuzzers bundle
