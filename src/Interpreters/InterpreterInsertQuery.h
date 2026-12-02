@@ -57,6 +57,11 @@ public:
         bool no_destination = false,
         bool allow_materialized = false);
 
+    /// Calls `IStorage::checkInsertIsAllowed` before the columns of the insert are expanded by `getSampleBlock`,
+    /// if the user can see the table, so that the check does not name what the storage guards (e.g. the target
+    /// of an `Alias` table) to a user without any access to the table. Returns whether the check was done.
+    static bool checkStorageInsertAccessBeforeColumnExpansion(const ASTInsertQuery & query, const StoragePtr & table, ContextPtr context_);
+
     [[nodiscard]] bool supportsTransactions() const override { return true; }
 
     /// Skip the target-table `INSERT` access check for this query. Used only for the internal populate of

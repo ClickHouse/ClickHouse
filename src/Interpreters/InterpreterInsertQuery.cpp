@@ -6,6 +6,7 @@
 #include <Storages/StorageInput.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
@@ -236,6 +237,22 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
 
     /// The insert path reads engine facts the proxy of an unloaded table cannot answer.
     return resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(query.table_id, current_context));
+}
+
+bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
+    const ASTInsertQuery & query, const StoragePtr & table, ContextPtr context_)
+{
+    /// For table functions the access is checked in `getTable` -> `ITableFunction::execute`.
+    if (query.table_function || !query.table_id)
+        return false;
+
+    /// Any grant on the table implies `SHOW_TABLES` on it. Without it, the access check of the insert
+    /// itself denies the query first, and the storage check is done after it.
+    if (!context_->getAccess()->isGranted(AccessType::SHOW_TABLES, query.table_id.getDatabaseName(), query.table_id.getTableName()))
+        return false;
+
+    table->checkInsertIsAllowed(context_);
+    return true;
 }
 
 Block InterpreterInsertQuery::getSampleBlock(
@@ -1633,6 +1650,15 @@ BlockIO InterpreterInsertQuery::execute()
 
     table->updateExternalDynamicMetadataIfExists(context);
     auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
+
+    /// Access the storage itself guards the write with (e.g. the source access of a table of a
+    /// `URL` database, or the grant on the target of an `Alias` table). It is also checked when the
+    /// sink is created, but that happens in a background flush for asynchronous inserts, so the check
+    /// has to be repeated here. It is done before the columns are expanded: the column list of an
+    /// `Alias` table is the one of its target, and an error of the expansion (e.g. of a column
+    /// transformer) would otherwise show it to a user without access to the target.
+    bool storage_insert_access_checked = checkStorageInsertAccessBeforeColumnExpansion(query, table, context);
+
     auto query_sample_block = getSampleBlock(query, table, metadata_snapshot, context, no_destination, allow_materialized);
     /// For table functions we check access while executing
     /// getTable() -> ITableFunction::execute().
@@ -1643,10 +1669,7 @@ BlockIO InterpreterInsertQuery::execute()
     if (!query.table_function && !skip_target_insert_access_check)
         context->checkAccess(AccessType::INSERT, query.table_id, query_sample_block.getNames());
 
-    /// Access the storage itself guards the write with (e.g. the source access of a table of a
-    /// `URL` database). It is also checked when the sink is created, but that happens in a
-    /// background flush for asynchronous inserts, so the check has to be repeated here.
-    if (!query.table_function)
+    if (!query.table_function && !storage_insert_access_checked)
         table->checkInsertIsAllowed(context);
 
     /// The RETURNING query reads the inserted data instead of the table, so the access checks and the row policies
