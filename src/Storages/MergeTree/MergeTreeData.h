@@ -2458,10 +2458,11 @@ private:
     DeleteBitmapSnapshotPtr makeDeleteBitmapSnapshot(CSN snapshot_csn) const;
 
     /// Storage names of the columns a mutation command reads when it is executed with `metadata`.
-    /// default_sources caches the source columns of the defaults of metadata.
+    /// default_sources caches the source columns of the defaults of metadata. Writing a column of
+    /// recalculated_columns from its default reads nothing.
     NameSet getColumnsReadByMutationCommand(
         const MutationCommand & command, const StorageInMemoryMetadata & metadata,
-        std::unordered_map<String, NameSet> & default_sources, ContextPtr context) const;
+        std::unordered_map<String, NameSet> & default_sources, const NameSet & recalculated_columns, ContextPtr context) const;
 
     /// A writable `table_disk` disk holds the data of one table, which owns its root until the instance is destroyed.
     void acquireTableDiskRoots();

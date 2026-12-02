@@ -14,6 +14,7 @@ DROP TABLE IF EXISTS t_clear_m;
 DROP TABLE IF EXISTS t_clear_i;
 DROP TABLE IF EXISTS t_clear_c;
 DROP TABLE IF EXISTS t_clear_s;
+DROP TABLE IF EXISTS t_clear_r;
 
 CREATE TABLE t_clear_mt (id UInt32, a UInt32, b UInt32, w UInt32, tp Tuple(x UInt32), n Nested(x UInt32))
 ENGINE = MergeTree ORDER BY id;
@@ -215,6 +216,26 @@ ALTER TABLE t_clear_i UPDATE w = w + 1 WHERE 1 SETTINGS alter_sync = 0, mutation
 ALTER TABLE t_clear_i CLEAR COLUMN b SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
 KILL MUTATION WHERE database = currentDatabase() AND table = 't_clear_i' AND NOT is_done SYNC FORMAT Null;
 
+-- The CLEAR recalculates `m` from the cleared `b`, so a mutation that only writes `m` from its default does not
+-- read `b`. It does not recalculate `h`, which reads `b` through the DEFAULT `d`.
+CREATE TABLE t_clear_r (id UInt32, x UInt32, b UInt32, w UInt32, m UInt32 MATERIALIZED b * 2) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_clear_r (id, x, b, w) VALUES (1, 1, 2222, 0), (2, 2, 4444, 0);
+SYSTEM STOP MERGES t_clear_r;
+ALTER TABLE t_clear_r DELETE WHERE id = 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_clear_r CLEAR COLUMN b SETTINGS alter_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_clear_r' AND NOT is_done SYNC FORMAT Null;
+ALTER TABLE t_clear_r ADD INDEX idx_m (x + m) TYPE minmax GRANULARITY 1;
+ALTER TABLE t_clear_r UPDATE w = w + 1 WHERE 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_clear_r CLEAR COLUMN b SETTINGS alter_sync = 0;
+SYSTEM START MERGES t_clear_r;
+ALTER TABLE t_clear_r UPDATE w = w WHERE 0 SETTINGS mutations_sync = 2;
+SELECT id, b, m, w FROM t_clear_r ORDER BY id;
+ALTER TABLE t_clear_r ADD COLUMN d UInt32 DEFAULT b * 2, ADD COLUMN h UInt32 MATERIALIZED d + 1, ADD INDEX idx_h h TYPE minmax GRANULARITY 1;
+SYSTEM STOP MERGES t_clear_r;
+ALTER TABLE t_clear_r UPDATE w = w + 1 WHERE 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_clear_r CLEAR COLUMN b SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_clear_r' AND NOT is_done SYNC FORMAT Null;
+
 CREATE TABLE t_clear_rmt (id UInt32, a UInt32, b UInt32)
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_clear_rmt', '1') ORDER BY id
 SETTINGS merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
@@ -239,3 +260,4 @@ DROP TABLE t_clear_m;
 DROP TABLE t_clear_i;
 DROP TABLE t_clear_c;
 DROP TABLE t_clear_s;
+DROP TABLE t_clear_r;

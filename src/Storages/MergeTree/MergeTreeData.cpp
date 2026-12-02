@@ -84,6 +84,7 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/InterpreterSelectQuery.h>
+#include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -15687,7 +15688,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
 
 NameSet MergeTreeData::getColumnsReadByMutationCommand(
     const MutationCommand & command, const StorageInMemoryMetadata & metadata,
-    std::unordered_map<String, NameSet> & default_sources, ContextPtr local_context) const
+    std::unordered_map<String, NameSet> & default_sources, const NameSet & recalculated_columns, ContextPtr local_context) const
 {
     const auto & columns = metadata.getColumns();
     const auto table_id = getStorageID();
@@ -15739,9 +15740,12 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
         collectReadNames(buildQueryTree(expression, local_context), /*in_subquery=*/ false, columns, read);
     };
 
+    /// The mutation writes the column from its default. A recalculated column is overwritten afterwards.
     auto add_defaulted = [&](const String & name)
     {
         auto storage_name = to_storage_name(name);
+        if (recalculated_columns.contains(storage_name))
+            return;
         auto default_desc = columns.getDefault(storage_name);
         if (default_desc && default_desc->expression
             && (default_desc->kind == ColumnDefaultKind::Default || default_desc->kind == ColumnDefaultKind::Materialized))
@@ -15870,12 +15874,8 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
 
     /// A pass that rewrites every column writes a column the part does not store from its default.
     if (command.affectsAllColumns() || executes_ttl)
-    {
         for (const auto & column : columns)
-            if (column.default_desc.expression
-                && (column.default_desc.kind == ColumnDefaultKind::Default || column.default_desc.kind == ColumnDefaultKind::Materialized))
-                read.insert(column.name);
-    }
+            add_defaulted(column.name);
 
     NameSet result;
     std::vector<String> to_expand;
@@ -15910,11 +15910,16 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
         return;
 
     NameSet dropped_columns;
+    NameSet cleared_columns;
     const AlterCommand * read_set_change = nullptr;
     for (const AlterCommand & command : commands)
     {
         if (command.type == AlterCommand::DROP_COLUMN)
+        {
             dropped_columns.insert(command.column_name);
+            if (command.clear)
+                cleared_columns.insert(command.column_name);
+        }
         else if (!read_set_change
                  && (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::MODIFY_COLUMN
                      || command.type == AlterCommand::MODIFY_TTL || command.type == AlterCommand::ADD_INDEX
@@ -15943,14 +15948,26 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
         return share_nested_offsets && dot != String::npos && std::string_view(read_column).substr(0, dot) == column;
     };
 
+    /// The CLEAR runs after every unfinished mutation and recalculates these from the cleared values.
+    NameSet recalculated_columns;
+    if (!cleared_columns.empty())
+    {
+        MaterializedColumnDependencies dependencies(new_metadata.getColumns(), local_context);
+        for (const auto & column : new_metadata.getColumns())
+            if (!dependencies.findColumnsToRecalculate(column.name, cleared_columns).empty())
+                recalculated_columns.insert(column.name);
+    }
+
     std::unordered_map<String, NameSet> old_default_sources;
     std::unordered_map<String, NameSet> new_default_sources;
     for (const auto & [mutation_name, mutation_commands] : unfinished_mutations)
     {
         for (const MutationCommand & mutation_command : mutation_commands)
         {
-            auto old_read = getColumnsReadByMutationCommand(mutation_command, old_metadata, old_default_sources, local_context);
-            auto new_read = getColumnsReadByMutationCommand(mutation_command, new_metadata, new_default_sources, local_context);
+            auto old_read = getColumnsReadByMutationCommand(
+                mutation_command, old_metadata, old_default_sources, recalculated_columns, local_context);
+            auto new_read = getColumnsReadByMutationCommand(
+                mutation_command, new_metadata, new_default_sources, recalculated_columns, local_context);
 
             for (const auto & column : dropped_columns)
                 for (const auto * read : {&old_read, &new_read})
