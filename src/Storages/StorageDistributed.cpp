@@ -1147,11 +1147,13 @@ public:
             if (subquery->isCTE() || subquery->isMaterialized() || subquery->isRecursiveWith()
                 || subquery->isCorrelated() || subquery->hasSettingsChanges()
                 || subquery->hasWith() || subquery->hasPrewhere() || subquery->hasWhere()
-                || subquery->hasGroupBy() || subquery->hasHaving() || subquery->hasWindow()
-                || subquery->hasQualify() || subquery->hasOrderBy() || subquery->hasInterpolate()
-                || subquery->hasLimitBy() || subquery->hasLimitByLimit() || subquery->hasLimitByOffset()
-                || subquery->hasLimit() || subquery->hasLimitAfter() || subquery->hasLimitUntil()
-                || subquery->hasOffset() || subquery->isShuffle()
+                || subquery->hasGroupBy() || subquery->isGroupByAll() || subquery->hasHaving()
+                || subquery->hasWindow() || subquery->hasQualify()
+                || subquery->hasOrderBy() || subquery->isOrderByAll() || subquery->hasInterpolate()
+                || subquery->hasLimitBy() || subquery->isLimitByAll()
+                || subquery->hasLimitByLimit() || subquery->hasLimitByOffset()
+                || subquery->hasLimit() || subquery->hasLimitAfter() || subquery->isLimitAfterAll()
+                || subquery->hasLimitUntil() || subquery->hasOffset() || subquery->isShuffle()
                 || subquery->isLimitWithTies() || subquery->isGroupByWithTotals()
                 || subquery->isGroupByWithRollup() || subquery->isGroupByWithCube()
                 || subquery->isGroupByWithGroupingSets())
@@ -1188,7 +1190,8 @@ public:
 
         /// Replacing the distributed right table must not bypass its access checks or row policies.
         const auto & right_id = right_table->getStorageID();
-        if (!context->getAccess()->isGranted(AccessType::SELECT, right_id.database_name, right_id.table_name)
+        if (!right_id.hasDatabase()
+            || !context->getAccess()->isGranted(AccessType::SELECT, right_id.database_name, right_id.table_name)
             || getEffectiveRowPolicyFilter(*right_storage, context))
             return;
 
@@ -1265,11 +1268,14 @@ void optimizeColocatedGlobalIn(
     if (getEffectiveRowPolicyFilter(*source_storage, context))
         return;
 
+    /// Only rewrite `WHERE`, not `PREWHERE`: the initiator planner attaches `DelayedCreatingSetsStep`
+    /// for sets referenced by `table_expression_data.getPrewhereFilterActions()`, which would still
+    /// scan the right Distributed table on the initiator even after rewriting the shard query tree.
+    if (!query->hasWhere())
+        return;
+
     OptimizeColocatedGlobalInVisitor visitor(*source, *source_storage, replaced_left_table, cluster, context);
-    if (query->hasPrewhere())
-        visitor.visit(query->getPrewhere());
-    if (query->hasWhere())
-        visitor.visit(query->getWhere());
+    visitor.visit(query->getWhere());
 }
 
 QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
@@ -1360,6 +1366,10 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
         rewriteJoinToGlobalJoinIfNeeded(query_node.getJoinTreeNode());
     }
 
+    /// Pass `query_info.cluster` (the full unpruned Cluster, not `query_info.getCluster()`):
+    /// `hasSameShardingKeyForColocatedRead` checks pointer identity against the right table's full
+    /// Cluster instance and inspects all shards for multi-replica / local-shard guards even when
+    /// `optimize_skip_unused_shards` has pruned `query_info.optimized_cluster`.
     optimizeColocatedGlobalIn(
         query_tree_to_modify, query_info.table_expression, replaced_left_table, query_info.cluster, query_context);
     return buildQueryTreeForShard(query_info.planner_context, query_tree_to_modify, /*allow_global_join_for_right_table*/ false);
@@ -2446,7 +2456,9 @@ bool StorageDistributed::hasSameShardingKeyForColocatedRead(
     if (left_skip_unavailable || right_skip_unavailable)
         return false;
 
-    /// Equality of these types implies equality of their hash input, unlike floating-point signed zero.
+    /// Equality of these non-Nullable types implies equality of their hash input (unlike floating-point
+    /// signed zero) and guarantees that NULL three-valued logic cannot diverge between a shard-local set
+    /// and the global set (e.g. `NULL NOT IN (empty_shard)` vs `NULL NOT IN (non_empty_global)`).
     if (!key.type->equals(*other_key.type) || !(isInteger(*key.type) || isString(*key.type)))
         return false;
 

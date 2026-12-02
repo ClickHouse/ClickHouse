@@ -3,13 +3,14 @@
 -- Verify `optimize_global_in_by_sharding_key`:
 -- - Avoids materializing a global temporary table (`max_rows_to_transfer` does not fire) when both
 --   `Distributed` tables share the exact same single-replica-per-shard cluster and compatible
---   sharding keys for `GLOBAL IN` / `GLOBAL NOT IN` (subquery, `DISTINCT`, `PREWHERE`, direct
+--   sharding keys for `GLOBAL IN` / `GLOBAL NOT IN` in `WHERE` (subquery, `DISTINCT`, direct
 --   1-column table operand, `transform_null_in = 1`, compound boolean predicates).
 -- - Preserves `GLOBAL` materialization (and still enforces `max_rows_to_transfer`) for unsupported
---   shapes: default setting off, mismatched/non-sharding keys, subqueries with `WHERE`/`LIMIT`/etc.,
---   multi-column tables, `prefer_global_in_and_join = 1`, `additional_table_filters`, distinct
---   cluster instances, multi-replica shards, `skip_unavailable_shards`, strict staleness checks,
---   `serialize_query_plan = 1`, and local shards with `prefer_localhost_replica = 1`.
+--   shapes: default setting off, `PREWHERE`, mismatched/non-sharding keys, subqueries with
+--   `WHERE`/`LIMIT`/etc., multi-column tables, `prefer_global_in_and_join = 1`,
+--   `additional_table_filters`, distinct cluster instances, multi-replica shards,
+--   `skip_unavailable_shards`, strict staleness checks, `serialize_query_plan = 1`, and local
+--   shards with `prefer_localhost_replica = 1`.
 
 SET distributed_foreground_insert = 1;
 SET prefer_localhost_replica = 0;
@@ -199,10 +200,10 @@ FROM l_dist_direct_05995
 WHERE k GLOBAL IN r_dist_1col_05995
 SETTINGS optimize_global_in_by_sharding_key = 1, max_rows_to_transfer = 10;
 
--- PREWHERE + transform_null_in = 1
+-- WHERE + transform_null_in = 1
 SELECT count(), sum(lv)
 FROM l_dist_direct_05995
-PREWHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+WHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
 SETTINGS optimize_global_in_by_sharding_key = 1, transform_null_in = 1, max_rows_to_transfer = 10;
 
 -- Compound WHERE with AND
@@ -306,7 +307,11 @@ SETTINGS optimize_global_in_by_sharding_key = 1, serialize_query_plan = 1, max_r
 SELECT count() FROM l_dist_cast_loc_05995 WHERE k GLOBAL IN (SELECT rk FROM r_dist_cast_loc_05995)
 SETTINGS optimize_global_in_by_sharding_key = 1, prefer_localhost_replica = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
--- GLOBAL IN inside SELECT expression (not WHERE/PREWHERE) is NOT localized
+-- GLOBAL IN inside PREWHERE is NOT localized (initiator attaches DelayedCreatingSetsStep for PREWHERE sets).
+SELECT count() FROM l_dist_direct_05995 PREWHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+SETTINGS optimize_global_in_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+-- GLOBAL IN inside SELECT expression (not WHERE) is NOT localized
 SELECT countIf(k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)) FROM l_dist_direct_05995
 SETTINGS optimize_global_in_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
