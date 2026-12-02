@@ -121,7 +121,7 @@ std::string toUpper(std::string value)
 }
 
 /// The value of the result of `query` with one row and one column, or nothing if the server answered with an error or
-/// with something else. A client-side error is thrown.
+/// with something else. A client-side error is thrown. The rows are read one by one, so a large answer is not buffered.
 std::optional<std::string> querySingleValue(MYSQL * driver, const std::string & query)
 {
     if (mysql_real_query(driver, query.data(), query.size()))
@@ -130,14 +130,32 @@ std::optional<std::string> querySingleValue(MYSQL * driver, const std::string & 
             throw ConnectionFailed(errorMessage(driver), mysql_errno(driver));
         return {};
     }
-    std::unique_ptr<MYSQL_RES, decltype(&mysql_free_result)> result(mysql_store_result(driver), &mysql_free_result);
-    if (!result && isClientError(driver))
-        throw ConnectionFailed(errorMessage(driver), mysql_errno(driver));
-    if (!result || mysql_num_fields(result.get()) != 1 || mysql_num_rows(result.get()) != 1)
+
+    std::unique_ptr<MYSQL_RES, decltype(&mysql_free_result)> result(mysql_use_result(driver), &mysql_free_result);
+    if (!result)
+    {
+        if (isClientError(driver))
+            throw ConnectionFailed(errorMessage(driver), mysql_errno(driver));
         return {};
+    }
+    if (mysql_num_fields(result.get()) != 1)
+        return {};
+
     MYSQL_ROW row = mysql_fetch_row(result.get());
+    if (!row)
+    {
+        if (isClientError(driver))
+            throw ConnectionFailed(errorMessage(driver), mysql_errno(driver));
+        return {};
+    }
     const unsigned long * lengths = mysql_fetch_lengths(result.get());
-    return row[0] ? std::string(row[0], lengths[0]) : std::string();
+    std::string value = row[0] ? std::string(row[0], lengths[0]) : std::string();
+
+    if (mysql_fetch_row(result.get()))
+        return {};
+    if (isClientError(driver))
+        throw ConnectionFailed(errorMessage(driver), mysql_errno(driver));
+    return value;
 }
 
 /// Generated queries escape string literals with backslashes, so the session must not use `NO_BACKSLASH_ESCAPES`:

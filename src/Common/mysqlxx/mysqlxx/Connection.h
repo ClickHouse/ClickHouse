@@ -161,7 +161,7 @@ public:
     /// Disconnect from MySQL.
     void disconnect();
 
-    /// Tries to reconnect if connection was lost. Is true if connection is established after call.
+    /// Checks that the connection is alive. Does not reconnect: a lost connection is opened again with `connect`.
     bool ping();
 
     /// Creates query. It can be set with query string or later.
