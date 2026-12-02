@@ -1,3 +1,4 @@
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
 -- Patch parts applied on read when many rows share a sorting key value (long runs of equal keys).
 -- Each patched table is compared with a copy updated by ordinary mutations.
 
