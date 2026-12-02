@@ -248,9 +248,12 @@ function result_or_error()
         || echo "unexpected output: ${output:0:500}"
 }
 
-# The table exists only on the peer, and the peer takes a query as text. With `serialize_query_plan`
-# (the `distributed plan` checks turn it on) the server would build the plan for the peer by itself,
-# from a table of its own with this name, so the setting is pinned.
+# The server passes the extremes of a remote server on only when that server runs the whole query, and the peer
+# can do nothing else: it takes a query as text and answers with the final result. Two settings that some of
+# the checks turn on change what the server asks for, so they are pinned:
+# - with parallel replicas, the server asks for an intermediate stage of the query and finishes it by itself;
+# - with `serialize_query_plan`, the server builds the plan for the remote server by itself, from a table
+#   of its own with this name, and the table exists only on the peer.
 function query_server()
 {
     local rows=$1
@@ -258,7 +261,7 @@ function query_server()
     ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "
         SELECT x FROM remote('127.0.0.1:${PEER_PORT}', 'peer', 'extremes_of_${rows}_rows')
         FORMAT ${format}
-        SETTINGS extremes = 1, serialize_query_plan = 0,
+        SETTINGS extremes = 1, enable_parallel_replicas = 0, serialize_query_plan = 0,
             format_template_row_format = '\${x:Raw}', format_template_rows_between_delimiter = ',',
             format_template_resultset_format = '\${data}; min=\${min}; max=\${max}'" 2>&1
 }
