@@ -1035,10 +1035,12 @@ std::vector<std::pair<StorageID, Names>> TimeSeriesSink::getTargetInserts(
     auto is_insert_column = [&](const String & name) { return insert_columns.empty() || std::ranges::contains(insert_columns, name); };
     const auto & settings = *time_series_storage.getStorageSettings();
     const auto version = time_series_storage.getVersion();
+    const bool has_histograms_column = settings.hasHistogramsInSamples();
 
     std::vector<std::pair<ViewTarget::Kind, Names>> inserts;
     if (is_insert_column(TimeSeriesColumnNames::MetricName) || is_insert_column(TimeSeriesColumnNames::Tags)
-        || is_insert_column(TimeSeriesColumnNames::getOuterSamples(version)))
+        || is_insert_column(TimeSeriesColumnNames::getOuterSamples(version))
+        || (has_histograms_column && is_insert_column(TimeSeriesColumnNames::Histograms)))
     {
         Names tags_columns{TimeSeriesColumnNames::ID, TimeSeriesColumnNames::MetricName};
         const Map & tags_to_columns = settings[TimeSeriesSetting::tags_to_columns];
@@ -1057,6 +1059,9 @@ std::vector<std::pair<StorageID, Names>> TimeSeriesSink::getTargetInserts(
             ? Names{TimeSeriesColumnNames::ID, TimeSeriesColumnNames::Samples, TimeSeriesColumnNames::Bucket,
                     TimeSeriesColumnNames::MinTime, TimeSeriesColumnNames::MaxTime}
             : Names{TimeSeriesColumnNames::ID, TimeSeriesColumnNames::Timestamp, TimeSeriesColumnNames::Value};
+        /// A table storing histograms writes them next to the float samples of each bucket, whatever the insert names.
+        if (has_histograms_column)
+            samples_columns.insert(samples_columns.begin() + 2, TimeSeriesColumnNames::Histograms);
         inserts.emplace_back(ViewTarget::Samples, samples_columns);
         if (time_series_storage.hasTarget(ViewTarget::RecentSamples))
             inserts.emplace_back(ViewTarget::RecentSamples, std::move(samples_columns));
