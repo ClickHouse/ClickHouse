@@ -280,7 +280,7 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                 else
                     res_columns[21]->insertDefault();
 
-                /// Keeper and ZooKeeper report -1 (`-1.0` with the Prometheus metrics provider) for a file descriptor count they could not determine.
+                /// Keeper and ZooKeeper report -1 (`-1.0` with the Prometheus metrics provider) for an unknown file descriptor count.
                 /// Otherwise the values are unsigned: `max_file_descriptor_count` is printed as a `size_t`
                 /// and equals 2^64 - 1 (`RLIM_INFINITY`) when the limit is unlimited, so it must not be parsed as `Int64`.
                 auto insert_if_non_negative = [](IColumn & column, std::string_view value)
