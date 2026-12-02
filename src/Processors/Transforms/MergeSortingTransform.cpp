@@ -416,6 +416,8 @@ void MergeSortingTransform::remerge()
 
     LOG_DEBUG(log, "Memory usage is lowered from {} to {}", ReadableSize(sum_bytes_in_blocks), ReadableSize(new_sum_bytes_in_blocks));
 
+    bool fall_back_to_full_threshold = false;
+
     /// If the memory consumption was not lowered enough - we will not perform remerge anymore.
     if (remerge_lowered_memory_bytes_ratio > 0.0 && (static_cast<double>(new_sum_bytes_in_blocks) * remerge_lowered_memory_bytes_ratio > static_cast<double>(sum_bytes_in_blocks)))
     {
@@ -424,6 +426,7 @@ void MergeSortingTransform::remerge()
             /// The lowered threshold made this re-merge too early to pay off. Go on with the full threshold, as if it
             /// had never been lowered; the next such result switches the re-merge off.
             use_full_remerge_threshold = true;
+            fall_back_to_full_threshold = true;
             LOG_DEBUG(log, "Re-merging at the lowered threshold is not useful, keeping the full threshold from now on");
         }
         else
@@ -443,6 +446,10 @@ void MergeSortingTransform::remerge()
     /// The next re-merge judges the chunks accumulated since this one.
     sort_input_rows = 0;
     rows_after_partial_sort = 0;
+    /// After the fallback the kept chunk counts towards the next re-merge: it starts at the resident size of the
+    /// first re-merge made with the full threshold.
+    if (fall_back_to_full_threshold)
+        bytes_kept_by_remerge = 0;
 
     /// Publish the updated TopK value if optimization is ON
     if (threshold_tracker && sum_rows_in_blocks == limit && chunks.size() == 1)
