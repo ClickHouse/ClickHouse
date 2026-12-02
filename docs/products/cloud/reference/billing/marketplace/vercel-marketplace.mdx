@@ -138,7 +138,7 @@ Connect the resource to a Vercel project. Vercel adds these environment variable
 | `PGPASSWORD` | The password |
 | `PGDATABASE` | The database name |
 
-Serverless functions can open many short-lived connections. To pool them, use [PgBouncer](/products/managed-postgres/connection#pgbouncer): copy the connection string with **via PgBouncer** turned on from the console, save it in the project as your own variable, for example `DATABASE_POOLED_URL`, and read that variable in your code.
+Serverless functions can open many short-lived connections. To pool them, use [PgBouncer](/products/managed-postgres/connection#pgbouncer): copy the connection string with **via PgBouncer** turned on from the console, save it in the project as your own variable, for example `DATABASE_POOLED_URL`, and read that variable instead of `DATABASE_URL` in the snippet below.
 
 </Step>
 <Step title="Query from Next.js" id="postgres-nextjs">
@@ -152,7 +152,7 @@ npm install -D @types/pg
 
 The database uses its own certificate authority. Download the CA certificate from the database's **Settings** tab in the ClickHouse Cloud console (see [verified TLS](/products/managed-postgres/connection#verified-tls)) and add its contents to the project as the environment variable `PG_CA_CERT`. To run locally, pull the variables as in the ClickHouse quick start.
 
-Use it in a Server Component. The snippet removes `sslmode` from `DATABASE_URL`, because `pg` 8 ignores the `ssl` option when the connection string has `sslmode`. The connection then verifies the server certificate and hostname against `PG_CA_CERT`.
+Use it in a Server Component. The snippet removes `sslmode` and `sslrootcert` from the connection string, because `pg` 8 ignores the `ssl` option when the connection string has either. The connection then verifies the server certificate and hostname against `PG_CA_CERT`.
 
 ```tsx
 // app/page.tsx
@@ -163,6 +163,7 @@ import { Suspense } from 'react';
 
 const url = new URL(process.env.DATABASE_URL!);
 url.searchParams.delete('sslmode');
+url.searchParams.delete('sslrootcert');
 
 const pool = new Pool({
   connectionString: url.toString(),
