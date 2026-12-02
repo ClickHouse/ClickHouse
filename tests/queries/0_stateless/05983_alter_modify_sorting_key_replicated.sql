@@ -45,7 +45,7 @@ SELECT b, a FROM t_modify_key_r1 ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in
 SELECT b, a FROM t_modify_key_r2 ORDER BY b DESC, a DESC LIMIT 3 SETTINGS optimize_read_in_order = 1;
 
 SELECT '-- a replica is loaded with the previous keys, and its metadata is the same as in ZooKeeper';
-DETACH TABLE t_modify_key_r2;
+DETACH TABLE t_modify_key_r2 SYNC;
 ATTACH TABLE t_modify_key_r2;
 SELECT name, rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key_r2' AND active ORDER BY name;
 SELECT count(), sum(b) FROM t_modify_key_r2 WHERE a = 5 SETTINGS max_rows_to_read = 11000;

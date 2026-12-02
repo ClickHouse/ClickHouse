@@ -58,7 +58,7 @@ SELECT count(), sum(b) FROM t_modify_key WHERE a = 8 AND c = 'x';
 SELECT count() FROM t_modify_key WHERE b = 2345 SETTINGS max_rows_to_read = 11000;
 
 SELECT '-- the table is loaded with its previous keys';
-DETACH TABLE t_modify_key;
+DETACH TABLE t_modify_key SYNC;
 ATTACH TABLE t_modify_key;
 SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key' AND active ORDER BY name;
 SELECT count(), sum(b) FROM t_modify_key WHERE a = 5 SETTINGS max_rows_to_read = 11000;
@@ -71,7 +71,7 @@ SELECT arraySort(groupArray((b, a))) = groupArray((b, a)) FROM (SELECT b, a FROM
 SELECT count(), sum(b) FROM t_modify_key WHERE a = 5;
 SELECT count(), sum(a) FROM t_modify_key WHERE b = 12345 SETTINGS max_rows_to_read = 500;
 SELECT count(), sum(a) FROM t_modify_key WHERE b = 2345 SETTINGS max_rows_to_read = 500;
-SELECT countIf(explain LIKE '%Read type: InOrder%') FROM (EXPLAIN actions = 1 SELECT b, a FROM t_modify_key ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1);
+SELECT countIf(explain LIKE '%Read type: InOrder%') FROM (EXPLAIN actions = 1 SELECT b, a FROM t_modify_key ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1, enable_parallel_replicas = 0);
 SELECT b, a FROM t_modify_key ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1;
 SELECT min(b), max(b), min(a), max(a), count() FROM t_modify_key;
 

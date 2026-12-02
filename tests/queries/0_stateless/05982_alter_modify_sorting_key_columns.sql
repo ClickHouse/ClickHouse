@@ -47,7 +47,7 @@ ALTER TABLE t_modify_key_columns DROP COLUMN c; -- { serverError ALTER_OF_COLUMN
 ALTER TABLE t_modify_key_columns UPDATE c = 1 WHERE 1; -- { serverError CANNOT_UPDATE_COLUMN }
 
 SELECT '-- the table is loaded with an empty previous key';
-DETACH TABLE t_modify_key_columns;
+DETACH TABLE t_modify_key_columns SYNC;
 ATTACH TABLE t_modify_key_columns;
 SELECT count(), sum(b) FROM t_modify_key_columns WHERE c = 3;
 

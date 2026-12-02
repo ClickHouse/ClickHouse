@@ -18,7 +18,7 @@ CREATE TABLE t_modify_key_summing (k UInt64, s UInt64, x UInt64) ENGINE = Summin
 ALTER TABLE t_modify_key_summing MODIFY ORDER BY (k, s); -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_modify_key_summing MODIFY ORDER BY (x, k);
 SHOW CREATE TABLE t_modify_key_summing;
-DETACH TABLE t_modify_key_summing;
+DETACH TABLE t_modify_key_summing SYNC;
 ATTACH TABLE t_modify_key_summing;
 SHOW CREATE TABLE t_modify_key_summing;
 
@@ -105,7 +105,7 @@ OPTIMIZE TABLE t_modify_key_versioned FINAL;
 SELECT sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key_versioned' AND active;
 ALTER TABLE t_modify_key_versioned DROP COLUMN a;
 SHOW CREATE TABLE t_modify_key_versioned;
-DETACH TABLE t_modify_key_versioned;
+DETACH TABLE t_modify_key_versioned SYNC;
 ATTACH TABLE t_modify_key_versioned;
 SELECT * FROM t_modify_key_versioned FINAL ORDER BY b;
 

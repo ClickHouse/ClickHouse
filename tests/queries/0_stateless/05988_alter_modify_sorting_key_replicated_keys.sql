@@ -38,7 +38,7 @@ ALTER TABLE t_modify_pk_r2 MODIFY ORDER BY (b, a); -- { serverError BAD_ARGUMENT
 ALTER TABLE t_modify_pk_r2 MODIFY ORDER BY (a, b, c);
 SHOW CREATE TABLE t_modify_pk_r1;
 SHOW CREATE TABLE t_modify_pk_r2;
-DETACH TABLE t_modify_pk_r1;
+DETACH TABLE t_modify_pk_r1 SYNC;
 ATTACH TABLE t_modify_pk_r1;
 SELECT count(), sum(a) FROM t_modify_pk_r1 WHERE a < 100;
 
@@ -56,9 +56,9 @@ SHOW CREATE TABLE t_modify_pk_empty_r1;
 SHOW CREATE TABLE t_modify_pk_empty_r2;
 
 -- The table can be loaded again.
-DETACH TABLE t_modify_pk_empty_r1;
+DETACH TABLE t_modify_pk_empty_r1 SYNC;
 ATTACH TABLE t_modify_pk_empty_r1;
-DETACH TABLE t_modify_pk_empty_r2;
+DETACH TABLE t_modify_pk_empty_r2 SYNC;
 ATTACH TABLE t_modify_pk_empty_r2;
 SHOW CREATE TABLE t_modify_pk_empty_r2;
 
