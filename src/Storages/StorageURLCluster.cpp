@@ -55,7 +55,7 @@ StorageURLCluster::StorageURLCluster(
     const ConstraintsDescription & constraints_,
     const StorageURL::Configuration & configuration_)
     : IStorageCluster(cluster_name_, table_id_, getLogger("StorageURLCluster (" + table_id_.getFullTableName() + ")"))
-    , uri(uri_), format_name(format_)
+    , uri(uri_), format_name(format_), inline_http_method(configuration_.inline_http_method)
 {
     const auto glob_caller = tableFunctionURLClusterCaller();
     auto headers = configuration_.headers;
@@ -152,6 +152,13 @@ void StorageURLCluster::updateQueryToSendIfNeeded(
             format_name,
             context
         );
+    else if (inline_http_method)
+    {
+        /// The other arguments stay as written, but the nodes get the evaluated `http_method`, not its expression.
+        HTTPHeaderEntries tmp_headers;
+        String tmp_http_method;
+        StorageURL::evalArgsAndCollectHeaders(expression_list->children, tmp_headers, context, /*evaluate_arguments=*/ false, &tmp_http_method);
+    }
 
     /// When a non-cluster table function (`url`) was auto-converted to cluster mode
     /// by the `parallel_replicas_for_cluster_engines` setting, rename it to the Cluster variant
