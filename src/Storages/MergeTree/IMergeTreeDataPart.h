@@ -508,8 +508,9 @@ public:
 
     /// Whether the data of the column is stored by general purpose codecs only (`NONE`, `LZ4`, `ZSTD` and the like,
     /// rather than `Delta`, `T64`, an encryption codec, ...), by every compressed frame of each of its nonempty data
-    /// files: adaptive codec selection picks the codec per frame. The codec declared for the column does not tell it: a codec-only `ALTER` leaves the parts as they
-    /// were written. `false` when it is unknown: for a part that is not Wide, or without data of the column. The
+    /// files: adaptive codec selection picks the codec per frame. The codec declared for the column does not tell it:
+    /// a codec-only `ALTER` leaves the parts as they were written. `false` when it is unknown: for a part that is not
+    /// Wide, without data of the column, or with a data file of more than 1024 frames, whose headers are not read. The
     /// frames are read once, on the first call for the column.
     [[nodiscard]] bool isColumnStoredWithGeneralPurposeCodecs(const String & column_name) const;
 

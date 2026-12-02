@@ -2474,6 +2474,9 @@ void IMergeTreeDataPart::removeMetadataVersion()
 
 bool IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs(const String & column_name) const
 {
+    /// The headers of at most this number of compressed frames are read for a data file.
+    static constexpr size_t max_frames_to_check_codec = 1024;
+
     std::lock_guard lock(columns_stored_with_general_purpose_codecs_mutex);
     if (const auto it = columns_stored_with_general_purpose_codecs.find(column_name); it != columns_stored_with_general_purpose_codecs.end())
         return it->second;
@@ -2517,8 +2520,16 @@ bool IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs(const String & c
             read_settings.local_fs_settings.buffer_size = 4096;
             auto read_buffer = getDataPartStorage().readFile(file_name, read_settings, file_size);
             size_t frame_offset = 0;
+            size_t frames = 0;
             while (only_general_purpose && frame_offset < file_size)
             {
+                /// Each frame header is a read, so a file of more frames is not checked, and the column is taken as not
+                /// stored by general purpose codecs.
+                if (++frames > max_frames_to_check_codec)
+                {
+                    only_general_purpose = false;
+                    break;
+                }
                 read_buffer->seek(frame_offset, SEEK_SET);
                 UInt32 size_compressed = 0;
                 UInt32 size_decompressed = 0;

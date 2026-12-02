@@ -497,22 +497,41 @@ UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadat
                 continue;
             }
 
-            /// A part that stores the column by another codec than the declared one leaves it without an estimate.
-            if (!isStoredWithGeneralPurposeCodecs(*data_part, column_name, *metadata))
-            {
-                it = sizes.erase(it);
-                continue;
-            }
-
             size.rows += data_part->rows_count;
             size.compressed_bytes += size_it->second.data_compressed;
             ++it;
         }
     }
 
+    /// The sizes alone decide which columns can get an estimate. Only for them the parts are checked for the codecs
+    /// that store the column, which reads the data files: a column of too many compressed bits per row is not read.
+    std::unordered_map<String, UInt64> estimates;
     for (const auto & [column_name, size] : sizes)
         if (auto distinct_values = estimateDistinctValuesFromCompressedSize(size.rows, size.compressed_bytes))
-            result.emplace(column_name, *distinct_values);
+            estimates.emplace(column_name, *distinct_values);
+
+    for (const auto & part : parts)
+    {
+        if (estimates.empty())
+            break;
+
+        const auto & data_part = part.data_part;
+        if (data_part->getType() != MergeTreeDataPartType::Wide)
+            continue;
+
+        const auto part_sizes = data_part->getColumnSizes();
+        /// A part that stores the column by another codec than the declared one leaves it without an estimate.
+        std::erase_if(estimates, [&](const auto & estimate)
+        {
+            const auto size_it = part_sizes->find(estimate.first);
+            if (size_it == part_sizes->end() || size_it->second.data_compressed == 0)
+                return false;
+            return !isStoredWithGeneralPurposeCodecs(*data_part, estimate.first, *metadata);
+        });
+    }
+
+    for (const auto & [column_name, distinct_values] : estimates)
+        result.emplace(column_name, distinct_values);
     return result;
 }
 
