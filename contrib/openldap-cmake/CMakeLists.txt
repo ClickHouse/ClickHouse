@@ -14,8 +14,6 @@ if (
     set (_system_processor "x86_64")
 elseif ("${_system_processor}" STREQUAL "arm64")
     set (_system_processor "aarch64")
-elseif ("${_system_processor}" STREQUAL "powerpc64le")
-    set (_system_processor "ppc64le")
 endif ()
 if (NOT(
     ( "${_system_name}" STREQUAL "linux"   AND "${_system_processor}" STREQUAL "x86_64"  ) OR
@@ -25,7 +23,6 @@ if (NOT(
     ( "${_system_name}" STREQUAL "linux"   AND "${_system_processor}" STREQUAL "loongarch64") OR
     ( "${_system_name}" STREQUAL "freebsd" AND "${_system_processor}" STREQUAL "x86_64"  ) OR
     ( "${_system_name}" STREQUAL "freebsd" AND "${_system_processor}" STREQUAL "aarch64" ) OR
-    ( "${_system_name}" STREQUAL "freebsd" AND "${_system_processor}" STREQUAL "ppc64le" ) OR
     ( "${_system_name}" STREQUAL "darwin"  AND "${_system_processor}" STREQUAL "x86_64"  ) OR
     ( "${_system_name}" STREQUAL "darwin"  AND "${_system_processor}" STREQUAL "aarch64"   )
 ))
@@ -37,12 +34,12 @@ set(OPENLDAP_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/openldap")
 # How these lists were generated?
 # I compiled the original OpenLDAP with it's original build system and copied the list of source files from build commands.
 
-set(OPENLDAP_VERSION_STRING "2.6.16")
+set(OPENLDAP_VERSION_STRING "2.6.15")
 
 macro(mkversion _lib_name)
     add_custom_command(
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${_lib_name}-version.c"
-        COMMAND ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=0 bash -c "${OPENLDAP_SOURCE_DIR}/build/mkversion -v '${OPENLDAP_VERSION_STRING}' liblber.la > \"${CMAKE_CURRENT_BINARY_DIR}/${_lib_name}-version.c\""
+        COMMAND ${CMAKE_COMMAND} -E env bash -c "${OPENLDAP_SOURCE_DIR}/build/mkversion -v '${OPENLDAP_VERSION_STRING}' liblber.la > \"${CMAKE_CURRENT_BINARY_DIR}/${_lib_name}-version.c\""
         MAIN_DEPENDENCY "${OPENLDAP_SOURCE_DIR}/build/mkversion"
         WORKING_DIRECTORY ${OPENLDAP_SOURCE_DIR}
         VERBATIM
@@ -61,8 +58,6 @@ elseif(
     "${_system_processor}" STREQUAL "arm64"
 )
     set (_system_processor "aarch64")
-elseif("${_system_processor}" STREQUAL "powerpc64le")
-    set (_system_processor "ppc64le")
 endif()
 
 set(_extra_build_dir "${CMAKE_CURRENT_SOURCE_DIR}/${_system_name}_${_system_processor}")
