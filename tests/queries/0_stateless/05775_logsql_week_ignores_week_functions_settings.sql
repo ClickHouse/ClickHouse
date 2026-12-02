@@ -42,3 +42,29 @@ SET dialect = 'logsql';
 SET dialect = 'clickhouse';
 
 DROP TABLE logs_week;
+
+SELECT 'stats by week, DateTime64 before the range of Date';
+DROP TABLE IF EXISTS logs_week_64;
+CREATE TABLE logs_week_64
+(
+    `_time` DateTime64(3),
+    `_msg` String
+) ENGINE = MergeTree ORDER BY _time;
+
+-- 1900-01-01 and 1969-12-22 are Mondays.
+INSERT INTO logs_week_64 VALUES
+    ('1900-01-03 12:00:00.000', 'wednesday'),
+    ('1900-01-07 23:59:59.999', 'sunday'),
+    ('1900-01-08 00:00:00.000', 'next monday'),
+    ('1969-12-28 12:00:00.000', 'sunday before the epoch');
+
+SET logsql_table = 'logs_week_64';
+SET week_functions_starting_day = 'sunday';
+SET to_start_of_interval_preserves_argument_type = 1;
+SET dialect = 'logsql';
+* | stats by (_time:week) count() | sort by (_time);
+SET dialect = 'clickhouse';
+-- The buckets of `toStartOfInterval` with weeks from Monday.
+SELECT toStartOfInterval(_time, INTERVAL 1 WEEK) AS w, count() FROM logs_week_64 GROUP BY w ORDER BY w SETTINGS week_functions_starting_day = 'auto';
+
+DROP TABLE logs_week_64;

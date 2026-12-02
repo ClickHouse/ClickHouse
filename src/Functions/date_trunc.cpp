@@ -37,13 +37,17 @@ namespace
 class FunctionDateTrunc final : public IFunction
 {
 public:
-    static constexpr auto name = "dateTrunc";
-
     FunctionDateTrunc(
+        const char * name_,
         FunctionOverloadResolverPtr to_start_of_interval_,
         IntervalKind::Kind datepart_kind_,
         std::optional<Date32RoundingNarrowing> date32_narrowing_)
-        : to_start_of_interval(to_start_of_interval_), datepart_kind(datepart_kind_), date32_narrowing(date32_narrowing_) {}
+        : name(name_)
+        , to_start_of_interval(to_start_of_interval_)
+        , datepart_kind(datepart_kind_)
+        , date32_narrowing(date32_narrowing_)
+    {
+    }
 
     [[nodiscard]] String getName() const override { return name; }
 
@@ -89,6 +93,8 @@ public:
     }
 
 private:
+    /// `dateTrunc` or `__dateTruncISOWeek`, see `FunctionDateTruncOverloadResolver`.
+    const char * name;
     FunctionOverloadResolverPtr to_start_of_interval;
     IntervalKind::Kind datepart_kind;
     std::optional<Date32RoundingNarrowing> date32_narrowing;
@@ -100,18 +106,31 @@ class FunctionDateTruncOverloadResolver final : public IFunctionOverloadResolver
 public:
     static constexpr auto name = "dateTrunc";
 
-    explicit FunctionDateTruncOverloadResolver(ContextPtr context)
+    /// `dateTrunc` with weeks that start on Monday, as in Trino and LogsQL, regardless of `week_functions_starting_day`. Their
+    /// translations to ClickHouse use it, see `TrinoFunctionMapper.cpp` and `LogsQLPipes.cpp`.
+    static constexpr auto iso_week_name = "__dateTruncISOWeek";
+
+    FunctionDateTruncOverloadResolver(ContextPtr context, const char * name_, UInt8 first_weekday_)
+        : function_name(name_)
         /// `dateTrunc` has its own result type, and its results must not depend on `to_start_of_interval_preserves_argument_type`,
         /// which also changes how `toStartOfInterval` clamps values near the epoch.
-        : to_start_of_interval(createLegacyToStartOfIntervalOverloadResolver(context))
+        , to_start_of_interval(createLegacyToStartOfIntervalOverloadResolver(context, first_weekday_))
         , function_date_trunc_return_type_behavior(context->getSettingsRef()[Setting::function_date_trunc_return_type_behavior])
-        , first_weekday(WeekFunctionsSettings(context).firstWeekday(1))
+        , first_weekday(first_weekday_)
     {
     }
 
-    static FunctionOverloadResolverPtr create(ContextPtr context) { return std::make_unique<FunctionDateTruncOverloadResolver>(context); }
+    static FunctionOverloadResolverPtr create(ContextPtr context)
+    {
+        return std::make_unique<FunctionDateTruncOverloadResolver>(context, name, WeekFunctionsSettings(context).firstWeekday(1));
+    }
 
-    String getName() const override { return name; }
+    static FunctionOverloadResolverPtr createISOWeek(ContextPtr context)
+    {
+        return std::make_unique<FunctionDateTruncOverloadResolver>(context, iso_week_name, /* first_weekday_ = */ 1);
+    }
+
+    String getName() const override { return function_name; }
 
     bool isVariadic() const override { return true; }
     size_t getNumberOfArguments() const override { return 0; }
@@ -266,7 +285,7 @@ public:
         if (args.size() >= 2 && isDate32(removeLowCardinalityAndNullable(args[1].type)))
             date32_narrowing = describeDate32RoundingNarrowing(return_type, datepart_kind, 1, first_weekday);
 
-        auto function = std::make_shared<FunctionDateTrunc>(to_start_of_interval, datepart_kind, date32_narrowing);
+        auto function = std::make_shared<FunctionDateTrunc>(function_name, to_start_of_interval, datepart_kind, date32_narrowing);
 
         DataTypes data_types(arguments.size());
         for (size_t i = 0; i < arguments.size(); ++i)
@@ -276,6 +295,7 @@ public:
     }
 
 private:
+    const char * function_name;
     FunctionOverloadResolverPtr to_start_of_interval;
     UInt64 function_date_trunc_return_type_behavior;
     UInt8 first_weekday;
@@ -339,6 +359,11 @@ SELECT now(), dateTrunc('hour', now(), 'Asia/Istanbul');
 
     /// Compatibility alias.
     factory.registerAlias("DATE_TRUNC", "dateTrunc", FunctionFactory::Case::Insensitive);
+
+    factory.registerFunction(
+        FunctionDateTruncOverloadResolver::iso_week_name,
+        &FunctionDateTruncOverloadResolver::createISOWeek,
+        FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
 }
 
 }

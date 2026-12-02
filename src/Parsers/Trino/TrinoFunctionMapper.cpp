@@ -715,32 +715,22 @@ const std::unordered_map<String, Rewriter> & getRewriters()
         }},
         {"day_of_week", day_of_week},
         {"dow", day_of_week},
-        {"date_trunc", [](ASTPtr & node, ASTFunction &, ASTs & arguments)
+        {"date_trunc", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
         {
-            /// Trino `date_trunc('week', x)` starts weeks on Monday. `dateTrunc` starts them on the day of
-            /// `week_functions_starting_day` and has no `mode`, so the week is computed with `toMonday`, cast to the
-            /// type `dateTrunc` returns for `x`: the same for `month` as for `week`, and independent of the setting.
-            /// The time zone argument of the native `dateTrunc` is passed to both. The other units, and calls that
-            /// `dateTrunc` rejects, resolve to `dateTrunc` unchanged.
-            if (arguments.size() != 2 && arguments.size() != 3)
+            /// Trino `date_trunc('week', x)` starts weeks on Monday, while `dateTrunc` starts them on the day of
+            /// `week_functions_starting_day`. Such calls go to `__dateTruncISOWeek`, which is `dateTrunc` with weeks
+            /// that always start on Monday, and so do calls with a unit that is not a literal: a constant expression or a
+            /// query parameter is resolved only by the analyzer, and it can be `week` too. A literal unit other than
+            /// `week`, parsed as `dateTrunc` parses it, keeps the native `dateTrunc`, with the same results.
+            if (arguments.empty())
                 return;
-            const auto * unit = arguments[0]->as<ASTLiteral>();
-            if (!unit || unit->value.getType() != Field::Types::String)
-                return;
-            IntervalKind kind;
-            if (!IntervalKind::tryParseString(Poco::toLower(unit->value.safeGet<String>()), kind) || kind != IntervalKind::Kind::Week)
-                return;
-            ASTs to_monday_arguments{arguments[1]};
-            ASTs date_trunc_arguments{make_intrusive<ASTLiteral>(String("month")), arguments[1]->clone()};
-            if (arguments.size() == 3)
+            if (const auto * unit = arguments[0]->as<ASTLiteral>(); unit && unit->value.getType() == Field::Types::String)
             {
-                to_monday_arguments.push_back(arguments[2]);
-                date_trunc_arguments.push_back(arguments[2]->clone());
+                IntervalKind kind;
+                if (!IntervalKind::tryParseString(Poco::toLower(unit->value.safeGet<String>()), kind) || kind != IntervalKind::Kind::Week)
+                    return;
             }
-            node = makeFunctionWithArguments(
-                "CAST",
-                {makeFunctionWithArguments("toMonday", std::move(to_monday_arguments)),
-                 makeFunctionWithArguments("toTypeName", {makeFunctionWithArguments("dateTrunc", std::move(date_trunc_arguments))})});
+            function.name = "__dateTruncISOWeek";
         }},
         {"timezone", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
         {

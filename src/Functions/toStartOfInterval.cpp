@@ -756,14 +756,18 @@ public:
     static FunctionOverloadResolverPtr create(ContextPtr context_) { return std::make_unique<FunctionToStartOfIntervalOverloadResolver>(context_); }
 
     explicit FunctionToStartOfIntervalOverloadResolver(ContextPtr context_)
-        : FunctionToStartOfIntervalOverloadResolver(context_, context_->getSettingsRef()[Setting::to_start_of_interval_preserves_argument_type])
+        : FunctionToStartOfIntervalOverloadResolver(
+              context_,
+              context_->getSettingsRef()[Setting::to_start_of_interval_preserves_argument_type],
+              WeekFunctionsSettings(context_).firstWeekday(1))
     {
     }
 
-    FunctionToStartOfIntervalOverloadResolver(ContextPtr context_, bool preserve_argument_type_)
-        : enable_extended_results_for_datetime_functions(context_->getSettingsRef()[Setting::enable_extended_results_for_datetime_functions])
+    FunctionToStartOfIntervalOverloadResolver(ContextPtr context_, bool preserve_argument_type_, UInt8 first_weekday_)
+        : enable_extended_results_for_datetime_functions(
+              context_->getSettingsRef()[Setting::enable_extended_results_for_datetime_functions])
         , preserve_argument_type(preserve_argument_type_)
-        , first_weekday(WeekFunctionsSettings(context_).firstWeekday(1))
+        , first_weekday(first_weekday_)
     {
     }
 
@@ -1030,9 +1034,9 @@ private:
 
 }
 
-FunctionOverloadResolverPtr createLegacyToStartOfIntervalOverloadResolver(ContextPtr context)
+FunctionOverloadResolverPtr createLegacyToStartOfIntervalOverloadResolver(ContextPtr context, UInt8 first_weekday)
 {
-    return std::make_unique<FunctionToStartOfIntervalOverloadResolver>(context, /* preserve_argument_type_ = */ false);
+    return std::make_unique<FunctionToStartOfIntervalOverloadResolver>(context, /* preserve_argument_type_ = */ false, first_weekday);
 }
 
 std::optional<Date32RoundingNarrowing> describeDate32RoundingNarrowing(
