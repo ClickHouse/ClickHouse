@@ -498,7 +498,11 @@ std::optional<size_t> MongoQueryKeyNameExtractor::findPosition(const char * begi
       * `limit` or to be a dotted path that ends in one, so `db.t.find({}).sort({"profile.limit": 1})`
       * holds the text `.limit` inside an argument while asking for no limit at all. A string literal
       * is skipped for the same reason.
+      *
+      * A suffix that is called again replaces the value of the earlier call, the way the options of
+      * a Mongo cursor do, so `.limit(1).limit(2)` limits to two: the last call is the one taken.
       */
+    std::optional<size_t> last;
     size_t depth = 0;
     for (size_t i = 0; i + pattern.size() < size_str; ++i)
     {
@@ -516,7 +520,7 @@ std::optional<size_t> MongoQueryKeyNameExtractor::findPosition(const char * begi
             }
             /// An unterminated literal ends the search: the text that follows it is inside it.
             if (i >= size_str)
-                return std::nullopt;
+                return last;
             continue;
         }
 
@@ -529,7 +533,7 @@ std::optional<size_t> MongoQueryKeyNameExtractor::findPosition(const char * begi
         if (c == ')' || c == ']' || c == '}')
         {
             if (depth == 0)
-                return std::nullopt;
+                return last;
             --depth;
             continue;
         }
@@ -552,10 +556,11 @@ std::optional<size_t> MongoQueryKeyNameExtractor::findPosition(const char * begi
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect query : after {} should be (", pattern);
             }
-            return i + pattern.size() + 1;
+            last = i + pattern.size() + 1;
+            i += pattern.size() - 1;
         }
     }
-    return std::nullopt;
+    return last;
 }
 
 std::optional<Int64> MongoQueryKeyNameExtractor::extractInt(const char * begin, const char * end)

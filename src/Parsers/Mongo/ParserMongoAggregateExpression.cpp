@@ -1572,8 +1572,49 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         auto mapped = makeASTFunction(
             name == "$map" ? "arrayMap" : "arrayFilter", makeLambda(variableIdentifier(variable), std::move(body)), std::move(input));
         if (auto limit_it = argument.FindMember("limit"); limit_it != argument.MemberEnd() && name == "$filter")
-            return makeASTFunction(
-                "arraySlice", std::move(mapped), makeLiteral(Field(UInt64(1))), parseMongoAggregateExpression(limit_it->value));
+        {
+            /** Mongo takes a positive whole number as the limit, or `null` for none. It is checked
+              * rather than passed on as it is: `arraySlice` reads a negative length as the number of
+              * elements to drop from the end, and a zero one as an empty slice, so either would
+              * answer a truncated array instead of an error.
+              */
+            const auto & limit = limit_it->value;
+            if (limit.IsNull())
+                return mapped;
+            if (limit.IsNumber())
+            {
+                const double value = limit.GetDouble();
+                if (!(value >= 1) || value != std::floor(value))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'limit' of '$filter' must be a positive whole number or null");
+                return makeASTFunction("arraySlice", std::move(mapped), makeLiteral(Field(UInt64(1))), parseMongoAggregateExpression(limit));
+            }
+            if (limit.IsBool() || limit.IsString() || limit.IsArray())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'limit' of '$filter' must be a positive whole number or null");
+
+            /** A computed limit is checked when it is evaluated, and a `null` one is no limit, as
+              * before. The check reads the value through the parameter of a lambda applied to it,
+              * so the expression of the limit is not copied into the check: copies would grow a
+              * nested `$filter` exponentially.
+              */
+            auto element = [] { return make_intrusive<ASTIdentifier>(ELEMENT_PARAMETER); };
+            auto is_invalid = makeASTFunction(
+                "ifNull",
+                makeASTFunction(
+                    "or",
+                    makeASTFunction("less", element(), makeLiteral(Field(UInt64(1)))),
+                    makeASTFunction("notEquals", element(), makeASTFunction("floor", element()))),
+                makeLiteral(Field(UInt64(0))));
+            auto is_valid = makeASTFunction(
+                "equals",
+                makeASTFunction(
+                    "throwIf", std::move(is_invalid), makeLiteral(Field(String("The 'limit' of '$filter' must be a positive whole number or null")))),
+                makeLiteral(Field(UInt64(0))));
+            auto checked = makeASTFunction(
+                "arrayFirst",
+                makeLambda(ELEMENT_PARAMETER, std::move(is_valid)),
+                makeASTFunction("array", parseMongoAggregateExpression(limit)));
+            return makeASTFunction("arraySlice", std::move(mapped), makeLiteral(Field(UInt64(1))), std::move(checked));
+        }
         return mapped;
     }
 
