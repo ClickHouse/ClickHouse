@@ -28,6 +28,11 @@ ${CLICKHOUSE_CLIENT} --user "$user" -q "CREATE DICTIONARY $db.created (id UInt64
 ${CLICKHOUSE_CLIENT} --user "$user" -q "RESTORE TABLE $db.dict AS $db.restored FROM $backup FORMAT Null" 2>&1 | grep -o -m1 "ACCESS_DENIED"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.dictionaries WHERE database = '$db' AND name IN ('created', 'restored')"
 
+# A source replaced by `NULL` uses no collection.
+${CLICKHOUSE_CLIENT} --user "$user" -q "RESTORE TABLE $db.dict AS $db.null_source FROM $backup SETTINGS restore_replace_external_dictionary_source_to_null = 1, allow_different_table_def = 1 FORMAT Null"
+${CLICKHOUSE_CLIENT} -q "SELECT create_table_query LIKE '%SOURCE(NULL())%' FROM system.tables WHERE database = '$db' AND name = 'null_source'"
+${CLICKHOUSE_CLIENT} -q "DROP DICTIONARY IF EXISTS $db.null_source"
+
 ${CLICKHOUSE_CLIENT} -q "GRANT NAMED COLLECTION ON $collection TO $user"
 ${CLICKHOUSE_CLIENT} --user "$user" -q "RESTORE TABLE $db.dict AS $db.restored FROM $backup FORMAT Null"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.dictionaries WHERE database = '$db' AND name = 'restored'"

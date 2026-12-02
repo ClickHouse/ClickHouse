@@ -29,7 +29,9 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/ProcessList.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTDictionary.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
@@ -45,6 +47,7 @@
 
 #include <boost/algorithm/string/join.hpp>
 #include <boost/range/adaptor/map.hpp>
+#include <Poco/String.h>
 
 #include <filesystem>
 #include <future>
@@ -70,6 +73,7 @@ namespace Setting
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
     extern const SettingsBool restore_replace_external_table_functions_to_null;
+    extern const SettingsBool restore_replace_external_dictionary_source_to_null;
 }
 
 namespace ServerSetting
@@ -136,6 +140,7 @@ namespace
 
     constexpr auto REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING = "restore_replace_external_engines_to_null";
     constexpr auto REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING = "restore_replace_external_table_functions_to_null";
+    constexpr auto REPLACE_EXTERNAL_DICTIONARY_SOURCE_TO_NULL_SETTING = "restore_replace_external_dictionary_source_to_null";
 
     /// Engine name if the database is skipped by the restore, so neither it nor any table under it
     /// is created; empty otherwise.
@@ -532,9 +537,16 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 if (create.is_dictionary)
                 {
                     flags |= AccessType::CREATE_DICTIONARY;
-                    /// The dictionary is created internally and loaded with the global context, as for `CREATE`.
-                    if (auto collection_name = InterpreterCreateQuery::getNamedCollectionOfDictionarySource(create))
-                        required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
+                    /// The dictionary is created internally and loaded with the global context, as for `CREATE`. A source
+                    /// that `setEngine` replaces by `NULL` uses no collection; a `clickhouse` one is kept if it is local.
+                    const bool source_replaced_to_null = context->getSettingsRef()[Setting::restore_replace_external_dictionary_source_to_null]
+                        && (mode != Mode::CHECK_ACCESS_ONLY
+                            || restore_settings.core_settings.tryGet(REPLACE_EXTERNAL_DICTIONARY_SOURCE_TO_NULL_SETTING) != nullptr)
+                        && create.dictionary && create.dictionary->source
+                        && Poco::toLower(create.dictionary->source->name) != "clickhouse";
+                    if (!source_replaced_to_null)
+                        if (auto collection_name = InterpreterCreateQuery::getNamedCollectionOfDictionarySource(create))
+                            required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
                 }
                 else if (create.is_ordinary_view || create.is_materialized_view)
                     flags |= AccessType::CREATE_VIEW;
