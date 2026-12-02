@@ -741,8 +741,9 @@ def test_named_collection(started_cluster):
 
 def test_mysql_lookup_keys_with_no_backslash_escapes(started_cluster):
     # ClickHouse writes the keys of a lookup with backslash escapes. With `NO_BACKSLASH_ESCAPES` on the MySQL server a backslash
-    # is a plain character, so a quote in a key would end its literal; the connection turns the mode off for its session.
-    # A silent reconnect of the driver runs the same statement as its init command; that path is not exercised here.
+    # is a plain character, so a quote in a key would end its literal; the init command of the connection turns the mode off
+    # in every session. The dictionary connects while the mode is off, then its session is killed with the mode on, so the
+    # lookups run in a session opened by a reconnect, which runs the init command also when the first session was clean.
     mysql_conn = create_mysql_conn(
         "root", mysql_pass, started_cluster.mysql8_ip, started_cluster.mysql8_port
     )
@@ -759,22 +760,8 @@ def test_mysql_lookup_keys_with_no_backslash_escapes(started_cluster):
     with mysql_conn.cursor() as cursor:
         cursor.execute("SELECT @@GLOBAL.sql_mode")
         sql_mode = cursor.fetchone()[0]
-    execute_mysql_query(
-        mysql_conn,
-        f"SET GLOBAL sql_mode = '{sql_mode},NO_BACKSLASH_ESCAPES'"
-        if sql_mode
-        else "SET GLOBAL sql_mode = 'NO_BACKSLASH_ESCAPES'",
-    )
+    assert "NO_BACKSLASH_ESCAPES" not in sql_mode
     try:
-        # A new session gets the mode, so the lookups below run against it.
-        check_conn = create_mysql_conn(
-            "root", mysql_pass, started_cluster.mysql8_ip, started_cluster.mysql8_port
-        )
-        with check_conn.cursor() as cursor:
-            cursor.execute("SELECT @@SESSION.sql_mode")
-            assert "NO_BACKSLASH_ESCAPES" in cursor.fetchone()[0]
-        check_conn.close()
-
         node1.query(
             f"""
             CREATE DICTIONARY default.no_backslash_escapes_dict (k String, v String DEFAULT 'missing')
@@ -785,6 +772,39 @@ def test_mysql_lookup_keys_with_no_backslash_escapes(started_cluster):
             LAYOUT(COMPLEX_KEY_DIRECT())
             """
         )
+        # The pooled connection of the dictionary is opened while the mode is off.
+        assert (
+            node1.query(
+                "SELECT dictGet('default.no_backslash_escapes_dict', 'v', tuple('other'))"
+            ).strip()
+            == "other"
+        )
+
+        execute_mysql_query(
+            mysql_conn,
+            f"SET GLOBAL sql_mode = '{sql_mode},NO_BACKSLASH_ESCAPES'"
+            if sql_mode
+            else "SET GLOBAL sql_mode = 'NO_BACKSLASH_ESCAPES'",
+        )
+        # A new session gets the mode, so the lookups below run against it.
+        check_conn = create_mysql_conn(
+            "root", mysql_pass, started_cluster.mysql8_ip, started_cluster.mysql8_port
+        )
+        with check_conn.cursor() as cursor:
+            cursor.execute("SELECT @@SESSION.sql_mode")
+            assert "NO_BACKSLASH_ESCAPES" in cursor.fetchone()[0]
+        check_conn.close()
+
+        # Drop the session of the dictionary, so its next lookup reconnects into a session that gets the mode.
+        with mysql_conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT id FROM information_schema.processlist WHERE db = 'no_backslash_escapes' AND id <> CONNECTION_ID()"
+            )
+            session_ids = [row[0] for row in cursor.fetchall()]
+        assert session_ids
+        for session_id in session_ids:
+            execute_mysql_query(mysql_conn, f"KILL {session_id}")
+
         # In the mode, `'O\'Brien'` is the string `O\` followed by `Brien'`, a syntax error.
         assert (
             node1.query(
