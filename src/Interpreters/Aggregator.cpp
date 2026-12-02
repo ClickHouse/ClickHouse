@@ -38,6 +38,7 @@
 #include <IO/Operators.h>
 #include <Interpreters/AggregationUtils.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/AggregatorExecuteImpl.h>
 #include <Interpreters/AggregatorMergeImpl.h>
@@ -103,6 +104,7 @@ namespace ErrorCodes
     extern const int TOO_MANY_ROWS;
     extern const int EMPTY_DATA_PASSED;
     extern const int CANNOT_MERGE_DIFFERENT_AGGREGATED_DATA_VARIANTS;
+    extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
 }
 
@@ -436,6 +438,7 @@ Aggregator::Params::Params(
     UInt64 adaptive_aggregator_freeze_threshold_,
     UInt64 adaptive_aggregator_freeze_threshold_bytes_,
     bool adaptive_aggregator_disable_thaw_,
+    bool adaptive_aggregator_combine_arg_min_max_,
     bool use_aggregation_memory_tracker_)
     : keys(keys_)
     , keys_size(keys.size())
@@ -464,6 +467,7 @@ Aggregator::Params::Params(
     , adaptive_aggregator_freeze_threshold(adaptive_aggregator_freeze_threshold_)
     , adaptive_aggregator_freeze_threshold_bytes(adaptive_aggregator_freeze_threshold_bytes_)
     , adaptive_aggregator_disable_thaw(adaptive_aggregator_disable_thaw_)
+    , adaptive_aggregator_combine_arg_min_max(adaptive_aggregator_combine_arg_min_max_)
     , use_aggregation_memory_tracker(use_aggregation_memory_tracker_)
     , enable_producing_buckets_out_of_order_in_aggregation(enable_producing_buckets_out_of_order_in_aggregation_)
     , enable_parallel_single_level_merge(enable_parallel_single_level_merge_)
@@ -981,7 +985,17 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
 
     if (params.enable_adaptive_aggregator && params.aggregates_size)
     {
-        adaptive_argument_layout = AdaptiveArgumentLayout::build(header_, keys_positions, aggregates_positions);
+        if (params.adaptive_aggregator_combine_arg_min_max)
+            adaptive_row_selection = adaptiveRowSelectionOf(params.aggregates);
+        /// A row selection under the bucket top-K counts rows, because its rank is then a `count` of rows:
+        /// the other ranks, `uniqExact`, `uniqExactIf` and `count` of a `Nullable` argument, depend on every
+        /// row. The count bins and the count-first units add the rows that each record carries.
+        chassert(!adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows());
+        adaptive_argument_layout = AdaptiveArgumentLayout::build(
+            header_,
+            keys_positions,
+            aggregates_positions,
+            /*with_multiplicity=*/adaptive_row_selection && adaptive_row_selection->countsRows());
         /// Distinct tuples of the arguments describe one set-valued aggregate. Multiple independent sets
         /// can have different reduction factors, so they cannot share this estimate. The fixed states of
         /// the other aggregates are covered by the per-key state cost.
@@ -1191,14 +1205,15 @@ void Aggregator::executeImpl(
     AggregateFunctionInstruction * aggregate_instructions,
     bool no_more_keys,
     bool all_keys_are_const,
-    AggregateDataPtr overflow_row) const
+    AggregateDataPtr overflow_row,
+    AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
     /// A two-level variant keeps the whole-block state, which serves any rows: the in-order path reaches one only
     /// through a size hint, which does not justify a second copy of its aggregation loops.
     #define M(NAME, IS_TWO_LEVEL) \
         else if (result.type == AggregatedDataVariants::Type::NAME) \
             executeImpl<for_sub_range && !(IS_TWO_LEVEL)>(*result.NAME, result.aggregates_pool, row_begin, row_end, key_columns, aggregate_instructions, \
-                        result.consecutive_keys_cache_stats, no_more_keys, all_keys_are_const, overflow_row);
+                        result.consecutive_keys_cache_stats, no_more_keys, all_keys_are_const, overflow_row, distinct_key_counter);
 
     if (false) {} // NOLINT
     APPLY_FOR_AGGREGATED_VARIANTS(M)
@@ -1258,13 +1273,14 @@ size_t Aggregator::executeImplUntilAdaptiveFreeze(
     size_t row_begin,
     size_t row_end,
     ColumnRawPtrs & key_columns,
-    AggregateFunctionInstruction * aggregate_instructions) const
+    AggregateFunctionInstruction * aggregate_instructions,
+    AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
     #define M(NAME) \
         else if (result.type == AggregatedDataVariants::Type::NAME) \
             return executeImplUntilAdaptiveFreezeImpl( \
                 *result.NAME, result.consecutive_keys_cache_stats, result.aggregates_pool, \
-                row_begin, row_end, key_columns, aggregate_instructions);
+                row_begin, row_end, key_columns, aggregate_instructions, distinct_key_counter);
 
     if (false) {} // NOLINT
     APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
@@ -1833,8 +1849,8 @@ bool Aggregator::executeOnBlock(Columns columns,
         /// handles it. The admission gate rules out the dropping overflow modes and the
         /// overflow row, so `no_more_keys` can never become true, which is what entitles the
         /// slices to pass `no_more_keys = false` and no overflow destination.
-        const size_t split
-            = executeImplUntilAdaptiveFreeze(result, row_begin, row_end, key_columns, aggregate_functions_instructions.data());
+        const size_t split = executeImplUntilAdaptiveFreeze(
+            result, row_begin, row_end, key_columns, aggregate_functions_instructions.data(), adaptive->distinct_key_counter.get());
         if (split < row_end)
         {
             std::optional<MemoryTrackerSwitcher> scope;
@@ -1856,10 +1872,17 @@ bool Aggregator::executeOnBlock(Columns columns,
     {
         /// This is where data is written that does not fit in `max_rows_to_group_by` with `group_by_overflow_mode = any`.
         AggregateDataPtr overflow_row_ptr = params.overflow_row ? result.without_key : nullptr;
-        executeImpl(result, row_begin, row_end, key_columns, aggregate_functions_instructions.data(), no_more_keys, all_keys_are_const, overflow_row_ptr);
+        executeImpl(
+            result, row_begin, row_end, key_columns, aggregate_functions_instructions.data(), no_more_keys, all_keys_are_const,
+            overflow_row_ptr, adaptive ? adaptive->distinct_key_counter.get() : nullptr);
     }
 
     size_t result_size = result.sizeWithoutOverflowRow();
+
+    /// The check runs before the producer advances, so the block in which it thaws is checked too, and a
+    /// producer over the limit throws before it writes its staged records to disk.
+    if (adaptive && adaptive->distinct_key_counter)
+        checkEstimatedGroupLimit(*adaptive->distinct_key_counter);
     Int64 current_memory_usage = getCurrentQueryMemoryUsage();
     const bool over_external_threshold = params.max_bytes_before_external_group_by
         && current_memory_usage > static_cast<Int64>(params.max_bytes_before_external_group_by);
@@ -2304,6 +2327,22 @@ bool Aggregator::checkLimits(size_t result_size, bool & no_more_keys) const
     return true;
 }
 
+
+void Aggregator::checkEstimatedGroupLimit(const AdaptiveDistinctKeyCounter & counter) const
+{
+    /// The gate admits a `max_rows_to_group_by` only in throw mode, and a producer has a counter only under
+    /// the limit.
+    chassert(params.group_by_overflow_mode == OverflowMode::THROW);
+
+    /// An excess within the error margin of the estimate is left to the exact count of the merge.
+    const UInt64 keys = counter.getCount();
+    const UInt64 limit = params.max_rows_to_group_by;
+    if (keys <= limit || keys - limit <= counter.getErrorMargin())
+        return;
+
+    ProfileEvents::increment(ProfileEvents::OverflowThrow);
+    throw Exception(ErrorCodes::TOO_MANY_ROWS, "Limit for rows to GROUP BY exceeded: has about {} rows, maximum: {}", keys, limit);
+}
 
 void Aggregator::checkMergedGroupLimit(std::atomic<size_t> & merged_groups, size_t bucket_groups) const
 {
@@ -2883,9 +2922,8 @@ void Aggregator::mergeDeferredLargeStates(DeferredMerges & deferred, Arena * are
                 for (size_t j = group_begin; j < group_end; ++j)
                     places.push_back(pairs.src_places[order[j]]);
 
-                /// No `parallelizeMergePrepare` here: it converts every single-level source to two-level, which
-                /// is expensive for the many small per-thread states of a group. `parallelizeMergeMulti` merges
-                /// single-level sources without converting them.
+                /// No `parallelizeMergePrepare` here: on a busy pool `parallelizeMergeMulti` merges a single-level destination
+                /// source by source, which converting the destination would bypass.
                 aggregate_functions[i]->parallelizeMergeMulti(places, *thread_pool, is_cancelled, arena);
 
                 if (destroy_sources)
@@ -3182,13 +3220,12 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
             const size_t threads = std::min({params.max_threads, variants_to_convert.size(), max_parallel_two_level_conversions});
             /// Reserve the tracking slots before scheduling: otherwise `enqueueAndKeepTrack` could throw after the pool
             /// has accepted a job, and nothing would wait for that job while it uses `converter` by reference.
-            runner.reserve(threads);
+            runner.reserve(threads - 1);
             try
             {
-                /// Passing converter as a reference is fine: `runner` waits for all tasks before
-                /// this scope (and the captured state) is destroyed.
-                for (size_t i = 0; i < threads; ++i)
-                    runner.enqueueAndKeepTrack([&converter]() { converter(); }, Priority{});
+                for (size_t i = 0; i < threads - 1; ++i)
+                    runner.enqueueAndKeepTrack(converter, Priority{});
+                converter();
             }
             catch (...) // Ok: wait for parallel tasks to finish before rethrowing
             {
@@ -3196,7 +3233,7 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
                 /// A failure to schedule must not leave some variants unconverted.
                 throw;
             }
-            runner.waitForAllToFinishAndRethrowFirstError();
+            runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
         }
         else
         {
@@ -3287,7 +3324,12 @@ void NO_INLINE Aggregator::mergeWithoutKeyStreamsImpl(
                 aggregate_functions[i]->parallelizeMergePrepare(data_vec, *thread_pool, is_cancelled);
             }
 
-            if (aggregate_functions[i]->isAbleToParallelizeMerge())
+            if (aggregate_functions[i]->isAbleToParallelizeMerge() && aggregate_functions[i]->isParallelizeMergePrepareNeeded())
+            {
+                AggregateDataPtrs places{res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row]};
+                aggregate_functions[i]->parallelizeMergeMulti(places, *thread_pool, is_cancelled, result.aggregates_pool);
+            }
+            else if (aggregate_functions[i]->isAbleToParallelizeMerge())
                 aggregate_functions[i]->merge(
                     res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row], *thread_pool, is_cancelled, result.aggregates_pool);
             else
@@ -3490,11 +3532,12 @@ void Aggregator::mergeBlocks(BucketToChunks bucket_to_chunks, AggregatedDataVari
                 CurrentMetrics::AggregatorThreads,
                 CurrentMetrics::AggregatorThreadsActive,
                 CurrentMetrics::AggregatorThreadsScheduled,
-                params.max_threads);
+                params.max_threads - 1);
             ThreadPoolCallbackRunnerLocal<void> runner(merge_bucket_pool, ThreadName::AGGREGATOR_POOL);
+            runner.reserve(params.max_threads - 1);
             try
             {
-                for (size_t i = 0; i < params.max_threads; ++i)
+                for (size_t i = 0; i < params.max_threads - 1; ++i)
                 {
                     result.aggregates_pools.push_back(std::make_shared<Arena>());
                     Arena * aggregates_pool = result.aggregates_pools.back().get();
@@ -3502,6 +3545,8 @@ void Aggregator::mergeBlocks(BucketToChunks bucket_to_chunks, AggregatedDataVari
                     /// This is fine as runner has a narrower scope than those references and its destructor will be called first
                     runner.enqueueAndKeepTrack([&merge_bucket, aggregates_pool]() { merge_bucket(aggregates_pool); });
                 }
+                result.aggregates_pools.push_back(std::make_shared<Arena>());
+                merge_bucket(result.aggregates_pools.back().get());
             }
             catch (...)
             {
