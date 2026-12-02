@@ -123,8 +123,7 @@ void DeltaLakeSink::consume(Chunk & chunk)
 
 void DeltaLakeSink::onFinish()
 {
-    /// A commit with an empty file list is not a no-op: it still appends a version holding only `commitInfo`.
-    if (isCancelled() || data_files.empty())
+    if (isCancelled())
         return;
 
     std::vector<DeltaLake::WriteTransaction::CommitFile> files;

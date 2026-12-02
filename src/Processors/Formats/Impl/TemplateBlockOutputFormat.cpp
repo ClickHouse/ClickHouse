@@ -146,8 +146,7 @@ void TemplateBlockOutputFormat::finalizeImpl()
     {
         auto type = std::make_shared<DataTypeUInt64>();
         ColumnWithTypeAndName col(type->createColumnConst(1, row_count), type, String("tmp"));
-        const auto part = static_cast<ResultsetPart>(*format.format_idx_to_column_idx[i]);
-        switch (part)
+        switch (static_cast<ResultsetPart>(*format.format_idx_to_column_idx[i]))
         {
             case ResultsetPart::Totals:
                 if (!statistics.totals || !statistics.totals.hasRows())
@@ -155,16 +154,15 @@ void TemplateBlockOutputFormat::finalizeImpl()
                 writeRow(statistics.totals, 0);
                 break;
             case ResultsetPart::ExtremesMin:
-            case ResultsetPart::ExtremesMax:
-            {
-                /// Extremes are two rows: the minimums and the maximums. The chunk is not produced by this format
-                /// (a client gets it from the server as is), and it can have columns without having both rows,
-                /// so check the number of rows before reading one of them.
-                if (statistics.extremes.getNumRows() != 2)
+                if (!statistics.extremes)
                     format.throwInvalidFormat("Cannot print extremes for this request", i);
-                writeRow(statistics.extremes, part == ResultsetPart::ExtremesMin ? 0 : 1);
+                writeRow(statistics.extremes, 0);
                 break;
-            }
+            case ResultsetPart::ExtremesMax:
+                if (!statistics.extremes)
+                    format.throwInvalidFormat("Cannot print extremes for this request", i);
+                writeRow(statistics.extremes, 1);
+                break;
             case ResultsetPart::Rows:
                 writeValue<size_t, DataTypeUInt64>(row_count, format.escaping_rules[i]);
                 break;

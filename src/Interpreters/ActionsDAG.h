@@ -469,7 +469,6 @@ public:
     /// @param ignore_constant_values - Do not check that constants are same. Use value from result_header.
     /// @param add_cast_columns - Create new columns with converted values instead of replacing original.
     /// @param new_names - Output parameter for new column names when add_cast_columns is used.
-    /// @param nulls_from_source_only - Indexed by result column, marks the casts whose Nullable result must hold only the source NULLs.
     static ActionsDAG makeConvertingActions(
         const ColumnsWithTypeAndName & source,
         const ColumnsWithTypeAndName & result,
@@ -479,8 +478,7 @@ public:
         bool add_cast_columns = false,
         NameToNameMap * new_names = nullptr,
         NameSet * columns_contain_compiled_function = nullptr,
-        bool materialize_constants=true,
-        const std::vector<bool> * nulls_from_source_only = nullptr);
+        bool materialize_constants=true);
     /// Create expression which add const column and then materialize it.
     static ActionsDAG makeAddingColumnActions(ColumnConstPtr column, DataTypePtr type, std::string name);
     static ActionsDAG makeAddingConstantColumnActions(const std::string & name, const DataTypePtr & type, const Field & value);
@@ -610,9 +608,6 @@ public:
       * @param equivalent_right_stream_column_to_left_stream_column - equivalent right stream column name to left stream column map.
       * @param cross_type_equivalent_columns - the equivalent columns whose replacement is a cast of the opposite side's
       * key rather than a rename of an equal-typed column.
-      * @param equivalent_expression_nodes - a JOIN key can be an expression that this DAG computes again, so no input
-      * has its name. The map key is a node of this DAG that computes such a JOIN key. The map value is the name
-      * that the JOIN key has in the two maps above, which go by name.
       * @param keep_runtime_filters_out_of_left_stream - the left stream is only matched against (RIGHT OUTER or ANTI join).
       * @param keep_runtime_filters_out_of_right_stream - the right stream is only matched against (LEFT OUTER or ANTI join).
       * @param filter_is_always_false - no row passes the filter, and a side whose emptiness empties the join output receives it.
@@ -628,7 +623,6 @@ public:
         const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
         const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
         const NameSet & cross_type_equivalent_columns,
-        const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
         bool keep_runtime_filters_out_of_left_stream,
         bool keep_runtime_filters_out_of_right_stream,
         bool filter_is_always_false);
@@ -655,11 +649,8 @@ public:
         bool single_output_condition_node = true);
 
     /// Check if `predicate` is a combination of AND functions.
-    /// Returns a list of nodes representing atomic predicates. Right to left.
-    /// An `and` with several parents contributes its atoms once.
+    /// Returns a list of nodes representing atomic predicates.
     static NodeRawConstPtrs extractConjunctionAtoms(const Node * predicate);
-    /// Same, in the written order, the order `and` evaluates them.
-    static NodeRawConstPtrs extractConjunctionAtomsInWrittenOrder(const Node * predicate);
 
     [[nodiscard]] UInt64 getHash() const;
     /// `build_independent` leaves out anything that differs between two builds of the same query -
@@ -694,13 +685,8 @@ public:
      *   - dag: the new actions
      *   - filter_pos: position of filter column in outputs
      *   - remove_filter: whether the filter column should be removed from original DAG after evaluation
-     *
-     * If cloned_nodes_mapping is given, it is filled with a map from every node of the conjunction to its copy in the new actions.
      */
-    static std::optional<ActionsForFilterPushDown> createActionsForConjunction(
-        NodeRawConstPtrs conjunction,
-        const ColumnsWithTypeAndName & all_inputs,
-        UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping = nullptr);
+    static std::optional<ActionsForFilterPushDown> createActionsForConjunction(NodeRawConstPtrs conjunction, const ColumnsWithTypeAndName & all_inputs);
 
 private:
     NodeRawConstPtrs getParents(const Node * target) const;
