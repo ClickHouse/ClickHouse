@@ -56,6 +56,11 @@ INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.samples VALUES ([0, 0]), ([100, 1
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab (id UInt64, vec Array(Float32))
 ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id FORMAT Null;
 RENAME DATABASE {CLICKHOUSE_DATABASE_1:Identifier} TO {CLICKHOUSE_DATABASE_2:Identifier} SETTINGS check_table_dependencies = 0; -- { serverError NOT_IMPLEMENTED }
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab;
+RENAME DATABASE {CLICKHOUSE_DATABASE_1:Identifier} TO {CLICKHOUSE_DATABASE_2:Identifier} SETTINGS check_table_dependencies = 0; -- { serverError NOT_IMPLEMENTED }
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab;
+INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.tab (id, vec) VALUES (1, [0, 0]);
+SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.tab;
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 
 SELECT 'UNDROP';

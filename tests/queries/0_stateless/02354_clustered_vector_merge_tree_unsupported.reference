@@ -6,4 +6,5 @@ Materialized view
 Partitions between tables
 0
 RENAME DATABASE
+1
 UNDROP
