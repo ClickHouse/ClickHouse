@@ -622,6 +622,18 @@ The downside is potentially higher memory usage.
 
 Enable PRQL - an alternative to SQL.
 
+## enable_pulsar {#enable_pulsar}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting to gate the new experimental `Pulsar` table engine."}]}]}/>
+
+Allows creation of tables with the `Pulsar` table engine. Possible values:
+- 0 — the `Pulsar` table engine is disabled.
+- 1 — the `Pulsar` table engine is enabled.
+
 ## enable_quantized_codec {#enable_quantized_codec}
 
 <ExperimentalBadge/>
