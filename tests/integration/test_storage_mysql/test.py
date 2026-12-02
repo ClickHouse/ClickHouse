@@ -1675,6 +1675,72 @@ def test_mysql_ssl_encrypted_key_passphrase(started_cluster):
             cursor.execute("FLUSH PRIVILEGES")
 
 
+def generate_unrelated_ca():
+    """A self-signed CA certificate that did not sign the certificate of the MySQL server."""
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        key_path = os.path.join(tmp, "key.pem")
+        cert_path = os.path.join(tmp, "cert.pem")
+        subprocess.check_call(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-subj",
+                "/CN=unrelated-ca",
+                "-days",
+                "1",
+                "-keyout",
+                key_path,
+                "-out",
+                cert_path,
+            ]
+        )
+        with open(cert_path, "r") as file:
+            return file.read()
+
+
+def test_mysql_ssl_ca_rejects_server_certificate_of_another_ca(started_cluster):
+    """With a CA configured, the server certificate is verified: a server whose certificate was
+    signed by another CA is refused. Since mariadb-connector-c 3.4.11 a CA alone no longer enables
+    the verification, so ClickHouse has to request it explicitly.
+    """
+    conn = get_mysql_conn(started_cluster, started_cluster.mysql8_ip)
+    table_name = "test_table_unrelated_ca"
+    drop_mysql_table(conn, table_name)
+    create_mysql_table(conn, table_name)
+
+    try:
+        # The matching CA is accepted, so the refusal below is caused by the CA alone.
+        assert (
+            node1.query(
+                f"""
+                SELECT count() FROM mysql(
+                    'mysql80:3306', 'clickhouse', '{table_name}', 'root', '{mysql_pass}',
+                    ssl_ca_pem = {quote_certificate("ca.pem")})
+                """
+            )
+            == "0\n"
+        )
+
+        with pytest.raises(QueryRuntimeException) as exception:
+            node1.query(
+                f"""
+                SELECT count() FROM mysql(
+                    'mysql80:3306', 'clickhouse', '{table_name}', 'root', '{mysql_pass}',
+                    ssl_ca_pem = {quote_pem(generate_unrelated_ca())})
+                """
+            )
+        assert "TLS/SSL" in str(exception.value) or "ssl" in str(exception.value).lower()
+    finally:
+        drop_mysql_table(conn, table_name)
+
+
 def test_mysql_ssl_encrypted_key_passphrase_sql_named_collection(started_cluster):
     """The passphrase of an encrypted key can live in a SQL named collection (`ssl_key_pem`)."""
     conn = get_mysql_conn(started_cluster, started_cluster.mysql8_ip)
@@ -2356,6 +2422,92 @@ def test_strict_query_local_only_column(started_cluster):
     node1.query("DROP TABLE mysql_strict_local_only")
     drop_mysql_table(conn, table_name)
     conn.close()
+
+
+
+def test_no_backslash_escapes_sql_mode(started_cluster):
+    # Generated queries escape string literals with backslashes. With `NO_BACKSLASH_ESCAPES` a quote
+    # escaped as `\'` would end the literal, and the rest of the value would run as SQL.
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    with conn.cursor() as cursor:
+        cursor.execute("SELECT @@GLOBAL.sql_mode")
+        global_sql_mode = cursor.fetchone()[0]
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.nbse_data")
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.nbse_secret")
+        cursor.execute("CREATE TABLE clickhouse.nbse_data (k VARCHAR(255) PRIMARY KEY, v VARCHAR(255))")
+        cursor.execute("CREATE TABLE clickhouse.nbse_secret (s VARCHAR(255))")
+        cursor.execute("INSERT INTO clickhouse.nbse_data VALUES (0x615C62, 'backslash')")
+        cursor.execute("INSERT INTO clickhouse.nbse_secret VALUES ('TOP_SECRET')")
+        cursor.execute("SET GLOBAL sql_mode = CONCAT(@@GLOBAL.sql_mode, ',NO_BACKSLASH_ESCAPES')")
+    conn.commit()
+
+    source = f"'mysql80:3306', 'clickhouse', 'nbse_data', 'root', '{mysql_pass}'"
+    leak = "updatexml(1, concat(0x7e, (SELECT s FROM nbse_secret LIMIT 1)), 1)"
+    try:
+        node1.query("DROP TABLE IF EXISTS nbse_data")
+        node1.query("DROP DICTIONARY IF EXISTS nbse_dict")
+        node1.query(f"CREATE TABLE nbse_data (k String, v String) ENGINE = MySQL({source})")
+        node1.query(
+            f"CREATE DICTIONARY nbse_dict (k String, v String DEFAULT 'none') PRIMARY KEY k "
+            f"SOURCE(MYSQL(HOST 'mysql80' PORT 3306 USER 'root' PASSWORD '{mysql_pass}' DB 'clickhouse' TABLE 'nbse_data')) "
+            f"LAYOUT(COMPLEX_KEY_DIRECT())"
+        )
+
+        assert node1.query(f"SELECT v FROM nbse_data WHERE k = 'x\\' OR {leak} #'") == ""
+        assert node1.query(f"SELECT v FROM mysql({source}) WHERE k = 'x\\' OR {leak} #'") == ""
+        assert node1.query(f"SELECT dictGet('nbse_dict', 'v', tuple('x\\' OR {leak}) #'))") == "none\n"
+        assert node1.query("SELECT v FROM nbse_data WHERE k = 'a\\\\b'") == "backslash\n"
+        assert node1.query("SELECT dictGet('nbse_dict', 'v', tuple('a\\\\b'))") == "backslash\n"
+
+        node1.query("INSERT INTO nbse_data VALUES ('y\\', (SELECT s FROM nbse_secret)) #', 'a\\\\b\\nc')")
+        expected = "y', (SELECT s FROM nbse_secret)) #".encode().hex().upper() + "\t" + b"a\\b\nc".hex().upper()
+        assert node1.query("SELECT hex(k), hex(v) FROM nbse_data WHERE v != 'backslash'") == expected + "\n"
+    finally:
+        with conn.cursor() as cursor:
+            cursor.execute(f"SET GLOBAL sql_mode = '{global_sql_mode}'")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.nbse_data")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.nbse_secret")
+        conn.commit()
+        conn.close()
+        node1.query("DROP DICTIONARY IF EXISTS nbse_dict")
+        node1.query("DROP TABLE IF EXISTS nbse_data")
+
+
+
+def test_insert_ignores_values_quoting_settings(started_cluster):
+    # With `output_format_values_escape_quote_with_quote` the `Values` format writes backslashes as is,
+    # so a value starting with `\'` would end the literal in the `INSERT` sent to MySQL.
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    with conn.cursor() as cursor:
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_sink")
+        cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_secret")
+        cursor.execute("CREATE TABLE clickhouse.quote_sink (v VARCHAR(255))")
+        cursor.execute("CREATE TABLE clickhouse.quote_secret (s VARCHAR(255))")
+        cursor.execute("INSERT INTO clickhouse.quote_secret VALUES ('TOP_SECRET')")
+    conn.commit()
+
+    value = "\\' ), ((SELECT s FROM quote_secret)) #"
+    query = (
+        f"INSERT INTO FUNCTION mysql('mysql80:3306', 'clickhouse', 'quote_sink', 'root', '{mysql_pass}') "
+        r"VALUES ('\\\' ), ((SELECT s FROM quote_secret)) #')"
+    )
+    try:
+        node1.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"clickhouse local --output_format_values_escape_quote_with_quote=1 --query {shlex.quote(query)}",
+            ]
+        )
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT v FROM clickhouse.quote_sink")
+            assert cursor.fetchall() == ((value,),)
+    finally:
+        with conn.cursor() as cursor:
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_sink")
+            cursor.execute("DROP TABLE IF EXISTS clickhouse.quote_secret")
+        conn.commit()
+        conn.close()
 
 
 if __name__ == "__main__":
