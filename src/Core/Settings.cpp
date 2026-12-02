@@ -4818,7 +4818,7 @@ The number of buckets the `grace_hash` join algorithm starts with. The rows of b
 
 It is also the number of buckets of a `hash` join that switches to `grace_hash` part-way through its build (see `max_bytes_before_external_join`).
 
-The value is rounded up to a power of two. A larger value avoids redistributing rows when the right table is large, at the cost of more temporary files. With more than 1 bucket, part of both tables is written to disk even when the right table would fit in one bucket.
+The value is rounded up to a power of two, but not above the largest power of two within `grace_hash_join_max_buckets`. A larger value avoids redistributing rows when the right table is large, at the cost of more temporary files. With more than 1 bucket, part of both tables is written to disk even when the right table would fit in one bucket.
 )", 0, \
         {"26.12", 1, 4, "A `grace_hash` join, and a `hash` join that switches to it, start with 4 buckets instead of 1, so the bucket in memory is not split and rebuilt several times."}, \
         {"26.11", 1, 1, "The setting is no longer experimental. The default is unchanged."}) \
