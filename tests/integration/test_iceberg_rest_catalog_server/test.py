@@ -15,7 +15,7 @@ import requests
 import urllib3
 from pyiceberg.catalog import load_catalog
 from pyiceberg.schema import Schema
-from pyiceberg.types import LongType, NestedField, StringType
+from pyiceberg.types import ListType, LongType, NestedField, StringType
 
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import minio_access_key, minio_secret_key
@@ -2067,6 +2067,11 @@ def test_pyiceberg_append(started_cluster):
     ages = table.scan().to_arrow().sort_by("id").column("age").to_pylist()
     assert ages == [None, None, None, None, 30]
 
+    # A list column has two field ids: one for the column, and one for its element. PyIceberg assigns 4 and 5.
+    with table.update_schema() as update:
+        update.add_column("tags", ListType(element_id=0, element_type=StringType(), element_required=False))
+    assert catalog.load_table(f"{ns}.events").metadata.last_column_id == 5
+
 
 def test_pyiceberg_transaction_history(started_cluster):
     ns = f"pyiceberg_txn_{uuid.uuid4().hex[:8]}"
@@ -2274,6 +2279,12 @@ def test_clickhouse_add_column(started_cluster):
 
         # The row from before the alter reads the new column as NULL.
         assert node.query(f"SELECT id, name, age FROM {table} ORDER BY id") == "1\ta\t\\N\n2\tb\t20\n"
+
+        # ClickHouse cannot add a column of a complex type, or change a column to a complex type.
+        error = node.query_and_get_error(f"ALTER TABLE {table} ADD COLUMN tags Array(String)", settings=settings)
+        assert "BAD_ARGUMENTS" in error
+        error = node.query_and_get_error(f"ALTER TABLE {table} MODIFY COLUMN name Array(String)", settings=settings)
+        assert "BAD_ARGUMENTS" in error
     finally:
         node.query("DROP DATABASE IF EXISTS rest_tables_db")
 
