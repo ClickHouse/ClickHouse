@@ -795,9 +795,9 @@ void KeeperDispatcher::clusterUpdateThread()
             auto backoff = std::chrono::milliseconds(50);
             if (last_command_was_leader_change)
                 backoff = std::chrono::milliseconds(settings[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds());
-            else if (update.joins_started > 0)
-                /// NuRaft declines every `add_srv` with a warning while the join is in progress
-                backoff = std::chrono::milliseconds(settings[CoordinationSetting::heart_beat_interval_ms].totalMilliseconds());
+            else if (!update.accepted && std::holds_alternative<AddRaftServer>(action))
+                /// NuRaft logs a warning for every `add_srv` it declines
+                backoff = std::max(backoff, std::chrono::milliseconds(settings[CoordinationSetting::heart_beat_interval_ms].totalMilliseconds()));
             std::this_thread::sleep_for(backoff);
         }
     }
