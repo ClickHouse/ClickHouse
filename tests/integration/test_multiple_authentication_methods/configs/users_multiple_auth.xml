@@ -100,5 +100,16 @@
             <profile>default</profile>
             <quota>default</quota>
         </mixed_bcrypt>
+
+        <!-- PBKDF2-HMAC-SHA256 of 'scram_pass' with the base64-decoded salt, 4096 iterations -->
+        <scram_salt_user>
+            <password_scram_sha256_hex>dfa47d0046641bfba0e8b28936a4dcba4955c3c1befc43da977c493cc00ba892</password_scram_sha256_hex>
+            <password_scram_sha256_salt>AQIDBAUGBwgJCgsMDQ4PEA==</password_scram_sha256_salt>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+        </scram_salt_user>
     </users>
 </clickhouse>

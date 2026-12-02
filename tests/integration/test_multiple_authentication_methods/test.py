@@ -94,6 +94,15 @@ def test_bcrypt_hash_passwords(started_cluster):
         assert "AUTHENTICATION_FAILED" in error
 
 
+def test_scram_sha256_hash_with_salt(started_cluster):
+    """A user with `password_scram_sha256_hex` and `password_scram_sha256_salt` authenticates with the salted password"""
+    result = node.query("SELECT currentUser()", user="scram_salt_user", password="scram_pass")
+    assert result.strip() == "scram_salt_user"
+
+    error = node.query_and_get_error("SELECT currentUser()", user="scram_salt_user", password="wrong_pass")
+    assert "AUTHENTICATION_FAILED" in error
+
+
 def test_stored_bcrypt_hash_without_zero_padding(started_cluster):
     """A stored 64-byte bcrypt hash without zero padding, which older versions accepted, matches no password"""
     node.exec_in_container(
