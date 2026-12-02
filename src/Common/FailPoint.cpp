@@ -23,6 +23,7 @@ namespace DB
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \
     REGULAR(executing_graph_build_fail) \
+    REGULAR(time_series_inner_table_fail_after_create) \
     PAUSEABLE_ONCE(polling_queue_before_try_poll) \
     ONCE(transaction_mutation_csn_store_fail_after_write) \
     ONCE(local_directory_sync_fail) \
