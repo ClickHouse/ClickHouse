@@ -1,11 +1,12 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/ReadBuffer.h>
 #include <Formats/FormatSettings.h>
 #include <Storages/Cache/SchemaCache.h>
 #include <Storages/ColumnsDescription.h>
 
-#include <functional>
+#include <utility>
 
 namespace DB
 {
@@ -41,19 +42,11 @@ struct IReadBufferIterator
 
     virtual Data next() = 0;
 
-    struct FileSchema
-    {
-        NamesAndTypesList columns;
-        std::optional<size_t> num_rows;
-    };
+    using FileSchemas = VectorWithMemoryTracking<std::pair<NamesAndTypesList, String>>;
 
-    using ReadFileSchema = std::function<FileSchema(ReadBuffer &)>;
-    using ConsumeFileSchema = std::function<void(NamesAndTypesList, bool cached)>;
-
-    /// Once `UNION` inference knows the format, an iterator can read the remaining files in parallel.
-    /// The read callback may run concurrently. All work finishes before this method returns or throws.
-    /// Call the consume callback in iterator order with the corresponding last file path. Return false if unsupported.
-    virtual bool tryReadRemainingSchemas(const ReadFileSchema &, const ConsumeFileSchema &) { return false; }
+    /// After the first schema in `UNION` mode, append the remaining schemas in file order.
+    /// Return the count of files read, excluding cache hits, or nullopt if unsupported.
+    virtual std::optional<size_t> tryAppendRemainingSchemas(FileSchemas &) { return std::nullopt; }
 
     /// Set read buffer returned in previous iteration.
     virtual void setPreviousReadBuffer(std::unique_ptr<ReadBuffer> /* buffer */) {}

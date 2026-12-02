@@ -27,7 +27,7 @@ public:
 
     Data next() override;
 
-    bool tryReadRemainingSchemas(const ReadFileSchema & read_schema, const ConsumeFileSchema & consume) override;
+    std::optional<size_t> tryAppendRemainingSchemas(FileSchemas & schemas) override;
 
     void setNumRowsToLastFile(size_t num_rows) override;
 

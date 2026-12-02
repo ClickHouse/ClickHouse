@@ -18,8 +18,6 @@
 
 namespace DB
 {
-static const String PARQUET_FORMAT = "Parquet";
-
 namespace Setting
 {
     extern const SettingsUInt64 input_format_max_rows_to_read_for_schema_inference;
@@ -115,51 +113,6 @@ static const std::vector<String> & getSimilarFormatsSetForDetection()
     return formats_order;
 }
 
-static bool isEmptySchemaInferenceBuffer(ReadBuffer & buffer)
-{
-    /// Calling `eof` on a remote file can read a data block. Prefer metadata when available.
-    if (auto size = tryGetFileSizeFromReadBuffer(buffer))
-        return *size == 0;
-    return buffer.eof();
-}
-
-[[noreturn]] static void throwSchemaInferenceError(const String & format_name, const String & message)
-{
-    throw Exception(
-        ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
-        "The table structure cannot be extracted from a {} format file. "
-        "Error:\n{}.\nYou can specify the structure manually",
-        format_name,
-        message);
-}
-
-static FormatSettings getSchemaReaderSettings(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
-{
-    auto settings = format_settings ? *format_settings : getFormatSettings(context);
-    settings.log_full_buffer_fallback_during_schema_inference = true;
-    return settings;
-}
-
-static IReadBufferIterator::FileSchema readParquetSchemaForUnion(
-    ReadBuffer & buffer, const ContextPtr & context, const std::optional<FormatSettings> & settings)
-{
-    if (isEmptySchemaInferenceBuffer(buffer))
-        throw Exception(
-            ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
-            "The table structure cannot be extracted from a {} format file: the file is empty. You can specify the structure manually",
-            PARQUET_FORMAT);
-
-    try
-    {
-        auto reader = FormatFactory::instance().getSchemaReader(PARQUET_FORMAT, buffer, context, settings);
-        return {reader->readSchema(), reader->readNumberOrRows()};
-    }
-    catch (...)
-    {
-        throwSchemaInferenceError(PARQUET_FORMAT, getCurrentExceptionMessage(false));
-    }
-}
-
 static std::pair<ColumnsDescription, String> readSchemaFromFormatImpl(
     std::optional<String> format_name,
     const std::optional<FormatSettings> & format_settings,
@@ -199,7 +152,7 @@ try
     if (!format_name || format_factory.checkIfFormatHasSchemaReader(*format_name))
     {
         IReadBufferIterator::Data iterator_data;
-        std::vector<std::pair<NamesAndTypesList, String>> schemas_for_union_mode;
+        IReadBufferIterator::FileSchemas schemas_for_union_mode;
         std::string exception_messages;
         size_t max_rows_to_read = format_settings ? format_settings->max_rows_to_read_for_schema_inference
                                                   : context->getSettingsRef()[Setting::input_format_max_rows_to_read_for_schema_inference];
@@ -208,22 +161,13 @@ try
         size_t iterations = 0;
         while (true)
         {
-            if (mode == SchemaInferenceMode::UNION && schemas_for_union_mode.size() == 1 && format_name == PARQUET_FORMAT)
+            if (mode == SchemaInferenceMode::UNION && schemas_for_union_mode.size() == 1)
             {
-                const std::optional<FormatSettings> reader_settings = getSchemaReaderSettings(format_settings, context);
-                const auto read_file_schema = [context, &reader_settings](ReadBuffer & buffer)
+                if (auto files_read = read_buffer_iterator.tryAppendRemainingSchemas(schemas_for_union_mode))
                 {
-                    return readParquetSchemaForUnion(buffer, context, reader_settings);
-                };
-                const auto consume_file_schema
-                    = [&iterations, &schemas_for_union_mode, &read_buffer_iterator](NamesAndTypesList columns, bool cached)
-                {
-                    if (!cached)
-                        ++iterations;
-                    schemas_for_union_mode.emplace_back(std::move(columns), read_buffer_iterator.getLastFilePath());
-                };
-                if (read_buffer_iterator.tryReadRemainingSchemas(read_file_schema, consume_file_schema))
+                    iterations += *files_read;
                     break;
+                }
             }
 
             /// When we finish working with current buffer we should put it back to iterator.
@@ -265,7 +209,9 @@ try
                 if (!iterator_data.buf)
                     break;
 
-                is_eof = isEmptySchemaInferenceBuffer(*iterator_data.buf);
+                /// Prefer the known size. Calling `eof` on a remote file can read a data block.
+                auto size = tryGetFileSizeFromReadBuffer(*iterator_data.buf);
+                is_eof = size ? *size == 0 : iterator_data.buf->eof();
             }
             catch (Exception & e)
             {
@@ -327,7 +273,10 @@ try
                         *format_name);
                 }
                 SchemaReaderPtr schema_reader;
-                const std::optional<FormatSettings> schema_reader_settings = getSchemaReaderSettings(format_settings, context);
+                auto schema_reader_settings = format_settings;
+                if (!schema_reader_settings)
+                    schema_reader_settings = getFormatSettings(context);
+                schema_reader_settings->log_full_buffer_fallback_during_schema_inference = true;
 
                 try
                 {
@@ -371,7 +320,14 @@ try
                     }
 
                     if (mode == SchemaInferenceMode::UNION || !isRetryableSchemaInferenceError(getCurrentExceptionCode()))
-                        throwSchemaInferenceError(*format_name, exception_message);
+                    {
+                        throw Exception(
+                            ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+                            "The table structure cannot be extracted from a {} format file. "
+                            "Error:\n{}.\nYou can specify the structure manually",
+                            *format_name,
+                            exception_message);
+                    }
 
                     if (!exception_messages.empty())
                         exception_messages += "\n";

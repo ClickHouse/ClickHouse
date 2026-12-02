@@ -5,7 +5,9 @@
 #include <Formats/FormatFactory.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/SharedThreadPools.h>
+#include <IO/WithFileSize.h>
 #include <Interpreters/Context.h>
+#include <Processors/Formats/ISchemaReader.h>
 #include <Storages/ObjectStorage/ReadBufferIterator.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
@@ -15,10 +17,11 @@
 #include <algorithm>
 #include <exception>
 #include <future>
-#include <variant>
 
 namespace DB
 {
+static const String PARQUET_FORMAT = "Parquet";
+
 namespace Setting
 {
     extern const SettingsMaxThreads max_download_threads;
@@ -204,35 +207,78 @@ std::unique_ptr<ReadBuffer> ReadBufferIterator::openReadBuffer(ObjectInfo & obje
     return wrapReadBufferWithCompressionMethod(std::move(impl), compression_method, zstd_window, settings_ref[Setting::snappy_mode]);
 }
 
-bool ReadBufferIterator::tryReadRemainingSchemas(const ReadFileSchema & read_schema, const ConsumeFileSchema & consume)
+namespace
 {
-    const size_t max_threads = getContext()->getSettingsRef()[Setting::max_download_threads];
-    if (max_threads <= 1 || configuration->getType() != ObjectStorageType::S3
+struct ParquetFileSchema
+{
+    NamesAndTypesList columns;
+    std::optional<size_t> num_rows;
+};
+
+ParquetFileSchema readParquetSchema(
+    ReadBuffer & buffer, const ContextPtr & context, const std::optional<FormatSettings> & settings)
+{
+    const auto size = tryGetFileSizeFromReadBuffer(buffer);
+    if (size ? *size == 0 : buffer.eof())
+        throw Exception(
+            ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+            "The table structure cannot be extracted from a {} format file: the file is empty. You can specify the structure manually",
+            PARQUET_FORMAT);
+
+    try
+    {
+        auto reader = FormatFactory::instance().getSchemaReader(PARQUET_FORMAT, buffer, context, settings);
+        return {reader->readSchema(), reader->readNumberOrRows()};
+    }
+    catch (...)
+    {
+        throw Exception(
+            ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+            "The table structure cannot be extracted from a {} format file. "
+            "Error:\n{}.\nYou can specify the structure manually",
+            PARQUET_FORMAT,
+            getCurrentExceptionMessage(false));
+    }
+}
+}
+
+std::optional<size_t> ReadBufferIterator::tryAppendRemainingSchemas(FileSchemas & schemas)
+{
+    const auto local_context = getContext();
+    const size_t max_threads = local_context->getSettingsRef()[Setting::max_download_threads];
+    if (format != PARQUET_FORMAT || max_threads <= 1 || configuration->getType() != ObjectStorageType::S3
         || configuration->isArchive() || configuration->isDataLakeConfiguration())
-        return false;
+        return std::nullopt;
 
     auto & pool = getIOThreadPool().get();
     const auto batch_size = std::min(max_threads, pool.getMaxThreads());
     if (batch_size <= 1)
-        return false;
+        return std::nullopt;
 
-    using PendingSchema = std::future<std::optional<FileSchema>>;
+    auto settings = format_settings;
+    if (!settings)
+        settings = getFormatSettings(local_context);
+    settings->log_full_buffer_fallback_during_schema_inference = true;
+
+    using PendingSchema = std::future<std::optional<ParquetFileSchema>>;
     struct Item
     {
         ObjectInfoPtr object;
-        std::variant<PendingSchema, ColumnsDescription> schema;
+        std::optional<ColumnsDescription> cached_schema;
+        PendingSchema pending_schema;
     };
 
-    auto schedule = threadPoolCallbackRunnerUnsafe<std::optional<FileSchema>>(pool, ThreadName::PARALLEL_READ);
+    size_t files_read = 0;
+    auto schedule = threadPoolCallbackRunnerUnsafe<std::optional<ParquetFileSchema>>(pool, ThreadName::PARALLEL_READ);
     VectorWithMemoryTracking<Item> batch;
     do
     {
         batch.clear();
-        /// A failed read can leave later futures outstanding. Wait before the read callback goes out of scope.
+        /// On error, wait for workers before their settings go out of scope.
         SCOPE_EXIT({
             for (auto & item : batch)
-                if (auto * pending = std::get_if<PendingSchema>(&item.schema); pending && pending->valid())
-                    pending->wait();
+                if (item.pending_schema.valid())
+                    item.pending_schema.wait();
         });
 
         std::exception_ptr next_file_error;
@@ -247,15 +293,13 @@ bool ReadBufferIterator::tryReadRemainingSchemas(const ReadFileSchema & read_sch
                     continue;
 
                 /// Allocate the slot before scheduling so the guard can always wait for a submitted task.
-                auto & item = batch.emplace_back(current_object_info, PendingSchema{});
-                if (auto cached = tryGetColumnsFromCache({&current_object_info, 1}))
-                    item.schema.emplace<ColumnsDescription>(std::move(*cached));
-                else
-                    std::get<PendingSchema>(item.schema) = schedule(
-                        [this, object = current_object_info->clone(), read = &read_schema]() -> std::optional<FileSchema>
+                auto & item = batch.emplace_back(current_object_info, tryGetColumnsFromCache({&current_object_info, 1}), PendingSchema{});
+                if (!item.cached_schema)
+                    item.pending_schema = schedule(
+                        [this, object = current_object_info->clone(), local_context, &settings]() -> std::optional<ParquetFileSchema>
                         {
                             if (auto buffer = openReadBuffer(*object, query_settings.skip_empty_files))
-                                return (*read)(*buffer);
+                                return readParquetSchema(*buffer, local_context, settings);
                             return std::nullopt;
                         },
                         Priority{});
@@ -271,18 +315,23 @@ bool ReadBufferIterator::tryReadRemainingSchemas(const ReadFileSchema & read_sch
         for (auto & item : batch)
         {
             current_object_info = std::move(item.object);
-            if (const auto * cached = std::get_if<ColumnsDescription>(&item.schema))
-                consume(cached->getAll(), /*cached=*/ true);
-            else if (auto & pending = std::get<PendingSchema>(item.schema); pending.valid())
+            if (item.cached_schema)
             {
-                if (auto schema = pending.get())
-                {
-                    if (schema->num_rows)
-                        setNumRowsToLastFile(*schema->num_rows);
-                    if (!schema->columns.empty())
-                        setSchemaToLastFile(ColumnsDescription(schema->columns));
-                    consume(std::move(schema->columns), /*cached=*/ false);
-                }
+                schemas.emplace_back(item.cached_schema->getAll(), current_object_info->getPath());
+                continue;
+            }
+
+            if (!item.pending_schema.valid())
+                continue;
+
+            if (auto schema = item.pending_schema.get())
+            {
+                if (schema->num_rows)
+                    setNumRowsToLastFile(*schema->num_rows);
+                if (!schema->columns.empty())
+                    setSchemaToLastFile(ColumnsDescription(schema->columns));
+                schemas.emplace_back(std::move(schema->columns), current_object_info->getPath());
+                ++files_read;
             }
         }
 
@@ -291,7 +340,7 @@ bool ReadBufferIterator::tryReadRemainingSchemas(const ReadFileSchema & read_sch
             std::rethrow_exception(next_file_error);
     } while (current_object_info);
 
-    return true;
+    return files_read;
 }
 
 ReadBufferIterator::Data ReadBufferIterator::next()
