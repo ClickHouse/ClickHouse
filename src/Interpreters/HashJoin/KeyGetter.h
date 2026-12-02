@@ -198,14 +198,13 @@ struct LowCardinalityKeyGetterForJoin
 /// `getKeyHolder` builds the key of a row, or reads keys built ahead:
 /// - after `buildAllKeys` or `usePrebuiltKeys`, the keys of the rows that the slot scatter of a parallel build routed.
 ///   The scatter calls `buildAllKeys`, and the slot inserts pass the keys it built to `usePrebuiltKeys`;
-/// - after `prepareRows`, the keys of a continuous range of rows, built 256 rows at a time when a read goes past the
-///   built ones. A range that starts after the first row is the rest of a block that an earlier call left because of
-///   `max_joined_block_rows`. The call for the rest can stop early too, so its chunks start at 8 rows and double up to
-///   256. Each join loop calls it for its first map. A prefetching loop also calls it for every other map that it
-///   prefetches for each row: then each key is built once for both the prefetch and the lookup. A loop that stops early
-///   at `max_joined_block_rows` pays only for the chunks it reached.
-///   The loop of an `OR` join with a condition in `ON` calls it for every map. For a list of rows in ascending order, it
-///   builds the keys of the listed rows at once.
+/// - after `prepareRange`, the keys of a continuous range of rows, built 256 rows at a time when a read goes past the
+///   built ones. Each insert of the build and each key search of the probe prepares its rows before it creates its
+///   prefetcher, so each key is built once for both the prefetch and the lookup: a range with `prepareRange`, a row list
+///   with `prepareAscendingRows`. A search that is likely to stop early at `max_joined_block_rows` starts with chunks of
+///   8 rows that double up to 256, so that it pays only for the chunks it reached. `prepareAscendingRows` builds the keys
+///   of all the listed rows at once.
+/// The caller must not read the key of a row that the skip bytes mark, not even to prefetch it.
 template <typename Derived>
 struct PreparedJoinKeys
 {
@@ -218,15 +217,16 @@ struct PreparedJoinKeys
     /// `ready_keys` is empty, each key is built where it is read.
     size_t ready_begin = 0;
     std::span<const UInt128> ready_keys;
-    /// After `prepareRows`: the buffer that `ready_keys` views, the end of the rows to prepare, the rows of the next chunk,
-    /// and the skip bytes.
+    /// After `prepareRange` or `prepareAscendingRows`: the buffer that `ready_keys` views, the end of the rows to prepare,
+    /// the rows of the next chunk (`prepareRange` only), and the skip bytes.
     PaddedPODArray<UInt128> prepared_keys;
     size_t prepare_end = 0;
     size_t next_chunk_rows = max_chunk_rows;
     const UInt8 * skip_rows = nullptr;
-    /// A caller can build the skip bytes for `prepareRows` here. They must stay valid while the key getter reads keys.
+    /// A caller can build the skip bytes for `prepareRange` and `prepareAscendingRows` here. They must stay valid while the
+    /// key getter reads keys.
     IColumn::Filter skip_buffer;
-    /// After `prepareAscendingRows`: the skip bytes of the rows that are not listed, or that `skip` marks.
+    /// See `skipUnlisted`.
     IColumn::Filter unlisted_skip;
     /// See `skipOrAllSelected`.
     IColumn::Filter all_selected;
@@ -247,10 +247,12 @@ struct PreparedJoinKeys
         return all_selected.data();
     }
 
-    /// Returns skip bytes for the rows [0, end): 1 for each row that `rows` does not list, and `skip` for each listed row.
-    const UInt8 * skipUnlisted(const PaddedPODArray<UInt64> & rows, size_t end, const UInt8 * skip)
+    /// Returns skip bytes for the rows [begin, end): 1 for each row that `rows` does not list, and `skip` for each listed row.
+    /// Every row of `rows` must be in [begin, end). The bytes of the rows before `begin` are not set.
+    const UInt8 * skipUnlisted(std::span<const UInt64> rows, size_t begin, size_t end, const UInt8 * skip)
     {
-        unlisted_skip.assign(end, UInt8(1));
+        unlisted_skip.resize(end);
+        std::fill(unlisted_skip.begin() + begin, unlisted_skip.end(), UInt8(1));
         for (const auto row : rows)
             unlisted_skip[row] = skip[row];
         return unlisted_skip.data();
@@ -268,7 +270,7 @@ struct PreparedJoinKeys
         if (selector.isContinuousRange())
             std::tie(begin, end) = selector.getRange();
         else
-            skip = skipUnlisted(selector.getIndexes().getData(), num_rows, skip);
+            skip = skipUnlisted(selector.getIndexes().getData(), 0, num_rows, skip);
         derived().buildKeys(begin, end, keys.data() + begin, skip);
         ready_begin = 0;
         ready_keys = {keys.data(), keys.size()};
@@ -284,33 +286,17 @@ struct PreparedJoinKeys
         ready_keys = keys;
     }
 
-    /// Prepares the keys of the rows of `selector` if they are a continuous range, or if they are in ascending order;
-    /// otherwise each key is built where it is read. It builds the first chunk here, so that a prefetcher created after
-    /// this call times only the lookups when it calibrates its look-ahead. `skip` is the skip bytes of the block, as in
-    /// `buildKeys`. The caller must not read the key of a row that `skip` marks, not even to prefetch it.
-    template <typename Selector>
-    void prepareRows(const Selector & selector, const UInt8 * skip)
+    /// Drops the keys prepared before. Unless `rows` is a non-empty ascending list, each key is built where it is read.
+    void prepareAscendingRows(std::span<const UInt64> rows, const UInt8 * skip)
     {
-        if constexpr (std::is_same_v<std::decay_t<Selector>, ScatteredBlock::Selector>)
-        {
-            if (selector.isContinuousRange())
-                prepareRange(selector.getRange(), skip);
-            else
-                prepareRows(selector.getIndexes(), skip);
-        }
-        else if constexpr (std::is_same_v<std::decay_t<Selector>, ScatteredBlock::Selector::Range>)
-            prepareRange(selector, skip);
-        else if constexpr (std::is_same_v<std::decay_t<Selector>, ScatteredBlock::Selector::Indexes>)
-            prepareAscendingRows(selector.getData(), skip);
-    }
-
-    void prepareAscendingRows(const PaddedPODArray<UInt64> & rows, const UInt8 * skip)
-    {
+        prepared_keys.clear();
+        ready_keys = {};
+        skip_rows = nullptr;
         if (rows.empty() || !std::is_sorted(rows.begin(), rows.end()))
             return;
         ready_begin = rows.front();
         prepare_end = rows.back() + 1;
-        skip_rows = skipUnlisted(rows, prepare_end, skip);
+        skip_rows = skipUnlisted(rows, ready_begin, prepare_end, skip);
         /// All at once, not in chunks: the rows between the listed ones are left out, so the look-ahead of a
         /// prefetching loop can span more rows than `buildNextKeys` keeps.
         prepared_keys.resize(prepare_end - ready_begin);
@@ -319,11 +305,13 @@ struct PreparedJoinKeys
     }
 
     /// Drops the keys prepared before. With an empty range, each key is built where it is read again.
-    void prepareRange(ScatteredBlock::Selector::Range range, const UInt8 * skip)
+    /// `small_first_chunks`: for a search that is likely to stop before the end of the range, at `max_joined_block_rows`.
+    /// The default is for a search that visits every row of the range.
+    void prepareRange(ScatteredBlock::Selector::Range range, const UInt8 * skip, bool small_first_chunks = false)
     {
         ready_begin = range.first;
         prepare_end = range.second;
-        next_chunk_rows = range.first == 0 ? max_chunk_rows : min_chunk_rows;
+        next_chunk_rows = small_first_chunks ? min_chunk_rows : max_chunk_rows;
         skip_rows = skip;
         prepared_keys.clear();
         ready_keys = {};
@@ -361,7 +349,7 @@ struct PreparedJoinKeys
 
     ALWAYS_INLINE UInt128 getKeyHolder(size_t row, Arena &)
     {
-        /// `prepareRows` does not build the keys of skipped rows.
+        /// The prepared keys of skipped rows are not built.
         chassert(!skip_rows || !skip_rows[row]);
         if (ready_keys.empty())
             return derived().buildKey(row);
@@ -391,6 +379,13 @@ public:
     /// Sets `keys[i - begin]` to `build(i)` for the rows [begin, end). The keys of the rows `i` with `skip[i] != 0` may be
     /// left unset.
     void buildRange(size_t begin, size_t end, UInt128 * __restrict keys, const UInt8 * skip);
+
+    /// Whether `buildRange` hashes the rows in batches, rather than with `build` for each row.
+    [[nodiscard]] bool hashesRowsInBatches() const { return layout != Layout::PerRow; }
+
+    /// Sets `skip[i]` for the rows [begin, end) whose hashed bytes are those of the last row before them that is not
+    /// skipped, so that their `build` is that of this row. Requires `hashesRowsInBatches`.
+    void markRepeatedRows(size_t begin, size_t end, UInt8 * skip) const;
 
 private:
     enum class Layout : uint8_t
@@ -444,8 +439,8 @@ struct HashMethodHashedJoinKey : public ColumnsHashing::columns_hashing_impl::Ha
                                      use_offset>,
                                  public PreparedJoinKeys<HashMethodHashedJoinKey<Value, Mapped>>
 {
-    /// Hashing a key is not cheap, but `true` lets the join loops prefetch: after `prepareRows`, they build each key
-    /// once.
+    /// Hashing a key is not cheap, but `true` lets the join loops prefetch: after `prepareRange` or `prepareAscendingRows`,
+    /// they build each key once.
     static constexpr bool has_cheap_key_calculation = true;
 
     HashedJoinKey key;
@@ -509,8 +504,8 @@ struct HashMethodPackedStringJoinKey : public ColumnsHashing::columns_hashing_im
     using Base = ColumnsHashing::columns_hashing_impl::
         HashMethodBase<HashMethodPackedStringJoinKey<Value, Mapped>, Value, Mapped, false, use_offset>;
 
-    /// Hashing a long string is not cheap, but `true` lets the join loops prefetch: after `prepareRows`, they build
-    /// each key once.
+    /// Hashing a long string is not cheap, but `true` lets the join loops prefetch: after `prepareRange` or
+    /// `prepareAscendingRows`, they build each key once.
     static constexpr bool has_cheap_key_calculation = true;
 
     const IColumn::Offset * offsets;
