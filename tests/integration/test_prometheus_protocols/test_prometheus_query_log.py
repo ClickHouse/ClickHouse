@@ -573,6 +573,70 @@ def test_remote_write_skipped_time_series_do_not_reach_materialized_views():
         node.query("DROP TABLE skip_view_dst")
 
 
+def test_remote_write_skipped_time_series_keep_histograms_aligned():
+    """
+    A skipped timeseries gets no row of native histograms either, so the float
+    samples, histograms and metadata of the other series stay in their rows.
+    """
+    job = "skip_histograms_test"
+    skipped_series_sql = (
+        "SELECT sum(value) FROM system.events "
+        "WHERE event = 'PrometheusRemoteWriteSkippedSeries'"
+    )
+    skipped_before = int(node.query(skipped_series_sql))
+
+    timestamp_ms = 1753176725 * 1000
+    write_request = remote_pb2.WriteRequest()
+    for labels, value, histogram_count in [
+        ([("job", job)], 1, None),
+        ([("__name__", "skip_histograms_hist"), ("job", job)], None, 5),
+        ([("__name__", "skip_histograms_float"), ("job", job)], 3, None),
+    ]:
+        timeseries = types_pb2.TimeSeries()
+        for name, label_value in labels:
+            timeseries.labels.append(types_pb2.Label(name=name, value=label_value))
+        if value is not None:
+            timeseries.samples.append(
+                types_pb2.Sample(timestamp=timestamp_ms, value=value)
+            )
+        if histogram_count is not None:
+            timeseries.histograms.append(
+                types_pb2.Histogram(
+                    count_int=histogram_count,
+                    sum=10,
+                    positive_spans=[types_pb2.BucketSpan(offset=0, length=1)],
+                    positive_deltas=[histogram_count],
+                    timestamp=timestamp_ms,
+                )
+            )
+        write_request.timeseries.append(timeseries)
+    metadata = convert_metrics_metadata_to_protobuf(
+        [("skip_histograms_hist", "HISTOGRAM", "Skip histograms test metric.", "")]
+    )
+    write_request.metadata.extend(metadata.metadata)
+
+    response = get_response_to_remote_write(
+        node.ip_address, 9093, "/write", write_request
+    )
+    assert response.status_code == requests.codes.no_content, response.text
+
+    assert (
+        node.query(
+            f"SELECT metric_name, samples.2, histograms.count_int FROM prometheus "
+            f"WHERE tags['job'] = '{job}' ORDER BY metric_name"
+        )
+        == "skip_histograms_float\t[3]\t[]\nskip_histograms_hist\t[]\t[5]\n"
+    )
+    assert (
+        node.query(
+            "SELECT type, help FROM timeSeriesMetrics(prometheus) "
+            "WHERE metric_family = 'skip_histograms_hist'"
+        )
+        == "histogram\tSkip histograms test metric.\n"
+    )
+    assert int(node.query(skipped_series_sql)) == skipped_before + 1
+
+
 def test_remote_write_accepts_empty_then_nonempty_metric_name():
     """
     An empty __name__ label before a non-empty one must still be accepted: the
