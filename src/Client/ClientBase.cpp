@@ -2317,7 +2317,18 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
             /// Poll for changes after a cancellation check, otherwise it never reached
             /// because of progress updates from server.
 
-            if (connection->poll(poll_interval))
+            /// Do not sleep past the receive deadline, otherwise the timeout is noticed only after the next poll,
+            /// up to `poll_interval` later, and a query finishing within that time is not reported as timed out.
+            size_t current_poll_interval = poll_interval;
+            if (!cancelled && break_on_timeout && has_receive_deadline)
+            {
+                const UInt64 elapsed_microseconds = receive_watch.elapsedMicroseconds();
+                const UInt64 timeout_microseconds = receive_timeout.totalMicroseconds();
+                const UInt64 remaining_microseconds = timeout_microseconds > elapsed_microseconds ? timeout_microseconds - elapsed_microseconds : 0;
+                current_poll_interval = std::max(min_poll_interval, std::min<size_t>(poll_interval, remaining_microseconds));
+            }
+
+            if (connection->poll(current_poll_interval))
                 break;
         }
 
