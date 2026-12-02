@@ -5234,21 +5234,34 @@ bool nodeSupportsConvertToNullable(const QueryTreeNodePtr & node)
     return node_type == QueryTreeNodeType::COLUMN || node_type == QueryTreeNodeType::CONSTANT || node_type == QueryTreeNodeType::FUNCTION;
 }
 
-/// The number of nodes in the tree.
-size_t getTreeSize(const QueryTreeNodePtr & root)
+/// The function that the constant is calculated from, if the node is such a constant.
+const IQueryTreeNode * tryGetSourceFunctionOfConstant(const IQueryTreeNode & node)
+{
+    const auto * constant_node = node.as<ConstantNode>();
+    if (!constant_node || !constant_node->hasSourceExpression() || !constant_node->getSourceExpression()->as<FunctionNode>())
+        return nullptr;
+
+    return constant_node->getSourceExpression().get();
+}
+
+/// The number of nodes in the expression, with the constants that are calculated from functions counted as these functions.
+size_t getTreeSizeWithSourceFunctionsOfConstants(const QueryTreeNodePtr & expression)
 {
     size_t size = 0;
-    QueryTreeNodes nodes_to_visit{root};
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{expression.get()};
 
     while (!nodes_to_visit.empty())
     {
-        auto node = std::move(nodes_to_visit.back());
+        const auto * node = nodes_to_visit.back();
         nodes_to_visit.pop_back();
         ++size;
 
+        if (const auto * source_function = tryGetSourceFunctionOfConstant(*node))
+            node = source_function;
+
         for (const auto & child : node->getChildren())
             if (child)
-                nodes_to_visit.push_back(child);
+                nodes_to_visit.push_back(child.get());
     }
 
     return size;
@@ -5280,12 +5293,9 @@ QueryTreeNodePtr cloneWithConstantsReplacedBySourceFunctions(const QueryTreeNode
         nodes_to_visit.pop_back();
         auto & node = *node_ptr;
 
-        if (const auto * constant_node = original_node->as<ConstantNode>())
+        if (const auto * source_function = tryGetSourceFunctionOfConstant(*original_node))
         {
-            if (!constant_node->hasSourceExpression() || !constant_node->getSourceExpression()->as<FunctionNode>())
-                continue;
-
-            original_node = constant_node->getSourceExpression().get();
+            original_node = source_function;
             node = original_node->clone();
         }
 
@@ -5345,39 +5355,64 @@ void registerCollapsedGroupByKeyColumns(const QueryTreeNodes & group_by_keys, Id
   * can arrive at the lookup in `convertGroupByKeyToNullableAfterAggregation`, so that the lookup can use exact comparison
   * (including types):
   * - the original form, for keys resolved from scratch;
-  * - the form that the key is resolved into after the aggregation, where the keys inside of it are Nullable,
-  *   for keys that contain other keys as subexpressions;
   * - the form converted to Nullable itself, for already converted expressions resolved again
-  *   (for example, reused through an alias).
+  *   (for example, reused through an alias);
+  * - the form that the key is resolved into after the aggregation, where the keys inside of it are Nullable,
+  *   for keys that contain other keys as subexpressions.
   * All forms are mapped to the original key node.
   */
-void QueryAnalyzer::registerNullableGroupByKeys(QueryTreeNodes group_by_keys, IdentifierResolveScope & scope)
+void QueryAnalyzer::registerNullableGroupByKeys(const QueryTreeNodes & group_by_keys, IdentifierResolveScope & scope)
 {
-    for (const auto & key : group_by_keys)
-        scope.nullable_group_by_keys.emplace(key, key);
-
-    /// A key that contains other keys is resolved after them: their forms have to be registered by then.
-    std::ranges::stable_sort(group_by_keys, {}, getTreeSize);
-
-    /// The copies of the keys must not consume `_subquery_N` projection names.
-    auto saved_subquery_counter = subquery_counter;
-    SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
+    /// The keys that are functions, with their sizes.
+    using KeyWithSize = std::pair<size_t, QueryTreeNodePtr>;
+    VectorWithMemoryTracking<KeyWithSize> function_keys;
 
     for (const auto & key : group_by_keys)
     {
-        if (key->as<FunctionNode>())
-        {
-            /// The same code resolves an expression equal to the key later, so the two are equal whatever the key is.
-            auto key_after_aggregation = cloneWithConstantsReplacedBySourceFunctions(key);
-            resolveExpressionNode(key_after_aggregation, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
-            scope.nullable_group_by_keys.emplace(std::move(key_after_aggregation), key);
-        }
+        scope.nullable_group_by_keys.emplace(key, key);
 
         if (nodeSupportsConvertToNullable(key))
         {
             auto converted_key = key->clone();
             converted_key->convertToNullable();
             scope.nullable_group_by_keys.emplace(std::move(converted_key), key);
+        }
+
+        if (key->as<FunctionNode>())
+            function_keys.emplace_back(getTreeSizeWithSourceFunctionsOfConstants(key), key);
+    }
+
+    /** The form of a function key after the aggregation is what the resolver makes of a copy of the key.
+      * It depends on the forms of the keys inside of the key, so these have to be registered by then.
+      *
+      * A smaller key is resolved first. The size is of the copy, because a key can be inside of a constant
+      * of another key, and it is in the tree only in the copy: `y + isNull(a)`, where `a` is a key that is not Nullable.
+      * It is the right order if the key inside is written in the same way as the key itself. It can be written
+      * in another way (`x + toUInt8(1 + 1)` as a key and `x + 2` inside of another key), and no order by size is right then.
+      * So the keys are resolved again while there are new forms, and the last pass only checks that there are none.
+      * A key gets its form at most one pass later than the keys inside of it, so there are no more passes
+      * than keys, plus the last one.
+      *
+      * A form that a key got before the keys inside of it is left in the map. No expression has this form:
+      * the key inside of it is replaced when an expression is resolved.
+      */
+    std::ranges::stable_sort(function_keys, {}, &KeyWithSize::first);
+
+    /// The copies of the keys must not consume `_subquery_N` projection names.
+    auto saved_subquery_counter = subquery_counter;
+    SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
+
+    bool has_new_forms = true;
+    for (size_t pass = 0; has_new_forms && pass <= function_keys.size(); ++pass)
+    {
+        has_new_forms = false;
+
+        for (const auto & [_, key] : function_keys)
+        {
+            /// The same code resolves an expression equal to the key later, so the two are equal whatever the key is.
+            auto key_after_aggregation = cloneWithConstantsReplacedBySourceFunctions(key);
+            resolveExpressionNode(key_after_aggregation, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+            has_new_forms |= scope.nullable_group_by_keys.emplace(std::move(key_after_aggregation), key).second;
         }
     }
 }
