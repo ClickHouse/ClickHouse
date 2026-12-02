@@ -70,7 +70,7 @@ struct ParsedVariantPath
 {
     VectorWithMemoryTracking<ParsedVariantPathStep> steps;
 
-    bool empty() const
+    [[nodiscard]] bool empty() const
     {
         return steps.empty();
     }
@@ -145,12 +145,12 @@ struct VariantValue
     MapWithMemoryTracking<String, VariantValue> object_fields;
     VectorWithMemoryTracking<std::pair<String, VariantValue>> tuple_elements;
 
-    bool isNull() const { return kind == Kind::Null; }
-    bool isExactValue() const { return kind == Kind::ExactValue; }
-    bool isArray() const { return kind == Kind::Array; }
-    bool isObject() const { return kind == Kind::Object; }
-    bool isTuple() const { return kind == Kind::Tuple; }
-    bool isObjectLike() const { return isObject() || isTuple(); }
+    [[nodiscard]] bool isNull() const { return kind == Kind::Null; }
+    [[nodiscard]] bool isExactValue() const { return kind == Kind::ExactValue; }
+    [[nodiscard]] bool isArray() const { return kind == Kind::Array; }
+    [[nodiscard]] bool isObject() const { return kind == Kind::Object; }
+    [[nodiscard]] bool isTuple() const { return kind == Kind::Tuple; }
+    [[nodiscard]] bool isObjectLike() const { return isObject() || isTuple(); }
 
     void clear()
     {

@@ -187,7 +187,7 @@ struct Reader
         /// `ColumnLowCardinality` itself. Passing the `LowCardinality` type to `Dictionary::decode`
         /// or materializing dictionary values into a column of it produces a `ColumnLowCardinality`
         /// where a plain column is expected.
-        DataTypePtr rawDecodedType() const;
+        [[nodiscard]] DataTypePtr rawDecodedType() const;
         bool output_nullable = false;
         bool preserve_unexpanded_nullable = false;
         /// This leaf is inside a Tuple group that is requested as Nullable(Tuple(...)) and is

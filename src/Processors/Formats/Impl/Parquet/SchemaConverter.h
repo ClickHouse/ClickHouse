@@ -231,10 +231,10 @@ private:
     VectorWithMemoryTracking<TupleInArray> tuples_in_arrays;
 
     void checkHasColumns();
-    bool hasRequestedDescendantColumn(const String & prefix) const;
-    VectorWithMemoryTracking<std::pair<size_t, String>> collectRequestedSubcolumns(const String & prefix) const;
+    [[nodiscard]] bool hasRequestedDescendantColumn(const String & prefix) const;
+    [[nodiscard]] VectorWithMemoryTracking<std::pair<size_t, String>> collectRequestedSubcolumns(const String & prefix) const;
     void checkSchemaReadDepth(size_t depth) const;
-    size_t schemaIdxAfterSubtree(size_t idx, size_t depth) const;
+    [[nodiscard]] size_t schemaIdxAfterSubtree(size_t idx, size_t depth) const;
     size_t collectSchemaElementPaths(size_t idx, const String & prefix, size_t depth);
     size_t getOrAddVariantMetadataPrimitive(const TraversalNode & node, const String & name);
     size_t addParsedObjectSource(size_t primitive_idx, String storage_name, DataTypePtr parsed_object_type);

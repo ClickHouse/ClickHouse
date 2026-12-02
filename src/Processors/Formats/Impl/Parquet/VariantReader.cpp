@@ -405,7 +405,7 @@ struct PreparedRowValue
     std::optional<VariantValue> storage;
     std::optional<VariantValue> projected_storage;
 
-    const VariantValue * getValue() const
+    [[nodiscard]] const VariantValue * getValue() const
     {
         if (projected_storage)
             return &*projected_storage;
