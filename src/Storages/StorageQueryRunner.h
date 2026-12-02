@@ -1,16 +1,21 @@
 #pragma once
 
+#include <Databases/LoadingStrictnessLevel.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IStorage.h>
 
 namespace DB
 {
 
+class ASTStorage;
 class QueryRunnerDispatcher;
 enum class QueryRunnerMode : uint8_t;
 struct QueryRunnerSettings;
 class QueryStatus;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
+
+/// The `READ`+`WRITE ON REMOTE` check that creating a `QueryRunner` table with a `cluster` requires.
+void checkQueryRunnerTargetAccess(ASTStorage & storage_def, ContextPtr local_context, LoadingStrictnessLevel mode);
 
 class StorageQueryRunner final : public IStorage, WithContext
 {

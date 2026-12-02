@@ -1,0 +1,10 @@
+<clickhouse>
+    <remote_servers>
+        <!-- Configured on node2 only, so the initiator node1 cannot resolve it. -->
+        <node2_runner_targets>
+            <shard>
+                <replica><host>node2</host><port>9000</port></replica>
+            </shard>
+        </node2_runner_targets>
+    </remote_servers>
+</clickhouse>

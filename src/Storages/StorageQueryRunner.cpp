@@ -903,6 +903,16 @@ static void validateColumns(const ColumnsDescription & columns)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A QueryRunner table requires the 'query String' column");
 }
 
+void checkQueryRunnerTargetAccess(ASTStorage & storage_def, ContextPtr local_context, LoadingStrictnessLevel mode)
+{
+    QueryRunnerSettings settings;
+    settings.loadFromQuery(storage_def);
+
+    const String & cluster_name = settings[QueryRunnerSetting::cluster];
+    if (!cluster_name.empty() && mode <= LoadingStrictnessLevel::CREATE)
+        local_context->checkAccess(AccessType::READ | AccessType::WRITE, toStringSource(AccessTypeObjects::Source::REMOTE));
+}
+
 void registerStorageQueryRunner(StorageFactory & factory);
 void registerStorageQueryRunner(StorageFactory & factory)
 {
@@ -925,6 +935,9 @@ void registerStorageQueryRunner(StorageFactory & factory)
         const String & cluster_name = settings[QueryRunnerSetting::cluster];
         const ShardSelector shard_selector = parseShardSelector(settings[QueryRunnerSetting::shard]);
 
+        /// Shared with the `ON CLUSTER` initiator preflight, which never constructs the storage.
+        checkQueryRunnerTargetAccess(*args.storage_def, args.getLocalContext(), args.mode);
+
         if (cluster_name.empty())
         {
             if (settings[QueryRunnerSetting::shard].changed)
@@ -932,7 +945,6 @@ void registerStorageQueryRunner(StorageFactory & factory)
         }
         else if (args.mode <= LoadingStrictnessLevel::CREATE)
         {
-            args.getLocalContext()->checkAccess(AccessType::READ | AccessType::WRITE, toStringSource(AccessTypeObjects::Source::REMOTE));
             auto cluster = args.getContext()->getCluster(cluster_name);
             if (cluster->getSecret().empty() && args.query.sql_security)
                 throw Exception(
