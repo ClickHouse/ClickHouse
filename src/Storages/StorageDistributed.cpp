@@ -1248,15 +1248,24 @@ void StorageDistributed::read(
     {
         StorageID remote_storage_id = StorageID{remote_database, remote_table};
 
-        /// A shard resolves the columns of its own table, `ALIAS` ones too, in that table's types.
+        /// A shard resolves the columns of its own table, `ALIAS` ones too, in that table's types. A column that the tables of the
+        /// replicas on this server have in different types is not cast.
         DriftedColumnTypes drifted_columns;
+        bool first_shard_table = true;
         for (const auto & shard_table : getLocalShardTables(local_context, getCluster()))
         {
             const auto shard_metadata = shard_table->getInMemoryMetadataPtr(local_context, false);
             auto shard_drifted_columns = getDriftedColumns(
                 shard_metadata->getColumns(), storage_snapshot->metadata->getColumns(), nullptr, GetColumnsOptions::AllPhysicalAndAliases);
             std::erase_if(shard_drifted_columns, [](const auto & column) { return !conversionPreservesOrder(*column.second.first, *column.second.second); });
-            drifted_columns.insert(shard_drifted_columns.begin(), shard_drifted_columns.end());
+            if (std::exchange(first_shard_table, false))
+                drifted_columns = std::move(shard_drifted_columns);
+            else
+                std::erase_if(drifted_columns, [&](const auto & column)
+                {
+                    const auto it = shard_drifted_columns.find(column.first);
+                    return it == shard_drifted_columns.end() || !it->second.first->equals(*column.second.first);
+                });
         }
 
         TableExpressionNodePtr shard_table_expression;

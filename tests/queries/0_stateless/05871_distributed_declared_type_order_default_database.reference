@@ -12,3 +12,4 @@
 2	65533
 2	65533
 1	65534
+-- not cast when the tables of these replicas have the column in different types
