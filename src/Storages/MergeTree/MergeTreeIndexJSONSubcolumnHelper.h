@@ -81,9 +81,8 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const JSONIndexArgumentTypes & json_argument_types,
     const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {});
 
-/// Whether the matched subcolumn is a typed path of its `JSON` column declared as `FixedString`, possibly
-/// wrapped in `LowCardinality` or `Nullable`.
-bool isTypedFixedStringPath(const JSONSubcolumnIndexInfo & json_info, const JSONIndexArgumentTypes & json_argument_types);
+/// The declared type of the matched subcolumn, if it is a typed path of its `JSON` column.
+std::optional<DataTypePtr> getTypedPathType(const JSONSubcolumnIndexInfo & json_info, const JSONIndexArgumentTypes & json_argument_types);
 
 /// Check if a JSON path filter is safe to use for index skipping.
 /// When a JSON path is absent in a granule, the expression evaluates to:

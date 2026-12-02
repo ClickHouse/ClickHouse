@@ -2,8 +2,9 @@
 -- A text index over JSONAllValues(json) must also serve filters that wrap the JSON subcolumn
 -- into toString(): toString() renders the value's text representation, which is exactly what
 -- JSONAllValues stores (string values as-is, other types as text), same as an explicit CAST.
--- The pruning is declined where the predicate does not compare the indexed text: non-default format
--- settings, typed FixedString paths, and casts to a type other than String.
+-- The pruning is declined where the predicate does not compare the indexed text or may fail on a row:
+-- non-default format settings, typed FixedString paths, casts to a type other than String, and casts of
+-- a typed Nullable path to a non-nullable type.
 SET enable_json_type = 1;
 
 DROP TABLE IF EXISTS test_tostring_json_text_index;
@@ -172,6 +173,36 @@ SELECT groupArray(line) FROM (
 ) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
 
 DROP TABLE test_tostring_json_text_index_fs;
+
+SELECT 'typed Nullable path: toString() keeps NULL, a cast to String does not (no pruning for the cast)';
+DROP TABLE IF EXISTS test_tostring_json_text_index_nullable;
+CREATE TABLE test_tostring_json_text_index_nullable
+(
+    id UInt32,
+    data JSON(s Nullable(String)),
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_nullable (id, data) VALUES (1, '{"s": "ab"}'), (2, '{"s": null}'), (3, '{}');
+
+SELECT 'results: Nullable path, toString-wrapped (NULL compares as false)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_nullable WHERE toString(data.s) = 'ab';
+SELECT groupArray(id) FROM test_tostring_json_text_index_nullable WHERE toString(data.s) = 'ab' SETTINGS use_skip_indexes = 0;
+
+SELECT 'index condition: Nullable path, toString-wrapped (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_nullable WHERE toString(data.s) = 'ab')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'index condition: Nullable path, CAST-wrapped (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_nullable WHERE CAST(data.s, 'String') = 'ab')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+DROP TABLE test_tostring_json_text_index_nullable;
 
 SELECT 'a format setting that changes the rendering: the index keeps the default rendering';
 DROP TABLE IF EXISTS test_tostring_json_text_index_float;

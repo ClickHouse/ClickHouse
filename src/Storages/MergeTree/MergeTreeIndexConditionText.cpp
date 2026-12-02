@@ -1175,32 +1175,55 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
     return buf.str();
 }
 
-/// A conversion the index can serve compares the value's text; a cast to another type compares the value itself.
-static bool isStringConversionOfJSONPath(const RPNBuilderTreeNode & node)
+static bool isCastOrToString(const RPNBuilderTreeNode & node)
 {
     if (!node.isFunction())
         return false;
-    const auto function = node.toFunctionNode();
-    const auto name = function.getFunctionName();
-    if (name != "CAST" && name != "_CAST" && name != "toString")
-        return false;
-    const auto * dag_node = node.getDAGNode();
-    return dag_node && WhichDataType(removeLowCardinalityAndNullable(dag_node->result_type)).isString();
+    const auto name = node.toFunctionNode().getFunctionName();
+    return name == "CAST" || name == "_CAST" || name == "toString";
 }
 
-/// A `JSONAllValues` index stores the value as rendered at the declared default format settings, and keeps the
-/// trailing zero bytes of a typed `FixedString` path that the rendering drops.
+/// The DAG node of `toString()` or a cast to `String`, which compares the value's text.
+static const ActionsDAG::Node * stringConversionOfJSONPath(const RPNBuilderTreeNode & node)
+{
+    if (!isCastOrToString(node))
+        return nullptr;
+    const auto * dag_node = node.getDAGNode();
+    return dag_node && WhichDataType(*removeLowCardinalityAndNullable(dag_node->result_type)).isString() ? dag_node : nullptr;
+}
+
+/// A `JSONAllValues` index stores the value as rendered at the declared default format settings. `argument` is the
+/// predicate's argument as written, `node` is what the index matches after unwrapping a lossless conversion of it.
 static bool conversionOfJSONPathIsSafeToPrune(
+    const RPNBuilderTreeNode & argument,
     const RPNBuilderTreeNode & node,
     const JSONSubcolumnIndexInfo & json_info,
     const JSONIndexArgumentTypes & json_argument_types,
     const ContextPtr & context)
 {
-    if (!node.isFunction())
-        return true;
-    if (!isStringConversionOfJSONPath(node))
+    auto path_type = getTypedPathType(json_info, json_argument_types);
+
+    /// A conversion of a `Nullable` typed path to a non-nullable type fails on a missing value, and pruning the
+    /// granule would turn that failure into a result.
+    if (path_type && isNullableOrLowCardinalityNullable(*path_type) && argument.isFunction())
+    {
+        const auto * dag_node = argument.getDAGNode();
+        if (!dag_node || !isNullableOrLowCardinalityNullable(dag_node->result_type))
+            return false;
+    }
+
+    const auto * conversion = stringConversionOfJSONPath(argument);
+    /// A cast to another type compares the value, not its text.
+    if (!conversion && isCastOrToString(argument))
         return false;
-    return !hasNonDefaultFormatSettings(context->getSettingsRef()) && !isTypedFixedStringPath(json_info, json_argument_types);
+    if (!conversion)
+        conversion = stringConversionOfJSONPath(node);
+    if (!conversion)
+        return true;
+    if (hasNonDefaultFormatSettings(context->getSettingsRef()))
+        return false;
+    /// The index keeps the trailing zero bytes of a typed `FixedString` path that the conversion drops.
+    return !path_type || !WhichDataType(*removeLowCardinalityAndNullable(*path_type)).isFixedString();
 }
 
 static void validateRegexpPatterns(const Array & patterns, const Settings & settings)
@@ -1377,7 +1400,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     }
     else if (auto json_info = tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types))
     {
-        if (!conversionOfJSONPathIsSafeToPrune(index_column_node, *json_info, json_argument_types, getContext()))
+        if (!conversionOfJSONPathIsSafeToPrune(argument_node, index_column_node, *json_info, json_argument_types, getContext()))
             return false;
         has_index_column = true;
         direct_read_mode = getHintOrNoneMode();
@@ -2664,7 +2687,7 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
             return true;
         }
         if (auto json_info = tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types))
-            return conversionOfJSONPathIsSafeToPrune(node, *json_info, json_argument_types, getContext());
+            return conversionOfJSONPathIsSafeToPrune(argument, node, *json_info, json_argument_types, getContext());
         return false;
     };
 
