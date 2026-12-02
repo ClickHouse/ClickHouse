@@ -31,33 +31,48 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
 ColumnsDescription TableFunctionTimeSeriesSelector::getActualTableStructure(ContextPtr /* context */, bool /* is_insert_query */) const
 {
     using ReturnColumns = StorageTimeSeriesSelector::Configuration::ReturnColumns;
-
-    if (config.return_columns == ReturnColumns::Series)
+    switch (config.return_columns)
     {
+        /// The column `samples`: an array of float samples per row.
+        case ReturnColumns::Samples:
+        case ReturnColumns::SamplesWithoutTags:
+            return ColumnsDescription({
+                {TimeSeriesColumnNames::ID, config.table_id_type},
+                {TimeSeriesColumnNames::Samples, config.table_samples_type}
+            });
+
+        /// The column `histograms`: an array of histogram samples per row.
+        case ReturnColumns::Histograms:
+            return ColumnsDescription({
+                {TimeSeriesColumnNames::ID, config.table_id_type},
+                {TimeSeriesColumnNames::Histograms, config.table_histograms_type}
+            });
+
+        /// Both arrays of the same series within the same bucket: an empty array for a kind without samples there.
+        case ReturnColumns::SamplesAndHistograms:
+            return ColumnsDescription({
+                {TimeSeriesColumnNames::ID, config.table_id_type},
+                {TimeSeriesColumnNames::Samples, config.table_samples_type},
+                {TimeSeriesColumnNames::Histograms, config.table_histograms_type}
+            });
+
+        /// The columns `timestamp` and `value`: one float sample per row.
+        case ReturnColumns::TimestampAndValue:
+            return ColumnsDescription({
+                {TimeSeriesColumnNames::ID, config.table_id_type},
+                {TimeSeriesColumnNames::Timestamp, config.table_timestamp_type},
+                {TimeSeriesColumnNames::Value, config.table_value_type}
+            });
+
         /// The column `tags`: the tags of a time series as an array of pairs (name, value) sorted by name, one row per time series.
-        DataTypePtr tags_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()}));
-        return ColumnsDescription({
-            {TimeSeriesColumnNames::ID, config.table_id_type},
-            {TimeSeriesColumnNames::Tags, tags_type}
-        });
+        case ReturnColumns::Series:
+            return ColumnsDescription({
+                {TimeSeriesColumnNames::ID, config.table_id_type},
+                {TimeSeriesColumnNames::Tags, std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+                    DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()}))}
+            });
     }
-
-    if (config.return_columns == ReturnColumns::Samples || config.return_columns == ReturnColumns::SamplesWithoutTags)
-    {
-        /// The column `samples`: an array of samples per row.
-        DataTypePtr samples_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{config.table_timestamp_type, config.table_value_type}));
-        return ColumnsDescription({
-            {TimeSeriesColumnNames::ID, config.table_id_type},
-            {TimeSeriesColumnNames::Samples, samples_type}
-        });
-    }
-
-    /// The columns `timestamp` and `value`: one sample per row.
-    return ColumnsDescription({
-        {TimeSeriesColumnNames::ID, config.table_id_type},
-        {TimeSeriesColumnNames::Timestamp, config.table_timestamp_type},
-        {TimeSeriesColumnNames::Value, config.table_value_type}
-    });
+    UNREACHABLE();
 }
 
 StoragePtr TableFunctionTimeSeriesSelector::executeImpl(

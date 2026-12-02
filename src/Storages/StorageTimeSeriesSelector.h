@@ -24,6 +24,15 @@ public:
         DataTypePtr table_timestamp_type;
         DataTypePtr table_value_type;
 
+        /// The type of the column `samples` the table function returns (see `ReturnColumns`):
+        /// `Array(Tuple(table_timestamp_type, table_value_type))` with unnamed elements.
+        DataTypePtr table_samples_type;
+
+        /// Set for a table storing histogram samples (see `TimeSeriesSettings::hasHistogramsInSamples`): the type of the `histograms`
+        /// column of its samples table (see TimeSeriesHistogramsColumns::makeHistogramsArrayType), which the table function returns
+        /// sliced to the time range (see `ReturnColumns`). Null for a table of an earlier version.
+        DataTypePtr table_histograms_type;
+
         /// Whether the samples table stores buckets of samples (see `TimeSeriesSettings::hasBucketedSamples`):
         /// the column `samples` with an array of samples per row, or the columns `timestamp` and `value` with one sample per row.
 
@@ -36,14 +45,19 @@ public:
         DateTime64 min_time{};
         DateTime64 max_time{};
 
-        /// The columns the table function timeSeriesSelector() returns besides `id`:
-        /// `samples` (of type `Array(Tuple(table_timestamp_type, table_value_type))`);
-        /// `timestamp` and `value` with one sample per row; or
-        /// `tags` (of type `Array(Tuple(String, String))`) instead of samples: one row per time series, no samples are read.
+        /// The columns the table function timeSeriesSelector() returns besides `id`, named by its argument `return_columns`:
+        /// `samples` (of type `table_samples_type`), `histograms` (of type `table_histograms_type`, for a table storing histogram
+        /// samples only) or both; or `timestamp` and `value` with one float sample per row. The returned rows are those with
+        /// samples in the time range, whatever columns a query requests; for a range shorter than a bucket, only those with samples
+        /// of the returned kinds, so a longer range can return empty arrays.
         /// `SamplesWithoutTags` is the same as `Samples` but doesn't register the tags of the time series for timeSeriesIdToTags().
+        /// `Series` returns `tags` (of type `Array(Tuple(String, String))`) instead of samples: one row per time series whatever
+        /// the kinds of its samples, no samples are read.
         enum class ReturnColumns
         {
             Samples,
+            Histograms,
+            SamplesAndHistograms,
             TimestampAndValue,
             SamplesWithoutTags,
             Series,
