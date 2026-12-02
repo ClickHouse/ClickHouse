@@ -51,7 +51,7 @@ timeSeriesQuantileToGrid(start_timestamp, end_timestamp, grid_step, staleness)(s
             {
                 /// The quantile level follows the samples: a number for the whole grid, or an array with a number for each grid point.
                 using Function = AggregateFunctionTimeseriesQuantileToGrid<TimestampType, ValueType>;
-                checkTimeseriesScalarOrGridArgumentType(Function::phi_names, argument_types.back());
+                AggregateFunctionTimeseriesConstantArgument::checkType(Function::phi_name, argument_types.back());
 
                 return std::make_shared<Function>(argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
             };

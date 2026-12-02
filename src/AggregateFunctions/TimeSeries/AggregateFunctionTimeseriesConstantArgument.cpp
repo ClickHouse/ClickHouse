@@ -1,4 +1,4 @@
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesScalarOrGridArgument.h>
+#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesConstantArgument.h>
 
 #include <algorithm>
 #include <cmath>
@@ -34,18 +34,18 @@ namespace
 }
 
 
-void checkTimeseriesScalarOrGridArgumentType(TimeseriesScalarOrGridArgumentNames names, const DataTypePtr & type)
+void AggregateFunctionTimeseriesConstantArgument::checkType(ArgumentName name, const DataTypePtr & type)
 {
     const auto * array_type = typeid_cast<const DataTypeArray *>(type.get());
     if (!isNativeNumber(array_type ? array_type->getNestedType() : type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
             "Illegal type {} of the argument `{}` for aggregate function {}, expected a number or an array of numbers",
-            type->getName(), names.argument_name, names.function_name);
+            type->getName(), name.argument_name, name.function_name);
 }
 
 
-void AggregateFunctionTimeseriesScalarOrGridArgument::captureOrCheck(
-    TimeseriesScalarOrGridArgumentNames names,
+void AggregateFunctionTimeseriesConstantArgument::captureOrCheck(
+    ArgumentName name,
     size_t grid_size,
     size_t row_begin,
     size_t row_end,
@@ -86,7 +86,7 @@ void AggregateFunctionTimeseriesScalarOrGridArgument::captureOrCheck(
                 if (size != grid_size)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Aggregate function {} requires the array argument `{}` to have one value per grid point ({}), got {} values",
-                        names.function_name, names.argument_name,
+                        name.function_name, name.argument_name,
                         grid_size, size);
 
                 const auto * row_values = data.data() + array_begin();
@@ -127,18 +127,18 @@ void AggregateFunctionTimeseriesScalarOrGridArgument::captureOrCheck(
 
             if (!same)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Aggregate function {} requires the same value of the argument `{}` in every row", names.function_name, names.argument_name);
+                    "Aggregate function {} requires the same value of the argument `{}` in every row", name.function_name, name.argument_name);
         }
         return true;
     });
 
     if (!dispatched)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column {} for the argument `{}` of aggregate function {}", number_column.getName(), names.argument_name, names.function_name);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column {} for the argument `{}` of aggregate function {}", number_column.getName(), name.argument_name, name.function_name);
 }
 
 
-void AggregateFunctionTimeseriesScalarOrGridArgument::merge(
-    TimeseriesScalarOrGridArgumentNames names, const AggregateFunctionTimeseriesScalarOrGridArgument & other)
+void AggregateFunctionTimeseriesConstantArgument::merge(
+    ArgumentName name, const AggregateFunctionTimeseriesConstantArgument & other)
 {
     if (values.empty())
     {
@@ -151,11 +151,11 @@ void AggregateFunctionTimeseriesScalarOrGridArgument::merge(
 
     if (values.size() != other.values.size() || !std::equal(values.begin(), values.end(), other.values.begin(), sameValue))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Cannot merge states of aggregate function {} created with different values of the argument `{}`", names.function_name, names.argument_name);
+            "Cannot merge states of aggregate function {} created with different values of the argument `{}`", name.function_name, name.argument_name);
 }
 
 
-void AggregateFunctionTimeseriesScalarOrGridArgument::serialize(WriteBuffer & buf) const
+void AggregateFunctionTimeseriesConstantArgument::serialize(WriteBuffer & buf) const
 {
     writeBinaryLittleEndian(static_cast<UInt64>(values.size()), buf);
     for (const Float64 value : values)
@@ -163,14 +163,14 @@ void AggregateFunctionTimeseriesScalarOrGridArgument::serialize(WriteBuffer & bu
 }
 
 
-void AggregateFunctionTimeseriesScalarOrGridArgument::deserialize(TimeseriesScalarOrGridArgumentNames names, ReadBuffer & buf, size_t grid_size)
+void AggregateFunctionTimeseriesConstantArgument::deserialize(ArgumentName name, ReadBuffer & buf, size_t grid_size)
 {
     UInt64 size = 0;
     readBinaryLittleEndian(size, buf);
     if (size > 1 && size != grid_size)
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "Cannot deserialize data of aggregate function {} with {} values of the argument `{}`, expected 0, 1 or {}",
-            names.function_name, size, names.argument_name, grid_size);
+            name.function_name, size, name.argument_name, grid_size);
 
     values.resize(size);
     for (auto & value : values)
@@ -178,7 +178,7 @@ void AggregateFunctionTimeseriesScalarOrGridArgument::deserialize(TimeseriesScal
 }
 
 
-Float64 AggregateFunctionTimeseriesScalarOrGridArgument::at(size_t grid_index) const
+Float64 AggregateFunctionTimeseriesConstantArgument::at(size_t grid_index) const
 {
     /// Without rows every window is empty, so the returned value is not used.
     if (values.empty())

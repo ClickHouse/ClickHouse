@@ -84,8 +84,8 @@ SELECT timeSeriesDoubleExponentialSmoothingToGrid(start_ts, end_ts, step_seconds
                 /// The factors follow the samples: each is a number for the whole grid, or an array with a number for each grid point.
                 /// Their range is not checked here but when a window with samples is calculated, like in PromQL.
                 using Function = AggregateFunctionTimeseriesDoubleExponentialSmoothingToGrid<TimestampType, ValueType>;
-                checkTimeseriesScalarOrGridArgumentType(Function::smoothing_factor_names, argument_types[argument_types.size() - 2]);
-                checkTimeseriesScalarOrGridArgumentType(Function::trend_factor_names, argument_types.back());
+                AggregateFunctionTimeseriesConstantArgument::checkType(Function::smoothing_factor_name, argument_types[argument_types.size() - 2]);
+                AggregateFunctionTimeseriesConstantArgument::checkType(Function::trend_factor_name, argument_types.back());
 
                 return std::make_shared<Function>(
                     argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);

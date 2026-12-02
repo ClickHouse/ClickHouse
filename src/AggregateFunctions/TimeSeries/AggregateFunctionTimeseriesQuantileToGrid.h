@@ -9,7 +9,7 @@
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesQuantileHelpers.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesScalarOrGridArgument.h>
+#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesConstantArgument.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSortedValues.h>
 
@@ -132,11 +132,11 @@ public:
 
     struct State : Base::State
     {
-        AggregateFunctionTimeseriesScalarOrGridArgument phi;
+        AggregateFunctionTimeseriesConstantArgument phi;
     };
 
     /// The names used in the error messages for the quantile level `phi`.
-    static constexpr TimeseriesScalarOrGridArgumentNames phi_names{Traits::name, "phi"};
+    static constexpr AggregateFunctionTimeseriesConstantArgument::ArgumentName phi_name{Traits::name, "phi"};
 
     Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
     {
@@ -147,13 +147,13 @@ public:
         size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** extra_columns,
         const UInt8 * flags, bool flag_value_to_include) const
     {
-        data(place)->phi.captureOrCheck(phi_names, Base::grid_size, row_begin, row_end, *extra_columns[0], flags, flag_value_to_include);
+        data(place)->phi.captureOrCheck(phi_name, Base::grid_size, row_begin, row_end, *extra_columns[0], flags, flag_value_to_include);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
     {
         Base::mergeImpl(place, rhs, arena);
-        data(place)->phi.merge(phi_names, data(rhs)->phi);
+        data(place)->phi.merge(phi_name, data(rhs)->phi);
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> version) const override
@@ -165,7 +165,7 @@ public:
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> version, Arena * arena) const override
     {
         Base::deserialize(place, buf, version, arena);
-        data(place)->phi.deserialize(phi_names, buf, Base::grid_size);
+        data(place)->phi.deserialize(phi_name, buf, Base::grid_size);
     }
 
     std::optional<ResultType> getGridPointResult(const Aggregator & aggregator, ConstAggregateDataPtr place, size_t grid_index) const

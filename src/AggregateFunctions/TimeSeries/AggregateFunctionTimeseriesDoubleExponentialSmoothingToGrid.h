@@ -4,7 +4,7 @@
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesScalarOrGridArgument.h>
+#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesConstantArgument.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
 
@@ -147,15 +147,15 @@ public:
     struct State : Base::State
     {
         /// How much a new value moves the level: near 0 the level follows the old values, near 1 the new one.
-        AggregateFunctionTimeseriesScalarOrGridArgument smoothing_factor;
+        AggregateFunctionTimeseriesConstantArgument smoothing_factor;
 
         /// How much the last change of the level moves the trend: near 0 the trend follows the old trend, near 1 the last change.
-        AggregateFunctionTimeseriesScalarOrGridArgument trend_factor;
+        AggregateFunctionTimeseriesConstantArgument trend_factor;
     };
 
     /// The names used in the error messages for the smoothing factor and the trend factor.
-    static constexpr TimeseriesScalarOrGridArgumentNames smoothing_factor_names{Traits::name, "smoothing_factor"};
-    static constexpr TimeseriesScalarOrGridArgumentNames trend_factor_names{Traits::name, "trend_factor"};
+    static constexpr AggregateFunctionTimeseriesConstantArgument::ArgumentName smoothing_factor_name{Traits::name, "smoothing_factor"};
+    static constexpr AggregateFunctionTimeseriesConstantArgument::ArgumentName trend_factor_name{Traits::name, "trend_factor"};
 
     Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
     {
@@ -166,15 +166,15 @@ public:
         size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** extra_columns,
         const UInt8 * flags, bool flag_value_to_include) const
     {
-        data(place)->smoothing_factor.captureOrCheck(smoothing_factor_names, Base::grid_size, row_begin, row_end, *extra_columns[0], flags, flag_value_to_include);
-        data(place)->trend_factor.captureOrCheck(trend_factor_names, Base::grid_size, row_begin, row_end, *extra_columns[1], flags, flag_value_to_include);
+        data(place)->smoothing_factor.captureOrCheck(smoothing_factor_name, Base::grid_size, row_begin, row_end, *extra_columns[0], flags, flag_value_to_include);
+        data(place)->trend_factor.captureOrCheck(trend_factor_name, Base::grid_size, row_begin, row_end, *extra_columns[1], flags, flag_value_to_include);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
     {
         Base::mergeImpl(place, rhs, arena);
-        data(place)->smoothing_factor.merge(smoothing_factor_names, data(rhs)->smoothing_factor);
-        data(place)->trend_factor.merge(trend_factor_names, data(rhs)->trend_factor);
+        data(place)->smoothing_factor.merge(smoothing_factor_name, data(rhs)->smoothing_factor);
+        data(place)->trend_factor.merge(trend_factor_name, data(rhs)->trend_factor);
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> version) const override
@@ -187,8 +187,8 @@ public:
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> version, Arena * arena) const override
     {
         Base::deserialize(place, buf, version, arena);
-        data(place)->smoothing_factor.deserialize(smoothing_factor_names, buf, Base::grid_size);
-        data(place)->trend_factor.deserialize(trend_factor_names, buf, Base::grid_size);
+        data(place)->smoothing_factor.deserialize(smoothing_factor_name, buf, Base::grid_size);
+        data(place)->trend_factor.deserialize(trend_factor_name, buf, Base::grid_size);
     }
 
     std::optional<ResultType> getGridPointResult(const Aggregator & aggregator, ConstAggregateDataPtr place, size_t grid_index) const
