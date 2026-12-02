@@ -380,11 +380,13 @@ MergeTreeReadPoolInOrderSliced::takeSlice(size_t task_idx, std::optional<MarkRan
         /// is accounted by the refiner twice.
         if (ranges_refiner && !lane_state.refined)
         {
-            lane_state.refining = true;
-            lane_to_refine = unionRanges(taken.ranges, lane_state.unread);
+            MarkRanges lane_ranges = unionRanges(taken.ranges, lane_state.unread);
             for (const auto & queued : fifo)
                 if (queued.slice.lane == taken.slice.lane)
-                    lane_to_refine = unionRanges(*lane_to_refine, queued.ranges);
+                    lane_ranges = unionRanges(lane_ranges, queued.ranges);
+            lane_to_refine = std::move(lane_ranges);
+            /// Claimed last: the allocations above may throw, and only `getTask` releases the claim.
+            lane_state.refining = true;
         }
         return taken;
     }
