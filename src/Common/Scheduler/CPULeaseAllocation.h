@@ -401,27 +401,36 @@ private:
         void cancel(std::unique_lock<std::mutex> & lock);
         void markGranted(Request * request);
         void markFailed(Request * request);
-        bool hasGrantReady() const { return next_grant->state == RequestState::GRANTED || next_grant->state == RequestState::FAILED; }
+        [[nodiscard]] bool hasGrantReady() const { return next_grant->state == RequestState::GRANTED || next_grant->state == RequestState::FAILED; }
         Request & peekNextGrant() { return *next_grant; }
         void advanceGrant(bool was_granted)
         {
             chassert(pending_count > 0);
+            if (next_grant->is_master_slot)
+                master_pending = false;
+            if (was_granted)
+                traceGrant(*next_grant);
             --pending_count;
             next_grant->state = was_granted ? RequestState::CONSUMING : RequestState::FREE;
             next_grant = next(next_grant);
         }
-        ResourceCost getMaxConsumed() const;
-        bool hasEnqueued() const { return enqueued_count > 0; }
-        bool canEnqueue() const { return cancelers == 0 && pending_count < max_inflight_requests && next_enqueue->state == RequestState::FREE; }
-        size_t getPendingCount() const { return pending_count; }
-        bool isNonCompeting(size_t slot_id) const { return !(slot_id == 0 ? master_link.queue : worker_link.queue); }
+        [[nodiscard]] ResourceCost getMaxConsumed() const;
+        [[nodiscard]] bool hasEnqueued() const { return enqueued_count > 0; }
+        [[nodiscard]] bool canEnqueue() const
+        {
+            return cancelers == 0 && pending_count < max_inflight_requests && next_enqueue->state == RequestState::FREE
+                && (!master_pending || master_link == worker_link);
+        }
+        [[nodiscard]] size_t getPendingCount() const { return pending_count; }
+        [[nodiscard]] bool isNonCompeting(size_t slot_id) const { return !(slot_id == 0 ? master_link.queue : worker_link.queue); }
 
     private:
+        void traceGrant(const Request & request) const;
         void removeCredit(const Request & request, ResourceCost amount);
 
         using Requests = std::vector<Request>;
         template <typename It>
-        It next(It it) const
+        [[nodiscard]] It next(It it) const
         {
             ++it;
             if (it == requests.end())
@@ -442,6 +451,7 @@ private:
         size_t enqueued_count = 0; /// Number of requests currently enqueued to the scheduler
         size_t pending_count = 0; /// Enqueued requests plus callbacks waiting for in-order processing
         bool request_master_slot = true; /// The next request should use (true) master_link or (false) worker_link
+        bool master_pending = false; /// Separate worker resources must wait for the master grant
         size_t request_seq_counter = 0;
 
         // Several parking threads may wait in `cancel` at once.

@@ -46,6 +46,7 @@
 #include <base/scope_guard.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
 #include <Processors/IProcessor.h>
@@ -5505,7 +5506,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingSeparateResourcesC
     t.wait();
 }
 
-TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingOutOfOrderGrants)
+TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingSeparateResourcesWaitForMaster)
 {
     EventQueue events;
     EventQueue::SchedulerThread scheduler_thread(&events);
@@ -5514,27 +5515,27 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingOutOfOrderGrants)
     auto lease = std::make_shared<CPULeaseAllocation>(
         5, ResourceLink{.queue = &master_queue}, ResourceLink{.queue = &worker_queue});
 
-    // Drive the queues directly so every worker callback precedes the master callback.
-    for (size_t i = 0; i < 3; ++i)
-    {
-        auto [request, active] = worker_queue.dequeueRequest();
-        ASSERT_NE(request, nullptr);
-        EXPECT_EQ(active, i < 2);
-        request->execute();
-    }
+    // A blocked master must not reserve capacity in the separate worker resource.
     EXPECT_FALSE(lease->tryAcquire());
+    EXPECT_EQ(master_queue.getQueueLengthAndCost().first, 1u);
     EXPECT_EQ(worker_queue.getQueueLengthAndCost().first, 0u);
+    lease->setMax(4);
+    lease->setMax(5);
+    EXPECT_FALSE(worker_queue.isActive());
 
     auto [master, master_active] = master_queue.dequeueRequest();
     ASSERT_NE(master, nullptr);
     EXPECT_FALSE(master_active);
     master->execute();
 
-    // Buffered grants retain their capacity; only the fifth slot may be requested.
-    auto [worker, worker_active] = worker_queue.dequeueRequest();
-    ASSERT_NE(worker, nullptr);
-    EXPECT_FALSE(worker_active);
-    worker->execute();
+    // Once the master is granted, fill the whole worker request window.
+    EXPECT_EQ(worker_queue.getQueueLengthAndCost().first, 4u);
+    VectorWithMemoryTracking<ResourceRequest *> workers;
+    while (worker_queue.isActive())
+        workers.push_back(worker_queue.dequeueRequest().first);
+    // Callback order is independent of enqueue order, including within one queue.
+    for (auto it = workers.rbegin(); it != workers.rend(); ++it)
+        (*it)->execute();
     EXPECT_FALSE(lease->isRequesting());
     VectorWithMemoryTracking<AcquiredSlotPtr> slots;
     while (auto slot = lease->tryAcquire())
@@ -5545,21 +5546,78 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingOutOfOrderGrants)
 
 TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingBufferedGrantCancellation)
 {
+    SystemLogSettings log_settings;
+    log_settings.queue_settings.database = "system";
+    log_settings.queue_settings.table = "cpu_lease_test_span_log";
+    log_settings.queue_settings.max_size_rows = 100;
+    log_settings.queue_settings.buffer_size_rows_flush_threshold = 100;
+    log_settings.engine = "ENGINE = Memory";
+    auto span_queue = std::make_shared<SystemLogQueue<OpenTelemetrySpanLogElement>>(log_settings.queue_settings);
+    auto span_log = std::make_shared<OpenTelemetrySpanLog>(Context::getGlobalContextInstance(), log_settings, span_queue);
+    OpenTelemetry::TracingContextOnThread trace_context;
+    trace_context.trace_id = OpenTelemetry::TracingContext::generateTraceId();
+    trace_context.trace_flags = OpenTelemetry::TRACE_FLAG_SAMPLED;
+    trace_context.span_log = span_log;
+    OpenTelemetry::TracingContextGuard trace_guard(trace_context);
+
     EventQueue events;
     EventQueue::SchedulerThread scheduler_thread(&events);
     RequestQueue master_queue(events);
     RequestQueue worker_queue(events);
+    CPULeaseSettings settings;
+    settings.trace_cpu_scheduling = true;
     auto lease = std::make_shared<CPULeaseAllocation>(
-        4, ResourceLink{.queue = &master_queue}, ResourceLink{.queue = &worker_queue});
+        4, ResourceLink{.queue = &master_queue}, ResourceLink{.queue = &worker_queue}, settings);
 
-    auto [worker, active] = worker_queue.dequeueRequest();
-    ASSERT_NE(worker, nullptr);
-    EXPECT_TRUE(active);
-    worker->execute();
+    auto [master, master_active] = master_queue.dequeueRequest();
+    ASSERT_NE(master, nullptr);
+    EXPECT_FALSE(master_active);
+    master->execute();
+    auto [first_worker, first_active] = worker_queue.dequeueRequest();
+    auto [second_worker, second_active] = worker_queue.dequeueRequest();
+    ASSERT_NE(first_worker, nullptr);
+    ASSERT_NE(second_worker, nullptr);
+    EXPECT_TRUE(first_active);
+    EXPECT_TRUE(second_active);
+    second_worker->execute();
+    first_worker->failed(std::make_exception_ptr(Exception(ErrorCodes::RESOURCE_ACCESS_DENIED, "Test scheduler failure")));
     lease->free();
     EXPECT_FALSE(lease->isRequesting());
     EXPECT_EQ(master_queue.getQueueLengthAndCost().first, 0u);
     EXPECT_EQ(worker_queue.getQueueLengthAndCost().first, 0u);
+
+    // Read the injected queue directly, without a background flush or a system table.
+    span_queue->notifyFlush(span_queue->getLastLogIndex(), false);
+    auto spans = span_queue->pop();
+    VectorWithMemoryTracking<String> granted_requests;
+    VectorWithMemoryTracking<String> finished_requests;
+    for (const auto & element : spans.logs)
+    {
+        const auto & span = element.span;
+        if (span.operation_name != "CPU_LEASE_REQUEST" && span.operation_name != "CPU_LEASE_REQUEST_FINISH")
+            continue;
+        auto sequence = std::find_if(span.attributes.begin(), span.attributes.end(), [](const auto & attribute)
+        {
+            return attribute.getKey() == "request_seq";
+        });
+        ASSERT_NE(sequence, span.attributes.end());
+        if (span.operation_name == "CPU_LEASE_REQUEST")
+        {
+            granted_requests.push_back(sequence->getValue());
+            EXPECT_TRUE(std::any_of(span.attributes.begin(), span.attributes.end(), [](const auto & attribute)
+            {
+                return attribute.getKey() == "wait_queue_us";
+            }));
+        }
+        else
+            finished_requests.push_back(sequence->getValue());
+    }
+    std::sort(granted_requests.begin(), granted_requests.end());
+    std::sort(finished_requests.begin(), finished_requests.end());
+    EXPECT_EQ(granted_requests, finished_requests);
+    ASSERT_EQ(granted_requests.size(), 2u);
+    EXPECT_EQ(granted_requests[0], "1"); // Master grant.
+    EXPECT_EQ(granted_requests[1], "3"); // Buffered worker grant drained by `free`.
 }
 
 TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingNonCompetingWorkers)
@@ -5567,7 +5625,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingNonCompetingWorker
     EventQueue events;
     EventQueue::SchedulerThread scheduler_thread(&events);
     RequestQueue master_queue(events);
-    EventCounter noncompeting(ProfileEvents::ConcurrencyControlSlotsAcquiredNonCompeting);
+    ProfileEventCounter noncompeting(ProfileEvents::ConcurrencyControlSlotsAcquiredNonCompeting);
     auto lease = std::make_shared<CPULeaseAllocation>(5, ResourceLink{.queue = &master_queue}, ResourceLink{});
     auto master_slot = lease->acquire();
     ASSERT_TRUE(master_slot);
@@ -5593,7 +5651,7 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingEnqueueFailureClea
     EventQueue::SchedulerThread scheduler_thread(&events);
     RequestQueue queue(events, SchedulerNodeInfo{}, SchedulerAlgorithm::Fifo, CostUnit::CPUNanosecond, 1);
     EXPECT_THROW(
-        std::make_shared<CPULeaseAllocation>(4, ResourceLink{.queue = &queue}, ResourceLink{.queue = &queue}),
+        (void)std::make_shared<CPULeaseAllocation>(4, ResourceLink{.queue = &queue}, ResourceLink{.queue = &queue}),
         DB::Exception);
     EXPECT_EQ(queue.getQueueLengthAndCost().first, 0u);
 }
@@ -5606,6 +5664,10 @@ TEST(SchedulerWorkloadResourceManager, PreemptiveCPUSchedulingFailedRequestIsAcq
     RequestQueue worker_queue(events);
     auto lease = std::make_shared<CPULeaseAllocation>(
         5, ResourceLink{.queue = &master_queue}, ResourceLink{.queue = &worker_queue});
+    auto [master, active] = master_queue.dequeueRequest();
+    ASSERT_NE(master, nullptr);
+    EXPECT_FALSE(active);
+    master->execute();
     worker_queue.purgeQueue();
     EXPECT_THROW((void)lease->tryAcquire(), DB::Exception);
     lease->free();
@@ -5665,6 +5727,17 @@ protected:
         std::unique_lock lock(allocation->mutex);
         allocation->consume(lock, delta_ns);
     }
+
+    static bool resumeMaster(const CPULeaseAllocationPtr & allocation, ResourceRequest & request)
+    {
+        std::unique_lock lock(allocation->mutex);
+        allocation->setPreempted(0);
+        allocation->finishConsumedRequests(lock);
+        lock.unlock();
+        request.execute();
+        lock.lock();
+        return allocation->threads.isRunning(0) && allocation->threads.parked_count == 1;
+    }
 };
 
 TEST_F(CPULeaseAllocationTest, AcquireRejectsStartupWorkerFailure)
@@ -5676,6 +5749,10 @@ TEST_F(CPULeaseAllocationTest, AcquireRejectsStartupWorkerFailure)
     auto allocation = std::make_shared<CPULeaseAllocation>(
         4, ResourceLink{.queue = &master_queue}, ResourceLink{.queue = &worker_queue});
 
+    auto [master, active] = master_queue.dequeueRequest();
+    ASSERT_NE(master, nullptr);
+    EXPECT_FALSE(active);
+    master->execute();
     worker_queue.purgeQueue();
     EXPECT_THROW((void)allocation->acquire(), Exception);
     allocation->free();
@@ -5699,12 +5776,45 @@ TEST_F(CPULeaseAllocationTest, CanceledPendingRequestsPreserveConsumedDebt)
         // No request has been granted yet, so borrowed CPU must be charged on re-enqueue.
         reportConsumption(allocation, 25);
         ASSERT_TRUE(slot->park());
-        EXPECT_FALSE(queue.isActive());
+        EXPECT_EQ(queue.getQueueLengthAndCost().first, 3u);
         slot->unpark();
         auto [count, cost] = queue.getQueueLengthAndCost();
         EXPECT_EQ(count, 4u);
         EXPECT_EQ(cost, 4 * settings.quantum_ns + cycle * 25);
     }
+    allocation->free();
+}
+
+TEST_F(CPULeaseAllocationTest, ParkingPreservesMasterRenewal)
+{
+    EventQueue events;
+    EventQueue::SchedulerThread scheduler_thread(&events);
+    RequestQueue queue(events);
+    CPULeaseSettings settings;
+    settings.quantum_ns = 100;
+    auto allocation = std::make_shared<CPULeaseAllocation>(2, ResourceLink{.queue = &queue}, ResourceLink{.queue = &queue}, settings);
+    while (queue.isActive())
+        queue.dequeueRequest().first->execute();
+    auto master = std::static_pointer_cast<ISlotLease>(allocation->acquire());
+    auto worker = std::static_pointer_cast<ISlotLease>(allocation->acquire());
+    ASSERT_TRUE(master);
+    ASSERT_TRUE(worker);
+    master->startConsumption();
+    worker->startConsumption();
+
+    // Both granted quanta expire while their replacements remain queued.
+    reportConsumption(allocation, settings.quantum_ns);
+    reportConsumption(allocation, settings.quantum_ns);
+    EXPECT_EQ(queue.getQueueLengthAndCost().first, 2u);
+    ASSERT_TRUE(worker->park());
+    EXPECT_EQ(queue.getQueueLengthAndCost().first, 1u);
+    EXPECT_EQ(queue.getQueueLengthAndCost().second, settings.quantum_ns);
+    auto [request, active] = queue.dequeueRequest();
+    ASSERT_NE(request, nullptr);
+    EXPECT_FALSE(active);
+    EXPECT_TRUE(resumeMaster(allocation, *request));
+    EXPECT_FALSE(allocation->isRequesting());
+    worker->unpark();
     allocation->free();
 }
 

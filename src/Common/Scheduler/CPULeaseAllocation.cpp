@@ -255,6 +255,7 @@ bool CPULeaseAllocation::RequestChain::enqueue(ResourceCost cost, ResourceCost r
     {
         next_enqueue->is_noncompeting = false;
         next_enqueue->state = RequestState::INFLIGHT;
+        master_pending |= next_enqueue->is_master_slot;
         request_master_slot = false;
         ++enqueued_count;
         ++pending_count;
@@ -265,6 +266,7 @@ bool CPULeaseAllocation::RequestChain::enqueue(ResourceCost cost, ResourceCost r
     {
         next_enqueue->is_noncompeting = true;
         next_enqueue->state = RequestState::GRANTED;
+        master_pending |= next_enqueue->is_master_slot;
         request_master_slot = false;
         next_enqueue->grant_time_ns = next_enqueue->enqueue_time_ns;
         ++pending_count;
@@ -699,8 +701,20 @@ void CPULeaseAllocation::grant(Request * request)
 
 void CPULeaseAllocation::grantImpl(std::unique_lock<std::mutex> & lock)
 {
-    while (requests.hasGrantReady())
+    while (true)
     {
+        if (!requests.hasGrantReady())
+        {
+            // Refill after canceled requests too: a parked worker must not remove
+            // the last renewal that can resume the master.
+            while (allocated + requests.getPendingCount() < effectiveMaxSlots() && requests.canEnqueue() && !shutdown && !exception)
+            {
+                if (!schedule(lock))
+                    break; // Process the immediately granted non-competing request.
+            }
+            if (!requests.hasGrantReady())
+                break;
+        }
         Request & current = requests.peekNextGrant();
         if (current.state == RequestState::FAILED)
         {
@@ -715,29 +729,27 @@ void CPULeaseAllocation::grantImpl(std::unique_lock<std::mutex> & lock)
             acquirable.store(true, std::memory_order_relaxed);
         LOG_EVENT(G);
 
-        if (settings.trace_cpu_scheduling)
-        {
-            OpenTelemetry::TracingContextGuard trace_guard(*trace_context);
-            OpenTelemetry::SpanHolder span("CPU_LEASE_REQUEST");
-            span.addAttribute("workload", settings.workload);
-            span.addAttribute("lease_id", lease_id);
-            span.addAttribute("request_seq", current.request_seq);
-            span.addAttribute("is_master", current.is_master_slot);
-            span.addAttribute("is_noncompeting", current.is_noncompeting);
-            if (current.grant_time_ns >= current.enqueue_time_ns && current.enqueue_time_ns > 0)
-                span.addAttribute("wait_queue_us", (current.grant_time_ns - current.enqueue_time_ns) / 1000);
-        }
-
         requests.advanceGrant(/* was_granted = */ true);
-
-        if (!schedule(lock))
-        {
-            // Non-competing request was enqueued and marked GRANTED, continue loop to grant it
-            continue;
-        }
     }
 
     resumePreempted();
+}
+
+void CPULeaseAllocation::RequestChain::traceGrant(const Request & request) const
+{
+    if (!lease_ptr->settings.trace_cpu_scheduling)
+        return;
+
+    // Both normal grants and grants drained by `free` pass through `advanceGrant`.
+    OpenTelemetry::TracingContextGuard trace_guard(*lease_ptr->trace_context);
+    OpenTelemetry::SpanHolder span("CPU_LEASE_REQUEST");
+    span.addAttribute("workload", lease_ptr->settings.workload);
+    span.addAttribute("lease_id", lease_ptr->getLeaseId());
+    span.addAttribute("request_seq", request.request_seq);
+    span.addAttribute("is_master", request.is_master_slot);
+    span.addAttribute("is_noncompeting", request.is_noncompeting);
+    if (request.grant_time_ns >= request.enqueue_time_ns && request.enqueue_time_ns > 0)
+        span.addAttribute("wait_queue_us", (request.grant_time_ns - request.enqueue_time_ns) / 1000);
 }
 
 void CPULeaseAllocation::setMax(SlotCount new_max)
