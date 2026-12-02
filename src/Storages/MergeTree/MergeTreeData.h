@@ -1325,7 +1325,7 @@ public:
     /// would never finish. So it is checked again at the moment when it is assigned, in the order with ALTER.
     /// The data parts with previous sorting keys keep them, and their columns are checked as well: for the versions
     /// that the data parts of this table have, or, with `with_all_previous_sorting_keys`, for all the versions
-    /// (a replica that does not have all the data parts yet does not know which versions they have).
+    /// (a replica does not know the versions of the data parts that it does not have yet or that are being inserted).
     void checkMutationDoesNotAffectSortingKey(
         const MutationCommands & commands,
         const StorageInMemoryMetadata & metadata,

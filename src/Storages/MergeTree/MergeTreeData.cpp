@@ -17160,8 +17160,8 @@ void MergeTreeData::checkMutationDoesNotAffectSortingKey(
     if (const auto name = findKeyColumnChangedByMutation(columns_of_previous_keys, materialized_dependencies, commands))
         throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
             "Cannot assign a mutation that changes column {}: a previous sorting key of the table depends on it, "
-            "and this replica does not have all the data parts of the table yet, so it does not know "
-            "whether some of them still have that sorting key. Try again when the replica has got the data parts",
+            "and this replica does not have all the data parts of the table yet, or some data parts are being inserted, "
+            "so it does not know whether some of them have that sorting key. Try again later",
             backQuoteIfNeed(*name));
 }
 

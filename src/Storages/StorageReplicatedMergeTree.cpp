@@ -9361,47 +9361,60 @@ void StorageReplicatedMergeTree::mutate(const MutationCommands & commands, Conte
         Coordination::Stat shared_metadata_stat;
         const String shared_metadata_path = fs::path(zookeeper_path) / "metadata";
         const auto shared_metadata = ReplicatedMergeTreeTableMetadata::parseRaw(zookeeper->get(shared_metadata_path, &shared_metadata_stat));
-        {
-            /// The metadata that the replica has now, not the one that the query has cached when it started.
-            const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
-            if (shared_metadata.getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
-                throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
-                    "Cannot assign a mutation: the sorting key of the table has been changed on another replica "
-                    "(it has the version {} there), and this replica has not applied the change yet (it has the version {}). "
-                    "Try again later",
-                    shared_metadata.getSortingKeyVersion(), metadata_snapshot->getSortingKeyVersion());
 
-            /// The check of the mutation against the keys was made before this method was called, and the mutation
-            /// could wait since then (see `delayMutationOrThrowIfNeeded`), so the keys could have been changed.
-            /// These are the keys of the shared metadata, whose version is checked when the mutation is created.
-            ///
-            /// The data parts with previous sorting keys keep them, and the mutation cannot change their columns either.
-            /// The replica knows the keys of the parts that it has. The parts that it still has to get from other replicas
-            /// are in its queue once the log is pulled, but the queue does not tell their versions of the sorting key:
-            /// then every previous sorting key can be the key of such a part.
-            bool has_parts_to_get = false;
-            if (metadata_snapshot->hasPreviousSortingKeys())
-            {
-                queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
-
-                ReplicatedMergeTreeQueue::LogEntriesData queue_entries;
-                queue.getEntries(queue_entries);
-                has_parts_to_get = std::ranges::any_of(queue_entries, [](const ReplicatedMergeTreeLogEntryData & entry)
-                {
-                    return entry.type == LogEntry::GET_PART || entry.type == LogEntry::ATTACH_PART
-                        || entry.type == LogEntry::REPLACE_RANGE || entry.type == LogEntry::CLONE_PART_FROM_SHARD;
-                });
-            }
-
-            checkMutationDoesNotAffectSortingKey(
-                mutation_entry.commands, *metadata_snapshot, query_context, /*with_all_previous_sorting_keys=*/ has_parts_to_get);
-        }
+        /// The metadata that the replica has now, not the one that the query has cached when it started.
+        const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
+        if (shared_metadata.getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                "Cannot assign a mutation: the sorting key of the table has been changed on another replica "
+                "(it has the version {} there), and this replica has not applied the change yet (it has the version {}). "
+                "Try again later",
+                shared_metadata.getSortingKeyVersion(), metadata_snapshot->getSortingKeyVersion());
 
         PartitionBlockNumbersHolder partition_block_numbers_holder =
                 allocateBlockNumbersInAffectedPartitions(mutation_entry.commands, CommittingBlock::Op::Mutation, query_context, zookeeper);
 
         mutation_entry.block_numbers = partition_block_numbers_holder.getBlockNumbers();
         mutation_entry.create_time = time(nullptr);
+
+        {
+            /// The check of the mutation against the keys was made before this method was called, and the mutation
+            /// could wait since then (see `delayMutationOrThrowIfNeeded`), so the keys could have been changed.
+            /// These are the keys of the shared metadata, whose version is checked when the mutation is created.
+            ///
+            /// The data parts with previous sorting keys keep them, and the mutation cannot change their columns either.
+            /// The replica knows the keys of the parts that it has. For the other parts that the mutation covers,
+            /// nothing tells their versions of the sorting key, so every previous sorting key can be the key of such a part:
+            /// - an insert that has got its block number before the mutation and has not committed its part yet
+            ///   (that is why the check is done after the mutation has got its block numbers);
+            /// - a part that is committed, but that this replica still has to get: it is in the queue once the log is pulled.
+            bool covers_parts_with_unknown_keys = false;
+            if (metadata_snapshot->hasPreviousSortingKeys())
+            {
+                const auto block_numbers = std::make_shared<PartitionIdToMaxBlock>(
+                    mutation_entry.block_numbers.begin(), mutation_entry.block_numbers.end());
+                std::optional<PartitionIdsHint> partition_ids_hint;
+                zkutil::ZooKeeperPtr zookeeper_to_get_blocks = zookeeper;
+                const auto committing_blocks = getCommittingBlocks(zookeeper_to_get_blocks, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
+                covers_parts_with_unknown_keys = haveCommittingOps(committing_blocks, block_numbers, {CommittingBlock::Op::NewPart});
+
+                if (!covers_parts_with_unknown_keys)
+                {
+                    queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
+
+                    ReplicatedMergeTreeQueue::LogEntriesData queue_entries;
+                    queue.getEntries(queue_entries);
+                    covers_parts_with_unknown_keys = std::ranges::any_of(queue_entries, [](const ReplicatedMergeTreeLogEntryData & entry)
+                    {
+                        return entry.type == LogEntry::GET_PART || entry.type == LogEntry::ATTACH_PART
+                            || entry.type == LogEntry::REPLACE_RANGE || entry.type == LogEntry::CLONE_PART_FROM_SHARD;
+                    });
+                }
+            }
+
+            checkMutationDoesNotAffectSortingKey(
+                mutation_entry.commands, *metadata_snapshot, query_context, /*with_all_previous_sorting_keys=*/ covers_parts_with_unknown_keys);
+        }
 
         /// The following version check guarantees the linearizability property for any pair of mutations:
         /// mutation with higher sequence number is guaranteed to have higher block numbers in every partition
