@@ -29,6 +29,7 @@
 #include <Common/HashTable/HashTableTraits.h>
 #include <Common/HashTable/PartitionedFixedHashTable.h>
 #include <Common/HashTable/TwoLevelHashMap.h>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -844,8 +845,6 @@ private:
     void initRightBlockStructure(Block & saved_block_sample);
 
     class ContinuationResult;
-
-    JoinResultPtr runJoinDispatch(ScatteredBlock block);
 
     bool preferUseMapsAll() const;
 
