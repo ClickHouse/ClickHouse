@@ -1,4 +1,5 @@
 allow_introspection_functions	1
 serialize_query_plan	0
 storage_file_read_method	mmap
+automatic_parallel_replicas_mode	0
 implicit_select	1
