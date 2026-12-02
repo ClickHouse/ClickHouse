@@ -4,14 +4,18 @@
 #include <typeinfo>
 #include <memory>
 
+#include <base/defines.h>
+
 
 [[noreturn]] void throwBadTypeidCast(const std::type_info & from, const std::type_info & to);
 
 
-/// Whether `a` and `b` describe the same type. Each type has one `std::type_info` object in the binary, so their addresses
-/// are compared: the same assumption as `std::type_info::operator==` of libc++, which compares the addresses of the names.
+/// Whether `a` and `b` describe the same type. `clickhouse` is a single statically linked image, where each type has one
+/// `std::type_info` object, so their addresses are compared (`std::type_info::operator==` of libc++ compares the addresses
+/// of the names instead, except for RTTI that can come from several images on Apple arm64).
 [[nodiscard]] inline bool typeidEquals(const std::type_info & a, const std::type_info & b) noexcept
 {
+    chassert((&a == &b) == (a == b), "Two `std::type_info` objects of the same type");
     return &a == &b;
 }
 
