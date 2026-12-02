@@ -225,7 +225,7 @@ public:
     void skipShortString() { take(readOctet()); }
     void skipLongString() { take(readLong()); }
     void skip(size_t size) { take(size); }
-    bool atEnd() const { return pos == data.size(); }
+    [[nodiscard]] bool atEnd() const { return pos == data.size(); }
 
 private:
     std::string_view take(size_t size)
