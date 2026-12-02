@@ -82,6 +82,7 @@ namespace CoordinationSetting
     extern const CoordinationSettingsNonZeroUInt64 container_gc_batch_size;
     extern const CoordinationSettingsMilliseconds container_gc_max_never_used_interval_ms;
     extern const CoordinationSettingsUInt64 configuration_change_tries_count;
+    extern const CoordinationSettingsMilliseconds heart_beat_interval_ms;
     extern const CoordinationSettingsUInt64 max_request_queue_size;
     extern const CoordinationSettingsUInt64 max_requests_batch_bytes_size;
     extern const CoordinationSettingsNonZeroUInt64 max_requests_batch_size;
@@ -788,11 +789,16 @@ void KeeperDispatcher::clusterUpdateThread()
             last_command_was_leader_change = res == WaitBeforeChangingLeader;
 
             (void)cluster_update_queue.pushFront(update);
-            LOG_DEBUG(log, "Processing config update {}: declined, backoff", action);
+            LOG_DEBUG(log, "Processing config update {}: {}, backoff", action, res == JoinStarted ? "join started" : "declined");
 
-            std::this_thread::sleep_for(last_command_was_leader_change
-                ? std::chrono::milliseconds(keeper_context->getCoordinationSettings()[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds())
-                : 50ms);
+            const auto & settings = keeper_context->getCoordinationSettings();
+            auto backoff = std::chrono::milliseconds(50);
+            if (last_command_was_leader_change)
+                backoff = std::chrono::milliseconds(settings[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds());
+            else if (update.joins_started > 0)
+                /// NuRaft declines every `add_srv` with a warning while the join is in progress
+                backoff = std::chrono::milliseconds(settings[CoordinationSetting::heart_beat_interval_ms].totalMilliseconds());
+            std::this_thread::sleep_for(backoff);
         }
     }
 }
