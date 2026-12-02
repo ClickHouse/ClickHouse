@@ -21,6 +21,10 @@ SET make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_plan_ex
 SELECT 'no WHERE';
 SELECT id, v FROM t_top_k_dist ORDER BY v LIMIT 3 SETTINGS use_skip_indexes_for_top_k = 1, log_comment = '05978_narrowed';
 SELECT id, v FROM t_top_k_dist ORDER BY v LIMIT 3 SETTINGS use_skip_indexes_for_top_k = 0, log_comment = '05978_plain';
+-- With the default `distributed_plan_max_rows_to_broadcast`, the narrowed read is below it, and must still reach the
+-- workers with its narrowed marks.
+SELECT id, v FROM t_top_k_dist ORDER BY v LIMIT 3
+SETTINGS use_skip_indexes_for_top_k = 1, distributed_plan_max_rows_to_broadcast = 20000, log_comment = '05978_narrowed_small';
 
 -- With a `WHERE` nothing is narrowed up front. The filter drops two of the three rows the query returns without it, so
 -- narrowing to the granules of the unfiltered result would return the wrong rows.
@@ -37,7 +41,7 @@ FROM system.query_log AS tasks
 INNER JOIN
 (
     SELECT query_id, log_comment FROM system.query_log
-    WHERE current_database = currentDatabase() AND log_comment IN ('05978_narrowed', '05978_plain', '05978_where') AND type = 'QueryFinish' AND is_initial_query
+    WHERE current_database = currentDatabase() AND log_comment IN ('05978_narrowed', '05978_narrowed_small', '05978_plain', '05978_where') AND type = 'QueryFinish' AND is_initial_query
 ) AS initiator ON tasks.initial_query_id = initiator.query_id
 WHERE tasks.type = 'QueryFinish' AND NOT tasks.is_initial_query
 GROUP BY initiator.log_comment
