@@ -16,3 +16,5 @@ Empty input produces an empty map:
 {}
 FixedString values in the tags array are normalized:
 1	1	1
+Trailing zero bytes of String values are kept:
+7800	7800
