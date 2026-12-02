@@ -1,0 +1,10 @@
+disabled
+30
+enabled
+100	100	1000	499500	2890
+a block of at least one granule is not changed
+1
+a block size lowered by LIMIT is kept
+1
+the estimate by bytes bounds the block
+1
