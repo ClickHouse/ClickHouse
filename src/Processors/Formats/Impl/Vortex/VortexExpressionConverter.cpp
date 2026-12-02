@@ -697,8 +697,7 @@ VortexExpressionPtr VortexExpressionConverter::convertComparison(const RPNBuilde
 
     /// A string constant compared with a column of another type is parsed the way the comparison
     /// parses it, with `cast_string_to_date_time_mode` rather than the default parsing: the two read
-    /// `'20200101'` as different timestamps. A string the comparison cannot parse is not pushed, and
-    /// not at all when the comparisons of the filter do not agree on it.
+    /// `'20200101'` as different timestamps. A string the comparison cannot parse is not pushed.
     if (constant_type && isString(constant_type) && !isString(column->cmp_type))
     {
         if (!comparison_format_settings)
