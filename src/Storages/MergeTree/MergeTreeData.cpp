@@ -4583,6 +4583,46 @@ size_t MergeTreeData::retirePartsReplacedOnStorage(
     {
         auto parts_lock = lockParts();
 
+        auto is_replaced_on_storage = [&](const DataPartPtr & part)
+        {
+            if (!part->shared_storage_incarnation)
+                return false;
+
+            /// A part that vanished or moved to another disk is handled by the other passes.
+            auto directories_on_disk = part_directories_by_disk.find(part->getDataPartStorage().getDiskName());
+            if (directories_on_disk == part_directories_by_disk.end()
+                || !directories_on_disk->second.contains(part->getDataPartStorage().getPartDirectory()))
+                return false;
+
+            auto current_incarnation = getPartSharedStorageIncarnation(*part);
+            return current_incarnation && *current_incarnation != *part->shared_storage_incarnation;
+        };
+
+        /// A part in another state is held by an operation that started before this scan: `Deleting` by a cleanup
+        /// that selected it, `PreActive` by a write that published its directory and has not committed it. Such a
+        /// part cannot be forgotten here, because its operation still refers to it, and the seeding treats it as
+        /// already known. The replacement of its directory would then stay unloaded after the operation gives the
+        /// part up, because a writable leader does not refresh its parts: the rows of the replacement would not be
+        /// served, and a merge of the neighbouring parts would cover its block numbers. The operation is fenced by
+        /// the leadership epoch, so it gives the part up as soon as it goes on. Until then the takeover is refused,
+        /// like on any other failure of this scan, and it is retried on a later heartbeat, when the part is either
+        /// gone or `Outdated` and is reconciled below. This pass forgets nothing before this check.
+        if (strict_takeover)
+        {
+            for (auto state : {DataPartState::PreActive, DataPartState::Deleting})
+            {
+                for (const auto & part : getDataPartsStateRange(state))
+                {
+                    if (is_replaced_on_storage(part))
+                        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                            "Part {} is still held by an operation that started before this leadership takeover, and its "
+                            "directory on the shared storage was replaced by another one with the same name; "
+                            "refusing to enable writes until the operation gives the part up (leader_election)",
+                            part->getNameWithState());
+                }
+            }
+        }
+
         DataPartsVector candidates;
         for (auto state : {DataPartState::Active, DataPartState::Outdated})
             for (const auto & part : getDataPartsStateRange(state))
@@ -4590,17 +4630,7 @@ size_t MergeTreeData::retirePartsReplacedOnStorage(
 
         for (const auto & part : candidates)
         {
-            if (!part->shared_storage_incarnation)
-                continue;
-
-            /// A part that vanished or moved to another disk is handled by the other passes.
-            auto directories_on_disk = part_directories_by_disk.find(part->getDataPartStorage().getDiskName());
-            if (directories_on_disk == part_directories_by_disk.end()
-                || !directories_on_disk->second.contains(part->getDataPartStorage().getPartDirectory()))
-                continue;
-
-            auto current_incarnation = getPartSharedStorageIncarnation(*part);
-            if (!current_incarnation || *current_incarnation == *part->shared_storage_incarnation)
+            if (!is_replaced_on_storage(part))
                 continue;
 
             LOG_INFO(log, "Retiring {} part {}: its directory on the shared storage was replaced by another one with the same name",
@@ -5498,6 +5528,19 @@ try
 
             auto blocker_for_runner_thread = CannotAllocateThreadFaultInjector::blockFaultInjections();
 
+            /// Under `leader_election` a broken or a duplicate part is detached or removed below by its name, so the
+            /// name must still refer to the directory that this load reads. The leadership epoch is sampled before
+            /// the load: holding the lease in the same epoch afterwards means that this server was the only writer
+            /// all the time in between. A fresh lease alone does not: this server can load the part without the
+            /// lease or in an earlier epoch, another leader can then remove the directory and reuse its name for new
+            /// data (the block numbers restart when a table starts empty), and this server can take the lease again
+            /// before the result of the load is handled. Without `leader_election` the epoch is always zero.
+            const UInt64 load_epoch = currentLeadershipEpoch();
+            auto may_change_loaded_part_on_storage = [this, load_epoch]
+            {
+                return mayMutateSharedStorage() && currentLeadershipEpoch() == load_epoch;
+            };
+
             LoadPartResult res;
             try
             {
@@ -5535,13 +5578,14 @@ try
 
             ++num_loaded_parts;
             /// Under `leader_election`, detaching/removing parts mutates shared object storage,
-            /// which only the lease-holding leader may do. A follower loads the parts read-only
-            /// and leaves broken/duplicate parts in place (mayMutateSharedStorage). The normal
+            /// which only the lease-holding leader may do, and only in the leadership epoch in which
+            /// the part was loaded (see `may_change_loaded_part_on_storage`). Otherwise the parts are
+            /// loaded read-only and the broken/duplicate ones are left in place. The normal
             /// `preparePartForRemoval` path is itself read-only on a follower — it sets the
             /// removal TID in memory but does not persist it (see the function).
             if (res.is_broken)
             {
-                if (mayMutateSharedStorage())
+                if (may_change_loaded_part_on_storage())
                 {
                     forcefullyRemoveBrokenOutdatedPartFromZooKeeperBeforeDetaching(res.part->name);
                     res.part->renameToDetached("broken-on-start", /*ignore_error=*/ replicated); /// detached parts must not have '_' in prefixes
@@ -5549,7 +5593,7 @@ try
             }
             else if (res.part->is_duplicate)
             {
-                if (mayMutateSharedStorage() && !res.is_duplicate_of_own_directory)
+                if (!res.is_duplicate_of_own_directory && may_change_loaded_part_on_storage())
                     res.part->remove();
             }
             else

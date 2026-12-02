@@ -1046,6 +1046,9 @@ public:
     /// the directory this replica loaded (see `IMergeTreeDataPart::shared_storage_incarnation`), so that
     /// the replacement is loaded by the same scan. Same gating as `retirePartsVanishedFromStorage`.
     /// Returns the number of parts forgotten.
+    /// A part in another state (`PreActive`, `Deleting`) is held by an operation that started before the scan, so
+    /// it cannot be forgotten. If the directory of such a part was replaced, the takeover scan throws: the takeover
+    /// is retried once the operation, which is fenced by the leadership epoch, has given the part up.
     size_t retirePartsReplacedOnStorage(
         const PartDirectoriesByDisk & part_directories_by_disk, bool strict_takeover);
 
