@@ -313,6 +313,11 @@ void DatabaseMaterializedMySQL::applySettingsChanges(const SettingsChanges & set
     const String & new_include = new_settings[MaterializedMySQLSetting::materialized_mysql_tables_list];
     const String & new_exclude = new_settings[MaterializedMySQLSetting::materialized_mysql_exclude_tables_list];
     const bool lists_are_changed = old_include != new_include || old_exclude != new_exclude;
+    /// The thread of the replication is told about the lists also when they are set to what they are.
+    const bool lists_are_set = std::ranges::any_of(settings_changes, [](const auto & change)
+    {
+        return change.name == "materialized_mysql_tables_list" || change.name == "materialized_mysql_exclude_tables_list";
+    });
 
     /// The lists are parsed here, so that a wrong one is rejected before it is saved.
     parseMaterializedMySQLTablesList(new_include);
@@ -331,7 +336,9 @@ void DatabaseMaterializedMySQL::applySettingsChanges(const SettingsChanges & set
     if (current_handler)
     {
         current_handler->applySettings(new_settings);
-        if (lists_are_changed)
+        /// The query does not wait until the tables correspond to the lists: it holds the lock of the database,
+        /// and the thread of the replication can be busy for long. `SYSTEM SYNC DATABASE REPLICA` waits for that.
+        if (lists_are_set)
             current_handler->reloadTablesLists();
     }
 }
@@ -598,7 +605,7 @@ MySQL 5.7 and newer (including 8.0, 8.4 and 9.x) and MariaDB 10.4 and newer are 
 
 3. It is recommended to enable the global transaction identifiers in MySQL (`gtid_mode = ON`, `enforce_gtid_consistency = ON`). Then the tables are read without any locks in MySQL, and the replication can go on from another MySQL server which has the same transactions (after a failover, for example). Without GTIDs, the position of the replication is a position in the binary log files of one server, and in MySQL (but not in MariaDB and not in Percona Server, which tell the position of a snapshot) the tables are locked for writes with `LOCK TABLES ... READ` for the moment in which the snapshot is taken, which needs the `LOCK TABLES` privilege on the database.
 
-4. Every table needs a primary key, or a unique key whose columns are all `NOT NULL`. A table without one is not replicated. Neither is a table which has a column named `_version` or `_is_deleted` (the engine adds columns with these names to every table), or whose name begins with `.tmp_mysql_snapshot.`.
+4. Every table needs a primary key, or a unique key whose columns are all `NOT NULL`. A table without one is not replicated. Neither is a table which has a column named `_version` or `_is_deleted` (the engine adds columns with these names to every table), or whose name begins with `.tmp_mysql_snapshot.`, or whose key has an `ENUM` or `SET` column with an empty string among the values of the type (two different values of such a column are the same string).
 
 5. The binary log files have to be kept by MySQL for longer than ClickHouse can be unavailable (`binlog_expire_logs_seconds`).
 
@@ -666,6 +673,8 @@ The table is read from MySQL again, automatically, if a statement changes it in 
 - the primary key is changed, or a column of it is changed;
 - the type of a column is changed to a type which is not a wider type of the same kind, for example to a shorter string, to another character set or to an `ENUM` without some of the values (MySQL converts the values of the column by its own rules);
 - a column is added with a default value which is an expression, or a generated column is added or redefined;
+- a column is added with a default value which MySQL converts to the type of the column (a `CHAR` with spaces at the end, a `SET` whose values are not in the order of the type, a number with more digits than the type has, a date which is not written in full), with `AUTO_INCREMENT`, or as a `TIMESTAMP` without `NULL` and without `DEFAULT` (what it is depends on `explicit_defaults_for_timestamp` of the session, which only the newer versions of MySQL write to the binary log);
+- a column is dropped and added again, or columns are renamed to the names of each other, by one statement;
 - the rows are changed without events in the binary log: `ALTER TABLE ... DROP PARTITION`, `TRUNCATE PARTITION`, `EXCHANGE PARTITION` (both tables of it), `IMPORT TABLESPACE`;
 - a table which is not replicated is renamed to a table which is.
 
@@ -695,7 +704,7 @@ A comma-separated list of the tables of the MySQL database which are not replica
 
 The names of both lists are compared as the MySQL server compares the names of the tables: without the case of the letters if the server is configured so (`lower_case_table_names`).
 
-Both lists can be changed for an existing database. The tables which are not in the lists anymore are removed, and the tables which are added are read from MySQL:
+Both lists can be changed for an existing database. The tables which are not in the lists anymore are removed, and the tables which are added are read from MySQL. The query returns when the lists are saved; `SYSTEM SYNC DATABASE REPLICA` waits until the tables correspond to them:
 
 ```sql
 ALTER DATABASE mysql MODIFY SETTING materialized_mysql_tables_list = 'table1,table2';

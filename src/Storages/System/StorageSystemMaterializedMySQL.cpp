@@ -64,7 +64,7 @@ ColumnsDescription StorageSystemMaterializedMySQLDatabases::getColumnsDescriptio
             "It does not change while `broken_tables` is not empty."},
         {"broken_tables", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
             "The tables whose replication has stopped (the tables with the `broken` status in `system.materialized_mysql_tables`): "
-            "they do not have the changes up to `position`."},
+            "they do not have the changes up to `position`. Only the tables which the user is allowed to see are listed."},
         {"events_read", std::make_shared<DataTypeUInt64>(), "The number of the events which were read from the binary log since the start of the server."},
         {"bytes_read", std::make_shared<DataTypeUInt64>(), "The size of the events which were read from the binary log since the start of the server."},
         {"transactions", std::make_shared<DataTypeUInt64>(), "The number of the transactions which were read from the binary log since the start of the server."},
@@ -80,6 +80,9 @@ ColumnsDescription StorageSystemMaterializedMySQLDatabases::getColumnsDescriptio
 void StorageSystemMaterializedMySQLDatabases::fillData(
     MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
+    const auto access = context->getAccess();
+    const bool show_tables_granted = access->isGranted(AccessType::SHOW_TABLES);
+
     forEachDatabase(context, [&](const String & name, const MaterializedMySQLDatabaseInfo & info)
     {
         size_t index = 0;
@@ -94,9 +97,10 @@ void StorageSystemMaterializedMySQLDatabases::fillData(
         res_columns[index++]->insert(static_cast<UInt64>(info.last_event_time));
         res_columns[index++]->insert(static_cast<UInt64>(info.last_synchronized_time));
 
+        /// The tables which the user is allowed to see, as in `system.materialized_mysql_tables`.
         Array broken_tables;
         for (const auto & table : info.tables)
-            if (table.status == "broken")
+            if (table.status == "broken" && (show_tables_granted || access->isGranted(AccessType::SHOW_TABLES, name, table.name)))
                 broken_tables.push_back(table.name);
         res_columns[index++]->insert(broken_tables);
 

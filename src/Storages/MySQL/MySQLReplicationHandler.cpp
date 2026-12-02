@@ -343,18 +343,12 @@ void MySQLReplicationHandler::runAttempt()
 
     dropTemporaryTables();
 
-    /// The lists of the tables could be changed while the replication did not work.
+    /// The lists of the tables could be changed while the replication did not work: they are taken from the settings
+    /// of the database at every start.
     processRemovedTables();
+    const UInt64 lists_version = requested_lists_version.load();
     {
-        Names unwanted;
-        for (const auto & [name, _] : state.tables)
-            if (!isTableWanted(name))
-                unwanted.push_back(name);
-        for (const auto & name : unwanted)
-        {
-            dropNestedTable(name);
-            forgetTable(name);
-        }
+        const bool lists_are_applied = applyTablesLists();
 
         /// A table whose replication was stopped by a query is dropped by that query. If the query did not get that far,
         /// the table is still here: it is not replicated, and it must not be left with the data which gets old.
@@ -364,7 +358,7 @@ void MySQLReplicationHandler::runAttempt()
                 left.push_back(iterator->name());
         for (const auto & name : left)
             dropNestedTable(name);
-        if (!unwanted.empty())
+        if (lists_are_applied)
             saveState();
     }
 
@@ -372,6 +366,7 @@ void MySQLReplicationHandler::runAttempt()
 
     processCommands();
     snapshotPendingTables();
+    markListsApplied(lists_version);
 
     {
         std::lock_guard lock(info_mutex);
@@ -789,6 +784,21 @@ String MySQLReplicationHandler::getUnsupportedReason(const String & table, const
             return fmt::format(
                 "the table has the column {}: a column with this name is added to every table by the engine", column.name);
 
+    /// The values of an `ENUM` and of a `SET` are strings here. With an empty string among the values of the type
+    /// two different values of MySQL are the same string: the empty value and the value which is not of the list
+    /// (the number zero) for an `ENUM`, the empty set and the set of the empty value for a `SET`. In a column
+    /// of the key they would be one row.
+    for (const auto & name : schema.key_columns)
+    {
+        const auto * column = schema.tryGetColumn(name);
+        if (!column || (column->type.kind != ColumnDataType::Kind::Enum && column->type.kind != ColumnDataType::Kind::Set))
+            continue;
+        if (std::ranges::find(column->type.values, String()) != column->type.values.end())
+            return fmt::format(
+                "the column {} of the key of the table has the type {} with an empty string among its values: "
+                "different values of such a column are the same string, so the rows cannot be told apart", column->name, column->type.toString());
+    }
+
     return {};
 }
 
@@ -923,7 +933,7 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
         /// in the second set. The changes of the latter are applied again, which does no harm.
         begin = connection.getPosition(server_info);
         connection.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
-        schemas = connection.getTableSchemas(tables);
+        schemas = connection.getTableSchemas(tables, server_info.lower_case_table_names);
         end = connection.getPosition(server_info);
     }
     else
@@ -933,7 +943,7 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
         {
             /// MariaDB and Percona Server tell the position of the snapshot.
             begin = *snapshot_position;
-            schemas = connection.getTableSchemas(tables);
+            schemas = connection.getTableSchemas(tables, server_info.lower_case_table_names);
             end = connection.getPosition(server_info);
         }
         else
@@ -959,7 +969,7 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
                 throwIfStopped();
 
                 Names existing;
-                for (const auto & [name, _] : lock_connection.getTableSchemas(tables))
+                for (const auto & [name, _] : lock_connection.getTableSchemas(tables, server_info.lower_case_table_names))
                     existing.push_back(name);
 
                 if (!existing.empty())
@@ -995,7 +1005,7 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
                 connection.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
                 begin = lock_connection.getPosition(server_info);
                 end = begin;
-                schemas = connection.getTableSchemas(tables);
+                schemas = connection.getTableSchemas(tables, server_info.lower_case_table_names);
 
                 if (!existing.empty())
                     lock_connection.execute("UNLOCK TABLES");
@@ -1107,7 +1117,7 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
 
         /// A change of the structure while the table was read makes what was read useless:
         /// the snapshot does not protect from it.
-        auto schemas_after = connection.getTableSchemas({mysql_table});
+        auto schemas_after = connection.getTableSchemas({mysql_table}, server_info.lower_case_table_names);
         auto after = schemas_after.find(mysql_table);
         if (after == schemas_after.end() || after->second.schema != schema)
         {
@@ -1372,9 +1382,16 @@ void MySQLReplicationHandler::alterNestedTable(
                             default_text = "0000-00-00";
                             has_default = true;
                         }
-                        else if (!column.nullable && column.type.kind == ColumnDataType::Kind::DateTime)
+                        else if (!column.nullable
+                            && (column.type.kind == ColumnDataType::Kind::DateTime || column.type.kind == ColumnDataType::Kind::Timestamp))
                         {
                             default_text = "0000-00-00 00:00:00";
+                            has_default = true;
+                        }
+                        else if (!column.nullable && column.type.kind == ColumnDataType::Kind::Binary)
+                        {
+                            /// An empty string which is padded with zero bytes.
+                            default_text = String(column.type.length, '\0');
                             has_default = true;
                         }
                         break;
@@ -1457,8 +1474,9 @@ void MySQLReplicationHandler::waitUntilSynchronized(UInt64 timeout_ms)
 
     auto is_reached = [&]
     {
-        /// The tables which are detached by queries are not forgotten yet.
-        if (has_pending_snapshots || has_removed_tables)
+        /// The tables which are detached by queries are not forgotten yet, or the lists of the tables are changed
+        /// and the tables do not correspond to them yet.
+        if (has_pending_snapshots || has_removed_tables || applied_lists_version < requested_lists_version)
             return false;
         if (use_gtid)
             return synchronized_position.gtid_set.contains(target.gtid_set);
@@ -1576,9 +1594,51 @@ bool MySQLReplicationHandler::processRemovedTables()
 
 void MySQLReplicationHandler::reloadTablesLists()
 {
-    Command command;
-    command.kind = Command::Kind::SetTablesLists;
-    executeCommand(std::move(command));
+    ++requested_lists_version;
+}
+
+void MySQLReplicationHandler::markListsApplied(UInt64 version)
+{
+    std::lock_guard lock(info_mutex);
+    if (applied_lists_version < version)
+        applied_lists_version = version;
+    info_condition.notify_all();
+}
+
+bool MySQLReplicationHandler::applyTablesLists()
+{
+    /// The lists as they are now, not as they were when a request was made: a table could be detached by a query
+    /// since then, and it stays excluded.
+    std::tie(include_tables, exclude_tables) = assert_cast<const DatabaseMaterializedMySQL &>(database).getTablesLists();
+
+    bool changed = false;
+
+    Names unwanted;
+    for (const auto & [name, _] : state.tables)
+        if (!isTableWanted(name))
+            unwanted.push_back(name);
+    for (const auto & name : unwanted)
+    {
+        dropNestedTable(name);
+        forgetTable(name);
+        changed = true;
+    }
+
+    /// The tables of MySQL which are wanted and are not known. A table which was created while the replication
+    /// did not work is among them: the statement which has created it is skipped when it is read from the binary
+    /// log, as any event of a table which is before the position at which the table was read.
+    Connection connection(connection_parameters);
+    for (const auto & mysql_table : connection.getTables())
+    {
+        const String name = normalizeTableName(mysql_table);
+        if (isTableWanted(name) && !state.tables.contains(name))
+        {
+            scheduleSnapshot(name, "the table is added to the replication");
+            changed = true;
+        }
+    }
+
+    return changed;
 }
 
 void MySQLReplicationHandler::executeCommand(Command command)
@@ -1616,6 +1676,21 @@ void MySQLReplicationHandler::executeCommand(Command command)
 void MySQLReplicationHandler::processCommands()
 {
     processRemovedTables();
+
+    /// The lists of the tables were changed by a query.
+    if (applied_lists_version.load() < requested_lists_version.load())
+    {
+        /// The version is taken before the lists are: the lists are not older than it.
+        const UInt64 version = requested_lists_version.load();
+
+        /// What is collected is of the time before the change.
+        flush();
+        applyTablesLists();
+        saveState();
+        updateInfo();
+        snapshotPendingTables();
+        markListsApplied(version);
+    }
 
     while (true)
     {
@@ -1656,37 +1731,6 @@ void MySQLReplicationHandler::processCommands()
                             "The table {} does not exist in the database {} of MySQL", table, connection_parameters.database);
                     if (it->second.status != TableState::Status::Replicating)
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The table {} cannot be replicated: {}", table, it->second.message);
-                    break;
-                }
-                case Command::Kind::SetTablesLists:
-                {
-                    /// The lists as they are now, not as they were when the request was made: a table could be
-                    /// detached by a query since then, and it stays excluded.
-                    std::tie(include_tables, exclude_tables) = assert_cast<const DatabaseMaterializedMySQL &>(database).getTablesLists();
-
-                    Names unwanted;
-                    for (const auto & [name, _] : state.tables)
-                        if (!isTableWanted(name))
-                            unwanted.push_back(name);
-                    for (const auto & name : unwanted)
-                    {
-                        dropNestedTable(name);
-                        forgetTable(name);
-                    }
-
-                    {
-                        Connection connection(connection_parameters);
-                        for (const auto & mysql_table : connection.getTables())
-                        {
-                            const String name = normalizeTableName(mysql_table);
-                            if (isTableWanted(name) && !state.tables.contains(name))
-                                scheduleSnapshot(name, "the table is added to the replication");
-                        }
-                    }
-
-                    saveState();
-                    updateInfo();
-                    snapshotPendingTables();
                     break;
                 }
             }

@@ -288,7 +288,10 @@ VectorWithMemoryTracking<Token> tokenize(std::string_view query, UInt64 sql_mode
 class TokenStream
 {
 public:
-    explicit TokenStream(VectorWithMemoryTracking<Token> tokens_) : tokens(std::move(tokens_)) {}
+    explicit TokenStream(VectorWithMemoryTracking<Token> tokens_, UInt64 sql_mode_ = 0) : sql_mode(sql_mode_), tokens(std::move(tokens_)) {}
+
+    /// The mode of the session which has executed the statement.
+    UInt64 sql_mode = 0;
 
     [[nodiscard]] bool eof() const { return pos >= tokens.size(); }
 
@@ -532,6 +535,19 @@ void parseCharacterModifiers(TokenStream & tokens, ColumnDefinition & column)
     }
 }
 
+/// MySQL removes the spaces at the end of the values of `ENUM` and `SET` when a table is created or altered,
+/// unless the character set of the column is binary: `ENUM('x ')` is `ENUM('x')`. A statement has them as they
+/// are written. It is done when the character set of the column is known.
+void removeTrailingSpacesOfValues(ColumnDefinition & column)
+{
+    if ((column.type.kind != ColumnDataType::Kind::Enum && column.type.kind != ColumnDataType::Kind::Set) || column.charset == "binary")
+        return;
+
+    for (auto & value : column.type.values)
+        while (!value.empty() && value.back() == ' ')
+            value.pop_back();
+}
+
 void makeBinaryIfCharsetIsBinary(ColumnDefinition & column)
 {
     if (column.charset != "binary")
@@ -674,7 +690,8 @@ void parseDataType(TokenStream & tokens, ColumnDefinition & column, bool & seria
     }
     else if (name == "DOUBLE" || name == "REAL" || name == "FLOAT8")
     {
-        type.kind = Kind::Double;
+        /// `REAL` is `FLOAT` for a session with the `REAL_AS_FLOAT` mode.
+        type.kind = name == "REAL" && (tokens.sql_mode & sql_mode_real_as_float) ? Kind::Float : Kind::Double;
         tokens.accept("PRECISION");
         auto parameters = parseTypeParameters(tokens);
         if (parameters.size() == 2)
@@ -841,6 +858,7 @@ struct ParsedColumn
 {
     ColumnDefinition definition;
     ColumnDefaultValue column_default;
+    bool has_null_attribute = false;
     bool primary_key = false;
     bool unique = false;
 };
@@ -869,6 +887,7 @@ ColumnDefaultValue parseDefaultValue(TokenStream & tokens)
         case Token::Type::String:
             res.kind = ColumnDefaultValue::Kind::Literal;
             res.value = token.value;
+            res.is_string = true;
             break;
         case Token::Type::Number:
             /// A hexadecimal number is a string of bytes or a number depending on the context: leave it to MySQL.
@@ -946,6 +965,7 @@ ParsedColumn parseColumnDefinition(TokenStream & tokens, String name, bool in_al
         else if (tokens.accept("NULL"))
         {
             res.definition.nullable = true;
+            res.has_null_attribute = true;
         }
         else if (tokens.accept("DEFAULT"))
         {
@@ -1512,6 +1532,7 @@ void parseAlterClause(TokenStream & tokens, Statement & statement)
                     action.column_name = column.definition.name;
                     action.column = std::move(column.definition);
                     action.column_default = std::move(column.column_default);
+                    action.column_has_null_attribute = column.has_null_attribute;
                     action.if_exists = if_not_exists;
                     actions.push_back(std::move(action));
                 }
@@ -1534,6 +1555,7 @@ void parseAlterClause(TokenStream & tokens, Statement & statement)
         action.column_name = column.definition.name;
         action.column = std::move(column.definition);
         action.column_default = std::move(column.column_default);
+        action.column_has_null_attribute = column.has_null_attribute;
         action.if_exists = if_not_exists;
         parseColumnPosition(tokens, action);
         actions.push_back(std::move(action));
@@ -1600,6 +1622,7 @@ void parseAlterClause(TokenStream & tokens, Statement & statement)
 
         action.column = std::move(column.definition);
         action.column_default = std::move(column.column_default);
+        action.column_has_null_attribute = column.has_null_attribute;
         parseColumnPosition(tokens, action);
         actions.push_back(std::move(action));
         return;
@@ -1891,7 +1914,7 @@ ColumnDataType parseColumnDataType(std::string_view text)
 
 Statement parseStatement(std::string_view query, UInt64 sql_mode, const StatementSource & source)
 {
-    TokenStream tokens(tokenize(query, sql_mode, source));
+    TokenStream tokens(tokenize(query, sql_mode, source), sql_mode);
     Statement res;
 
     if (tokens.eof())
@@ -2151,6 +2174,7 @@ AlterResult applyAlterActions(TableSchema & schema, const VectorWithMemoryTracki
         }
         if (!definition.type.isCharacter())
             definition.charset.clear();
+        removeTrailingSpacesOfValues(definition);
         return definition;
     };
 
@@ -2265,6 +2289,12 @@ AlterResult applyAlterActions(TableSchema & schema, const VectorWithMemoryTracki
     if (new_columns.empty())
         throw Exception(ErrorCodes::MYSQL_SYNTAX_ERROR, "The statement drops all the columns of the table");
 
+    /// A column which gets the name which another column of the table had (two columns which exchange their names,
+    /// for one): MySQL does all the renames at once, and they cannot be repeated one by one.
+    for (const auto & [old_name, new_name] : result.renamed_columns)
+        if (!equalsCaseInsensitive(old_name, new_name) && schema.tryGetColumn(new_name))
+            add_resync_reason(fmt::format("the column {} is renamed to {}, which was the name of another column", old_name, new_name));
+
     for (const auto & action : actions)
     {
         if (action.kind == AlterAction::Kind::ChangeKey)
@@ -2315,6 +2345,7 @@ TableSchema createTableSchema(const Statement & statement, const String & databa
         }
         if (!definition.type.isCharacter())
             definition.charset.clear();
+        removeTrailingSpacesOfValues(definition);
         schema.columns.push_back(std::move(definition));
     }
 

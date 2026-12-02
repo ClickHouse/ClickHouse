@@ -3,6 +3,7 @@
 #include <Core/MySQL/MySQLBinaryDecimal.h>
 #include <Core/MySQL/MySQLBinaryJSON.h>
 #include <Core/MySQL/MySQLBinlogEvents.h>
+#include <Core/MySQL/MySQLReplicationReader.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteBufferFromString.h>
@@ -135,6 +136,24 @@ TEST(MySQLTransactionPayloadReader, SizeOfEvent)
     EXPECT_TRUE(thrown);
     EXPECT_EQ(readSizes(String(5, 'x'), Compression::None, std::nullopt, thrown), Sizes{});
     EXPECT_TRUE(thrown);
+}
+
+TEST(MySQLPayloadReader, WidthOfInteger)
+{
+    /// The width of a value of an `ENUM` or of a `SET` is told by the event of the table map.
+    const String data(16, 'x');
+    {
+        PayloadReader in(data);
+        EXPECT_EQ(in.readUInt(8), 0x7878787878787878ULL);
+    }
+    {
+        PayloadReader in(data);
+        EXPECT_THROW(in.readUInt(9), Exception);
+    }
+    {
+        PayloadReader in(data);
+        EXPECT_THROW(in.readUIntBigEndian(9), Exception);
+    }
 }
 
 TEST(MySQLBinaryJSON, DamagedTemporal)

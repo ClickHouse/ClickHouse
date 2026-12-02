@@ -123,8 +123,9 @@ public:
     void dropRemovedTable(const String & table) const;
     /// Reads a table from MySQL (again) and replicates it from that moment.
     void restartTable(const String & table);
-    /// Changes which tables are replicated: the ones which are not wanted anymore are removed,
-    /// the ones which are wanted now are read from MySQL.
+    /// The lists of the tables are changed in the settings of the database: the tables which are not wanted anymore
+    /// are to be removed, the ones which are wanted now are to be read from MySQL. It does not wait for that
+    /// (`waitUntilSynchronized` does).
     void reloadTablesLists();
 
     void applySettings(const MaterializedMySQLSettings & new_settings);
@@ -184,7 +185,6 @@ private:
         enum class Kind : UInt8
         {
             RestartTable,
-            SetTablesLists,
         };
 
         Kind kind = Kind::RestartTable;
@@ -195,6 +195,15 @@ private:
 
     /// Waits until the thread of the replication has done what is asked.
     void executeCommand(Command command);
+
+    /// The lists of the tables of the settings of the database. A query which changes them does not wait for the thread
+    /// of the replication: it holds the lock of the database, which a query to `system.databases` takes as well,
+    /// and the thread can be busy for long (or without a connection to MySQL). The query only tells that the lists
+    /// are another version; the thread takes the lists when it can and tells which version the tables correspond to,
+    /// and `waitUntilSynchronized` waits for that.
+    std::atomic<UInt64> requested_lists_version = 0;
+    std::atomic<UInt64> applied_lists_version = 0;
+    void markListsApplied(UInt64 version);
 
     /// --- The thread.
     void run();
@@ -233,6 +242,10 @@ private:
     String getTimeOfStatementInSession(UInt32 statement_time, const String & session_time_zone) const;
     void insertIntoNestedTable(const String & nested_name, Block block);
     void dropTemporaryTables();
+    /// Takes the lists of the tables from the settings of the database: forgets the tables which are not wanted
+    /// and schedules the reading of the tables of MySQL which are wanted and are not known.
+    /// Returns whether something was changed.
+    bool applyTablesLists();
 
     /// --- The tables of MySQL.
     String normalizeTableName(const String & name) const;
@@ -285,7 +298,8 @@ private:
     void applyCreateTable(const MySQLReplication::Statement & statement, const String & table);
     void applyAlterTable(
         const MySQLReplication::Statement & statement, const String & table, const String & query, UInt32 statement_time,
-        const String & session_time_zone, std::optional<UInt32> statement_microseconds, bool strict_mode);
+        const String & session_time_zone, std::optional<UInt32> statement_microseconds, bool strict_mode,
+        std::optional<bool> explicit_defaults_for_timestamp);
     void applyDropTable(const String & table);
     void applyRenameTable(const String & from, bool from_is_tracked, const String & to, bool to_is_ours);
     void applyTruncateTable(const String & table);

@@ -597,6 +597,19 @@ QueryEvent EventParser::parseQuery(std::string_view body, bool compressed, Event
             case 128: /// Q_HRNOW of MariaDB: the same.
                 res.microseconds = static_cast<UInt32>(variables.readUInt(3));
                 break;
+            case 16: /// Q_EXPLICIT_DEFAULTS_FOR_TIMESTAMP
+                res.explicit_defaults_for_timestamp = variables.readUInt8() != 0;
+                break;
+            case 17: /// Q_DDL_LOGGED_WITH_XID
+                variables.skip(8);
+                break;
+            case 18: /// Q_DEFAULT_COLLATION_FOR_UTF8MB4
+                variables.skip(2);
+                break;
+            case 19: /// Q_SQL_REQUIRE_PRIMARY_KEY
+            case 20: /// Q_DEFAULT_TABLE_ENCRYPTION
+                variables.skip(1);
+                break;
             default:
                 known = false;
                 break;

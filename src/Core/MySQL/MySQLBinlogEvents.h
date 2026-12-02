@@ -144,6 +144,10 @@ struct QueryEvent
     /// The fraction of the second of the time of the statement, in microseconds: it is in the event
     /// if the statement uses the time with a fraction (`CURRENT_TIMESTAMP(6)`).
     std::optional<UInt32> microseconds;
+    /// `explicit_defaults_for_timestamp` of the session: MySQL 8.0 writes it for the statements which define
+    /// `TIMESTAMP` columns. Without it (`OFF`) such a column is not nullable and has the time of the statement
+    /// or a zero time as its default value, although the statement does not say so.
+    std::optional<bool> explicit_defaults_for_timestamp;
 
     /// Set if `query` does not refer to the buffer of the event (the compressed events of MariaDB).
     std::shared_ptr<const StringWithMemoryTracking> query_holder;

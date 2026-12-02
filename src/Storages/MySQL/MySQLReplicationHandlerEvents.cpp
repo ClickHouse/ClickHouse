@@ -4,6 +4,8 @@
 
 #include <Columns/ColumnsNumber.h>
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
+#include <Common/UTF8Helpers.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -41,7 +43,6 @@ namespace
 constexpr UInt64 binlog_read_timeout_seconds = 60;
 
 /// The bits of `sql_mode` which make MySQL refuse a statement instead of changing the values to fit.
-constexpr UInt64 sql_mode_strict = 0x400000 | 0x800000;
 
 /// The identifier of a table in an event with rows which means that there is no table: the event only ends a statement.
 constexpr UInt64 dummy_table_id = 0xFFFFFF;
@@ -500,6 +501,127 @@ void MySQLReplicationHandler::rollbackToSavepoint(const String & savepoint)
     }
 }
 
+namespace
+{
+
+/// Whether the constant of a `DEFAULT` clause is, as it is written, the value which the rows of a table get in
+/// a new column. MySQL converts the constant to the type of the column: it removes the spaces at the end of a `CHAR`,
+/// pads a `BINARY`, puts the values of a `SET` in the order of the type, takes the value of an `ENUM` whose letters
+/// differ in the case, rounds the numbers, completes the dates. Only the forms which it leaves as they are written
+/// are told apart here: for anything else the table is read again.
+bool isExactDefaultLiteral(const ColumnDefinition & column, const ColumnDefaultValue & column_default)
+{
+    const auto & type = column.type;
+    std::string_view value = column_default.value;
+
+    auto is_digits = [](std::string_view text) { return !text.empty() && std::ranges::all_of(text, isNumericASCII); };
+
+    /// `[-]digits[.digits]`.
+    auto is_decimal = [&](std::string_view text, size_t & integer_digits, size_t & fraction_digits)
+    {
+        if (text.starts_with('-'))
+            text.remove_prefix(1);
+        const size_t point = text.find('.');
+        const std::string_view integer = text.substr(0, point);
+        const std::string_view fraction = point == std::string_view::npos ? std::string_view() : text.substr(point + 1);
+        if (!is_digits(integer) || (point != std::string_view::npos && !is_digits(fraction)))
+            return false;
+        integer_digits = integer.size();
+        fraction_digits = fraction.size();
+        return true;
+    };
+
+    /// `d` of the pattern is a digit, the other characters are themselves.
+    auto matches = [](std::string_view text, std::string_view pattern)
+    {
+        if (text.size() != pattern.size())
+            return false;
+        for (size_t i = 0; i < text.size(); ++i)
+            if (pattern[i] == 'd' ? !isNumericASCII(text[i]) : text[i] != pattern[i])
+                return false;
+        return true;
+    };
+
+    /// Removes the fraction of a second: it must not have more digits than the column has.
+    auto remove_fraction = [&](std::string_view & text)
+    {
+        const size_t point = text.find('.');
+        if (point == std::string_view::npos)
+            return true;
+        const std::string_view fraction = text.substr(point + 1);
+        text = text.substr(0, point);
+        return is_digits(fraction) && fraction.size() <= type.scale;
+    };
+
+    /// The text is in UTF-8 here. A character which the character set of the column does not have is replaced
+    /// by MySQL, and so is what does not fit into the column.
+    auto is_text_of_column = [&]
+    {
+        const bool is_ascii = std::ranges::all_of(value, [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+        if (!is_ascii && !column.charset.starts_with("utf8"))
+            return false;
+        return type.kind == Kind::Text ? value.size() <= type.length : UTF8::countCodePoints(reinterpret_cast<const UInt8 *>(value.data()), value.size()) <= type.length;
+    };
+
+    size_t integer_digits = 0;
+    size_t fraction_digits = 0;
+
+    switch (type.kind)
+    {
+        case Kind::TinyInt:
+        case Kind::SmallInt:
+        case Kind::MediumInt:
+        case Kind::Int:
+        case Kind::BigInt:
+            return is_decimal(value, integer_digits, fraction_digits) && value.find('.') == std::string_view::npos
+                && !(type.is_unsigned && value.starts_with('-'));
+        case Kind::Bit:
+            /// A string is the bytes of the value, not its number.
+            return !column_default.is_string && is_digits(value);
+        case Kind::Year:
+            return value.size() == 4 && is_digits(value);
+        case Kind::Decimal:
+            return is_decimal(value, integer_digits, fraction_digits) && fraction_digits <= type.scale
+                && integer_digits <= type.precision - type.scale;
+        case Kind::Float:
+        case Kind::Double:
+            return is_decimal(value, integer_digits, fraction_digits);
+        case Kind::Char:
+            return !value.ends_with(' ') && is_text_of_column();
+        case Kind::VarChar:
+        case Kind::Text:
+            return is_text_of_column();
+        case Kind::Binary:
+            return value.size() == type.length;
+        case Kind::VarBinary:
+        case Kind::Blob:
+            return value.size() <= type.length;
+        case Kind::Enum:
+            return std::ranges::find(type.values, value) != type.values.end();
+        case Kind::Set:
+            return value.empty() || std::ranges::find(type.values, value) != type.values.end();
+        case Kind::Date:
+            return matches(value, "dddd-dd-dd");
+        case Kind::DateTime:
+            return remove_fraction(value) && matches(value, "dddd-dd-dd dd:dd:dd");
+        case Kind::Time:
+            if (value.starts_with('-'))
+                value.remove_prefix(1);
+            return remove_fraction(value) && (matches(value, "dd:dd:dd") || matches(value, "ddd:dd:dd"));
+        case Kind::Timestamp:
+        case Kind::JSON:
+        case Kind::Geometry:
+        case Kind::Vector:
+        case Kind::UUID:
+        case Kind::Inet4:
+        case Kind::Inet6:
+            return false;
+    }
+    return false;
+}
+
+}
+
 bool MySQLReplicationHandler::isCoveredBySnapshot(const TableState & table) const
 {
     if (!table.snapshot_begin)
@@ -658,7 +780,8 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
             {
                 flush();
                 applyAlterTable(
-                    statement, table, query, statement_time, event.time_zone, event.microseconds, (event.sql_mode & sql_mode_strict) != 0);
+                    statement, table, query, statement_time, event.time_zone, event.microseconds, (event.sql_mode & sql_mode_strict) != 0,
+                    event.explicit_defaults_for_timestamp);
 
                 if (rename && state.tables.contains(table))
                 {
@@ -982,7 +1105,7 @@ void MySQLReplicationHandler::applyCreateTable(const Statement & statement, cons
 
 void MySQLReplicationHandler::applyAlterTable(
     const Statement & statement, const String & table, const String & query, UInt32 statement_time, const String & session_time_zone,
-    std::optional<UInt32> statement_microseconds, bool strict_mode)
+    std::optional<UInt32> statement_microseconds, bool strict_mode, std::optional<bool> explicit_defaults_for_timestamp)
 {
     auto & table_state = state.tables.at(table);
 
@@ -1066,8 +1189,45 @@ void MySQLReplicationHandler::applyAlterTable(
             return;
         }
 
+        /// A `TIMESTAMP` column without `NULL` and without `DEFAULT` is what the statement says only for a session
+        /// with `explicit_defaults_for_timestamp`. Without it MySQL makes the column not nullable and gives it
+        /// the time of the statement or a zero time as the default value. Only the newer versions of MySQL
+        /// write the setting to the binary log.
+        if ((action.kind == AlterAction::Kind::AddColumn || action.kind == AlterAction::Kind::ModifyColumn)
+            && action.column.type.kind == Kind::Timestamp && !action.column_has_null_attribute
+            && action.column_default.kind == ColumnDefaultValue::Kind::None && !explicit_defaults_for_timestamp.value_or(false))
+        {
+            scheduleSnapshot(table, fmt::format(
+                "the column {} is defined as `TIMESTAMP` without `NULL` and without `DEFAULT`: "
+                "what MySQL makes of it depends on `explicit_defaults_for_timestamp` of the session", action.column.name));
+            return;
+        }
+
         if (action.kind == AlterAction::Kind::AddColumn)
         {
+            const auto * new_column = new_schema.tryGetColumn(action.column.name);
+
+            /// MySQL converts the constant of `DEFAULT` to the type of the column: only the constants which stay
+            /// as they are written are put into the rows here.
+            if (new_column && action.column_default.kind == ColumnDefaultValue::Kind::Literal
+                && !isExactDefaultLiteral(*new_column, action.column_default))
+            {
+                scheduleSnapshot(table, fmt::format(
+                    "the column {} is added with a default value which MySQL converts to the type of the column", action.column.name));
+                return;
+            }
+
+            /// The value which MySQL gives to the rows in a column of such a type which is not nullable
+            /// and has no default value is not a default value of a type of ClickHouse.
+            if (new_column && !new_column->nullable && action.column_default.kind == ColumnDefaultValue::Kind::None
+                && (new_column->type.kind == Kind::JSON || new_column->type.kind == Kind::Geometry || new_column->type.kind == Kind::Vector))
+            {
+                scheduleSnapshot(table, fmt::format(
+                    "the column {} of the type {} is added without a default value and is not nullable", action.column.name,
+                    new_column->type.toString()));
+                return;
+            }
+
             /// The numbers of the rows which the table has are given by MySQL.
             if (action.column_default.is_auto_increment)
             {

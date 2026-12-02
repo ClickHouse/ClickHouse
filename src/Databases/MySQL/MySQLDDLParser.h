@@ -52,6 +52,8 @@ struct ColumnDefaultValue
 
     Kind kind = Kind::None;
     String value;
+    /// `Literal`: the constant is written as a string (`'1'` and not `1`).
+    bool is_string = false;
     /// `AUTO_INCREMENT`: the rows which a table has get the numbers from MySQL when such a column is added.
     bool is_auto_increment = false;
 };
@@ -92,6 +94,9 @@ struct AlterAction
     /// `AddColumn`, `ModifyColumn`: the new definition (with the new name).
     ColumnDefinition column;
     ColumnDefaultValue column_default;
+    /// The definition has the `NULL` attribute: without it (and without `NOT NULL`) a column is nullable,
+    /// except a `TIMESTAMP` column of a session with `explicit_defaults_for_timestamp = OFF`.
+    bool column_has_null_attribute = false;
     Position position = Position::Default;
     String after_column;
     /// `IF EXISTS` and `IF NOT EXISTS` of MariaDB.
@@ -188,9 +193,13 @@ struct Statement
     String database;
 };
 
-/// The bits of `sql_mode` which change how a statement is split into tokens.
+/// The bits of `sql_mode` which change how a statement is read and what it does to the values of a table
+/// (the numbers are the ones which the binary log has: `STRICT_TRANS_TABLES` alone is 0x200000 there).
+constexpr UInt64 sql_mode_real_as_float = 0x1;
 constexpr UInt64 sql_mode_ansi_quotes = 0x4;
-constexpr UInt64 sql_mode_no_backslash_escapes = 0x200;
+constexpr UInt64 sql_mode_no_backslash_escapes = 0x100000;
+/// `STRICT_TRANS_TABLES` and `STRICT_ALL_TABLES`.
+constexpr UInt64 sql_mode_strict = 0x200000 | 0x400000;
 
 /// The server which has executed a statement: the syntax differs in a few places.
 struct StatementSource

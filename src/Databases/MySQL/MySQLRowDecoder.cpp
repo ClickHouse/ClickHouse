@@ -667,12 +667,13 @@ void ValueConverter::checkBinlogType(ColumnType binlog_type, UInt16 metadata) co
             matches = binlog_type == ColumnType::Bit;
             break;
         case Kind::Enum:
-            matches = (binlog_type == ColumnType::String && getRealStringType(metadata) == ColumnType::Enum && (metadata & 0xFF) >= 1 && (metadata & 0xFF) <= 2)
-                || binlog_type == ColumnType::Enum;
+            /// The low byte of the parameters is the number of the bytes of a value, whichever way the type is written.
+            matches = ((binlog_type == ColumnType::String && getRealStringType(metadata) == ColumnType::Enum) || binlog_type == ColumnType::Enum)
+                && (metadata & 0xFF) >= 1 && (metadata & 0xFF) <= 2;
             break;
         case Kind::Set:
-            matches = (binlog_type == ColumnType::String && getRealStringType(metadata) == ColumnType::Set && (metadata & 0xFF) >= 1 && (metadata & 0xFF) <= 8)
-                || binlog_type == ColumnType::Set;
+            matches = ((binlog_type == ColumnType::String && getRealStringType(metadata) == ColumnType::Set) || binlog_type == ColumnType::Set)
+                && (metadata & 0xFF) >= 1 && (metadata & 0xFF) <= 8;
             break;
         case Kind::JSON:
             /// In MariaDB it is a text.

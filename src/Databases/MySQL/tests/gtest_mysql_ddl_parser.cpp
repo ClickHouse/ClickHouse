@@ -211,6 +211,58 @@ TEST(MySQLDDLParser, ExecutableComments)
     EXPECT_EQ(columns("CREATE TABLE t (a VARCHAR(/*!5000 */))", mysql80), "a varchar(5000)");
 }
 
+TEST(MySQLDDLParser, ModeOfSession)
+{
+    /// `REAL` is `FLOAT` with the `REAL_AS_FLOAT` mode.
+    {
+        const auto statement = parseStatement("CREATE TABLE t (a REAL, b DOUBLE, c REAL(10, 2))", sql_mode_real_as_float);
+        EXPECT_EQ(statement.columns.at(0).type.toString(), "float");
+        EXPECT_EQ(statement.columns.at(1).type.toString(), "double");
+        EXPECT_EQ(statement.columns.at(2).type.toString(), "float(10,2)");
+    }
+    EXPECT_EQ(parseStatement("CREATE TABLE t (a REAL)", sql_mode_strict).columns.at(0).type.toString(), "double");
+
+    /// A backslash is a usual character with the `NO_BACKSLASH_ESCAPES` mode.
+    EXPECT_EQ(parseStatement(R"(CREATE TABLE t (e ENUM('a\\', 'b')))").columns.at(0).type.values.at(0), R"(a\)");
+    EXPECT_EQ(parseStatement(R"(CREATE TABLE t (e ENUM('a\\', 'b')))", sql_mode_no_backslash_escapes).columns.at(0).type.values.at(0), R"(a\\)");
+}
+
+TEST(MySQLDDLParser, ValuesOfEnumAndSet)
+{
+    /// The spaces at the end of the values are removed, as MySQL does it, unless the character set is binary.
+    {
+        const auto schema = create(
+            "CREATE TABLE t (e ENUM('x ', 'y', '  z  ', ' '), s SET('a ', 'b'), eb ENUM('p ', 'q') CHARACTER SET binary)");
+        EXPECT_EQ(describe(schema),
+            "e enum('x','y','  z','') CHARSET utf8mb4, s set('a','b') CHARSET utf8mb4, eb enum('p ','q') CHARSET binary");
+    }
+    {
+        auto schema = create("CREATE TABLE t (e ENUM('x ')) DEFAULT CHARSET = binary");
+        EXPECT_EQ(describe(schema), "e enum('x ') CHARSET binary");
+        alter(schema, "ALTER TABLE t ADD f ENUM('y ') CHARACTER SET latin1, MODIFY e ENUM('x ', 'z ') CHARACTER SET utf8mb4");
+        EXPECT_EQ(describe(schema), "e enum('x','z') CHARSET utf8mb4, f enum('y') CHARSET latin1");
+    }
+}
+
+TEST(MySQLDDLParser, AttributesOfColumns)
+{
+    const auto statement = parseStatement(
+        "ALTER TABLE t ADD a TIMESTAMP NULL, ADD b TIMESTAMP, ADD c TIMESTAMP NOT NULL, MODIFY d TIMESTAMP NULL DEFAULT NULL, "
+        "ADD e BIT(8) DEFAULT '1', ADD f BIT(8) DEFAULT b'1', CHANGE g h TIMESTAMP NULL");
+    ASSERT_EQ(statement.actions.size(), 7);
+    EXPECT_TRUE(statement.actions[0].column_has_null_attribute);
+    EXPECT_FALSE(statement.actions[1].column_has_null_attribute);
+    EXPECT_FALSE(statement.actions[2].column_has_null_attribute);
+    EXPECT_TRUE(statement.actions[3].column_has_null_attribute);
+    EXPECT_TRUE(statement.actions[6].column_has_null_attribute);
+
+    /// A constant which is a string and a constant which is a number.
+    EXPECT_TRUE(statement.actions[4].column_default.is_string);
+    EXPECT_EQ(statement.actions[4].column_default.value, "1");
+    EXPECT_FALSE(statement.actions[5].column_default.is_string);
+    EXPECT_EQ(statement.actions[5].column_default.value, "1");
+}
+
 TEST(MySQLDDLParser, CreateTable)
 {
     {
@@ -408,6 +460,9 @@ TEST(MySQLDDLParser, AlterTable)
         "ALTER TABLE t CHANGE id new_id INT NOT NULL",
         "ALTER TABLE t RENAME COLUMN id TO new_id",
         "ALTER TABLE t DROP COLUMN id",
+        "ALTER TABLE t RENAME COLUMN aa TO z, RENAME COLUMN z TO aa",
+        "ALTER TABLE t CHANGE aa Z INT, CHANGE z AA BIGINT",
+        "ALTER TABLE t DROP COLUMN z, RENAME COLUMN aa TO z",
         "ALTER TABLE t DROP PARTITION p0, p1",
         "ALTER TABLE t TRUNCATE PARTITION p0",
         "ALTER TABLE t EXCHANGE PARTITION p0 WITH TABLE other WITHOUT VALIDATION",

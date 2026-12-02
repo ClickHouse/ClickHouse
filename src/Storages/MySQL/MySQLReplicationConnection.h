@@ -115,7 +115,8 @@ public:
 
     /// The structure of the tables of the database (of all of them if the list is empty).
     /// The tables which do not exist are not in the result.
-    MapWithMemoryTracking<String, FetchedTableSchema> getTableSchemas(const Names & tables);
+    /// `case_insensitive_names`: the server compares the names of the tables without the case (`lower_case_table_names`).
+    MapWithMemoryTracking<String, FetchedTableSchema> getTableSchemas(const Names & tables, bool case_insensitive_names);
 
     /// The default character set of the database.
     String getDatabaseCharset();

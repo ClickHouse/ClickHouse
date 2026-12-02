@@ -294,7 +294,7 @@ String Connection::getDatabaseCharset()
     return charset ? getCharsetOfCollation(*charset) : String{};
 }
 
-MapWithMemoryTracking<String, FetchedTableSchema> Connection::getTableSchemas(const Names & tables)
+MapWithMemoryTracking<String, FetchedTableSchema> Connection::getTableSchemas(const Names & tables, bool case_insensitive_names)
 {
     MapWithMemoryTracking<String, FetchedTableSchema> res;
 
@@ -312,8 +312,13 @@ MapWithMemoryTracking<String, FetchedTableSchema> Connection::getTableSchemas(co
         filter += ")";
     }
 
-    NameSet wanted(tables.begin(), tables.end());
-    auto is_wanted = [&](const String & name) { return wanted.empty() || wanted.contains(name); };
+    /// The names are compared as the server compares them. A server which keeps the case of the names and compares
+    /// them without it (`lower_case_table_names = 2`) returns `MixedCase` when it is asked about `mixedcase`.
+    auto normalize = [&](const String & name) { return case_insensitive_names ? Poco::toLower(name) : name; };
+    NameSet wanted;
+    for (const auto & name : tables)
+        wanted.insert(normalize(name));
+    auto is_wanted = [&](const String & name) { return wanted.empty() || wanted.contains(normalize(name)); };
 
     for (const auto & row : query(fmt::format(
         "SELECT TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES WHERE {} AND TABLE_TYPE = 'BASE TABLE'", filter)))

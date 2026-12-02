@@ -66,6 +66,7 @@ public:
     /// Little endian, `size` is from 1 to 8.
     UInt64 readUInt(size_t size)
     {
+        checkSizeOfInteger(size);
         check(size);
         UInt64 res = 0;
         for (size_t i = 0; i < size; ++i)
@@ -77,6 +78,7 @@ public:
     /// Big endian, `size` is from 1 to 8.
     UInt64 readUIntBigEndian(size_t size)
     {
+        checkSizeOfInteger(size);
         check(size);
         UInt64 res = 0;
         for (size_t i = 0; i < size; ++i)
@@ -142,6 +144,14 @@ public:
     }
 
 private:
+    /// The width of an integer can be a number which the binary log tells (in the parameters of a column).
+    static void checkSizeOfInteger(size_t size)
+    {
+        if (size > sizeof(UInt64))
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                "Invalid size of an integer in the MySQL replication stream: {} bytes", size);
+    }
+
     void check(size_t size) const
     {
         if (size > static_cast<size_t>(end - pos))
