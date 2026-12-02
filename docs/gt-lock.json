@@ -7,44 +7,44 @@
       "versionId": "9821bf51f8d6a08690786bd667a140da0bdcacbe640c3e8135daa0f370d005b0",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-02T21:47:46.305Z",
+          "updatedAt": "2026-12-02T22:10:26.281Z",
           "fileName": "docs.json",
-          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
+          "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "fr": {
-          "updatedAt": "2026-12-02T21:47:46.840Z",
+          "updatedAt": "2026-12-02T22:10:26.668Z",
           "fileName": "docs.json",
-          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
+          "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "zh": {
-          "updatedAt": "2026-12-02T21:47:46.690Z",
+          "updatedAt": "2026-12-02T22:10:26.566Z",
           "fileName": "docs.json",
-          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
+          "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-02T21:47:46.539Z",
+          "updatedAt": "2026-12-02T22:10:26.464Z",
           "fileName": "docs.json",
-          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
+          "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "ru": {
-          "updatedAt": "2026-12-02T21:47:46.614Z",
+          "updatedAt": "2026-12-02T22:10:26.515Z",
           "fileName": "docs.json",
-          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
+          "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "ko": {
-          "updatedAt": "2026-12-02T21:47:46.464Z",
+          "updatedAt": "2026-12-02T22:10:26.413Z",
           "fileName": "docs.json",
-          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
+          "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "ar": {
-          "updatedAt": "2026-12-02T21:47:46.765Z",
+          "updatedAt": "2026-12-02T22:10:26.618Z",
           "fileName": "docs.json",
-          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
+          "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "ja": {
-          "updatedAt": "2026-12-02T21:47:46.385Z",
+          "updatedAt": "2026-12-02T22:10:26.360Z",
           "fileName": "docs.json",
-          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
+          "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         }
       },
       "fileName": "docs.json"
@@ -91310,47 +91310,47 @@
     },
     {
       "fileId": "80a431a1125506b7c75be2b098d0f4879b5cd12a8c7db288c2448e26848e1922",
-      "versionId": "05fd983974b6114e68fa7bd4baecb586657acedf829e121d8a078d532eb2e03f",
+      "versionId": "7c3e26c2df2c387db08c01ab72756a2fb33b43aed754b085445d8571837a55a4",
       "translations": {
-        "ko": {
-          "updatedAt": "2026-11-30T17:12:35.872Z",
-          "fileName": "ko/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "52b6aec735c115ac4d73d8f98f703425ce45bb569a929ae687a84fe24da95980"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-30T17:12:35.873Z",
-          "fileName": "pt-BR/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "0ebcc5e5ce1d52890fabb8a62b9fbe8abcf7f1ccd20e92fedb9712fd271144a0"
-        },
-        "fr": {
-          "updatedAt": "2026-11-30T17:12:35.873Z",
-          "fileName": "fr/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "1a58eb55c2d54334a476a255825ae0e1830dead04c8164e514d3450585b016bf"
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.393Z",
+          "fileName": "zh/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "e611577efa8feecce4c699bea62d55347eefde5b8db8aba5f97e0745b798e96f"
         },
         "ru": {
-          "updatedAt": "2026-11-30T17:12:35.874Z",
+          "updatedAt": "2026-12-02T22:10:30.394Z",
           "fileName": "ru/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "7f6bd778bdfa6649ed4836a1c222869d5cb89f851bdda1eafa629ae81a52d211"
+          "postProcessHash": "22203fd94f6da09bf110bd85933d9fc68836408aa4d89ef76ea7ff4b82e54932"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.396Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "1c012fd023edf9f7d1640b7087fbb71341ee39a0beee1418d83e96ae148aa10f"
         },
         "ja": {
-          "updatedAt": "2026-11-30T17:12:35.874Z",
+          "updatedAt": "2026-12-02T22:10:30.397Z",
           "fileName": "ja/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "cf87415041b57785b702c4bd0edbada3c32b70a18a0e0bcdfd11226d2b2c6ce7"
+          "postProcessHash": "ddd6970d98da0db413b67098d49610a83a0e600be393d1141d685aba793a74ad"
         },
-        "ar": {
-          "updatedAt": "2026-11-30T17:12:35.875Z",
-          "fileName": "ar/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "c10491114267b3929f670fb6d87988f11e2910edd7cf36d736081bbef957bcff"
-        },
-        "zh": {
-          "updatedAt": "2026-11-30T17:12:35.875Z",
-          "fileName": "zh/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "bfe624c09735842fb3026bd20facf85406f15e2641074fe90248a82e1e76031e"
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.405Z",
+          "fileName": "fr/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "fb98688383e777060f096bfe74e5c95c2d6404321b43112737e55f3a4e487080"
         },
         "es": {
-          "updatedAt": "2026-11-30T17:12:35.875Z",
+          "updatedAt": "2026-12-02T22:10:30.405Z",
           "fileName": "es/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "8d576794ad94ef5cd64b0a3f525fbf290f21f4d860a98df205de5fbf51e94787"
+          "postProcessHash": "962a73db699196681bdb7c1fe5a97851103a6bb37d4b586eb09cd63f3db20a1e"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.406Z",
+          "fileName": "ko/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "14fc1b5578e6eb69043d7fd48c2a6934d378576c1145a230c9d3087ca7a30edb"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.407Z",
+          "fileName": "ar/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "3cce4573158b44f2b73904550afe0896d91522ad8d7e6629a9f99a2e9c9ea5d1"
         }
       },
       "fileName": "resources/support-center/knowledge-base/general-faqs/index.mdx"
@@ -103005,47 +103005,47 @@
     },
     {
       "fileId": "b749ae4e6faf6838df2b0bba323bc2b926a113c16aa280174a4d057aba9d3a62",
-      "versionId": "5dec75398aff8093f07ba3d5cef7bfceb343806a79b391e8e7b0f08edb53fe77",
+      "versionId": "004ba9c586cf0ab7a545fb8ecf92a7bc6f099562514cb079ee321f5d834c089d",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-02T15:52:47.328Z",
-          "fileName": "snippets/es/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "184d97e4ac4556d298997e7ffefbeaef9aea7b90610dd9e73e49e86a2655eb8b"
-        },
         "ar": {
-          "updatedAt": "2026-12-02T15:52:47.338Z",
+          "updatedAt": "2026-12-02T22:10:30.392Z",
           "fileName": "snippets/ar/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "3d9e10598435e056cee800988458f595d4916555ee1d720dd344527f1d1944ca"
-        },
-        "fr": {
-          "updatedAt": "2026-12-02T15:52:47.343Z",
-          "fileName": "snippets/fr/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "0ce862c4ce86ff742a2fb84263b1e55547efcb6fe60d22a5f54a3cf263dc7c83"
-        },
-        "ru": {
-          "updatedAt": "2026-12-02T15:52:47.346Z",
-          "fileName": "snippets/ru/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "25b0b330e26dac3686120114073bca2d0ca7e5b5c5cfe375fbfe13efe6a4352f"
-        },
-        "ko": {
-          "updatedAt": "2026-12-02T15:52:47.382Z",
-          "fileName": "snippets/ko/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "098f00f346f6574d4109df6b5a21f3f0eb96dc908621198d94bdc4785c04ea05"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-02T15:52:47.386Z",
-          "fileName": "snippets/pt-BR/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "e8cd042a39bb940e0cbb7567a25e9fb086126763982bb0c6dc4b553dd6d5fb9e"
-        },
-        "zh": {
-          "updatedAt": "2026-12-02T15:52:47.387Z",
-          "fileName": "snippets/zh/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "a03ee3cbafb2d82b57ddf8079846cc247e927273af8238eb9205de6006ce4896"
+          "postProcessHash": "2f7c01d78522820618300cd712319386e926d162171e28982be73ed83bad12ad"
         },
         "ja": {
-          "updatedAt": "2026-12-02T15:52:47.390Z",
+          "updatedAt": "2026-12-02T22:10:30.398Z",
           "fileName": "snippets/ja/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "36c79c9627c0a18a43177fab637043444083c5f9d9dd6c95b889a53de7c56b21"
+          "postProcessHash": "1fc7864c3e06771b0eda6180e8f50c877a8de9300d71379b37afd25f4f185ca2"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.401Z",
+          "fileName": "snippets/ko/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "70f54da212f650ff1ff58dc82f3855297b29ccc6b04e42f716acbf9de5180c21"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.402Z",
+          "fileName": "snippets/es/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "fd7696259c4f284ffdf3cbec1432d0ba4627a175a366365ee7127747f562562f"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.403Z",
+          "fileName": "snippets/pt-BR/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "a25e75f516605e87f02f2415ba6218fa7730bee6fa348f475876b273f11709cb"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.404Z",
+          "fileName": "snippets/fr/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "16e434e03ede9fcbe50a82da962d10e124edacb46cb5ce80b3d172cd42915486"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.405Z",
+          "fileName": "snippets/zh/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "0c470f918aaa4eeb263c58b83ae0b86b0c705bc0679d29bc481c546754de26fa"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.406Z",
+          "fileName": "snippets/ru/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "408b736b07ceccfc7aa96f00e873648b3e936a7929e40f3e0a56fd98b2a5621c"
         }
       },
       "fileName": "snippets/components/KBExplorer/kb-data.jsx"
@@ -155747,6 +155747,711 @@
         }
       },
       "fileName": "resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum.mdx"
+    },
+    {
+      "fileId": "c444e6593eab177050c9e4fb22f310841c31f368d0cac36a87b4f95782f61bf9",
+      "versionId": "4799098425aba4f9fd48cc2ed21fede35467ad382aa3f26e1f2c1a2668f359b4",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.390Z",
+          "fileName": "ru/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation.mdx",
+          "postProcessHash": "fba531fceff4548fc85c546e5bd86041b7e83e396e07c270a4a59dd4918c6c5e"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.396Z",
+          "fileName": "ja/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation.mdx",
+          "postProcessHash": "b9a59cd6c3e6e8ec9387b452721941a116af6e34a9a74e6f0d018cdef1579402"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.396Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation.mdx",
+          "postProcessHash": "0ea4a3c6b4613bb0bf8c6ecd34d57df0f51882b7aaea8c73cc766ea541176397"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.402Z",
+          "fileName": "fr/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation.mdx",
+          "postProcessHash": "19d747e1fac9f28a80188424a34aabf92554842d79f6823a979c43aa4bc9abbd"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.403Z",
+          "fileName": "es/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation.mdx",
+          "postProcessHash": "4c2e1e6d237e77ee9475e4e68a66b2bef008bfa9eaf6ab2176c23772ce69efc7"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.403Z",
+          "fileName": "ar/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation.mdx",
+          "postProcessHash": "e482b3342b5f0ec078c0f0f0526835cf726a5a452ed377ddc80b9cd1ad77a7b4"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.405Z",
+          "fileName": "zh/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation.mdx",
+          "postProcessHash": "04270e88774ba98abec07add120ada223b9681dbb45e9b804a287009005fe43b"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.408Z",
+          "fileName": "ko/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation.mdx",
+          "postProcessHash": "ad69a1d48dfa1540962a49b2eb621942bf6c6aa58420ce13dd3cb15e5bc37207"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation.mdx"
+    },
+    {
+      "fileId": "989215bb0941fc1102b1aa4b5608eaf86de4954f27fec9d85e83d71a88cd1267",
+      "versionId": "6664f4409f8a9ad808a8e2f6212b18c81ce103dc59fb05656ea8c90d88a11321",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.391Z",
+          "fileName": "ja/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions.mdx",
+          "postProcessHash": "cb8fbdef8b5bdfbd7762438f34e7d9296e2d8eb4174cf6b9060d83769930f894"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.395Z",
+          "fileName": "es/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions.mdx",
+          "postProcessHash": "8a63f352122619561505ec1aa4a8b14a655d5ca433f5ef5fbf80e1b83e166905"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.396Z",
+          "fileName": "ko/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions.mdx",
+          "postProcessHash": "51f3bfd9c50e6ba45fbb43eac3942f851061f6bed4953afed253932f43bc6064"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.396Z",
+          "fileName": "zh/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions.mdx",
+          "postProcessHash": "94ef361818d86e7426ef213d54e4e7c21236cc177e75153f78f6de551d61a4d8"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.397Z",
+          "fileName": "ru/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions.mdx",
+          "postProcessHash": "9de4e519b8e1f832141dc54274e5a543cc83bbd8916cf1d4611dc88641680982"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.402Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions.mdx",
+          "postProcessHash": "a3331219a949415168bb7bd4b191532282eba27a348b534b82d67ed57dfc2778"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.402Z",
+          "fileName": "fr/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions.mdx",
+          "postProcessHash": "461a1eb6bb1aafa835e756c3dcd3be3c5ea3818442cec3cb04d12d75ea185692"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.403Z",
+          "fileName": "ar/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions.mdx",
+          "postProcessHash": "244a18897a142414e79b5135397ca8c36f0c14eeec6efe7176350956fa8afa4d"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions.mdx"
+    },
+    {
+      "fileId": "3aef8289290fd53a6e99633e13b8696f0ddff708fbb7f70fd78438752edcc73d",
+      "versionId": "8126faaf53817d56433a59ac16fc7e0119a5ed47c70dfc291283949e4286f4fd",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.391Z",
+          "fileName": "ja/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance.mdx",
+          "postProcessHash": "75b6baa01e9614ebfa7801b166bc6fe75e6ac55dd17f4a14ac3a35e5d0a9aaa7"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.397Z",
+          "fileName": "es/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance.mdx",
+          "postProcessHash": "fc11147a058a45773dea90cf3bc0eb8f76c33b39f58451ab55f49df69b76a6c0"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.401Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance.mdx",
+          "postProcessHash": "98de8035176e63d02e919d44b0010f754bbf9b675495b13b121ffa66e2b6d6ae"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.403Z",
+          "fileName": "ru/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance.mdx",
+          "postProcessHash": "311ac703128bbee83d4933c46dad034c96c402dc183a16aa6b1498912828637e"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.404Z",
+          "fileName": "ko/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance.mdx",
+          "postProcessHash": "2424b654630a39b874a5c3a6600e43a79c4db5e22912bf2815ef91a2ef617529"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.406Z",
+          "fileName": "zh/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance.mdx",
+          "postProcessHash": "0bb94f7ec9114be253decba62ff9430d7fcf987f01541832e4c1d5b4e36fa808"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.407Z",
+          "fileName": "ar/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance.mdx",
+          "postProcessHash": "13796e8d224054cb4f860da625b8200b74f6c08a7e2af3a54c840c7b123b3c1c"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.408Z",
+          "fileName": "fr/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance.mdx",
+          "postProcessHash": "8bef231b38afd040abaf74a96dd7fa52f10028d45499cb4fda5c5d04557a3a90"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance.mdx"
+    },
+    {
+      "fileId": "2e84964f7609158ff92fbd9f5978a95ccf597dcbcdcc414bcd03f2892539530e",
+      "versionId": "a846adfd4975e771256de3071a6d12cff7cc94b89b04ecd8e6aa528554fd725c",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.391Z",
+          "fileName": "zh/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering.mdx",
+          "postProcessHash": "02ee0d93b8d267b662e6a5a2bd58350d3ccf16b89f07a534021944721bfe7318"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.393Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering.mdx",
+          "postProcessHash": "0ff1dd929027aa290b9d4a37bc821b1f51d767f8d11c7ab382a3050eb115c05d"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.396Z",
+          "fileName": "ja/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering.mdx",
+          "postProcessHash": "6d77a7ec41f634032cd59923f7b3eb2958d47042988813d76890888382775136"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.396Z",
+          "fileName": "es/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering.mdx",
+          "postProcessHash": "06daf0bc1cd209e547679a3527d44b2643dfc4de6c57a6f249bb96211e6dda18"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.396Z",
+          "fileName": "ko/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering.mdx",
+          "postProcessHash": "af39dce1d674c24b6cc4110619ed6f362cfddc267166736a41299da1693cf0ff"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.397Z",
+          "fileName": "fr/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering.mdx",
+          "postProcessHash": "928f00c9f6ff26482e28e973472495b1d7c1e8f03e1f65f3dd48fc0e869ae6e9"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.401Z",
+          "fileName": "ru/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering.mdx",
+          "postProcessHash": "f0161fd8a128c7d1860dbb1afa766c5abe3fa8acdac90b9fae6506c45b13852e"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.408Z",
+          "fileName": "ar/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering.mdx",
+          "postProcessHash": "363da2d406f7b7e16d941c6ec3d055e57e0a63ab640a4425a1ac4b0fc92b8c0a"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering.mdx"
+    },
+    {
+      "fileId": "d051ca7e8aa728792f58248757d0faf0f3742a7d3fcf405c8c8e4f15c3e5472e",
+      "versionId": "4801285ee6084c1054f43017eeb15135921b5668e8f80c01413670155f1cd683",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.391Z",
+          "fileName": "zh/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored.mdx",
+          "postProcessHash": "2de14fc8c0fd5bb8e06e0898b5714bf82b2e84bee2af5c3c90163fc9dd1a02a2"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.394Z",
+          "fileName": "ru/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored.mdx",
+          "postProcessHash": "cd02a197346dc72ac32c26046234f4dc4a36799f7fe12754af2a2d1405e243a2"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.394Z",
+          "fileName": "es/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored.mdx",
+          "postProcessHash": "b28fd472927dc142eae1f7d8130502c99ae0ff5e614a4a31ed3a3c8c8d910bc7"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.397Z",
+          "fileName": "ja/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored.mdx",
+          "postProcessHash": "feba93ba93dd6e1608c314e92484075e02addca73b0fc6ce0e801be7c90c32e7"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.397Z",
+          "fileName": "fr/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored.mdx",
+          "postProcessHash": "e6a0e0e82790a968e1c8fd8eb274020b4fb1fba2251e7f8fbeffb01e555e1821"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.399Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored.mdx",
+          "postProcessHash": "959c583a718765b0856aea82e46fef5862c2aaf9510044b41c9fd054cf1ef049"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.401Z",
+          "fileName": "ko/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored.mdx",
+          "postProcessHash": "fcf89a661b06935b6ed4fd605da7e16a22da5b38a1ce9e3097b7fac7f81b5ffe"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.404Z",
+          "fileName": "ar/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored.mdx",
+          "postProcessHash": "57991aea2a28bfb535d4b982aa4ec4761ac8e23d276c7ab2289154197669857d"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored.mdx"
+    },
+    {
+      "fileId": "143473014585ff06f39ef8df9b15c270f07675b68c8a31f6d08e0c4de25775bd",
+      "versionId": "b6e82b4a3105cf68d3e5cdcfa6041b7ff61a801d9cc077ea1a6d5036c818d15e",
+      "translations": {
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.392Z",
+          "fileName": "fr/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting.mdx",
+          "postProcessHash": "a2429a505049a3b8afbad8da028a3bb7387a7bfae2863d617845ec0710492bf4"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.398Z",
+          "fileName": "ja/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting.mdx",
+          "postProcessHash": "779e63ae347bd8b3d6609780e04601d505735df96c72aecd7062f14e3202a020"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.399Z",
+          "fileName": "ru/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting.mdx",
+          "postProcessHash": "46265dcb1eb1043afad6c10ad1e0164cd1685533c51258e5351a6a0ddfad02d9"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.399Z",
+          "fileName": "zh/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting.mdx",
+          "postProcessHash": "58cda5a1d74f9f9efa34f57efc62d9d17ca9312b86df35751a2c06c096360e0d"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.400Z",
+          "fileName": "ar/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting.mdx",
+          "postProcessHash": "6fc959755374d4399e7e6106de19f6388b49b706b96b22ce3e2dd837dc3ea255"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.404Z",
+          "fileName": "ko/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting.mdx",
+          "postProcessHash": "4d01c0569cec29fd84122ac681df9bd6c52177847f526e17b7808cffd4fd9354"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.406Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting.mdx",
+          "postProcessHash": "82b8cce42855f180b9aee63dcd5efeddbfe5655036dc1cbc2693e574c9129457"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.407Z",
+          "fileName": "es/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting.mdx",
+          "postProcessHash": "78a350e0cac83b523d874d9961bffa6a9cafaf07646c5c0ca34419c7077d8f10"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting.mdx"
+    },
+    {
+      "fileId": "b8af3b6b61bf71c684418b026a7b0d4eac65369527e02e918d7e9a669eeca9eb",
+      "versionId": "d55e5c06498e32b96a737be0799106647f22687385f01c6e8ad8b1a063cb2ad8",
+      "translations": {
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.392Z",
+          "fileName": "ar/resources/support-center/knowledge-base/setup-installation/default-paths-and-files.mdx",
+          "postProcessHash": "15a0861f6c80566581ed138d4e23a5fbf8a7785e74e8a3e089f71c93da66a31c"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.394Z",
+          "fileName": "ru/resources/support-center/knowledge-base/setup-installation/default-paths-and-files.mdx",
+          "postProcessHash": "a74aa50a7e1d0d81596527c350e21a8628dccea7949928b833af6938094a20c3"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.398Z",
+          "fileName": "ko/resources/support-center/knowledge-base/setup-installation/default-paths-and-files.mdx",
+          "postProcessHash": "78bf3f0501ae488c2aa6a23b67b8c022a39af0bb5f6ca0846fe87d05a93fe12f"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.400Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/setup-installation/default-paths-and-files.mdx",
+          "postProcessHash": "8fd1adaa3de753723828eea4e9897d88303ff5df9e8ed4dfc58c2af9635f3496"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.400Z",
+          "fileName": "zh/resources/support-center/knowledge-base/setup-installation/default-paths-and-files.mdx",
+          "postProcessHash": "db6b0f4b9f10f91e961f033d3166a39141750ec15dd5a849193d85a46cecc3c0"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.402Z",
+          "fileName": "ja/resources/support-center/knowledge-base/setup-installation/default-paths-and-files.mdx",
+          "postProcessHash": "eca1c4aba949f16eac1969fc831469c69e389a36485f66f14ecc192ed7d8f6ed"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.404Z",
+          "fileName": "es/resources/support-center/knowledge-base/setup-installation/default-paths-and-files.mdx",
+          "postProcessHash": "e9851a63b6f72b333ea90cac3c47c30a11a68e377a113e0bc5a77412e983986d"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.404Z",
+          "fileName": "fr/resources/support-center/knowledge-base/setup-installation/default-paths-and-files.mdx",
+          "postProcessHash": "b5182a2a524097847aa81c7720aaad241f995a19321b2f7b48f5748952fc60d3"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/setup-installation/default-paths-and-files.mdx"
+    },
+    {
+      "fileId": "fde6b6270ea0513a7335f71dec2fa812ea7591e58a83ad51f62eae99ecd77de9",
+      "versionId": "1c67100c18a37456563f0a59810da731e41b38726fe638303ca01284730b8704",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.392Z",
+          "fileName": "zh/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server.mdx",
+          "postProcessHash": "8cbd2484082b079d751aea686428bb18652f4a538ae1b23a9c564b22a9a13171"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.396Z",
+          "fileName": "es/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server.mdx",
+          "postProcessHash": "261912e5df052024324adafad8c4b8a2563c430251e217ee6e2951ad8c2e8cf3"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.396Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server.mdx",
+          "postProcessHash": "c60f18d27ec9f84dc2f2f3ef43a709853b7708e82e4c7fcba42de94764733ea7"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.398Z",
+          "fileName": "ja/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server.mdx",
+          "postProcessHash": "fe98c751265d444cbf3fa6d6213891c05f331fc8a831bd88d6f5552e05f4214f"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.398Z",
+          "fileName": "ru/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server.mdx",
+          "postProcessHash": "142a7b36681222c6af64cb264cff1bc6f74a97dd2091b377cca515551dafa909"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.398Z",
+          "fileName": "ar/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server.mdx",
+          "postProcessHash": "00b7da5e522f22ab3b13f416b7092c128f9ad111ce317127da3fecbbaa82ef33"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.399Z",
+          "fileName": "ko/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server.mdx",
+          "postProcessHash": "4dee789c2845e2711a77d752c9479d1ee7d6de969f0f541bda673eaf7f932864"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.400Z",
+          "fileName": "fr/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server.mdx",
+          "postProcessHash": "0cef1d819b6ae7357c8b607a5270f3c39780576f0213202aaed90e8badbaf824"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server.mdx"
+    },
+    {
+      "fileId": "1b6a820d4daf9905ba51368b3e8beceefc5a1acf0bdd2cf0fa838070ab2238d7",
+      "versionId": "be4abc79adb687b9875fc3b84b2fd10b38772c6e91a97dca37b4a5dfbc32cffd",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.393Z",
+          "fileName": "zh/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility.mdx",
+          "postProcessHash": "46657f1ce57adb204d4f2caca2809d3a62fdb88a04619cc5567747aeec3cf61b"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.393Z",
+          "fileName": "ar/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility.mdx",
+          "postProcessHash": "a0de1ec922a08c1188653c87df1f8dafc36988436c131c9c84767b5b05ef1681"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.406Z",
+          "fileName": "fr/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility.mdx",
+          "postProcessHash": "a3e901d3fd6eb51ba70c1661683529d6e48fef1e1ad2a7615b2050b94b901db3"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.407Z",
+          "fileName": "es/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility.mdx",
+          "postProcessHash": "b4146ef13ee0e90b52776ceb8e6881bdda106a4ae9c033e3ac3ede3dfa846eb3"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.407Z",
+          "fileName": "ru/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility.mdx",
+          "postProcessHash": "09d97ec0d760db803ca5991e2eb65ab5bb9b52061a668a7ce908c9abb1adaf67"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.408Z",
+          "fileName": "ko/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility.mdx",
+          "postProcessHash": "672ada570cca92d2e9d12536c5b79adc23838327b593bc7958622e035f0f424b"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.408Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility.mdx",
+          "postProcessHash": "6340d09dc0732bac3905f1e918da6636226ec39dee1cb93f24b8087fa42d18f5"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.408Z",
+          "fileName": "ja/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility.mdx",
+          "postProcessHash": "ac8dd35d01c9005300d24335895f267a5c5867fe080255ffb2c5506c608f41ef"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility.mdx"
+    },
+    {
+      "fileId": "cd9c8525d3c9d5b709c12cd71127ae018e421bde6a0cc827ae8e41b6bc52272f",
+      "versionId": "59660c020c69be411da9bb6a5b84dbc6a52b9aa9e905d60f79d4728583c8d47e",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.393Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes.mdx",
+          "postProcessHash": "8725c8fd8e0f413f0eadb9fdce5c98a06c3418a24a915afe0b5ec47a86485b73"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.394Z",
+          "fileName": "ru/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes.mdx",
+          "postProcessHash": "5c8eee0e81856ac3ec3f35f63fb608a85ed706fea39c14e9a6e63119ef2360c0"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.395Z",
+          "fileName": "es/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes.mdx",
+          "postProcessHash": "f4ebecf885371f7eec578ccc0eae22a36a6847a1bd8edd029213a8bb8252cbda"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.399Z",
+          "fileName": "ja/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes.mdx",
+          "postProcessHash": "5fc0b61a5d863166af1c4117996da7794bf610d5320585270e239bf487f78148"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.401Z",
+          "fileName": "ar/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes.mdx",
+          "postProcessHash": "56b739ba902662692a535ae66b3216364195993b1dc0b4ad0f0896b640ae9609"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.403Z",
+          "fileName": "zh/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes.mdx",
+          "postProcessHash": "b9d5af0e5d43c54464afea16ff7c0417f69e39f998ea7673281d3baa135d1d18"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.406Z",
+          "fileName": "ko/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes.mdx",
+          "postProcessHash": "0cf724a7d97ab1ca6ba45204e43a67e04b90e07393acb359da13ce2c5eef771b"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.408Z",
+          "fileName": "fr/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes.mdx",
+          "postProcessHash": "ec3072d7fa2c258240ab1633e147c8ee7e46c8d9ca60089c708a3538cd6e57ea"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes.mdx"
+    },
+    {
+      "fileId": "5763fc65dff0593ddac76bcf08e2a5423b0ea3d0c4e524778fb5704b10f1e553",
+      "versionId": "bfccf6fea5b2f0369686a065db48de90598ee315d7a6ea3d1bc8c253aea19e14",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.393Z",
+          "fileName": "ru/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart.mdx",
+          "postProcessHash": "eece47246357ac23134fc547eb4e7e334b7eaa5af75e1d3e28d113a2947dca0a"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.395Z",
+          "fileName": "ja/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart.mdx",
+          "postProcessHash": "73b8ffc3c2a1c488e0996ca295444ad64aa8b48faa1ed61d30c3b5175858b812"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.395Z",
+          "fileName": "fr/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart.mdx",
+          "postProcessHash": "acbab5fe546e481d1bffa145da68a3c17bf7857d7983fe44a259be339c3c680f"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.395Z",
+          "fileName": "zh/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart.mdx",
+          "postProcessHash": "77fac3f78a6269b5b3e09ebb6e0f3ce4ea3ab6372f37dd4576ffb3323afb9de5"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.395Z",
+          "fileName": "ar/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart.mdx",
+          "postProcessHash": "58b53963de93da19f8429b1781eb5cd21a688ec25f23a057ee67b5d66b051bb7"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.400Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart.mdx",
+          "postProcessHash": "22b1c23d23fa31d54aca9bc3dfe13b207da2a042854b1f6cceb2b6c791c77435"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.403Z",
+          "fileName": "es/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart.mdx",
+          "postProcessHash": "8598d1548c28f722adfa4cfda3cc58c348b21b6e002ddbbb73274c0e582f34a8"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.405Z",
+          "fileName": "ko/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart.mdx",
+          "postProcessHash": "7b48d58c7865f55b6d96e372a8275ceff28dc7f96674d7602c49033509fba928"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart.mdx"
+    },
+    {
+      "fileId": "1ea88d26863d6eb403166f2c2ebf5de060b74ad7b58bc8e8c3ea8caf8c005c6d",
+      "versionId": "20993230b3d8e1429f7f9400da6bcd39a4ffa30a243aa1ed0b3d08bd3b80bc5f",
+      "translations": {
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.393Z",
+          "fileName": "ko/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging.mdx",
+          "postProcessHash": "06263528f96be91ad1b5b9077eddd261dbaf018b7c4685574ff3b38b17573c22"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.400Z",
+          "fileName": "zh/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging.mdx",
+          "postProcessHash": "ccdc87a242ab64476304877e6bd87af7662f7eaf08e44227f9beb405de723c93"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.402Z",
+          "fileName": "es/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging.mdx",
+          "postProcessHash": "ebbe68a32edd4eac222ef4bf5a48c6f8007d3e81f8542a544f2efc4e8f8854f7"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.402Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging.mdx",
+          "postProcessHash": "6db05816783bade3ed055e9b5d2ed936b922e8b218353e11be4f9e69e8ee25c0"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.404Z",
+          "fileName": "ja/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging.mdx",
+          "postProcessHash": "f152c85f85cd7b8571bf50fcbbe19cdd0ac8015103643ba4dcc0aaa4dc6cc3ac"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.404Z",
+          "fileName": "ar/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging.mdx",
+          "postProcessHash": "18d4a46e58939d7ed99a7dde2e3a8737366a0c9ee8f67b200bb04d843f329fcd"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.406Z",
+          "fileName": "fr/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging.mdx",
+          "postProcessHash": "bc1f236774fe870b9ef9b415bf5715f4e1956844434e58585b7140491478be81"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.406Z",
+          "fileName": "ru/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging.mdx",
+          "postProcessHash": "d9aa7b49e2c7a03d655b7401cc255e12ebb95d685e12451027d9eea7d84e23a7"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging.mdx"
+    },
+    {
+      "fileId": "c25253cd85d70b5dcdf31ca3bb587033ad74fec8a0d6310ae9f11ddc2dda35cf",
+      "versionId": "c0359e8db558f9116e25f2bd6e9d40faf94e70e3c679067ee5431b04b30c0616",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.394Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication.mdx",
+          "postProcessHash": "9f07824dc494248bc7eee0d8dc682f969a998ce7c24dc0b12c763a07d6ff6300"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.397Z",
+          "fileName": "es/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication.mdx",
+          "postProcessHash": "8c4ee279f934cefbf4f249d3e7e38e72c989f073962776771cf4a877d089e33e"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.399Z",
+          "fileName": "fr/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication.mdx",
+          "postProcessHash": "c9a302815e657c191018dfdda6c3ba10aef1fe1bbd32bfe8deba9f767f24f211"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.400Z",
+          "fileName": "ar/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication.mdx",
+          "postProcessHash": "43638eec97b648c18112aea229b8cecd3213e61b4368babfc99647bb7ce05d38"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.401Z",
+          "fileName": "ru/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication.mdx",
+          "postProcessHash": "11e6177437b83f57abb9ebaa7a2c4e5d2125316d8713b5246b4cbb57f613a142"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.403Z",
+          "fileName": "ja/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication.mdx",
+          "postProcessHash": "51fff66c18c14c9bea8ca3d783b02f5bfe977f19819fdac486907d5df5b9947f"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.407Z",
+          "fileName": "zh/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication.mdx",
+          "postProcessHash": "2ac208dbab71fbd63a0ce44bb0800f429c6f6f6a8bd2c13f808fc75fb48576ef"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.407Z",
+          "fileName": "ko/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication.mdx",
+          "postProcessHash": "6b6d3c473dd3fc7c98ecff74926afdc40fb26d0a4644667c807f39f3750ba5a0"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication.mdx"
+    },
+    {
+      "fileId": "4b0fd779e3a2ea0d0bd3f2af4972239ebf4aeebe547b40efd1b3c330d65f8633",
+      "versionId": "8a18fe77763cef1ea9a934055b6e3b8fb3881c24a905cd53a9dcd0e7d8dc90bc",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.394Z",
+          "fileName": "ru/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries.mdx",
+          "postProcessHash": "c9ca35c73259549c414282a64d98d3ddc1aa3a593c014aebe9bb0a34d55c1dc9"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.394Z",
+          "fileName": "zh/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries.mdx",
+          "postProcessHash": "99c99b32685b0b372f2543346b8db2a45ca418d596799d12b14c682aebe18c7e"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.395Z",
+          "fileName": "ar/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries.mdx",
+          "postProcessHash": "9e96829c18758063a5d52cd386a919b86457e8bf92804c94b13f77d6b5bdf59a"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.398Z",
+          "fileName": "es/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries.mdx",
+          "postProcessHash": "01a2752df037ba6ed1517c3af2b227095788a82bdde61be3d27341dd40410417"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.399Z",
+          "fileName": "ko/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries.mdx",
+          "postProcessHash": "276e707e113823c5216c1324898d884181993fc293de58f4da17677659a8c1de"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.399Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries.mdx",
+          "postProcessHash": "0ae9dbcd1466278a120db9d1549a6fc75247d37b073a8ed82f9d0eae0e38634c"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.400Z",
+          "fileName": "ja/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries.mdx",
+          "postProcessHash": "d31c7748633b9885533bb2a910ea8658d5975d3e4574a97723b50af5b15ae1cb"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.400Z",
+          "fileName": "fr/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries.mdx",
+          "postProcessHash": "dfe64bde0805ee5391e723e381e3d4050c5546b70a1fcafb3f7258b6189e9110"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries.mdx"
+    },
+    {
+      "fileId": "15cd2665af686917f313db07f0277a7bdb9001030024cff5f8b5438f2d523653",
+      "versionId": "35889d9476ffb85b3faa6142465f290f772dfc8864b7c09631c4102f2cbe4742",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-02T22:10:30.395Z",
+          "fileName": "ru/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts.mdx",
+          "postProcessHash": "a2ed772f712e0fe51fe80b0ac1d01fdcf38759049f5a44a0744372779deb8347"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T22:10:30.397Z",
+          "fileName": "ja/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts.mdx",
+          "postProcessHash": "c6f3048089e2cd05601b22cbe70ab3ca05e1ef380d60d16bdc484a2b559ecabd"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T22:10:30.399Z",
+          "fileName": "es/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts.mdx",
+          "postProcessHash": "af99e67a33c199766da69c27b323b519ad929ccdce668ed7d20a7636af8b0b41"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T22:10:30.399Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts.mdx",
+          "postProcessHash": "bc26f8b6f33dfffba49a4fabab2fb8f97def9e38592dcd04f34e3b1b4329a71a"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T22:10:30.407Z",
+          "fileName": "ko/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts.mdx",
+          "postProcessHash": "249d27bf11904ea4b2ed8ad7975d731b1f921c5f1bbc8f1de927f6e347240c65"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T22:10:30.407Z",
+          "fileName": "fr/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts.mdx",
+          "postProcessHash": "a3abcbc14fadb78a64229772035d472262f8b3a290d1a1677e2a0933a8802f4a"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T22:10:30.407Z",
+          "fileName": "ar/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts.mdx",
+          "postProcessHash": "05afad4c8168aa85a750dd954605d5160a7a031367b87817475338bc6322783f"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T22:10:30.408Z",
+          "fileName": "zh/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts.mdx",
+          "postProcessHash": "c73ed8c636d2000b3d9fe31b382ef1ad6b3faaa049b38810f5c6234970150256"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts.mdx"
     }
   ]
 }

@@ -274,6 +274,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "setup-installation/default-paths-and-files",
+      "title": "Rutas y archivos predeterminados de una instalación del servidor de ClickHouse",
+      "description": "Dónde almacena su configuración, logs, datos, binarios y archivos de servicio un servidor de ClickHouse instalado a partir de paquetes deb o rpm, y cómo comprobar las rutas en su servidor.",
+      "href": "/resources/support-center/knowledge-base/setup-installation/default-paths-and-files",
+      "category": "Configuración e instalación",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Deployments and Scaling"
+      ]
+    },
+    {
       "id": "setup-installation/difference-between-official-builds-and-3rd-party",
       "title": "Diferencias entre las compilaciones oficiales y de terceros de ClickHouse",
       "description": "Comprenda las diferencias clave entre las compilaciones oficiales de ClickHouse y las de terceros, incluidas actualizaciones, compatibilidad y consideraciones de seguridad.",
@@ -411,6 +423,18 @@ export const kbIndex = {
       "tags": [
         "Data Formats",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/clickhouse-version-numbering",
+      "title": "¿Cómo funcionan los números de versión de ClickHouse?",
+      "description": "Qué significan los cuatro números de una versión de ClickHouse (año, mes, parche, compilación), en qué se diferencian las versiones estables y LTS, qué versiones tienen soporte y qué es la revisión.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts",
+        "Server Admin",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -561,6 +585,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/add-disk-to-clickhouse-server",
+      "title": "Cómo añadir un disco a un servidor de ClickHouse",
+      "description": "Añada un segundo disco a un servidor ClickHouse autogestionado declarándolo en la configuración de almacenamiento e incorporándolo al volumen de la política de almacenamiento que utilizan sus tablas.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Deployments and Scaling",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "Cómo crear una política de filas dinámica con un parámetro de configuración personalizado",
       "description": "Filtre una table por inquilino con una única política de filas: la política lee un parámetro de configuración personalizado SQL_ mediante getSetting y cada consulta, sesión o usuario proporciona el valor.",
@@ -616,6 +652,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/server-setting-change-requires-restart",
+      "title": "Cómo comprobar si un ajuste del servidor se puede cambiar sin reiniciar",
+      "description": "Utilice la columna changeable_without_restart de system.server_settings para averiguar si un cambio en un ajuste del servidor se aplica al recargar la configuración o requiere un reinicio.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Server Admin",
+        "System Tables"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/check-insert-deduplication",
+      "title": "Cómo comprobar si las inserciones se han deduplicado",
+      "description": "Localice las inserciones que ClickHouse omitió por estar duplicadas: el evento DuplicatedInsertedBlocks en system.query_log y las entradas INSERT_WAS_DEDUPLICATED de system.part_log.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "Data Ingestion",
+        "System Tables",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/how-to-check-my-clickhouse-cloud-sevice-state",
       "title": "Cómo verificar el estado de tu servicio de ClickHouse Cloud",
       "description": "Learn how to use the ClickHouse Cloud API to check if your service is stopped, idle, or running without waking it up.",
@@ -633,6 +693,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "configuration-settings/configure-odbc-bridge-logging",
+      "title": "Cómo configurar el registro de clickhouse-odbc-bridge",
+      "description": "Configure los archivos de log y el nivel de registro de clickhouse-odbc-bridge mediante las claves odbc_bridge_* de la sección logger de la configuración del servidor de ClickHouse.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Troubleshooting"
       ]
     },
     {
@@ -687,6 +759,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/enable-column-statistics-with-old-compatibility",
+      "title": "Cómo activar las estadísticas de columna para optimizar JOIN cuando compatibility está configurado con una versión anterior",
+      "description": "Si el parámetro de configuración compatibility tiene un valor inferior a 26.4 en el perfil predeterminado, no se generan automáticamente estadísticas de columna para las tablas tras una actualización. Actívelas para cada table y genere las estadísticas de las partes existentes.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "setup-installation/enabling-ssl-with-lets-encrypt",
       "title": "Cómo habilitar SSL con Let's Encrypt en un único servidor ClickHouse",
       "description": "Aprenda a configurar SSL para un único servidor ClickHouse usando Let's Encrypt, incluyendo la emisión de certificados, la configuración y la validación.",
@@ -726,6 +810,18 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/find-oldest-unfinished-mutation",
+      "title": "Cómo encontrar la mutación sin finalizar más antigua y terminar las mutaciones bloqueadas",
+      "description": "Utilice system.mutations para obtener la antigüedad de la mutación sin finalizar más antigua, consulte latest_fail_reason para ver por qué no puede finalizar y elimínela con KILL MUTATION.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
         "Managing Data"
       ]
     },
@@ -842,6 +938,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/replacingmergetree-final-query-performance",
+      "title": "Cómo mantener la rapidez de las consultas FINAL en ReplacingMergeTree",
+      "description": "Reduzca la cantidad de datos que lee SELECT ... FINAL en ReplacingMergeTree: filtre por las primeras columnas de la clave de ordenación, mantenga la clave de partición dentro de la clave de ordenación y familiarícese con los ajustes relacionados.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Best Practices",
+        "Core Data Concepts"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "Cómo medir el tiempo de procesamiento de consultas sin devolver filas",
       "description": "Aprenda a usar la opción `FORMAT Null` en ClickHouse para medir el tiempo de procesamiento de consultas sin devolver ninguna fila al cliente.",
@@ -849,6 +957,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/monitor-broken-and-lost-parts",
+      "title": "Cómo supervisar ClickHouse para detectar partes de datos dañadas y perdidas",
+      "description": "Supervise la columna reason de system.detached_parts para detectar las partes que el servidor ha apartado por estar dañadas, y lost_part_count de system.replicas para detectar las partes que no tiene ninguna réplica.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
+        "Server Admin"
       ]
     },
     {
@@ -945,6 +1065,29 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "performance-optimization/sizing-min-insert-block-size-bytes",
+      "title": "Cómo ajustar min_insert_block_size_bytes para evitar TOO_MANY_PARTS en tablas anchas",
+      "description": "min_insert_block_size_bytes contabiliza los bytes sin comprimir en memoria, por lo que las partes en disco son mucho más pequeñas que el valor de este parámetro de configuración. Mida la compresión y el consumo de memoria durante las inserciones antes de aumentar su valor.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/test-queries-on-different-clickhouse-versions",
+      "title": "Cómo probar consultas en distintas versiones de ClickHouse sin instalar ClickHouse",
+      "description": "Utilice ClickHouse Fiddle para ejecutar desde el navegador una consulta en la versión de ClickHouse que elija y descubra qué información pueden proporcionarle el parámetro compatibility y system.settings_changes.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
+      "category": "General & FAQs",
+      "tags": [
+        "Tools and Utilities",
+        "Troubleshooting"
       ]
     },
     {
@@ -1480,6 +1623,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "title": "Consultas útiles para la monitorización y la generación de alertas",
+      "description": "Consultas sobre las tablas del sistema de ClickHouse para dashboards y alertas: reinicios, consultas fallidas, errores de memory limit, uso y tiempo de espera de CPU, memoria, carga media y fusiones fallidas.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Server Admin",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "queries-sql/useful-queries-for-troubleshooting",
       "title": "Useful queries for troubleshooting",
       "description": "A collection of handy queries for troubleshooting ClickHouse, including monitoring table sizes, long-running queries, and errors.",
@@ -1660,6 +1815,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "title": "Por qué un ajuste de consulta en CREATE TABLE ... SETTINGS no tiene efecto en las inserciones posteriores",
+      "description": "Un ajuste de consulta en la cláusula SETTINGS de CREATE TABLE solo se aplica a la sentencia CREATE y no se almacena en la table. Descubra dónde configurarlo para que se aplique a las inserciones.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
       "title": "¿Por qué faltan filas después de eliminarlas y volver a insertarlas?",
       "description": "La deduplicación de inserciones omite un INSERT que repite un bloque anterior, incluso si las filas se eliminaron entre ambas inserciones. Cómo confirmarlo y cómo volver a insertar los datos.",
@@ -1727,6 +1893,18 @@ export const kbIndex = {
       "tags": [
         "Data Sources",
         "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "title": "¿Por qué system.errors muestra errores de consultas que se ejecutaron correctamente?",
+      "description": "system.errors contabiliza todas las excepciones que lanza el servidor, incluidas las que gestiona internamente, por lo que un contador puede aumentar aunque todas las consultas se ejecuten correctamente. Utilice system.query_log para identificar fallos reales.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Errors and Exceptions",
         "Troubleshooting"
       ]
     },

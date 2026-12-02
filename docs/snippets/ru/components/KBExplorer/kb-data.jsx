@@ -274,6 +274,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "setup-installation/default-paths-and-files",
+      "title": "Пути и файлы сервера ClickHouse по умолчанию",
+      "description": "Где сервер ClickHouse, установленный из пакетов deb или rpm, хранит конфигурацию, журналы, данные, исполняемые файлы и файлы службы, а также как проверить эти пути на вашем сервере.",
+      "href": "/resources/support-center/knowledge-base/setup-installation/default-paths-and-files",
+      "category": "Setup & installation",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Deployments and Scaling"
+      ]
+    },
+    {
       "id": "setup-installation/difference-between-official-builds-and-3rd-party",
       "title": "Различия между официальными и сторонними сборками ClickHouse",
       "description": "Узнайте об основных различиях между официальными сборками ClickHouse и сторонними сборками, включая обновления, совместимость и вопросы безопасности.",
@@ -411,6 +423,18 @@ export const kbIndex = {
       "tags": [
         "Data Formats",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/clickhouse-version-numbering",
+      "title": "Как устроена нумерация версий ClickHouse?",
+      "description": "Что означают четыре числа в номере версии ClickHouse (год, месяц, исправление, сборка), чем стабильные выпуски отличаются от LTS, какие версии поддерживаются и что такое ревизия.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts",
+        "Server Admin",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -561,6 +585,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/add-disk-to-clickhouse-server",
+      "title": "Как добавить диск на сервер ClickHouse",
+      "description": "Добавьте второй диск на самостоятельно управляемый сервер ClickHouse: укажите его в конфигурации хранилища и добавьте в том политики хранения, которую используют ваши таблицы.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Deployments and Scaling",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "Как создать динамическую политику доступа к строкам с помощью пользовательской настройки",
       "description": "Фильтруйте данные таблицы для каждого арендатора с помощью одной политики доступа к строкам: политика считывает пользовательскую настройку SQL_ с помощью getSetting, а её значение задаётся на уровне запроса, сеанса или пользователя.",
@@ -616,6 +652,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/server-setting-change-requires-restart",
+      "title": "Как проверить, можно ли изменить настройку сервера без перезапуска",
+      "description": "Используйте столбец changeable_without_restart таблицы system.server_settings, чтобы узнать, применяется ли изменение настройки сервера при перезагрузке конфигурации или требуется перезапуск сервера.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Server Admin",
+        "System Tables"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/check-insert-deduplication",
+      "title": "Как проверить, были ли вставки дедуплицированы",
+      "description": "Найдите вставки, которые ClickHouse пропустил как дубликаты, по событию DuplicatedInsertedBlocks в system.query_log и записям INSERT_WAS_DEDUPLICATED в system.part_log.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "Data Ingestion",
+        "System Tables",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/how-to-check-my-clickhouse-cloud-sevice-state",
       "title": "Как проверить состояние сервиса ClickHouse Cloud",
       "description": "Learn how to use the ClickHouse Cloud API to check if your service is stopped, idle, or running without waking it up.",
@@ -633,6 +693,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "configuration-settings/configure-odbc-bridge-logging",
+      "title": "Как настроить логирование для clickhouse-odbc-bridge",
+      "description": "Задайте файлы журналов и уровень логирования для clickhouse-odbc-bridge с помощью ключей odbc_bridge_* в разделе logger конфигурации сервера ClickHouse.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Troubleshooting"
       ]
     },
     {
@@ -687,6 +759,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/enable-column-statistics-with-old-compatibility",
+      "title": "Как включить статистику столбцов для оптимизации JOIN, если в настройке compatibility указана более ранняя версия",
+      "description": "Если в профиле по умолчанию для настройки compatibility задана версия ниже 26.4, после обновления статистика столбцов для таблиц не собирается автоматически. Включите сбор статистики для каждой таблицы и соберите её для существующих частей данных.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "setup-installation/enabling-ssl-with-lets-encrypt",
       "title": "Как включить SSL с Let's Encrypt на одном сервере ClickHouse",
       "description": "Узнайте, как настроить SSL для одного сервера ClickHouse с помощью Let's Encrypt, включая выпуск сертификата, настройку и проверку.",
@@ -726,6 +810,18 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/find-oldest-unfinished-mutation",
+      "title": "Как найти самую старую незавершённую мутацию и завершить зависшие мутации",
+      "description": "Используйте system.mutations, чтобы узнать, сколько времени прошло с создания самой старой незавершённой мутации. Проверьте latest_fail_reason, чтобы выяснить, почему она не может завершиться, и удалите её с помощью KILL MUTATION.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
         "Managing Data"
       ]
     },
@@ -842,6 +938,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/replacingmergetree-final-query-performance",
+      "title": "Как сохранить высокую скорость выполнения запросов с FINAL к ReplacingMergeTree",
+      "description": "Сократите объём данных, которые SELECT ... FINAL читает из ReplacingMergeTree: фильтруйте по первым столбцам ключа сортировки, включайте ключ партиционирования в ключ сортировки и учитывайте соответствующие настройки.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Best Practices",
+        "Core Data Concepts"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "Как измерить время обработки запроса без возврата строк",
       "description": "Узнайте, как использовать параметр `FORMAT Null` в ClickHouse для измерения времени обработки запроса без возврата каких-либо строк клиенту.",
@@ -849,6 +957,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/monitor-broken-and-lost-parts",
+      "title": "Как отслеживать повреждённые и потерянные части данных в ClickHouse",
+      "description": "Проверяйте столбец reason в system.detached_parts, чтобы находить части, которые сервер отсоединил как повреждённые, и lost_part_count в system.replicas, чтобы отслеживать части, отсутствующие на всех репликах.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
+        "Server Admin"
       ]
     },
     {
@@ -945,6 +1065,29 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "performance-optimization/sizing-min-insert-block-size-bytes",
+      "title": "Как подобрать значение min_insert_block_size_bytes, чтобы избежать TOO_MANY_PARTS в широких таблицах",
+      "description": "min_insert_block_size_bytes учитывает объём несжатых данных в памяти, поэтому размер частей на диске значительно меньше значения этой настройки. Прежде чем увеличивать это значение, измерьте степень сжатия и потребление памяти при вставке.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/test-queries-on-different-clickhouse-versions",
+      "title": "Как тестировать запросы в разных версиях ClickHouse без установки ClickHouse",
+      "description": "Выполняйте запросы в выбранной версии ClickHouse прямо в браузере с помощью ClickHouse Fiddle. Узнайте, какую информацию дают настройка compatibility и таблица system.settings_changes.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
+      "category": "General & FAQs",
+      "tags": [
+        "Tools and Utilities",
+        "Troubleshooting"
       ]
     },
     {
@@ -1480,6 +1623,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "title": "Полезные запросы для мониторинга и оповещения",
+      "description": "Запросы к системным таблицам ClickHouse для панелей мониторинга и оповещений: перезапуски, неудачные запросы, ошибки превышения ограничения памяти, загрузка CPU и время ожидания CPU, использование памяти, средняя нагрузка, неудачные слияния.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Server Admin",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "queries-sql/useful-queries-for-troubleshooting",
       "title": "Useful queries for troubleshooting",
       "description": "A collection of handy queries for troubleshooting ClickHouse, including monitoring table sizes, long-running queries, and errors.",
@@ -1660,6 +1815,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "title": "Почему настройка запроса в CREATE TABLE ... SETTINGS не влияет на последующие вставки",
+      "description": "Настройка запроса в предложении SETTINGS оператора CREATE TABLE применяется только к оператору CREATE и не сохраняется в таблице. Узнайте, где её задать, чтобы она использовалась при вставках.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
       "title": "Почему строки отсутствуют после удаления и повторной вставки?",
       "description": "INSERT, повторяющий ранее вставленный блок, пропускается механизмом дедупликации вставок, даже если между вставками строки были удалены. Как это проверить и вставить данные повторно.",
@@ -1727,6 +1893,18 @@ export const kbIndex = {
       "tags": [
         "Data Sources",
         "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "title": "Почему system.errors показывает ошибки для успешно выполненных запросов?",
+      "description": "system.errors учитывает все исключения, которые вызывает сервер, в том числе обрабатываемые им самостоятельно. Поэтому счётчик может расти, даже если все запросы выполняются успешно. Используйте system.query_log, чтобы найти запросы, действительно завершившиеся с ошибкой.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Errors and Exceptions",
         "Troubleshooting"
       ]
     },

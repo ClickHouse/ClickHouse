@@ -274,6 +274,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "setup-installation/default-paths-and-files",
+      "title": "ClickHouseサーバーのデフォルトのパスとファイル",
+      "description": "debまたはrpmパッケージからインストールしたClickHouseサーバーの設定、ログ、データ、バイナリ、サービスファイルの保存場所と、サーバー上でパスを確認する方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/setup-installation/default-paths-and-files",
+      "category": "Setup & installation",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Deployments and Scaling"
+      ]
+    },
+    {
       "id": "setup-installation/difference-between-official-builds-and-3rd-party",
       "title": "公式ビルドとサードパーティClickHouseビルドの違い",
       "description": "アップデート、互換性、セキュリティの考慮事項を含む、公式ClickHouseビルドとサードパーティビルドの主な違いを理解する。",
@@ -411,6 +423,18 @@ export const kbIndex = {
       "tags": [
         "Data Formats",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/clickhouse-version-numbering",
+      "title": "ClickHouseのバージョン番号の仕組み",
+      "description": "ClickHouseのバージョンを構成する4つの数字（年、月、パッチ、ビルド）の意味、安定版とLTSリリースの違い、サポート対象のバージョン、およびリビジョンについて説明します。",
+      "href": "/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts",
+        "Server Admin",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -561,6 +585,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/add-disk-to-clickhouse-server",
+      "title": "ClickHouseサーバーにディスクを追加する方法",
+      "description": "自己管理型ClickHouseサーバーに2台目のディスクを追加するには、ストレージ構成でディスクを宣言し、テーブルが使用するストレージポリシーのボリュームに追加します。",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Deployments and Scaling",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "カスタム設定を使用して動的な行ポリシーを作成する方法",
       "description": "単一の行ポリシーでテナントごとにテーブルをフィルタリングします。ポリシーはgetSettingでカスタムのSQL_設定を読み取り、その値はクエリ、セッション、ユーザーごとに指定します。",
@@ -616,6 +652,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/server-setting-change-requires-restart",
+      "title": "再起動せずにサーバー設定を変更できるか確認する方法",
+      "description": "system.server_settingsのchangeable_without_restartカラムを使用して、サーバー設定の変更が設定の再読み込み時に適用されるか、再起動が必要かを確認します。",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Server Admin",
+        "System Tables"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/check-insert-deduplication",
+      "title": "挿入処理が重複排除済みかどうかを確認する方法",
+      "description": "system.query_logのDuplicatedInsertedBlocksイベントとsystem.part_logのINSERT_WAS_DEDUPLICATEDエントリを使用して、ClickHouseが重複としてスキップした挿入処理を確認します。",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "Data Ingestion",
+        "System Tables",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/how-to-check-my-clickhouse-cloud-sevice-state",
       "title": "ClickHouse Cloudサービスの状態を確認するには",
       "description": "Learn how to use the ClickHouse Cloud API to check if your service is stopped, idle, or running without waking it up.",
@@ -633,6 +693,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "configuration-settings/configure-odbc-bridge-logging",
+      "title": "clickhouse-odbc-bridgeのログを設定する方法",
+      "description": "ClickHouseサーバーの設定のloggerセクションにあるodbc_bridge_*キーを使用して、clickhouse-odbc-bridgeのログファイルとログレベルを設定します。",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Troubleshooting"
       ]
     },
     {
@@ -687,6 +759,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/enable-column-statistics-with-old-compatibility",
+      "title": "互換性設定で古いバージョンを指定している場合にJOIN最適化用のカラム STATISTICSを有効化する方法",
+      "description": "デフォルトプロファイルの互換性設定が26.4未満の場合、アップグレード後もテーブルのカラム STATISTICSは自動収集されません。テーブルごとに有効化し、既存のデータパーツについても統計を収集してください。",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "setup-installation/enabling-ssl-with-lets-encrypt",
       "title": "単一のClickHouseサーバーでLet's EncryptによるSSLを有効にする方法",
       "description": "証明書の発行、設定、検証を含む、Let's Encryptを使用した単一ClickHouseサーバーのSSLセットアップ方法を学びます。",
@@ -726,6 +810,18 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/find-oldest-unfinished-mutation",
+      "title": "最も古い未完了のミューテーションを特定し、処理が進まないミューテーションを強制終了する方法",
+      "description": "system.mutationsを使用して最も古い未完了のミューテーションの経過時間を取得し、latest_fail_reasonで完了できない理由を確認して、KILL MUTATIONで削除します。",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
         "Managing Data"
       ]
     },
@@ -842,6 +938,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/replacingmergetree-final-query-performance",
+      "title": "ReplacingMergeTreeでFINALクエリを高速に保つ方法",
+      "description": "ReplacingMergeTreeでSELECT ... FINALが読み取るデータ量を削減するには、sorting keyの先頭のカラムでフィルタリングし、パーティションキーをsorting keyに含め、関連する設定を把握しておきます。",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Best Practices",
+        "Core Data Concepts"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "行を返さずにクエリ処理時間を測定する方法",
       "description": "クライアントに行を返さずにクエリ処理時間を測定するために、ClickHouseの`FORMAT Null`オプションを使用する方法を学びます。",
@@ -849,6 +957,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/monitor-broken-and-lost-parts",
+      "title": "ClickHouseで破損・消失したパーツを監視する方法",
+      "description": "サーバーが破損と判断して隔離したパーツはsystem.detached_partsのreason列で、どのレプリカにも存在しないパーツはsystem.replicasのlost_part_countで監視します。",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
+        "Server Admin"
       ]
     },
     {
@@ -945,6 +1065,29 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "performance-optimization/sizing-min-insert-block-size-bytes",
+      "title": "列数の多いテーブルでTOO_MANY_PARTSを回避するためのmin_insert_block_size_bytesの設定方法",
+      "description": "min_insert_block_size_bytesはメモリ内の非圧縮バイト数を基準とするため、ディスク上のパーツのサイズは設定値よりも大幅に小さくなります。値を増やす前に、圧縮率と挿入時のメモリ使用量を測定してください。",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/test-queries-on-different-clickhouse-versions",
+      "title": "ClickHouseをインストールせずに異なるバージョンのClickHouseでクエリをテストする方法",
+      "description": "ClickHouse Fiddleを使い、任意のバージョンのClickHouseでブラウザーからクエリを実行する方法と、互換性設定やsystem.settings_changesから得られる情報を紹介します。",
+      "href": "/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
+      "category": "General & FAQs",
+      "tags": [
+        "Tools and Utilities",
+        "Troubleshooting"
       ]
     },
     {
@@ -1480,6 +1623,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "title": "監視とアラート通知に役立つクエリ",
+      "description": "ダッシュボードやアラートに活用できる、ClickHouseのシステムテーブルを参照するクエリを紹介します。再起動、クエリの失敗、メモリ制限エラー、CPU使用率と待機時間、メモリ、ロードアベレージ、マージの失敗を確認できます。",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Server Admin",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "queries-sql/useful-queries-for-troubleshooting",
       "title": "Useful queries for troubleshooting",
       "description": "A collection of handy queries for troubleshooting ClickHouse, including monitoring table sizes, long-running queries, and errors.",
@@ -1660,6 +1815,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "title": "CREATE TABLE ... SETTINGSのクエリ設定が後続の挿入処理に反映されない理由",
+      "description": "CREATE TABLEのSETTINGS句に指定したクエリ設定は、そのCREATE文にのみ適用され、テーブルには保存されません。挿入処理にも適用するにはどこで設定すべきかを説明します。",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
       "title": "行を削除して再挿入したのに、行が見つからないのはなぜですか？",
       "description": "以前と同じブロックを挿入するINSERTは、その間に行が削除されていても、挿入の重複排除によってスキップされます。その確認方法と、データを再挿入する方法を説明します。",
@@ -1727,6 +1893,18 @@ export const kbIndex = {
       "tags": [
         "Data Sources",
         "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "title": "成功したクエリのエラーがsystem.errorsに表示されるのはなぜですか？",
+      "description": "system.errorsは、内部で処理される例外も含め、サーバーが送出するすべての例外をカウントするため、すべてのクエリが成功していてもカウンターが増えることがあります。実際に失敗したクエリを確認するにはsystem.query_logを使用してください。",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Errors and Exceptions",
         "Troubleshooting"
       ]
     },

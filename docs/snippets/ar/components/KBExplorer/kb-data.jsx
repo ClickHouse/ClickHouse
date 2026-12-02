@@ -274,6 +274,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "setup-installation/default-paths-and-files",
+      "title": "المسارات والملفات الافتراضية لخادم ClickHouse بعد التثبيت",
+      "description": "أماكن حفظ الإعدادات والسجلات والبيانات والملفات التنفيذية وملفات الخدمة في خادم ClickHouse المثبّت من حزم deb أو rpm، وكيفية التحقق من المسارات على خادمك.",
+      "href": "/resources/support-center/knowledge-base/setup-installation/default-paths-and-files",
+      "category": "الإعداد والتثبيت",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Deployments and Scaling"
+      ]
+    },
+    {
       "id": "setup-installation/difference-between-official-builds-and-3rd-party",
       "title": "الفروق بين إصدارات ClickHouse الرسمية وإصدارات الجهات الخارجية",
       "description": "افهم الفروق الرئيسية بين إصدارات ClickHouse الرسمية وإصدارات الجهات الخارجية، بما في ذلك التحديثات والتوافق واعتبارات الأمان.",
@@ -411,6 +423,18 @@ export const kbIndex = {
       "tags": [
         "Data Formats",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/clickhouse-version-numbering",
+      "title": "كيف تُرقَّم إصدارات ClickHouse؟",
+      "description": "دلالات الأرقام الأربعة في رقم إصدار ClickHouse (السنة والشهر والتصحيح والبناء)، والفرق بين الإصدارات المستقرة وإصدارات الدعم طويل الأمد (LTS)، والإصدارات المدعومة، والمقصود برقم المراجعة.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts",
+        "Server Admin",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -561,6 +585,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/add-disk-to-clickhouse-server",
+      "title": "كيفية إضافة قرص إلى خادم ClickHouse",
+      "description": "أضف قرصًا ثانيًا إلى خادم ClickHouse مُدار ذاتيًا بتعريفه في إعدادات التخزين وإضافته إلى وحدة التخزين ضمن سياسة التخزين التي تستخدمها جداولك.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Deployments and Scaling",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "كيفية إنشاء سياسة صفوف ديناميكية باستخدام إعداد مخصص",
       "description": "صفِّ بيانات جدول حسب المستأجر باستخدام سياسة صفوف واحدة: تقرأ السياسة إعدادًا مخصصًا بالبادئة SQL_ باستخدام getSetting، وتُحدَّد قيمته لكل استعلام أو جلسة أو مستخدم.",
@@ -616,6 +652,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/server-setting-change-requires-restart",
+      "title": "كيفية التحقق من إمكانية تغيير إعداد الخادم دون إعادة التشغيل",
+      "description": "استخدم العمود changeable_without_restart في system.server_settings لمعرفة ما إذا كان تغيير إعداد الخادم يُطبَّق عند إعادة تحميل الإعدادات أم يتطلب إعادة التشغيل.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Server Admin",
+        "System Tables"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/check-insert-deduplication",
+      "title": "كيفية التحقق من إزالة تكرارات عمليات الإدراج",
+      "description": "حدّد عمليات الإدراج التي تخطّاها ClickHouse لكونها مكررة بالاطلاع على الحدث DuplicatedInsertedBlocks في system.query_log وإدخالات INSERT_WAS_DEDUPLICATED في system.part_log.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "Data Ingestion",
+        "System Tables",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/how-to-check-my-clickhouse-cloud-sevice-state",
       "title": "كيف أتحقق من حالة خدمة ClickHouse Cloud؟",
       "description": "Learn how to use the ClickHouse Cloud API to check if your service is stopped, idle, or running without waking it up.",
@@ -633,6 +693,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "configuration-settings/configure-odbc-bridge-logging",
+      "title": "كيفية تهيئة التسجيل في clickhouse-odbc-bridge",
+      "description": "حدّد ملفات السجل ومستوى التسجيل في clickhouse-odbc-bridge باستخدام المفاتيح odbc_bridge_* في قسم logger من إعدادات خادم ClickHouse.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Troubleshooting"
       ]
     },
     {
@@ -687,6 +759,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/enable-column-statistics-with-old-compatibility",
+      "title": "كيفية تمكين إحصاءات الأعمدة لتحسين JOIN عند ضبط compatibility على إصدار أقدم",
+      "description": "عند ضبط إعداد compatibility على إصدار أقدم من 26.4 في ملف التعريف الافتراضي، لا تُنشأ إحصاءات الأعمدة تلقائيًا للجداول بعد الترقية. مكّنها لكل جدول وأنشئها للأجزاء الموجودة مسبقًا.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "setup-installation/enabling-ssl-with-lets-encrypt",
       "title": "كيفية تفعيل SSL مع Let's Encrypt على خادم ClickHouse واحد",
       "description": "تعرّف على كيفية إعداد SSL لخادم ClickHouse واحد باستخدام Let's Encrypt، بما في ذلك إصدار الشهادات والتكوين والتحقق.",
@@ -726,6 +810,18 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/find-oldest-unfinished-mutation",
+      "title": "كيفية العثور على أقدم عملية تعديل غير مكتملة وإنهاء عمليات التعديل العالقة قسريًا",
+      "description": "استخدم system.mutations لمعرفة المدة المنقضية منذ إنشاء أقدم عملية تعديل غير مكتملة، واطّلع على latest_fail_reason لمعرفة سبب تعذّر اكتمالها، وأزلها باستخدام KILL MUTATION.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
         "Managing Data"
       ]
     },
@@ -842,6 +938,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/replacingmergetree-final-query-performance",
+      "title": "كيفية الحفاظ على سرعة استعلامات FINAL على ReplacingMergeTree",
+      "description": "قلّل حجم البيانات التي يقرؤها SELECT ... FINAL على ReplacingMergeTree: رشّح باستخدام الأعمدة الأولى في مفتاح الفرز، وأبقِ مفتاح التقسيم ضمن مفتاح الفرز، وتعرّف على الإعدادات ذات الصلة.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Best Practices",
+        "Core Data Concepts"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "كيفية قياس وقت معالجة الاستعلام دون إرجاع صفوف",
       "description": "تعرّف على كيفية استخدام خيار `FORMAT Null` في ClickHouse لقياس وقت معالجة الاستعلام دون إرجاع أي صفوف إلى العميل.",
@@ -849,6 +957,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/monitor-broken-and-lost-parts",
+      "title": "كيفية مراقبة ClickHouse للكشف عن أجزاء البيانات التالفة والمفقودة",
+      "description": "راقب العمود reason في system.detached_parts للكشف عن أجزاء البيانات التي عزلها الخادم لكونها تالفة، وراقب lost_part_count في system.replicas للكشف عن أجزاء البيانات التي لا توجد في أي نسخة متماثلة.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
+        "Server Admin"
       ]
     },
     {
@@ -945,6 +1065,29 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "performance-optimization/sizing-min-insert-block-size-bytes",
+      "title": "كيفية تحديد قيمة min_insert_block_size_bytes لتجنب TOO_MANY_PARTS في الجداول العريضة",
+      "description": "يقيس min_insert_block_size_bytes حجم البيانات غير المضغوطة في الذاكرة بالبايتات، لذا تكون أجزاء البيانات على القرص أصغر بكثير من قيمة الإعداد. قِس نسبة الضغط واستهلاك الذاكرة أثناء الإدراج قبل زيادة هذه القيمة.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/test-queries-on-different-clickhouse-versions",
+      "title": "كيفية اختبار الاستعلامات على إصدارات مختلفة من ClickHouse دون تثبيت ClickHouse",
+      "description": "استخدم ClickHouse Fiddle لتشغيل استعلام في المتصفح على إصدار تختاره من ClickHouse، وتعرّف على المعلومات التي يوفرها إعداد التوافق compatibility وsystem.settings_changes.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
+      "category": "General & FAQs",
+      "tags": [
+        "Tools and Utilities",
+        "Troubleshooting"
       ]
     },
     {
@@ -1480,6 +1623,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "title": "استعلامات مفيدة للمراقبة والتنبيه",
+      "description": "استعلامات على جداول النظام في ClickHouse لاستخدامها في لوحات المعلومات والتنبيهات: عمليات إعادة التشغيل، والاستعلامات الفاشلة، وأخطاء تجاوز الحد الأقصى للذاكرة، واستخدام وحدة المعالجة المركزية ووقت انتظارها، والذاكرة، ومتوسط الحمل، وعمليات الدمج الفاشلة.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Server Admin",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "queries-sql/useful-queries-for-troubleshooting",
       "title": "Useful queries for troubleshooting",
       "description": "A collection of handy queries for troubleshooting ClickHouse, including monitoring table sizes, long-running queries, and errors.",
@@ -1660,6 +1815,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "title": "لماذا لا يؤثر إعداد الاستعلام في CREATE TABLE ... SETTINGS على عمليات الإدراج اللاحقة",
+      "description": "لا ينطبق إعداد الاستعلام المحدد في عبارة SETTINGS ضمن CREATE TABLE إلا على عبارة CREATE، ولا يُخزَّن في الجدول. تعرّف على موضع ضبط هذا الإعداد لتستخدمه عمليات الإدراج.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
       "title": "لماذا تختفي الصفوف بعد حذفها وإدراجها مجددًا؟",
       "description": "تتجاهل آلية إزالة التكرار عند الإدراج أي عملية INSERT تكرر كتلة سابقة، حتى لو حُذفت الصفوف بين العمليتين. تعرّف على كيفية التحقق من ذلك وإدراج البيانات مجددًا.",
@@ -1727,6 +1893,18 @@ export const kbIndex = {
       "tags": [
         "Data Sources",
         "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "title": "لماذا يعرض system.errors أخطاء لاستعلامات نجحت؟",
+      "description": "يحصي system.errors كل استثناء يثيره الخادم، بما في ذلك الاستثناءات التي يعالجها داخليًا، لذا قد ترتفع قيمة العداد رغم نجاح جميع الاستعلامات. استخدم system.query_log للعثور على حالات الفشل الفعلية.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Errors and Exceptions",
         "Troubleshooting"
       ]
     },

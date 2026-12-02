@@ -274,6 +274,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "setup-installation/default-paths-and-files",
+      "title": "ClickHouse 服务器安装后的默认路径和文件",
+      "description": "通过 deb 或 rpm 软件包安装的 ClickHouse 服务器存放配置、日志、数据、二进制文件和服务文件的位置，以及如何查看服务器上的这些路径。",
+      "href": "/resources/support-center/knowledge-base/setup-installation/default-paths-and-files",
+      "category": "Setup & installation",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Deployments and Scaling"
+      ]
+    },
+    {
       "id": "setup-installation/difference-between-official-builds-and-3rd-party",
       "title": "官方与第三方 ClickHouse 构建版本之间的差异",
       "description": "了解官方 ClickHouse 构建版本与第三方构建版本之间的主要差异，包括更新、兼容性和安全注意事项。",
@@ -411,6 +423,18 @@ export const kbIndex = {
       "tags": [
         "Data Formats",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/clickhouse-version-numbering",
+      "title": "ClickHouse 版本号如何构成？",
+      "description": "ClickHouse 版本号中四个数字（年、月、补丁号、构建号）的含义、稳定版与 LTS 版的区别、哪些版本受支持，以及修订号的含义。",
+      "href": "/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts",
+        "Server Admin",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -561,6 +585,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/add-disk-to-clickhouse-server",
+      "title": "如何为 ClickHouse 服务器添加磁盘",
+      "description": "在存储配置中声明第二块磁盘，并将其添加到表所用存储策略的卷中，即可为自管理 ClickHouse 服务器添加该磁盘。",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Deployments and Scaling",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "如何使用自定义设置构建动态行策略",
       "description": "使用单个行策略按租户过滤表中的数据：该策略通过 getSetting 读取自定义 SQL_ 设置，其值由各个查询、会话或用户提供。",
@@ -616,6 +652,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/server-setting-change-requires-restart",
+      "title": "如何检查服务器设置是否无需重启即可更改",
+      "description": "通过 system.server_settings 的 changeable_without_restart 列，确定服务器设置的更改是在重新加载配置时生效，还是需要重启后才能生效。",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Server Admin",
+        "System Tables"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/check-insert-deduplication",
+      "title": "如何检查插入操作是否已去重",
+      "description": "通过 system.query_log 中的 DuplicatedInsertedBlocks 事件和 system.part_log 中的 INSERT_WAS_DEDUPLICATED 条目，查找 ClickHouse 因数据重复而跳过的插入操作。",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "Data Ingestion",
+        "System Tables",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/how-to-check-my-clickhouse-cloud-sevice-state",
       "title": "如何检查您的 ClickHouse Cloud 服务状态",
       "description": "Learn how to use the ClickHouse Cloud API to check if your service is stopped, idle, or running without waking it up.",
@@ -633,6 +693,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "configuration-settings/configure-odbc-bridge-logging",
+      "title": "如何为 clickhouse-odbc-bridge 配置日志",
+      "description": "使用 ClickHouse 服务器配置中 logger 部分的 odbc_bridge_* 键，设置 clickhouse-odbc-bridge 的日志文件和日志级别。",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Troubleshooting"
       ]
     },
     {
@@ -687,6 +759,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/enable-column-statistics-with-old-compatibility",
+      "title": "当 compatibility 设置为旧版本时，如何启用列统计信息以优化 JOIN",
+      "description": "如果 default 配置中的 compatibility 设置低于 26.4，升级后将不会为表自动收集列统计信息。请逐表启用，并为现有数据片段补充统计信息。",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "setup-installation/enabling-ssl-with-lets-encrypt",
       "title": "如何在单台 ClickHouse 服务器上使用 Let's Encrypt 启用 SSL",
       "description": "了解如何使用 Let's Encrypt 为单台 ClickHouse 服务器设置 SSL，包括证书颁发、配置和验证。",
@@ -726,6 +810,18 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/find-oldest-unfinished-mutation",
+      "title": "如何查找最早发起但尚未完成的变更操作，并强制终止停滞的变更",
+      "description": "通过 system.mutations 查看最早发起但尚未完成的变更操作已持续多久，通过 latest_fail_reason 了解其无法完成的原因，再使用 KILL MUTATION 将其移除。",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
         "Managing Data"
       ]
     },
@@ -842,6 +938,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/replacingmergetree-final-query-performance",
+      "title": "如何让 ReplacingMergeTree 上的 FINAL 查询保持高效",
+      "description": "减少 ReplacingMergeTree 上 SELECT ... FINAL 读取的数据量：按 sorting key 的前导列筛选，确保分区键包含在 sorting key 中，并了解相关设置。",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Best Practices",
+        "Core Data Concepts"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "如何在不返回行的情况下测量查询处理时间",
       "description": "了解如何使用 ClickHouse 中的 `FORMAT Null` 选项在不向客户端返回任何行的情况下测量查询处理时间。",
@@ -849,6 +957,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/monitor-broken-and-lost-parts",
+      "title": "如何监控 ClickHouse 中损坏和丢失的数据分区片段",
+      "description": "查看 system.detached_parts 的 reason 列，了解服务器因损坏而隔离的 parts；查看 system.replicas 的 lost_part_count，了解所有副本中均不存在的 parts。",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
+        "Server Admin"
       ]
     },
     {
@@ -945,6 +1065,29 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "performance-optimization/sizing-min-insert-block-size-bytes",
+      "title": "如何合理设置 min_insert_block_size_bytes，避免宽表出现 TOO_MANY_PARTS 错误",
+      "description": "min_insert_block_size_bytes 按内存中的未压缩字节数计算，因此磁盘上 parts 的大小远小于该设置值。调高该值前，请先测量压缩效果和插入时的内存用量。",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/test-queries-on-different-clickhouse-versions",
+      "title": "如何在不安装 ClickHouse 的情况下，在不同 ClickHouse 版本上测试查询",
+      "description": "使用 ClickHouse Fiddle 在浏览器中选择 ClickHouse 版本并运行查询，并了解 compatibility 设置和 system.settings_changes 能提供哪些信息。",
+      "href": "/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
+      "category": "General & FAQs",
+      "tags": [
+        "Tools and Utilities",
+        "Troubleshooting"
       ]
     },
     {
@@ -1480,6 +1623,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "title": "用于监控和告警的实用查询",
+      "description": "用于仪表盘和告警的 ClickHouse 系统表查询，涵盖重启、查询失败、内存限制错误、CPU 使用率和等待时间、内存、平均负载及合并失败等信息。",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Server Admin",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "queries-sql/useful-queries-for-troubleshooting",
       "title": "Useful queries for troubleshooting",
       "description": "A collection of handy queries for troubleshooting ClickHouse, including monitoring table sizes, long-running queries, and errors.",
@@ -1660,6 +1815,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "title": "为什么 CREATE TABLE ... SETTINGS 中的查询设置对后续插入操作无效",
+      "description": "CREATE TABLE 的 SETTINGS 子句中的查询设置仅对该 CREATE 语句生效，不会保存在表中。了解应在何处设置，才能使其对插入操作生效。",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
       "title": "为什么删除行后重新插入会出现行缺失？",
       "description": "如果 INSERT 插入的块与之前相同，即使期间已删除相关行，插入去重机制仍会跳过该操作。了解如何确认这一情况，以及如何重新插入数据。",
@@ -1727,6 +1893,18 @@ export const kbIndex = {
       "tags": [
         "Data Sources",
         "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "title": "为什么查询已成功，system.errors 中仍有错误记录？",
+      "description": "system.errors 会统计服务器引发的每个异常，包括已在内部处理的异常，因此即使所有查询都成功，计数器也可能增加。请使用 system.query_log 查找真正失败的查询。",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Errors and Exceptions",
         "Troubleshooting"
       ]
     },

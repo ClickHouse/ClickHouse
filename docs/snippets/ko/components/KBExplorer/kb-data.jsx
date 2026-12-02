@@ -274,6 +274,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "setup-installation/default-paths-and-files",
+      "title": "ClickHouse 서버의 기본 설치 경로 및 파일",
+      "description": "deb 또는 rpm 패키지로 설치한 ClickHouse 서버의 구성, 로그, 데이터, 바이너리 및 서비스 파일 저장 위치와 서버에서 해당 경로를 확인하는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/setup-installation/default-paths-and-files",
+      "category": "Setup & installation",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Deployments and Scaling"
+      ]
+    },
+    {
       "id": "setup-installation/difference-between-official-builds-and-3rd-party",
       "title": "공식 ClickHouse 빌드와 서드파티 빌드의 차이점",
       "description": "업데이트, 호환성 및 보안 고려 사항을 포함하여 공식 ClickHouse 빌드와 서드파티 빌드 간의 주요 차이점을 이해하세요.",
@@ -411,6 +423,18 @@ export const kbIndex = {
       "tags": [
         "Data Formats",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/clickhouse-version-numbering",
+      "title": "ClickHouse 버전 번호는 어떻게 구성됩니까?",
+      "description": "ClickHouse 버전을 구성하는 숫자 4개(연도, 월, 패치, 빌드)의 의미, 안정 릴리스와 LTS 릴리스의 차이, 지원되는 버전, 리비전의 개념을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts",
+        "Server Admin",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -561,6 +585,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/add-disk-to-clickhouse-server",
+      "title": "ClickHouse 서버에 디스크를 추가하는 방법",
+      "description": "자체 관리형 ClickHouse 서버에 두 번째 디스크를 추가하려면 스토리지 구성에 해당 디스크를 선언하고 테이블(tables)에서 사용하는 스토리지 정책의 볼륨에 추가하십시오.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Deployments and Scaling",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "사용자 정의 설정으로 동적 행 정책(row policy)을 구성하는 방법",
       "description": "하나의 행 정책(row policy)으로 테이블(table)을 테넌트별로 필터링하십시오. 이 정책은 getSetting으로 사용자 정의 SQL_ 설정을 읽으며, 각 쿼리(query), 세션 또는 사용자가 해당 설정값을 제공합니다.",
@@ -616,6 +652,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/server-setting-change-requires-restart",
+      "title": "재시작 없이 서버 설정을 변경할 수 있는지 확인하는 방법",
+      "description": "system.server_settings의 changeable_without_restart 컬럼을 사용하여 서버 설정 변경 사항이 구성을 다시 로드하면 적용되는지, 아니면 재시작이 필요한지 확인하십시오.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Server Admin",
+        "System Tables"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/check-insert-deduplication",
+      "title": "삽입 시 중복이 제거되었는지 확인하는 방법",
+      "description": "system.query_log의 DuplicatedInsertedBlocks 이벤트와 system.part_log의 INSERT_WAS_DEDUPLICATED 항목을 통해 ClickHouse가 중복으로 판단하여 건너뛴 삽입을 찾으십시오.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "Data Ingestion",
+        "System Tables",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/how-to-check-my-clickhouse-cloud-sevice-state",
       "title": "ClickHouse Cloud 서비스 상태를 확인하는 방법",
       "description": "Learn how to use the ClickHouse Cloud API to check if your service is stopped, idle, or running without waking it up.",
@@ -633,6 +693,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "configuration-settings/configure-odbc-bridge-logging",
+      "title": "clickhouse-odbc-bridge의 로깅을 구성하는 방법",
+      "description": "ClickHouse 서버 구성의 logger 섹션에서 odbc_bridge_* 키를 사용하여 clickhouse-odbc-bridge의 로그 파일과 로그 수준을 설정하십시오.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
+      "category": "Configuration & settings",
+      "tags": [
+        "Server Admin",
+        "Settings",
+        "Troubleshooting"
       ]
     },
     {
@@ -687,6 +759,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/enable-column-statistics-with-old-compatibility",
+      "title": "compatibility가 이전 버전으로 설정되어 있을 때 JOIN 최적화를 위한 컬럼 통계(Column Statistics)를 활성화하는 방법",
+      "description": "default 프로필의 compatibility 설정이 26.4 미만이면 업그레이드 후에도 테이블(tables)에 컬럼 통계(Column Statistics)가 자동으로 생성되지 않습니다. 테이블별로 통계를 활성화하고 기존 데이터 파트에도 통계를 생성하십시오.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "setup-installation/enabling-ssl-with-lets-encrypt",
       "title": "단일 ClickHouse 서버에서 Let's Encrypt로 SSL을 활성화하는 방법",
       "description": "인증서 발급, 구성 및 유효성 검사를 포함하여 Let's Encrypt를 사용하여 단일 ClickHouse 서버에 SSL을 설정하는 방법을 알아보세요.",
@@ -726,6 +810,18 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/find-oldest-unfinished-mutation",
+      "title": "가장 오래된 미완료 뮤테이션(Unfinished Mutation)을 찾고 진행이 멈춘 뮤테이션을 강제 종료하는 방법",
+      "description": "system.mutations를 사용하여 가장 오래된 미완료 뮤테이션(Unfinished Mutation)의 경과 시간을 확인하고, latest_fail_reason에서 완료되지 못하는 이유를 확인한 다음 KILL MUTATION으로 제거하십시오.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
         "Managing Data"
       ]
     },
@@ -842,6 +938,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "performance-optimization/replacingmergetree-final-query-performance",
+      "title": "ReplacingMergeTree에서 FINAL 쿼리 성능을 유지하는 방법",
+      "description": "ReplacingMergeTree에서 SELECT ... FINAL이 읽는 데이터양을 줄이려면 정렬 키(sorting key)의 앞쪽 컬럼을 기준으로 필터링하고, 정렬 키에 파티션 키(partition key)를 포함하고, 관련 설정을 알아두십시오.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Best Practices",
+        "Core Data Concepts"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "행을 반환하지 않고 쿼리 처리 시간을 측정하는 방법",
       "description": "ClickHouse의 `FORMAT Null` 옵션을 사용하여 클라이언트에 행을 반환하지 않고 쿼리 처리 시간을 측정하는 방법을 알아보세요.",
@@ -849,6 +957,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/monitor-broken-and-lost-parts",
+      "title": "ClickHouse에서 손상되거나 유실된 데이터 파트 모니터링하기",
+      "description": "서버가 손상된 것으로 판단해 따로 분리한 파트는 system.detached_parts의 reason 열에서, 어느 레플리카(replica)에도 남아 있지 않은 파트는 system.replicas의 lost_part_count에서 확인하십시오.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Troubleshooting",
+        "Server Admin"
       ]
     },
     {
@@ -945,6 +1065,29 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "performance-optimization/sizing-min-insert-block-size-bytes",
+      "title": "와이드 테이블(wide tables)에서 TOO_MANY_PARTS를 방지하기 위한 min_insert_block_size_bytes 설정 방법",
+      "description": "min_insert_block_size_bytes는 메모리 내 비압축 바이트 수를 기준으로 하므로 디스크에 저장되는 파트의 크기는 이 설정값보다 훨씬 작습니다. 값을 높이기 전에 압축률과 삽입 시 메모리 사용량을 측정하십시오.",
+      "href": "/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
+      "category": "Performance & optimization",
+      "tags": [
+        "Performance and Optimizations",
+        "Settings",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "general-faqs/test-queries-on-different-clickhouse-versions",
+      "title": "ClickHouse를 설치하지 않고 여러 ClickHouse 버전에서 쿼리 테스트하기",
+      "description": "ClickHouse Fiddle을 사용해 브라우저에서 원하는 ClickHouse 버전으로 쿼리를 실행하고, compatibility 설정과 system.settings_changes로 어떤 정보를 확인할 수 있는지 알아보십시오.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
+      "category": "General & FAQs",
+      "tags": [
+        "Tools and Utilities",
+        "Troubleshooting"
       ]
     },
     {
@@ -1480,6 +1623,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "title": "모니터링과 알림에 유용한 쿼리",
+      "description": "대시보드와 알림에 활용할 수 있는 ClickHouse 시스템 테이블(system tables) 쿼리입니다. 재시작, 실패한 쿼리, 메모리 제한 오류, CPU 사용량과 대기 시간, 메모리, 평균 부하, 실패한 머지를 확인할 수 있습니다.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Server Admin",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "queries-sql/useful-queries-for-troubleshooting",
       "title": "문제 해결을 위한 유용한 쿼리",
       "description": "테이블 크기 모니터링, 장시간 실행 쿼리, 오류 등 ClickHouse 문제 해결을 위한 유용한 쿼리 모음입니다.",
@@ -1660,6 +1815,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "title": "CREATE TABLE ... SETTINGS에 지정한 쿼리 설정(query setting)이 이후 삽입에 적용되지 않는 이유",
+      "description": "CREATE TABLE의 SETTINGS 절(SETTINGS clause)에 지정한 쿼리 설정(query setting)은 해당 CREATE 문에만 적용되며 테이블(table)에 저장되지 않습니다. 삽입 시에도 적용하려면 어디에 설정해야 하는지 알아보십시오.",
+      "href": "/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored",
+      "category": "Configuration & settings",
+      "tags": [
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
       "title": "행(rows)을 삭제한 뒤 다시 삽입했는데 왜 누락됩니까?",
       "description": "이전에 삽입한 블록(block)과 동일한 블록을 삽입하는 INSERT는 그사이에 해당 행(rows)을 삭제했더라도 삽입 중복 제거(insert deduplication)로 인해 실행되지 않습니다. 이를 확인하고 데이터를 다시 삽입하는 방법을 설명합니다.",
@@ -1727,6 +1893,18 @@ export const kbIndex = {
       "tags": [
         "Data Sources",
         "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "title": "성공한 쿼리의 오류가 system.errors에 표시되는 이유는 무엇입니까?",
+      "description": "system.errors는 서버에서 발생한 모든 예외를 내부적으로 처리된 예외까지 포함해 집계하므로, 모든 쿼리가 성공하더라도 카운터가 증가할 수 있습니다. 실제로 실패한 쿼리를 찾으려면 system.query_log를 사용하십시오.",
+      "href": "/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+      "category": "Monitoring & debugging",
+      "tags": [
+        "System Tables",
+        "Errors and Exceptions",
         "Troubleshooting"
       ]
     },

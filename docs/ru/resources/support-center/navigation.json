@@ -17,7 +17,10 @@
             "ru/resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final",
             "ru/resources/support-center/knowledge-base/performance-optimization/query-max-execution-time",
             "ru/resources/support-center/knowledge-base/performance-optimization/tips-tricks-optimizing-basic-data-types-in-clickhouse",
-            "ru/resources/support-center/knowledge-base/performance-optimization/why-is-my-primary-key-not-used"
+            "ru/resources/support-center/knowledge-base/performance-optimization/why-is-my-primary-key-not-used",
+            "ru/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
+            "ru/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
+            "ru/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility"
           ]
         },
         {
@@ -67,7 +70,11 @@
             "ru/resources/support-center/knowledge-base/configuration-settings/change-the-prompt-in-clickhouse-client",
             "ru/resources/support-center/knowledge-base/configuration-settings/configure-a-user-setting",
             "ru/resources/support-center/knowledge-base/configuration-settings/ignoring-incorrect-settings",
-            "ru/resources/support-center/knowledge-base/configuration-settings/maximum-number-of-tables-and-databases"
+            "ru/resources/support-center/knowledge-base/configuration-settings/maximum-number-of-tables-and-databases",
+            "ru/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
+            "ru/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
+            "ru/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
+            "ru/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored"
           ]
         },
         {
@@ -175,7 +182,12 @@
             "ru/resources/support-center/knowledge-base/monitoring-debugging/send-logs-level",
             "ru/resources/support-center/knowledge-base/monitoring-debugging/which-processes-are-currently-running",
             "ru/resources/support-center/knowledge-base/monitoring-debugging/view-number-of-active-mutations",
-            "ru/resources/support-center/knowledge-base/monitoring-debugging/why-default-logging-verbose"
+            "ru/resources/support-center/knowledge-base/monitoring-debugging/why-default-logging-verbose",
+            "ru/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
+            "ru/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
+            "ru/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+            "ru/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+            "ru/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication"
           ]
         },
         {
@@ -216,7 +228,8 @@
             "ru/resources/support-center/knowledge-base/setup-installation/install-clickhouse-windows10",
             "ru/resources/support-center/knowledge-base/setup-installation/llvm-clang-up-to-date",
             "ru/resources/support-center/knowledge-base/setup-installation/production",
-            "ru/resources/support-center/knowledge-base/setup-installation/set-up-clickhouse-documentation-mcp-server"
+            "ru/resources/support-center/knowledge-base/setup-installation/set-up-clickhouse-documentation-mcp-server",
+            "ru/resources/support-center/knowledge-base/setup-installation/default-paths-and-files"
           ]
         },
         {
@@ -243,7 +256,9 @@
                 "ru/resources/support-center/knowledge-base/general-faqs/sql",
                 "ru/resources/support-center/knowledge-base/general-faqs/updates",
                 "ru/resources/support-center/knowledge-base/general-faqs/who-is-using-clickhouse",
-                "ru/resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper"
+                "ru/resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper",
+                "ru/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
+                "ru/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering"
               ]
             },
             {
