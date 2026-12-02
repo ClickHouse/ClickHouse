@@ -92,6 +92,27 @@ std::vector<std::pair<size_t, size_t>> getTokenRanges(const ITokenizer & tokeniz
     return result;
 }
 
+/// The spans of `input` from `TokenMasks::matchAt` at every base-token start, without `TokenMasks::mayMatchAt`.
+std::vector<TokenSpan> getSpansWithMatchAtEveryStart(const RegexpMaskedTokenizer & tokenizer, std::string_view input)
+{
+    const auto & masks = tokenizer.getMasks();
+    TokenMasks::Regexps regexps(masks);
+    TokenMasks::ScanState scan_state(regexps, input.data(), input.size());
+    std::vector<TokenSpan> spans;
+    size_t previous_end = 0;
+    for (const auto & [begin, end] : getTokenRanges(tokenizer.getBase(), input))
+    {
+        if (begin < previous_end)
+            continue;
+
+        const size_t match_length = masks.matchAt(begin, scan_state);
+        const size_t token_end = match_length ? begin + match_length : end;
+        spans.push_back({begin, token_end - begin, match_length != 0});
+        previous_end = token_end;
+    }
+    return spans;
+}
+
 std::vector<String> getTokensWithNextInString(const ITokenizer & tokenizer, std::string_view input)
 {
     std::vector<String> result;
@@ -162,7 +183,8 @@ String randomString(std::mt19937 & rng, size_t max_length)
 {
     static const std::vector<std::string_view> pieces = {
         "a", "b", "f", "x", "Z", "e", "t", "0", "1", "9", "7", ".", ":", "::", "/", "\\", "-", "+", "_", "%", " ", ",", ", ",
-        "=", "[", "]", "jan", "Nov", "0x", "http", "://", "2026-11-05", "10:15:30", "10.0.0.1", "deadbeef", "sess_",
+        "=", "[", "]", "jan", "Nov", "DEC ", "0x", "http", "://", "2026-11-05", "T10:15", "10:15:30", "+01:00", "Z", "10.0.0.1",
+        "deadbeef", "sess_", "5FECEB66FFC86F38D952",
         "\xD0\x96", "\xE5\x8F\xAB", "\xF0\x9F\x98\x89", "\x80", "\xFF", "\xC3", std::string_view("\0", 1), "aa", "ab"};
 
     std::uniform_int_distribution<size_t> length_distribution(0, max_length);
@@ -193,6 +215,9 @@ const std::vector<String> & corpus()
         "127.0.0.1 - - [04/Nov/2026:10:15:30 +0000] \"GET /index.html HTTP/1.1\" 200 512",
         "Nov  5 10:15:30 host sshd[123]: Accepted",
         R"(C:\Users\x\file.txt and read/write TCP/IP 10/20 11/15/2026)",
+        "2026-11-05T10:15:30+01:00 2026-11-05 10:15-0530x 2026-11-05T10:15:30,5z 2026-11-05T10:15+01:0 2026-11-05T10:15Z1",
+        "dec 25 23:59:59 Feb  1 00:00:00x Mon 25 23:59:59 JUN 31 10:15:30 ma 25 23:59:59",
+        "Mozilla/5.0 a/b/c x/y/ ./a/b a//b/c a/b\\c",
         "\xD0\x9F\xD1\x80\xD0\xB8 10.0.0.1x 50%x \xE5\x8F\xAB",
     };
     return strings;
@@ -420,6 +445,34 @@ TEST(RegexpMaskedTokenizer, Properties)
     }
 }
 
+/// The scan skips the starts at which `TokenMasks::mayMatchAt` rules out every mask, which it computes for a chunk at
+/// once, except at long base tokens: the spans are those of trying the masks at every base-token start.
+TEST(RegexpMaskedTokenizer, MayMatchAtIsExact)
+{
+    std::mt19937 rng(5); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): deterministic test data
+    std::vector<String> inputs = corpus();
+    for (size_t i = 0; i < 1000; ++i)
+        inputs.push_back(randomString(rng, 150));
+
+    for (const auto & definition : tokenizerDefinitions())
+    {
+        auto tokenizer = makeTokenizer(definition);
+        const auto & masked = asMasked(*tokenizer);
+        for (const auto & input : inputs)
+        {
+            const auto spans = getSpans(masked, input);
+            const auto expected = getSpansWithMatchAtEveryStart(masked, input);
+            ASSERT_EQ(spans.size(), expected.size()) << definition << " on '" << input << "'";
+            for (size_t i = 0; i < spans.size(); ++i)
+            {
+                EXPECT_EQ(spans[i].offset, expected[i].offset) << definition << " on '" << input << "'";
+                EXPECT_EQ(spans[i].length, expected[i].length) << definition << " on '" << input << "'";
+                EXPECT_EQ(spans[i].masked, expected[i].masked) << definition << " on '" << input << "'";
+            }
+        }
+    }
+}
+
 TEST(RegexpMaskedTokenizer, CaseInsensitive)
 {
     std::mt19937 rng(7); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): deterministic test data
@@ -587,9 +640,9 @@ TEST(RegexpMaskedTokenizer, FirstBytes)
     EXPECT_EQ(first_bytes("\xD0\x96"), "\xD0");
 }
 
-/// Each built-in mask gives exactly the longest match of its regular expressions that ends at a base-token end, at every
-/// position, from any scan state reached by scanning from the left, for several sets of separators: the prechecks, the
-/// hand-written matchers and the skipped starts are exact.
+/// Each built-in mask gives exactly the longest match of its documented regular expressions that ends at a base-token
+/// end, at every position, from any scan state reached by scanning from the left, for several sets of separators: the
+/// prechecks, the split and rewritten patterns, the checks of the matches and the skipped starts are exact.
 TEST(RegexpMaskedTokenizer, BuiltinMasksMatchTheirRegexps)
 {
     re2::RE2::Options options;
@@ -597,11 +650,34 @@ TEST(RegexpMaskedTokenizer, BuiltinMasksMatchTheirRegexps)
     options.set_case_sensitive(false);
     options.set_longest_match(true);
 
-    std::vector<std::pair<TokenMasks::BuiltinPatternSpec, std::unique_ptr<re2::RE2>>> patterns;
-    for (const auto & spec : TokenMasks::getBuiltinPatternSpecs())
+    struct DocumentedPattern
     {
-        patterns.emplace_back(spec, std::make_unique<re2::RE2>(spec.pattern, options));
-        ASSERT_TRUE(patterns.back().second->ok()) << spec.pattern;
+        std::string_view mask;
+        std::string_view pattern;
+        bool needs_digit = false;
+    };
+
+    /// As in the documentation of the `regexpMasked` tokenizer.
+    const std::vector<DocumentedPattern> documented_patterns = {
+        {"timestamp", R"(\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:z|[+-]\d{2}(?::?\d{2})?)?)?)"},
+        {"timestamp", R"(\d{2}/[a-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})"},
+        {"timestamp", R"((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) [ \d]\d \d{2}:\d{2}:\d{2})"},
+        {"ip", R"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})"},
+        {"ip", R"((?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})", true},
+        {"uuid", R"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"},
+        {"hex", R"(0x[0-9a-f]+)"},
+        {"hex", R"([0-9a-f]{8,})", true},
+        {"number", R"(\d+(?:\.\d+)?(?:e[-+]?\d+)?[a-z]*)"},
+        {"path", R"([a-z0-9._\-~%+@]+(?:[/\\][a-z0-9._\-~%+@]+){2,})"},
+        {"path", R"([a-z]:\\[a-z0-9._\-~%+@/\\]+)"},
+        {"url", R"([a-z][a-z0-9+.\-]*://[^\s]+)"},
+    };
+
+    std::vector<std::pair<DocumentedPattern, std::unique_ptr<re2::RE2>>> patterns;
+    for (const auto & documented : documented_patterns)
+    {
+        patterns.emplace_back(documented, std::make_unique<re2::RE2>(documented.pattern, options));
+        ASSERT_TRUE(patterns.back().second->ok()) << documented.pattern;
     }
 
     const std::vector<std::pair<String, ByteSetLookup>> separator_sets = {
@@ -616,6 +692,9 @@ TEST(RegexpMaskedTokenizer, BuiltinMasksMatchTheirRegexps)
     std::vector<String> inputs = corpus();
     for (size_t i = 0; i < 3000; ++i)
         inputs.push_back(randomString(rng, 40));
+    /// Longer than a chunk of the prechecks.
+    for (size_t i = 0; i < 300; ++i)
+        inputs.push_back(randomString(rng, 150));
 
     for (const auto & [separators_name, separators] : separator_sets)
     {
@@ -625,18 +704,18 @@ TEST(RegexpMaskedTokenizer, BuiltinMasksMatchTheirRegexps)
             TokenMasks::Regexps regexps(masks);
             for (const auto & input : inputs)
             {
-                TokenMasks::ScanState scan_state(regexps);
+                TokenMasks::ScanState scan_state(regexps, input.data(), input.size());
                 for (size_t pos = 0; pos < input.size(); ++pos)
                 {
                     const std::string_view text = std::string_view(input).substr(pos);
                     size_t expected = 0;
-                    for (const auto & [spec, re] : patterns)
+                    for (const auto & [documented, re] : patterns)
                     {
-                        if (spec.mask == mask)
-                            expected = std::max(expected, longestToBaseTokenEnd(*re, spec.needs_digit, text, separators));
+                        if (documented.mask == mask)
+                            expected = std::max(expected, longestToBaseTokenEnd(*re, documented.needs_digit, text, separators));
                     }
 
-                    EXPECT_EQ(masks.matchAt(text.data(), text.size(), scan_state), expected)
+                    EXPECT_EQ(masks.matchAt(pos, scan_state), expected)
                         << mask << " with separators " << separators_name << " at " << pos << " of '" << input << "'";
                 }
             }
@@ -690,11 +769,11 @@ TEST(RegexpMaskedTokenizer, CustomMasksMatchTheirRegexps)
             TokenMasks::Regexps regexps(masks);
             for (const auto & input : inputs)
             {
-                TokenMasks::ScanState scan_state(regexps);
+                TokenMasks::ScanState scan_state(regexps, input.data(), input.size());
                 for (size_t pos = 0; pos < input.size(); ++pos)
                 {
                     const std::string_view text = std::string_view(input).substr(pos);
-                    EXPECT_EQ(masks.matchAt(text.data(), text.size(), scan_state), longestToBaseTokenEnd(re, false, text, separators))
+                    EXPECT_EQ(masks.matchAt(pos, scan_state), longestToBaseTokenEnd(re, false, text, separators))
                         << "'" << pattern << "' with separators " << separators_name << " at " << pos << " of '" << input << "'";
                 }
             }

@@ -31,6 +31,8 @@ struct TokenMasks::Pattern
     JITRegexpTokenMatcherFunc jit_func = nullptr;
     /// The match is accepted only if it contains a decimal digit.
     bool needs_digit = false;
+    /// The match is accepted only if it begins with an abbreviated month name.
+    bool needs_month = false;
 
     /// A pattern that begins with a run: `S+`, `S*` or `S{n,}` (`offset = 0`), or a character of `first` followed by one of
     /// these (`offset = 1`), then the rest `R`, where `S` is a set of characters. Within a run of `S` that follows a
@@ -135,11 +137,26 @@ bool containsDigit(std::string_view text)
     return std::ranges::any_of(text, [](char c) { return isNumericASCII(c); });
 }
 
+/// True if the three bytes at `data` are an abbreviated English month name, in any case of ASCII letters.
+bool isMonthName(const char * data)
+{
+    /// Setting bit 5 maps the uppercase letters to the lowercase ones, and no other byte to a lowercase letter.
+    auto lower = [&](size_t i) { return static_cast<UInt32>(static_cast<UInt8>(data[i] | 0x20)); };
+    const UInt32 key = lower(0) | (lower(1) << 8) | (lower(2) << 16);
+    for (std::string_view month : {"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"})
+    {
+        if (key == (static_cast<UInt32>(month[0]) | (static_cast<UInt32>(month[1]) << 8) | (static_cast<UInt32>(month[2]) << 16)))
+            return true;
+    }
+    return false;
+}
+
 /// The indexes of the built-in patterns in `builtin_pattern_definitions`, which are also their indexes in
 /// `TokenMasks::patterns`.
 enum BuiltinPatternIndex : size_t
 {
     ISO_TIMESTAMP,
+    ISO_TIMESTAMP_WITH_OFFSET,
     ACCESS_LOG_TIMESTAMP,
     SYSLOG_TIMESTAMP,
     IPV4,
@@ -154,40 +171,54 @@ enum BuiltinPatternIndex : size_t
     BUILTIN_PATTERN_COUNT,
 };
 
+/// A condition on the match of a built-in pattern that the pattern does not express.
+enum class Accept : UInt8
+{
+    Always,
+    /// The match contains a decimal digit (so that `deadbeef` is not `hex` and `DB::Add` is not `ip`). A shorter match
+    /// has no more digits, so checking the longest match that ends at a base-token end is enough.
+    WithDigit,
+    /// The match begins with an abbreviated month name. All matches at a position begin with the same three letters.
+    WithMonth,
+};
+
 struct BuiltinPatternDefinition
 {
     BuiltinPatternIndex index;
     std::string_view mask;
     /// The definition of the pattern.
     std::string_view pattern;
-    /// The match is accepted only if it contains a decimal digit (so that `deadbeef` is not `hex` and `DB::Add` is not
-    /// `ip`). A shorter match has no more digits, so checking the longest match that ends at a base-token end is enough.
-    bool needs_digit;
+    Accept accept;
 };
 
 /// The built-in masks. Tokens in index parts depend on these patterns: a changed pattern needs a new mask name.
 /// No pattern can begin with a separator of `splitByNonAlpha`, because masks are tried only at base-token starts.
+/// The token is the longest match of any pattern, so an alternation can be split into patterns without changing the
+/// tokens. Some patterns are split or rewritten this way to be in the subset of the JIT; the documented regular
+/// expressions are in the comments.
 constexpr BuiltinPatternDefinition builtin_pattern_definitions[] = {
-    /// ISO 8601.
-    {ISO_TIMESTAMP, "timestamp", R"(\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:z|[+-]\d{2}(?::?\d{2})?)?)?)", false},
+    /// ISO 8601: `\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:z|[+-]\d{2}(?::?\d{2})?)?)?`,
+    /// split at the alternation of the time zone.
+    {ISO_TIMESTAMP, "timestamp", R"(\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?(?:[.,]\d+)?z?)?)", Accept::Always},
+    {ISO_TIMESTAMP_WITH_OFFSET, "timestamp", R"(\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(?::\d{2})?(?:[.,]\d+)?[+-]\d{2}(?::?\d{2})?)", Accept::Always},
     /// Access log, without the brackets.
-    {ACCESS_LOG_TIMESTAMP, "timestamp", R"(\d{2}/[a-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})", false},
-    /// Syslog.
-    {SYSLOG_TIMESTAMP, "timestamp", R"((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) [ \d]\d \d{2}:\d{2}:\d{2})", false},
+    {ACCESS_LOG_TIMESTAMP, "timestamp", R"(\d{2}/[a-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})", Accept::Always},
+    /// Syslog: `(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) [ \d]\d \d{2}:\d{2}:\d{2}`.
+    {SYSLOG_TIMESTAMP, "timestamp", R"([a-z]{3} [ \d]\d \d{2}:\d{2}:\d{2})", Accept::WithMonth},
     /// IPv4, without the port.
-    {IPV4, "ip", R"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", false},
+    {IPV4, "ip", R"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", Accept::Always},
     /// IPv6, the forms beginning with a hexadecimal group.
-    {IPV6, "ip", R"((?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})", true},
-    {UUID, "uuid", R"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", false},
-    {HEX_WITH_PREFIX, "hex", R"(0x[0-9a-f]+)", false},
-    {HEX, "hex", R"([0-9a-f]{8,})", true},
+    {IPV6, "ip", R"((?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})", Accept::WithDigit},
+    {UUID, "uuid", R"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", Accept::Always},
+    {HEX_WITH_PREFIX, "hex", R"(0x[0-9a-f]+)", Accept::Always},
+    {HEX, "hex", R"([0-9a-f]{8,})", Accept::WithDigit},
     /// No sign: a sign is a separator.
-    {NUMBER, "number", R"(\d+(?:\.\d+)?(?:e[-+]?\d+)?[a-z]*)", false},
+    {NUMBER, "number", R"(\d+(?:\.\d+)?(?:e[-+]?\d+)?[a-z]*)", Accept::Always},
     /// Segments joined by two or more slashes, from the first segment.
-    {PATH, "path", R"([a-z0-9._\-~%+@]+(?:[/\\][a-z0-9._\-~%+@]+){2,})", false},
+    {PATH, "path", R"([a-z0-9._\-~%+@]+(?:[/\\][a-z0-9._\-~%+@]+){2,})", Accept::Always},
     /// Windows drive.
-    {WINDOWS_PATH, "path", R"([a-z]:\\[a-z0-9._\-~%+@/\\]+)", false},
-    {URL, "url", R"([a-z][a-z0-9+.\-]*://[^\s]+)", false},
+    {WINDOWS_PATH, "path", R"([a-z]:\\[a-z0-9._\-~%+@/\\]+)", Accept::Always},
+    {URL, "url", R"([a-z][a-z0-9+.\-]*://[^\s]+)", Accept::Always},
 };
 
 static_assert(std::size(builtin_pattern_definitions) == BUILTIN_PATTERN_COUNT);
@@ -279,14 +310,19 @@ UInt64 precheckBuiltinPatterns(const char * data, size_t length, UInt64 candidat
         return i;
     };
 
-    if (has(ISO_TIMESTAMP))
-        set(ISO_TIMESTAMP, length >= 10 && at(4) == '-' && run(isNumericASCII, 4) == 4);
+    if (has(ISO_TIMESTAMP) || has(ISO_TIMESTAMP_WITH_OFFSET))
+    {
+        const bool date = length >= 10 && at(4) == '-' && run(isNumericASCII, 4) == 4;
+        set(ISO_TIMESTAMP, has(ISO_TIMESTAMP) && date);
+        /// 2026-11-05T10:15+01
+        set(ISO_TIMESTAMP_WITH_OFFSET, has(ISO_TIMESTAMP_WITH_OFFSET) && date && length >= 19);
+    }
     /// 04/Nov/2026:10:15:30 +0000
     if (has(ACCESS_LOG_TIMESTAMP))
         set(ACCESS_LOG_TIMESTAMP, length >= 26 && at(2) == '/' && at(6) == '/' && isNumericASCII(at(1)));
     /// Nov 15 10:15:30
     if (has(SYSLOG_TIMESTAMP))
-        set(SYSLOG_TIMESTAMP, length >= 15 && at(3) == ' ');
+        set(SYSLOG_TIMESTAMP, length >= 15 && at(3) == ' ' && isMonthName(data));
     if (has(IPV4))
         set(IPV4, at(run(isNumericASCII, 3)) == '.');
     if (has(IPV6))
@@ -316,11 +352,19 @@ UInt64 precheckBuiltinPatterns(const char * data, size_t length, UInt64 candidat
 
     if (check_path)
     {
-        const size_t segment_end = runEnd(path_segment_chars, window, data, length, 0);
-        const bool possible = segment_end < length && (data[segment_end] == '/' || data[segment_end] == '\\');
+        /// A match has at least three segments, and a later start in them has fewer.
+        auto is_slash = [&](size_t i) { return i < length && (data[i] == '/' || data[i] == '\\'); };
+        size_t end = runEnd(path_segment_chars, window, data, length, 0);
+        bool possible = true;
+        for (size_t slashes = 0; slashes < 2 && possible; ++slashes)
+        {
+            possible = is_slash(end) && path_segment_chars.contains(at(end + 1));
+            if (possible)
+                end = skipBytes(path_segment_chars, data, length, end + 1);
+        }
         set(PATH, possible);
         if (!possible)
-            no_match_until[PATH] = data + segment_end;
+            no_match_until[PATH] = data + end;
     }
 
     if (check_url)
@@ -331,6 +375,174 @@ UInt64 precheckBuiltinPatterns(const char * data, size_t length, UInt64 candidat
         if (!possible)
             no_match_until[URL] = data + scheme_end;
     }
+
+    return result;
+}
+
+/// The classes of bytes that the filter of a chunk tests, see `TokenMasks::ScanState::classes`.
+enum ByteClass : size_t
+{
+    /// A byte that a custom pattern can begin with.
+    CUSTOM_FIRST_BYTE,
+    DIGIT,
+    HEX_DIGIT,
+    PATH_SEGMENT,
+    SLASH,
+    COLON,
+    BYTE_CLASS_COUNT,
+};
+
+static_assert(BYTE_CLASS_COUNT == TokenMasks::NUM_BYTE_CLASSES);
+static_assert(TokenMasks::CHUNK_SIZE == 64 && TokenMasks::CHUNK_SIZE % ByteSetLookup::BLOCK_SIZE == 0);
+
+constexpr ByteSetLookup digit_chars = ByteSetLookup::fromPredicate([](char c) { return isNumericASCII(c); });
+constexpr ByteSetLookup hex_digit_chars = ByteSetLookup::fromPredicate([](char c)
+{
+    return isNumericASCII(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+});
+constexpr ByteSetLookup slash_chars = ByteSetLookup::fromPredicate([](char c) { return c == '/' || c == '\\'; });
+constexpr ByteSetLookup colon_chars = ByteSetLookup::fromPredicate([](char c) { return c == ':'; });
+
+/// Sets `classes` for the `CHUNK_SIZE` bytes from `begin`: the classes of the built-in patterns if `builtin`, the first
+/// bytes of the custom patterns if `custom`. The bits past the end of the input are clear.
+void classifyChunk(const char * data, size_t length, size_t begin, bool builtin, const ByteSetLookup * custom, UInt64 * classes)
+{
+    std::fill_n(classes, BYTE_CLASS_COUNT, 0);
+    if (begin >= length)
+        return;
+
+    /// A partial chunk is copied into zeros, which are in no class of the built-in patterns.
+    char padded[TokenMasks::CHUNK_SIZE] = {};
+    const char * chunk = data + begin;
+    UInt64 valid = ~0ull;
+    if (length - begin < TokenMasks::CHUNK_SIZE)
+    {
+        memcpy(padded, chunk, length - begin);
+        chunk = padded;
+        valid = (1ull << (length - begin)) - 1;
+    }
+
+    for (size_t block = 0; block < TokenMasks::CHUNK_SIZE; block += ByteSetLookup::BLOCK_SIZE)
+    {
+        const char * pos = chunk + block;
+        if (builtin)
+        {
+            classes[DIGIT] |= static_cast<UInt64>(digit_chars.matchBlock(pos)) << block;
+            classes[HEX_DIGIT] |= static_cast<UInt64>(hex_digit_chars.matchBlock(pos)) << block;
+            classes[PATH_SEGMENT] |= static_cast<UInt64>(path_segment_chars.matchBlock(pos)) << block;
+            classes[SLASH] |= static_cast<UInt64>(slash_chars.matchBlock(pos)) << block;
+            classes[COLON] |= static_cast<UInt64>(colon_chars.matchBlock(pos)) << block;
+        }
+        if (custom)
+            classes[CUSTOM_FIRST_BYTE] |= static_cast<UInt64>(custom->matchBlock(pos)) << block;
+    }
+
+    classes[CUSTOM_FIRST_BYTE] &= valid;
+}
+
+using Bits128 = unsigned __int128;
+
+/// Bit `p` is set for `p < 64` if the run of bits of `run` from `p` ends right before a bit of `terminators`, or reaches
+/// the end of the 128 bits, after which it is unknown.
+UInt64 runsEndingBefore(Bits128 run, Bits128 terminators)
+{
+    auto count_trailing_zeros = [](Bits128 x) -> size_t
+    {
+        const auto low = static_cast<UInt64>(x);
+        return low ? std::countr_zero(low) : 64 + std::countr_zero(static_cast<UInt64>(x >> 64));
+    };
+    /// The position after the highest bit of `x`, or 0.
+    auto end_of_highest = [](Bits128 x) -> size_t
+    {
+        const auto high = static_cast<UInt64>(x >> 64);
+        return high ? 128 - std::countl_zero(high) : 64 - std::countl_zero(static_cast<UInt64>(x));
+    };
+    /// The bits from `begin < 64` to `end`.
+    auto bits = [](size_t begin, size_t end) -> UInt64
+    {
+        return (end >= 64 ? ~0ull : (1ull << end) - 1) & ~((1ull << begin) - 1);
+    };
+
+    UInt64 result = 0;
+    for (Bits128 ends = terminators & (run << 1); ends != 0; ends &= ends - 1)
+    {
+        const size_t end = count_trailing_zeros(ends);
+        const size_t begin = end_of_highest(~run & ((Bits128(1) << end) - 1));
+        /// The next runs begin later.
+        if (begin >= 64)
+            return result;
+        result |= bits(begin, end);
+    }
+
+    if (run >> 127)
+    {
+        const size_t begin = end_of_highest(~run);
+        if (begin < 64)
+            result |= bits(begin, 128);
+    }
+
+    return result;
+}
+
+/// The positions in a chunk at which a built-in pattern of `selected` may match: bit `p` is clear only if no such pattern
+/// can match at `p`. These are cheap necessary conditions on the byte classes of the chunk (`current`) and of the next one,
+/// computed for all positions at once. `precheckBuiltinPatterns` checks more.
+UInt64 filterBuiltinPatterns(const UInt64 * current, const UInt64 * next, UInt64 selected)
+{
+    auto has = [&](BuiltinPatternIndex index) { return (selected >> index) & 1; };
+    auto wide = [&](ByteClass c) { return (Bits128(next[c]) << 64) | current[c]; };
+    const Bits128 digits = wide(DIGIT);
+    const Bits128 hex_digits = wide(HEX_DIGIT);
+    const Bits128 slashes = wide(SLASH);
+    const Bits128 colons = wide(COLON);
+    /// Bit `p` is set if byte `p + k` is in the class.
+    auto at = [](Bits128 positions, size_t k) { return static_cast<UInt64>(positions >> k); };
+
+    UInt64 result = 0;
+    if (has(NUMBER))
+    {
+        /// Every pattern that begins only with a digit can match only where `number` can.
+        result |= at(digits, 0);
+    }
+    else
+    {
+        /// 2026-11-05
+        if (has(ISO_TIMESTAMP) || has(ISO_TIMESTAMP_WITH_OFFSET))
+            result |= at(digits, 0) & at(digits, 1) & at(digits, 2) & at(digits, 3) & at(digits, 5) & at(digits, 6) & at(digits, 8)
+                & at(digits, 9);
+        /// 04/Nov/2026:10:15:30
+        if (has(ACCESS_LOG_TIMESTAMP))
+            result |= at(digits, 0) & at(digits, 1) & at(slashes, 2) & at(slashes, 6) & at(digits, 7) & at(colons, 11) & at(colons, 14)
+                & at(colons, 17);
+        /// At most three digits.
+        if (has(IPV4))
+            result |= at(digits, 0) & ~(at(digits, 1) & at(digits, 2) & at(digits, 3));
+        /// 0x7
+        if (has(HEX_WITH_PREFIX))
+            result |= at(digits, 0) & at(hex_digits, 2);
+    }
+
+    /// Nov 15 10:15:30
+    if (has(SYSLOG_TIMESTAMP))
+        result |= at(digits, 5) & at(colons, 9) & at(colons, 12) & at(digits, 14);
+    /// One to four hexadecimal digits and a colon.
+    if (has(IPV6))
+        result |= at(hex_digits, 0)
+            & (at(colons, 1) | (at(hex_digits, 1) & (at(colons, 2) | (at(hex_digits, 2) & (at(colons, 3) | (at(hex_digits, 3) & at(colons, 4)))))));
+    /// Eight hexadecimal digits.
+    if (has(UUID) || has(HEX))
+    {
+        const Bits128 two = hex_digits & (hex_digits >> 1);
+        const Bits128 four = two & (two >> 2);
+        result |= at(four, 0) & at(four, 4);
+    }
+    /// A drive, a colon and a backslash.
+    if (has(WINDOWS_PATH))
+        result |= at(colons, 1) & at(slashes, 2);
+    /// A path continues after its first segment with a slash, a URL after its scheme with a colon. The characters of a
+    /// scheme are path-segment characters, and a colon is not.
+    if (has(PATH) || has(URL))
+        result |= runsEndingBefore(wide(PATH_SEGMENT), slashes | colons);
 
     return result;
 }
@@ -679,7 +891,7 @@ TokenMasks::Pattern::LeadingRun getLeadingRun(const re2::RE2 & pattern)
 }
 
 /// Checks the pattern and computes everything but the RE2 objects, which each thread compiles on first use.
-TokenMasks::Pattern makePattern(String regexp, bool latin1, bool needs_digit)
+TokenMasks::Pattern makePattern(String regexp, bool latin1, Accept accept)
 {
     re2::RE2 re(regexp, getOptions(latin1));
     if (!re.ok())
@@ -690,7 +902,8 @@ TokenMasks::Pattern makePattern(String regexp, bool latin1, bool needs_digit)
     pattern.leading_run = getLeadingRun(re);
     pattern.regexp = std::move(regexp);
     pattern.latin1 = latin1;
-    pattern.needs_digit = needs_digit;
+    pattern.needs_digit = accept == Accept::WithDigit;
+    pattern.needs_month = accept == Accept::WithMonth;
     return pattern;
 }
 
@@ -701,9 +914,19 @@ const std::vector<TokenMasks::Pattern> & getBuiltinPatterns()
         std::vector<TokenMasks::Pattern> result;
         for (const auto & definition : builtin_pattern_definitions)
         {
-            auto pattern = makePattern(String(definition.pattern), /*latin1=*/ true, definition.needs_digit);
+            auto pattern = makePattern(String(definition.pattern), /*latin1=*/ true, definition.accept);
             /// The fused precheck checks the run already.
             pattern.leading_run.can_reject = false;
+            if (definition.accept == Accept::WithMonth)
+            {
+                ByteSetLookup first_bytes;
+                for (char c : std::string_view("adfjmnos"))
+                {
+                    first_bytes.add(c);
+                    first_bytes.add(toUpperASCII(c));
+                }
+                pattern.first_bytes = first_bytes;
+            }
             result.push_back(std::move(pattern));
         }
         return result;
@@ -778,7 +1001,7 @@ size_t matchPattern(
         match_length = matchToBaseTokenEnd(compiled, separators, data, length);
     }
 
-    if (pattern.needs_digit && !containsDigit(std::string_view(data, match_length)))
+    if ((pattern.needs_digit && !containsDigit(std::string_view(data, match_length))) || (pattern.needs_month && match_length && !isMonthName(data)))
         match_length = 0;
 
     if (match_length == 0 && leading_run.exists)
@@ -884,7 +1107,7 @@ TokenMasks::TokenMasks(const std::vector<String> & builtin_names_, const std::ve
         if (re_before_separator && !re_before_separator->ok())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot compile custom mask '{}': {}", pattern, re_before_separator->error());
 
-        patterns.push_back(makePattern(pattern, /*latin1=*/ false, false));
+        patterns.push_back(makePattern(pattern, /*latin1=*/ false, Accept::Always));
     }
 
     RegexpJIT::CharSet jit_separators;
@@ -905,10 +1128,17 @@ TokenMasks::TokenMasks(const std::vector<String> & builtin_names_, const std::ve
 
     for (size_t i = 0; i < patterns.size(); ++i)
     {
+        if (i < BUILTIN_PATTERN_COUNT && !patterns[i].regexp.empty())
+            selected_builtin_patterns |= 1ull << i;
+
         for (size_t byte = 0; byte < 256; ++byte)
         {
             if (patterns[i].first_bytes.contains(static_cast<char>(byte)))
+            {
                 candidates[byte][i / 64] |= 1ull << (i % 64);
+                if (i >= BUILTIN_PATTERN_COUNT)
+                    custom_first_bytes.add(static_cast<char>(byte));
+            }
         }
     }
 }
@@ -926,12 +1156,34 @@ std::vector<TokenMasks::BuiltinPatternSpec> TokenMasks::getBuiltinPatternSpecs()
 {
     std::vector<BuiltinPatternSpec> result;
     for (const auto & definition : builtin_pattern_definitions)
-        result.push_back({definition.mask, definition.pattern, definition.needs_digit});
+        result.push_back({definition.mask, definition.pattern});
     return result;
 }
 
-size_t TokenMasks::matchAt(const char * data, size_t length, ScanState & state) const
+void TokenMasks::prepareChunk(size_t offset, ScanState & state) const
 {
+    const size_t begin = offset - offset % CHUNK_SIZE;
+    auto & classes = state.classes;
+    const bool builtin = selected_builtin_patterns != 0;
+    const ByteSetLookup * custom = custom_patterns.empty() ? nullptr : &custom_first_bytes;
+
+    if (begin == state.chunk_end && begin != 0)
+        std::copy_n(classes[1], BYTE_CLASS_COUNT, classes[0]);
+    else
+        classifyChunk(state.data, state.length, begin, builtin, custom, classes[0]);
+    classifyChunk(state.data, state.length, begin + CHUNK_SIZE, builtin, custom, classes[1]);
+
+    state.chunk_begin = begin;
+    state.chunk_end = begin + CHUNK_SIZE;
+    state.may_match = classes[0][CUSTOM_FIRST_BYTE];
+    if (builtin)
+        state.may_match |= filterBuiltinPatterns(classes[0], classes[1], selected_builtin_patterns);
+}
+
+size_t TokenMasks::matchAt(size_t offset, ScanState & state) const
+{
+    const char * data = state.data + offset;
+    const size_t length = state.length - offset;
     const auto first_byte = static_cast<UInt8>(data[0]);
     auto & compiled = state.regexps.compiled;
     size_t longest = 0;

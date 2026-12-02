@@ -793,7 +793,7 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
     void forEachSpan(const char * data, size_t length, Callback && callback) const
     {
         const ByteSetLookup & separators = getSeparators();
-        TokenMasks::ScanState scan_state(*regexps);
+        TokenMasks::ScanState scan_state(*regexps, data, length);
         size_t previous_token_end = 0;
 
         /// Returns true to stop.
@@ -803,7 +803,9 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
                 return false;
 
             /// A match that ends at a base-token end covers the whole base token.
-            const size_t match_length = masks->matchAt(data + start, length - start, scan_state);
+            size_t match_length = 0;
+            if (masks->mayMatchAt(start, end, scan_state))
+                match_length = masks->matchAt(start, scan_state);
             if (match_length)
                 end = start + match_length;
 
