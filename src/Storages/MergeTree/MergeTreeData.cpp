@@ -6024,7 +6024,7 @@ size_t MergeTreeData::clearEmptyParts()
 
 size_t MergeTreeData::clearUnusedPatchParts()
 {
-    if (!supportsLightweightUpdate() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
+    if (!supportsPatchParts() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
         return 0;
 
     auto patch_parts = getPatchPartsVectorForInternalUsage();
@@ -14238,18 +14238,6 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         if (need_primary_key_max_column && !part->index_granularity->hasFinalMark())
             return {};
 
-        /// The settings may have changed since the part was loaded or mutated.
-        /// Only use metadata counting when the visible row count is known for every selected part.
-        if (part->hasLightweightDelete())
-        {
-            if (!part->existing_rows_count.has_value())
-                return {};
-
-            /// Preserve empty-input semantics, including `empty_result_for_aggregation_by_empty_set`.
-            if (part->existing_rows_count.value() == 0)
-                continue;
-        }
-
         real_parts.push_back(part);
         filter_column_data.back() = 1;
     }
@@ -14345,10 +14333,7 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         for (const auto & part : real_parts)
         {
             auto & column = assert_cast<ColumnAggregateFunction &>(*partition_minmax_count_columns.back());
-            if (part->hasLightweightDelete())
-                insert(column, part->existing_rows_count.value());
-            else
-                insert(column, part->rows_count);
+            insert(column, part->rows_count);
         }
     }
 
@@ -15771,7 +15756,7 @@ MergeTreeData::MergingParams MergeTreeData::getMergingParamsForPatchParts()
     return params;
 }
 
-std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() const
 {
     /// TODO(unique-key): support lightweight updates.
     if (auto uk_metadata = getInMemoryMetadataPtr(getContext(), false); uk_metadata->hasUniqueKey())
@@ -15796,6 +15781,27 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with materialized _block_offset column. "
             "Run 'MODIFY SETTING enable_block_offset_column = 1' command to enable it"));
+
+    return {};
+}
+
+std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+{
+    if (auto supports = supportsPatchParts(); !supports)
+        return supports;
+
+    /// Patch parts read these virtual columns by name, so a table column with the same name hides them.
+    const auto metadata = getInMemoryMetadataPtr(getContext(), false);
+    const auto & columns = metadata->getColumns();
+    for (const auto & column : getAllPatchPartSystemColumns())
+    {
+        if (columns.has(column.name))
+            return std::unexpected(PreformattedMessage::create(
+                "Lightweight updates are not supported for tables with a column named {}, "
+                "because lightweight updates use the virtual column with this name. "
+                "Rename the column to use lightweight updates",
+                backQuote(column.name)));
+    }
 
     return {};
 }

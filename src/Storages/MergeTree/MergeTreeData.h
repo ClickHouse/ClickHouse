@@ -1810,7 +1810,11 @@ public:
 
     static MergingParams getMergingParamsForPatchParts();
 
+    /// Whether a new lightweight update can run: `supportsPatchParts` and no column is named like a patch part virtual column.
     std::expected<void, PreformattedMessage> supportsLightweightUpdate() const override;
+
+    /// Whether the table may have patch parts, according to the settings in effect.
+    std::expected<void, PreformattedMessage> supportsPatchParts() const;
 
     /// Whether a lightweight update may change @updated_columns: it does not recalculate the TTL infos
     /// of the parts it patches, so it must not change a column that a TTL expression depends on.
