@@ -71,7 +71,7 @@ std::vector<Document> DropHandler::handle(const std::vector<OpMessageSection> & 
     }
 
     std::vector<Document> result;
-    result.emplace_back(bson_doc);
+    result.push_back(Document(bson_doc));
     return result;
 }
 

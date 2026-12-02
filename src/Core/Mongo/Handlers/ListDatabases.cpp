@@ -103,7 +103,8 @@ std::vector<Document> ListDatabasesHandler::handle(
     }
 
     std::vector<Document> result;
-    result.emplace_back(bson_doc_holder.release());
+    bson_t * released = bson_doc_holder.release();
+    result.push_back(Document(released));
     return result;
 }
 

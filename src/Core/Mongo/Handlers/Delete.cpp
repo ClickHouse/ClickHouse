@@ -182,7 +182,8 @@ std::vector<Document> DeleteHandler::handle(const std::vector<OpMessageSection> 
     BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
 
     std::vector<Document> result;
-    result.emplace_back(bson_doc_holder.release());
+    bson_t * released = bson_doc_holder.release();
+    result.push_back(Document(released));
     return result;
 }
 

@@ -173,7 +173,7 @@ std::vector<Document> DistinctHandler::handle(const std::vector<OpMessageSection
         BSON_APPEND_DOUBLE(empty_reply, "ok", 1.0);
 
         std::vector<Document> result;
-        result.emplace_back(empty_reply);
+        result.push_back(Document(empty_reply));
         return result;
     };
 
@@ -259,7 +259,7 @@ std::vector<Document> DistinctHandler::handle(const std::vector<OpMessageSection
     }
 
     std::vector<Document> result;
-    result.emplace_back(reply);
+    result.push_back(Document(reply));
     return result;
 }
 

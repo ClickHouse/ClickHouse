@@ -38,7 +38,7 @@ std::vector<Document> namespaceExistsReply(const CollectionRef & collection)
     BSON_APPEND_DOUBLE(error_doc, "ok", 0.0);
 
     std::vector<Document> result;
-    result.emplace_back(error_doc);
+    result.push_back(Document(error_doc));
     return result;
 }
 
@@ -98,7 +98,7 @@ std::vector<Document> CreateHandler::handle(const std::vector<OpMessageSection> 
     BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
 
     std::vector<Document> result;
-    result.emplace_back(bson_doc);
+    result.push_back(Document(bson_doc));
     return result;
 }
 

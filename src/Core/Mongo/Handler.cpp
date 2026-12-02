@@ -1055,6 +1055,12 @@ Document buildCursorReply(const std::vector<Document> & selected, const Collecti
 
 }
 
+namespace
+{
+/// Owns a `bson_t` while it is being filled, so that it is released if the filling throws.
+using BSONHolder = std::unique_ptr<bson_t, decltype(&bson_destroy)>;
+}
+
 std::vector<Document> executeSelectIntoCursor(
     const String & sql_query, const CollectionRef & collection, std::shared_ptr<QueryExecutor> executor, bool holds_documents)
 {
@@ -1077,9 +1083,12 @@ std::vector<Document> executeSelectIntoCursor(
     /// Set once the types of the columns are known, for the rows that follow them.
     std::vector<DataTypePtr> column_types;
 
-    auto append_row_document = [&](bson_t * row_document)
+    /// Takes the ownership of `row_document`. The `Document` is made before the vector grows, so
+    /// the document is released if the growth throws.
+    auto append_row_document = [&](BSONHolder row_document)
     {
-        selected.emplace_back(row_document);
+        bson_t * released = row_document.release();
+        selected.push_back(Document(released));
 
         reply_size += 2 + std::to_string(selected.size() - 1).size() + selected.back().getBson()->len;
         if (reply_size > MAX_BSON_OBJECT_SIZE)
@@ -1106,9 +1115,10 @@ std::vector<Document> executeSelectIntoCursor(
             if (!json.IsObject())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "A row of the result is not a document");
 
-            bson_t * row_document = bson_new();
-            appendDocumentOfRow(row_document, json);
-            append_row_document(row_document);
+            BSONHolder row_document(bson_new(), &bson_destroy);
+            bson_t * row = row_document.get();
+            appendDocumentOfRow(row, json);
+            append_row_document(std::move(row_document));
             return;
         }
 
@@ -1174,9 +1184,10 @@ std::vector<Document> executeSelectIntoCursor(
         if (json.Size() != columns.size())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "A row of the result is malformed");
 
-        bson_t * row_document = bson_new();
-        appendFieldTree(row_document, tree, json, columns);
-        append_row_document(row_document);
+        BSONHolder row_document(bson_new(), &bson_destroy);
+        bson_t * row = row_document.get();
+        appendFieldTree(row, tree, json, columns);
+        append_row_document(std::move(row_document));
     };
 
     executor->executeStreaming(
@@ -1626,7 +1637,7 @@ std::vector<Document> makeErrorResponse()
     BSON_APPEND_DOUBLE(bson_doc, "ok", 0.0);
 
     std::vector<Document> result;
-    result.emplace_back(bson_doc);
+    result.push_back(Document(bson_doc));
     return result;
 }
 

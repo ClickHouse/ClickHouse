@@ -171,7 +171,8 @@ std::vector<Document> ServerCommandsHandler::handle(const std::vector<OpMessageS
     BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
 
     std::vector<Document> result;
-    result.emplace_back(bson_doc_holder.release());
+    bson_t * released = bson_doc_holder.release();
+    result.push_back(Document(released));
     return result;
 }
 
@@ -195,7 +196,7 @@ std::vector<Document> DropDatabaseHandler::handle(const std::vector<OpMessageSec
     BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
 
     std::vector<Document> result;
-    result.emplace_back(bson_doc);
+    result.push_back(Document(bson_doc));
     return result;
 }
 

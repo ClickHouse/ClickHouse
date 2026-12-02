@@ -24,7 +24,7 @@ std::vector<Document> IsMasterHandler::handle(const std::vector<OpMessageSection
     BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
 
     std::vector<Document> result;
-    result.emplace_back(bson_doc);
+    result.push_back(Document(bson_doc));
     return result;
 }
 

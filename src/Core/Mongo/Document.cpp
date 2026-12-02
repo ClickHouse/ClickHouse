@@ -5,6 +5,8 @@
 #include <Common/Exception.h>
 #include <Core/Mongo/MongoProtocol.h>
 
+#include <memory>
+
 namespace DB
 {
 
@@ -16,22 +18,28 @@ extern const int BAD_ARGUMENTS;
 namespace MongoProtocol
 {
 
-Document::Document(bson_t * bson_doc_) : bson_doc(bson_doc_)
+Document::Document(bson_t * bson_doc_)
 {
     if (!bson_doc_)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Trying to construct a Mongo document from a null bson");
+    /// The destructor does not run for an object whose constructor throws, so the `bson_t` this
+    /// object takes ownership of is held here until the copy of its bytes has been allocated.
+    std::unique_ptr<bson_t, decltype(&bson_destroy)> holder(bson_doc_, &bson_destroy);
     doc_size = bson_doc_->len;
     document = String(reinterpret_cast<const char *>(bson_get_data(bson_doc_)), doc_size);
+    bson_doc = holder.release();
 }
 
 Document::Document(const String & json)
 {
     bson_error_t error;
-    bson_doc = bson_new_from_json(reinterpret_cast<const uint8_t *>(json.c_str()), json.size(), &error);
-    if (!bson_doc)
+    std::unique_ptr<bson_t, decltype(&bson_destroy)> holder(
+        bson_new_from_json(reinterpret_cast<const uint8_t *>(json.c_str()), json.size(), &error), &bson_destroy);
+    if (!holder)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Can not create bson from {}", json);
-    doc_size = bson_doc->len;
-    document = String(reinterpret_cast<const char *>(bson_get_data(bson_doc)), doc_size);
+    doc_size = holder->len;
+    document = String(reinterpret_cast<const char *>(bson_get_data(holder.get())), doc_size);
+    bson_doc = holder.release();
 }
 
 void Document::deserialize(ReadBuffer & in)
@@ -116,13 +124,11 @@ String Document::getJSON() const
     if (!bson_doc)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Trying to serialize an empty Mongo document");
 
-    char * json_str = bson_as_legacy_extended_json(bson_doc, nullptr);
+    std::unique_ptr<char, decltype(&bson_free)> json_str(bson_as_legacy_extended_json(bson_doc, nullptr), &bson_free);
     if (!json_str)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect bson: can not convert the document to JSON");
 
-    String result(json_str);
-    bson_free(json_str);
-    return result;
+    return String(json_str.get());
 }
 
 Document::~Document()

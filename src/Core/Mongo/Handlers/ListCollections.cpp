@@ -150,7 +150,8 @@ std::vector<Document> ListCollectionsHandler::handle(
     }
 
     std::vector<Document> result;
-    result.emplace_back(result_doc_holder.release());
+    bson_t * released = result_doc_holder.release();
+    result.push_back(Document(released));
     return result;
 }
 
