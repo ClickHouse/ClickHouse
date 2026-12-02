@@ -29,15 +29,14 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromStringWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
-#include <IO/readFloatText.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 
-#include <fast_float/fast_float.h>
 #include <zmij.h>
 
 
@@ -47,6 +46,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -87,39 +87,92 @@ bool equalsCaseInsensitive(std::string_view left, std::string_view right)
     return true;
 }
 
-/// The nearest `double` of a `Decimal` that does not fit `Int64`, as the default parser reads its text.
-template <typename T>
-double wideDecimalToDouble(const T & value, UInt32 scale)
+using UInt512 = wide::integer<512, unsigned>;
+
+size_t bitWidth(UInt512 x)
 {
-    char buffer[128];
-    WriteBufferFromPointer out(buffer, sizeof(buffer));
-    writeText(value, scale, out, false);
-    out.finalize();
+    size_t width = 0;
+    for (int step = 256; step != 0; step /= 2)
+    {
+        if (x >> step)
+        {
+            x >>= step;
+            width += step;
+        }
+    }
+    return width + (x != 0);
+}
+
+/// The `double` nearest to `significand * 10^exponent`, with ties to even: what the precise parser
+/// reads from the text of this decimal number, computed without the text. The magnitudes of
+/// `Float32` and of decimals are far from the overflow and the subnormal numbers of `double`.
+double decimalToDouble(UInt256 significand, int exponent, bool negative)
+{
+    static constexpr double exact_powers_of_ten[] = {
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+        1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
 
     double result = 0;
-    ReadBufferFromMemory in(buffer, out.count());
-    if (!tryReadFloatTextPrecise(result, in))
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read back the number {}", std::string_view(buffer, out.count()));
-    return result;
+    if (significand < (UInt256(1) << 53) && exponent >= -22 && exponent <= 22)
+    {
+        /// Both operands are exact, and one IEEE operation rounds correctly.
+        auto value = static_cast<double>(static_cast<UInt64>(significand));
+        result = exponent < 0 ? value / exact_powers_of_ten[-exponent] : value * exact_powers_of_ten[exponent];
+    }
+    else
+    {
+        if (exponent < -76 || exponent > 76)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected decimal exponent {}", exponent);
+
+        UInt512 power_of_ten = 1;
+        for (int i = 0; i < std::abs(exponent); ++i)
+            power_of_ten *= 10;
+        /// `significand` is not zero: zero has 0 bits and takes the branch above.
+        UInt512 numerator = significand;
+        UInt512 denominator = 1;
+        if (exponent < 0)
+            denominator = power_of_ten;
+        else
+            numerator *= power_of_ten;
+
+        /// Scale the quotient by `2^shift` to 55 or 56 bits: 53 for the result, and the rest to round it.
+        int shift = 55 - (static_cast<int>(bitWidth(numerator)) - static_cast<int>(bitWidth(denominator)));
+        if (shift >= 0)
+            numerator <<= shift;
+        else
+            denominator <<= -shift;
+        UInt512 quotient = numerator / denominator;
+        bool inexact = quotient * denominator != numerator;
+
+        int extra_bits = static_cast<int>(bitWidth(quotient)) - 53;
+        UInt64 mantissa = static_cast<UInt64>(quotient >> extra_bits);
+        UInt64 rest = static_cast<UInt64>(quotient) & ((UInt64(1) << extra_bits) - 1);
+        UInt64 half = UInt64(1) << (extra_bits - 1);
+        if (rest > half || (rest == half && (inexact || (mantissa & 1))))
+            ++mantissa;
+        result = std::ldexp(static_cast<double>(mantissa), extra_bits - shift);
+    }
+    return negative ? -result : result;
 }
 
 /// A number the way the default parser reads its shortest text: the nearest `double`.
 template <typename T>
 double numberToDouble(const T & value, UInt32 scale)
 {
-    if constexpr (!is_decimal<T>)
+    if constexpr (is_decimal<T>)
     {
-        /// The text of a fractional `Float32` or `BFloat16` is the shortest decimal of its `Float32`.
-        auto decimal = zmij::to_decimal(static_cast<Float32>(value));
-        double result = fast_float::integer_times_pow10(decimal.sig, decimal.exp);
-        return decimal.negative ? -result : result;
+        bool negative = value.value < 0;
+        auto significand = static_cast<UInt256>(value.value);
+        if (negative)
+            significand = UInt256(0) - significand;
+        return decimalToDouble(significand, -static_cast<int>(scale), negative);
     }
-    else if constexpr (sizeof(typename T::NativeType) <= sizeof(Int64))
-        return fast_float::integer_times_pow10(static_cast<Int64>(value.value), -static_cast<int>(scale));
-    else if (value.value >= std::numeric_limits<Int64>::min() && value.value <= std::numeric_limits<Int64>::max())
-        return fast_float::integer_times_pow10(static_cast<Int64>(value.value), -static_cast<int>(scale));
     else
-        return wideDecimalToDouble(value, scale);
+    {
+        /// The text is the shortest decimal of the `Float32`, see `writeFloatTextFastPath`.
+        auto decimal = zmij::to_decimal(static_cast<Float32>(value));
+        return decimalToDouble(decimal.sig, decimal.exp, decimal.negative);
+    }
 }
 
 }
