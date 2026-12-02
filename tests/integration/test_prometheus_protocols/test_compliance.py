@@ -785,7 +785,7 @@ def test_promqltest_label_escapes_round_trip(tmp_path):
     )
     assert promqltest.classify_eval(negative) is None
     for separator in ("\v", "\u2028"):
-        tsv = "[('src','a" + separator + "b')]\t1970-01-01 00:00:00.000\t1\n"
+        tsv = "{'src':'a" + separator + "b'}\t1970-01-01 00:00:00.000\t1\n"
         assert promqltest.parse_sql_result(tsv)[0]["metric"] == {"src": "a" + separator + "b"}
     table = "promqltest_label_escapes"
     node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
