@@ -868,7 +868,7 @@ bool PrometheusQueryParsingUtil::tryParseTimestamp(
     return tryParseNumber(input, timestamp_scale, res_timestamp, error_message, error_pos, allow_octal_literals);
 }
 
-bool PrometheusQueryParsingUtil::tryParseDuration(
+bool PrometheusQueryParsingUtil::tryParseOffset(
     std::string_view input,
     UInt32 duration_scale,
     DurationType & res_duration,
@@ -877,6 +877,27 @@ bool PrometheusQueryParsingUtil::tryParseDuration(
     bool allow_octal_literals)
 {
     return tryParseNumber(input, duration_scale, res_duration, error_message, error_pos, allow_octal_literals);
+}
+
+bool PrometheusQueryParsingUtil::tryParseDuration(
+    std::string_view input,
+    UInt32 duration_scale,
+    DurationType & res_duration,
+    String * error_message,
+    size_t * error_pos,
+    bool allow_octal_literals)
+{
+    if (!tryParseOffset(input, duration_scale, res_duration, error_message, error_pos, allow_octal_literals))
+        return false;
+
+    if (res_duration.value <= 0)
+    {
+        setErrorMessage(error_message, "duration must be greater than 0");
+        setErrorPos(error_pos, 0);
+        return false;
+    }
+
+    return true;
 }
 
 
@@ -923,13 +944,6 @@ bool PrometheusQueryParsingUtil::tryParseSelectorRange(
     {
         if (error_pos)
             *error_pos += start_pos;
-        return false;
-    }
-
-    if (res_range.value <= 0)
-    {
-        setErrorMessage(error_message, "duration must be greater than 0");
-        setErrorPos(error_pos, start_pos);
         return false;
     }
 
@@ -1006,13 +1020,6 @@ bool PrometheusQueryParsingUtil::tryParseSubqueryRange(
         return false;
     }
 
-    if (res_range.value <= 0)
-    {
-        setErrorMessage(error_message, "duration must be greater than 0");
-        setErrorPos(error_pos, range_start_pos);
-        return false;
-    }
-
     res_step.reset();
 
     if (step_start_pos != step_end_pos)
@@ -1022,13 +1029,6 @@ bool PrometheusQueryParsingUtil::tryParseSubqueryRange(
         {
             if (error_pos)
                 *error_pos += step_start_pos;
-            return false;
-        }
-
-        if (res_step->value <= 0)
-        {
-            setErrorMessage(error_message, "duration must be greater than 0");
-            setErrorPos(error_pos, step_start_pos);
             return false;
         }
     }
