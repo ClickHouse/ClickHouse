@@ -7,6 +7,7 @@
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
@@ -27,6 +28,7 @@
 #include <Common/StringUtils.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/HiddenSecret.h>
+#include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/AggregateFunctionGroupConcat.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
@@ -66,6 +68,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 
+#include <base/scope_guard.h>
 
 namespace DB
 {
@@ -1612,7 +1615,11 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
   * they must be resolved.
   * 9. If function is suitable for constant folding, try to perform constant folding for function node.
   */
-ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, IdentifierResolveScope & scope, bool allow_niladic_functions)
+ProjectionNames QueryAnalyzer::resolveFunction(
+    QueryTreeNodePtr & node,
+    IdentifierResolveScope & scope,
+    bool allow_niladic_functions,
+    ExpressionArgumentResolver resolve_argument_before_aggregation)
 {
     FunctionNodePtr function_node_ptr = std::static_pointer_cast<FunctionNode>(node);
     auto function_name = function_node_ptr->getFunctionName();
@@ -1661,18 +1668,33 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
     //// If function node is not window function try to lookup function node name as lambda identifier.
     QueryTreeNodePtr lambda_expression_untyped;
+    ASTPtr user_defined_function;
     if (!function_node_ptr->isWindowCall())
     {
         auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
+        user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
     }
 
-    /// A lambda with the name of an aggregate function is not an aggregate function: its arguments are not calculated
-    /// before the aggregation, so with `group_by_use_nulls` the GROUP BY keys inside them are Nullable, as everywhere else.
-    if (lambda_expression_untyped
-        && !scope.expressions_in_resolve_process_stack.empty()
-        && scope.expressions_in_resolve_process_stack.getTop() == node)
-        scope.expressions_in_resolve_process_stack.setTopIsNotAggregateOrGroupingFunction();
+    /// The function is replaced with the body of a lambda: of a lambda with this name in the scope, or of a SQL user defined function.
+    const bool is_lambda_call = lambda_expression_untyped || typeid_cast<const ASTCreateSQLFunctionQuery *>(user_defined_function.get());
+
+    /** The parameters and the arguments of an aggregate function and the arguments of the `grouping` function are calculated
+      * before the aggregation, see `IdentifierResolveScope::before_aggregation_depth`.
+      *
+      * A window function is calculated after the aggregation: `isWindowCall` tests only the window child, so it holds
+      * before the function is resolved. A lambda with the name of an aggregate function is not an aggregate function:
+      *
+      * WITH (x -> x + 1) AS sum SELECT sum(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      *
+      * The parser always lowercases the name of the `grouping` function (see `getFunctionLayer` in `ExpressionListParsers.cpp`),
+      * so the exact comparison is enough.
+      */
+    std::optional<BeforeAggregationGuard> before_aggregation_guard;
+    if (!is_lambda_call
+        && (function_name == "grouping"
+            || (!function_node_ptr->isWindowCall() && AggregateFunctionFactory::instance().isAggregateFunctionName(function_name))))
+        before_aggregation_guard.emplace(scope);
 
     /// `groupConcat(x, sep)` is `groupConcat(sep)(x)`. A scoped lambda, a SQL UDF or an executable UDF
     /// with this name keeps its arguments.
@@ -2691,19 +2713,60 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
     /// Resolve function arguments
     bool allow_table_expressions = is_special_function_in || is_special_function_exists;
+
+    /// The body of a lambda can use its arguments before the aggregation, where they have other types,
+    /// see `tryResolveExpressionArgumentBeforeAggregation`. So keep the arguments as they are written in the query.
+    const bool keep_arguments_as_written = is_lambda_call && !resolve_argument_before_aggregation && scope.canHaveOtherTypesBeforeAggregation();
+    QueryTreeNodes arguments_as_written;
+    VectorWithMemoryTracking<size_t> argument_expanded_sizes;
+
+    if (keep_arguments_as_written)
+    {
+        for (const auto & argument : function_node_ptr->getArguments().getNodes())
+            arguments_as_written.push_back(argument->clone());
+    }
+
     auto arguments_projection_names = resolveExpressionNodeList(
         function_node_ptr->getArgumentsNode(),
         scope,
         true /*allow_lambda_expression*/,
         allow_table_expressions /*allow_table_expression*/,
-        allow_niladic_functions);
+        allow_niladic_functions,
+        false /*is_top_level_projection*/,
+        keep_arguments_as_written ? &argument_expanded_sizes : nullptr);
 
-    /// The arguments are calculated before the aggregation, so no GROUP BY key inside them is Nullable yet,
-    /// including the parts of the arguments that were resolved somewhere else, like the arguments of a lambda.
-    if (!lambda_expression_untyped && ExpressionsStack::isAggregateOrGroupingFunction(*function_node_ptr))
+    if (keep_arguments_as_written)
     {
-        for (auto & argument : function_node_ptr->getArguments().getNodes())
-            restoreNullableGroupByKeysInAggregateFunctionArgument(argument, scope);
+        /// An argument as it is written can be resolved into several arguments of the lambda, for example `f(*)`.
+        /// For every argument of the lambda: the argument as it is written, and the index among the nodes it is resolved into.
+        VectorWithMemoryTracking<std::pair<size_t, size_t>> argument_positions;
+        for (size_t written_index = 0; written_index < argument_expanded_sizes.size(); ++written_index)
+            for (size_t expanded_index = 0; expanded_index < argument_expanded_sizes[written_index]; ++expanded_index)
+                argument_positions.emplace_back(written_index, expanded_index);
+
+        resolve_argument_before_aggregation
+            = [this, &scope, allow_niladic_functions, written_arguments = std::move(arguments_as_written), positions = std::move(argument_positions)]
+            (size_t argument_index)
+        {
+            const auto & [written_index, expanded_index] = positions.at(argument_index);
+
+            BeforeAggregationGuard guard(scope);
+
+            /// The argument already has its projection name, so this does not take `_subquery_N` names.
+            auto saved_subquery_counter = subquery_counter;
+            SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
+
+            QueryTreeNodePtr argument_list = std::make_shared<ListNode>(QueryTreeNodes{written_arguments[written_index]->clone()});
+            resolveExpressionNodeList(argument_list, scope, true /*allow_lambda_expression*/, false /*allow_table_expression*/, allow_niladic_functions);
+            return argument_list->as<ListNode &>().getNodes().at(expanded_index);
+        };
+    }
+    else if (before_aggregation_guard && resolve_argument_before_aggregation)
+    {
+        /// An aggregate function applied by a column transformer: its argument was resolved by the caller,
+        /// as it is after the aggregation.
+        for (size_t argument_index = 0; argument_index < function_node_ptr->getArguments().getNodes().size(); ++argument_index)
+            function_node_ptr->getArguments().getNodes()[argument_index] = resolve_argument_before_aggregation(argument_index);
     }
 
     /// Mask arguments if needed
@@ -3268,7 +3331,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     /// Calculate function projection name
     ProjectionNames result_projection_names = { calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names) };
 
-    ASTPtr user_defined_function = nullptr;
     /** Try to resolve function as
       * 1. Lambda function in current scope. Example: WITH (x -> x + 1) AS lambda SELECT lambda(1);
       * 2. Lambda function from sql user defined functions.
@@ -3283,8 +3345,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       */
     if (!function_node.isWindowCall())
     {
-        user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
-
         bool is_sql_user_defined_function = false;
         if (!lambda_expression_untyped && user_defined_function)
         {
@@ -3324,7 +3384,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// The body of a SQL function is stored SQL: read table names in it as written.
             if (is_sql_user_defined_function)
                 lambda_scope.allow_compound_table_identifier_qualification = false;
-            ProjectionNames lambda_projection_names = resolveLambda(lambda_expression_untyped, lambda_expression_clone, function_arguments, lambda_scope);
+            ProjectionNames lambda_projection_names = resolveLambda(
+                lambda_expression_untyped, lambda_expression_clone, function_arguments, lambda_scope, std::move(resolve_argument_before_aggregation));
 
             auto & resolved_lambda = lambda_expression_clone->as<LambdaNode &>();
             node = resolved_lambda.getExpression();

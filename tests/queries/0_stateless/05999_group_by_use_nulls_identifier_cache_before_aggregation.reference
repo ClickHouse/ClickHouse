@@ -1,0 +1,82 @@
+constant from the type of a key
+Nullable(UInt64)	UInt64	Nullable(UInt64)
+Nullable(UInt64)	UInt64	Nullable(UInt64)
+Nullable(UInt64)	UInt64	Nullable(UInt64)
+Nullable(UInt64)	UInt64	Nullable(UInt64)
+UInt64	Nullable(UInt64)	Nullable(UInt64)
+UInt64	Nullable(UInt64)	Nullable(UInt64)
+UInt64	Nullable(UInt64)	Nullable(UInt64)
+UInt64	Nullable(UInt64)	Nullable(UInt64)
+Nullable(UInt64)	Nullable(UInt64)	UInt64	Nullable(UInt64)
+Nullable(UInt64)	Nullable(UInt64)	UInt64	Nullable(UInt64)
+Nullable(UInt64)	Nullable(UInt64)	UInt64	Nullable(UInt64)
+Nullable(UInt64)	Nullable(UInt64)	UInt64	Nullable(UInt64)
+UInt64	Nullable(UInt64)
+UInt64	Nullable(UInt64)
+UInt64	Nullable(UInt64)
+UInt64	Nullable(UInt64)
+Nullable(UInt64)	UInt64
+Nullable(UInt64)	UInt64
+Nullable(UInt64)	UInt64
+Nullable(UInt64)	UInt64
+Nullable(UInt64)	UInt64	Nullable(UInt64)	UInt64
+Nullable(UInt64)	UInt64	Nullable(UInt64)	UInt64
+Nullable(UInt64)	UInt64	Nullable(UInt64)	UInt64
+Nullable(UInt64)	UInt64	Nullable(UInt64)	UInt64
+UInt64	Nullable(UInt64)
+UInt64	Nullable(UInt64)
+UInt64	Nullable(UInt64)
+UInt64	Nullable(UInt64)
+check of the key for NULL
+0	0	0
+0	0	0
+0	0	0
+1	0	1
+0	0
+0	0
+0	0
+0	1
+0	0
+0	0
+0	0
+1	0
+1	0	1
+1	0	1
+1	0	1
+1	0	1
+alias of an alias
+UInt64!	Nullable(UInt64)!	UInt64!	Nullable(UInt64)!
+UInt64!	Nullable(UInt64)!	UInt64!	Nullable(UInt64)!
+UInt64!	Nullable(UInt64)!	UInt64!	Nullable(UInt64)!
+UInt64!	Nullable(UInt64)!	UInt64!	Nullable(UInt64)!
+alias inside of a lambda
+[(1,'Nullable(UInt64)','UInt64','Nullable(UInt64)')]
+[(2,'Nullable(UInt64)','UInt64','Nullable(UInt64)')]
+[(3,'Nullable(UInt64)','UInt64','Nullable(UInt64)')]
+[(NULL,'Nullable(UInt64)','UInt64','Nullable(UInt64)')]
+[('UInt64','Nullable(UInt64)')]
+[('UInt64','Nullable(UInt64)')]
+[('UInt64','Nullable(UInt64)')]
+[('UInt64','Nullable(UInt64)')]
+[('Nullable(UInt64)','UInt64','Nullable(UInt64)')]
+[('Nullable(UInt64)','UInt64','Nullable(UInt64)')]
+[('Nullable(UInt64)','UInt64','Nullable(UInt64)')]
+[('Nullable(UInt64)','UInt64','Nullable(UInt64)')]
+(1,1,'Nullable(UInt64)','UInt64')
+(2,2,'Nullable(UInt64)','UInt64')
+(3,3,'Nullable(UInt64)','UInt64')
+(NULL,6,'Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64','Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64','Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64','Nullable(UInt64)','UInt64')
+('Nullable(UInt64)','UInt64','Nullable(UInt64)','UInt64')
+arguments of grouping
+1	0	Nullable(UInt64)
+2	0	Nullable(UInt64)
+3	0	Nullable(UInt64)
+\N	1	Nullable(UInt64)
+without the setting
+UInt64	UInt64
+UInt64	UInt64
+UInt64	UInt64
+UInt64	UInt64

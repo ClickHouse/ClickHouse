@@ -1,7 +1,11 @@
 #pragma once
 
+#include <array>
+#include <functional>
 #include <optional>
 #include <unordered_set>
+
+#include <boost/noncopyable.hpp>
 
 #include <Interpreters/Context_fwd.h>
 #include <Analyzer/HashUtils.h>
@@ -128,6 +132,9 @@ using ProjectionName = String;
 using ProjectionNames = std::vector<ProjectionName>;
 constexpr auto PROJECTION_NAME_PLACEHOLDER = "__projection_name_placeholder";
 
+/// Resolves the argument of a lambda with the index and returns it.
+using ExpressionArgumentResolver = std::function<QueryTreeNodePtr(size_t argument_index)>;
+
 struct IdentifierResolveScope
 {
     /// Construct identifier resolve scope using scope node, and parent scope
@@ -151,6 +158,15 @@ struct IdentifierResolveScope
       * that is written outside of the lambda. See `tryResolveIdentifierFromAliases`.
       */
     std::unordered_set<std::string> hidden_expression_arguments;
+
+    /** Resolves an argument of this lambda again, as it is before the aggregation.
+      * Empty if the arguments do not depend on that.
+      * See `QueryAnalyzer::tryResolveExpressionArgumentBeforeAggregation`.
+      */
+    ExpressionArgumentResolver resolve_expression_argument_before_aggregation;
+
+    /// The results of `resolve_expression_argument_before_aggregation` by the names of the arguments.
+    std::unordered_map<std::string, QueryTreeNodePtr> expression_argument_name_to_node_before_aggregation;
 
     ScopeAliases aliases;
 
@@ -220,6 +236,16 @@ struct IdentifierResolveScope
 
     /// Apply nullability to aggregation keys
     bool group_by_use_nulls = false;
+
+    /** Not zero while an expression that is calculated before the aggregation is resolved in this scope:
+      * the parameters and the arguments of an aggregate function, and the arguments of the `grouping` function,
+      * which only identify GROUP BY keys and are compared with them in their original form by `GroupingFunctionsResolvePass`.
+      *
+      * With `group_by_use_nulls`, an expression equal to a GROUP BY key is Nullable everywhere except in such an expression.
+      * See `BeforeAggregationGuard` and `isBeforeAggregation`.
+      */
+    size_t before_aggregation_depth = 0;
+
     /// Join retutns NULLs instead of default values
     bool join_use_nulls = false;
     bool allow_resolve_from_using = true;
@@ -256,6 +282,22 @@ struct IdentifierResolveScope
 
     IdentifierResolveScope * getNearestQueryScope();
 
+    /** Whether the expression that is resolved in this scope now is calculated before the aggregation of the nearest query.
+      * A lambda has its own scope, so the aggregate function that the body of the lambda is an argument of
+      * is resolved in one of the parent scopes.
+      */
+    [[nodiscard]] bool isBeforeAggregation() const;
+
+    /** With `group_by_use_nulls`, an expression equal to a GROUP BY key is Nullable after the aggregation,
+      * so the type of an expression depends on whether it is calculated before the aggregation or after it.
+      * Returns true if the nearest query has such keys.
+      */
+    [[nodiscard]] bool hasNullableGroupByKeys() const;
+
+    /// Whether the expression that is resolved in this scope now is calculated after the aggregation
+    /// and can have another type before it.
+    [[nodiscard]] bool canHaveOtherTypesBeforeAggregation() const;
+
     AnalysisTableExpressionData & getTableExpressionDataOrThrow(const TableExpressionNodePtr & table_expression_node);
 
     [[nodiscard]] const AnalysisTableExpressionData & getTableExpressionDataOrThrow(const TableExpressionNodePtr & table_expression_node) const;
@@ -269,7 +311,7 @@ struct IdentifierResolveScope
     void disableIdentifierCache() { identifier_resolve_cache_enabled = false; }
     void enableIdentifierCache() { if (!identifier_resolve_cache_force_disabled) identifier_resolve_cache_enabled = true; }
     void disableIdentifierCachePermanently() { identifier_resolve_cache_force_disabled = true; identifier_resolve_cache_enabled = false; }
-    void clearIdentifierCache() { identifier_resolve_cache.clear(); }
+    void clearIdentifierCache() { identifier_resolve_caches = {}; }
 
     std::optional<IdentifierResolveResult> findCachedIdentifier(
         const IdentifierLookup & lookup,
@@ -302,9 +344,37 @@ private:
         bool needs_clone_on_retrieval = false;
     };
 
-    std::unordered_map<IdentifierLookup, IdentifierResolveCacheEntry, IdentifierLookupHash> identifier_resolve_cache;
+    using IdentifierResolveCache = std::unordered_map<IdentifierLookup, IdentifierResolveCacheEntry, IdentifierLookupHash>;
+
+    /** An identifier is resolved into the expression as it is where the identifier is used. With `group_by_use_nulls`,
+      * an expression has one type after the aggregation and another type before it, so there is a cache for each of the two.
+      */
+    std::array<IdentifierResolveCache, 2> identifier_resolve_caches;
+
+    /// The cache for the expression that is resolved in this scope now.
+    [[nodiscard]] IdentifierResolveCache & getIdentifierResolveCache();
+
     bool identifier_resolve_cache_enabled = true;
     bool identifier_resolve_cache_force_disabled = false;
+};
+
+/// Marks the expressions that are resolved in the scope while the guard exists as calculated before the aggregation.
+class BeforeAggregationGuard : private boost::noncopyable
+{
+public:
+    explicit BeforeAggregationGuard(IdentifierResolveScope & scope_)
+        : scope(scope_)
+    {
+        ++scope.before_aggregation_depth;
+    }
+
+    ~BeforeAggregationGuard()
+    {
+        --scope.before_aggregation_depth;
+    }
+
+private:
+    IdentifierResolveScope & scope;
 };
 
 }
