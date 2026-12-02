@@ -6,6 +6,8 @@
 -- answer lies in one part, the read-ahead stays in that part, and parts whose keys come later are
 -- not touched at all.
 
+-- Disable force_primary_key_reverse_order: the test checks the number of rows read by `ORDER BY` in the sorting key direction
+SET force_primary_key_reverse_order = 0;
 SET optimize_read_in_order = 1;
 SET read_in_order_use_virtual_row = 1;
 SET read_in_order_use_sliced_pool = 1;

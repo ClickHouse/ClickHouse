@@ -1,3 +1,5 @@
+-- Disable force_primary_key_reverse_order: the test checks the number of rows read by `ORDER BY` in the sorting key direction
+SET force_primary_key_reverse_order = 0;
 SET max_threads = 4, max_block_size = 128, max_parallel_replicas = 1;
 SET read_in_order_use_sliced_pool = 0; -- this test pins the reading thread per part; the setting is randomized by the test runner
 SET optimize_read_in_order = 1, read_in_order_use_virtual_row = 1;

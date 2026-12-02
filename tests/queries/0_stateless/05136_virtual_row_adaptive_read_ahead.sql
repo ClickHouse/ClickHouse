@@ -1,4 +1,6 @@
 -- Exercise coalesced announcements, buffered data at end of input, and cancellation.
+-- Disable force_primary_key_reverse_order: the test checks the number of rows read by `ORDER BY` in the sorting key direction
+SET force_primary_key_reverse_order = 0;
 SET max_threads = 4, max_block_size = 128;
 SET optimize_read_in_order = 1, read_in_order_use_buffering = 1, max_parallel_replicas = 1;
 SET read_in_order_use_virtual_row = 1, read_in_order_use_virtual_row_per_block = 1, read_in_order_virtual_row_block_interval = 1;
