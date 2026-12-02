@@ -978,6 +978,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
     JoinPtr join,
     SharedHeader & output_header,
     size_t max_block_size,
+    bool wait_for_all_shards,
     IQueryPlanStep * join_step,
     Processors * collected_processors)
 {
@@ -1033,6 +1034,17 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
         auto finish_counter = std::make_shared<FinishCounter>(1);
         return std::make_shared<FillingRightJoinSideTransform>(header, joins.back(), finish_counter, JoinBuildContext::serial());
     });
+
+    /// A runtime filter of the join is built from the right side of all the shards, so it is complete
+    /// only when all of them are built. A shard which starts to read its left side earlier reads it
+    /// without the filter: the rows pass unfiltered, and the ranges of the primary key which the filter
+    /// excludes are read. The ports of the right side carry no data, they only finish when the build is
+    /// finished: merged into one and split again, every one of them finishes when all the builds are.
+    if (wait_for_all_shards)
+    {
+        right->resize(1);
+        right->resize(num_streams);
+    }
 
     auto add_to_left_pipe = [&](ProcessorPtr processor)
     {
