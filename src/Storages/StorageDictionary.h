@@ -67,6 +67,21 @@ public:
     void checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const override;
     void checkTableCanBeDetached() const override;
 
+    using StorageWithCommonVirtualColumns::read;
+
+    Pipe read(
+        const Names & column_names,
+        const StorageSnapshotPtr & /*storage_snapshot*/,
+        SelectQueryInfo & /*query_info*/,
+        ContextPtr local_context,
+        QueryProcessingStage::Enum /*processed_stage*/,
+        size_t max_block_size,
+        size_t threads) override;
+
+    /// FIXME: processing after reading from dictionaries are not parallelized due to some bug:
+    /// count() can return wrong result, see test_dictionaries_redis/test_long.py::test_redis_dict_long
+    bool parallelizeOutputAfterReading(ContextPtr) const override { return false; }
+
     /// Loads the dictionary after checking that the user of `query_context` may read it, see `checkDictionaryAccess`.
     [[nodiscard]] std::shared_ptr<const IDictionary> getDictionary(const ContextPtr & query_context) const;
 
@@ -86,7 +101,7 @@ public:
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr /* context */) const override;
 
-    void alter(const AlterCommands & params, ContextPtr alter_context, AlterLockHolder &, DDLGuardPtr &) override;
+    void alter(const AlterCommands & params, ContextPtr alter_context, AlterLockHolder &) override;
 
     LoadablesConfigurationPtr getConfiguration() const;
 
@@ -102,16 +117,6 @@ private:
     scope_guard remove_repository_callback;
 
     void removeDictionaryConfigurationFromRepository();
-
-    void readImpl(
-        QueryPlan & query_plan,
-        const Names & column_names,
-        const StorageSnapshotPtr & storage_snapshot,
-        SelectQueryInfo & query_info,
-        ContextPtr local_context,
-        QueryProcessingStage::Enum processed_stage,
-        size_t max_block_size,
-        size_t num_streams) override;
 };
 
 }
