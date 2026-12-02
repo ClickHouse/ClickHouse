@@ -6520,6 +6520,8 @@ Ignore MVs with dropped target table during pushing to views
         {"24.1", false, false, "Add new setting to allow to ignore materialized views with dropped target table"}) \
     DECLARE(Bool, allow_materialized_view_with_bad_select, false, R"(
 Allow CREATE MATERIALIZED VIEW with SELECT query that references nonexistent tables or columns. It must still be syntactically valid. Doesn't apply to refreshable MVs. Doesn't apply if the MV schema needs to be inferred from the SELECT query (i.e. if the CREATE has no column list and no TO table). Can be used for creating MV before its source table.
+
+For `ALTER TABLE ... MODIFY QUERY` of a materialized view with a `TO` table, it only allows a nonexistent target table and, except for refreshable materialized views, output columns that are not in the target table. The `SELECT` query must still be valid.
 )", 0, \
         {"25.4", true, false, "Don't allow creating MVs referencing nonexistent columns or tables"}, \
         {"24.9", true, true, "Support (but not enable yet) stricter validation in CREATE MATERIALIZED VIEW"}) \

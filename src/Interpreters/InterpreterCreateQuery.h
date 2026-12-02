@@ -116,6 +116,10 @@ public:
     /// `convert_to_replicated` flag `DatabaseOrdinary` acts upon while loading the table.
     static void clearTransactionMetadata(const String & table_data_path, ContextPtr local_context);
 
+    /// Throws if the SELECT query of a materialized view outputs columns that do not fit the columns of its target table.
+    static void checkMaterializedViewSelectColumns(
+        const Block & select_header, const NamesAndTypesList & target_columns, bool is_refreshable, ContextPtr local_context);
+
 private:
     struct TableProperties
     {
