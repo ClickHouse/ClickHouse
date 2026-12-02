@@ -32,7 +32,7 @@ DROP USER IF EXISTS ${user}, ${definer_ok}, ${definer_no}, ${shard_user};
 CREATE USER ${user} SETTINGS prefer_localhost_replica = 1;
 CREATE USER ${definer_ok}, ${definer_no};
 GRANT INSERT, SELECT, OPTIMIZE ON ${db}.* TO ${user};
--- The flush runs in the default database of the user, where a table named without a database is.
+-- A table named without a database is not looked up in the default database of the user.
 CREATE USER ${shard_user} DEFAULT DATABASE ${protected_db} SETTINGS prefer_localhost_replica = 1;
 GRANT INSERT ON ${db}.* TO ${shard_user};
 EOF
@@ -64,20 +64,26 @@ ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_cols_buf"
 echo -n "written:                    "; ${CLICKHOUSE_CLIENT} --query "SELECT groupArray((s, extra)) FROM ${protected_db}.cols"
 
 echo "## The local shard of a Distributed destination naming its table without a database"
+# A flush keeps the current database of the buffer context, which has none, rather than the default database of the
+# user, which has a table of that name the user may write. The insert is refused rather than buffered for a flush that
+# cannot resolve the name.
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
-CREATE TABLE ${db}.dist_nodb (s String) ENGINE = Distributed(test_shard_localhost, '', t);
+CREATE TABLE ${protected_db}.t_nodb (s String) ENGINE = MergeTree ORDER BY s;
+GRANT INSERT ON ${protected_db}.t_nodb TO ${shard_user};
+CREATE TABLE ${db}.dist_nodb (s String) ENGINE = Distributed(test_shard_localhost, '', t_nodb);
 CREATE TABLE ${db}.dist_nodb_buf (s String) ENGINE = Buffer(${db}, dist_nodb, 1, 3600, 3600, 1000000, 1000000, 1000000000, 1000000000);
 EOF
-echo -n "insert denied:              "
-denied run_shard_user --query "INSERT INTO ${db}.dist_nodb_buf SETTINGS async_insert = 0 VALUES ('nodb')"
+echo -n "insert refused:             "
+if run_shard_user --query "INSERT INTO ${db}.dist_nodb_buf SETTINGS async_insert = 0 VALUES ('nodb')" 2>&1 | grep -q "UNKNOWN_DATABASE"; then
+    echo "OK"
+else
+    echo "UNEXPECTED"
+fi
 # A read of a buffer reads its destination too; `total_rows` counts only the rows buffered in it.
 echo -n "nothing buffered:           "
 ${CLICKHOUSE_CLIENT} --query "SELECT total_rows FROM system.tables WHERE database = '${db}' AND name = 'dist_nodb_buf'"
-${CLICKHOUSE_CLIENT} --query "GRANT INSERT ON ${protected_db}.t TO ${shard_user}"
-run_shard_user --query "INSERT INTO ${db}.dist_nodb_buf SETTINGS async_insert = 0 VALUES ('nodb')"
 ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_nodb_buf"
-echo -n "written once allowed:       "; ${CLICKHOUSE_CLIENT} --query "SELECT groupArray(s) FROM ${protected_db}.t WHERE s = 'nodb'"
-${CLICKHOUSE_CLIENT} --query "REVOKE INSERT ON ${protected_db}.t FROM ${shard_user}"
+echo -n "not in the user's database: "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${protected_db}.t_nodb"
 
 echo "## A Distributed destination whose write selects only a remote shard"
 # Shard 1 of test_unavailable_shard is local and shard 2 is not; `insert_shard_id` selects the shard the write goes to.

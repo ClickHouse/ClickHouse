@@ -301,8 +301,15 @@ void restoreWriteIdentity(const ContextMutablePtr & insert_context, const Buffer
     /// Replay the originating identity so the nested INSERT (and any further Buffer/Alias/Distributed hop)
     /// is authorized as the user who issued the INSERT, not as the full-access buffer context. The external
     /// roles are not granted locally, so re-apply the current roles without the grant check.
+    const String database = insert_context->getCurrentDatabase();
     insert_context->setUser(*identity.user_id, identity.external_roles, identity.authentication_grants, identity.authentication_valid_until);
     insert_context->setCurrentRoles(identity.current_roles, /*check_grants=*/ false);
+
+    /// `setUser` switches to the default database of the user, but a flush keeps the current database of the buffer
+    /// context, so the names it does not qualify (the table of a `Distributed` named without a database, a dictionary in
+    /// a default expression) resolve the same whoever buffered the rows.
+    if (database != insert_context->getCurrentDatabase())
+        insert_context->restoreCurrentDatabase(database);
 
     /// setUser restores only the access-control identity, not the ClientInfo user names that
     /// currentUser()/initialUser() and any triggered materialized views observe; restore them too.

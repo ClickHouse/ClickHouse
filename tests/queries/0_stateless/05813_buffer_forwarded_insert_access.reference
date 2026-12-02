@@ -6,9 +6,9 @@ written once allowed:       ['dist']
 insert accepted:            OK
 written:                    [('cols','x')]
 ## The local shard of a Distributed destination naming its table without a database
-insert denied:              OK
+insert refused:             OK
 nothing buffered:           0
-written once allowed:       ['nodb']
+not in the user's database: 0
 ## A Distributed destination whose write selects only a remote shard
 insert accepted:            OK
 buffered:                   1
