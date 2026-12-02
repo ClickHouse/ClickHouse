@@ -70,7 +70,7 @@ CREATE VIEW ${D}_w.merge_db (x UInt64) AS SELECT x FROM merge('${D}_b', '^t\$');
 CREATE VIEW ${D}_w.merge_regexp (x UInt64) AS SELECT x FROM merge(REGEXP('^${D}_(b|c[123])\$'), '^t\$');
 CREATE VIEW ${D}_w.merge_regexp_wide (x UInt64) AS SELECT x FROM merge(REGEXP('^${D}_[bc]'), '^t\$');
 CREATE VIEW ${D}_w.merge_computed (x UInt64) AS SELECT x FROM merge(concat('${D}', '_b'), '^t\$');
-CREATE TABLE ${D}_w.dist (x UInt64) ENGINE = Distributed(default, ${D}_b, t, x);
+CREATE TABLE ${D}_w.dist (x UInt64) ENGINE = Distributed(test_shard_localhost, ${D}_b, t, x);
 "
 $CLICKHOUSE_CLIENT --dump-schema="${D}_w" 2>&1 >/dev/null | normalize
 
