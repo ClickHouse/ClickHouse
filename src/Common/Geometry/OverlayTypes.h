@@ -250,12 +250,12 @@ public:
     /// The position of a ring in the list of rings, or -1 if there is no such ring.
     [[nodiscard]] Int64 ringPosition(Int32 multi_index, Int32 ring_index) const
     {
-        if (multi_index < 0 || static_cast<size_t>(multi_index) >= polygon_count)
+        if (multi_index < 0 || static_cast<size_t>(multi_index) >= polygon_count || ring_index < -1)
             return -1;
         size_t begin = polygon_first_ring[multi_index];
         size_t end = static_cast<size_t>(multi_index) + 1 < polygon_count ? polygon_first_ring[multi_index + 1] : ring_count;
-        size_t position = begin + static_cast<size_t>(ring_index + 1);
-        return ring_index >= -1 && position < end ? static_cast<Int64>(position) : -1;
+        size_t position = begin + static_cast<size_t>(static_cast<Int64>(ring_index) + 1);
+        return position < end ? static_cast<Int64>(position) : -1;
     }
 
     /// The number of interior rings of a polygon.

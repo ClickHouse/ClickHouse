@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Geometry/Types.h>
+#include <base/defines.h>
 
 #include <bit>
 #include <cmath>
@@ -69,7 +70,8 @@ struct SphericalTrigTable
 
     /// The index of the entry of a point. The high bits of a product depend on all bits of the key; the low bits
     /// do not: the coordinates are often "round" numbers, with zeros in most of the low bits.
-    static UInt64 hash(UInt64 x_bits, UInt64 y_bits)
+    /// The products wrap around on purpose.
+    NO_SANITIZE_UNSIGNED_OVERFLOW static UInt64 hash(UInt64 x_bits, UInt64 y_bits)
     {
         return (x_bits ^ (y_bits * 0x9E3779B97F4A7C15ULL)) * 0xFF51AFD7ED558CCDULL;
     }

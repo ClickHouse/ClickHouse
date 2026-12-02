@@ -60,8 +60,9 @@ inline bool isPlainCoordinate(Float64 coordinate)
 /// Not zero, and the magnitude is less than `min_exact_coordinate`.
 inline bool isTiny(Float64 coordinate)
 {
-    /// Without the sign bit, a zero becomes the largest number after the subtraction, and the magnitudes stay in order.
-    return (std::bit_cast<UInt64>(coordinate) << 1) - 1 < (std::bit_cast<UInt64>(min_exact_coordinate) << 1) - 1;
+    /// Without the sign bit, the bits of the magnitudes are in the order of the magnitudes.
+    const UInt64 magnitude = std::bit_cast<UInt64>(coordinate) << 1;
+    return (magnitude != 0) & (magnitude < (std::bit_cast<UInt64>(min_exact_coordinate) << 1));
 }
 
 bool hasNaN(const GeometryView & geometry)

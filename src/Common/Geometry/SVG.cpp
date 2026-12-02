@@ -106,9 +106,9 @@ void writeNumber(Float64 value, String & out)
     if (size > 1)
     {
         UInt32 limb = limbs[size - 2];
-        for (size_t i = 9; i-- > 0;)
+        for (size_t i = 9; i > 0; --i)
         {
-            digits[digits_size + i] = static_cast<char>('0' + limb % 10);
+            digits[digits_size + i - 1] = static_cast<char>('0' + limb % 10);
             limb /= 10;
         }
         digits_size += 9;

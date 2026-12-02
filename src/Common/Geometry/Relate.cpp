@@ -18,6 +18,7 @@
 #include <Common/Geometry/SphericalTrig.h>
 #include <Common/Geometry/TraverseScratch.h>
 #include <Common/Geometry/TraverseStrategies.h>
+#include <base/defines.h>
 
 #include <algorithm>
 #include <bit>
@@ -205,20 +206,22 @@ bool sortPoints(Vector<Point> & points, PointsView source)
     return sortLikeStd(points.data(), points.data() + size, less) == SortLikeStdResult::LikeStd;
 }
 
+/// The bits of all coordinates of a set of points, combined in a way that does not depend on the order of the points.
+/// A checksum: the products and the sums wrap around on purpose.
+NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 fingerprintOfPointSet(PointsView points)
+{
+    UInt64 sum = 0;
+    for (const Point & point : points)
+        sum += std::bit_cast<UInt64>(point.x) * 0x9E3779B97F4A7C15ULL + std::bit_cast<UInt64>(point.y);
+    return sum;
+}
+
 /// Two sets of the same number of points in the plane are the same points, possibly in another order
 /// (the usual case of equal sets), and `PointLess` is an ordering of them.
 bool sameSetOfPointsInPlainOrder(PointsView points1, PointsView points2)
 {
-    /// Sets of different points are told apart at once, most of the time: the bits of all coordinates of a set
-    /// are combined in a way that does not depend on the order of the points.
-    const auto fingerprint = [](PointsView points)
-    {
-        UInt64 sum = 0;
-        for (const Point & point : points)
-            sum += std::bit_cast<UInt64>(point.x) * 0x9E3779B97F4A7C15ULL + std::bit_cast<UInt64>(point.y);
-        return sum;
-    };
-    if (fingerprint(points1) != fingerprint(points2))
+    /// Sets of different points are told apart at once, most of the time.
+    if (fingerprintOfPointSet(points1) != fingerprintOfPointSet(points2))
         return false;
 
     Vector<Point> sorted1(points1.begin(), points1.end());

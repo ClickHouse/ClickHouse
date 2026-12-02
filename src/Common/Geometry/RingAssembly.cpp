@@ -611,13 +611,14 @@ void assembleRings(
     /// The holes of every ring, in the order of the rings.
     Int32 * first_child = scratch.allocateFilled<Int32>(entry_count, -1);
     Int32 * next_sibling = scratch.allocate<Int32>(entry_count);
-    for (size_t i = entry_count; i-- > 0;)
+    for (size_t i = entry_count; i > 0; --i)
     {
-        Int32 parent = entries[i].parent;
+        const size_t child = i - 1;
+        Int32 parent = entries[child].parent;
         if (parent != no_parent)
         {
-            next_sibling[i] = first_child[parent];
-            first_child[parent] = static_cast<Int32>(i);
+            next_sibling[child] = first_child[parent];
+            first_child[parent] = static_cast<Int32>(child);
         }
     }
 

@@ -757,6 +757,12 @@ void discardDuplicateTurns(const Sources & sources, Turns & turns, const RingOpe
 /// A ring of less points has no interior.
 constexpr size_t min_ring_size = 4;
 
+/// A hash of the bits of the coordinates of a point. The product and the sum wrap around on purpose.
+NO_SANITIZE_UNSIGNED_OVERFLOW inline UInt64 hashOfPointBits(const Point & point)
+{
+    return std::bit_cast<UInt64>(point.x) * 0x9E3779B97F4A7C15ULL + std::bit_cast<UInt64>(point.y);
+}
+
 /// `pointInGeometry` for many points and one geometry: 1 if a point is inside the geometry, 0 if it is on its boundary,
 /// -1 if it is outside. The answer is for the first of the polygons that has the point inside its exterior ring or on it
 /// (so for a point on the common boundary of two polygons, or inside two overlapping polygons, it is the one
@@ -783,7 +789,7 @@ public:
     int locate(const Point & point)
     {
         /// Many turns are at the same point (the turns of a cluster).
-        Known & known = known_points[(std::bit_cast<UInt64>(point.x) * 0x9E3779B97F4A7C15ULL + std::bit_cast<UInt64>(point.y)) % std::size(known_points)];
+        Known & known = known_points[hashOfPointBits(point) % std::size(known_points)];
         if (known.is_set && std::bit_cast<UInt64>(known.point.x) == std::bit_cast<UInt64>(point.x)
             && std::bit_cast<UInt64>(known.point.y) == std::bit_cast<UInt64>(point.y))
             return known.code;

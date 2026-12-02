@@ -157,12 +157,12 @@ bool isEqualToSubnormal(std::string_view token, Float64 value)
 
     char digits[MAX_LIMBS * 9];
     size_t digits_size = 0;
-    for (size_t i = size; i-- > 0;)
+    for (size_t i = size; i > 0; --i)
     {
-        UInt32 limb = limbs[i];
-        for (size_t j = 9; j-- > 0;)
+        UInt32 limb = limbs[i - 1];
+        for (size_t j = 9; j > 0; --j)
         {
-            digits[digits_size + j] = static_cast<char>('0' + limb % 10);
+            digits[digits_size + j - 1] = static_cast<char>('0' + limb % 10);
             limb /= 10;
         }
         digits_size += 9;
