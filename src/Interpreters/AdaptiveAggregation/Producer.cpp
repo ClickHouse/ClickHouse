@@ -904,6 +904,12 @@ static NO_INLINE std::optional<AdaptiveStagedBytes> appendCombinedKeyBatch(
             else
             {
                 constexpr size_t whole_key_stride = Record::key_offset + sizeof(RecordKey);
+#if defined(__aarch64__)
+                /// On Graviton 3 and 4, plain appends are faster than combining below 12 records per line.
+                static_assert(whole_key_stride <= PartitionedRecordBuffer::combine_line_bytes);
+                if (PartitionedRecordBuffer::combinedRecordsPerLine(format.bytesForKey(0, 0), whole_key_stride) < 12)
+                    return std::nullopt;
+#endif
                 if (!partitions.startCombining(format.bytesForKey(0, 0), whole_key_stride))
                     return std::nullopt;
 
