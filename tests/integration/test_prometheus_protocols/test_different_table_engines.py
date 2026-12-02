@@ -47,7 +47,7 @@ test_queries = [
         '{"resultType": "vector", "result": [{"metric": {"__name__": "up", "instance": "demo-service-0:10000", "job": "demo"}, "value": [1753199684.626, "1"]}]}',
         [
             [
-                "[('__name__','up'),('instance','demo-service-0:10000'),('job','demo')]",
+                "{'__name__':'up','instance':'demo-service-0:10000','job':'demo'}",
                 "2025-07-22 15:54:44.626",
                 "1",
             ]
@@ -58,7 +58,7 @@ test_queries = [
         '{"resultType": "vector", "result": [{"metric": {"code": "200", "handler": "/api/v1/query", "instance": "prometheus:9090", "job": "prometheus"}, "value": [1753199684.626, "0.2"]}]}',
         [
             [
-                "[('code','200'),('handler','/api/v1/query'),('instance','prometheus:9090'),('job','prometheus')]",
+                "{'code':'200','handler':'/api/v1/query','instance':'prometheus:9090','job':'prometheus'}",
                 "2025-07-22 15:54:44.626",
                 "0.2",
             ]
