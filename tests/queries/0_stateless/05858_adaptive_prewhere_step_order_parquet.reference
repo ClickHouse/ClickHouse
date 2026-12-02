@@ -1,0 +1,46 @@
+adaptive
+1798	80661	8002
+1798	80661	8002
+written
+1798	80661	8002
+1798	80661	8002
+same columns apart
+1692	80507	7565
+1692	80507	7565
+next to a condition that stays
+1398
+1398
+throwing
+1967
+cast
+1799	80719	8008
+null
+1799	80719	8008
+variant
+1781
+nullable
+1799	80719	8008
+runtime filters
+1010	244197	455800
+1010	244197	455800
+0	0	0
+1010	244197	455800
+1010	244197	455800
+reordered files
+05858_off	0
+05858_pair	1
+05858_written	1
+05858_written_kept	0
+05858_same_columns	1
+05858_join	1
+05858_throw	0
+05858_cast	0
+05858_null	0
+05858_variant	0
+05858_nullable	1
+05858_rf	1
+05858_rf_cast	0
+05858_rf_missing	0
+05858_rf_safe_cast	1
+fewer rows reach the conditions than in the planned order
+05858_pair	1

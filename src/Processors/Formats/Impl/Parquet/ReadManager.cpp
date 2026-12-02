@@ -4,6 +4,7 @@
 #include <Common/Logger.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/UniqueLock.h>
 #include <Columns/ColumnsCommon.h>
 #include <Formats/FormatFilterInfo.h>
@@ -94,6 +95,7 @@ void ReadManager::init(
 
     row_groups_to_read = std::move(row_groups_to_read_);
     reader.prefilterAndInitRowGroups(row_groups_to_read);
+    reader.prewhere_step_measurement_store = static_cast<const SharedResourcesExt *>(parser_shared_resources->opaque.get())->prewhere_step_measurement_store;
     reader.preparePrewhere();
 
     /// The row groups of other buckets of a split file are neither read nor pruned by this reader. Otherwise,
@@ -618,7 +620,7 @@ void ReadManager::finishRowSubgroupStage(size_t row_group_idx, size_t row_subgro
                 break;
             if (step_idx > 0 && step_idx <= reader.steps.size())
             {
-                reader.applyPrewhere(row_subgroup, row_group, step_idx);
+                reader.applyPrewhereAndMeasure(row_subgroup, row_group, step_idx);
 
                 size_t next_step = (step_idx < reader.steps.size()) ? step_idx + 1 : 0;
                 if (next_step > 0)
@@ -1395,6 +1397,8 @@ void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
                 RowSubgroup & row_subgroup = row_group.subgroups.at(task.row_subgroup_idx);
                 if (row_subgroup.filter.rows_pass == 0)
                     break;
+                const bool measured = task.step_idx != 0 && reader.steps.at(task.step_idx - 1).measured.has_value();
+                const UInt64 decode_started = measured ? clock_gettime_ns() : 0;
                 if (!column.dictionary.isInitialized() && column.dictionary_page_prefetch)
                 {
                     if (!reader.decodeDictionaryPage(column, column_info))
@@ -1413,6 +1417,8 @@ void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
                 {
                     column.data_pages.at(i).prefetch.reset(&diff);
                 }
+                if (measured)
+                    row_subgroup.step_decode_ns.fetch_add(clock_gettime_ns() - decode_started, std::memory_order_relaxed);
                 break;
             }
             case ReadStage::NotStarted:
