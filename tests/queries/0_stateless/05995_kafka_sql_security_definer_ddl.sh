@@ -16,12 +16,13 @@ kafka_settings="kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', ka
 
 cleanup()
 {
-    for t in k k2 k3 k4 k_none k_nc0 k_nc1 k_nc2 k_creator; do
+    for t in k k2 k3 k4 k_none k_nc0 k_nc1 k_nc2 k_nc3 k_creator k_bk; do
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS $t SYNC" 2>/dev/null
     done
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_schema" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_plain" 2>/dev/null
-    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_def2, ${u}_def3, ${u}_def4, ${u}_def5, ${u}_def6, ${u}_creator, ${u}_eph, '${u}_eph:definer'" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_kschema" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_def2, ${u}_def3, ${u}_def4, ${u}_def5, ${u}_def6, ${u}_def7, ${u}_creator, ${u}_eph, '${u}_eph:definer'" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -45,7 +46,7 @@ has_definer()
 }
 
 $CLICKHOUSE_CLIENT -q "
-    CREATE USER ${u}_def, ${u}_def2, ${u}_def3, ${u}_def4, ${u}_def5, ${u}_def6, ${u}_creator;
+    CREATE USER ${u}_def, ${u}_def2, ${u}_def3, ${u}_def4, ${u}_def5, ${u}_def6, ${u}_def7, ${u}_creator;
     GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.* TO ${u}_creator;
     GRANT KAFKA ON *.* TO ${u}_creator;
 "
@@ -133,6 +134,12 @@ expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_CLIENT
     ENGINE = Kafka(${nc}_schema) DEFINER = ${u}_def4 SQL SECURITY DEFINER"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc1 (x String) ENGINE = Kafka(${nc}_schema)"
 expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_CLIENT -q "ALTER TABLE k_nc1 MODIFY SQL SECURITY DEFINER DEFINER = ${u}_def4"
+$CLICKHOUSE_CLIENT -q "
+    CREATE NAMED COLLECTION ${nc}_kschema AS
+        kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', kafka_group_name = 'g',
+        kafka_format = 'ProtobufSingle', kafka_schema = 'SELECT 1'"
+expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_CLIENT -q "
+    CREATE TABLE k_nc3 (x String) ENGINE = Kafka(${nc}_kschema) DEFINER = ${u}_def4 SQL SECURITY DEFINER"
 
 echo "-- a named collection with the connection only"
 $CLICKHOUSE_CLIENT -q "
@@ -150,3 +157,13 @@ $CLICKHOUSE_CLIENT -q "DETACH TABLE k_nc2 PERMANENTLY"
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE k_nc2"
 has_definer k_nc2 "${u}_def4"
 expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_CLIENT -q "ALTER TABLE k_nc2 MODIFY SQL SECURITY DEFINER DEFINER = ${u}_def4"
+
+echo "-- RESTORE with restore_replace_external_engines_to_null: a Null table without the clause"
+backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}')"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE k_bk (x String) ENGINE = Kafka SETTINGS $kafka_settings DEFINER = ${u}_def7 SQL SECURITY DEFINER"
+$CLICKHOUSE_CLIENT -q "BACKUP TABLE ${CLICKHOUSE_DATABASE}.k_bk TO $backup FORMAT Null"
+$CLICKHOUSE_CLIENT -q "DROP TABLE k_bk SYNC"
+# The definer is gone on the target: a Null table does not need it.
+$CLICKHOUSE_CLIENT -q "DROP USER ${u}_def7"
+$CLICKHOUSE_CLIENT -q "RESTORE TABLE ${CLICKHOUSE_DATABASE}.k_bk FROM $backup SETTINGS restore_replace_external_engines_to_null = 1, allow_different_table_def = 1 FORMAT Null"
+$CLICKHOUSE_CLIENT -q "SELECT engine, position(create_table_query, 'SQL SECURITY') > 0 FROM system.tables WHERE database = currentDatabase() AND name = 'k_bk'"

@@ -33,8 +33,11 @@ dropped
 BAD_ARGUMENTS
 BAD_ARGUMENTS
 BAD_ARGUMENTS
+BAD_ARGUMENTS
 -- a named collection with the connection only
 1
 -- the collection sets the schema later: the table loads, the definer cannot be set again
 1
 BAD_ARGUMENTS
+-- RESTORE with restore_replace_external_engines_to_null: a Null table without the clause
+Null	0
