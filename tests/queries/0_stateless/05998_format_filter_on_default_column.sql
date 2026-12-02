@@ -28,7 +28,7 @@ SELECT if(number % 2 = 0, NULL, toInt64(number)) AS k FROM numbers(10);
 SELECT countIf(k = -1) FROM file(currentDatabase() || '_05998.parquet', Parquet, 'k Int64 DEFAULT -1');
 SELECT count() FROM file(currentDatabase() || '_05998.parquet', Parquet, 'k Int64 DEFAULT -1') WHERE k = -1;
 SELECT count() FROM file(currentDatabase() || '_05998.parquet', Parquet, 'k Int64 DEFAULT -1') WHERE k + 1 = 0;
-SELECT count() FROM file(currentDatabase() || '_05998.parquet', Parquet, 'k Int64 DEFAULT -1') WHERE k IN (-1, 3);
+SELECT count() FROM file(currentDatabase() || '_05998.parquet', Parquet, 'k Int64 DEFAULT -1') WHERE k IN (-1, 100);
 SELECT count() FROM file(currentDatabase() || '_05998.parquet', Parquet, 'k Int64 DEFAULT -1') WHERE k < 0;
 
 SELECT '-- subcolumn of a column with a DEFAULT';
@@ -44,3 +44,10 @@ INSERT INTO FUNCTION file(currentDatabase() || '_05998_dotted.orc', ORC)
 SELECT tuple(if(number % 7 = 0, NULL, number + 1))::Tuple(x Nullable(Int64)) AS t FROM numbers(20000);
 
 SELECT count() FROM file(currentDatabase() || '_05998_dotted.orc', ORC, '`t.x` Int64 DEFAULT -42') WHERE `t.x` + 1 = -41;
+
+SELECT '-- a conjunct on a column without a DEFAULT still prunes';
+INSERT INTO FUNCTION file(currentDatabase() || '_05998_mixed.orc', ORC)
+SELECT if(number % 7 = 0, NULL, number + 1)::Nullable(Int64) AS id, toInt64(number) AS k FROM numbers(20000);
+
+-- `indexHint` counts the rows of the row groups the format keeps: only the first one has `k = 5`.
+SELECT count() FROM file(currentDatabase() || '_05998_mixed.orc', ORC, 'id Int64 DEFAULT -42, k Int64') WHERE indexHint(k = 5) AND id = -42;
