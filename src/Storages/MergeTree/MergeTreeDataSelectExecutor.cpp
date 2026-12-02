@@ -103,6 +103,7 @@ namespace Setting
     extern const SettingsString force_data_skipping_indexes;
     extern const SettingsBool force_index_by_date;
     extern const SettingsUInt64 max_rows_to_read;
+    extern const SettingsMaxThreads max_threads;
     extern const SettingsUInt64 max_threads_for_indexes;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
     extern const SettingsUInt64 merge_tree_coarse_index_granularity;
@@ -920,13 +921,39 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
 
     /// Statistics that are already in memory cost nothing, so the parts with them are always pruned.
     /// Only the parts whose statistics would be loaded count for the size of the read.
-    const auto statistics_cache = context->getStatisticsCache();
-    std::vector<char> statistics_cached(parts.size());
+    /// The parts with estimates in memory are pruned right away, and only the decision is kept: the estimates
+    /// of a part may contain every column with statistics, and holding them for all parts at once would take
+    /// memory proportional to the number of parts, unlike the bounded window of `loadStatisticsOfPartsInParallel`.
+    auto part_can_match = [&](const RangesInDataPart & part, const Estimates & estimates)
+    {
+        try
+        {
+            if (!statistics_pruner.checkPartCanMatch(estimates).can_be_true)
+            {
+                LOG_TRACE(log, "Part {} pruned by statistics", part.data_part->name);
+                return false;
+            }
+        }
+        catch (const Exception &)
+        {
+            tryLogCurrentException(log, fmt::format(
+                "Failed to apply statistics pruning for part {}, skipping statistics pruning for this part",
+                part.data_part->name), LogsLevel::debug);
+        }
+        return true;
+    };
+
+    std::vector<char> decided_without_loading(parts.size());
+    std::vector<char> can_match_without_loading(parts.size());
     RangesInDataParts parts_to_load_statistics;
     for (size_t i = 0; i < parts.size(); ++i)
     {
-        statistics_cached[i] = parts[i].data_part->areStatisticsCached(required_columns, statistics_cache.get());
-        if (!statistics_cached[i])
+        if (auto estimates = parts[i].data_part->tryGetEstimatesFromMemory(required_columns))
+        {
+            decided_without_loading[i] = true;
+            can_match_without_loading[i] = part_can_match(parts[i], *estimates);
+        }
+        else
             parts_to_load_statistics.push_back(parts[i]);
     }
 
@@ -943,35 +970,37 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
     if (!load_statistics && deferred_parts)
         *deferred_parts = parts_to_load_statistics;
 
+    /// A part needs its statistics loaded only if it is not decided yet and the read is large enough to load them.
+    auto needs_loading = [&](size_t part_index) { return load_statistics && !decided_without_loading[part_index]; };
+
     RangesInDataParts res_parts;
     size_t total_parts_before = parts.size();
 
-    for (size_t part_index = 0; part_index < parts.size(); ++part_index)
-    {
-        const auto & part = parts[part_index];
-        if (!load_statistics && !statistics_cached[part_index])
+    std::vector<Estimates> parts_estimates(parts.size());
+    MergeTreeData::loadStatisticsOfPartsInParallel(
+        parts.size(),
+        settings[Setting::max_threads],
+        [&](size_t part_index) { return !needs_loading(part_index); },
+        [&](size_t part_index)
         {
-            res_parts.push_back(part);
-            continue;
-        }
+            if (needs_loading(part_index))
+                parts_estimates[part_index] = parts[part_index].data_part->getEstimates(required_columns);
+        },
+        [&](size_t part_index)
+        {
+            const auto & part = parts[part_index];
+            bool can_match = true;
+            if (decided_without_loading[part_index])
+                can_match = can_match_without_loading[part_index];
+            else if (load_statistics)
+                can_match = part_can_match(part, parts_estimates[part_index]);
+            /// Release the loaded estimates of the part.
+            parts_estimates[part_index] = {};
 
-        auto estimates = part.data_part->getEstimates(required_columns);
-        try
-        {
-            if (!statistics_pruner.checkPartCanMatch(estimates).can_be_true)
-            {
-                LOG_TRACE(log, "Part {} pruned by statistics", part.data_part->name);
-                continue;
-            }
-        }
-        catch (const Exception &)
-        {
-            tryLogCurrentException(log, fmt::format(
-                "Failed to apply statistics pruning for part {}, skipping statistics pruning for this part",
-                part.data_part->name), LogsLevel::debug);
-        }
-        res_parts.push_back(part);
-    }
+            if (can_match)
+                res_parts.push_back(part);
+        });
+
     if (res_parts.size() < total_parts_before)
     {
         size_t total_granules_after = 0;
