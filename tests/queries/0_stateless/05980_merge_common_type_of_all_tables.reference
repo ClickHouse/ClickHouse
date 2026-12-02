@@ -1,0 +1,19 @@
+mv_t1	1	1
+mv_t2	2	2
+mv_t2	2	2
+mv_t3	3	three
+mv_t1	1	1
+mv_t3	3	three
+id	UInt32
+x	Variant(String, UInt16, UInt64)
+mv_t1	1	1	UInt16
+mv_t2	2	2	UInt64
+mv_t3	3	three	String
+mv_t1	1	1
+mv_t2	2	2
+mv_t3	3	three
+id	UInt32
+x	Variant(Array(String), Array(UInt16), Array(UInt64))
+mv_a1	1	[1]
+mv_a2	2	[2]
+mv_a3	3	['three']

@@ -332,8 +332,11 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
     auto access = query_context->getAccess();
     size_t table_num = 0;
     ColumnsDescription res;
+    /// The types of each column in all source tables. The common type is derived from all of them at once
+    /// (as for `UNION`), so that each table can be cast to it.
+    std::unordered_map<String, DataTypes> source_column_types;
 
-    traverseTablesUntilImpl(query_context, ignore_self, database_name_or_regexp, [&table_num, &access, &res, max_tables_to_look, &query_context, source_metadata](auto && t)
+    traverseTablesUntilImpl(query_context, ignore_self, database_name_or_regexp, [&table_num, &access, &res, &source_column_types, max_tables_to_look, &query_context, source_metadata](auto && t)
     {
         if (!t)
             return false;
@@ -363,6 +366,7 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
         String prev_column_name;
         for (const ColumnDescription & column : structure)
         {
+            source_column_types[column.name].push_back(column.type);
             if (!res.has(column.name))
             {
                 res.add(column, prev_column_name);
@@ -371,7 +375,6 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
             {
                 res.modify(column.name, [&column](ColumnDescription & what)
                 {
-                    what.type = getLeastSupertypeOrVariant(DataTypes{what.type, column.type});
                     if (what.default_desc != column.default_desc)
                         what.default_desc = {};
                 });
@@ -382,6 +385,12 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
         ++table_num;
         return table_num >= max_tables_to_look;
     });
+
+    for (const auto & [name, types] : source_column_types)
+    {
+        if (types.size() > 1)
+            res.modify(name, [&types](ColumnDescription & what) { what.type = getLeastSupertypeOrVariant(types); });
+    }
 
     return res;
 }
