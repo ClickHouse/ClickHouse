@@ -572,6 +572,38 @@ void MySQLReplicationHandler::createNestedTable(const String & nested_name, cons
             }
         }
         applyTableOverrideToCreateQuery(*table_override, create.get());
+
+        /// `ReplacingMergeTree` keeps one row for a value of the sorting key, and a row of the table is a row of MySQL
+        /// only while the sorting key has the key of the table of MySQL in it.
+        if (table_override->storage && table_override->storage->order_by)
+        {
+            NameSet sorting_columns;
+            auto add_column = [&](const IAST & element)
+            {
+                if (const auto * identifier = element.as<ASTIdentifier>())
+                    sorting_columns.insert(identifier->name());
+            };
+
+            const IAST & sorting_key = *create->storage->order_by;
+            const auto * function = sorting_key.as<ASTFunction>();
+            if (function && function->name == "tuple" && function->arguments)
+            {
+                for (const auto & element : function->arguments->children)
+                    add_column(*element);
+            }
+            else
+            {
+                add_column(sorting_key);
+            }
+
+            for (const auto & key_column : schema.key_columns)
+                if (!sorting_columns.contains(key_column))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "`ORDER BY` of the table override of the table {} does not have the column {} of the key of the table "
+                        "of MySQL ({}): the rows of MySQL with different values of the key would be one row in ClickHouse. "
+                        "`ORDER BY` of an override must have all the columns of the key among its elements",
+                        table, key_column, fmt::join(schema.key_columns, ", "));
+        }
     }
 
     /// The technical columns are not shown by `SELECT *`.

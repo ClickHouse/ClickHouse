@@ -668,6 +668,16 @@ void MySQLReplicationHandler::processQuery(const QueryEvent & event, const Event
     }
     catch (const Exception & e)
     {
+        /// The boundaries of an XA transaction must not be missed: its rows would be taken for the rows
+        /// of a usual transaction, and would be written before the transaction is prepared.
+        std::string_view begin = query;
+        while (!begin.empty() && isWhitespaceASCII(begin.front()))
+            begin.remove_prefix(1);
+        if (begin.size() > 2 && equalsCaseInsensitive(begin.substr(0, 2), "XA") && isWhitespaceASCII(begin[2]))
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                "Cannot interpret a statement about an XA transaction from the binary log of MySQL: {}. The statement: {}",
+                e.message(), query);
+
         /// It is not known what the statement is about. If it has changed a table which is replicated,
         /// this will be found when the rows of the table come in a form which is not expected.
         ++ignored_statements;
@@ -936,21 +946,10 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
                 return database_name;
             };
 
-            if (statement.tables.empty())
-            {
-                /// It is not known which table it is about either.
-                if (normalize_database(event.schema) == our_database)
-                {
-                    ++ignored_statements;
-                    if (ignored_statements <= 10 || ignored_statements % 1000 == 0)
-                        LOG_WARNING(log,
-                            "A statement which changes the rows is in the binary log as a statement, not as the changed rows: "
-                            "its session did not have `binlog_format = ROW`. The changes which it has made are not replicated. "
-                            "The statement: {}", query);
-                }
-                break;
-            }
-
+            /// The tables of the statement: the one whose rows it changes, or, if the statement is not of a form which
+            /// tells it, every table which it names. A name which is written with a name before it (`a.b`) is a table `b`
+            /// of a database `a` (or a column `b` of a table `a`, which is not a table of ours then).
+            size_t stopped_tables = 0;
             for (const auto & changed : statement.tables)
             {
                 if (normalize_database(changed.database.empty() ? event.schema : changed.database) != our_database)
@@ -963,11 +962,32 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
                     || (it->second.status != TableState::Status::Replicating && it->second.status != TableState::Status::Snapshot))
                     continue;
 
+                ++stopped_tables;
+                if (statement.tables_are_candidates)
+                    markTableBroken(table, fmt::format(
+                        "a statement which names the table and changes rows is in the binary log as a statement, not as the changed "
+                        "rows (the session did not have `binlog_format = ROW`): it is not known which of the tables which it names "
+                        "it has changed, and how. The statement: {}", query));
+                else
+                    markTableBroken(table, fmt::format(
+                        "its rows are changed by a statement which is in the binary log as a statement, not as the changed rows "
+                        "(the session did not have `binlog_format = ROW`), so the changes are not known. The statement: {}", query));
+            }
+
+            if (stopped_tables)
+            {
                 ++ignored_statements;
-                markTableBroken(table, fmt::format(
-                    "its rows are changed by a statement which is in the binary log as a statement, not as the changed rows "
-                    "(the session did not have `binlog_format = ROW`), so the changes are not known. The statement: {}", query));
                 updateInfo();
+            }
+            else if (statement.tables_are_candidates && normalize_database(event.schema) == our_database)
+            {
+                /// It names no table which is replicated. It can change the rows by other means (a function).
+                ++ignored_statements;
+                if (ignored_statements <= 10 || ignored_statements % 1000 == 0)
+                    LOG_WARNING(log,
+                        "A statement which changes the rows is in the binary log as a statement, not as the changed rows: "
+                        "its session did not have `binlog_format = ROW`. It does not name a table which is replicated. "
+                        "The statement: {}", query);
             }
             break;
         }

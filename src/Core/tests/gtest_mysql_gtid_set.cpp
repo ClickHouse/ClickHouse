@@ -118,6 +118,18 @@ TEST(MySQLGTIDSet, BinaryForm)
         EXPECT_EQ(GTIDSet::decode(set.encode()), set) << text;
     }
 
+    /// A tag is in lower case, also when it is read from the binary form.
+    {
+        const GTIDSet set = GTIDSet::parse(String(uuid1) + ":domain_1:1-3");
+        String encoded = set.encode();
+        const size_t tag_position = encoded.find("domain_1");
+        ASSERT_NE(tag_position, String::npos);
+        encoded[tag_position] = 'D';
+        const GTIDSet decoded = GTIDSet::decode(encoded);
+        EXPECT_EQ(decoded, set);
+        EXPECT_TRUE(decoded.contains(makeGTID(uuid1, 2, "domain_1")));
+    }
+
     /// A set without tags is written in the format which all the versions understand:
     /// the number of the sources, then for a source its UUID, the number of the intervals and the intervals.
     const String encoded = GTIDSet::parse(String(uuid1) + ":1-5").encode();

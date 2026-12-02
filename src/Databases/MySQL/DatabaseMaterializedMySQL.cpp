@@ -690,7 +690,7 @@ The changes of a transaction of MySQL are applied when the transaction is commit
 
 The XA transactions are supported: the changes are applied when the transaction is committed. An XA transaction is kept in memory as a whole until it is committed or rolled back.
 
-The statements which change the data and are written to the binary log as statements (when a session has changed its `binlog_format`) cannot be replicated: the binary log does not have the rows which they have changed. If such a statement names the table which it changes (`INSERT`, `REPLACE`, `UPDATE` and `DELETE` of one table, `LOAD DATA`), the replication of that table stops, as for any change which cannot be applied, and `SYSTEM RESTART REPLICA` reads the table again. The other statements of this kind are only counted, together with the former, in the `ignored_statements` column of the `system.materialized_mysql_databases` table.
+The statements which change the data and are written to the binary log as statements (when a session has changed its `binlog_format`) cannot be replicated: the binary log does not have the rows which they have changed. If such a statement has one table which it changes (`INSERT`, `REPLACE`, `UPDATE` and `DELETE` of one table, `LOAD DATA`), the replication of that table stops, as for any change which cannot be applied, and `SYSTEM RESTART REPLICA` reads the table again. For a statement of another form (with several tables, with a common table expression) it is not known which tables it has changed, so the replication of every replicated table which the statement names stops. The statements are counted in the `ignored_statements` column of the `system.materialized_mysql_databases` table, also the ones which name no replicated table (they can still change rows, by a stored function).
 
 ## Settings {#settings}
 
@@ -765,7 +765,9 @@ TABLE OVERRIDE events (
 );
 ```
 
-If `ORDER BY` or `PARTITION BY` of an override depends on the columns which are not in the primary key of the MySQL table, an `UPDATE` which changes such a column writes the old row as deleted, as for a change of the primary key.
+`ORDER BY` of an override must have all the columns of the key of the MySQL table among its elements (it can have other columns and expressions too): a table keeps one row for a value of its sorting key, so without the key different rows of MySQL would be one row. A table whose override does not have them is not replicated. If `ORDER BY` or `PARTITION BY` of an override depends on the columns which are not in the primary key of the MySQL table, an `UPDATE` which changes such a column writes the old row as deleted, as for a change of the primary key.
+
+`TTL` (of an override, or set later with `ALTER TABLE ... MODIFY TTL`) is a rule of ClickHouse about how long the rows are kept here. A `TTL` which deletes rows makes the table have less rows than the table of MySQL has: this is what such a rule is for (to keep only the recent rows in ClickHouse), and it is the only case in which a table which is replicated does not have a row which MySQL has.
 
 ## Connection and failures {#failures}
 

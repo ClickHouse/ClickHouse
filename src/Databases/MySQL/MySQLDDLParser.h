@@ -184,6 +184,10 @@ struct Statement
     /// `DropTable`, `ChangeData`
     VectorWithMemoryTracking<TableName> tables;
     bool if_exists = false;
+    /// `ChangeData`: the statement is not of a form with one table whose rows it changes (it has several tables,
+    /// a common table expression before it, and so on). `tables` are all the names of the statement then:
+    /// the tables whose rows it changes are among them.
+    bool tables_are_candidates = false;
 
     /// `RenameTable`: the pairs of the old and the new names, in the order of the statement.
     VectorWithMemoryTracking<std::pair<TableName, TableName>> renames;

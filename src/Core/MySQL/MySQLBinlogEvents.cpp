@@ -6,6 +6,7 @@
 #include <Common/Hex.h>
 #include <base/scope_guard.h>
 #include <Common/StringUtils.h>
+#include <Poco/String.h>
 
 #include <zlib.h>
 #include <zstd.h>
@@ -696,7 +697,8 @@ GTIDEvent EventParser::parseGTIDTagged(std::string_view body) const
             const UInt64 length = in.readSerializedUInt();
             if (length > 32)
                 throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Too long tag ({} bytes) in a GTID_TAGGED_LOG_EVENT", length);
-            gtid.source.tag = String(in.readBytes(length));
+            /// A tag is in lower case everywhere here, as the server keeps it.
+            gtid.source.tag = Poco::toLower(String(in.readBytes(length)));
             break;
         }
         else

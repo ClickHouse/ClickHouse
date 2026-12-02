@@ -301,7 +301,7 @@ GTIDSet GTIDSet::decode(std::string_view data)
             const UInt64 tag_length = in.readSerializedUInt();
             if (tag_length > max_tag_length)
                 throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Too long tag ({} bytes) in a GTID set", tag_length);
-            source.tag = String(in.readBytes(tag_length));
+            source.tag = Poco::toLower(String(in.readBytes(tag_length)));
         }
 
         const UInt64 intervals = in.readUInt64();

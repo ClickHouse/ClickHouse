@@ -40,6 +40,9 @@ struct Token
     Type type = Type::End;
     /// The value of an identifier or of a string literal without the quotes and the escapes; the text of the others.
     String value;
+    /// A string with a character set before it (`_latin1'text'`): its bytes are of that character set, so it is not
+    /// the text which `value` has.
+    bool has_charset_introducer = false;
 };
 
 bool isIdentifierChar(char c)
@@ -102,6 +105,21 @@ VectorWithMemoryTracking<Token> tokenize(std::string_view query, UInt64 sql_mode
     VectorWithMemoryTracking<Token> tokens;
     const char * pos = query.data();
     const char * end = pos + query.size();
+    /// The strings which follow each other are one string: `'ab' 'cd'` is `'abcd'`.
+    bool next_string_has_introducer = false;
+    auto push_string = [&](String value, bool has_introducer)
+    {
+        if (!tokens.empty() && tokens.back().type == Token::Type::String)
+        {
+            tokens.back().value += value;
+            tokens.back().has_charset_introducer |= has_introducer;
+        }
+        else
+        {
+            tokens.push_back({Token::Type::String, std::move(value), has_introducer});
+        }
+    };
+
     /// Inside of a comment whose content is executed: `/*! ... */`, `/*!50100 ... */` (with the version of the server
     /// since which it is executed), and `/*M! ... */` and `/*M!100100 ... */`, which is a comment for MySQL and
     /// is executed by MariaDB.
@@ -188,7 +206,8 @@ VectorWithMemoryTracking<Token> tokenize(std::string_view query, UInt64 sql_mode
         if (c == '\'' || c == '"')
         {
             ++pos;
-            tokens.push_back({Token::Type::String, readQuoted(pos, end, c, backslash_escapes)});
+            push_string(readQuoted(pos, end, c, backslash_escapes), next_string_has_introducer);
+            next_string_has_introducer = false;
             continue;
         }
 
@@ -231,7 +250,7 @@ VectorWithMemoryTracking<Token> tokenize(std::string_view query, UInt64 sql_mode
                     }
                     else
                     {
-                        tokens.push_back({Token::Type::String, std::move(value)});
+                        push_string(std::move(value), word.front() == '_');
                     }
                     continue;
                 }
@@ -246,7 +265,10 @@ VectorWithMemoryTracking<Token> tokenize(std::string_view query, UInt64 sql_mode
                 while (next < end && isWhitespaceASCII(*next))
                     ++next;
                 if (next < end && *next == '\'')
+                {
+                    next_string_has_introducer = true;
                     continue;
+                }
             }
 
             const bool all_digits = std::ranges::all_of(word, isNumericASCII);
@@ -307,6 +329,27 @@ public:
         if (pos < tokens.size())
             ++pos;
         return res;
+    }
+
+    /// All the names of the statement, each with the name before it if they are written with a dot between them
+    /// (`db.t`, and also `t.column`).
+    [[nodiscard]] VectorWithMemoryTracking<TableName> getNames() const
+    {
+        auto is_name = [](const Token & token) { return token.type == Token::Type::Word || token.type == Token::Type::QuotedIdentifier; };
+
+        VectorWithMemoryTracking<TableName> names;
+        for (size_t i = 0; i < tokens.size(); ++i)
+        {
+            if (!is_name(tokens[i]))
+                continue;
+
+            TableName name;
+            name.table = tokens[i].value;
+            if (i >= 2 && tokens[i - 1].type == Token::Type::Symbol && tokens[i - 1].value == "." && is_name(tokens[i - 2]))
+                name.database = tokens[i - 2].value;
+            names.push_back(std::move(name));
+        }
+        return names;
     }
 
     [[nodiscard]] bool isWord(std::string_view keyword, size_t offset = 0) const
@@ -445,14 +488,16 @@ String normalizeCharset(String charset)
 
 UInt32 parseUInt32(const Token & token, std::string_view what)
 {
-    if (token.type != Token::Type::Number || token.value.empty() || token.value.size() > 9
+    if (token.type != Token::Type::Number || token.value.empty() || token.value.size() > 10
         || !std::ranges::all_of(token.value, isNumericASCII))
         throw Exception(ErrorCodes::MYSQL_SYNTAX_ERROR, "Expected {} instead of '{}'", what, token.value);
 
-    UInt32 res = 0;
+    UInt64 res = 0;
     for (char c : token.value)
-        res = res * 10 + (c - '0');
-    return res;
+        res = res * 10 + static_cast<UInt64>(c - '0');
+    if (res > std::numeric_limits<UInt32>::max())
+        throw Exception(ErrorCodes::MYSQL_SYNTAX_ERROR, "Expected {} instead of '{}'", what, token.value);
+    return static_cast<UInt32>(res);
 }
 
 /// Reads the optional parameters of a type: up to two numbers in parentheses.
@@ -579,6 +624,9 @@ Strings parseValueList(TokenStream & tokens)
         const Token & token = tokens.next();
         if (token.type != Token::Type::String)
             throw Exception(ErrorCodes::MYSQL_SYNTAX_ERROR, "Expected a string in the list of the values of an ENUM or SET type");
+        if (token.has_charset_introducer)
+            throw Exception(ErrorCodes::MYSQL_SYNTAX_ERROR,
+                "A value of an ENUM or SET type is a string with a character set before it: what its text is, is not known here");
         values.push_back(token.value);
         if (tokens.acceptSymbol(','))
             continue;
@@ -885,9 +933,17 @@ ColumnDefaultValue parseDefaultValue(TokenStream & tokens)
     switch (token.type)
     {
         case Token::Type::String:
-            res.kind = ColumnDefaultValue::Kind::Literal;
-            res.value = token.value;
-            res.is_string = true;
+            if (token.has_charset_introducer)
+            {
+                /// The bytes of the string are of another character set than the text of the statement.
+                res.kind = ColumnDefaultValue::Kind::Expression;
+            }
+            else
+            {
+                res.kind = ColumnDefaultValue::Kind::Literal;
+                res.value = token.value;
+                res.is_string = true;
+            }
             break;
         case Token::Type::Number:
             /// A hexadecimal number is a string of bytes or a number depending on the context: leave it to MySQL.
@@ -946,6 +1002,7 @@ ParsedColumn parseColumnDefinition(TokenStream & tokens, String name, bool in_al
     {
         res.definition.nullable = false;
         res.unique = true;
+        res.column_default.is_auto_increment = true;
     }
 
     while (!tokens.eof() && !tokens.isSymbol(',') && !tokens.isSymbol(')'))
@@ -1017,11 +1074,12 @@ ParsedColumn parseColumnDefinition(TokenStream & tokens, String name, bool in_al
         }
         else if (tokens.accept("SERIAL"))
         {
-            /// `SERIAL DEFAULT VALUE`
+            /// `SERIAL DEFAULT VALUE` is `NOT NULL AUTO_INCREMENT UNIQUE`.
             tokens.accept("DEFAULT");
             tokens.accept("VALUE");
             res.definition.nullable = false;
             res.unique = true;
+            res.column_default.is_auto_increment = true;
         }
         else if (tokens.accept("REFERENCES"))
         {
@@ -2113,8 +2171,10 @@ Statement parseStatement(std::string_view query, UInt64 sql_mode, const Statemen
         res.kind = Statement::Kind::TruncateTable;
     }
     else if (tokens.isWord("INSERT") || tokens.isWord("UPDATE") || tokens.isWord("DELETE") || tokens.isWord("REPLACE")
-        || tokens.isWord("LOAD"))
+        || tokens.isWord("LOAD") || tokens.isWord("WITH"))
     {
+        /// A statement which begins with `WITH` is an `UPDATE` or a `DELETE` with a common table expression:
+        /// a query which reads is not written to the binary log.
         res.kind = Statement::Kind::ChangeData;
         try
         {
@@ -2124,6 +2184,14 @@ Statement parseStatement(std::string_view query, UInt64 sql_mode, const Statemen
         {
             /// The statement is not one which names its table in a way which is understood here.
             res.tables.clear();
+        }
+
+        /// The forms with several tables, with a common table expression, with the table after `DELETE`:
+        /// it is not told here which tables are changed. They are among the names of the statement.
+        if (res.tables.empty())
+        {
+            res.tables = tokens.getNames();
+            res.tables_are_candidates = true;
         }
     }
 

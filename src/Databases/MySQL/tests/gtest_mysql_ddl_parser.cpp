@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include <Databases/MySQL/MySQLDDLParser.h>
 #include <Common/Exception.h>
 
@@ -84,6 +86,10 @@ TEST(MySQLDDLParser, TransactionControl)
     /// The identifier as the user writes it is the same transaction.
     EXPECT_EQ(parseStatement("XA ROLLBACK 'ab', 'c'").xid, "X'6162',X'63',1");
     EXPECT_EQ(parseStatement("XA ROLLBACK 'ab'").xid, "X'6162',X'',1");
+    /// The format is any number of 32 bits.
+    EXPECT_EQ(parseStatement("XA START 'x','',1234567890").xid, "X'78',X'',1234567890");
+    EXPECT_EQ(parseStatement("XA START 'x','',4294967295").xid, "X'78',X'',4294967295");
+    EXPECT_THROW(parseStatement("XA START 'x','',4294967296"), Exception);
     EXPECT_TRUE(parseStatement("XA COMMIT 'ab' ONE PHASE").xa_one_phase);
     EXPECT_FALSE(parseStatement("XA COMMIT 'ab'").xa_one_phase);
 }
@@ -145,12 +151,19 @@ TEST(MySQLDDLParser, ChangedTable)
     {
         const auto statement = parseStatement(query);
         EXPECT_EQ(statement.kind, Kind::ChangeData) << query;
+        EXPECT_FALSE(statement.tables_are_candidates) << query;
         ASSERT_EQ(statement.tables.size(), 1) << query;
         EXPECT_EQ(statement.tables[0].database, "db") << query;
         EXPECT_EQ(statement.tables[0].table, "t") << query;
     }
 
-    /// The statements with several tables: it is not told here which of them are changed.
+    auto has_name = [](const Statement & statement, const char * database, const char * table)
+    {
+        return std::ranges::any_of(statement.tables, [&](const TableName & name) { return name.database == database && name.table == table; });
+    };
+
+    /// The statements with several tables: it is not told here which of them are changed. All the names
+    /// of the statement are given: the tables are among them.
     for (const char * query : {
         "UPDATE t1, t2 SET t1.a = t2.a WHERE t1.id = t2.id",
         "UPDATE t1 JOIN t2 ON t1.id = t2.id SET t1.a = t2.a",
@@ -160,12 +173,53 @@ TEST(MySQLDDLParser, ChangedTable)
         "DELETE t1 FROM t1 JOIN t2 ON t1.id = t2.id",
         "DELETE FROM t1, t2 USING t1 JOIN t2 ON t1.id = t2.id",
         "DELETE FROM t1 USING t1 JOIN t2 ON t1.id = t2.id",
-        "LOAD INDEX INTO CACHE t"})
+        "WITH x AS (SELECT 20 AS n) UPDATE t1 SET v = (SELECT n FROM x JOIN t2) WHERE id = 1"})
     {
         const auto statement = parseStatement(query);
         EXPECT_EQ(statement.kind, Kind::ChangeData) << query;
-        EXPECT_TRUE(statement.tables.empty()) << query;
+        EXPECT_TRUE(statement.tables_are_candidates) << query;
+        EXPECT_TRUE(has_name(statement, "", "t1")) << query;
+        EXPECT_TRUE(has_name(statement, "", "t2")) << query;
     }
+
+    /// The names with the names of the databases.
+    {
+        const auto statement = parseStatement("DELETE x FROM db.t AS x JOIN `other db`.`t 2` y ON x.id = y.id WHERE x.id = 1");
+        EXPECT_EQ(statement.kind, Kind::ChangeData);
+        EXPECT_TRUE(statement.tables_are_candidates);
+        EXPECT_TRUE(has_name(statement, "db", "t"));
+        EXPECT_TRUE(has_name(statement, "other db", "t 2"));
+        EXPECT_FALSE(has_name(statement, "", "t"));
+    }
+    EXPECT_TRUE(parseStatement("LOAD INDEX INTO CACHE t").tables_are_candidates);
+}
+
+TEST(MySQLDDLParser, Strings)
+{
+    /// The default value of the column which the statement adds.
+    auto get_default = [](const char * query)
+    {
+        const auto statement = parseStatement(query);
+        const auto action = std::ranges::find_if(statement.actions, [](const AlterAction & candidate) { return candidate.kind == AlterAction::Kind::AddColumn; });
+        EXPECT_NE(action, statement.actions.end()) << query;
+        return action == statement.actions.end() ? ColumnDefaultValue() : action->column_default;
+    };
+
+    /// The strings which follow each other are one string.
+    EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT 'ab' 'cd'").value, "abcd");
+    EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT 'ab'\n  \"cd\" /* a comment */ 'ef' COMMENT 'x'").value, "abcdef");
+    EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT N'ab'").kind, ColumnDefaultValue::Kind::Literal);
+
+    /// The bytes of a string with a character set before it are of that character set: its text is not known here.
+    EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT _latin1'ab'").kind, ColumnDefaultValue::Kind::Expression);
+    EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT _utf8mb4 'ab'").kind, ColumnDefaultValue::Kind::Expression);
+    EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT 'ab' _latin1'cd'").kind, ColumnDefaultValue::Kind::Expression);
+    EXPECT_FALSE(parseStatement("CREATE TABLE t (e ENUM(_latin1'a', 'b'))").parse_error.empty());
+
+    /// `SERIAL` is `AUTO_INCREMENT`.
+    EXPECT_TRUE(get_default("ALTER TABLE t ADD seq SERIAL").is_auto_increment);
+    EXPECT_TRUE(get_default("ALTER TABLE t ADD seq INT NOT NULL SERIAL DEFAULT VALUE").is_auto_increment);
+    EXPECT_FALSE(get_default("ALTER TABLE t ADD seq BIGINT UNSIGNED NOT NULL UNIQUE").is_auto_increment);
 }
 
 TEST(MySQLDDLParser, ExecutableComments)
