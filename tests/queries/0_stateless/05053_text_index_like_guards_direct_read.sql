@@ -9,6 +9,8 @@ SET use_skip_indexes_on_data_read = 0;
 SET query_plan_direct_read_from_text_index = 1;
 -- Allow the short needles below into the dictionary scan (default minimum length is 4).
 SET text_index_like_min_pattern_length = 2;
+-- Disable force_primary_key_reverse_order: the posting blocks of a token follow the physical row order, which the expected counts assume ascending.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_text_index_like_direct;
 
