@@ -350,6 +350,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/mutation-unfinished-inactive-replicas",
+      "title": "エラー 341 UNFINISHED：一部のレプリカが非アクティブなためミューテーションが完了しません",
+      "description": "レプリカが稼働していない場合に同期実行の ALTER TABLE ... UPDATE または DELETE がエラー 341 UNFINISHED で終了する理由と、mutations_sync = 3 でアクティブなレプリカの完了のみを待つ方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/execute-system-queries-in-cloud",
       "title": "ClickHouse CloudのすべてのノードでSYSTEMステートメントを実行する",
       "description": "`ON CLUSTER`および`clusterAllReplicas`を使用して、ClickHouse CloudサービスのすべてのノードでSYSTEMステートメントとクエリを実行する方法。",
@@ -504,6 +516,18 @@ export const kbIndex = {
       "tags": [
         "Settings",
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/stop-running-optimize-final",
+      "title": "実行中の OPTIMIZE FINAL を停止するにはどうすればよいですか？",
+      "description": "OPTIMIZE TABLE ... FINAL によって開始されたマージを SYSTEM STOP MERGES で中止する方法、クエリをキャンセルしてもマージが停止しない理由、およびレプリケートテーブルでの動作の違いを説明します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Server Admin"
       ]
     },
     {
@@ -694,6 +718,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/find-failed-merges-and-mutations",
+      "title": "失敗したマージとミューテーションを確認する方法",
+      "description": "バックグラウンドマージおよびミューテーションは system.query_log に記録されません。失敗の詳細は system.part_log、system.text_log、system.mutations、system.replication_queue で確認してください。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "サポート用HARファイルの生成方法",
       "description": "HAR（HTTPアーカイブ）ファイルはブラウザのネットワークアクティビティをキャプチャします。ページの読み込みが遅い、リクエストが失敗する、その他のネットワーク問題の診断にサポートチームが役立てることができます。",
@@ -880,6 +916,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/too-many-mutations-error",
+      "title": "TOO_MANY_MUTATIONS エラーの解決方法",
+      "description": "未完了のミューテーションのキューがいっぱいになると、テーブルは TOO_MANY_MUTATIONS エラーで新しいミューテーションを拒否します。キューをブロックしているミューテーションを見つけて強制終了し、そのスキーマ変更を元に戻してください。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "ストレージ障害後にレプリカを復元する方法",
       "description": "この記事では、ClickHouse の atomic データベースでレプリケートテーブルを使用していて、いずれかのレプリカのディスクやストレージが失われたり破損したりした場合に、データを復旧する方法を説明します。",
@@ -897,6 +945,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/throttle-replica-recovery",
+      "title": "レプリカの復旧速度を制限する方法",
+      "description": "復旧中のレプリカは、帯域幅の制限なしで他のレプリカからすべてのパーツをダウンロードします。ネットワーク速度と並列取得処理数を制限する設定について説明します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Deployments and Scaling",
+        "Server Admin",
+        "Settings"
       ]
     },
     {
@@ -1191,6 +1251,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/s3-part-number-exceeded-during-merge",
+      "title": "マージまたは OPTIMIZE FINAL 中に発生する「S3 への書き込み中にパーツ番号が 10000 を超えました」の解決方法",
+      "description": "S3 ディスク上のマージまたは OPTIMIZE FINAL が INVALID_CONFIG_PARAMETER「パーツ番号が上限を超えました」で失敗する理由、ファイル単位のサイズ上限、およびその上限内に収める方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "title": "「テーブルまたはパーティションが削除されませんでした：サイズが max_[table/partition]_size_to_drop を超えています」の解決方法",
+      "description": "ClickHouse がエラー 359 で大きな MergeTreeテーブルまたはパーティションの削除や切り詰めを拒否する理由と、単一のクエリに対して、サーバー全体に対して、またはフラグファイルを使用して制限を解除する方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Settings"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "ClickHouse の SSL 証明書検証エラーを解決する",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1219,6 +1303,18 @@ export const kbIndex = {
       "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "title": "パーティション数が多すぎることによる TOO_MANY_PARTS（エラー 252）の解決方法",
+      "description": "エラー 252 TOO_MANY_PARTS の各メッセージの違いを把握し、マージの遅延ではなくパーティションキーに起因する2つのメッセージを見分けて、パーティションキーを修正してください。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Data Modelling"
       ]
     },
     {
@@ -1357,6 +1453,30 @@ export const kbIndex = {
       "category": "Data management",
       "tags": [
         "Core Data Concepts"
+      ]
+    },
+    {
+      "id": "troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "title": "ALTER で Enum の値を変更した後に発生する「enum に予期しない値があります（UNKNOWN_ELEMENT_OF_ENUM）」",
+      "description": "ALTERで既存の値に対応する数値を変更した後、Enumカラムの読み取りがエラー691で失敗する理由と、データを再び読み取れるようにする方法、安全に番号を変更する方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/unload-primary-key-of-unused-tables",
+      "title": "未使用のテーブルがメモリに保持する主キー：対象のテーブルを特定してアンロードする方法",
+      "description": "クエリされていないにもかかわらずプライマリインデックスをメモリに保持しているテーブルを特定し、SYSTEM UNLOAD PRIMARY KEYでメモリを解放して、その状態を維持する方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "System Tables"
       ]
     },
     {
@@ -1540,6 +1660,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
+      "title": "行を削除して再挿入したのに、行が見つからないのはなぜですか？",
+      "description": "以前と同じブロックを挿入するINSERTは、その間に行が削除されていても、挿入の重複排除によってスキップされます。その確認方法と、データを再挿入する方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "Settings"
+      ]
+    },
+    {
       "id": "data-management/dictionaries-consistent-state",
       "title": "Why can't I see my data in a dictionary in ClickHouse Cloud?",
       "description": "There is an issue where data in dictionaries may not be visible immediately after creation.",
@@ -1659,6 +1791,18 @@ export const kbIndex = {
       "href": "/ja/resources/support-center/knowledge-base/general-faqs/mapreduce",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "troubleshooting/patch-parts-not-applied-by-merges",
+      "title": "マージが実行されているのに論理更新のパッチパーツが何日も残る理由",
+      "description": "論理更新のパッチパートは、同じパーティション内のすべてのデータパーツが書き換えられて初めて削除されます。パッチを保持しているパーツを特定する方法と、パッチを適用する方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Performance and Optimizations"
+      ]
     }
   ]
 };

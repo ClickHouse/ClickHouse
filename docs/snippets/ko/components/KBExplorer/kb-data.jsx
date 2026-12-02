@@ -350,6 +350,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/mutation-unfinished-inactive-replicas",
+      "title": "오류 341 UNFINISHED: 일부 레플리카(replica)가 비활성 상태여서 뮤테이션(mutation)이 완료되지 않았습니다",
+      "description": "레플리카가 실행 중이 아닐 때 동기식 ALTER TABLE ... UPDATE 또는 DELETE가 오류 341 UNFINISHED로 종료되는 이유와 mutations_sync = 3을 사용하여 활성 레플리카만 기다리는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/execute-system-queries-in-cloud",
       "title": "ClickHouse Cloud의 모든 노드에서 SYSTEM 문 실행",
       "description": "ClickHouse Cloud 서비스의 모든 노드에서 SYSTEM 문과 쿼리를 실행하기 위해 `ON CLUSTER` 및 `clusterAllReplicas`를 사용하는 방법을 알아보세요.",
@@ -504,6 +516,18 @@ export const kbIndex = {
       "tags": [
         "Settings",
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/stop-running-optimize-final",
+      "title": "실행 중인 OPTIMIZE FINAL을 중지하려면 어떻게 해야 합니까?",
+      "description": "OPTIMIZE TABLE ... FINAL로 시작된 머지(merge)를 SYSTEM STOP MERGES로 중단하는 방법, 쿼리(query)를 취소해도 머지가 중지되지 않는 이유, 복제된 테이블(replicated tables)에서의 차이점을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Server Admin"
       ]
     },
     {
@@ -694,6 +718,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/find-failed-merges-and-mutations",
+      "title": "실패한 병합 및 뮤테이션(merges and mutations)을 찾는 방법",
+      "description": "백그라운드 병합 및 뮤테이션(background merges and mutations)은 system.query_log에 기록되지 않습니다. system.part_log, system.text_log, system.mutations 및 system.replication_queue에서 실패 내역을 확인하십시오.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "지원을 위한 HAR 파일 생성 방법",
       "description": "HAR(HTTP Archive) 파일은 브라우저의 네트워크 활동을 캡처합니다. 지원 팀이 느린 페이지 로드, 실패한 요청 또는 기타 네트워크 문제를 진단하는 데 도움이 될 수 있습니다.",
@@ -880,6 +916,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/too-many-mutations-error",
+      "title": "TOO_MANY_MUTATIONS 오류 해결 방법",
+      "description": "미완료 뮤테이션(unfinished mutations) 큐(queue)가 가득 차면 테이블(table)은 TOO_MANY_MUTATIONS 오류를 반환하며 새 뮤테이션을 거부합니다. 큐의 처리를 막고 있는 뮤테이션을 찾아 강제 종료하고 해당 스키마 변경(Schema Change)을 되돌리십시오.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "스토리지 장애 후 복제본을 복원하는 방법",
       "description": "이 문서에서는 ClickHouse의 atomic 데이터베이스에서 복제된 테이블(replicated tables)을 사용할 때, 레플리카 중 하나의 디스크나 저장소가 손실되거나 손상된 경우 데이터를 복구하는 방법을 설명합니다.",
@@ -897,6 +945,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/throttle-replica-recovery",
+      "title": "레플리카 복구 속도를 제한하는 방법",
+      "description": "복구 중인 레플리카는 대역폭 제한 없이 다른 레플리카에서 모든 파트(parts)를 다운로드합니다. 네트워크 속도와 병렬 페치 수를 제한하는 설정을 알아보십시오.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Deployments and Scaling",
+        "Server Admin",
+        "Settings"
       ]
     },
     {
@@ -1191,6 +1251,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/s3-part-number-exceeded-during-merge",
+      "title": "머지 또는 OPTIMIZE FINAL 중 발생하는 \"S3에 쓰는 동안 파트 수가 10000을 초과했습니다\" 오류 해결 방법",
+      "description": "S3 디스크에서 머지 또는 OPTIMIZE FINAL이 INVALID_CONFIG_PARAMETER \"파트 수가 초과되었습니다\" 오류로 실패하는 이유와 단일 파일의 크기 제한, 파일 크기를 제한 미만으로 줄이는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "title": "\"테이블 또는 파티션이 삭제되지 않았습니다: 크기가 max_[table/partition]_size_to_drop보다 큽니다\" 오류 해결 방법",
+      "description": "ClickHouse가 오류 359를 반환하며 대용량 MergeTree 테이블(MergeTree table) 또는 파티션(partition)의 삭제나 데이터 비우기를 거부하는 이유와 단일 쿼리 또는 서버 전체에 대해 제한을 해제하거나 플래그 파일로 제한을 해제하는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Settings"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "ClickHouse에서 SSL 인증서 검증 오류 해결하기",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1219,6 +1303,18 @@ export const kbIndex = {
       "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "title": "과도한 파티션 수로 인한 TOO_MANY_PARTS(오류 252) 해결 방법",
+      "description": "오류 252 TOO_MANY_PARTS의 메시지를 구분하고, 머지 속도가 느려서가 아니라 파티션 키(partition key) 때문에 발생하는 두 가지 메시지를 식별하여 파티션 키를 수정하십시오.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Data Modelling"
       ]
     },
     {
@@ -1357,6 +1453,30 @@ export const kbIndex = {
       "category": "Data management",
       "tags": [
         "Core Data Concepts"
+      ]
+    },
+    {
+      "id": "troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "title": "ALTER로 Enum 값을 변경한 후 enum에서 예기치 않은 값 발생(UNKNOWN_ELEMENT_OF_ENUM)",
+      "description": "ALTER로 기존 값의 번호를 변경한 후 Enum 컬럼(column)을 읽을 때 오류 691이 발생하는 이유와 데이터를 다시 읽을 수 있도록 복구하는 방법, 안전하게 번호를 변경하는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/unload-primary-key-of-unused-tables",
+      "title": "사용하지 않는 테이블(tables)도 프라이머리 키(primary key)를 메모리에 유지합니다: 해당 테이블을 찾아 로드를 해제하는 방법",
+      "description": "아무도 쿼리하지 않지만 여전히 프라이머리 인덱스(primary index)를 메모리에 유지하는 테이블(tables)을 찾아 SYSTEM UNLOAD PRIMARY KEY로 메모리를 해제하고, 해제된 상태를 유지하는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "System Tables"
       ]
     },
     {
@@ -1540,6 +1660,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
+      "title": "행(rows)을 삭제한 뒤 다시 삽입했는데 왜 누락됩니까?",
+      "description": "이전에 삽입한 블록(block)과 동일한 블록을 삽입하는 INSERT는 그사이에 해당 행(rows)을 삭제했더라도 삽입 중복 제거(insert deduplication)로 인해 실행되지 않습니다. 이를 확인하고 데이터를 다시 삽입하는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "Settings"
+      ]
+    },
+    {
       "id": "data-management/dictionaries-consistent-state",
       "title": "ClickHouse Cloud의 딕셔너리에서 데이터가 보이지 않는 이유는 무엇입니까?",
       "description": "딕셔너리 생성 직후 데이터가 즉시 표시되지 않는 문제가 있습니다.",
@@ -1659,6 +1791,18 @@ export const kbIndex = {
       "href": "/ko/resources/support-center/knowledge-base/general-faqs/mapreduce",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "troubleshooting/patch-parts-not-applied-by-merges",
+      "title": "머지가 실행 중인데도 경량 업데이트(lightweight updates)의 패치 파트가 며칠 동안 남아 있는 이유",
+      "description": "경량 UPDATE의 패치 파트(patch part)는 해당 파티션(partition)의 모든 데이터 파트(data part)가 재작성된 후에만 제거됩니다. 패치가 남아 있는 파트를 찾고 패치를 적용하는 방법을 알아보십시오.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Performance and Optimizations"
+      ]
     }
   ]
 };

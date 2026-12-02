@@ -350,6 +350,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/mutation-unfinished-inactive-replicas",
+      "title": "Error 341 UNFINISHED: la mutación no ha finalizado porque algunas réplicas están inactivas",
+      "description": "Por qué una operación síncrona ALTER TABLE ... UPDATE o DELETE termina con el error 341 UNFINISHED cuando una réplica no está en ejecución y cómo esperar solo a las réplicas activas con mutations_sync = 3.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/execute-system-queries-in-cloud",
       "title": "Ejecutar sentencias SYSTEM en todos los nodos de ClickHouse Cloud",
       "description": "Aprenda a usar `ON CLUSTER` y `clusterAllReplicas` para ejecutar sentencias y consultas SYSTEM en todos los nodos de un servicio de ClickHouse Cloud.",
@@ -504,6 +516,18 @@ export const kbIndex = {
       "tags": [
         "Settings",
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/stop-running-optimize-final",
+      "title": "¿Cómo detengo un OPTIMIZE FINAL en ejecución?",
+      "description": "Cómo detener la fusión iniciada por OPTIMIZE TABLE ... FINAL con SYSTEM STOP MERGES, por qué cancelar la consulta no detiene la fusión y qué cambia en el caso de las tablas replicadas.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Server Admin"
       ]
     },
     {
@@ -694,6 +718,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/find-failed-merges-and-mutations",
+      "title": "Cómo encontrar fusiones y mutaciones fallidas",
+      "description": "Las fusiones y mutaciones en segundo plano no aparecen en system.query_log. Consulte sus fallos en system.part_log, system.text_log, system.mutations y system.replication_queue.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "Cómo generar un archivo HAR para soporte",
       "description": "Un archivo HAR (HTTP Archive) captura la actividad de red en su navegador. Puede ayudar a nuestro equipo de soporte a diagnosticar cargas de página lentas, solicitudes fallidas u otros problemas de red.",
@@ -880,6 +916,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/too-many-mutations-error",
+      "title": "Cómo resolver el error TOO_MANY_MUTATIONS",
+      "description": "Una table rechaza nuevas mutaciones con el error TOO_MANY_MUTATIONS cuando su cola de mutaciones sin finalizar está llena. Localice la mutación que bloquea la cola, cancélela y revierta el cambio de esquema que haya realizado.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "Cómo restaurar una réplica tras un fallo de almacenamiento",
       "description": "Este artículo explica cómo recuperar datos cuando se utilizan tablas replicadas en bases de datos Atomic de ClickHouse y se pierden o se corrompen los discos o el almacenamiento de una de las réplicas.",
@@ -897,6 +945,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/throttle-replica-recovery",
+      "title": "Cómo limitar la velocidad de recuperación de una réplica",
+      "description": "Una réplica en recuperación descarga todas las partes de otras réplicas sin límite de ancho de banda. Descubra qué ajustes limitan la velocidad de red y el número de operaciones fetch en paralelo.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Deployments and Scaling",
+        "Server Admin",
+        "Settings"
       ]
     },
     {
@@ -1191,6 +1251,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/s3-part-number-exceeded-during-merge",
+      "title": "Cómo resolver el error «El número de partes superó 10000 al escribir en S3» durante fusiones u OPTIMIZE FINAL",
+      "description": "Por qué una fusión u OPTIMIZE FINAL en un disco S3 falla con INVALID_CONFIG_PARAMETER «Se superó el número de partes», cuál es el límite de tamaño de un archivo y cómo mantenerse por debajo de él.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "title": "Cómo resolver el error «No se eliminó la table o partición: el tamaño es mayor que max_[table/partition]_size_to_drop»",
+      "description": "Por qué ClickHouse impide eliminar o truncar una tabla MergeTree o una partición de gran tamaño y devuelve el error 359, y cómo eliminar el límite para una consulta, para el servidor o mediante un archivo indicador.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Settings"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "Resolución del error de verificación de certificados SSL en ClickHouse",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1219,6 +1303,18 @@ export const kbIndex = {
       "category": "Solución de problemas y errores",
       "tags": [
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "title": "Cómo resolver TOO_MANY_PARTS (error 252) causado por un exceso de particiones",
+      "description": "Distinga los mensajes del error 252 TOO_MANY_PARTS, identifique los dos causados por la clave de partición y no por fusiones lentas, y corrija la clave de partición.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Data Modelling"
       ]
     },
     {
@@ -1357,6 +1453,30 @@ export const kbIndex = {
       "category": "Data management",
       "tags": [
         "Core Data Concepts"
+      ]
+    },
+    {
+      "id": "troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "title": "Valor inesperado en enum (UNKNOWN_ELEMENT_OF_ENUM) tras cambiar los valores de Enum con ALTER",
+      "description": "Por qué se produce el error 691 al leer una columna Enum después de que un ALTER haya cambiado el número de un valor existente, cómo recuperar el acceso a los datos y cómo renumerar de forma segura.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/unload-primary-key-of-unused-tables",
+      "title": "Las tablas sin uso mantienen su clave primaria en memoria: cómo encontrarlas y descargarlas",
+      "description": "Encuentre las tablas que nadie consulta pero que aún mantienen su índice primario en memoria, libere esa memoria con SYSTEM UNLOAD PRIMARY KEY y evite que vuelva a ocuparse.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "System Tables"
       ]
     },
     {
@@ -1540,6 +1660,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
+      "title": "¿Por qué faltan filas después de eliminarlas y volver a insertarlas?",
+      "description": "La deduplicación de inserciones omite un INSERT que repite un bloque anterior, incluso si las filas se eliminaron entre ambas inserciones. Cómo confirmarlo y cómo volver a insertar los datos.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "Settings"
+      ]
+    },
+    {
       "id": "data-management/dictionaries-consistent-state",
       "title": "Why can't I see my data in a dictionary in ClickHouse Cloud?",
       "description": "There is an issue where data in dictionaries may not be visible immediately after creation.",
@@ -1659,6 +1791,18 @@ export const kbIndex = {
       "href": "/es/resources/support-center/knowledge-base/general-faqs/mapreduce",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "troubleshooting/patch-parts-not-applied-by-merges",
+      "title": "Por qué las partes de parche de las actualizaciones ligeras permanecen durante días aunque haya fusiones en curso",
+      "description": "Una parte de parche de un UPDATE ligero solo se elimina cuando se han reescrito todas las partes de datos de su partición. Aprenda a encontrar las partes que contienen parches y a aplicar esos parches.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Performance and Optimizations"
+      ]
     }
   ]
 };

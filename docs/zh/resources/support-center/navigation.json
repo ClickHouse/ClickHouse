@@ -1,11 +1,11 @@
 {
   "groups": [
     {
-      "group": "知识库",
+      "group": "Knowledgebase",
       "pages": [
         "zh/resources/support-center/home",
         {
-          "group": "性能与优化",
+          "group": "Performance & optimization",
           "pages": [
             "zh/resources/support-center/knowledge-base/performance-optimization/insert-select-settings-tuning",
             "zh/resources/support-center/knowledge-base/performance-optimization/async-vs-optimize-read-in-order",
@@ -40,7 +40,7 @@
           ]
         },
         {
-          "group": "数据导入与导出",
+          "group": "Data import & export",
           "pages": [
             "zh/resources/support-center/knowledge-base/data-import-export/achieving-atomic-inserts",
             "zh/resources/support-center/knowledge-base/data-import-export/cannot-append-data-to-parquet-format",
@@ -60,7 +60,7 @@
           ]
         },
         {
-          "group": "配置与设置",
+          "group": "Configuration & settings",
           "pages": [
             "zh/resources/support-center/knowledge-base/configuration-settings/about-quotas-and-query-complexity",
             "zh/resources/support-center/knowledge-base/configuration-settings/alter-user-settings-exception",
@@ -71,7 +71,7 @@
           ]
         },
         {
-          "group": "集成与客户端库",
+          "group": "Integrations & client libraries",
           "pages": [
             "zh/resources/support-center/knowledge-base/integrations/node-js-example",
             "zh/resources/support-center/knowledge-base/integrations/ODBC-authentication-failed-error-using-PowerBI-CH-connector",
@@ -86,7 +86,7 @@
           ]
         },
         {
-          "group": "故障排查与错误",
+          "group": "Troubleshooting & errors",
           "pages": [
             "zh/resources/support-center/troubleshooting/index",
             "zh/resources/support-center/troubleshooting/troubleshooting",
@@ -99,6 +99,18 @@
             "zh/resources/support-center/knowledge-base/troubleshooting/part-intersects-previous-part",
             "zh/resources/support-center/knowledge-base/troubleshooting/recovering-from-corrupt-keeper-snapshot",
             "zh/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
+            "zh/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+            "zh/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
+            "zh/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
+            "zh/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
+            "zh/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
+            "zh/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
+            "zh/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
+            "zh/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+            "zh/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
+            "zh/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+            "zh/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
+            "zh/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
             "zh/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
             "zh/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
             "zh/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
@@ -115,7 +127,7 @@
           ]
         },
         {
-          "group": "表与模式",
+          "group": "Tables & schema",
           "pages": [
             "zh/resources/support-center/knowledge-base/tables-schema/add-column",
             "zh/resources/support-center/knowledge-base/tables-schema/delete-old-data",
@@ -128,7 +140,7 @@
           ]
         },
         {
-          "group": "查询与 SQL",
+          "group": "Queries & SQL",
           "pages": [
             "zh/resources/support-center/knowledge-base/queries-sql/calculate-pi-using-sql",
             "zh/resources/support-center/knowledge-base/queries-sql/compare-resultsets",
@@ -142,7 +154,7 @@
           ]
         },
         {
-          "group": "物化视图与投影",
+          "group": "Materialized views & projections",
           "pages": [
             "zh/resources/support-center/knowledge-base/materialized-views/are-materialized-views-inserted-asynchronously",
             "zh/resources/support-center/knowledge-base/materialized-views/how-to-display-queries-using-mv",
@@ -152,7 +164,7 @@
           ]
         },
         {
-          "group": "监控与调试",
+          "group": "Monitoring & debugging",
           "pages": [
             "zh/resources/support-center/knowledge-base/monitoring-debugging/check-query-cache-in-use",
             "zh/resources/support-center/knowledge-base/monitoring-debugging/collect-and-draw-traces",
@@ -167,7 +179,7 @@
           ]
         },
         {
-          "group": "安全与访问控制",
+          "group": "Security & access control",
           "pages": [
             "zh/resources/support-center/knowledge-base/security/check-users-roles",
             "zh/resources/support-center/knowledge-base/security/common-rbac-queries",
@@ -184,7 +196,7 @@
           ]
         },
         {
-          "group": "数据管理",
+          "group": "Data management",
           "pages": [
             "zh/resources/support-center/knowledge-base/data-management/backing-up-a-specific-partition",
             "zh/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
@@ -196,7 +208,7 @@
           ]
         },
         {
-          "group": "配置与安装",
+          "group": "Setup & installation",
           "pages": [
             "zh/resources/support-center/knowledge-base/setup-installation/difference-between-official-builds-and-3rd-party",
             "zh/resources/support-center/knowledge-base/setup-installation/enabling-ssl-with-lets-encrypt",
@@ -208,11 +220,11 @@
           ]
         },
         {
-          "group": "常规与常见问题",
+          "group": "General & FAQs",
           "pages": [
             "zh/resources/support-center/knowledge-base/general-faqs/faq-index",
             {
-              "group": "常规",
+              "group": "General",
               "pages": [
                 "zh/resources/support-center/knowledge-base/general-faqs/index",
                 "zh/resources/support-center/knowledge-base/general-faqs/columnar-database",
@@ -235,7 +247,7 @@
               ]
             },
             {
-              "group": "用例",
+              "group": "Use cases",
               "pages": [
                 "zh/resources/support-center/knowledge-base/general-faqs/use-cases-index",
                 "zh/resources/support-center/knowledge-base/general-faqs/key-value",
@@ -245,7 +257,7 @@
               ]
             },
             {
-              "group": "集成",
+              "group": "Integration",
               "pages": [
                 "zh/resources/support-center/knowledge-base/integrations/index",
                 "zh/resources/support-center/knowledge-base/data-import-export/json-import",
@@ -253,7 +265,7 @@
               ]
             },
             {
-              "group": "操作",
+              "group": "Operations",
               "pages": [
                 "zh/resources/support-center/knowledge-base/general-faqs/operations-index",
                 "zh/resources/support-center/knowledge-base/tables-schema/delete-old-data",
@@ -265,7 +277,7 @@
           ]
         },
         {
-          "group": "实用技巧",
+          "group": "Tips & tricks",
           "pages": [
             "zh/resources/support-center/tips-and-tricks/community-wisdom",
             "zh/resources/support-center/tips-and-tricks/cost-optimization",
@@ -279,5 +291,5 @@
       ]
     }
   ],
-  "item": "支持中心"
+  "item": "Support center"
 }

@@ -7,44 +7,44 @@
       "versionId": "9821bf51f8d6a08690786bd667a140da0bdcacbe640c3e8135daa0f370d005b0",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-02T15:31:03.340Z",
+          "updatedAt": "2026-12-02T15:52:42.984Z",
           "fileName": "docs.json",
-          "postProcessHash": "84b821dfd3fa8f9fa34c8ce3299ea1d9a4e68ec755346fa2093b64d10c6aaba8"
+          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
         },
         "fr": {
-          "updatedAt": "2026-12-02T15:31:03.411Z",
+          "updatedAt": "2026-12-02T15:52:43.546Z",
           "fileName": "docs.json",
-          "postProcessHash": "84b821dfd3fa8f9fa34c8ce3299ea1d9a4e68ec755346fa2093b64d10c6aaba8"
+          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
         },
         "zh": {
-          "updatedAt": "2026-12-02T15:31:03.490Z",
+          "updatedAt": "2026-12-02T15:52:43.392Z",
           "fileName": "docs.json",
-          "postProcessHash": "84b821dfd3fa8f9fa34c8ce3299ea1d9a4e68ec755346fa2093b64d10c6aaba8"
+          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-02T15:31:03.574Z",
+          "updatedAt": "2026-12-02T15:52:43.231Z",
           "fileName": "docs.json",
-          "postProcessHash": "84b821dfd3fa8f9fa34c8ce3299ea1d9a4e68ec755346fa2093b64d10c6aaba8"
+          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
         },
         "ru": {
-          "updatedAt": "2026-12-02T15:31:03.694Z",
+          "updatedAt": "2026-12-02T15:52:43.313Z",
           "fileName": "docs.json",
-          "postProcessHash": "84b821dfd3fa8f9fa34c8ce3299ea1d9a4e68ec755346fa2093b64d10c6aaba8"
+          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
         },
         "ko": {
-          "updatedAt": "2026-12-02T15:31:03.779Z",
+          "updatedAt": "2026-12-02T15:52:43.155Z",
           "fileName": "docs.json",
-          "postProcessHash": "84b821dfd3fa8f9fa34c8ce3299ea1d9a4e68ec755346fa2093b64d10c6aaba8"
+          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
         },
         "ar": {
-          "updatedAt": "2026-12-02T15:31:03.861Z",
+          "updatedAt": "2026-12-02T15:52:43.470Z",
           "fileName": "docs.json",
-          "postProcessHash": "84b821dfd3fa8f9fa34c8ce3299ea1d9a4e68ec755346fa2093b64d10c6aaba8"
+          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
         },
         "ja": {
-          "updatedAt": "2026-12-02T15:31:03.942Z",
+          "updatedAt": "2026-12-02T15:52:43.071Z",
           "fileName": "docs.json",
-          "postProcessHash": "84b821dfd3fa8f9fa34c8ce3299ea1d9a4e68ec755346fa2093b64d10c6aaba8"
+          "postProcessHash": "0f152e38685cfe2f976932d696546cbc6a6d067278ab8f666de6d741d87c8174"
         }
       },
       "fileName": "docs.json"
@@ -103005,47 +103005,47 @@
     },
     {
       "fileId": "b749ae4e6faf6838df2b0bba323bc2b926a113c16aa280174a4d057aba9d3a62",
-      "versionId": "c3ddc73fa4734d9484ec0e2754ecff17c9788d17796dd9023d47d645fe806ffc",
+      "versionId": "5dec75398aff8093f07ba3d5cef7bfceb343806a79b391e8e7b0f08edb53fe77",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-12-02T12:47:51.777Z",
-          "fileName": "snippets/ja/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "6aa0c164d3aa866c9f06191c0f38b9158c3d7b0003472563843563145059fe56"
-        },
-        "zh": {
-          "updatedAt": "2026-12-02T12:47:51.778Z",
-          "fileName": "snippets/zh/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "e6ec67d6f593eeef2eadf6b3eec1c07991efa771f82fdb8d98a8747455eafdcb"
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.328Z",
+          "fileName": "snippets/es/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "184d97e4ac4556d298997e7ffefbeaef9aea7b90610dd9e73e49e86a2655eb8b"
         },
         "ar": {
-          "updatedAt": "2026-12-02T12:47:51.783Z",
+          "updatedAt": "2026-12-02T15:52:47.338Z",
           "fileName": "snippets/ar/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "0d2e19fecee07a1238e4ac1b8281eeec9b02f9f6e3bb2996d37d95c739cc432a"
-        },
-        "es": {
-          "updatedAt": "2026-12-02T12:47:51.783Z",
-          "fileName": "snippets/es/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "4d40507843e9fe07b695a1710c4e0b304c578d0c77a1f5ca3a75d61eea3fb620"
+          "postProcessHash": "3d9e10598435e056cee800988458f595d4916555ee1d720dd344527f1d1944ca"
         },
         "fr": {
-          "updatedAt": "2026-12-02T12:47:51.790Z",
+          "updatedAt": "2026-12-02T15:52:47.343Z",
           "fileName": "snippets/fr/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "a9cfca1100f30753a52ef4e5d81b5f07b0d2f5cc82492f24bd7906ef5dc4cab0"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-02T12:47:51.791Z",
-          "fileName": "snippets/pt-BR/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "4483de33460c742d80f2daffbc7c59d4bc9e1c03f0fbc61eb289481507acb738"
+          "postProcessHash": "0ce862c4ce86ff742a2fb84263b1e55547efcb6fe60d22a5f54a3cf263dc7c83"
         },
         "ru": {
-          "updatedAt": "2026-12-02T12:47:51.792Z",
+          "updatedAt": "2026-12-02T15:52:47.346Z",
           "fileName": "snippets/ru/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "a7a085743117484087b44c0f0850227095632e88e09dd8ce74e3316bea27eed7"
+          "postProcessHash": "25b0b330e26dac3686120114073bca2d0ca7e5b5c5cfe375fbfe13efe6a4352f"
         },
         "ko": {
-          "updatedAt": "2026-12-02T12:47:51.793Z",
+          "updatedAt": "2026-12-02T15:52:47.382Z",
           "fileName": "snippets/ko/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "588db8711ecc3a41c85f42914bb378080caabe6eea864374c20284cde52459c8"
+          "postProcessHash": "098f00f346f6574d4109df6b5a21f3f0eb96dc908621198d94bdc4785c04ea05"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.386Z",
+          "fileName": "snippets/pt-BR/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "e8cd042a39bb940e0cbb7567a25e9fb086126763982bb0c6dc4b553dd6d5fb9e"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.387Z",
+          "fileName": "snippets/zh/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "a03ee3cbafb2d82b57ddf8079846cc247e927273af8238eb9205de6006ce4896"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.390Z",
+          "fileName": "snippets/ja/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "36c79c9627c0a18a43177fab637043444083c5f9d9dd6c95b889a53de7c56b21"
         }
       },
       "fileName": "snippets/components/KBExplorer/kb-data.jsx"
@@ -155183,6 +155183,570 @@
         }
       },
       "fileName": "integrations/connectors/data-ingestion/etl-tools/dlt/dlt-oss.mdx"
+    },
+    {
+      "fileId": "29c32843563040eae903a31e52b6f15f12ed6e4abce09bec2d84f0c897625cd5",
+      "versionId": "3edd86e5c49d2e69f92b27abf888eadbcdf9479beb6ad4867268ea3c830e250d",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.327Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges.mdx",
+          "postProcessHash": "1ce05050cc57288b6546377082e6679c3b8a89ade79ff603ab0977aceaa22ea6"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T15:52:47.341Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges.mdx",
+          "postProcessHash": "e0eb9293009a6b55595ef3fc8b1e6198ce334eec661e8ca9dd24e5e50aae0d6c"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.382Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges.mdx",
+          "postProcessHash": "f63176427a1e5e51dbfdd053383f81bdf4426e456426e35b27fc2622832680db"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T15:52:47.383Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges.mdx",
+          "postProcessHash": "a5463579446049484aec2a08c09ba06fdb2ddadd4935676d58983bb1c4ec1451"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T15:52:47.388Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges.mdx",
+          "postProcessHash": "c02b57b25cac55da3ff28d9cb36707243c925afe92d294100a8fd845ab1168b6"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T15:52:47.388Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges.mdx",
+          "postProcessHash": "5eb0241140f2591d80b05001ffd006401eac1cbf4933e73e52d8cac3af5d8ac3"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.391Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges.mdx",
+          "postProcessHash": "d645052f0f8bccddd5546c85d98db507eaaa0f3b283e1acd6d9cf09bc3c8835b"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.391Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges.mdx",
+          "postProcessHash": "baca5925bd51735c4c9adf4176c87e55811002a24e3b1e1f07cac7781c6d1da2"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges.mdx"
+    },
+    {
+      "fileId": "b9a0e8d100f696b1916494eaadf8b99995a351098e2f060701ec18fcc86a909b",
+      "versionId": "7690f8880f31b91916c918daa5a4f28f12332199a3b9580b74f691c03cc82444",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-02T15:52:47.329Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop.mdx",
+          "postProcessHash": "28a74a85d12f18840a092064c712d13c24322162b94dc8fa8300efd1d5540e12"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T15:52:47.329Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop.mdx",
+          "postProcessHash": "475523b9f523e8c5f01f16a4fe63204242f7decc884c9a1115dcabfeb041bf14"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.332Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop.mdx",
+          "postProcessHash": "a38851c09e9adb13d51d84b0daed7ed98234512d3118dcd427228b9fb8fe4032"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T15:52:47.336Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop.mdx",
+          "postProcessHash": "30e09bae8043ed19019266e017fe5c4272a32aaeea0b367e2b3f00400d9899a7"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.336Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop.mdx",
+          "postProcessHash": "89202675922dc031894d81d7cf27ff03e9f1623d6a67b35b95110b47da85628a"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.340Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop.mdx",
+          "postProcessHash": "99f4be1c7270daafe9b2093c08f80767d5c8b0b954db5f64f78bfb51d2d38866"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.383Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop.mdx",
+          "postProcessHash": "a9e5065284b9586d082870547714cde43b9327ffa5502a8bad1dee85f9bdea0d"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T15:52:47.387Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop.mdx",
+          "postProcessHash": "8a6cc84b9dd93cc9aae9edfd332aa9d7c33cdfef6dec8b68e077429bc278254f"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop.mdx"
+    },
+    {
+      "fileId": "fcefcec01df5bf1e8df88ea061808ed774dd24a11903175ff53b9e95631222cb",
+      "versionId": "68cdb1a6aad507d3760adf506c183d37800864b451ad441cfaaeed412cdfff65",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.330Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final.mdx",
+          "postProcessHash": "8bb63a75c987e5d43db93b3bb8ea2df1f46101d000fec20236a6c9a90b0b8de0"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.332Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final.mdx",
+          "postProcessHash": "bf7532e8e0689248375951e298aec039570db64d35769c94ebd2e0943a149705"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T15:52:47.334Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final.mdx",
+          "postProcessHash": "c43a36a27f77421cb5f234dd16922ee763b2defa0b576ddeb94a8809c7db867a"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.346Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final.mdx",
+          "postProcessHash": "6be5b47766a7c4385c3713cb92b3815ea676056d334f83f257e3313f413f9cc7"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T15:52:47.386Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final.mdx",
+          "postProcessHash": "1f9770659bf69e5f817155648b84386edeed77afe9a297d70f9fb8c88b8d625d"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T15:52:47.387Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final.mdx",
+          "postProcessHash": "54637fafd86f8a01da152b6d46ce9b8732518597a47eb49bb25207cd7b16ba10"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.388Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final.mdx",
+          "postProcessHash": "bec74331a1954bbf7f05f028fc972b27b3f4b652e7cf77874cfa5b9b5cdf2fad"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T15:52:47.390Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final.mdx",
+          "postProcessHash": "e00019b916238bbdacefa8a50683eb3f01b7ba7c627e713ea05369497fac20a5"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final.mdx"
+    },
+    {
+      "fileId": "0f56acd2d92d91afa74168384204ef47524ee7bc3477015b1b6c3c6dd9370ff9",
+      "versionId": "a8ced5f9e8c7e4fa4f63a48e13ddb8f8070d897bb1cb8c0641ca80cd38d958e7",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.330Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge.mdx",
+          "postProcessHash": "702c293a1fc6d0e6043ad155ddf720536d297fe1489e57b21cd20163c1b6ab7d"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.336Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge.mdx",
+          "postProcessHash": "0d11468f9ee30b4a46a16a2aec990608d778781fd2edb42bd4c3f295fa5d04cc"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.339Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge.mdx",
+          "postProcessHash": "82a8f796133cf71572ce8ec9381289df5b85cd0ac28980c7ab6d7c39196bd780"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T15:52:47.383Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge.mdx",
+          "postProcessHash": "9f01dab3bb091e1f509061b4cad220a2385f76fb4b955ec25b90324f826c6b3a"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T15:52:47.384Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge.mdx",
+          "postProcessHash": "298a3fe8f4628f8948bb3f1657bbdb5aec79d1d8d00a5a91efbfd6db60f8b78e"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.385Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge.mdx",
+          "postProcessHash": "e445a2f57c36c58d4e590319db0cd3523dd3029fd6eb617c4b1e1bd872b31de2"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T15:52:47.391Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge.mdx",
+          "postProcessHash": "b782542066deac775161e0fc685b1fee92a91101faa82f1c00d2d8b826b6a4af"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T15:52:47.391Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge.mdx",
+          "postProcessHash": "de60411ce1168fcc49262319e824006203c673b14f4c0490e15283750edfa1d3"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge.mdx"
+    },
+    {
+      "fileId": "375e5b7be55c46e296e32e6c0cbb6fd90cfb56b4dbd817c439fcc5450e692f02",
+      "versionId": "b8007766b611b278ccaed2e7301ae752f57fdbdfae7021fa4fd2961c3c2b09b6",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.331Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery.mdx",
+          "postProcessHash": "71aec84d5a47c7cc1be7ba266efce84d0840f31ca6b5cafc363dcb5319e04c72"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T15:52:47.340Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery.mdx",
+          "postProcessHash": "8bdb01e96408e6d19194d1a5d99db6536d6409f8b6b59b011c83fd41913850ba"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T15:52:47.341Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery.mdx",
+          "postProcessHash": "f2fa07c617b0c24c71d810df16c451052004a80b686e477674b42f41685996e9"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T15:52:47.343Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery.mdx",
+          "postProcessHash": "b82453a78d30d63e26728d6407e6e795dd3262a5f44c7795816c7c820f768e95"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T15:52:47.345Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery.mdx",
+          "postProcessHash": "1bf9ac426f92f065de77c44372465bfefa554dc2a2fa8cd1563815bd4370e9c6"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.384Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery.mdx",
+          "postProcessHash": "8a8ae3a85864d03b9862c6e734999daefbd03912e8c15071fbc4e32ed419cbe5"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.390Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery.mdx",
+          "postProcessHash": "72e51c1cf509a97247dc53765c19592f2f0494fbc4575ddf6e65261accf1ecae"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.391Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery.mdx",
+          "postProcessHash": "3c412180d37feb3d2c1bf2bb50574e5642ea145c16d7aceda2132d870fb86f52"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery.mdx"
+    },
+    {
+      "fileId": "50195daa96abe9f0601a3de077967d9e8e45f300a3755bd4ba8fb9861131fead",
+      "versionId": "9a2c43cc9d722fb010730defe6af098d4d1ca5d318ead2fc07215f45378f71b5",
+      "translations": {
+        "ar": {
+          "updatedAt": "2026-12-02T15:52:47.331Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block.mdx",
+          "postProcessHash": "6738058025b8bbada26b4e03b1ed443636bfe0dd9c5f25a9f91b645ccd726a0a"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T15:52:47.332Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block.mdx",
+          "postProcessHash": "d8596e9fe281e492456b45d6bab6c1e7ad96e215b2e6d5589e125558cf7469ed"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.335Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block.mdx",
+          "postProcessHash": "90846fcb8015812abc82048fc94c1b1cfff324e7ffab3182b03e08f744276773"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.337Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block.mdx",
+          "postProcessHash": "d17aee411fd885a16bbd69b8cc6b159670c50230d5db1333648d66051d6acc89"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T15:52:47.340Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block.mdx",
+          "postProcessHash": "4cc7bd9a3c668102ae83c20128b888915df634278fab25513300cb2fd4946019"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T15:52:47.385Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block.mdx",
+          "postProcessHash": "0187fe2febc1e3049f0de90e09710afc2a57118d76f61b0c6003c8a900aa5d2a"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.388Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block.mdx",
+          "postProcessHash": "4eaf341880cc9fee0e2a9a067e3900084d39a31bd0f9001f6fcf5db57811ff0a"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.389Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block.mdx",
+          "postProcessHash": "0d9d04128bd761c1a8e8cf858dd890765ccf47774c7db4acea1223aef8ee5856"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block.mdx"
+    },
+    {
+      "fileId": "7376731efd55d1e175c91467085632efdd17107897c0990e26540b0bd4e0f1ba",
+      "versionId": "68f32ad94510c314d7f2aa8a80bec93751063efc0a7d5ebdc812c36a156eac14",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-02T15:52:47.333Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error.mdx",
+          "postProcessHash": "554db6896b1447279f7c56ebe5640ea4eafed0cd3d0206cd3be73362d52e4f34"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.380Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error.mdx",
+          "postProcessHash": "73aa3ad97352b9a258322e1dbc845661c651b42d3110c7392af60c321390e353"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.382Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error.mdx",
+          "postProcessHash": "9c7d97a937f92c4cace40a906840e460ad33141567c9c07c1910103d848163ae"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T15:52:47.383Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error.mdx",
+          "postProcessHash": "0a50c86ec1984f997a9db53bc8144e51bdc836402938892753d40ed1aae7251b"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.385Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error.mdx",
+          "postProcessHash": "7f6cafdbf65e37b07bbb28b2be1b50d10b5a6419ecee77151c807180e8a4afd1"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T15:52:47.387Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error.mdx",
+          "postProcessHash": "56a533cb6feb87826ebb0677602f688655434494f25b00b87e4779fbe201d41d"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.388Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error.mdx",
+          "postProcessHash": "44cec3f6d43168534bea983b109bb9c48f85a929447e79e857d5cca41486a212"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T15:52:47.389Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error.mdx",
+          "postProcessHash": "37675108f261a7bcbd896f1c46c1896ba9f7c7bc0fd388d2d4c4252fb1e3fc00"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error.mdx"
+    },
+    {
+      "fileId": "a9884c6b43797ccff7200c89d84ca55c8c4f827721d5e5d59ab5a2fae6bc7137",
+      "versionId": "1da2950d6178925f9e0aaaaa442606c50fb4d387ac888e0df5b1d7b95ff48eb9",
+      "translations": {
+        "ko": {
+          "updatedAt": "2026-12-02T15:52:47.333Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations.mdx",
+          "postProcessHash": "42460e7e5ffb7bf47a9273af8b91e162db76f6a3e2983fa3d514aef4ce5cd294"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.334Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations.mdx",
+          "postProcessHash": "b0c9c0b81d5509426e3f7a624f09a91620acff22da3f9b06b8ff82b6fc37c4f8"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.335Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations.mdx",
+          "postProcessHash": "34e447a62157d202f0107bd51897955a803fc35fafe891f644d1ab2695333ef8"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T15:52:47.382Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations.mdx",
+          "postProcessHash": "56da1f80865276d4f5ddf1842cfe887712fcd564b44b470380608eacdbc773a6"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.383Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations.mdx",
+          "postProcessHash": "17fd2157bb1d05ecfae8b6269ee2cd2c278ef4e62746a7db4cb0e0a7a0549dd0"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.384Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations.mdx",
+          "postProcessHash": "03007a1bdd158ba7247d9402dfda5936e7e4bb7887c97d1b7c8017c5f749f0fc"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T15:52:47.389Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations.mdx",
+          "postProcessHash": "2da19dad52c3511804b370365f9221772dbca47bd9bc12c875465da7576b2c13"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T15:52:47.390Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations.mdx",
+          "postProcessHash": "7411f03d7e45318900a55f0346b10ce2730864bacf98e560235ad3b0177edd72"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations.mdx"
+    },
+    {
+      "fileId": "c5ee33a96bd66e91c94c48c551dee1cd93cfd503d5b5b198919947673ce626a1",
+      "versionId": "d2cb2e8d88f079cf41ad47d2453f93ec8e4807061cdea006e31a17e70d7af09a",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.334Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas.mdx",
+          "postProcessHash": "f5e3838d128d579f1b09a97bcc210674fa26192cc6007b1685df63b9e484ea74"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T15:52:47.338Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas.mdx",
+          "postProcessHash": "fee23520530c2e80e4979a55a9634baf4a369ce3729938633fee76743cc5e2de"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T15:52:47.342Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas.mdx",
+          "postProcessHash": "8f802bc7aaa69fc82c22b9888110299be6658cf5e0047bdc9e30c590aa158efa"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.347Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas.mdx",
+          "postProcessHash": "5f537ead08d109de36abf7357058e33cd89fef822031bf5f7aefa65af8d13acb"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.382Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas.mdx",
+          "postProcessHash": "4ce8e5fe1a3ae306c0fceb50b872a5679d49d1d289494fa1fdd3529aa6ef4184"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.384Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas.mdx",
+          "postProcessHash": "eb6d04db1cea13005c6922152612e6b8c5f79e2fe903afffeba415caad82258c"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T15:52:47.385Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas.mdx",
+          "postProcessHash": "4623a894c72322bf91952892c449bc16ce2da4f0b622558a7f807052f9b59379"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T15:52:47.389Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas.mdx",
+          "postProcessHash": "76cc25133739134331e111beb895f9c418495fae6355cd0b4179fe308db0db32"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas.mdx"
+    },
+    {
+      "fileId": "19a120690792e076b15a600417806065ef9c8be66eb059b8b0fefa74254416ca",
+      "versionId": "2200a821544a4331d3ac85ac874c37fa4ffab12ae828daf3b7c2f52b97864478",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-02T15:52:47.334Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables.mdx",
+          "postProcessHash": "e4a8a1260132922b05554a67f01d24b5c546089006779433a7c7d9e9c42ac933"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T15:52:47.335Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables.mdx",
+          "postProcessHash": "4bdeee37a6735b4263ea23b2af20299daae5a97972fcb49efbc9180dda9c3c57"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T15:52:47.339Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables.mdx",
+          "postProcessHash": "dcdfd83999cee1e277fdc1476024e7e55a552437e073902d3ceae9b7707a3824"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.379Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables.mdx",
+          "postProcessHash": "fd63c3b0ad8793cb581e87506b9f5eb7613bda26b0d361a5b9b0fdc50f15f683"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.380Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables.mdx",
+          "postProcessHash": "00d9046836dc213989fabb724ea574b479a2dec3711d63e56e46b89997fe2a80"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.384Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables.mdx",
+          "postProcessHash": "a9b06b64c337e9bccbf9c02f7c9db920ef28240e898f0d9667d49afcdb69a036"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T15:52:47.385Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables.mdx",
+          "postProcessHash": "a3568442e27047b0be2f0287a09141724449f610cf5133a6d85f22a60e73a2fb"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.389Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables.mdx",
+          "postProcessHash": "a1af5e3d413d10c92dda1bedb896fa846c40852cc0f43075fd417f8ac8ea4b3f"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables.mdx"
+    },
+    {
+      "fileId": "4b0744a4637e20a3329318416e64a712d4d116833f0086ae18e926dcc244171a",
+      "versionId": "d194266d5d95e45c7208e700219d70a3488f89ba13b968c933fee02e08b13055",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.334Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert.mdx",
+          "postProcessHash": "5d5e71500166a4cac87237f1006c18017c47623a3c22c8ffb7f94a4ff6cee9fb"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T15:52:47.335Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert.mdx",
+          "postProcessHash": "91ca64be62d92aa64b802c63388fa462d504ff1b1fd4bcb114a59fa4238154f6"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.339Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert.mdx",
+          "postProcessHash": "b79d5bd6654e51a32c3134ce7137ea54c0cda0fc420bb1907f7e81e9c0fbb5e7"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T15:52:47.342Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert.mdx",
+          "postProcessHash": "16ee63efdb082ad2a294029f1d7c906fdd3b98283e95b202e0be8b77b3ba019f"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T15:52:47.381Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert.mdx",
+          "postProcessHash": "d078815498c7aff219edc9677392f04728d5a54589722d04ed8034d6216610a6"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.384Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert.mdx",
+          "postProcessHash": "9ba79f9c0723a2240278d55f1ad466c4aec04bc074e7ba7619384ac03d8772e6"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T15:52:47.386Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert.mdx",
+          "postProcessHash": "519e42e1f13592069ac6a7187c0860422287cebaac8ba43891a285e2bd063feb"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.389Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert.mdx",
+          "postProcessHash": "d40694a80d7fc7581a37fbc01c6a42cc3fc2766b7f4522ecf2ba9521c2d3758a"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert.mdx"
+    },
+    {
+      "fileId": "520e98d8ff1c2614cdcf172aa471af46a697cf8fcfecbaf333a2242db92a3584",
+      "versionId": "caae30b2bd5ce6a4402cd0af75d3a1ba2d95b5ce7df77fa9e1fee3dfce439023",
+      "translations": {
+        "es": {
+          "updatedAt": "2026-12-02T15:52:47.337Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum.mdx",
+          "postProcessHash": "b71ebd0e5f137e5d1f88274aec2dc51c8e7a4083cdee59affb8388e3ddc7e829"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T15:52:47.338Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum.mdx",
+          "postProcessHash": "e3c10a145cef47eb11b42f3f13cb0202e028220f73d577fafd1db28ec698ca93"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T15:52:47.344Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum.mdx",
+          "postProcessHash": "73373ae0cef2a28e6eafa168f869302f075fbd0315f50ebc2ce7629f53ca7ea2"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T15:52:47.344Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum.mdx",
+          "postProcessHash": "1f82028c7a921d9e5f87652e40b12a495ca6546f7a348575e4b8948c5fb2b696"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T15:52:47.344Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum.mdx",
+          "postProcessHash": "e0ffcec15154ef5aaf82cd3884107ab75666d3fe86aa06e24f97866ac9d4d4ce"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T15:52:47.383Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum.mdx",
+          "postProcessHash": "ba845908e6436c27b730a15b5d0a7a5174401defbf5518c8aca8de9a25ef7f8f"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T15:52:47.386Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum.mdx",
+          "postProcessHash": "b44e5de0f5ca29e975ed12ed51e91cd54cc5831f56a9e6d144ae5481f45e3767"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T15:52:47.388Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum.mdx",
+          "postProcessHash": "21bce754888c72a67eb68c9cab641e2bbb5e31ff92c02e436e135b9682df9f53"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum.mdx"
     }
   ]
 }

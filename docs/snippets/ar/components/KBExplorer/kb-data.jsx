@@ -350,6 +350,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/mutation-unfinished-inactive-replicas",
+      "title": "error 341 UNFINISHED: لم يكتمل التعديل لأن بعض النسخ المتماثلة غير نشطة",
+      "description": "لماذا تنتهي عملية ALTER TABLE ... UPDATE أو DELETE المتزامنة بحالة error 341 UNFINISHED عندما تكون إحدى النسخ المتماثلة متوقفة، وكيفية انتظار النسخ المتماثلة النشطة فقط باستخدام mutations_sync = 3.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/execute-system-queries-in-cloud",
       "title": "تنفيذ عبارات SYSTEM على جميع العقد في ClickHouse Cloud",
       "description": "تعرّف على كيفية استخدام `ON CLUSTER` و`clusterAllReplicas` لتنفيذ عبارات SYSTEM والاستعلامات عبر جميع العقد في خدمة ClickHouse Cloud.",
@@ -504,6 +516,18 @@ export const kbIndex = {
       "tags": [
         "Settings",
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/stop-running-optimize-final",
+      "title": "كيف أوقف عملية OPTIMIZE FINAL قيد التشغيل؟",
+      "description": "كيفية إيقاف عملية الدمج التي بدأها الأمر OPTIMIZE TABLE ... FINAL باستخدام SYSTEM STOP MERGES، ولماذا لا يؤدي إلغاء الاستعلام إلى إيقافها، وما الذي يختلف في حالة الجداول المنسوخة نسخًا متماثلًا.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Server Admin"
       ]
     },
     {
@@ -694,6 +718,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/find-failed-merges-and-mutations",
+      "title": "كيفية العثور على عمليات الدمج والتعديل التي فشلت",
+      "description": "لا تظهر عمليات الدمج والتعديل في الخلفية في system.query_log. ابحث عن حالات فشلها في system.part_log وsystem.text_log وsystem.mutations وsystem.replication_queue.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "كيفية إنشاء ملف HAR للدعم الفني",
       "description": "يلتقط ملف HAR (أرشيف HTTP) نشاط الشبكة في متصفحك. يمكنه مساعدة فريق الدعم لدينا في تشخيص بطء تحميل الصفحات أو الطلبات الفاشلة أو مشكلات الشبكة الأخرى.",
@@ -880,6 +916,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/too-many-mutations-error",
+      "title": "كيفية معالجة error TOO_MANY_MUTATIONS",
+      "description": "يرفض الجدول عمليات التعديل الجديدة ويُرجع TOO_MANY_MUTATIONS عندما تمتلئ قائمة انتظار عمليات تعديل البيانات غير المكتملة. حدد عملية التعديل التي تعطل قائمة الانتظار، وأنهِها، وتراجع عن تغيير المخطط الذي أحدثته.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "كيفية استعادة نسخة متماثلة بعد فشل التخزين",
       "description": "تشرح هذه المقالة كيفية استعادة البيانات عند استخدام جداول منسوخة نسخًا متماثلًا في قواعد بيانات atomic في ClickHouse، في حال فقدان الأقراص أو وحدات التخزين في إحدى النسخ المتماثلة أو تلفها.",
@@ -897,6 +945,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/throttle-replica-recovery",
+      "title": "كيفية تقييد معدل استرداد نسخة متماثلة",
+      "description": "تنزّل النسخة المتماثلة قيد الاسترداد جميع أجزاء البيانات من النسخ المتماثلة الأخرى دون حد لعرض النطاق الترددي. تعرّف على الإعدادات التي تحدّ من سرعة الشبكة وعدد عمليات الجلب المتوازية.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Deployments and Scaling",
+        "Server Admin",
+        "Settings"
       ]
     },
     {
@@ -1191,6 +1251,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/s3-part-number-exceeded-during-merge",
+      "title": "معالجة «تجاوز عدد أجزاء البيانات 10000 أثناء الكتابة إلى S3» أثناء عمليات الدمج أو OPTIMIZE FINAL",
+      "description": "لماذا تفشل عملية دمج أو OPTIMIZE FINAL على قرص S3 وتُرجع INVALID_CONFIG_PARAMETER «تجاوز عدد أجزاء البيانات»، وما الحد الأقصى لحجم الملف الواحد، وكيفية خفض الحجم إلى ما دون هذا الحد.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "title": "معالجة «لم يُحذف الجدول أو التقسيم: الحجم أكبر من max_[table/partition]_size_to_drop»",
+      "description": "لماذا يرفض ClickHouse حذف جدول MergeTree كبير أو تقسيم كبير أو اقتطاعه، ويُرجع error 359، وكيفية رفع الحد لاستعلام واحد أو على مستوى الخادم أو باستخدام ملف علامة.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Settings"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "حل خطأ تعذّر التحقق من شهادة SSL في ClickHouse",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1219,6 +1303,18 @@ export const kbIndex = {
       "category": "استكشاف الأخطاء وإصلاحها",
       "tags": [
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "title": "معالجة TOO_MANY_PARTS ‏(error 252) الناتج عن كثرة التقسيمات",
+      "description": "ميّز بين رسائل error 252 TOO_MANY_PARTS، وحدد الرسالتين الناتجتين عن مفتاح التقسيم لا عن بطء عمليات الدمج، وصحّح مفتاح التقسيم.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Data Modelling"
       ]
     },
     {
@@ -1357,6 +1453,30 @@ export const kbIndex = {
       "category": "Data management",
       "tags": [
         "Core Data Concepts"
+      ]
+    },
+    {
+      "id": "troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "title": "قيمة غير متوقعة في enum ‏(UNKNOWN_ELEMENT_OF_ENUM) بعد تغيير قيم Enum باستخدام ALTER",
+      "description": "لماذا تفشل قراءة column من نوع Enum ويظهر error 691 بعد تغيير رقم قيمة موجودة باستخدام ALTER، وكيفية استعادة إمكانية قراءة البيانات وإعادة الترقيم بأمان.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/unload-primary-key-of-unused-tables",
+      "title": "تحتفظ الجداول غير المستخدمة بمفتاحها الأساسي في الذاكرة: كيفية العثور عليها وإلغاء تحميل مفتاحها الأساسي",
+      "description": "اعثر على الجداول التي لا تُجرى عليها أي استعلامات لكنها لا تزال تحتفظ بفهرسها الأساسي في الذاكرة، وحرّر الذاكرة باستخدام SYSTEM UNLOAD PRIMARY KEY، وامنع إعادة شغلها.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "System Tables"
       ]
     },
     {
@@ -1540,6 +1660,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
+      "title": "لماذا تختفي الصفوف بعد حذفها وإدراجها مجددًا؟",
+      "description": "تتجاهل آلية إزالة التكرار عند الإدراج أي عملية INSERT تكرر كتلة سابقة، حتى لو حُذفت الصفوف بين العمليتين. تعرّف على كيفية التحقق من ذلك وإدراج البيانات مجددًا.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "Settings"
+      ]
+    },
+    {
       "id": "data-management/dictionaries-consistent-state",
       "title": "Why can't I see my data in a dictionary in ClickHouse Cloud?",
       "description": "There is an issue where data in dictionaries may not be visible immediately after creation.",
@@ -1659,6 +1791,18 @@ export const kbIndex = {
       "href": "/ar/resources/support-center/knowledge-base/general-faqs/mapreduce",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "troubleshooting/patch-parts-not-applied-by-merges",
+      "title": "لماذا تبقى أجزاء التصحيح الخاصة بالتحديثات الخفيفة لأيام رغم استمرار عمليات الدمج",
+      "description": "لا يُزال جزء التصحيح الخاص بعملية UPDATE خفيفة الوزن إلا بعد إعادة كتابة جميع أجزاء البيانات في التقسيم الذي ينتمي إليه. تعرّف على كيفية العثور على أجزاء البيانات التي تحتوي على تصحيحات وكيفية تطبيق هذه التصحيحات.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Performance and Optimizations"
+      ]
     }
   ]
 };

@@ -350,6 +350,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/mutation-unfinished-inactive-replicas",
+      "title": "Ошибка 341 UNFINISHED: мутация не завершена, поскольку некоторые реплики неактивны",
+      "description": "Почему синхронная операция ALTER TABLE ... UPDATE или DELETE завершается с ошибкой 341 UNFINISHED, когда реплика не работает, и как ожидать завершения мутаций только на активных репликах с помощью mutations_sync = 3.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/execute-system-queries-in-cloud",
       "title": "Выполнение операторов SYSTEM на всех узлах в ClickHouse Cloud",
       "description": "Узнайте, как использовать `ON CLUSTER` и `clusterAllReplicas` для выполнения операторов и запросов SYSTEM на всех узлах сервиса ClickHouse Cloud.",
@@ -504,6 +516,18 @@ export const kbIndex = {
       "tags": [
         "Settings",
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/stop-running-optimize-final",
+      "title": "Как остановить выполняющуюся операцию OPTIMIZE FINAL?",
+      "description": "Как прервать слияние, запущенное командой OPTIMIZE TABLE ... FINAL, с помощью SYSTEM STOP MERGES, почему отмена запроса не останавливает слияние и в чём особенности реплицируемых таблиц.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Server Admin"
       ]
     },
     {
@@ -694,6 +718,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/find-failed-merges-and-mutations",
+      "title": "Как найти слияния и мутации, завершившиеся с ошибкой",
+      "description": "Фоновые слияния и мутации не отображаются в system.query_log. Ищите сведения об их сбоях в system.part_log, system.text_log, system.mutations и system.replication_queue.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "Как создать HAR-файл для службы поддержки",
       "description": "Файл HAR (HTTP Archive) фиксирует сетевую активность в вашем браузере. Он может помочь нашей службе поддержки диагностировать медленную загрузку страниц, неудачные запросы или другие сетевые проблемы.",
@@ -880,6 +916,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/too-many-mutations-error",
+      "title": "Как устранить ошибку TOO_MANY_MUTATIONS",
+      "description": "Таблица отклоняет новые мутации с ошибкой TOO_MANY_MUTATIONS, когда очередь незавершённых мутаций заполнена. Найдите мутацию, блокирующую очередь, принудительно остановите её и отмените связанное с ней изменение схемы.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "Как восстановить реплику после сбоя хранилища",
       "description": "В этой статье объясняется, как восстановить данные реплицируемых таблиц в базах данных atomic в ClickHouse, если диски или хранилище одной из реплик утрачены или повреждены.",
@@ -897,6 +945,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/throttle-replica-recovery",
+      "title": "Как ограничить скорость восстановления реплики",
+      "description": "Восстанавливающаяся реплика загружает все части с других реплик без ограничения скорости передачи данных. Узнайте, какие настройки ограничивают скорость передачи по сети и количество параллельных загрузок.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Deployments and Scaling",
+        "Server Admin",
+        "Settings"
       ]
     },
     {
@@ -1191,6 +1251,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/s3-part-number-exceeded-during-merge",
+      "title": "Устранение ошибки «Номер части превысил 10000 при записи в S3» во время слияний или OPTIMIZE FINAL",
+      "description": "Почему слияние или OPTIMIZE FINAL на S3-диске завершается с ошибкой INVALID_CONFIG_PARAMETER «Превышен номер части», каков предельный размер одного файла и как уложиться в этот предел.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "title": "Устранение ошибки «Таблица или партиция не удалена: размер превышает max_[table/partition]_size_to_drop»",
+      "description": "Почему ClickHouse отказывается удалять или очищать большую таблицу семейства MergeTree либо партицию, выдавая ошибку 359, и как снять ограничение для одного запроса, для всего сервера или с помощью файла-флага.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Settings"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "Устранение ошибки проверки SSL-сертификата в ClickHouse",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1219,6 +1303,18 @@ export const kbIndex = {
       "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "title": "Устранение ошибки TOO_MANY_PARTS (код 252), вызванной слишком большим количеством партиций",
+      "description": "Как различать сообщения ошибки 252 TOO_MANY_PARTS, определить два из них, связанные с ключом партиционирования, а не с медленными слияниями, и исправить ключ партиционирования.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Data Modelling"
       ]
     },
     {
@@ -1357,6 +1453,30 @@ export const kbIndex = {
       "category": "Data management",
       "tags": [
         "Core Data Concepts"
+      ]
+    },
+    {
+      "id": "troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "title": "Неожиданное значение в перечислении (UNKNOWN_ELEMENT_OF_ENUM) после изменения значений Enum с помощью ALTER",
+      "description": "Почему чтение столбца Enum завершается ошибкой 691 после изменения номера существующего значения с помощью ALTER, как снова сделать данные доступными для чтения и как безопасно изменить нумерацию.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/unload-primary-key-of-unused-tables",
+      "title": "Неиспользуемые таблицы хранят первичный ключ в памяти: как найти эти таблицы и выгрузить ключи",
+      "description": "Найдите таблицы, к которым не поступают запросы, но первичные индексы которых по-прежнему хранятся в памяти, освободите память с помощью SYSTEM UNLOAD PRIMARY KEY и предотвратите повторную загрузку индексов.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "System Tables"
       ]
     },
     {
@@ -1540,6 +1660,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
+      "title": "Почему строки отсутствуют после удаления и повторной вставки?",
+      "description": "INSERT, повторяющий ранее вставленный блок, пропускается механизмом дедупликации вставок, даже если между вставками строки были удалены. Как это проверить и вставить данные повторно.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "Settings"
+      ]
+    },
+    {
       "id": "data-management/dictionaries-consistent-state",
       "title": "Why can't I see my data in a dictionary in ClickHouse Cloud?",
       "description": "There is an issue where data in dictionaries may not be visible immediately after creation.",
@@ -1659,6 +1791,18 @@ export const kbIndex = {
       "href": "/ru/resources/support-center/knowledge-base/general-faqs/mapreduce",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "troubleshooting/patch-parts-not-applied-by-merges",
+      "title": "Почему патч-части легковесных обновлений сохраняются по несколько дней, несмотря на слияния",
+      "description": "Патч-часть легковесного UPDATE удаляется только после перезаписи всех частей данных её партиции. Узнайте, как найти части, из-за которых патчи остаются неприменёнными, и как применить эти патчи.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Performance and Optimizations"
+      ]
     }
   ]
 };

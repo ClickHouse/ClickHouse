@@ -350,6 +350,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/mutation-unfinished-inactive-replicas",
+      "title": "错误 341 UNFINISHED：由于部分副本不活跃，变更尚未完成",
+      "description": "为什么在副本未运行时，同步执行 ALTER TABLE ... UPDATE 或 DELETE 会报错 341 UNFINISHED，以及如何通过 mutations_sync = 3 仅等待活跃副本。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/execute-system-queries-in-cloud",
       "title": "在 ClickHouse Cloud 的所有节点上执行 SYSTEM 语句",
       "description": "了解如何使用 `ON CLUSTER` 和 `clusterAllReplicas` 在 ClickHouse Cloud 服务的所有节点上执行 SYSTEM 语句和查询。",
@@ -504,6 +516,18 @@ export const kbIndex = {
       "tags": [
         "Settings",
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/stop-running-optimize-final",
+      "title": "如何停止正在运行的 OPTIMIZE FINAL？",
+      "description": "如何使用 SYSTEM STOP MERGES 中止由 OPTIMIZE TABLE ... FINAL 启动的合并，为什么取消查询无法停止该合并，以及复制表的情况有何不同。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Server Admin"
       ]
     },
     {
@@ -694,6 +718,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/find-failed-merges-and-mutations",
+      "title": "如何查找失败的合并与变更",
+      "description": "后台合并与变更不会记录在 system.query_log 中。请在 system.part_log、system.text_log、system.mutations 和 system.replication_queue 中查找相关失败信息。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "如何生成 HAR 文件以供支持使用",
       "description": "HAR（HTTP 存档）文件记录浏览器中的网络活动，可帮助我们的支持团队诊断页面加载缓慢、请求失败或其他网络问题。",
@@ -880,6 +916,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/too-many-mutations-error",
+      "title": "如何解决 TOO_MANY_MUTATIONS 错误",
+      "description": "当表中未完成的数据变更队列已满时，表会拒绝新的变更，并报错 TOO_MANY_MUTATIONS。请找出阻塞队列的变更，将其终止，并撤销相应的模式变更。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "如何在存储故障后恢复副本",
       "description": "本文介绍在 ClickHouse 的 atomic 数据库中使用复制表时，如何在某个副本的磁盘或存储丢失或损坏后恢复数据。",
@@ -897,6 +945,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/throttle-replica-recovery",
+      "title": "如何限制副本恢复速度",
+      "description": "正在恢复的副本会从其他副本下载所有 parts，且不受带宽限制。了解可用于限制网络速度和并行拉取操作数量的设置。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Deployments and Scaling",
+        "Server Admin",
+        "Settings"
       ]
     },
     {
@@ -1191,6 +1251,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/s3-part-number-exceeded-during-merge",
+      "title": "解决合并或 OPTIMIZE FINAL 期间出现的“写入 S3 时分片数量超过 10000”错误",
+      "description": "为什么在 S3 磁盘上执行合并或 OPTIMIZE FINAL 会报错 INVALID_CONFIG_PARAMETER“分片数量超限”，单个文件的大小上限是多少，以及如何将文件大小降至上限以下。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "title": "解决“表或分区未被删除：大小超过 max_[table/partition]_size_to_drop”错误",
+      "description": "为什么 ClickHouse 会拒绝删除或截断大型 MergeTree 表或分区并报错 359，以及如何为单次查询或整个服务器解除限制，或通过标志文件解除限制。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Settings"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "解决 ClickHouse 中的 SSL 证书验证失败错误",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1219,6 +1303,18 @@ export const kbIndex = {
       "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "title": "解决分区过多导致的 parts 过多（错误 252）问题",
+      "description": "区分错误 252（parts 过多）的不同报错信息，识别其中由分区键而非合并缓慢引起的两种情况，并修正分区键。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Data Modelling"
       ]
     },
     {
@@ -1357,6 +1453,30 @@ export const kbIndex = {
       "category": "Data management",
       "tags": [
         "Core Data Concepts"
+      ]
+    },
+    {
+      "id": "troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "title": "使用 ALTER 更改 Enum 值后出现“枚举中存在意外值”（UNKNOWN_ELEMENT_OF_ENUM）错误",
+      "description": "为何通过 ALTER 更改现有枚举值的编号后，读取枚举列会报错 691，以及如何恢复数据读取并安全地重新编号。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/unload-primary-key-of-unused-tables",
+      "title": "未使用的表仍在内存中保留主键：如何查找并卸载这些主键",
+      "description": "查找无人查询但仍在内存中保留主索引的表，使用 SYSTEM UNLOAD PRIMARY KEY 释放内存，并防止其再次被占用。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "System Tables"
       ]
     },
     {
@@ -1540,6 +1660,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
+      "title": "为什么删除行后重新插入会出现行缺失？",
+      "description": "如果 INSERT 插入的块与之前相同，即使期间已删除相关行，插入去重机制仍会跳过该操作。了解如何确认这一情况，以及如何重新插入数据。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "Settings"
+      ]
+    },
+    {
       "id": "data-management/dictionaries-consistent-state",
       "title": "Why can't I see my data in a dictionary in ClickHouse Cloud?",
       "description": "There is an issue where data in dictionaries may not be visible immediately after creation.",
@@ -1659,6 +1791,18 @@ export const kbIndex = {
       "href": "/zh/resources/support-center/knowledge-base/general-faqs/mapreduce",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "troubleshooting/patch-parts-not-applied-by-merges",
+      "title": "为什么合并一直在运行，轻量级更新的补丁分区片段却仍保留数天",
+      "description": "轻量级 UPDATE 产生的补丁分区片段，只有在其所在分区的所有数据分区片段都被重写后才会移除。了解如何查找保留补丁的 parts，以及如何应用这些补丁。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Performance and Optimizations"
+      ]
     }
   ]
 };
