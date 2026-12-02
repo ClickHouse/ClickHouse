@@ -2493,7 +2493,7 @@ For the engines that collapse rows with the same value of the sorting key, such 
 
 Queries return correct results all the time:
 
-- The primary index of every data part is used with the primary key that the part has. A condition on a column of the previous primary key still excludes granules of the old data parts, and a condition on a column of the new one excludes granules of the new data parts.
+- The primary index of every data part is used with the primary key that the part has. A condition on a column of the previous primary key still excludes granules of the old data parts, and a condition on a column of the new one excludes granules of the new data parts. The `force_primary_key` setting accepts a query with either of them while the table has data parts with the previous primary key.
 - While the table has data parts whose rows are not sorted by the current sorting key, its data is not considered to be sorted, so the optimizations that rely on the order of rows (for example, `optimize_read_in_order` and `optimize_aggregation_in_order`) are not used. A data part with a previous sorting key is still sorted by the current one if only the primary key was changed, or if the current sorting key is a prefix of the previous one: these optimizations are used then. A query with parallel replicas is an exception: all the replicas have to read in the same way, whatever data parts each of them has, so it reads in order and sorts the rows of the data parts that are not sorted.
 - `FINAL` sorts the rows of such parts by the current sorting key before it merges them with the others. The primary index of such a part is used with `FINAL` only if all the columns of its primary key are in the current sorting key.
 

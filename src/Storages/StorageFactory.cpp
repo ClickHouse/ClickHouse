@@ -207,6 +207,12 @@ void StorageFactory::checkEngineFeatures(
             "UNIQUE KEY clause",
             [](StorageFeatures features) { return features.supports_unique_key; });
 
+    /// An engine that does not keep the previous sorting keys would ignore the clauses, and `SHOW CREATE TABLE` would show them.
+    if (storage_def->previous_keys)
+        check_feature(
+            "PREVIOUS ORDER BY clauses",
+            [](StorageFeatures features) { return features.supports_previous_sorting_keys; });
+
     if (storage_def->ttl_table)
         check_feature(
             "TTL clause",

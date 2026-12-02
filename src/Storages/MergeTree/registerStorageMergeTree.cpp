@@ -1339,6 +1339,7 @@ void registerStorageMergeTree(StorageFactory & factory)
         .supports_ttl = true,
         .supports_parallel_insert = true,
         .supports_unique_key = true,
+        .supports_previous_sorting_keys = true,
         .has_builtin_setting_fn = MergeTreeSettings::hasBuiltin,
         .stores_data_on_disk = true,
         .supports_temporary = true,

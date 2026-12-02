@@ -4488,7 +4488,18 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
         return std::make_shared<AnalysisResult>(std::move(result));
     }
 
-    if (indexes->key_condition->generateUnsubstituted().alwaysUnknownOrTrue())
+    /// The data parts written before the keys were changed by ALTER have the primary index for a previous primary key,
+    /// and it is analyzed with a condition of its own (see `buildIndexes`). So the primary index is used if the filter
+    /// constrains the primary key of the table or the primary key that some of the parts to read still have.
+    /// Like a condition on the primary key of the table, which does not help for the parts with a previous one,
+    /// it does not have to help for every part.
+    const bool is_primary_key_used = !indexes->key_condition->generateUnsubstituted().alwaysUnknownOrTrue()
+        || std::ranges::any_of(indexes->key_conditions_for_previous_sorting_keys, [](const auto & version_and_condition)
+        {
+            return !version_and_condition.second.key_condition->generateUnsubstituted().alwaysUnknownOrTrue();
+        });
+
+    if (!is_primary_key_used)
     {
         if (settings[Setting::force_primary_key])
         {
