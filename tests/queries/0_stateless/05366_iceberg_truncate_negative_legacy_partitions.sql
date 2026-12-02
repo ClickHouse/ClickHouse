@@ -66,6 +66,9 @@ SELECT count() FROM t_legacy WHERE i32 = 23
 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0, log_comment = '05366_file_candidates_probe';
 SELECT count() FROM t_legacy WHERE i32 = 33
 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 1, log_comment = '05366_list_probe';
+-- A decreasing function of the key skips {20, 200} and {0, -16}, whose i64 value is a legacy one.
+SELECT count() FROM t_legacy WHERE -icebergTruncate(10, i32) > 5
+SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0, log_comment = '05366_decreasing_probe';
 
 SYSTEM FLUSH LOGS query_log;
 SELECT ProfileEvents['IcebergPartitionPrunedManifestFiles']
@@ -80,6 +83,9 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 SELECT ProfileEvents['IcebergPartitionPrunedManifestFiles']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_list_probe';
+SELECT ProfileEvents['IcebergPartitionPrunedFiles']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_decreasing_probe';
 
 -- Mutations are refused on a format-version 2 table holding such a value. The predicates match no row, so even
 -- without the refusal nothing would be written and the shared fixture stays untouched.
@@ -157,6 +163,12 @@ SELECT 'null -icebergTruncate(10, a) > 5',
     (SELECT count() FROM t_null WHERE -icebergTruncate(10, a) > 5 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 1),
     (SELECT count() FROM t_null WHERE -icebergTruncate(10, a) > 5 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0),
     (SELECT count() FROM t_null WHERE -icebergTruncate(10, a) > 5 SETTINGS use_iceberg_partition_pruning = 0);
+SELECT count() FROM t_null WHERE -icebergTruncate(10, a) > 15
+SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0, log_comment = '05366_null_probe';
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['IcebergPartitionPrunedFiles']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_null_probe';
 DROP TABLE t_null;
 
 -- A current server stores truncate(10, INT64_MIN) as a positive value that is not a multiple of 10
