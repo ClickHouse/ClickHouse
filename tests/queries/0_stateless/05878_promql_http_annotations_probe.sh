@@ -20,12 +20,13 @@ echo "--- the annotation probe is a helper of the query: public result limits an
 # by max_result_rows=1 if it is not exempt from the request's public result limits.
 instant $T 'count(rate({__name__=~"foo|total_requests"}[5m]))' --data-urlencode 'max_result_rows=1'
 # The probe is a separate query if it is not exempt from the quota; with a quota of one query the
-# request succeeds only if the probe is not charged against the user's quota.
+# request succeeds only if the probe is not charged against the user's quota. The interval is long because
+# an interval of an hour restarts at the top of the hour, which a run can cross between the two requests.
 $CLICKHOUSE_CLIENT -q "
 CREATE USER ${TEST_USER};
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${TEST_USER};
 GRANT CREATE TEMPORARY TABLE ON *.* TO ${TEST_USER};
-CREATE QUOTA ${TEST_USER} FOR INTERVAL 1 hour MAX queries = 1 TO ${TEST_USER};
+CREATE QUOTA ${TEST_USER} FOR INTERVAL 100 year MAX queries = 1 TO ${TEST_USER};
 "
 CURL_AUTH="-u ${TEST_USER}:"
 instant $T 'rate(foo[5m])'
