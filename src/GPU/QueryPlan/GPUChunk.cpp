@@ -2,6 +2,7 @@
 
 #if USE_GPU
 
+#include <GPU/CudfGroupBy.cuh>
 #include <GPU/GPUColumns.h>
 #include <GPU/GPUFuture.h>
 
@@ -77,6 +78,27 @@ void GPUChunk::applyFilter(GPU::DeviceBitmask mask)
     if (!mask.keepsAll() && mask.rows != num_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A filter of {} rows over {} rows on the GPU", mask.rows, num_rows);
     filter_mask = mask;
+}
+
+GPUChunkPtr GPUChunk::filtered() const
+{
+    std::vector<GPU::GPUElementType> types;
+    types.reserve(device_columns.size());
+    for (const auto & column : device_columns)
+        types.push_back(column.type());
+
+    /// Holds the rows it keeps, or views the columns of this chunk where it keeps them all.
+    auto kept = std::make_shared<GPU::CudfRowFilter>(types, stream());
+    const size_t kept_rows = kept->filter(device_columns, filter_mask);
+    if (kept_rows == 0)
+        return nullptr;
+
+    auto result = std::make_shared<GPUChunk>(current_stream, kept_rows);
+    for (size_t i = 0; i < types.size(); ++i)
+        result->addColumn(kept->value(i));
+    result->holdMemory(shared_from_this());
+    result->holdMemory(std::move(kept));
+    return result;
 }
 
 void GPUChunk::holdMemory(std::shared_ptr<const void> memory)

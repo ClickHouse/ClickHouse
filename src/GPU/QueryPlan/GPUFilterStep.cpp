@@ -2,7 +2,6 @@
 
 #if USE_GPU
 
-#include <GPU/CudfGroupBy.cuh>
 #include <GPU/GPUExpression.cuh>
 #include <GPU/GPUMemory.h>
 #include <GPU/QueryPlan/GPUChunk.h>
@@ -43,28 +42,6 @@ size_t maskBytesOf(size_t rows)
     return (rows + rows_per_padding - 1) / rows_per_padding * padding_bytes;
 }
 
-/// Leaves out of the columns of `device` the rows out of its mask, on its stream, which waits for it to count them. None if
-/// it keeps none.
-GPUChunkPtr keptRowsOf(const GPUChunkPtr & device_batch)
-{
-    std::vector<GPU::GPUElementType> types;
-    for (const auto & column : device_batch->columns())
-        types.push_back(column.type());
-
-    /// Holds the rows it keeps, or views the columns of the chunk where it keeps them all.
-    auto kept = std::make_shared<GPU::CudfRowFilter>(types, device_batch->stream());
-    const size_t rows = kept->filter(device_batch->columns(), device_batch->filterMask());
-    if (rows == 0)
-        return nullptr;
-
-    auto compacted = std::make_shared<GPUChunk>(device_batch->sharedStream(), rows);
-    for (size_t i = 0; i < types.size(); ++i)
-        compacted->addColumn(kept->value(i));
-    compacted->holdMemory(device_batch);
-    compacted->holdMemory(std::move(kept));
-    return compacted;
-}
-
 /// Evaluates the predicate over the rows of each chunk, on the stream of the chunk, into the mask of the rows it keeps, and
 /// leaves the others out unless `only_mask`.
 class GPUFilterTransform : public ISimpleTransform
@@ -99,7 +76,7 @@ protected:
             chunk = toChunk(device_batch);
             return;
         }
-        if (const GPUChunkPtr kept = keptRowsOf(device_batch))
+        if (const GPUChunkPtr kept = device_batch->filtered())
             chunk = toChunk(kept);
         else
             chunk.clear();

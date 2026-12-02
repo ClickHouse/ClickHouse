@@ -29,7 +29,10 @@ namespace DB
   *
   * Between the processors of the steps, a chunk of no columns carries it in its chunk info, see `toChunk`.
   */
-class GPUChunk
+class GPUChunk;
+using GPUChunkPtr = std::shared_ptr<GPUChunk>;
+
+class GPUChunk : public std::enable_shared_from_this<GPUChunk>
 {
 public:
     GPUChunk(std::shared_ptr<GPU::StreamPtr> stream_, size_t rows_);
@@ -50,6 +53,9 @@ public:
     GPU::DeviceBitmask filterMask() const { return filter_mask; }
     /// Once: a filter of a filter is one filter of both. The columns keep all their rows, the mask tells which are kept.
     void applyFilter(GPU::DeviceBitmask mask);
+    /// The rows the mask keeps, compacted into a chunk of their own on the stream of this one, which it holds; none if it
+    /// keeps none. The stream is waited for, to count the rows.
+    GPUChunkPtr filtered() const;
 
     /// Keeps `memory`, which the columns or the mask view, until the chunk is gone, and frees it after what was held after it.
     void holdMemory(std::shared_ptr<const void> memory);
@@ -68,8 +74,6 @@ private:
     GPU::DeviceBitmask filter_mask;
     std::vector<std::shared_ptr<const void>> held;
 };
-
-using GPUChunkPtr = std::shared_ptr<GPUChunk>;
 
 /// An expression that a processor launches over the rows of chunks, whose kernel stays loaded until the streams of the
 /// chunks are done with it: they are synchronized when it is gone.
