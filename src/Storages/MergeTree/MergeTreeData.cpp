@@ -82,6 +82,7 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/InterpreterSelectQuery.h>
+#include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -512,6 +513,7 @@ namespace ErrorCodes
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
     extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
     extern const int INFINITE_LOOP;
+    extern const int CANNOT_UPDATE_COLUMN;
 }
 
 namespace FailPoints
@@ -6013,18 +6015,16 @@ size_t MergeTreeData::clearEmptyParts()
         }
     }
 
-    for (auto & name : parts_names_to_drop)
-    {
+    for (const auto & name : parts_names_to_drop)
         LOG_TRACE(log, "Will drop empty part {}", name);
-        dropPartNoWaitNoThrow(name);
-    }
+    dropPartsNoWaitNoThrow(parts_names_to_drop);
 
     return parts_names_to_drop.size();
 }
 
 size_t MergeTreeData::clearUnusedPatchParts()
 {
-    if (!supportsLightweightUpdate() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
+    if (!supportsPatchParts() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
         return 0;
 
     auto patch_parts = getPatchPartsVectorForInternalUsage();
@@ -6056,10 +6056,8 @@ size_t MergeTreeData::clearUnusedPatchParts()
     }
 
     for (const auto & name : patch_names_to_drop)
-    {
         LOG_INFO(log, "Will drop unused patch part {}", name);
-        dropPartNoWaitNoThrow(name);
-    }
+    dropPartsNoWaitNoThrow(patch_names_to_drop);
 
     return patch_names_to_drop.size();
 }
@@ -11601,9 +11599,8 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(cons
 }
 
 /// The date part of a string that a conversion to `Date` or `Date32` reads, such as `toDate` or `CAST`. Like
-/// `ConvertThroughParsing::isAllRead`, they ignore what follows the date, without checking it, if it starts with a space
-/// or `T` and the string has the length of `YYYY-MM-DD hh:mm:ss`, optionally followed by a fraction of a second. So
-/// `toDate('2024-02-29 25:00:00')` is `2024-02-29`, while `toDate('2024-02-2/')` is an error.
+/// `ConvertThroughParsing::isAllRead`, they ignore the time of day after a space or `T` if the whole string is a
+/// `DateTime64`. So `toDate('2024-02-29 25:00:00')` is `2024-02-29`, while `toDate('2024-02-2/')` is an error.
 static std::string_view getDatePartOfDateText(std::string_view text)
 {
     LocalDate date;
@@ -11611,12 +11608,8 @@ static std::string_view getDatePartOfDateText(std::string_view text)
     if (!tryReadDateText(date, in) || in.eof() || (*in.position() != ' ' && *in.position() != 'T'))
         return text;
 
-    const size_t date_size = in.count();
-    if (text.size() == strlen("YYYY-MM-DD hh:mm:ss"))
-        return text.substr(0, date_size);
-    if (text.size() >= strlen("YYYY-MM-DD hh:mm:ss.x") && text[19] == '.'
-        && std::all_of(text.begin() + 20, text.end(), [](char c) { return isNumericASCII(c); }))
-        return text.substr(0, date_size);
+    if (isDateTimeText(text))
+        return text.substr(0, in.count());
     return text;
 }
 
@@ -11677,7 +11670,7 @@ static Field convertPartitionFieldToType(const Field & value, const DataTypePtr 
     auto column = nested_type->createColumn();
     column->insert(converted);
     WriteBufferFromOwnString parsed_text;
-    nested_type->getDefaultSerialization()->serializeText(*column, 0, parsed_text, {});
+    nested_type->getDefaultSerialization()->serializeText(*column, 0, parsed_text, getDefaultFormatSettings());
 
     bool spells_parsed_value = true;
     if (which.isDateOrDate32())
@@ -13348,6 +13341,108 @@ bool MergeTreeData::assertNoPatchesForParts(const DataPartsVector & parts, const
     return true;
 }
 
+void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
+    const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot, std::string_view command) const
+{
+    if (parts.empty())
+        return;
+
+    auto parts_info = getPartsSnapshotInfo(parts);
+
+    IMutationsSnapshot::Params params
+    {
+        .metadata_version = metadata_snapshot->getMetadataVersion(),
+        .min_part_metadata_version = parts_info.min_metadata_version,
+        .min_part_data_versions = std::move(parts_info.min_data_versions),
+        .max_mutation_versions = nullptr,
+        .need_data_mutations = false,
+        .need_alter_mutations = false,
+        .need_patch_parts = false,
+        .has_lightweight_delete_parts = parts_info.has_lightweight_delete_parts,
+    };
+
+    std::vector<MutationsSnapshotPtr> mutations_snapshots{getMutationsSnapshot(params)};
+
+    /// Under a concurrent `ALTER` neither view of the schema is authoritative: the caller's snapshot can
+    /// predate a rename this mutation list already has, and the live one can already have dropped its
+    /// target. A name in either view is one some reader still resolves, so ask about their union.
+    auto live_metadata = getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ true);
+
+    /// A replicated source reports conversions only up to this bound, so the version its readers are at
+    /// gives a second list. Dropping a rename's target erases that rename, so neither list dominates.
+    if (live_metadata->getMetadataVersion() > params.metadata_version)
+    {
+        params.metadata_version = live_metadata->getMetadataVersion();
+        mutations_snapshots.push_back(getMutationsSnapshot(params));
+    }
+
+    if (std::ranges::none_of(mutations_snapshots, [](const auto & snapshot) { return snapshot->hasMetadataMutations(); }))
+        return;
+
+    auto table_columns = metadata_snapshot->getColumns().getAllPhysical().getNameSet();
+    for (const auto & column : live_metadata->getColumns().getAllPhysical())
+        table_columns.insert(column.name);
+
+    for (const auto & part : parts)
+    {
+        for (const auto & mutations_snapshot : mutations_snapshots)
+        {
+            auto commands = mutations_snapshot->getOnFlyMutationCommandsForPart(part);
+            if (commands.empty())
+                continue;
+
+            /// A lost conversion matters only where it changes which column of the part a column of the table
+            /// reads, so these are a reader's own lookups: the `Nested` sharing that decides whether dropping
+            /// `n` also drops the part's `n.a`, and the marker that stands in for a column skipped on insert.
+            AlterConversions conversions(commands, PatchPartsForReader{}, getContext());
+            bool share_nested = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+            auto part_columns = part->getColumns().getNameSet();
+            const auto & serialization_infos = part->getSerializationInfos();
+
+            bool reads_differently = std::ranges::any_of(table_columns, [&](const auto & column_name)
+            {
+                auto name_in_part = conversions.isColumnRenamed(column_name)
+                    ? conversions.getColumnOldName(column_name)
+                    : column_name;
+
+                bool dropped_in_part = conversions.isColumnDropped(name_in_part, share_nested);
+                /// A marker is invalidated by a drop of the name the table has now as well.
+                bool marker_dropped = dropped_in_part || conversions.isColumnDropped(column_name, share_nested);
+
+                bool read_in_source = (part_columns.contains(name_in_part) && !dropped_in_part)
+                    || (serialization_infos.isMissingColumn(name_in_part) && !marker_dropped);
+                bool read_in_clone = part_columns.contains(column_name) || serialization_infos.isMissingColumn(column_name);
+
+                return read_in_source != read_in_clone || (read_in_source && name_in_part != column_name);
+            });
+
+            if (!reads_differently)
+                continue;
+
+            const auto & partition_id = part->info.getPartitionId();
+            auto table_name = getStorageID().getFullTableName();
+
+            /// A merge does replace a cleared column's values with defaults, but leaves the command pending,
+            /// so only the mutation itself discharges a `CLEAR COLUMN`.
+            bool any_clear = std::ranges::any_of(commands, [](const auto & mutation_command) { return mutation_command.clear; });
+            auto materialize_step = any_clear
+                ? fmt::format("1. Wait for the pending CLEAR COLUMN mutation of table {} to complete.", table_name)
+                : fmt::format("1. Run query \"OPTIMIZE TABLE {} PARTITION ID '{}' FINAL\" to materialize them into the parts.",
+                    table_name, partition_id);
+
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Cannot execute command \"{}\" because part {} of table {} has {} unapplied metadata mutation command(s). "
+                "They are applied while reading from {}, but a part cloned into another table records that table's "
+                "metadata version, whose mutation history does not contain them, so the affected columns would read "
+                "as default (or as stale pre-drop data) with no error.\n"
+                "To execute it you need to:\n"
+                "{}\n"
+                "2. Retry command \"{}\"",
+                command, part->name, table_name, commands.size(), table_name, materialize_step, command);
+        }
+    }
+}
+
 namespace
 {
 
@@ -14143,18 +14238,6 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         if (need_primary_key_max_column && !part->index_granularity->hasFinalMark())
             return {};
 
-        /// The settings may have changed since the part was loaded or mutated.
-        /// Only use metadata counting when the visible row count is known for every selected part.
-        if (part->hasLightweightDelete())
-        {
-            if (!part->existing_rows_count.has_value())
-                return {};
-
-            /// Preserve empty-input semantics, including `empty_result_for_aggregation_by_empty_set`.
-            if (part->existing_rows_count.value() == 0)
-                continue;
-        }
-
         real_parts.push_back(part);
         filter_column_data.back() = 1;
     }
@@ -14250,10 +14333,7 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         for (const auto & part : real_parts)
         {
             auto & column = assert_cast<ColumnAggregateFunction &>(*partition_minmax_count_columns.back());
-            if (part->hasLightweightDelete())
-                insert(column, part->existing_rows_count.value());
-            else
-                insert(column, part->rows_count);
+            insert(column, part->rows_count);
         }
     }
 
@@ -15676,7 +15756,7 @@ MergeTreeData::MergingParams MergeTreeData::getMergingParamsForPatchParts()
     return params;
 }
 
-std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() const
 {
     /// TODO(unique-key): support lightweight updates.
     if (auto uk_metadata = getInMemoryMetadataPtr(getContext(), false); uk_metadata->hasUniqueKey())
@@ -15705,6 +15785,60 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
     return {};
 }
 
+std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+{
+    if (auto supports = supportsPatchParts(); !supports)
+        return supports;
+
+    /// Patch parts read these virtual columns by name, so a table column with the same name hides them.
+    const auto metadata = getInMemoryMetadataPtr(getContext(), false);
+    const auto & columns = metadata->getColumns();
+    for (const auto & column : getAllPatchPartSystemColumns())
+    {
+        if (columns.has(column.name))
+            return std::unexpected(PreformattedMessage::create(
+                "Lightweight updates are not supported for tables with a column named {}, "
+                "because lightweight updates use the virtual column with this name. "
+                "Rename the column to use lightweight updates",
+                backQuote(column.name)));
+    }
+
+    return {};
+}
+
+std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdateOfColumns(
+    const StorageInMemoryMetadata & metadata, const NameSet & updated_columns, const ContextPtr & query_context)
+{
+    if (updated_columns.empty() || !metadata.hasAnyTTL())
+        return {};
+
+    /// A lightweight update also writes the MATERIALIZED columns it recalculates into the patch.
+    NameSet changed_columns = updated_columns;
+    const auto & columns = metadata.getColumns();
+    MaterializedColumnDependencies materialized_dependencies(columns, query_context);
+    for (const auto & column : columns.getMaterialized())
+    {
+        if (!materialized_dependencies.findColumnsToRecalculate(column.name, updated_columns).empty())
+            changed_columns.insert(column.name);
+    }
+
+    auto ttl_only = [](const String &, ColumnDependency::Kind) { return false; };
+    std::set<String> ttl_columns;
+    for (const auto & dependency : metadata.getColumnDependencies(changed_columns, /*include_ttl_target=*/ false, ttl_only))
+    {
+        if (dependency.kind == ColumnDependency::TTL_EXPRESSION && changed_columns.contains(dependency.column_name))
+            ttl_columns.insert(backQuote(dependency.column_name));
+    }
+
+    if (ttl_columns.empty())
+        return {};
+
+    return std::unexpected(PreformattedMessage::create(
+        "Cannot execute a lightweight update of columns {}, because a TTL expression depends on them "
+        "and a lightweight update does not recalculate TTL. Use ALTER TABLE ... UPDATE with alter_update_mode = 'heavy' instead",
+        fmt::join(ttl_columns, ", ")));
+}
+
 MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(const MutationCommands & commands, ContextPtr query_context)
 {
     auto it = std::ranges::find_if(commands, [](const auto & cmd) { return cmd.type != MutationCommand::UPDATE; });
@@ -15716,6 +15850,9 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
     NamesAndTypesList system_columns;
     MutationCommands commands_to_run;
     const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
+    if (auto supports = supportsLightweightUpdateOfColumns(*metadata_snapshot, commands.getAllUpdatedColumns(), query_context); !supports)
+        throw Exception(std::move(supports.error()), ErrorCodes::CANNOT_UPDATE_COLUMN);
+
     const MergeTreePatchPartsVersion patch_parts_version = (*getSettings())[MergeTreeSetting::patch_parts_version];
 
     switch (patch_parts_version)
@@ -16398,8 +16535,14 @@ void MergeTreeData::discardSharedStorageSnapshot(const ContextPtr & query_contex
     if (!query_metadata_cache)
         return;
 
-    auto [cache, lock] = query_metadata_cache->getStorageSnapshotCache();
-    cache->erase(this);
+    {
+        auto [cache, lock] = query_metadata_cache->getStorageSnapshotCache();
+        cache->erase(this);
+    }
+    {
+        auto [cache, lock] = query_metadata_cache->getStorageMetadataCache();
+        cache->erase(this);
+    }
 }
 
 StorageSnapshotPtr
