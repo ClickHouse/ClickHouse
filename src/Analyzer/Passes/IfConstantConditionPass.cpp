@@ -197,13 +197,13 @@ private:
 
     /// In a row without a key value, a copy of a key does not have the value of its expression.
     /// With `group_by_use_nulls`, the analyzer converts the copies to Nullable.
-    bool isKeyCopy(const QueryTreeNodePtr & node) const
+    [[nodiscard]] bool isKeyCopy(const QueryTreeNodePtr & node) const
     {
         return node->as<FunctionNode &>().isConvertedToNullable() || key_copies.contains(node);
     }
 
     /// The constant that the expression always returns: a constant, or `if` or `multiIf` that can return only a constant.
-    const ConstantNode * tryGetConstant(const QueryTreeNodePtr & node) const
+    [[nodiscard]] const ConstantNode * tryGetConstant(const QueryTreeNodePtr & node) const
     {
         if (const auto * constant_node = node->as<ConstantNode>())
             return constant_node;
@@ -216,7 +216,7 @@ private:
         return result ? tryGetConstant((*arguments)[*result]) : nullptr;
     }
 
-    std::optional<bool> tryGetConstantCondition(const QueryTreeNodePtr & node) const
+    [[nodiscard]] std::optional<bool> tryGetConstantCondition(const QueryTreeNodePtr & node) const
     {
         const auto * constant_node = tryGetConstant(node);
         if (!constant_node)
@@ -231,7 +231,7 @@ private:
     }
 
     /// The index of the only value that `if` or `multiIf` can return, if constant conditions decide it.
-    std::optional<size_t> tryGetResultIndex(const QueryTreeNodes & arguments) const
+    [[nodiscard]] std::optional<size_t> tryGetResultIndex(const QueryTreeNodes & arguments) const
     {
         size_t result_index = arguments.size() - 1;
         for (size_t i = 0; i + 1 < arguments.size(); i += 2)
