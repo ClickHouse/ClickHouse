@@ -787,7 +787,7 @@ void pushGroupFilterToDevice(const FilterStep & filter, QueryPlan::Node & to_hos
     }
 
     auto & having = nodes.emplace_back();
-    having.step = std::make_unique<GPUFilterStep>(groups.step->getOutputHeader(), std::move(*compiled), filter.getFilterColumnName(), /*only_mask_=*/false);
+    having.step = std::make_unique<GPUFilterStep>(groups.step->getOutputHeader(), std::move(*compiled), filter.getFilterColumnName());
     having.step->setStepDescription("HAVING on the device", settings.max_step_description_length);
     having.children = {&groups};
     to_host.children = {&having};
@@ -959,7 +959,7 @@ bool optimizeAggregationFromGPUCompressedColumns(
     if (filter->filter)
         top = add_node(
             std::make_unique<GPUFilterStep>(
-                top->step->getOutputHeader(), std::move(filter->filter->compiled), filter->filter->description, /*only_mask_=*/true),
+                top->step->getOutputHeader(), std::move(filter->filter->compiled), filter->filter->description),
             top,
             "PREWHERE on the device");
 
@@ -1263,7 +1263,7 @@ bool optimizeReadFilteredOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes,
 
     auto & filter_node = nodes.emplace_back();
     filter_node.step = std::make_unique<GPUFilterStep>(
-        read_node.step->getOutputHeader(), std::move(split->device.compiled), split->device.description, /*only_mask_=*/false);
+        read_node.step->getOutputHeader(), std::move(split->device.compiled), split->device.description);
     filter_node.step->setStepDescription("PREWHERE on the device", settings.max_step_description_length);
     filter_node.children = {&read_node};
 
