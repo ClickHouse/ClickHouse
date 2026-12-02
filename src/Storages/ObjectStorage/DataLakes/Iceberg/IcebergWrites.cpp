@@ -648,7 +648,7 @@ void IcebergStorageSink::consume(Chunk & chunk)
     new_chunk.setChunkInfos(chunk.getChunkInfos());
     chunk = std::move(new_chunk);
 
-    commitEarlyIfDue(new_chunk.getNumRows());
+    commitEarlyIfDue(chunk.getNumRows());
 }
 
 void IcebergStorageSink::commitEarlyIfDue(size_t rows)
