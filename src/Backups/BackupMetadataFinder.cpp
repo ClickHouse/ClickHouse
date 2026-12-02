@@ -315,6 +315,16 @@ void BackupMetadataFinder::findTableInBackupImpl(
             tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, false),
             create_table_query->formatForErrorMessage());
 
+    /// `BACKUP` writes `CREATE`. A restore creates the table, so an `ATTACH` definition is validated like `CREATE` too,
+    /// and `OR REPLACE` must not replace an existing table, which `create_table_mode` decides about.
+    {
+        auto & create = create_table_query->as<ASTCreateQuery &>();
+        create.attach = false;
+        create.replace_table = false;
+        create.create_or_replace = false;
+        create.replace_view = false;
+    }
+
     /// Servers before 26.10 wrote the resolved columns of an `Alias` table into its definition. `BACKUP` drops them now
     /// (see `DDLAdjustingForBackupVisitor`), and so does a restore of an older backup.
     if (auto & create = create_table_query->as<ASTCreateQuery &>();
@@ -424,12 +434,19 @@ void BackupMetadataFinder::findDatabaseInBackupImpl(
                 backQuoteIfNeed(database_name_in_backup),
                 create_database_query->formatForErrorMessage());
 
+        create_database_query->as<ASTCreateQuery &>().attach = false;
+
+        ASTPtr create_database_query_with_disk = create_database_query->clone();
         if (BackupUtils::removeDiskOfBigLakeCatalogWithGoogleCredentials(create_database_query->as<ASTCreateQuery &>()))
             LOG_WARNING(log, "The `disk` setting of the BigLake catalog {} in the backup is combined with Google credentials. "
                 "It is restored without `disk`, so its data files are read with the credentials of the catalog",
                 backQuoteIfNeed(database_name_in_backup));
+        else
+            create_database_query_with_disk = nullptr;
 
         renameDatabaseAndTableNameInCreateQuery(create_database_query, renaming_map, context->getGlobalContext());
+        if (create_database_query_with_disk)
+            renameDatabaseAndTableNameInCreateQuery(create_database_query_with_disk, renaming_map, context->getGlobalContext());
         String create_database_query_str = create_database_query->formatWithSecretsOneLine();
 
         String database_name = renaming_map.getNewDatabaseName(database_name_in_backup);
@@ -451,6 +468,7 @@ void BackupMetadataFinder::findDatabaseInBackupImpl(
 
         database_info.create_database_query = create_database_query;
         database_info.create_database_query_str = create_database_query_str;
+        database_info.create_database_query_with_disk = create_database_query_with_disk;
         database_info.is_predefined_database = is_predefined_database;
         database_info.metadata_path_in_backup = *metadata_path;
     }

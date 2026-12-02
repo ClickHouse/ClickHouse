@@ -55,7 +55,11 @@ bool removeDiskOfBigLakeCatalogWithGoogleCredentials(ASTCreateQuery & create);
 
 /// Checks the definition of a restored table - it must correspond to the definition from the backup.
 bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context);
-bool compareRestoredDatabaseDef(const IAST & restored_database_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context);
+bool compareRestoredDatabaseDef(
+    const IAST & restored_database_create_query,
+    const IAST & create_query_from_backup,
+    const IAST * create_query_from_backup_with_disk,
+    const ContextPtr & global_context);
 
 /// Returns true if this table should be skipped while making a backup because it's an inner table.
 bool isInnerTable(const QualifiedTableName & table_name);

@@ -1815,13 +1815,17 @@ namespace
         }
 
         /// A later occurrence of a repeated source setting replaces the earlier one, as it does in the source table.
+        /// It moves to the end, so it also stays after an alias of the same setting, which is applied in order too.
         std::unordered_set<String> explicit_names;
         for (const auto & change : storage.settings->changes)
             explicit_names.insert(change.name);
+        auto & changes = storage.settings->changes;
         for (const auto & change : source_settings->changes)
         {
-            if (!explicit_names.contains(change.name))
-                storage.settings->changes.setSetting(change);
+            if (explicit_names.contains(change.name))
+                continue;
+            std::erase_if(changes, [&](const SettingChange & existing) { return existing.name == change.name; });
+            changes.push_back(change);
         }
     }
 
@@ -4458,6 +4462,7 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
             required_access.emplace_back(AccessType::CREATE_TEMPORARY_VIEW);
         else
             required_access.emplace_back(AccessType::CREATE_VIEW, create.getDatabase(), create.getTable());
+        required_access.append_range(getSQLSecurityAccess(create, getContext()->getUserName()));
     }
     else
     {
@@ -4632,6 +4637,19 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
         ASTPtr columns = make_intrusive<ASTExpressionList>(*create_query_from_storage.columns_list->columns);
         create.columns_list->set(create.columns_list->columns, columns);
     }
+}
+
+AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreateQuery & create, const String & current_user_name)
+{
+    AccessRightsElements required_access;
+    if (!create.sql_security)
+        return required_access;
+    const auto & sql_security = create.sql_security->as<const ASTSQLSecurity &>();
+    if (sql_security.type == SQLSecurityType::NONE)
+        required_access.emplace_back(AccessType::ALLOW_SQL_SECURITY_NONE);
+    if (sql_security.definer && !sql_security.is_definer_current_user && sql_security.definer->toString() != current_user_name)
+        required_access.emplace_back(AccessType::SET_DEFINER, sql_security.definer->toString());
+    return required_access;
 }
 
 void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view, LoadingStrictnessLevel mode)

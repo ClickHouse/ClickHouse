@@ -431,6 +431,7 @@ StorageKeeperMap::StorageKeeperMap(
     const StorageID & table_id,
     const StorageInMemoryMetadata & metadata,
     bool attach,
+    bool fresh_definition,
     std::string_view primary_key_,
     const std::string & zk_root_path_,
     UInt64 keys_limit_,
@@ -496,6 +497,9 @@ StorageKeeperMap::StorageKeeperMap(
 
     if (attach)
     {
+        /// A definition supplied by the user must match the stored one, as on `CREATE`.
+        if (fresh_definition && getTableStatus(context_) == TableStatus::INVALID_METADATA)
+            isMetadataStringCompatible(getClient()->get(zk_metadata_path), metadata_string, /*throw_on_error=*/ true);
         checkTable<false>(context_);
         return;
     }
@@ -1969,7 +1973,7 @@ StoragePtr create(const StorageFactory::Arguments & args)
 #endif
 
     return std::make_shared<StorageKeeperMap>(
-        args.getContext(), args.table_id, metadata, args.query.attach, primary_key_names[0], zk_root_path, keys_limit, override_metadata); // STYLE_CHECK_ALLOW_ATTACH_FLAG
+        args.getContext(), args.table_id, metadata, args.query.attach, isFreshDefinition(args.mode), primary_key_names[0], zk_root_path, keys_limit, override_metadata); // STYLE_CHECK_ALLOW_ATTACH_FLAG
 }
 
 }

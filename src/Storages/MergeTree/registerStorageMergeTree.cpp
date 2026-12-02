@@ -1042,7 +1042,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     || metadata.add_minmax_index_for_block_offset_column;
                 if (using_auto_minmax_index && index_name.starts_with(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX))
                 {
-                    if (is_fresh_definition)
+                    /// A backup made before 25.12 has the implicit indices too.
+                    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE)
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create table because index {} uses a reserved index name", index_name);
 
                     /// Backward compatibility: older versions (before 25.12) stored implicit indices on disk
@@ -1255,11 +1256,13 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     }
 
     /// Before construction, which creates directories and Keeper nodes that a rejected definition would leave behind.
-    validateColumnsAgainstVirtuals(
-        metadata.columns,
-        MergeTreeData::createVirtuals(metadata.hasPartitionKey() ? &metadata.partition_key : nullptr),
-        !local_settings[Setting::allow_reserved_column_names] && !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()),
-        args.engine_name);
+    /// Not on server startup, which never checked it: a table stored before a check was added must keep loading.
+    if (!isLoadingFromExistingMetadata(args.mode))
+        validateColumnsAgainstVirtuals(
+            metadata.columns,
+            MergeTreeData::createVirtuals(metadata.hasPartitionKey() ? &metadata.partition_key : nullptr),
+            !local_settings[Setting::allow_reserved_column_names] && !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()),
+            args.engine_name);
 
     if (replicated)
     {

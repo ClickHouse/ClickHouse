@@ -248,7 +248,9 @@ bool removeDiskOfBigLakeCatalogWithGoogleCredentials(ASTCreateQuery & create)
         return it == (changes | std::views::reverse).end() ? nullptr : &it->value;
     };
     const Field * catalog_type = last_value("catalog_type");
-    if (!catalog_type || SettingFieldDatabaseDataLakeCatalogType(*catalog_type).value != DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE)
+    /// Compared as a string: a catalog type this server does not know must not fail the restore here.
+    if (!catalog_type || catalog_type->getType() != Field::Types::String
+        || catalog_type->safeGet<String>() != SettingFieldDatabaseDataLakeCatalogType(DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE).toString())
         return false;
 
     const bool has_google_credentials = std::ranges::any_of(
@@ -262,12 +264,16 @@ bool removeDiskOfBigLakeCatalogWithGoogleCredentials(ASTCreateQuery & create)
     return has_google_credentials && std::erase_if(changes, [](const SettingChange & change) { return change.name == "disk"; }) > 0;
 }
 
-bool compareRestoredDatabaseDef(const IAST & restored_database_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context)
+bool compareRestoredDatabaseDef(
+    const IAST & restored_database_create_query,
+    const IAST & create_query_from_backup,
+    const IAST * create_query_from_backup_with_disk,
+    const ContextPtr & global_context)
 {
-    /// A legacy BigLake database still has the `disk` that its restored definition does not.
-    auto existing = boost::static_pointer_cast<ASTCreateQuery>(restored_database_create_query.clone());
-    removeDiskOfBigLakeCatalogWithGoogleCredentials(*existing);
-    return compareRestoredTableDef(*existing, create_query_from_backup, global_context);
+    /// A legacy BigLake database still has the `disk` that its restored definition does not, so it must have the same one.
+    return compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context)
+        || (create_query_from_backup_with_disk
+            && compareRestoredTableDef(restored_database_create_query, *create_query_from_backup_with_disk, global_context));
 }
 
 bool isInnerTable(const QualifiedTableName & table_name)

@@ -173,7 +173,8 @@ std::vector<StorageTimeSeries::Target> StorageTimeSeries::buildTargets(
     const ASTCreateQuery & create_query,
     const StorageID & table_id,
     const ContextPtr & local_context,
-    LoadingStrictnessLevel mode)
+    LoadingStrictnessLevel mode,
+    bool is_restore_from_backup)
 {
     if (isFreshDefinition(mode) && !local_context->getSettingsRef()[Setting::enable_time_series_table])
     {
@@ -204,7 +205,8 @@ std::vector<StorageTimeSeries::Target> StorageTimeSeries::buildTargets(
                     ? create_query.getTargetInnerEngine(target.kind)->ptr()
                     : ASTPtr{});
             createTimeSeriesInnerTable(
-                target.kind, target.table_id.uuid, *inner_columns, inner_engine, table_id, getTimeSeriesVersion(create_query), local_context);
+                target.kind, target.table_id.uuid, *inner_columns, inner_engine, table_id, getTimeSeriesVersion(create_query), local_context,
+                is_restore_from_backup);
         }
     }
 
@@ -247,11 +249,15 @@ StorageTimeSeries::StorageTimeSeries(
     else
     {
         auto normalized_create_query = makeNormalizedCreateQuery(query, local_context, mode, is_restore_from_backup);
-        targets = buildTargets(*normalized_create_query, table_id, local_context, mode);
+        targets = buildTargets(*normalized_create_query, table_id, local_context, mode, is_restore_from_backup);
 
         /// Load TimeSeries settings from the `SETTINGS` clause.
         if (normalized_create_query->storage)
             settings->loadFromQuery(*normalized_create_query->storage);
+
+        /// The normalization checks a new table only, and `RESTORE` creates one from a definition in the backup.
+        if (isFreshDefinition(mode))
+            checkTimeSeriesSettings(*settings);
 
         /// Re-derive columns from the normalized AST rather than trusting the `columns` argument.
         /// For CREATE / RESTORE the query arrives already normalized.

@@ -478,7 +478,10 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 
             /// Engines with creation grants are never replaced by `Null`.
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
+            {
                 required_access.append_range(StorageFactory::instance().getCreateAccess(create));
+                required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context->getUserName()));
+            }
 
             /// A skipped database creates none of its tables, so their targets are never written to.
             const auto database_it = database_infos.find(table_name.database);
@@ -876,6 +879,7 @@ void RestorerFromBackup::checkDatabase(const String & database_name)
         DatabasePtr database = DatabaseCatalog::instance().getDatabase(database_name);
 
         ASTPtr database_def_from_backup;
+        ASTPtr database_def_from_backup_with_disk;
         bool is_predefined_database = false;
 
         {
@@ -883,6 +887,7 @@ void RestorerFromBackup::checkDatabase(const String & database_name)
             auto & database_info = database_infos.at(database_name);
             database_info.database = database;
             database_def_from_backup = database_info.create_database_query;
+            database_def_from_backup_with_disk = database_info.create_database_query_with_disk;
             is_predefined_database = database_info.is_predefined_database;
         }
 
@@ -897,7 +902,8 @@ void RestorerFromBackup::checkDatabase(const String & database_name)
         if (!restore_settings.allow_different_database_def && !is_predefined_database && !shared_migration)
         {
             ASTPtr existing_database_def = database->getCreateDatabaseQuery();
-            if (!BackupUtils::compareRestoredDatabaseDef(*existing_database_def, *database_def_from_backup, context->getGlobalContext()))
+            if (!BackupUtils::compareRestoredDatabaseDef(
+                    *existing_database_def, *database_def_from_backup, database_def_from_backup_with_disk.get(), context->getGlobalContext()))
             {
                 throw Exception(
                     ErrorCodes::CANNOT_RESTORE_DATABASE,
