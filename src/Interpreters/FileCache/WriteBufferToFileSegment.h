@@ -42,10 +42,19 @@ public:
 protected:
     void finalizeImpl() override;
 
+    struct NoSpace
+    {
+        PreformattedMessage reason;
+        /// The bytes at the beginning of the buffer that were written to the file segment.
+        size_t written_bytes = 0;
+    };
+
     /// Writes the data of the buffer to the file segment. If the cache has no space for the data,
     /// writes nothing and returns the reason: the file segment then keeps what was written to it
     /// before and takes no more writes, and the data is still in the buffer.
-    std::optional<PreformattedMessage> tryWriteToFileSegment();
+    /// With `stop_on_no_space_left_on_device`, the same happens when the filesystem of the cache has no space
+    /// for the data, except that the file segment keeps the part of the data that was written before the error.
+    std::optional<NoSpace> tryWriteToFileSegment(bool stop_on_no_space_left_on_device = false);
 
 private:
 

@@ -396,16 +396,22 @@ public:
 
     void nextImpl() override
     {
+        size_t written_to_file_segment = 0;
         if (!fallback_out)
         {
-            auto no_space = tryWriteToFileSegment();
+            /// The filesystem of the cache can have less space than the cache takes, e.g. when it is shared with other files.
+            auto no_space = tryWriteToFileSegment(/* stop_on_no_space_left_on_device = */ true);
             if (!no_space)
                 return;
-            fallback_out = create_fallback(*no_space);
+            written_to_file_segment = no_space->written_bytes;
+            fallback_out = create_fallback(no_space->reason);
         }
 
-        fallback_out->write(working_buffer.begin(), offset());
-        ProfileEvents::increment(ProfileEvents::ExternalProcessingCompressedBytesFallbackFromCache, offset());
+        const size_t bytes_to_fallback = offset() - written_to_file_segment;
+        if (!bytes_to_fallback)
+            return;
+        fallback_out->write(working_buffer.begin() + written_to_file_segment, bytes_to_fallback);
+        ProfileEvents::increment(ProfileEvents::ExternalProcessingCompressedBytesFallbackFromCache, bytes_to_fallback);
     }
 
     void sync() override
@@ -591,7 +597,10 @@ private:
             "The cache has no space for temporary file {}, writing the rest of it to volume '{}': {}",
             TemporaryFileInLocalCache::describeFilePath(), fallback_volume->getName(), reason.text);
 
-        auto file = std::make_unique<TemporaryFileOnLocalDisk>(PartOfAnotherFile{}, fallback_volume, reserve_size, buffer_size);
+        /// The reserved size is the estimate of the whole file, and its head is already in the cache.
+        const size_t head_size = segment_holder->front().getDownloadedSize();
+        const size_t tail_reserve_size = reserve_size - std::min(reserve_size, head_size);
+        auto file = std::make_unique<TemporaryFileOnLocalDisk>(PartOfAnotherFile{}, fallback_volume, tail_reserve_size, buffer_size);
         auto out = file->write();
 
         /// The file has its tail from now on.

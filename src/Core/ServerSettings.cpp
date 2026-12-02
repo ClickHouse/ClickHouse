@@ -409,7 +409,7 @@ See also:
 )", 0) \
     DECLARE(String, temporary_data_in_cache, "", R"(
 With this option, temporary data will be stored in the cache for the particular disk.
-In this section, you should specify the disk name with the type `cache`.
+In this section, you should specify the disk name with the type `cache`. The disk of the cache must be an object storage disk, for example, `local_blob_storage`.
 In that case, the cache and temporary data will share the same space, and the disk cache can be evicted to create temporary data.
 
 <Note>
@@ -418,7 +418,8 @@ In that case, the cache and temporary data will share the same space, and the di
 
 If the cache has no space for the temporary data of a query, the query fails with the `NOT_ENOUGH_SPACE` error.
 To avoid that, set [`tmp_policy`](/reference/settings/server-settings/settings/tmp#tmp_policy) as well, for example, with a disk in object storage.
-A temporary file is then written to the cache while the cache has space for it, and the rest of the file is written to the volume of the policy.
+A temporary file is then written to the cache while the cache, and the filesystem of the cache, have space for it, and the rest of the file is written to the volume of the policy.
+The space of the cache for temporary data is limited by the `max_size` of the cache, so [`min_free_disk_space_for_temporary_data`](/reference/settings/session-settings/min-free#min_free_disk_space_for_temporary_data) is checked only on the volume of the policy, when the file starts its part there.
 The profile events `ExternalProcessingFilesFallbackFromCache` and `ExternalProcessingCompressedBytesFallbackFromCache` show how much temporary data did not fit in the cache.
 
 **Example**
@@ -430,7 +431,7 @@ Both the cache for `local_disk`, and temporary data will be stored in `/tiny_loc
 <storage_configuration>
     <disks>
         <local_disk>
-            <type>local</type>
+            <type>local_blob_storage</type>
             <path>/local_disk/</path>
         </local_disk>
 
@@ -458,7 +459,7 @@ Temporary data is stored in the cache `tiny_local_cache`, and the data that the 
 <storage_configuration>
     <disks>
         <local_disk>
-            <type>local</type>
+            <type>local_blob_storage</type>
             <path>/local_disk/</path>
         </local_disk>
 
