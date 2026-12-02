@@ -35,10 +35,12 @@ LoggerPtr getLogger(const std::string & name);
   * This overload was added for specific purpose, when logger is constructed from constexpr string.
   * Logger is destroyed only during program shutdown.
   */
+LoggerPtr getLoggerNotOwnedBySharedPtr(const std::string & name);
+
 template <size_t n>
 ALWAYS_INLINE LoggerPtr getLogger(const char (&name)[n])
 {
-    return Poco::Logger::getShared(name, false /*should_be_owned_by_shared_ptr_if_created*/);
+    return getLoggerNotOwnedBySharedPtr(name);
 }
 
 /** Create Logger with specified name, channel and logging level.

@@ -323,25 +323,16 @@ Logger& Logger::get(const std::string& name)
 
 LoggerPtr Logger::getShared(const std::string & name, bool should_be_owned_by_shared_ptr_if_created)
 {
-	Logger * logger = nullptr;
-	{
-		std::lock_guard<std::mutex> lock(getLoggerMutex());
-		auto [it, inserted] = unsafeGet(name, true /*get_shared*/);
+	std::lock_guard<std::mutex> lock(getLoggerMutex());
+	auto [it, inserted] = unsafeGet(name, true /*get_shared*/);
 
-		/// If during `unsafeGet` logger was created, then this shared pointer owns it.
-		/// If logger was already created, then this shared pointer does not own it.
-		if (inserted && should_be_owned_by_shared_ptr_if_created)
-			it->second.owned_by_shared_ptr = true;
+	/** If during `unsafeGet` logger was created, then this shared pointer owns it.
+	  * If logger was already created, then this shared pointer does not own it.
+	  */
+	if (inserted && should_be_owned_by_shared_ptr_if_created)
+		it->second.owned_by_shared_ptr = true;
 
-		/// Not owned: the map holds the only reference, so stay under the lock (this does not allocate).
-		if (!it->second.owned_by_shared_ptr)
-			return makeLoggerPtr(*it->second.logger, false);
-
-		logger = it->second.logger;
-	}
-
-	/// Outside the lock: if allocating the control block throws, `LoggerDeleter` runs and takes the lock.
-	return makeLoggerPtr(*logger, true);
+	return makeLoggerPtr(*it->second.logger, it->second.owned_by_shared_ptr);
 }
 
 
@@ -355,17 +346,12 @@ Logger& Logger::create(const std::string& name, Channel* pChannel, int level)
 
 LoggerPtr Logger::createShared(const std::string & name, Channel * pChannel, int level)
 {
-	Logger * logger = nullptr;
-	{
-		std::lock_guard<std::mutex> lock(getLoggerMutex());
+	std::lock_guard<std::mutex> lock(getLoggerMutex());
 
-		auto [it, inserted] = unsafeCreate(name, pChannel, level);
-		it->second.owned_by_shared_ptr = true;
-		logger = it->second.logger;
-	}
+	auto [it, inserted] = unsafeCreate(name, pChannel, level);
+	it->second.owned_by_shared_ptr = true;
 
-	/// Outside the lock: if allocating the control block throws, `LoggerDeleter` runs and takes the lock.
-	return makeLoggerPtr(*logger, true);
+	return makeLoggerPtr(*it->second.logger, it->second.owned_by_shared_ptr);
 }
 
 Logger& Logger::root()
