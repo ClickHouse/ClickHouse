@@ -23,6 +23,10 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE $db.src (s String) ENGINE = MergeTree ORDER BY demangle(s);
     CREATE TABLE $db.dst (s String, d DateTime) ENGINE = MergeTree ORDER BY s;
     CREATE MATERIALIZED VIEW $db.mv_dst ENGINE = MergeTree ORDER BY s AS SELECT s FROM $db.dst;
+    CREATE TABLE $db.dict_src (id UInt64, value UInt64) ENGINE = MergeTree ORDER BY id;
+    CREATE DICTIONARY $db.dict (id UInt64, value UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'dict_src' DB '$db')) LAYOUT(FLAT()) LIFETIME(0);
+    CREATE TABLE $db.j (k UInt64, v UInt64) ENGINE = Join(ANY, LEFT, k);
+    REVOKE SELECT ON $db.j FROM $user;
 "
 
 function run()
@@ -32,7 +36,7 @@ function run()
     if output=$($CLICKHOUSE_CLIENT --user "$user" --allow_introspection_functions 1 -q "$2" 2>&1)
     then
         echo 'OK'
-    elif grep -q -E 'necessary to have the grant (demangle|SELECT) ON' <<< "$output"
+    elif grep -q -E 'necessary to have the grant (demangle|dictGet|SELECT)(\([^)]*\))? ON' <<< "$output"
     then
         echo 'ACCESS_DENIED'
     else
@@ -60,6 +64,11 @@ run "ALTER ON CLUSTER MODIFY TTL GROUP BY SET" "ALTER TABLE $db.dst ON CLUSTER t
 run "ALTER ON CLUSTER MODIFY QUERY" "ALTER TABLE $db.mv_dst ON CLUSTER test_shard_localhost MODIFY QUERY SELECT demangle(s) AS s FROM $db.dst"
 # Checked also when `IF NOT EXISTS` makes the command a no-op.
 run "ADD COLUMN IF NOT EXISTS on an existing column" "ALTER TABLE $db.dst ADD COLUMN IF NOT EXISTS s String DEFAULT demangle(s)"
+# The grants of the dictionary functions and `joinGet` depend on the object named by the first argument.
+run "Distributed sharding key dictGet" "CREATE TABLE $db.t_dict1 (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet('$db.dict', 'value', toUInt64(1)))"
+run "ALTER ON CLUSTER ADD COLUMN dictGet" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN y UInt64 DEFAULT dictGet($db.dict, 'value', toUInt64(1))"
+run "ALTER ON CLUSTER ADD COLUMN joinGet" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT joinGet('$db.j', 'v', toUInt64(1))"
+run "Dictionary name is not a literal" "CREATE TABLE $db.t_dict2 (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet(concat('$db.', 'dict'), 'value', toUInt64(1)))"
 
 run "Unprivileged functions" "CREATE TABLE $db.t (s String) ENGINE = MergeTree ORDER BY cityHash64(s) PARTITION BY length(s)"
 run "Unprivileged ALTER ON CLUSTER" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD INDEX i length(s) TYPE minmax"
@@ -87,5 +96,12 @@ run "Stored definition replay" "SYSTEM DROP DATABASE REPLICA 's1|r9' FROM ZKPATH
 
 $CLICKHOUSE_CLIENT -q "GRANT INTROSPECTION ON *.* TO $user"
 run "With the privilege" "CREATE TABLE $db.t2 (s String) ENGINE = MergeTree ORDER BY demangle(s)"
+$CLICKHOUSE_CLIENT -q "GRANT dictGet ON $db.dict TO $user"
+run "With the dictGet privilege" "CREATE TABLE $db.t_dict3 (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet('$db.dict', 'value', toUInt64(1)))"
+# `joinGet` requires `SELECT` on the whole `Join` table: its key columns can differ between the hosts.
+$CLICKHOUSE_CLIENT -q "GRANT SELECT(k, v) ON $db.j TO $user"
+run "joinGet with column grants" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT joinGet('$db.j', 'v', toUInt64(1))"
+$CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.j TO $user"
+run "joinGet with the privilege" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT joinGet('$db.j', 'v', toUInt64(1))"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $user"

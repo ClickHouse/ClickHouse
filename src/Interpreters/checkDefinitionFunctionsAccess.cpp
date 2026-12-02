@@ -1,7 +1,13 @@
 #include <Interpreters/checkDefinitionFunctionsAccess.h>
 
+#include <Access/Common/AccessFlags.h>
+#include <Core/QualifiedTableName.h>
 #include <Functions/FunctionFactory.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/ExternalDictionariesLoader.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -15,8 +21,55 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int ACCESS_DENIED;
+}
+
 namespace
 {
+
+std::optional<String> getStringOrIdentifier(const IAST & ast)
+{
+    if (const auto * literal = ast.as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+        return literal->value.safeGet<String>();
+    if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && !identifier->isParam())
+        return identifier->name();
+    return {};
+}
+
+/// The grants of the dictionary functions and `joinGet` depend on the object named by the first argument.
+/// `checkAccessOnBuild` does not see the arguments.
+void checkObjectArgumentAccess(const ASTFunction & function, const String & name, const ContextPtr & context)
+{
+    const bool is_dictionary_function = name.starts_with("dictGet") || name == "dictHas" || name == "dictIsIn";
+    const bool is_join_get = name.starts_with("joinGet");
+    if (!is_dictionary_function && !is_join_get)
+        return;
+
+    if (!function.arguments || function.arguments->children.empty())
+        return;
+
+    const auto & arguments = function.arguments->children;
+    auto object_name = getStringOrIdentifier(*arguments[0]);
+    if (!object_name)
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "The first argument of function {} in a table definition must be a literal or an identifier", name);
+
+    if (is_dictionary_function)
+    {
+        std::ignore = context->getExternalDictionariesLoader().resolveDictionaryCheckingAccess(*object_name, context);
+        return;
+    }
+
+    /// `joinGet` reads the key columns of the `Join` table, which can differ between the hosts of `ON CLUSTER`.
+    /// `SELECT` on the whole table covers any of them.
+    /// Check by name: the database may exist only on the hosts.
+    auto qualified_name = QualifiedTableName::parseFromString(*object_name);
+    if (qualified_name.database.empty())
+        qualified_name.database = context->getCurrentDatabase();
+    context->checkAccess(AccessType::SELECT, qualified_name.database, qualified_name.table);
+}
 
 void checkExpression(const IAST * ast, const ContextPtr & context)
 {
@@ -24,8 +77,13 @@ void checkExpression(const IAST * ast, const ContextPtr & context)
         return;
 
     if (const auto * function = ast->as<ASTFunction>())
+    {
         if (auto resolver = FunctionFactory::instance().tryGet(function->name, context))
+        {
             resolver->checkAccessOnBuild();
+            checkObjectArgumentAccess(*function, resolver->getName(), context);
+        }
+    }
 
     for (const auto & child : ast->children)
         checkExpression(child.get(), context);

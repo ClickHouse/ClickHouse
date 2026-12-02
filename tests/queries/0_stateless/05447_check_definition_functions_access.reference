@@ -32,6 +32,14 @@ ALTER ON CLUSTER MODIFY QUERY
 ACCESS_DENIED
 ADD COLUMN IF NOT EXISTS on an existing column
 ACCESS_DENIED
+Distributed sharding key dictGet
+ACCESS_DENIED
+ALTER ON CLUSTER ADD COLUMN dictGet
+ACCESS_DENIED
+ALTER ON CLUSTER ADD COLUMN joinGet
+ACCESS_DENIED
+Dictionary name is not a literal
+Code: 497
 Unprivileged functions
 OK
 Unprivileged ALTER ON CLUSTER
@@ -45,4 +53,10 @@ OK
 Stored definition replay
 OK
 With the privilege
+OK
+With the dictGet privilege
+OK
+joinGet with column grants
+ACCESS_DENIED
+joinGet with the privilege
 OK
