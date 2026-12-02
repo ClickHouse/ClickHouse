@@ -227,7 +227,15 @@ void ASTDictionarySettings::readJSON(const Poco::JSON::Object & json)
             auto value_obj = obj->getObject("value");
             if (!value_obj)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing 'value' object at index {} in 'changes' array during AST JSON deserialization", i);
-            changes.emplace_back(setting_name, JSONObjectReader::readFieldFromObject(*value_obj));
+            Field value = JSONObjectReader::readFieldFromObject(*value_obj);
+            /// `ParserDictionarySettings` reads a value as a literal or as a map from strings to strings.
+            /// A value of another kind would be written to the definition of the dictionary in a form
+            /// that no parser accepts, and the stored definition could not be read again.
+            if (!isSettingValueParseable(value))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The value of the setting `{}` at index {} in 'changes' array is not a literal or a map from strings to strings during AST JSON deserialization",
+                    setting_name, i);
+            changes.emplace_back(setting_name, std::move(value));
         }
     }
 

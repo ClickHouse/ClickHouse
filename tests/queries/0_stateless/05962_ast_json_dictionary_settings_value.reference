@@ -1,0 +1,1 @@
+CREATE DICTIONARY d (`k` UInt64) PRIMARY KEY k SOURCE(NULL()) LIFETIME(MIN 0 MAX 0) LAYOUT(FLAT()) SETTINGS(x = {'a':'b'}, max_threads = 2, s = 'str', f = 1.5, n = NULL, b = true, i = -1, e = {})	1
