@@ -13,6 +13,19 @@ namespace ErrorCodes
     extern const int TIMEOUT_EXCEEDED;
 }
 
+namespace
+{
+
+Exception noFreeThreadException(const String & dictionary_name)
+{
+    return Exception(ErrorCodes::CANNOT_SCHEDULE_TASK,
+        "Cannot start an update of dictionary {}: no free thread in the pool for updates of cache dictionaries, "
+        "see the server setting `max_cache_dictionary_update_thread_pool_size`",
+        dictionary_name);
+}
+
+}
+
 template class CacheDictionaryUpdateUnit<DictionaryKeyType::Simple>;
 template class CacheDictionaryUpdateUnit<DictionaryKeyType::Complex>;
 
@@ -76,23 +89,17 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::tryPushToUpdateQueueOrThro
     if (running_workers != 0)
         return;
 
-    /// No worker runs and the pool gave no thread, so nothing will take the pending requests: fail them.
-    Exception exception(ErrorCodes::CANNOT_SCHEDULE_TASK,
-        "Cannot start an update of dictionary {}: no free thread in the pool for updates of cache dictionaries, "
-        "see the server setting `max_cache_dictionary_update_thread_pool_size`",
-        dictionary_name_for_logs);
-
-    auto exception_ptr = std::make_exception_ptr(exception);
+    /// No worker runs and the pool gave no thread, so nothing will take the pending requests: refuse them.
     for (auto & unit : update_queue.drainAll())
     {
         {
             std::lock_guard unit_lock(unit->update_mutex);
-            unit->current_exception = exception_ptr;
+            unit->is_refused = true;
         }
         unit->is_update_finished.notify_all();
     }
 
-    throw exception;
+    throw noFreeThreadException(dictionary_name_for_logs);
 }
 
 template <DictionaryKeyType dictionary_key_type>
@@ -108,7 +115,7 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::waitForCurrentUpdateFinish
         std::chrono::milliseconds(configuration.query_wait_timeout_milliseconds),
         [&]
         {
-            return update_unit_ptr->is_done || update_unit_ptr->current_exception || update_unit_ptr->is_discarded;
+            return update_unit_ptr->is_done || update_unit_ptr->current_exception || update_unit_ptr->is_discarded || update_unit_ptr->is_refused;
         });
 
     if (!result)
@@ -122,6 +129,9 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::waitForCurrentUpdateFinish
 
     if (update_unit_ptr->is_discarded)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
+
+    if (update_unit_ptr->is_refused)
+        throw noFreeThreadException(dictionary_name_for_logs);
 
     if (update_unit_ptr->current_exception)
     {

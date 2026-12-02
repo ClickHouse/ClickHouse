@@ -76,6 +76,8 @@ private:
 
     bool is_done{false};
     bool is_discarded{false};
+    /// No thread was free to start the update.
+    bool is_refused{false};
     std::exception_ptr current_exception{nullptr}; /// NOLINT
 
     /// While UpdateUnit is alive, it is accounted in update_queue size.
