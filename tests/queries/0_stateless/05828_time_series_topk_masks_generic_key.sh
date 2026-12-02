@@ -79,7 +79,7 @@ SELECT timeSeriesTopKMasks(2, toString(number), [toFloat64(number)]) FROM number
 SELECT timeSeriesTopKMasks(2, toString(number), [toFloat64(10000 - number)]) FROM numbers(10000);
 
 SELECT '-- Wrong argument types';
-SELECT timeSeriesTopKMasks(1, n, v, v) FROM topk_generic_input; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+SELECT timeSeriesTopKMasks(1, n, 1::UInt64, v, v) FROM topk_generic_input; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT timeSeriesTopKMasks(1, s, [1.0]) FROM (SELECT uniqState(1) AS s); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT timeSeriesTopKMasks(1, tags, 1) FROM topk_generic_input; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT timeSeriesLimitKMasks(1, tags, tags, v) FROM topk_generic_input; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
