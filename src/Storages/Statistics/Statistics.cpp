@@ -620,13 +620,16 @@ Float64 ColumnStatistics::estimateIsNotNull() const
     return 1.0 - ConditionSelectivityEstimator::default_cond_equal_factor;
 }
 
-Estimate ColumnStatistics::getEstimate() const
+Estimate ColumnStatistics::getEstimate(bool with_cardinality) const
 {
     Estimate info;
     info.rows_count = rows;
 
     for (const auto & [type, _] : stats)
         info.types.insert(type);
+
+    if (with_cardinality && hasCardinality())
+        info.estimated_cardinality = estimateCardinality();
 
     if (auto it = stats.find(StatisticsType::Basic); it != stats.end())
     {
@@ -994,7 +997,7 @@ Estimates ColumnsStatistics::getEstimates() const
 {
     Estimates estimates;
     for (const auto & [column_name, stat] : *this)
-        estimates.emplace(column_name, stat->getEstimate());
+        estimates.emplace(column_name, stat->getEstimate(/* with_cardinality = */ true));
     return estimates;
 }
 

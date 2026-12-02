@@ -165,8 +165,9 @@ void StorageSystemPartsColumns::processNextStorage(
             return estimates->find(column_name);
         };
 
-        /// The cardinality is not a part of the estimates, because computing it for every column of a part
-        /// is relatively expensive, so it is computed from the statistics if it is queried.
+        /// The estimates of a part loaded from disk do not have the cardinality, because computing it for every
+        /// column of a part is relatively expensive, so it is computed from the statistics if it is queried.
+        /// The estimates of a new part have it, see `ColumnsStatistics::getEstimates`.
         std::optional<ColumnsStatistics> statistics;
         auto find_statistics = [&](const auto & column_name)
         {
@@ -363,9 +364,26 @@ void StorageSystemPartsColumns::processNextStorage(
 
             if (columns_mask[src_index++])
             {
-                auto statistics_it = find_statistics(column.name);
-                if (statistics_it != statistics->end() && statistics_it->second->hasCardinality())
-                    columns[res_index++]->insert(statistics_it->second->estimateCardinality());
+                /// The statistics are read only if the column has statistics with the cardinality.
+                auto estimate_it = find_estimate(column.name);
+                std::optional<UInt64> cardinality;
+                if (estimate_it != estimates->end())
+                {
+                    const auto & estimate = estimate_it->second;
+                    if (estimate.estimated_cardinality)
+                    {
+                        cardinality = estimate.estimated_cardinality;
+                    }
+                    else if (estimate.types.contains(StatisticsType::Uniq) || estimate.types.contains(StatisticsType::UniqV2))
+                    {
+                        auto statistics_it = find_statistics(column.name);
+                        if (statistics_it != statistics->end() && statistics_it->second->hasCardinality())
+                            cardinality = statistics_it->second->estimateCardinality();
+                    }
+                }
+
+                if (cardinality)
+                    columns[res_index++]->insert(*cardinality);
                 else
                     columns[res_index++]->insertDefault();
             }

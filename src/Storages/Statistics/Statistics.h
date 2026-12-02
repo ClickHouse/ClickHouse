@@ -164,6 +164,9 @@ struct Estimate
 {
     std::set<StatisticsType> types;
     UInt64 rows_count = 0;
+    /// Only set by `getEstimate(true)`: computing the cardinality of every column is relatively expensive,
+    /// so the estimates of the statistics loaded from disk do not have it.
+    std::optional<UInt64> estimated_cardinality;
     std::optional<Field> estimated_min;
     std::optional<Field> estimated_max;
     std::optional<UInt64> estimated_null_count;
@@ -232,7 +235,7 @@ public:
     [[nodiscard]] std::optional<Float64> estimateEqual(const Field & val) const;
     [[nodiscard]] std::optional<Float64> estimateRange(const Range & range) const;
 
-    [[nodiscard]] Estimate getEstimate() const;
+    [[nodiscard]] Estimate getEstimate(bool with_cardinality = false) const;
     [[nodiscard]] String getNameForLogs() const;
     /// The approximate amount of memory retained by this object and its statistics objects.
     [[nodiscard]] size_t allocatedBytes() const;
@@ -266,6 +269,7 @@ public:
     void build(const Block & block);
     void buildIfExists(const Block & block);
     void merge(const ColumnsStatistics & other);
+    /// With the cardinality: used for the statistics of a new part, which were just built in memory.
     [[nodiscard]] Estimates getEstimates() const;
 };
 
