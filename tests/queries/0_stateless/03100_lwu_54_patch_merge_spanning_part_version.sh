@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 # no-shared-merge-tree: relies on the merge assignment of ReplicatedMergeTree
 # no-replicated-database: fails due to additional shard
 

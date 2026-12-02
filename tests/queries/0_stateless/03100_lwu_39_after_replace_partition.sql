@@ -1,3 +1,6 @@
+-- Tags: no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
+
 DROP TABLE IF EXISTS t_lwu_replace;
 
 SET enable_lightweight_update = 1;

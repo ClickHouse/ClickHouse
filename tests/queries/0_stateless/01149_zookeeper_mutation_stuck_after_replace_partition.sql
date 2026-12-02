@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 -- Disable force_primary_key_reverse_order: tests mutations with REPLACE PARTITION, output depends on key direction
 SET force_primary_key_reverse_order = 0;
 

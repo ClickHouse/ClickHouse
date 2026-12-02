@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-shared-catalog
+# Tags: no-shared-catalog, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 # no-shared-catalog: STOP MERGES will only stop them only on one replica
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

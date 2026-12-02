@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree
+# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test uses the identifiers of mutations, and the identifier of a mutation of this engine is its block number
 # no-fasttest: Waiting for failed mutations is slow: https://github.com/ClickHouse/ClickHouse/issues/67936
 # no-shared-merge-tree: kill mutation looks different, implemented another test
 

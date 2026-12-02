@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-replicated-database
+-- Tags: zookeeper, no-replicated-database, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 -- zookeeper: most sources below are `ReplicatedMergeTree`, which needs Keeper.
 -- no-replicated-database: the oracles below count parts and sum columns per table, which the extra
 -- shard perturbs (same reason as 03100_lwu_51_replace_partition_pending_patch on this code path).

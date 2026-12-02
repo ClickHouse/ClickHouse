@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 # no-replicated-database: the test relies on the block numbers and the mutation version of a single, freshly created table.
 # no-shared-merge-tree: the test is about the covering part that `ReplicatedMergeTree` writes on `REPLACE PARTITION`.
 

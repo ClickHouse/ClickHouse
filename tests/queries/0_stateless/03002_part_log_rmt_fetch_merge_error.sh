@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-shared-merge-tree, no-fasttest
+# Tags: no-replicated-database, no-shared-merge-tree, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test expects that a failed fetch of a merged part is written to `system.part_log` as a merge
 # SMT: The merge process is completely different from RMT
 # no-fasttest: Avoid long waits
 

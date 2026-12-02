@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, zookeeper, no-shared-merge-tree
+# Tags: no-replicated-database, zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test reads the nodes of `ReplicatedMergeTree` in Keeper
 # no-shared-merge-tree: depend on specific paths created by replicated tables
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

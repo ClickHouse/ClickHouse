@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-parallel, no-parallel-replicas
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-parallel, no-parallel-replicas, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `SYSTEM RESTORE REPLICA` is not supported
 # A part moved to `detached` by SYSTEM RESTORE REPLICA must take the marks of its projection, and the marks
 # of the projection's own skip indices, out of the caches, so that the part attached back under the same name
 # does not read them.

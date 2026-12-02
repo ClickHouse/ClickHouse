@@ -1,4 +1,5 @@
--- Tags: long, zookeeper, no-shared-merge-tree, no-msan, no-asan, no-tsan, no-ubsan
+-- Tags: long, zookeeper, no-shared-merge-tree, no-msan, no-asan, no-tsan, no-ubsan, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test checks the log messages of `ReplicatedMergeTree`
 -- no-shared-merge-tree: no replication queue
 
 DROP TABLE IF EXISTS i20203_1 SYNC;

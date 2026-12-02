@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-shared-merge-tree
+-- Tags: zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 -- no-shared-merge-tree: in Cloud/private CI ReplicatedMergeTree is substituted by
 --   SharedMergeTree, whose partition-move code does not go through this
 --   canReplacePartition granularity check, so the Replicated BAD_ARGUMENTS

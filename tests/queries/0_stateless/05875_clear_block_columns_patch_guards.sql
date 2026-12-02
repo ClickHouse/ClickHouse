@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 
 -- `CLEAR COLUMN _block_number | _block_offset` changes the values by which patch parts find their rows, so it is
 -- rejected while patches are not applied, and lightweight updates are rejected while it is not finished.

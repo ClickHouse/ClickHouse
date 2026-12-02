@@ -1,4 +1,5 @@
--- Tags: long, zookeeper, no-replicated-database, no-async-insert
+-- Tags: long, zookeeper, no-replicated-database, no-async-insert, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test checks the names of parts, and the block numbers of this engine are common for all partitions
 -- Tag no-replicated-database: Fails due to additional replicas or shards
 -- Tag no-async-insert: Async insert calculate block_id differently, it takes all inserted data into account
 

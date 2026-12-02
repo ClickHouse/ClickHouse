@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: replica, no-shared-merge-tree
+# Tags: replica, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test reads the nodes of `ReplicatedMergeTree` in Keeper
 # no-shared-merge-tree -- non minimalistic header is not supported
 
 set -e

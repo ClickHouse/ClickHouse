@@ -1,4 +1,5 @@
--- Tags: long, replica
+-- Tags: long, replica, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test checks the names of parts, and the block numbers of this engine are common for all partitions
 
 SET insert_keeper_fault_injection_probability=0; -- disable fault injection; part ids are non-deterministic in case of insert retries
 SET replication_alter_partitions_sync=2;

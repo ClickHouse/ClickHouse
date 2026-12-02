@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: race, zookeeper, no-flaky-check, no-replicated-database, no-random-settings, no-random-merge-tree-settings
+# Tags: race, zookeeper, no-flaky-check, no-replicated-database, no-random-settings, no-random-merge-tree-settings, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: an `INSERT` that is concurrent with a drop or a rename of a column fails with `METADATA_MISMATCH`
 # no-flaky-check: This test stresses concurrent ALTER and INSERT to guard against a
 # column-resolution regression. It is expected to pass on master; it should fail only
 # if that regression returns (a genuine bug surfaces as `NOT_FOUND_COLUMN_IN_BLOCK`,

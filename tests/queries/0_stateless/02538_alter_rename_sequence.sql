@@ -1,4 +1,5 @@
--- Tags: no-shared-merge-tree
+-- Tags: no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `SYSTEM STOP REPLICATION QUEUES` does not keep an `ALTER` of the structure of the table from being applied
 -- Stop replication queues
 DROP TABLE IF EXISTS wrong_metadata;
 

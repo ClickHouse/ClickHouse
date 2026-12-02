@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 # A lightweight `UPDATE` of a column whose `RENAME COLUMN` mutation is still pending was acknowledged
 # and then invisible on `ReplicatedMergeTree`: the patch part carrying the update was written at
 # metadata version 0, which is behind every metadata mutation, so the pending rename was applied to it
