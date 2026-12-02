@@ -35,6 +35,7 @@ namespace DB
 class Field;
 struct FieldInterval;
 using FieldIntervalPtr = std::shared_ptr<FieldInterval>;
+struct ComparisonParams;
 
 class IFunctionOverloadResolver;
 using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
@@ -332,6 +333,9 @@ public:
       *       function injective or not is overkill).
       */
     virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+
+    /// For a comparison: the settings it was built with, which decide e.g. how it reads a string compared with a date. Null otherwise.
+    virtual const ComparisonParams * getComparisonParams() const { return nullptr; }
 
     /** Return the shared ordering used by this resolved comparison.
       * An invalid domain means that composing this comparison transitively is not proven safe.
@@ -785,6 +789,7 @@ public:
     [[nodiscard]] virtual bool isSuitableForConstantFolding() const { return true; }
     [[nodiscard]] virtual ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/) const { return nullptr; }
     [[nodiscard]] virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+    [[nodiscard]] virtual const ComparisonParams * getComparisonParams() const { return nullptr; }
     [[nodiscard]] virtual ComparisonOrderDomain getComparisonOrderDomain(const DataTypes & /*arguments*/) const
     {
         return {};
