@@ -18,6 +18,7 @@
 
 #if USE_CLIENT_AI
 #include <Client/AI/AIAgent.h>
+#include <Client/AI/AIConfiguration.h>
 #include <Client/AI/AIQueryValidation.h>
 #include <Client/AI/QueryContextBuffer.h>
 #endif
@@ -292,6 +293,13 @@ protected:
     /// Check if AI provider usage needs acknowledgment from user
     /// Returns false if user declined, true otherwise
     bool checkAIProviderAcknowledgment();
+
+    /// Let the user choose an AI provider interactively: `? login`, and the first `?` of a
+    /// session in which no provider is configured anywhere. Returns whether a provider was set up.
+    bool setUpAIProvider(std::string_view header);
+
+    /// `? logout`: forget the provider that was set up with `? login`.
+    void forgetAIProvider();
 
     /// Execute a query internally for the AI agent (not displayed to the user) and return
     /// the result as tab-separated text with a header line. Throws on error.
@@ -826,6 +834,16 @@ protected:
     bool ai_query_context_entry_is_running = false;
     /// The AI provider name (e.g., "openai", "anthropic")
     std::string ai_provider_name;
+    /// The environment variable the credential of the AI provider was taken from
+    std::string ai_environment_variable;
+    /// Where the requests to the AI provider go, when it is not its default endpoint
+    std::string ai_base_url;
+    /// The provider chosen with `? login` in this session, whether it was saved or not. Like a
+    /// saved one, it is used when the client configuration does not select a provider.
+    std::optional<AIConfiguration> ai_session_provider;
+    /// The interactive setup was offered in this session because no provider is configured.
+    /// It is offered by itself once: after that, `? login` runs it.
+    bool ai_provider_setup_offered = false;
     /// The environment variable of another provider whose API key is also set but not used
     /// (e.g. "ANTHROPIC_API_KEY" when both it and OPENAI_API_KEY are present)
     std::string ai_unused_environment_key;

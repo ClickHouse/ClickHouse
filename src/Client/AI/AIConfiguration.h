@@ -15,7 +15,21 @@ struct AIConfiguration
     /// API key for the provider
     std::string api_key;
 
-    /// Custom API base URL for OpenAI-compatible services (optional)
+    /// A bearer token for the `anthropic` provider, used instead of an API key and sent as
+    /// `Authorization: Bearer`: an OAuth access token of the Anthropic API (what the
+    /// `ANTHROPIC_AUTH_TOKEN` environment variable holds) or the token of an LLM gateway.
+    /// The `openai` provider has no such setting: its API key is sent as a bearer token already.
+    std::string auth_token;
+
+    /// Shell commands that print the API key or the bearer token, for a credential that is kept
+    /// in a password manager or is short-lived (`ant auth print-credentials --access-token`).
+    /// The command is run when the agent first needs the credential, and again when the provider
+    /// rejects it. At most one of the four credential settings is set.
+    std::string api_key_command;
+    std::string auth_token_command;
+
+    /// Custom API base URL (optional): an OpenAI-compatible service, or a gateway in front of
+    /// the Anthropic API
     std::string base_url;
 
     /// Model to use (e.g., "gpt-4", "claude-3-opus-20240229")
@@ -38,6 +52,9 @@ struct AIConfiguration
 
     /// Enable schema access - allows AI to query database/table information
     bool enable_schema_access = true;
+
+    /// Whether the credential is printed by a command, so it can be asked for again.
+    [[nodiscard]] bool hasCredentialCommand() const { return !api_key_command.empty() || !auth_token_command.empty(); }
 };
 
 }

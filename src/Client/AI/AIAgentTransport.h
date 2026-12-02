@@ -51,15 +51,35 @@ public:
 class AIClientTransport : public IAIAgentTransport
 {
 public:
-    AIClientTransport(ai::Client client_, const AIConfiguration & config_);
+    /// Creates the client again, with a credential that is asked for again.
+    using ClientRefresher = std::function<ai::Client()>;
+
+    /// `base_url_` is where the requests go when it is not the default endpoint of the provider.
+    /// `refresh_client_` is set when the credential is printed by a command (see
+    /// `AIConfiguration::api_key_command`), which is the only credential that can be renewed.
+    AIClientTransport(ai::Client client_, const AIConfiguration & config_, String base_url_ = {}, ClientRefresher refresh_client_ = {});
 
     AIAgentStep step(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools) override;
     [[nodiscard]] String description() const override;
 
+    /// Whether the error of a model call says that the provider did not accept the credential.
+    /// The SDK reports a failed request as a text, with the body of the response in it and
+    /// without the status code, so this looks for what the providers write there. Exposed for tests.
+    static bool isAuthenticationError(std::string_view error);
+
 private:
+    AIAgentStep generate(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools);
+
     ai::Client client;
     AIConfiguration config;
     String model;
+    String base_url;
+    ClientRefresher refresh_client;
+
+    /// A model call has failed since the credential was last asked for. The error may have been
+    /// about the credential without being recognized as such, so the next call asks for the
+    /// credential again first: a credential that has expired cannot keep the agent failing.
+    bool credential_may_be_stale = false;
 };
 
 /// Uses the `aiGenerate` function of the connected server (or of clickhouse-local) as the

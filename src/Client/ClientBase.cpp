@@ -20,6 +20,7 @@
 #include <Client/AI/AIClientFactory.h>
 #include <Client/AI/AIConfiguration.h>
 #include <Client/AI/AIPrompts.h>
+#include <Client/AI/AIProviderSetup.h>
 #include <Client/AI/AIQueryValidation.h>
 #include <Client/AI/WriteBufferSanitizingTerminalOutput.h>
 #endif
@@ -4819,13 +4820,35 @@ void ClientBase::initAIAgent()
     /// which could be a security concern.
     if (!isEmbeeddedClient())
     {
+        /// A provider that was chosen interactively - in this session, or in an earlier one and
+        /// saved - is used when the client configuration does not select one. It takes precedence
+        /// over a key in the environment: the key is there for every program, while this choice
+        /// was made for the client.
+        if (ai_config.provider.empty())
+        {
+            if (ai_session_provider)
+                AIClientFactory::applyProvider(ai_config, *ai_session_provider);
+            else if (const auto saved_provider = AISavedProvider::load())
+                AIClientFactory::applyProvider(ai_config, *saved_provider);
+        }
+
         AIClientResult ai_result = AIClientFactory::createClient(ai_config);
         if (ai_result.client.has_value())
         {
             ai_inferred_from_env = ai_result.inferred_from_env;
             ai_provider_name = ai_result.provider;
             ai_unused_environment_key = ai_result.unused_environment_key;
-            transport = std::make_unique<AIClientTransport>(std::move(ai_result.client.value()), ai_config);
+            ai_environment_variable = ai_result.environment_variable;
+            ai_base_url = ai_result.base_url;
+
+            /// A credential that a command prints can be asked for again, when the provider stops
+            /// accepting it: an access token is short-lived.
+            AIClientTransport::ClientRefresher refresh_client;
+            if (ai_config.hasCredentialCommand())
+                refresh_client = [ai_config] { return std::move(AIClientFactory::createClient(ai_config).client.value()); };
+
+            transport = std::make_unique<AIClientTransport>(
+                std::move(ai_result.client.value()), ai_config, ai_result.base_url, std::move(refresh_client));
         }
     }
 
@@ -4860,7 +4883,7 @@ bool ClientBase::processAIChat(const String & text_)
     if (text.starts_with('?'))
     {
         const String command = trim(text.substr(1), [](char c) { return isWhitespaceASCII(c); });
-        if (command == "clear" || command == "reset")
+        if (command == "clear" || command == "reset" || command == "login" || command == "logout")
             text = command;
     }
 
@@ -4896,8 +4919,11 @@ bool ClientBase::processAIChat(const String & text_)
     ///
     /// The help (a bare `?`) and `? clear` / `? reset` are local: they neither call a provider nor
     /// run a query for the model, so they are not refused - `? clear` is the way out of a
-    /// conversation, and it must work in exactly such a session too.
-    const bool is_local_command = text.empty() || text == "clear" || text == "reset";
+    /// conversation, and it must work in exactly such a session too. So are `? login` and
+    /// `? logout`, which choose the provider and forget the choice.
+    const bool is_login = text == "login";
+    const bool is_logout = text == "logout";
+    const bool is_local_command = text.empty() || text == "clear" || text == "reset" || is_login || is_logout;
 
     /// A turn of the agent is bound to the session it starts on (see `ai_turn_session_generation`),
     /// so a reconnect that is already due is made before the turn rather than in the middle of it,
@@ -4956,6 +4982,31 @@ bool ClientBase::processAIChat(const String & text_)
     ai_turn_session_generation = server_session_generation;
     SCOPE_EXIT({ ai_turn_session_generation.reset(); });
 
+    if (is_login || is_logout)
+    {
+        if (isEmbeeddedClient())
+        {
+            error_stream << "The embedded client does not use client-side AI providers (they would read the credentials\n"
+                            "of the server process), so there is no provider to choose here."
+                         << std::endl << std::endl;
+            return true;
+        }
+
+        try
+        {
+            if (is_login)
+                setUpAIProvider("Choose the AI provider of the `?` command:");
+            else
+                forgetAIProvider();
+        }
+        catch (...)
+        {
+            error_stream << "Failed to " << (is_login ? "set up" : "forget") << " the AI provider: "
+                         << getCurrentExceptionMessage(false) << std::endl << std::endl;
+        }
+        return true;
+    }
+
     try
     {
         initAIAgent();
@@ -4969,19 +5020,52 @@ bool ClientBase::processAIChat(const String & text_)
     if (!ai_agent)
     {
         if (isEmbeeddedClient())
+        {
             error_stream << "The AI agent is not available: no AI provider is configured.\n"
                             "The embedded client does not use client-side AI providers (they would read the API keys\n"
                             "from the environment of the server process); configure default credentials for the\n"
                             "`aiGenerate` function on the server (the `ai_function_text_default_credentials` setting)\n"
                             "and make sure that AI functions are not disabled there (the `allow_ai_functions` setting)."
                          << std::endl << std::endl;
-        else
+            return true;
+        }
+
+        static constexpr auto other_ways
+            = "The other ways are the `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` environment variable,\n"
+              "the `ai` section of the client configuration, and default credentials for the `aiGenerate` function\n"
+              "on the server (the `ai_function_text_default_credentials` setting; AI functions must not be disabled\n"
+              "there with the `allow_ai_functions` setting).";
+
+        /// Nothing is configured anywhere. Instead of leaving the user with a list of things to
+        /// configure, offer to set a provider up right here - once in a session, so that a user
+        /// who declined is not asked again on every `?`.
+        if (ai_provider_setup_offered)
+        {
             error_stream << "The AI agent is not available: no AI provider is configured.\n"
-                            "Set the OPENAI_API_KEY or ANTHROPIC_API_KEY environment variable, configure the `ai` section\n"
-                            "of the client configuration, or configure default credentials for the `aiGenerate`\n"
-                            "function on the server (the `ai_function_text_default_credentials` setting; AI functions\n"
-                            "must not be disabled there with the `allow_ai_functions` setting)." << std::endl << std::endl;
-        return true;
+                            "Type `? login` to choose one. " << other_ways << std::endl << std::endl;
+            return true;
+        }
+
+        ai_provider_setup_offered = true;
+
+        bool provider_is_set_up = false;
+        try
+        {
+            provider_is_set_up = setUpAIProvider("The AI agent is not available: no AI provider is configured. Choose one to set it up:");
+        }
+        catch (...)
+        {
+            error_stream << "Failed to set up the AI provider: " << getCurrentExceptionMessage(false) << std::endl << std::endl;
+            return true;
+        }
+
+        if (!provider_is_set_up)
+        {
+            error_stream << "No AI provider was chosen. Type `? login` to see the choices again.\n" << other_ways << std::endl << std::endl;
+            return true;
+        }
+
+        /// A provider is set up: go on with what was asked.
     }
 
     if (text.empty())
@@ -5004,6 +5088,10 @@ bool ClientBase::processAIChat(const String & text_)
         else if (readonly != 0)
             output_stream << "Your session is read-only (readonly = " << readonly << "): writes and DDL are refused\n"
                              "instead of being confirmed.\n"
+                             "\n";
+
+        if (!isEmbeeddedClient())
+            output_stream << "Type `? login` to choose the AI provider, and `? logout` to forget the one chosen this way.\n"
                              "\n";
 
         output_stream << ai_agent->status() << "\n" << std::endl;
@@ -7064,10 +7152,18 @@ bool ClientBase::checkAIProviderAcknowledgment()
                 "\n({} is also set but is not used; to use it, set `ai.provider` in the client configuration.)",
                 ai_unused_environment_key);
 
+        /// A base URL of the environment or of the configuration sends the credential, and
+        /// everything the agent sees, somewhere else than to the provider: say where.
+        String endpoint_note;
+        if (!ai_base_url.empty())
+            endpoint_note = fmt::format(", and send its requests to {}", ai_base_url);
+
         const auto question = fmt::format(
-            "The AI agent will use the {} API key from an environment variable.{}\n"
+            "The AI agent will use the {} credential from the {} environment variable{}.{}\n"
             "Do you want to continue? [Y/n] ",
             ai_provider_name,
+            ai_environment_variable,
+            endpoint_note,
             unused_key_note);
 
         if (!ask(question, *std_in, *std_out, /*default_yes=*/ true))
@@ -7083,6 +7179,83 @@ bool ClientBase::checkAIProviderAcknowledgment()
     }
 
     return true;
+}
+
+bool ClientBase::setUpAIProvider(std::string_view header)
+{
+    if (need_render_progress && tty_buf)
+    {
+        std::unique_lock lock(tty_mutex);
+        progress_indication.clearProgressOutput(*tty_buf, lock);
+    }
+
+    /// What the client configuration says takes precedence over what is chosen here, so a choice
+    /// that would change nothing is not offered.
+    if (!AIClientFactory::loadConfiguration(getClientConfiguration()).provider.empty())
+    {
+        error_stream << "The AI provider is set in the client configuration (`ai.provider`), which takes precedence.\n"
+                        "Remove it from the configuration to choose a provider with `? login`."
+                     << std::endl << std::endl;
+        return false;
+    }
+
+    output_stream.flush();
+    auto result = AIProviderSetup(*std_in, *std_out).run(header);
+    std_out->next();
+    if (!result)
+        return false;
+
+    /// The agent is created anew with the chosen provider, and a conversation with the previous
+    /// one is over. If the chosen provider cannot be used, the previous one stays.
+    auto previous_provider = std::exchange(ai_session_provider, result->provider);
+    auto previous_agent = std::exchange(ai_agent, nullptr);
+    try
+    {
+        initAIAgent();
+    }
+    catch (...)
+    {
+        ai_session_provider = std::move(previous_provider);
+        ai_agent = std::move(previous_agent);
+        throw;
+    }
+
+    output_stream << "\nThe AI agent uses " << ai_agent->backend() << "." << std::endl;
+
+    if (result->save)
+    {
+        AISavedProvider::save(result->provider);
+        output_stream << "It is saved in " << AISavedProvider::getPath().string()
+                      << ". Type `? login` to choose another one and `? logout` to forget it." << std::endl;
+    }
+    else
+        output_stream << "It is not saved: it is used until the client exits. Type `? login` to choose another one." << std::endl;
+
+    output_stream << std::endl;
+    return true;
+}
+
+void ClientBase::forgetAIProvider()
+{
+    const bool chosen_in_this_session = ai_session_provider.has_value();
+    ai_session_provider.reset();
+
+    const auto path = AISavedProvider::getPath();
+    const bool removed = AISavedProvider::remove();
+
+    if (!chosen_in_this_session && !removed)
+    {
+        output_stream << "No AI provider was set up with `? login`: there is nothing to forget." << std::endl << std::endl;
+        return;
+    }
+
+    /// The conversation was with the provider that is forgotten.
+    ai_agent = nullptr;
+
+    output_stream << "The AI provider that was set up with `? login` is forgotten";
+    if (removed)
+        output_stream << ": " << path.string() << " is removed";
+    output_stream << "." << std::endl << std::endl;
 }
 #endif
 

@@ -2,6 +2,7 @@
 
 #include <Client/AI/AITextTruncation.h>
 
+#include <Common/Exception.h>
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
 #include <Common/quoteString.h>
@@ -12,6 +13,7 @@
 #include <ai/logger.h>
 
 #include <algorithm>
+#include <optional>
 #include <vector>
 
 namespace DB
@@ -19,17 +21,78 @@ namespace DB
 
 /// AIClientTransport
 
-AIClientTransport::AIClientTransport(ai::Client client_, const AIConfiguration & config_)
+AIClientTransport::AIClientTransport(ai::Client client_, const AIConfiguration & config_, String base_url_, ClientRefresher refresh_client_)
     : client(std::move(client_))
     , config(config_)
     , model(config_.model.empty() ? client.default_model() : config_.model)
+    , base_url(std::move(base_url_))
+    , refresh_client(std::move(refresh_client_))
 {
     /// The SDK's default `ConsoleLogger` prints INFO lines (e.g. "Text generation successful")
     /// to stdout, which would corrupt the client's terminal output. Silence it.
     ai::logger::install_logger(std::make_shared<ai::logger::NullLogger>());
 }
 
+bool AIClientTransport::isAuthenticationError(std::string_view error)
+{
+    /// Anthropic answers `{"type":"error","error":{"type":"authentication_error",...}}`, OpenAI
+    /// `{"error":{...,"code":"invalid_api_key"}}`, and a gateway in front of them may say no more
+    /// than `Unauthorized`. The SDK may also format the status code into the message itself.
+    static constexpr std::string_view markers[]
+        = {"authentication_error", "authentication error", "invalid_api_key", "unauthorized", "(401)", "http 401"};
+
+    /// `toLowerIfAlphaASCII` is for letters only: it would turn the `_` of a marker into another character.
+    String lowercase_error(error);
+    std::ranges::transform(lowercase_error, lowercase_error.begin(), [](char c) { return isAlphaASCII(c) ? toLowerIfAlphaASCII(c) : c; });
+    return std::ranges::any_of(markers, [&](std::string_view marker) { return lowercase_error.contains(marker); });
+}
+
 AIAgentStep AIClientTransport::step(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools)
+{
+    if (!refresh_client)
+        return generate(system_prompt, messages, tools);
+
+    /// The credential is printed by a command, so a short-lived one (an OAuth access token) can
+    /// be renewed: the command is run again when the provider rejects the credential, and the
+    /// call is repeated once. The command itself may fail - when the sign-in behind it has ended,
+    /// for example - and then its error is the error of the step.
+    auto refresh = [&]() -> std::optional<AIAgentStep>
+    {
+        try
+        {
+            client = refresh_client();
+            credential_may_be_stale = false;
+            return {};
+        }
+        catch (...)
+        {
+            credential_may_be_stale = true;
+
+            AIAgentStep failed;
+            failed.error = getCurrentExceptionMessage(false);
+            return failed;
+        }
+    };
+
+    if (credential_may_be_stale)
+    {
+        if (auto failed = refresh())
+            return *failed;
+    }
+
+    AIAgentStep step = generate(system_prompt, messages, tools);
+    if (!step.ok() && isAuthenticationError(step.error))
+    {
+        if (auto failed = refresh())
+            return *failed;
+        step = generate(system_prompt, messages, tools);
+    }
+
+    credential_may_be_stale = !step.ok();
+    return step;
+}
+
+AIAgentStep AIClientTransport::generate(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools)
 {
     ai::GenerateOptions options;
     options.model = model;
@@ -63,7 +126,12 @@ AIAgentStep AIClientTransport::step(const String & system_prompt, const ai::Mess
 
 String AIClientTransport::description() const
 {
-    return client.provider_name() + " (" + model + ")";
+    /// With a custom endpoint the name of the provider says only which API is spoken, so the
+    /// endpoint is named too: a local model server, a gateway.
+    String result = client.provider_name() + " (" + model + ")";
+    if (!base_url.empty())
+        result += " at " + base_url;
+    return result;
 }
 
 /// AIServerFunctionTransport

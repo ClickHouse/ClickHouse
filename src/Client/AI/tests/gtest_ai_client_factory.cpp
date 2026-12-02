@@ -6,7 +6,9 @@
 #include <Client/AI/AIClientFactory.h>
 
 #include <limits>
+#include <Client/AI/AIAgentTransport.h>
 #include <Client/AI/AIConfiguration.h>
+#include <Client/AI/AIProviderSetup.h>
 #include <Common/Exception.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/AutoPtr.h>
@@ -66,7 +68,8 @@ TEST(AIClientFactory, NoConfiguration)
     auto result = AIClientFactory::createClient(config);
 
     // If environment variables are set, it will create a client
-    if (Poco::Environment::has("OPENAI_API_KEY") || Poco::Environment::has("ANTHROPIC_API_KEY"))
+    if (Poco::Environment::has("OPENAI_API_KEY") || Poco::Environment::has("ANTHROPIC_API_KEY")
+        || Poco::Environment::has("ANTHROPIC_AUTH_TOKEN"))
     {
         EXPECT_FALSE(result.no_configuration_found);
         EXPECT_TRUE(result.client.has_value());
@@ -398,11 +401,216 @@ TEST(AIClientFactory, EmptyEnvironmentKeysAreIgnored)
     {
         ScopedEnvironment openai_env("OPENAI_API_KEY", "");
         ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", "");
+        ScopedEnvironment anthropic_token_env("ANTHROPIC_AUTH_TOKEN", "");
 
         auto result = AIClientFactory::createClient(config);
         EXPECT_FALSE(result.client.has_value());
         EXPECT_TRUE(result.no_configuration_found);
     }
+}
+
+/// `ANTHROPIC_AUTH_TOKEN` selects the `anthropic` provider when there is no API key, and the
+/// result says which variable the credential came from and where the requests go.
+TEST(AIClientFactory, AuthTokenAndBaseURLFromEnvironment)
+{
+    ScopedEnvironment openai_env("OPENAI_API_KEY", std::nullopt);
+    ScopedEnvironment openai_url_env("OPENAI_BASE_URL", std::nullopt);
+    ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", std::nullopt);
+    ScopedEnvironment anthropic_token_env("ANTHROPIC_AUTH_TOKEN", "test-token");
+    ScopedEnvironment anthropic_url_env("ANTHROPIC_BASE_URL", "https://gateway.example.com/");
+
+    {
+        auto result = AIClientFactory::createClient({});
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_EQ("anthropic", result.provider);
+        EXPECT_TRUE(result.inferred_from_env);
+        EXPECT_EQ("ANTHROPIC_AUTH_TOKEN", result.environment_variable);
+        EXPECT_EQ("https://gateway.example.com", result.base_url);
+    }
+
+    /// A credential of the configuration is sent where the configuration says, not where the
+    /// environment does.
+    {
+        AIConfiguration config;
+        config.provider = "anthropic";
+        config.api_key = "configured-key";
+
+        auto result = AIClientFactory::createClient(config);
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_FALSE(result.inferred_from_env);
+        EXPECT_TRUE(result.environment_variable.empty());
+        EXPECT_TRUE(result.base_url.empty());
+    }
+
+    /// The API key of another provider takes precedence, and the token is reported as unused.
+    {
+        ScopedEnvironment openai_key("OPENAI_API_KEY", "test-openai-key");
+
+        auto result = AIClientFactory::createClient({});
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_EQ("openai", result.provider);
+        EXPECT_EQ("OPENAI_API_KEY", result.environment_variable);
+        EXPECT_EQ("ANTHROPIC_AUTH_TOKEN", result.unused_environment_key);
+        EXPECT_TRUE(result.base_url.empty());
+    }
+}
+
+TEST(AIClientFactory, NormalizeBaseURL)
+{
+    EXPECT_EQ("", AIClientFactory::normalizeBaseURL(""));
+    EXPECT_EQ("https://api.openai.com", AIClientFactory::normalizeBaseURL("https://api.openai.com"));
+    EXPECT_EQ("https://api.openai.com", AIClientFactory::normalizeBaseURL("https://api.openai.com/v1"));
+    EXPECT_EQ("https://api.openai.com", AIClientFactory::normalizeBaseURL("https://api.openai.com/v1/"));
+    EXPECT_EQ("https://openrouter.ai/api", AIClientFactory::normalizeBaseURL("https://openrouter.ai/api/v1"));
+    EXPECT_EQ("http://127.0.0.1:11434", AIClientFactory::normalizeBaseURL("http://127.0.0.1:11434//"));
+    /// Only the version at the end is the one that the SDK adds itself.
+    EXPECT_EQ("https://example.com/v1/proxy", AIClientFactory::normalizeBaseURL("https://example.com/v1/proxy"));
+    EXPECT_EQ("https://example.com/api-v1", AIClientFactory::normalizeBaseURL("https://example.com/api-v1"));
+}
+
+/// The settings that take a credential exclude each other, and the ones that make sense only
+/// with a provider require it.
+TEST(AIClientFactory, CredentialSettings)
+{
+    auto load = [](std::initializer_list<std::pair<std::string, std::string>> settings)
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration();
+        for (const auto & [name, value] : settings)
+            config->setString("ai." + name, value);
+        return AIClientFactory::loadConfiguration(*config);
+    };
+
+    auto with_command = load({{"provider", "openai"}, {"api_key_command", "print-key"}});
+    EXPECT_EQ("print-key", with_command.api_key_command);
+    EXPECT_TRUE(with_command.hasCredentialCommand());
+
+    auto with_token = load({{"provider", "anthropic"}, {"auth_token", "token"}, {"base_url", "https://gateway.example.com"}});
+    EXPECT_EQ("token", with_token.auth_token);
+    EXPECT_EQ("https://gateway.example.com", with_token.base_url);
+    EXPECT_FALSE(with_token.hasCredentialCommand());
+
+    EXPECT_THROW(load({{"provider", "anthropic"}, {"api_key", "key"}, {"auth_token", "token"}}), Exception);
+    EXPECT_THROW(load({{"provider", "anthropic"}, {"api_key", "key"}, {"api_key_command", "print-key"}}), Exception);
+    EXPECT_THROW(load({{"provider", "anthropic"}, {"auth_token", "token"}, {"auth_token_command", "print-token"}}), Exception);
+    EXPECT_THROW(load({{"provider", "openai"}, {"auth_token", "token"}}), Exception);
+    EXPECT_THROW(load({{"provider", "openai"}, {"auth_token_command", "print-token"}}), Exception);
+    EXPECT_THROW(load({{"api_key_command", "print-key"}}), Exception);
+    EXPECT_THROW(load({{"base_url", "https://gateway.example.com"}}), Exception);
+}
+
+TEST(AIClientFactory, CredentialCommand)
+{
+    EXPECT_EQ("the-key", AIClientFactory::runCredentialCommand("echo the-key"));
+    EXPECT_EQ("the-key", AIClientFactory::runCredentialCommand("printf '  the-key \\n\\n'"));
+    /// What goes to stderr is not a part of the credential.
+    EXPECT_EQ("the-key", AIClientFactory::runCredentialCommand("echo a-note >&2; echo the-key"));
+
+    EXPECT_THROW(AIClientFactory::runCredentialCommand("true"), Exception);
+    EXPECT_THROW(AIClientFactory::runCredentialCommand("echo one; echo two"), Exception);
+    EXPECT_THROW(AIClientFactory::runCredentialCommand("echo the-key; exit 3"), Exception);
+
+    /// The diagnostics of a failed command are reported, and what it printed to stdout is not.
+    /// The command is reported too, so it prints `the-secret` without having it in its text.
+    try
+    {
+        AIClientFactory::runCredentialCommand("printf 'the-%s\\n' secret; echo the-vault-is-locked >&2; exit 3");
+        FAIL() << "The command has failed";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_NE(e.message().find("exited with code 3"), std::string::npos);
+        EXPECT_NE(e.message().find("the-vault-is-locked"), std::string::npos);
+        EXPECT_EQ(e.message().find("the-secret"), std::string::npos);
+    }
+
+    /// Both streams are read at the same time: a command that writes more to stderr than a
+    /// pipe holds before it prints the credential must not block.
+    EXPECT_EQ("the-key", AIClientFactory::runCredentialCommand("head -c 200000 /dev/zero >&2; echo the-key"));
+
+    /// More than a credential.
+    EXPECT_THROW(AIClientFactory::runCredentialCommand("head -c 200000 /dev/zero | tr '\\0' 'a'"), Exception);
+}
+
+TEST(AIClientFactory, ApplyProvider)
+{
+    AIConfiguration config;
+    config.model = "configured-model";
+    config.max_steps = 7;
+
+    AIConfiguration provider;
+    provider.provider = "anthropic";
+    provider.auth_token_command = "print-token";
+
+    AIClientFactory::applyProvider(config, provider);
+    EXPECT_EQ("anthropic", config.provider);
+    EXPECT_EQ("print-token", config.auth_token_command);
+    EXPECT_EQ("configured-model", config.model);
+    EXPECT_EQ(7U, config.max_steps);
+
+    provider.model = "chosen-model";
+    AIClientFactory::applyProvider(config, provider);
+    EXPECT_EQ("chosen-model", config.model);
+}
+
+TEST(AIClientTransport, AuthenticationErrors)
+{
+    EXPECT_TRUE(AIClientTransport::isAuthenticationError(
+        R"(Failed after 1 attempts with non-retryable error: {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}})"));
+    EXPECT_TRUE(AIClientTransport::isAuthenticationError(
+        R"(Failed after 1 attempts with non-retryable error: {"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}})"));
+    EXPECT_TRUE(AIClientTransport::isAuthenticationError("Failed after 1 attempts with non-retryable error: Unauthorized"));
+    EXPECT_TRUE(AIClientTransport::isAuthenticationError("Anthropic API error (401): OAuth token has expired"));
+
+    EXPECT_FALSE(AIClientTransport::isAuthenticationError(""));
+    EXPECT_FALSE(AIClientTransport::isAuthenticationError("Network error: Failed to connect to API"));
+    EXPECT_FALSE(AIClientTransport::isAuthenticationError(
+        R"(Failed after 1 attempts with non-retryable error: {"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 4010 > 4000"}})"));
+}
+
+TEST(AIProviderSetup, ModelList)
+{
+    auto models = AIProviderSetup::parseModelList(R"({"object":"list","data":[{"id":"llama3.2:latest","object":"model"},{"id":"qwen3"}]})");
+    ASSERT_TRUE(models.has_value());
+    EXPECT_EQ((AIProviderSetup::ModelList{"llama3.2:latest", "qwen3"}), *models);
+
+    /// A server without models is still a model server.
+    models = AIProviderSetup::parseModelList(R"({"object":"list","data":[]})");
+    ASSERT_TRUE(models.has_value());
+    EXPECT_TRUE(models->empty());
+
+    /// The names are printed to the terminal, and they come from whatever listens on the port.
+    models = AIProviderSetup::parseModelList(R"({"data":[{"id":"good"},{"id":"bad\u001b[2J"},{"id":""},{"name":"no id"}]})");
+    ASSERT_TRUE(models.has_value());
+    EXPECT_EQ((AIProviderSetup::ModelList{"good"}), *models);
+
+    /// Something else listens on the port.
+    EXPECT_FALSE(AIProviderSetup::parseModelList("<html>It works!</html>").has_value());
+    EXPECT_FALSE(AIProviderSetup::parseModelList(R"(["a", "b"])").has_value());
+    EXPECT_FALSE(AIProviderSetup::parseModelList(R"({"models":[]})").has_value());
+    EXPECT_FALSE(AIProviderSetup::parseModelList("").has_value());
+}
+
+TEST(AIProviderSetup, OllamaURL)
+{
+    EXPECT_EQ("http://127.0.0.1:11434", AIProviderSetup::getOllamaURL(nullptr));
+    EXPECT_EQ("http://127.0.0.1:11434", AIProviderSetup::getOllamaURL(""));
+    EXPECT_EQ("http://127.0.0.1:8080", AIProviderSetup::getOllamaURL("127.0.0.1:8080"));
+    EXPECT_EQ("http://gpu-box:11434", AIProviderSetup::getOllamaURL("gpu-box"));
+    EXPECT_EQ("http://gpu-box:8080", AIProviderSetup::getOllamaURL("http://gpu-box:8080"));
+    /// The server listens on the unspecified address to serve other machines as well.
+    EXPECT_EQ("http://127.0.0.1:11434", AIProviderSetup::getOllamaURL("0.0.0.0"));
+    EXPECT_EQ("http://127.0.0.1:8080", AIProviderSetup::getOllamaURL("0.0.0.0:8080"));
+    /// The setup asks a server in plain HTTP only.
+    EXPECT_EQ("", AIProviderSetup::getOllamaURL("https://ollama.example.com"));
+}
+
+TEST(AIProviderSetup, QuoteForShell)
+{
+    EXPECT_EQ("'/usr/local/bin/ant'", AIProviderSetup::quoteForShell("/usr/local/bin/ant"));
+    EXPECT_EQ("'/opt/my tools/ant'", AIProviderSetup::quoteForShell("/opt/my tools/ant"));
+    EXPECT_EQ("'it'\\''s'", AIProviderSetup::quoteForShell("it's"));
+    EXPECT_EQ("the key", AIClientFactory::runCredentialCommand("echo " + AIProviderSetup::quoteForShell("the key")));
+    EXPECT_EQ("$HOME `id` it's", AIClientFactory::runCredentialCommand("echo " + AIProviderSetup::quoteForShell("$HOME `id` it's")));
 }
 
 /// When the keys of both providers are present, the one that is picked is a documented

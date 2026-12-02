@@ -35,6 +35,9 @@ public:
     /// A short status line for the bare `?` command.
     [[nodiscard]] String status() const;
 
+    /// What answers the questions, e.g. `anthropic (claude-sonnet-4-5)`.
+    [[nodiscard]] String backend() const { return transport->description(); }
+
     [[nodiscard]] bool schemaAccessEnabled() const { return config.enable_schema_access; }
 
 private:
