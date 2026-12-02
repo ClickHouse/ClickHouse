@@ -438,7 +438,8 @@ bool MergeTreeIndexConditionText::isPerTokenPatternFunction(const String & funct
 
 bool MergeTreeIndexConditionText::appliesPreprocessorToTokenPatterns() const
 {
-    return has_preprocessor && preprocessor->isCaseMapping();
+    /// With a postprocessor the functions see the raw values, so they must not apply the preprocessor either.
+    return has_preprocessor && !has_postprocessor && preprocessor->isCaseMapping();
 }
 
 bool MergeTreeIndexConditionText::tokenizerArgumentMatchesIndex(const String & function_name, const RPNBuilderTreeNode & node) const
