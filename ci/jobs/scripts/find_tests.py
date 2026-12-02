@@ -76,8 +76,8 @@ FAILED_TESTS_QUERY = """ \
 
 class GitHubUnavailableError(RuntimeError):
     """A GitHub API read of the test selection kept failing for a reason outside
-    the pull request: a server or network error, a rate limit, or a diff that
-    GitHub was still generating."""
+    the pull request: a server or network error, a rate limit, a diff that
+    GitHub was still generating, or a pull request that GitHub did not show."""
 
 
 class Targeting:
@@ -710,9 +710,12 @@ class Targeting:
                 ):
                     # GitHub asks not to retry before the limit resets.
                     raise GitHubUnavailableError(f"GitHub API {ex}") from ex
-                # GitHub generates a large diff in the background for a later request.
+                # GitHub generates a large diff in the background for a later request,
+                # and answers 404 while it hides the pull request or a replica lags.
                 if not (
-                    status >= 500 or (status == 422 and "too long to generate" in body)
+                    status >= 500
+                    or status == 404
+                    or (status == 422 and "too long to generate" in body)
                 ):
                     raise
             except (
@@ -1014,44 +1017,40 @@ class Targeting:
                     hunks.setdefault(current_file, []).append((start, end))
         return hunks
 
-    def get_diff_text(self) -> str:
-        """Fetch the PR diff text (cached on self._diff_text after first call).
+    def get_change_diff(self):
+        """The change diff that the Config Workflow stored for this run, see
+        `Info.get_change_diff`. In the merge queue it is the diff of the linked PR."""
+        change_diff = self.info.get_change_diff()
+        if change_diff is None:
+            raise GitHubUnavailableError(
+                "The Config Workflow did not store the change diff"
+            )
+        return change_diff
 
-        CI containers have no `.git` directory. Fetch a comparison pinned to the PR SHA.
-        For public repos no auth is needed; for private repos GITHUB_TOKEN is used.
+    def get_diff_text(self) -> str:
+        """The PR diff text (cached on self._diff_text after first call).
+
+        In CI it is the diff the Config Workflow stored for the run, so the jobs of a
+        run select by the same diff. A local run uses `gh pr diff`.
         """
         if hasattr(self, "_diff_text") and self._diff_text is not None:
             return self._diff_text
         assert self.pr_number > 0, "Diff fetching applicable for PRs only"
-        repo = self.info.repo_name or "ClickHouse/ClickHouse"
         if self.info.is_local_run:
+            repo = self.info.repo_name or "ClickHouse/ClickHouse"
             self._diff_text = Shell.get_output(
                 f"gh pr diff {self.pr_number} --repo {repo}"
             )
         else:
-            metadata = self._github_get(f"pulls/{self.pr_number}").json()
-            head_sha = self.info.sha
-            if self.info.is_merge_queue_event:
-                # The merge group commit is the PR merged onto the queue base, not
-                # the PR head, and a PR cannot change while it is queued (a push
-                # removes it from the queue). Select by the PR's own diff.
-                head_sha = metadata["head"]["sha"]
-            elif metadata["head"]["sha"] != self.info.sha:
-                raise RuntimeError(
-                    "PR head changed before test selection; refusing a diff for a different SHA"
-                )
-            base_sha = metadata["base"]["sha"]
-            self._diff_text = self._github_get(
-                f"compare/{base_sha}...{head_sha}",
-                accept="application/vnd.github.diff",
-            ).text
-            self.selection_diagnostics["diff_base_sha"] = base_sha
+            change_diff = self.get_change_diff()
+            self._diff_text = change_diff["diff"]
+            self.selection_diagnostics["diff_base_sha"] = change_diff["base_sha"]
         return self._diff_text
 
     def get_changed_lines_from_diff(self):
         """
         Return changed lines from the PR diff.
-        In CI fetches the diff from GitHub API; for local runs uses `gh pr diff`.
+        In CI reads the diff the Config Workflow stored; for local runs uses `gh pr diff`.
         """
         assert self.pr_number > 0, "Find tests by diff applicable for PRs only"
         return self._parse_diff_lines(self.get_diff_text())

@@ -1041,9 +1041,9 @@ private:
     std::optional<Estimates> getEstimatesImpl(const NameSet & required_columns, bool only_from_memory) const;
 
     /// Reads one statistics file of the part. `packed_reader` is nullptr if the part stores every
-    /// statistics file separately instead of in the packed archive.
+    /// statistics file separately instead of in the packed archive. A cell for the cache is `server_owned`.
     std::shared_ptr<StatisticsCacheCell> loadStatisticsFile(
-        const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc) const;
+        const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc, bool server_owned) const;
     PackedFilesReader * getStatisticsPackedReader() const;
 
     void writeColumns(const NamesAndTypesList & columns_, const WriteSettings & settings);
