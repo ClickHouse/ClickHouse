@@ -17,6 +17,13 @@ SETTINGS join_algorithm = 'hash', max_bytes_ratio_before_external_join = 0.5;
 SELECT count() FROM numbers(10) AS l INNER JOIN (SELECT toUInt64(0) AS k FROM numbers(8000000)) AS r ON l.number = r.k
 SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5;
 
+-- A `Nullable` key whose values are not NULL is still one key: what counts is the rows the bucket holds, not the type.
+SELECT count() FROM numbers(10) AS l INNER JOIN (SELECT toNullable(toUInt64(0)) AS k FROM numbers(8000000)) AS r ON l.number = r.k
+SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5;
+
+SELECT count() FROM numbers(10) AS l LEFT JOIN (SELECT toNullable(toUInt64(0)) AS k FROM numbers(8000000)) AS r ON l.number = r.k
+SETTINGS join_algorithm = 'hash', max_bytes_ratio_before_external_join = 0.5;
+
 -- Two keys can still be split.
 SELECT count() FROM numbers(10) AS l INNER JOIN (SELECT number % 2 AS k FROM numbers(8000000)) AS r ON l.number = r.k
 SETTINGS join_algorithm = 'hash', max_bytes_ratio_before_external_join = 0.5;
