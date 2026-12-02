@@ -1,5 +1,6 @@
 #include <Storages/MergeTree/MergeTreeIndexBloomFilter.h>
 
+#include <Analyzer/Utils.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
@@ -21,6 +22,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -603,7 +605,7 @@ std::optional<MapIndexInfo> tryParseMapSubcolumn(
 
     auto key_column = key_type->createColumn();
     ReadBufferFromString buf(serialized_key);
-    key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, FormatSettings());
+    key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
 
     Field key_field;
     key_column->get(0, key_field);
@@ -798,7 +800,17 @@ bool MergeTreeIndexConditionBloomFilter::extractAtomFromTree(const RPNBuilderTre
         }
     }
 
-    return traverseFunction(node, out, nullptr /*parent*/);
+    if (traverseFunction(node, out, nullptr /*parent*/))
+        return true;
+
+    /// A 0/1 function used as the predicate selects the same rows as `f = 1`, e.g. `has(arr, 'x')` with `INDEX i has(arr, 'x')`.
+    if (node.isFunction() && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
+    {
+        out = RPNElement();
+        return traverseTreeEquals("equals", node, std::make_shared<DataTypeUInt8>(), Field(UInt64(1)), out, nullptr);
+    }
+
+    return false;
 }
 
 namespace
