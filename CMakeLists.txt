@@ -717,6 +717,15 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         set (CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=default")
         set (CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=hidden")
         set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=hidden")
+        # With a ThinLTO cache, keep the type layout out of its keys on AArch64 (ci/jobs/scripts/llvm_patches/), at the
+        # price of MOVZ/MOVK in each check: links without a cache keep the shorter immediates.
+        if (ARCH_AARCH64 AND ENABLE_THINLTO_CACHE)
+            execute_process (COMMAND "${LLD_PATH}" -mllvm -lowertypetests-aarch64-absolute-symbols --version
+                RESULT_VARIABLE LLD_AARCH64_ABSOLUTE_SYMBOLS OUTPUT_QUIET ERROR_QUIET)
+            if (LLD_AARCH64_ABSOLUTE_SYMBOLS EQUAL 0)
+                set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-lowertypetests-aarch64-absolute-symbols")
+            endif ()
+        endif ()
         # For the check in clickhouse_add_no_lto_sources, which every executable of clickhouse_add_executable depends on.
         ch_find_program (LLVM_DIS_PATH NAMES "llvm-dis-${COMPILER_VERSION_MAJOR}" "llvm-dis")
         if (NOT LLVM_DIS_PATH)

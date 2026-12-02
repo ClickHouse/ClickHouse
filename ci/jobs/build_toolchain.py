@@ -57,6 +57,8 @@ BOLT_PROFILES_DIR = f"{TEMP}/bolt-profiles"
 BOLT_FDATA_PATH = f"{TEMP}/bolt.fdata"
 
 REPO_PATH = "/ClickHouse"
+# Patches of the toolchain's LLVM, applied after the clone until upstream LLVM has them.
+LLVM_PATCHES = [f"{REPO_PATH}/ci/jobs/scripts/llvm_patches/aarch64-cfi-absolute-symbols.patch"]
 
 OUTPUT_DIR = f"{Utils.cwd()}/ci/tmp"
 
@@ -295,6 +297,14 @@ def main():
             )
         )
         res = results[-1].is_ok()
+        if res:
+            results.append(
+                Result.from_commands_run(
+                    name="Patch LLVM",
+                    command=[f"git -C {LLVM_SOURCE_DIR} apply {patch}" for patch in LLVM_PATCHES],
+                )
+            )
+            res = results[-1].is_ok()
 
     CUSTOM_NINJA = f"{NINJA_BUILD_DIR}/ninja"
     # Stage 0.5: Build the musl sysroot that the toolchain executables are statically linked against
