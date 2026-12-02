@@ -688,7 +688,8 @@ namespace
         const std::unordered_map<String, String> & columns_by_tags,
         const NamesAndTypesList & samples_table_columns,
         bool has_bucketed_samples,
-        bool final)
+        bool final,
+        bool deduplicate_tags_by_id)
     {
         auto select_query = make_intrusive<ASTSelectQuery>();
         select_query->setExpression(ASTSelectQuery::Expression::SELECT,
@@ -703,7 +704,7 @@ namespace
         }
         else
         {
-            tables->children.push_back(makeTagsTableElement(tags_table_id, /* deduplicate_by_id= */ final));
+            tables->children.push_back(makeTagsTableElement(tags_table_id, deduplicate_tags_by_id));
         }
         if (metric_families_table_id)
             tables->children.push_back(makeMetricFamiliesFullJoinElement(*metric_families_table_id, metric_family_column_name));
@@ -750,6 +751,10 @@ ASTPtr makeASTSelectFromTimeSeries(
     /// Whether a row of the "samples" table contains a bucket of samples or a single sample (tables of earlier versions).
     bool has_bucketed_samples = storage_settings->hasBucketedSamples();
 
+    /// A "tags" table with a row per time bucket keeps several rows of a time series after any merge,
+    /// so it is always deduplicated, otherwise a series would be returned once per bucket.
+    bool deduplicate_tags_by_id = final || storage_settings->hasBucketedTags();
+
     /// If we read both "samples" and "metric families" tables then we also need to read the "tags" table as a bridge between them.
     /// If we read neither "samples" nor "metric families" tables then we need to read the "tags" table even if it's not requested
     /// (so that `SELECT count() FROM time_series` returns the number of time series).
@@ -789,7 +794,7 @@ ASTPtr makeASTSelectFromTimeSeries(
 
     if (need_tags && !need_samples_table && !need_metric_families)
         return buildSelectQueryFromTagsOnly(*tags_table_id, requested_columns, requested_tags, columns_by_tags,
-                                            /* deduplicate_tags_by_id= */ final);
+                                            deduplicate_tags_by_id);
 
     if (need_metric_families && !need_tags && !need_samples_table)
         return buildSelectQueryFromMetricFamiliesOnly(*metric_families_table_id, metric_family_column_name, requested_columns);
@@ -798,7 +803,7 @@ ASTPtr makeASTSelectFromTimeSeries(
     chassert(need_tags);
     return buildSelectQueryFromMultipleTables(*tags_table_id, samples_table_id, metric_families_table_id, metric_family_column_name,
                                               requested_columns, requested_tags, columns_by_tags, samples_table_columns,
-                                              has_bucketed_samples, final);
+                                              has_bucketed_samples, final, deduplicate_tags_by_id);
 }
 
 SettingsChanges getSettingsForSelectFromTimeSeries(const TimeSeriesSettings & storage_settings, bool final)
