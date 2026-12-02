@@ -325,8 +325,6 @@ private:
     bool applyPriorityIncrease(const PriorityIncrease & increase, const CachePriorityGuard::WriteLock &)
         TSA_REQUIRES(eviction_pos_mutex);
     void applyPriorityIncreases(const PriorityIncreases & increases, const CachePriorityGuard::WriteLock &);
-    /// Pops up to `batch_priority_increase_max_batch_size` pending increases, applies them and returns their number.
-    size_t applyPendingPriorityIncreases(const CachePriorityGuard::WriteLock &);
 };
 
 class LRUFileCachePriority::LRUIterator : public IFileCachePriority::Iterator

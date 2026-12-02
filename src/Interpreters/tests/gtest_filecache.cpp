@@ -138,7 +138,8 @@ namespace DB::FileCacheSetting
     extern const FileCacheSettingsUInt64 bypass_cache_threshold;
     extern const FileCacheSettingsBool lru_batch_priority_increase;
     extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_buffer_size;
-    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_batch_size;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_applied_per_lock;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_delay_ms;
 }
 
 void printRanges(const auto & segments)
@@ -4893,6 +4894,8 @@ TEST_F(FileCacheTest, LRUPendingPriorityIncreases)
     settings[FileCacheSetting::boundary_alignment] = 1;
     settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
     settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    /// So that the maintenance task does not apply the hits while the test checks them.
+    settings[FileCacheSetting::lru_batch_priority_increase_max_delay_ms] = 3600 * 1000;
 
     auto cache = std::make_shared<DB::FileCache>("pending_priority_increases", settings);
     cache->initialize();
@@ -4929,11 +4932,15 @@ TEST_F(FileCacheTest, LRUPendingPriorityIncreases)
     for (size_t i = 0; i < 4; ++i)
         add(i);
 
-    /// Fewer hits than make a buffer half full, so that only the insert of a new entry applies them.
+    /// Fewer hits than make a buffer half full, so that only `dumpQueue` applies them.
     hit(0);
 
     hit(1);
     cache->removeFileSegment(keys[1], 0, user.user_id);
+
+    ASSERT_EQ(cache->getPendingPriorityIncreasesApprox(), 2u);
+    cache->dumpQueue();
+    ASSERT_EQ(cache->getPendingPriorityIncreasesApprox(), 0u);
 
     add(4);
     add(5);
@@ -4951,6 +4958,63 @@ TEST_F(FileCacheTest, LRUPendingPriorityIncreases)
 }
 
 
+TEST_F(FileCacheTest, FileCacheMaintenanceAppliesPriorityIncreases)
+{
+    /// The maintenance task applies a hit when its buffer becomes half full, and otherwise after the maximum delay.
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    auto check = [&](const std::string & name, size_t buffer_size, size_t max_delay_ms)
+    {
+        const std::string cache_path = caches_dir / name / "";
+        if (fs::exists(cache_path))
+            fs::remove_all(cache_path);
+        fs::create_directories(cache_path);
+
+        DB::FileCacheSettings settings;
+        settings[FileCacheSetting::path] = cache_path;
+        settings[FileCacheSetting::max_size] = 100;
+        settings[FileCacheSetting::max_elements] = 4;
+        settings[FileCacheSetting::boundary_alignment] = 1;
+        settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+        settings[FileCacheSetting::load_metadata_asynchronously] = false;
+        settings[FileCacheSetting::lru_batch_priority_increase_buffer_size] = buffer_size;
+        settings[FileCacheSetting::lru_batch_priority_increase_max_delay_ms] = max_delay_ms;
+
+        auto cache = std::make_shared<DB::FileCache>(name, settings);
+        cache->initialize();
+
+        const auto & user = FileCache::getCommonOrigin();
+        const auto key = DB::FileCacheKey::fromPath(name + "_key");
+        {
+            auto holder = cache->getOrSet(key, 0, 1, /* file_size */ -1, {}, 0, user);
+            auto segment = holder->getSingleFileSegment();
+            ASSERT_EQ(segment->getOrSetDownloader(), FileSegment::getCallerId());
+            std::string failure_reason;
+            ASSERT_TRUE(segment->reserve(1, 1000, failure_reason));
+            download(cache_path, *segment);
+            FileSegment::complete(std::move(segment), /*allow_background_download=*/false, /*force_shrink_to_downloaded_size=*/false);
+        }
+
+        auto holder = cache->getOrSet(key, 0, 1, /* file_size */ -1, {}, 0, user);
+        holder->front().increasePriority();
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (cache->getPendingPriorityIncreasesApprox() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ASSERT_EQ(cache->getPendingPriorityIncreasesApprox(), 0u);
+
+        holder.reset();
+        cache.reset();
+        fs::remove_all(cache_path);
+    };
+
+    /// One increase fills a buffer of 2 to half, and the maximum delay is too long to apply it.
+    check("cache_priority_increases_half_full", /* buffer_size */ 2, /* max_delay_ms */ 3600 * 1000);
+    /// One increase does not fill a buffer of 32 to half, so only the maximum delay applies it.
+    check("cache_priority_increases_max_delay", /* buffer_size */ 32, /* max_delay_ms */ 10);
+}
+
 namespace ProfileEvents
 {
     extern const Event FilesystemCachePriorityIncreaseBufferFull;
@@ -4966,7 +5030,7 @@ TEST_F(FileCacheTest, LRUPendingPriorityIncreasesBuffer)
     FileCacheSettings settings;
     settings[FileCacheSetting::lru_batch_priority_increase] = true;
     settings[FileCacheSetting::lru_batch_priority_increase_buffer_size] = 2;
-    settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size] = 64;
+    settings[FileCacheSetting::lru_batch_priority_increase_max_applied_per_lock] = 64;
     priority.registerMaintenanceJobs(maintenance_task, settings);
 
     std::string cache_path = std::filesystem::path(caches_dir) / "test_pending_priority_increases_buffer";
@@ -5118,9 +5182,12 @@ TEST_F(FileCacheTest, PendingPriorityIncreasesConcurrent)
             for (size_t i = 0; i < increases_per_writer; ++i)
             {
                 PriorityIncrease increase{{}, iterators[writer * increases_per_writer + i]};
-                PendingPriorityIncreases::AddResult result;
-                while ((result = pending.tryAdd(increase)) == PendingPriorityIncreases::AddResult::Full)
+                auto result = pending.tryAdd(increase);
+                while (result == PendingPriorityIncreases::AddResult::Full)
+                {
                     std::this_thread::yield();
+                    result = pending.tryAdd(increase);
+                }
                 half_full_adds += result == PendingPriorityIncreases::AddResult::AddedAndHalfFull;
             }
             ++finished_writers;

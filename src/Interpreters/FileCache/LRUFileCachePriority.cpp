@@ -151,7 +151,7 @@ IFileCachePriority::IteratorPtr LRUFileCachePriority::addForRestore( /// NOLINT
 
 LRUFileCachePriority::LRUIterator LRUFileCachePriority::add(
     EntryPtr entry,
-    const CachePriorityGuard::WriteLock & lock,
+    const CachePriorityGuard::WriteLock &,
     const CacheStateGuard::Lock * state_lock)
 {
     if (entry->size && !state_lock)
@@ -161,10 +161,6 @@ LRUFileCachePriority::LRUIterator LRUFileCachePriority::add(
             "Adding non-zero size entry without state lock "
             "(key: {}, offset: {})", entry->key, entry->offset);
     }
-
-    /// Earlier hits should end up before the new entry. One batch bounds the time under the lock.
-    if (isBatchPriorityIncreaseEnabled())
-        applyPendingPriorityIncreases(lock);
 
 #ifndef NDEBUG
     for (const auto & queue_entry : queue)
@@ -383,11 +379,16 @@ void LRUFileCachePriority::applyAllPendingPriorityIncreases()
     assertNotSealed("applyAllPendingPriorityIncreases");
     while (increases_to_apply_count)
     {
+        const size_t max_increases_to_apply
+            = maintenance->settings.batch_priority_increase_max_applied_per_lock.load(std::memory_order_relaxed);
+        /// Declared before the lock, so that the popped `weak_ptr`s are released after it.
+        PriorityIncreases increases;
         auto lock = getPriorityGuard().writeLock();
-        const size_t popped = applyPendingPriorityIncreases(lock);
-        if (!popped)
+        pending_priority_increases->pop(increases, max_increases_to_apply, lock);
+        if (increases.empty())
             break;
-        increases_to_apply_count -= std::min(increases_to_apply_count, popped);
+        applyPriorityIncreases(increases, lock);
+        increases_to_apply_count -= std::min(increases_to_apply_count, increases.size());
     }
 }
 
@@ -843,11 +844,11 @@ bool LRUFileCachePriority::tryIncreasePriority(
 {
     assertNotSealed("tryIncreasePriority");
 
-    const auto & entry = iterator.getEntry();
-    chassert(entry->getState() == Entry::State::Active);
-
     const auto & lru_iterator = dynamic_cast<const LRUFileCachePriority::LRUIterator &>(iterator);
     chassert(lru_iterator.cache_priority == this);
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    chassert(iterator.getEntry()->getState() == Entry::State::Active);
+#endif
 
     if (!isBatchPriorityIncreaseEnabled())
     {
@@ -865,7 +866,8 @@ bool LRUFileCachePriority::tryIncreasePriority(
         return true;
     }
 
-    PriorityIncrease increase{entry, lru_iterator.get()};
+    /// Copies the iterator's `weak_ptr` rather than locking it, so that a hit touches the entry's control block once.
+    PriorityIncrease increase{lru_iterator.entry, lru_iterator.get()};
     switch (pending_priority_increases->tryAdd(increase))
     {
         case PendingPriorityIncreases::AddResult::Added:
@@ -898,8 +900,9 @@ bool LRUFileCachePriority::tryIncreasePriority(
 bool LRUFileCachePriority::applyPriorityIncrease(const PriorityIncrease & increase, const CachePriorityGuard::WriteLock & lock)
 {
     /// The iterator is valid while the entry is in the queue, and `remove` sets `Removed` under the write lock.
+    /// Other entries which are not `Active` are about to leave the queue, so they are not moved either.
     const auto entry = increase.entry.lock();
-    if (!entry || entry->getState() == Entry::State::Removed)
+    if (!entry || entry->getState() != Entry::State::Active)
         return false;
 
     moveEvictionPosIfEqualImpl(increase.iterator, lock);
@@ -922,15 +925,6 @@ void LRUFileCachePriority::applyPriorityIncreases(const PriorityIncreases & incr
     }
     if (applied)
         ProfileEvents::increment(ProfileEvents::FilesystemCacheAppliedPriorityIncreases, applied);
-}
-
-size_t LRUFileCachePriority::applyPendingPriorityIncreases(const CachePriorityGuard::WriteLock & lock)
-{
-    const size_t max_increases_to_apply = maintenance->settings.batch_priority_increase_max_batch_size.load(std::memory_order_relaxed);
-    PriorityIncreases increases;
-    pending_priority_increases->pop(increases, max_increases_to_apply, lock);
-    applyPriorityIncreases(increases, lock);
-    return increases.size();
 }
 
 IFileCachePriority::EntryPtr LRUFileCachePriority::LRUIterator::getEntry() const

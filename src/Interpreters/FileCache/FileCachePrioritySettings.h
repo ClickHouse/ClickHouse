@@ -26,7 +26,7 @@ struct FileCachePrioritySettings
     /// Whether a hit records its priority increase so that increases are applied in batches, the most increases applied
     /// under one lock of a queue, and the interval of the maintenance job which applies them.
     std::atomic<bool> batch_priority_increase_enabled;
-    std::atomic<size_t> batch_priority_increase_max_batch_size;
+    std::atomic<size_t> batch_priority_increase_max_applied_per_lock;
     std::atomic<std::chrono::milliseconds> batch_priority_increase_max_delay;
 
     /// Not reloadable, because the buffers are allocated once, so `set` keeps it.

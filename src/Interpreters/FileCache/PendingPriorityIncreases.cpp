@@ -18,9 +18,10 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-/// Buffers which many threads add to and one reader at a time pops from. A writer takes the next position by incrementing
-/// `write_position`, writes its increase into the slot, then sets the slot's `sequence` to mark it written. The reader
-/// pops slots in order while they are marked written, and sets `sequence` so that each slot is free for the next pass.
+/// Cache hits add increases, many at once. Increases are popped to be applied, always under the write lock of the queue,
+/// so one pop runs at a time. An add takes the next position by incrementing `add_position`, writes its increase into the
+/// slot, then sets the slot's `sequence` to mark it written. A pop takes slots in order while they are marked written, and
+/// sets `sequence` so that each slot is free for the next pass.
 class PendingPriorityIncreases::Buffers
 {
 public:
@@ -60,10 +61,10 @@ public:
     void popBufferOfCurrentThread(PriorityIncreases & increases) { getBufferOfCurrentThread().popAll(increases); }
 
 private:
-    /// Each slot on its own cache line, so that threads writing or popping neighbouring slots do not slow each other down.
-    struct alignas(CH_CACHE_LINE_SIZE) Slot
+    /// Not on its own cache line: a buffer is mostly written by one thread, which writes consecutive slots.
+    struct Slot
     {
-        /// For a write position `position` which maps to this slot, `sequence` equals `position` while the slot is free,
+        /// For an add position `position` which maps to this slot, `sequence` equals `position` while the slot is free,
         /// `position + 1` once its increase is written, and `position + slots.size()` once popped (free for the next pass).
         std::atomic<size_t> sequence = 0;
         PriorityIncrease increase;
@@ -81,10 +82,10 @@ private:
 
         AddResult tryAdd(PriorityIncrease & increase)
         {
-            /// If the move threw after the slot is taken, the slot would never be marked written, and the reader would stop at it forever.
+            /// If the move threw after the slot is taken, the slot would never be marked written, and pops would stop at it forever.
             static_assert(std::is_nothrow_move_assignable_v<PriorityIncrease>);
 
-            size_t position = write_position.load(std::memory_order_relaxed);
+            size_t position = add_position.load(std::memory_order_relaxed);
             while (true)
             {
                 auto & slot = slots[position % slots.size()];
@@ -95,12 +96,12 @@ private:
 
                 if (sequence > position)
                 {
-                    /// Another writer has already taken this position, so retry with the current `write_position`.
-                    position = write_position.load(std::memory_order_relaxed);
+                    /// Another add has already taken this position, so retry with the current `add_position`.
+                    position = add_position.load(std::memory_order_relaxed);
                     continue;
                 }
 
-                if (!write_position.compare_exchange_weak(position, position + 1, std::memory_order_relaxed))
+                if (!add_position.compare_exchange_weak(position, position + 1, std::memory_order_relaxed))
                     continue;
 
                 slot.increase = std::move(increase);
@@ -113,7 +114,7 @@ private:
         /// `AddedAndHalfFull` once per filling. A filling skips it if a pop left the buffer above half, or runs at the same time.
         bool isHalfFullWith(size_t position) const
         {
-            return position + 1 - read_position.load(std::memory_order_relaxed) == (slots.size() + 1) / 2;
+            return position + 1 - pop_position.load(std::memory_order_relaxed) == (slots.size() + 1) / 2;
         }
 
         size_t pop(PriorityIncreases & increases, size_t max_increases)
@@ -121,19 +122,21 @@ private:
             static_assert(std::is_nothrow_move_constructible_v<PriorityIncrease>);
 
             const size_t max_count = std::min({max_increases, slots.size(), PriorityIncreases::capacity() - increases.size()});
-            size_t position = read_position.load(std::memory_order_relaxed);
+            size_t position = pop_position.load(std::memory_order_relaxed);
             size_t count = 0;
             for (; count < max_count; ++count, ++position)
             {
                 auto & slot = slots[position % slots.size()];
-                /// Stop at the first slot which is not marked written: it is free, or a writer has taken it but not written it yet.
+                /// Stop at the first slot which is not marked written: it is free, or an add has taken it but not written it yet.
                 if (slot.sequence.load(std::memory_order_acquire) != position + 1)
                     break;
 
                 increases.push_back(std::move(slot.increase));
                 slot.sequence.store(position + slots.size(), std::memory_order_release);
             }
-            read_position.store(position, std::memory_order_relaxed);
+            /// Only if something was popped, so that a pop of an empty buffer does not take its cache line from the adds.
+            if (count)
+                pop_position.store(position, std::memory_order_relaxed);
             return count;
         }
 
@@ -141,16 +144,16 @@ private:
 
         [[nodiscard]] size_t getSizeApprox() const
         {
-            const size_t read = read_position.load(std::memory_order_relaxed);
-            const size_t write = write_position.load(std::memory_order_relaxed);
-            return write > read ? write - read : 0;
+            const size_t popped = pop_position.load(std::memory_order_relaxed);
+            const size_t added = add_position.load(std::memory_order_relaxed);
+            return added > popped ? added - popped : 0;
         }
 
     private:
         std::vector<Slot> slots;
-        alignas(CH_CACHE_LINE_SIZE) std::atomic<size_t> write_position = 0;
-        /// Changed only by the reader. Atomic because writers read it to tell how full the buffer is.
-        alignas(CH_CACHE_LINE_SIZE) std::atomic<size_t> read_position = 0;
+        alignas(CH_CACHE_LINE_SIZE) std::atomic<size_t> add_position = 0;
+        /// Changed only by pops. Atomic because adds read it to tell how full the buffer is.
+        alignas(CH_CACHE_LINE_SIZE) std::atomic<size_t> pop_position = 0;
     };
 
     Buffer & getBufferOfCurrentThread()
@@ -161,7 +164,7 @@ private:
     }
 
     std::vector<Buffer> buffers;
-    /// Used only by the reader, so not atomic.
+    /// Used only by pops, which run one at a time, so not atomic.
     size_t first_buffer_to_pop = 0;
 };
 

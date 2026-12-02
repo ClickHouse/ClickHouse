@@ -128,7 +128,7 @@ namespace FileCacheSetting
     extern const FileCacheSettingsBool allow_dynamic_cache_resize;
     extern const FileCacheSettingsBool lru_batch_priority_increase;
     extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_buffer_size;
-    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_batch_size;
+    extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_applied_per_lock;
     extern const FileCacheSettingsNonZeroUInt64 lru_batch_priority_increase_max_delay_ms;
     extern const FileCacheSettingsUInt64 dynamic_resize_lock_wait_ms;
     extern const FileCacheSettingsBool use_split_cache;
@@ -3002,7 +3002,7 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
         || new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch];
     const bool priority_increase_settings_changed
         = new_settings[FileCacheSetting::lru_batch_priority_increase] != actual_settings[FileCacheSetting::lru_batch_priority_increase]
-        || new_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size] != actual_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size]
+        || new_settings[FileCacheSetting::lru_batch_priority_increase_max_applied_per_lock] != actual_settings[FileCacheSetting::lru_batch_priority_increase_max_applied_per_lock]
         || new_settings[FileCacheSetting::lru_batch_priority_increase_max_delay_ms] != actual_settings[FileCacheSetting::lru_batch_priority_increase_max_delay_ms];
     if (cleanup_settings_changed || priority_increase_settings_changed)
         main_priority->reloadSettings(new_settings);
@@ -3022,10 +3022,10 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
     {
         LOG_INFO(log, "Changed the batching of priority increases: enabled {}, max_applied_per_lock {}, max_delay_ms {}",
                  new_settings[FileCacheSetting::lru_batch_priority_increase].value,
-                 new_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size].value,
+                 new_settings[FileCacheSetting::lru_batch_priority_increase_max_applied_per_lock].value,
                  new_settings[FileCacheSetting::lru_batch_priority_increase_max_delay_ms].value);
         actual_settings[FileCacheSetting::lru_batch_priority_increase] = new_settings[FileCacheSetting::lru_batch_priority_increase];
-        actual_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size] = new_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size];
+        actual_settings[FileCacheSetting::lru_batch_priority_increase_max_applied_per_lock] = new_settings[FileCacheSetting::lru_batch_priority_increase_max_applied_per_lock];
         actual_settings[FileCacheSetting::lru_batch_priority_increase_max_delay_ms] = new_settings[FileCacheSetting::lru_batch_priority_increase_max_delay_ms];
     }
 

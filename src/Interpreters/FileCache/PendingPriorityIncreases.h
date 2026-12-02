@@ -21,7 +21,7 @@ struct PriorityIncrease
 /// One more than a full buffer, for the hit which found it full.
 using PriorityIncreases = boost::container::static_vector<
     PriorityIncrease,
-    std::max(FILECACHE_MAX_BATCH_PRIORITY_INCREASE_MAX_BATCH_SIZE, FILECACHE_MAX_BATCH_PRIORITY_INCREASE_BUFFER_SIZE) + 1>;
+    std::max(FILECACHE_MAX_BATCH_PRIORITY_INCREASE_MAX_APPLIED_PER_LOCK, FILECACHE_MAX_BATCH_PRIORITY_INCREASE_BUFFER_SIZE) + 1>;
 
 /// Priority increases recorded by cache hits and not yet applied to the priority queue
 class PendingPriorityIncreases
