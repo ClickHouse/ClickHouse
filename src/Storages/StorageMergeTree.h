@@ -127,6 +127,8 @@ public:
 
     MergeTreeDeduplicationLog * getDeduplicationLog() { return deduplication_log.get(); }
 
+    void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part) override;
+
     void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;
 
     /// Called when the deferred fsync of an inserted part failed, see `DeferredPartsSync`. Its data may not be durable,
