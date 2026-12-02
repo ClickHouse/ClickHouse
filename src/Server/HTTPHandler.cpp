@@ -90,6 +90,7 @@ namespace Setting
     extern const SettingsBool http_write_exception_in_output_format;
     extern const SettingsInt64 http_zlib_compression_level;
     extern const SettingsUInt64 output_format_compression_level;
+    extern const SettingsDialect dialect;
     extern const SettingsUInt64 input_format_max_block_wait_ms;
     extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsUInt64 max_query_size;
@@ -1572,7 +1573,12 @@ void HTTPHandler::processQuery(
     /// of the statement is required - otherwise a query such as
     /// `WITH cte AS (SELECT 1) SELECT 1 AS insert, 2 AS into` would stop concatenating the request
     /// body to the URL query.
-    auto url_query_starts_with_insert = [&query]()
+    /// The CTE list is skipped only for the `polyglot` dialect. In the native dialect, a `WITH ... INSERT` statement
+    /// keeps the legacy behavior of continuing the URL query with the request body, because its `INSERT ... SELECT`
+    /// form can be legitimately split between the two (`WITH c AS (SELECT 1) INSERT INTO t SELECT 10` and the body
+    /// `+ 1`), and parsing the URL query alone would silently drop the rest of the statement.
+    const bool skip_leading_cte = settings[Setting::dialect] == Dialect::polyglot;
+    auto url_query_starts_with_insert = [&query, skip_leading_cte]()
     {
         Lexer lexer(query.data(), query.data() + query.size());
         const auto is_keyword = [](const Token & candidate, std::string_view keyword)
@@ -1600,7 +1606,7 @@ void HTTPHandler::processQuery(
         /// Skip a leading CTE list `WITH <item> (, <item>)*`, where an item is either
         /// `<name> AS (<subquery>)` or `<expression> AS <name>`. Everything after the list is the
         /// statement itself, and only its first tokens decide which parse path to take.
-        if (is_keyword(token, "WITH"))
+        if (skip_leading_cte && is_keyword(token, "WITH"))
         {
             while (true)
             {
