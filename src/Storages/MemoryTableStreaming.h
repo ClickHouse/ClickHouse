@@ -2,7 +2,6 @@
 
 #include <Common/EventFD.h>
 
-#include <atomic>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -47,7 +46,6 @@ public:
 private:
     std::mutex mutex;
     std::list<std::weak_ptr<MemoryTableWakeup>> wakeups;
-    std::atomic<size_t> num_subscribers{0};
 };
 
 }

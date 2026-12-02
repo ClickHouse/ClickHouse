@@ -34,15 +34,15 @@ MemoryTableWakeupPtr MemoryTableSubscribers::subscribe()
     /// accumulate in a table that is read (e.g. by an incremental refresh) but not written.
     std::erase_if(wakeups, [](const auto & weak) { return weak.expired(); });
     wakeups.push_back(wakeup);
-    num_subscribers.store(wakeups.size(), std::memory_order_relaxed);
     return wakeup;
 }
 
 void MemoryTableSubscribers::notify()
 {
-    if (num_subscribers.load(std::memory_order_relaxed) == 0)
-        return;
-
+    /// The mutex is always taken, without a fast path on the number of subscribers: a source subscribes and then looks
+    /// at the data, and a writer changes the data and then notifies, so if the writer did not see the subscription,
+    /// its change happened before the subscription (they are ordered by the mutex) and the source sees it.
+    /// A relaxed (or even acquire/release) counter checked without the mutex could miss a live subscriber.
     std::lock_guard lock(mutex);
     for (auto it = wakeups.begin(); it != wakeups.end();)
     {
@@ -54,7 +54,6 @@ void MemoryTableSubscribers::notify()
         else
             it = wakeups.erase(it);
     }
-    num_subscribers.store(wakeups.size(), std::memory_order_relaxed);
 }
 
 }
