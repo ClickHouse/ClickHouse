@@ -375,7 +375,7 @@ REGISTER_FUNCTION(GeoJSON)
         FunctionDocumentation::Description description = R"(
 Parses a [GeoJSON](https://datatracker.ietf.org/doc/html/rfc7946) geometry object into a `Geometry`, like `ST_GeomFromGeoJSON`.
 Coordinates after the first two, such as an altitude, are ignored.
-A JSON `null`, a NULL argument and a missing field of a `JSON` column give NULL.
+A JSON `null`, a NULL argument and a missing field of a `JSON` column give NULL. So does an empty `JSON` object, because the `JSON` type stores `{}`, `null` and a missing field the same way.
 A geometry object in a `JSON` column is a sub-object, so it is read as `j.^geometry`; `j.geometry` gives NULL for it.
 
 The rules are those of the [`GeoJSON`](/reference/formats/GeoJSON) input format, and the same settings apply: `format_geojson_validate_geometry`

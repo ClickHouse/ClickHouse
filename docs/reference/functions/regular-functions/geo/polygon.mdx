@@ -266,7 +266,7 @@ SELECT readWKTRing('POLYGON ((1 1, 2 2, 3 3, 1 1))');
 
 ## readGeoJSON {#readgeojson}
 
-Parses a [GeoJSON](https://datatracker.ietf.org/doc/html/rfc7946) geometry object into a [`Geometry`](/reference/data-types/geo), like `ST_GeomFromGeoJSON`. Coordinates after the first two, such as an altitude, are ignored. A JSON `null`, a NULL argument and a missing field of a `JSON` column give NULL. A geometry object in a [`JSON`](/reference/data-types/newjson) column is a sub-object, so it is read as `j.^geometry`; `j.geometry` gives NULL for it.
+Parses a [GeoJSON](https://datatracker.ietf.org/doc/html/rfc7946) geometry object into a [`Geometry`](/reference/data-types/geo), like `ST_GeomFromGeoJSON`. Coordinates after the first two, such as an altitude, are ignored. A JSON `null`, a NULL argument and a missing field of a `JSON` column give NULL. So does an empty `JSON` object, because the `JSON` type stores `{}`, `null` and a missing field the same way. A geometry object in a [`JSON`](/reference/data-types/newjson) column is a sub-object, so it is read as `j.^geometry`; `j.geometry` gives NULL for it.
 
 The rules are those of the [`GeoJSON`](/reference/formats/GeoJSON) input format, and the same settings apply: `format_geojson_validate_geometry` checks the shape of lines and rings. A `GeometryCollection` cannot be represented by `Geometry`, so it is an error, or NULL with `input_format_geojson_unsupported_geometry_handling = 'null'`.
 

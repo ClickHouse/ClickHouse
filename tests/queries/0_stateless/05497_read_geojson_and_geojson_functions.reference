@@ -40,6 +40,7 @@ Geometry	String	Nullable(String)
 (1,2)
 \N
 (3,4)
+\N	\N	\N
 (0.5,2)
 1	1
 1	1	1	1

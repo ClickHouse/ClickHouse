@@ -59,6 +59,8 @@ FROM
 -- A string in a `JSON` column.
 SELECT readGeoJSON(j.geometry), toTypeName(readGeoJSON(j.geometry)) FROM (SELECT '{"geometry":"{\\"type\\":\\"Point\\",\\"coordinates\\":[1,2]}"}'::JSON AS j);
 SELECT readGeoJSON(d) FROM (SELECT arrayJoin(['{"type":"Point","coordinates":[1,2]}'::Dynamic, NULL::Dynamic, '{"type":"Point","coordinates":[3,4]}'::JSON::Dynamic]) AS d);
+-- The `JSON` type stores `{}`, `null` and a missing field the same way, so an empty `JSON` object is NULL, unlike the `String` '{}'.
+SELECT readGeoJSON('{}'::JSON), readGeoJSON(a.^geometry), readGeoJSON(b.^geometry) FROM (SELECT '{"geometry":null}'::JSON AS a, '{"geometry":{}}'::JSON AS b);
 SELECT readGeoJSON(CAST(('Point', [0.5, 2]), 'Tuple(type String, coordinates Array(Decimal(10, 3)))')) SETTINGS output_format_json_quote_decimals = 1;
 -- A `JSON` or `Tuple` value is converted to text without loss: output settings don't apply, and `Float32` in a `Tuple` is widened as a cast does.
 WITH '{"type":"Point","coordinates":[1.2345,2.3456]}' AS s
