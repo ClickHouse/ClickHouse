@@ -481,9 +481,8 @@ void MergeTreeReaderWide::startColumnsCacheRange(size_t from_mark, size_t end_ma
         && range_first_stripe <= first_stripe && end_stripe <= looked_up_end_stripe)
     {
         granule_cached_columns.assign(end_mark - from_mark, 0);
-        for (size_t pos = 0; pos < cached_entries.size(); ++pos)
+        for (const auto & entries : cached_entries)
         {
-            const auto & entries = cached_entries[pos];
             for (size_t stripe = first_stripe; stripe < end_stripe && stripe - range_first_stripe < entries.size(); ++stripe)
             {
                 const auto & entry = entries[stripe - range_first_stripe];

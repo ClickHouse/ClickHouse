@@ -310,7 +310,7 @@ private:
 
     /// Whether a cell of this weight can be in the protected segment. A heavier one is not promoted: the protected
     /// segment would move all its cells to the probationary segment to make room for it, and then the cell itself.
-    bool fitsProtected(size_t weight) const { return weight <= max_protected_size; }
+    [[nodiscard]] bool fitsProtected(size_t weight) const { return weight <= max_protected_size; }
 
     /// Applies size_ratio to a cache limit, in bytes or in entries.
     /// static_cast<double>(std::numeric_limits<size_t>::max()) rounds up to 2^64, which is not representable
