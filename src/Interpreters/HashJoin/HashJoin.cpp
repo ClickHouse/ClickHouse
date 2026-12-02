@@ -1980,8 +1980,8 @@ FingerprintProbeCounts HashJoin::observeFingerprintProbe(const ScatteredBlock & 
         return {};
 
     /// Measure key presence before output fanout and weight the sample by the number of input rows.
-    std::array<UInt64, AutoFingerprintPolicy::monitor_sample_rows>
-        buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    constexpr size_t rows = AutoFingerprintPolicy::monitor_sample_rows;
+    std::array<UInt64, rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - the visitor fills each eligible position
     size_t eligible = 0;
     const size_t sampled = visitFingerprintSample(block, *keys, buffer.size(), [&](UInt64 key) { buffer[eligible++] = key; });
     const size_t hits = data->tables.front()->countFingerprintSampleHits(std::span(buffer).first(eligible));
@@ -2004,7 +2004,8 @@ bool HashJoin::evaluateLateFingerprints(const ScatteredBlock & block, const Fing
         rejectAutoFingerprints("unsupported physical probe key at late admission");
         return false;
     }
-    std::array<UInt64, AutoFingerprintPolicy::initial_sample_rows> buffer;
+    constexpr size_t rows = AutoFingerprintPolicy::initial_sample_rows;
+    std::array<UInt64, rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `sampleFingerprintKeys` fills the eligible prefix
     const auto sample = sampleFingerprintKeys(block, *keys, table, buffer);
     /// Completed source volume predicts future work. Scale it by eligible sampled positions from this new block.
     const auto budget = sampledProbeBudget(LateFingerprintAdmission::volume, sample.eligible, sample.source);

@@ -58,9 +58,8 @@ struct PrefetchingLookup
         bool use_prefetch = false;
         if constexpr (can_prefetch)
         {
-            if constexpr ((TYPE == HashJoin::Type::fingerprint_key32 || TYPE == HashJoin::Type::fingerprint_key64) && requires {
-                              map.serialCells();
-                          })
+            constexpr bool has_serial_cells = requires { map.serialCells(); };
+            if constexpr (has_serial_cells && (TYPE == HashJoin::Type::fingerprint_key32 || TYPE == HashJoin::Type::fingerprint_key64))
                 use_prefetch = args.enable_prefetch
                     && map.getBufferSizeInBytes() + args.table.lateFingerprintBytes() > getMinBytesForPrefetchInJoin();
             else
