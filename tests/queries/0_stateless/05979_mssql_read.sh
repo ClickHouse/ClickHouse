@@ -88,6 +88,14 @@ $CLIENT -q "
     SELECT count() FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime2_7 < toDateTime('2020-01-01 00:00:00', 'Asia/Tokyo');"
 mssql_new_log_lines main '^query: SELECT'
 
+echo "--- For the conditions, the server is asked only about the columns that the query reads"
+$CLIENT -q "
+    CREATE TABLE mssql_subset (c_smallint Nullable(Int16), c_int Nullable(Int32)) ENGINE = MSSQL($SOURCE, 'types', $LOGIN) $OPTIONS;
+    SELECT count() FROM mssql_subset WHERE c_smallint > 0;
+    DROP TABLE mssql_subset;"
+grep -F 'SELECT TOP 0 "c_smallint"' "$MSSQL_TEST_DIR/main/log" | cut -c1-100
+MSSQL_LOG_LINES_SEEN=$(wc -l < "$MSSQL_TEST_DIR/main/log")
+
 echo "--- Conditions that are not sent to the server"
 $CLIENT -q "
     SELECT count() FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) WHERE name != 'two';
