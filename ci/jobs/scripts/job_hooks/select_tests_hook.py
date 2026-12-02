@@ -79,8 +79,13 @@ def check():
         # of the in-docker selection; selection now runs here, so the guard moves
         # here with it.
         if targeter.selection_code_changed():
+            # The alarm bounds the whole hook, but it only unblocks this process;
+            # give the subprocess its own timeout so a hung smoke run is killed
+            # and reaped here rather than orphaned when the alarm fires.
             Shell.check(
-                "python3 -m ci.jobs.scripts.test_selection_smoke", strict=True
+                "python3 -m ci.jobs.scripts.test_selection_smoke",
+                strict=True,
+                timeout=PREHOOK_SELECTION_TIMEOUT_SECONDS,
             )
         # Stateless adds the PR's changed/new tests; integration ignores the
         # flag. This is the same call both targeted jobs made in-docker.
