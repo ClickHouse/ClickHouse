@@ -155,6 +155,30 @@ void TableFunctionURL::parseArguments(const ASTPtr & ast, ContextPtr context)
 {
     /// Clone ast function, because we can modify it's arguments like removing headers.
     ITableFunctionFileLike::parseArguments(ast->clone(), context);
+    keepEvaluatedHTTPMethod(ast);
+}
+
+void TableFunctionURL::keepEvaluatedHTTPMethod(const ASTPtr & ast) const
+{
+    if (!configuration.inline_http_method)
+        return;
+
+    for (const auto & arg : ast->as<ASTFunction &>().arguments->children)
+    {
+        auto * equals = arg->as<ASTFunction>();
+        if (!equals || equals->name != "equals" || equals->arguments->children.size() != 2)
+            continue;
+
+        String key;
+        if (const auto * key_identifier = equals->arguments->children[0]->as<ASTIdentifier>())
+            key = key_identifier->name();
+        else if (const auto * key_literal = equals->arguments->children[0]->as<ASTLiteral>();
+                 key_literal && key_literal->value.getType() == Field::Types::Which::String)
+            key = key_literal->value.safeGet<String>();
+
+        if (key == "http_method" || key == "method")
+            equals->arguments->children[1] = make_intrusive<ASTLiteral>(configuration.http_method);
+    }
 }
 
 void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & context)

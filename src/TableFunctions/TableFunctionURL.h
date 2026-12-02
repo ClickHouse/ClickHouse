@@ -103,6 +103,10 @@ protected:
     void parseArguments(const ASTPtr & ast, ContextPtr context) override;
     void parseArgumentsImpl(ASTs & args, const ContextPtr & context) override;
 
+    /// Replaces the expression of the `http_method` argument of `ast` by the evaluated method: `CREATE TABLE ... AS url(...)`
+    /// stores `ast`, which would otherwise evaluate the expression again, possibly to another method, when the table is attached.
+    void keepEvaluatedHTTPMethod(const ASTPtr & ast) const;
+
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
 
     StorageURL::Configuration configuration;
