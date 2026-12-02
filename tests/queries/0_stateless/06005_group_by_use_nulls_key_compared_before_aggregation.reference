@@ -1,0 +1,145 @@
+the value that the constant has after the aggregation: not the key
+16	6	1
+17	7	1
+\N	6	1
+\N	7	1
+\N	\N	2
+16	1
+17	1
+\N	1
+\N	1
+\N	2
+1	0	1
+2	1	1
+\N	0	1
+\N	1	1
+\N	\N	2
+0Nullable(UInt64)	0UInt64	1
+0Nullable(UInt64)	\N	1
+1Nullable(UInt64)	1UInt64	1
+1Nullable(UInt64)	\N	1
+\N	0UInt64	1
+\N	1UInt64	1
+\N	\N	2
+the value that the constant has before the aggregation: the key
+6	Nullable(UInt64)	6	1
+6	Nullable(UInt64)	6	1
+7	Nullable(UInt64)	7	1
+7	Nullable(UInt64)	7	1
+\N	Nullable(UInt64)	\N	2
+0	0	1
+0	0	1
+1	1	1
+1	1	1
+\N	\N	2
+0	0	Nullable(UInt64)	1
+0	0	Nullable(UInt64)	1
+1	1	Nullable(UInt64)	1
+1	1	Nullable(UInt64)	1
+\N	\N	Nullable(UInt64)	2
+0	Nullable(UInt64)	1
+0	Nullable(UInt64)	1
+1	Nullable(UInt64)	1
+1	Nullable(UInt64)	1
+\N	Nullable(UInt64)	2
+0	0	1
+0	0	1
+1	1	1
+1	1	1
+\N	\N	2
+the type of the expression is the type of the key
+6	Nullable(UInt64)	1
+6	Nullable(UInt64)	1
+7	Nullable(UInt64)	1
+7	Nullable(UInt64)	1
+\N	Nullable(UInt64)	2
+0	Nullable(UInt64)	1
+0	Nullable(UInt64)	1
+1	Nullable(UInt64)	1
+1	Nullable(UInt64)	1
+\N	Nullable(UInt64)	2
+6	Nullable(UInt64)	1
+6	Nullable(UInt64)	1
+7	Nullable(UInt64)	1
+7	Nullable(UInt64)	1
+\N	Nullable(UInt64)	1
+\N	Nullable(UInt64)	1
+\N	Nullable(UInt64)	2
+a key that is a constant after the aggregation
+0	0	Nullable(UInt8)	2
+1	1	Nullable(UInt8)	2
+\N	0	Nullable(UInt8)	2
+\N	1	Nullable(UInt8)	2
+\N	\N	Nullable(UInt8)	4
+the key inside of other expressions
+0	1	Nullable(UInt64)	1
+0	1	Nullable(UInt64)	1
+2	3	Nullable(UInt64)	1
+2	3	Nullable(UInt64)	1
+\N	\N	Nullable(UInt64)	2
+0	0	0	1
+0	0	0	1
+1	1	1	1
+1	1	1	1
+2	2	2	1
+2	2	2	1
+\N	3	2	3
+0	[1,2]	[0]	1
+0	[1,2]	[NULL]	1
+1	[2,3]	[1]	1
+1	[2,3]	[NULL]	1
+\N	[NULL,NULL]	[NULL]	2
+0	1	1
+0	2	1
+1	1	1
+1	2	1
+2	1	1
+2	2	1
+\N	1	3
+0	1	1
+0	1	1
+1	1	1
+1	1	1
+2	0	1
+2	0	1
+\N	\N	3
+0	1	Nullable(UInt64)	1
+0	1	Nullable(UInt64)	1
+1	2	Nullable(UInt64)	1
+1	2	Nullable(UInt64)	1
+\N	\N	Nullable(UInt64)	2
+the names of the subqueries
+_subquery_2	k	plus(_subquery_3, x)	plus(_subquery_4, plus(x, isNull(x)))	count()
+1	0	2	3	1
+1	0	\N	3	1
+1	1	3	4	1
+1	1	\N	4	1
+1	\N	\N	\N	2
+an expression that depends on the type after the aggregation
+0	Nullable(UInt64)	1	0	0	1
+0	Nullable(UInt64)	1	1	0	1
+1	Nullable(UInt64)	1	0	0	1
+1	Nullable(UInt64)	1	1	0	1
+\N	Nullable(UInt64)	1	1	0	2
+the functions that the constants are calculated from share their arguments
+1
+1
+1
+1
+1
+1
+1
+1
+1
+0	0	1
+0	0	1
+\N	1	1
+196608	1
+196608	1
+\N	1
+without the setting
+0	UInt64	0	2
+6	UInt64	6	1
+6	UInt64	6	1
+7	UInt64	7	1
+7	UInt64	7	1

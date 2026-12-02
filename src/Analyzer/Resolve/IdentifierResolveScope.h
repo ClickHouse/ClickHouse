@@ -224,6 +224,14 @@ struct IdentifierResolveScope
       */
     QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> nullable_group_by_keys;
 
+    /** With `group_by_use_nulls`, whether a GROUP BY key has a constant that is calculated from another key:
+      * `x + isNull(x)`, where `x` is a key that is not Nullable. After the aggregation `isNull(x)` is not a constant,
+      * so an expression equal to such a key is not equal to any form of the key in `nullable_group_by_keys`.
+      * It is compared with the keys as it is before the aggregation,
+      * see `QueryAnalyzer::tryResolveFunctionAsGroupByKeyBeforeAggregation`.
+      */
+    bool has_group_by_key_with_constant_of_another_key = false;
+
     /// With `group_by_use_nulls`, the columns that `if`/`multiIf` GROUP BY keys may collapse to; used only for correlated references.
     QueryTreeNodePtrWithHashIgnoreAliasesSet nullable_collapsed_group_by_key_columns;
 
