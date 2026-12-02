@@ -24,7 +24,7 @@ For an organization created through the Vercel Marketplace:
 - Other ClickHouse Cloud products, such as ClickStack, Langfuse and Inference, can't be enabled.
 - Installing the integration creates a new ClickHouse Cloud organization. An existing organization can't be linked.
 
-You choose the region when you create a resource. ClickHouse is available in these Vercel regions: Washington, D.C., Cleveland, Portland, Montréal, Dublin, London, Frankfurt, Mumbai, Singapore, Sydney, Tokyo and Seoul. Postgres is available in the same regions except Montréal.
+You choose the region when you create a resource. ClickHouse is available in these Vercel regions: Washington, D.C., Cleveland, Portland, Montréal, Dublin, London, Frankfurt, Mumbai, Singapore, Sydney, Tokyo and Seoul. Postgres is available in the same regions except Montréal. The resource form in Vercel shows the current list.
 
 ## Prerequisites {#prerequisites}
 
@@ -37,7 +37,7 @@ You choose the region when you create a resource. ClickHouse is available in the
 
 <Step title="Install the integration" id="clickhouse-install">
 
-Open the [ClickHouse integration](https://vercel.com/marketplace/clickhouse) in the Vercel Marketplace, select **Install**, accept the [terms of service](https://clickhouse.com/legal/agreements/terms-of-service) and choose a plan. The [privacy policy](https://clickhouse.com/legal/privacy-policy) applies to your data.
+Open the [ClickHouse integration](https://vercel.com/marketplace/clickhouse) in the Vercel Marketplace, select **Install**, accept the [terms of service](https://clickhouse.com/legal/agreements/terms-of-service) and choose a plan. See also the [privacy policy](https://clickhouse.com/legal/privacy-policy).
 
 </Step>
 <Step title="Create a resource" id="clickhouse-create-resource">
@@ -138,7 +138,7 @@ Connect the resource to a Vercel project. Vercel adds these environment variable
 | `PGPASSWORD` | The password |
 | `PGDATABASE` | The database name |
 
-Serverless functions can open many short-lived connections. To pool them, use [PgBouncer](/products/managed-postgres/connection#pgbouncer): copy the connection string with **via PgBouncer** turned on from the console, and use it instead of `DATABASE_URL`.
+Serverless functions can open many short-lived connections. To pool them, use [PgBouncer](/products/managed-postgres/connection#pgbouncer): copy the connection string with **via PgBouncer** turned on from the console, save it in the project as your own variable, for example `DATABASE_POOLED_URL`, and read that variable in your code.
 
 </Step>
 <Step title="Query from Next.js" id="postgres-nextjs">
@@ -150,7 +150,7 @@ npm install pg @vercel/functions
 npm install -D @types/pg
 ```
 
-The database uses its own certificate authority. Download the CA certificate from the database's **Settings** tab in the ClickHouse Cloud console (see [verified TLS](/products/managed-postgres/connection#verified-tls)) and add its contents to the project as the environment variable `PG_CA_CERT`.
+The database uses its own certificate authority. Download the CA certificate from the database's **Settings** tab in the ClickHouse Cloud console (see [verified TLS](/products/managed-postgres/connection#verified-tls)) and add its contents to the project as the environment variable `PG_CA_CERT`. To run locally, pull the variables as in the ClickHouse quick start.
 
 Use it in a Server Component. The snippet removes `sslmode` from `DATABASE_URL`, because `pg` 8 ignores the `ssl` option when the connection string has `sslmode`. The connection then verifies the server certificate and hostname against `PG_CA_CERT`.
 
@@ -198,7 +198,7 @@ export default function Page() {
 
 To start from a working app, use the
 [`vercel-postgres` template](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres).
-Its **Deploy with Vercel** button provisions a database and deploys a todo list.
+Its **Deploy with Vercel** button provisions a database and deploys a todo list. The template encrypts the connection but doesn't verify the server certificate. For production, add `PG_CA_CERT` as shown above.
 
 ## Managed in Vercel and in the ClickHouse Cloud console {#managed-in-vercel-and-console}
 
@@ -225,13 +225,13 @@ A downgrade can be refused while the organization uses features of the higher pl
 
 ## Uninstall and reinstall {#uninstall-and-reinstall}
 
-Deleting a resource or uninstalling the integration permanently deletes the service or database and its data. This can't be undone, so back up the data you need first. Uninstalling deletes every resource of the installation.
+Deleting a resource or uninstalling the integration deletes the service or database. You can't restore it, so export the data you need first. Uninstalling deletes every resource of the installation.
 
 After you uninstall, Vercel keeps the installation for up to 24 hours, so ClickHouse can send the final invoice for usage up to that point. Until then, you may not be able to install the integration again.
 
 ## Invoicing {#invoicing}
 
-Vercel invoices you for ClickHouse usage. Besides the monthly invoice, ClickHouse can also invoice during the month when usage reaches a payment threshold (USD 1,000 at the time of writing).
+Vercel invoices you for ClickHouse usage. Besides the monthly invoice, you can get an invoice during the month when usage reaches a payment threshold (USD 1,000 at the time of writing).
 
 One bill period can therefore have more than one invoice. All invoices appear in Vercel. Charges appear in Vercel only once they're invoiced. To see current usage, open the ClickHouse Cloud console.
 
