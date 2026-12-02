@@ -396,7 +396,7 @@ def serve(sock, connection_id, mode):
                 connection.ok()
             elif command == 0x03:  # Query
                 query = packet[1:].decode()
-                if query.startswith("SET NAMES"):
+                if query.startswith("SET NAMES") or query.startswith("SET sql_mode"):
                     connection.ok()
                 else:
                     handle_query(connection, scenario, query)

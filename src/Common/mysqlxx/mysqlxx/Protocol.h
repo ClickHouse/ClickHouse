@@ -36,6 +36,7 @@ namespace ServerStatus
     inline constexpr uint16_t IN_TRANS = 1U << 0;
     inline constexpr uint16_t AUTOCOMMIT = 1U << 1;
     inline constexpr uint16_t MORE_RESULTS_EXISTS = 1U << 3;
+    inline constexpr uint16_t NO_BACKSLASH_ESCAPES = 1U << 9;
 }
 
 enum class Command : uint8_t

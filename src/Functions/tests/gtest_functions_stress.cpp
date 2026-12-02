@@ -288,7 +288,6 @@ const std::unordered_set<int> late_typecheck_errors = {
 
 const std::unordered_set<std::string_view> excluded_functions = {
     /// Avoid depending on environment (e.g. current query, configuration, settings).
-    "synonyms",
     "aiGenerate",
     "aiClassify",
     "aiFilter",
@@ -1002,9 +1001,6 @@ String reportResults(const std::vector<FunctionStats> & function_stats, size_t s
             function_lists["no valid overload found"].push_back(name);
         else if (stats.get(S_EXEC_ROW_OK) == 0)
             function_lists["no successful execution"].push_back(name);
-
-        //if (stats.get(S_NONDEFAULT_NULL) != 0)
-        //    function_lists["nondefault values behind NULLs"].push_back(name);
 
         by_time_max.emplace_back(stats.get(S_TIME_MAX_NS), name);
         by_time_total.emplace_back(stats.get(S_TIME_TOTAL_NS), name);

@@ -15,6 +15,10 @@ Query::Query(Connection * conn_, const std::string & query_string) : conn(conn_)
 
 void Query::executeImpl()
 {
+    /// See `Connection::establish`: the session reports `NO_BACKSLASH_ESCAPES` if something turned it on again.
+    if (conn->getServerStatus() & ServerStatus::NO_BACKSLASH_ESCAPES)
+        throw Exception("The MySQL session has NO_BACKSLASH_ESCAPES in sql_mode, which is not supported");
+
     LOG_TRACE(getLogger("mysqlxx::Query"), "Running MySQL query using connection {}", conn->getConnectionID());
 
     try

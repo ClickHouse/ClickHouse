@@ -575,6 +575,11 @@ void Connection::establish()
     /// The names and the values of the columns are in UTF-8, whatever the defaults of the server are.
     sendQuery("SET NAMES utf8mb4");
     skipResult();
+
+    /// Generated queries escape string literals with backslashes, so `NO_BACKSLASH_ESCAPES` must be off: with it, a quote
+    /// escaped as `\'` ends the literal. This runs on every connect, including automatic reconnects.
+    sendQuery("SET sql_mode = TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @@sql_mode, ','), ',NO_BACKSLASH_ESCAPES,', ','))");
+    skipResult();
 }
 
 void Connection::reconnect()

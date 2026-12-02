@@ -99,6 +99,9 @@ public:
     /// The identifier of the connection on the server, the one that `KILL QUERY` takes. It changes after a reconnection.
     [[nodiscard]] uint64_t getConnectionID() const { return connection_id; }
 
+    /// The status flags (`SERVER_STATUS_*`) of the session, as the server reported them last.
+    [[nodiscard]] uint16_t getServerStatus() const { return server_status; }
+
     /// The value of the `AUTO_INCREMENT` column of the last `INSERT`.
     [[nodiscard]] uint64_t getInsertID() const { return insert_id; }
 
