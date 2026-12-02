@@ -345,9 +345,6 @@
 [submodule "contrib/darts-clone"]
 	path = contrib/darts-clone
 	url = https://github.com/s-yata/darts-clone
-[submodule "contrib/libcotp"]
-	path = contrib/libcotp
-	url = https://github.com/paolostivanin/libcotp.git
 [submodule "contrib/clickstack"]
 	path = contrib/clickstack
 	url = https://github.com/ClickHouse/clickhouse-clickstack.git
