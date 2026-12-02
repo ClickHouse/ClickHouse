@@ -61,9 +61,10 @@ SETTINGS use_strict_insert_block_limits = 1, max_insert_block_size = 1000000000,
 SELECT 'rmt_merge', count(), sum(length(s)) FROM dst_rmt_merge;
 
 -- Strict limits still split the blocks written to the target and to its materialized views.
+-- The view triples each block, so only its own strict squashing can split it.
 CREATE TABLE dst_c (a UInt64) ENGINE = MergeTree ORDER BY a;
 CREATE TABLE mv_dst_c (a UInt64) ENGINE = MergeTree ORDER BY a;
-CREATE MATERIALIZED VIEW mv_c TO mv_dst_c AS SELECT a FROM dst_c;
+CREATE MATERIALIZED VIEW mv_c TO mv_dst_c AS SELECT arrayJoin([a, a, a]) AS a FROM dst_c;
 CREATE TABLE alias_c ENGINE = Alias(currentDatabase(), 'dst_c');
 SYSTEM STOP MERGES dst_c;
 SYSTEM STOP MERGES mv_dst_c;

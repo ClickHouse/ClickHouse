@@ -267,13 +267,13 @@ public:
         /// break its row/offset invariant.
         /// Under strict limits the outer insert already squashed these chunks before attaching their
         /// deduplication info; squashing them again would slice that info.
-        const bool squash_with_strict_limits
+        const bool already_squashed_strictly
             = !async_insert && insert_context->getSettingsRef()[Setting::use_strict_insert_block_limits];
         InterpreterInsertQuery interpreter(
             query_ptr,
             insert_context,
             /* allow_materialized */ false,
-            /* no_squash */ squash_with_strict_limits,
+            /* no_squash */ already_squashed_strictly,
             /* no_destination */ false,
             /* async_insert */ async_insert);
 
