@@ -49,7 +49,7 @@ class GPUFilterTransform : public ISimpleTransform
 public:
     GPUFilterTransform(GPU::CompiledGPUExpression filter, std::vector<size_t> positions_, bool only_mask_)
         : ISimpleTransform(gpuPortHeader(), gpuPortHeader(), /*skip_empty_chunks=*/true)
-        , launches(std::move(filter))
+        , predicate(std::move(filter))
         , positions(std::move(positions_))
         , only_mask(only_mask_)
     {
@@ -62,12 +62,12 @@ protected:
     {
         const GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
         const size_t rows = device_batch->rows();
-        const std::vector<GPU::GPUExpressionInput> inputs = launches.inputsOn(*device_batch, positions);
+        const std::vector<GPU::GPUExpressionInput> inputs = predicate.inputsOn(*device_batch, positions);
 
         auto mask = std::make_shared<GPU::DeviceBuffer>(device_batch->stream());
         char * const words = mask->grow(maskBytesOf(rows));
         GPU::evaluateGPUExpression(
-            launches.expression(), {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, words, device_batch->stream());
+            predicate.expression(), {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, words, device_batch->stream());
         device_batch->holdMemory(std::move(mask));
         device_batch->applyFilter({.words = reinterpret_cast<const uint32_t *>(words), .rows = rows});
 
@@ -83,7 +83,7 @@ protected:
     }
 
 private:
-    GPUExpressionLaunches launches;
+    LoadedGPUExpression predicate;
     const std::vector<size_t> positions;
     const bool only_mask;
 };

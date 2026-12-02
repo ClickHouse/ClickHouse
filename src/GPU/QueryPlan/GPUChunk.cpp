@@ -130,13 +130,13 @@ GPUChunkPtr extractGPUChunk(Chunk & chunk, std::string_view processor)
     return info->chunk;
 }
 
-GPUExpressionLaunches::~GPUExpressionLaunches()
+LoadedGPUExpression::~LoadedGPUExpression()
 {
     for (const auto & stream : streams)
         cudaStreamSynchronize(stream->get());
 }
 
-std::vector<GPU::GPUExpressionInput> GPUExpressionLaunches::inputsOn(const GPUChunk & chunk, const std::vector<size_t> & positions)
+std::vector<GPU::GPUExpressionInput> LoadedGPUExpression::inputsOn(const GPUChunk & chunk, const std::vector<size_t> & positions)
 {
     /// `evaluateGPUExpression` checks them against the kernel.
     std::vector<GPU::GPUExpressionInput> inputs;

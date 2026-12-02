@@ -35,11 +35,11 @@ Block withValues(const Block & input, const std::vector<GPUExpressionStep::Expre
     return output;
 }
 
-/// An expression, and the positions in the input of the columns it reads.
-struct Launch
+/// A column the step adds: its expression, and the positions in the input of the columns it reads.
+struct ComputedColumn
 {
-    std::unique_ptr<GPUExpressionLaunches> launches;
-    std::vector<size_t> positions;
+    std::unique_ptr<LoadedGPUExpression> expression;
+    std::vector<size_t> input_positions;
 };
 
 /// Computes the values of each chunk, on the stream of the chunk, after its columns.
@@ -54,9 +54,9 @@ public:
             Names names;
             for (const auto & column : expression.compiled.columns)
                 names.push_back(column.name);
-            launches.push_back({
-                .launches = std::make_unique<GPUExpressionLaunches>(expression.compiled),
-                .positions = positionsIn(input_header, names, "GPUExpression"),
+            computed.push_back({
+                .expression = std::make_unique<LoadedGPUExpression>(expression.compiled),
+                .input_positions = positionsIn(input_header, names, "GPUExpression"),
             });
         }
     }
@@ -68,10 +68,10 @@ protected:
     {
         const GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
         const size_t rows = device_batch->rows();
-        for (const auto & launch : launches)
+        for (const auto & column : computed)
         {
-            const GPU::GPUExpression & expression = launch.launches->expression();
-            const std::vector<GPU::GPUExpressionInput> inputs = launch.launches->inputsOn(*device_batch, launch.positions);
+            const GPU::GPUExpression & expression = column.expression->expression();
+            const std::vector<GPU::GPUExpressionInput> inputs = column.expression->inputsOn(*device_batch, column.input_positions);
 
             auto values = std::make_shared<GPU::DeviceBuffer>(device_batch->stream());
             char * const data = values->grow(rows * GPU::sizeOf(expression.value_type));
@@ -84,7 +84,7 @@ protected:
     }
 
 private:
-    std::vector<Launch> launches;
+    std::vector<ComputedColumn> computed;
 };
 
 }
