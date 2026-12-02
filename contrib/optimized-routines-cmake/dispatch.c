@@ -3,9 +3,10 @@
 ///
 /// `__attribute__((ifunc))` is not an option: a static musl binary has nothing that
 /// processes the `R_AARCH64_IRELATIVE` relocations lld would emit, so the first call
-/// would jump to garbage. Instead each public symbol loads the selected variant and
-/// tail-calls it directly: one load and a predictable branch. Direct calls, unlike a
-/// function pointer, are not checked by Clang CFI and do not go through its jump table.
+/// would jump to garbage. Instead each public symbol tail-calls the selected variant:
+/// through a function pointer, which costs what an IPLT entry costs (one load and one
+/// indirect branch), or, in a build with Clang CFI, which checks every indirect call and
+/// sends it through a jump table, directly after a switch on the selected variant.
 ///
 /// The selection starts out at the AdvSIMD variants, which run on every AArch64 core, so
 /// `memcpy` works from the first instruction of the process, including inside the
@@ -34,6 +35,14 @@ void * __memcpy_aarch64_sve(void *, const void *, size_t);
 void * __memmove_aarch64_sve(void *, const void *, size_t);
 void * __memcpy_aarch64_mops(void *, const void *, size_t);
 void * __memmove_aarch64_mops(void *, const void *, size_t);
+
+#if defined(__has_feature)
+#    if __has_feature(cfi_icall_sanitizer)
+#        define AOR_DIRECT_DISPATCH 1
+#    endif
+#endif
+
+#if defined(AOR_DIRECT_DISPATCH)
 
 enum mem_variant
 {
@@ -85,3 +94,46 @@ void * memmove(void * dst, const void * src, size_t n)
             return __memmove_aarch64_simd(dst, src, n);
     }
 }
+
+#else
+
+typedef void * (*mem_fn)(void *, const void *, size_t);
+
+static mem_fn memcpy_impl = __memcpy_aarch64_simd;
+static mem_fn memmove_impl = __memmove_aarch64_simd;
+
+/// Runs before `main`, but a static initializer may already have started a thread,
+/// hence the atomic accesses: a torn function pointer must never be observed.
+__attribute__((constructor(101))) static void select_implementations(void)
+{
+    unsigned long hwcap = getauxval(AT_HWCAP);
+    unsigned long hwcap2 = getauxval(AT_HWCAP2);
+
+    mem_fn cpy = __memcpy_aarch64_simd;
+    mem_fn mov = __memmove_aarch64_simd;
+    if (hwcap2 & AOR_HWCAP2_MOPS)
+    {
+        cpy = __memcpy_aarch64_mops;
+        mov = __memmove_aarch64_mops;
+    }
+    else if (hwcap & AOR_HWCAP_SVE)
+    {
+        cpy = __memcpy_aarch64_sve;
+        mov = __memmove_aarch64_sve;
+    }
+
+    __atomic_store_n(&memcpy_impl, cpy, __ATOMIC_RELAXED);
+    __atomic_store_n(&memmove_impl, mov, __ATOMIC_RELAXED);
+}
+
+void * memcpy(void * dst, const void * src, size_t n)
+{
+    return __atomic_load_n(&memcpy_impl, __ATOMIC_RELAXED)(dst, src, n);
+}
+
+void * memmove(void * dst, const void * src, size_t n)
+{
+    return __atomic_load_n(&memmove_impl, __ATOMIC_RELAXED)(dst, src, n);
+}
+
+#endif
