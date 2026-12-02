@@ -15,13 +15,6 @@ if (SPLIT_DEBUG_SYMBOLS)
     message (STATUS "Compressing debug sections of split debug symbols with ${SPLIT_DEBUG_COMPRESSION}")
 endif ()
 
-# With `SPLIT_DEBUG_SYMBOLS_WITHOUT_DWARF` the separate file gets the symbol table only, as in a build without debug info.
-if (SPLIT_DEBUG_SYMBOLS_WITHOUT_DWARF)
-    set (SPLIT_DEBUG_DWARF_ARG --strip-debug)
-else ()
-    set (SPLIT_DEBUG_DWARF_ARG "--compress-debug-sections=${SPLIT_DEBUG_COMPRESSION}")
-endif ()
-
 # Generates a separate file with debug symbols while stripping it from the main binary.
 # This is needed for Debian packages.
 macro(clickhouse_split_debug_symbols)
@@ -92,7 +85,7 @@ macro(clickhouse_split_debug_symbols)
 
    # Splits debug symbols into separate file, leaves the binary untouched.
    set(DEBUG_FILE_COMMANDS
-       COMMAND "${OBJCOPY_PATH}" --only-keep-debug "${SPLIT_DEBUG_DWARF_ARG}" "${STRIP_BINARY_PATH}" "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
+       COMMAND "${OBJCOPY_PATH}" --only-keep-debug "--compress-debug-sections=${SPLIT_DEBUG_COMPRESSION}" "${STRIP_BINARY_PATH}" "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
        COMMAND chmod 0644 "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
    )
    if (ADD_COMPACT_SYMBOLS_SECTION AND ADD_GNU_DEBUGDATA_SECTION)
@@ -100,8 +93,8 @@ macro(clickhouse_split_debug_symbols)
        set(DEBUG_FILE_COMMANDS
            # No `;` in the script: CMake would split the argument there.
            # The background job is always joined, and the script fails if either side failed.
-           COMMAND sh -c [[( "$0" --only-keep-debug "$1" "$2" "$3" && chmod 0644 "$3" && "$0" --strip-debug "$3" "$4" && "$5" -9 -T0 --block-size=16MiB -f "$4" ) & "$6" "$2" "$7" && s=0 || s=$? && wait $! && exit $s]]
-               "${OBJCOPY_PATH}" "${SPLIT_DEBUG_DWARF_ARG}" "${STRIP_BINARY_PATH}" "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
+           COMMAND sh -c [[( "$0" --only-keep-debug "--compress-debug-sections=$1" "$2" "$3" && chmod 0644 "$3" && "$0" --strip-debug "$3" "$4" && "$5" -9 -T0 --block-size=16MiB -f "$4" ) & "$6" "$2" "$7" && s=0 || s=$? && wait $! && exit $s]]
+               "${OBJCOPY_PATH}" "${SPLIT_DEBUG_COMPRESSION}" "${STRIP_BINARY_PATH}" "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
                "${MINI_DEBUGINFO_PATH}" "${XZ_PATH}" "${COMPACT_SYMBOLS_TOOL}" "${COMPACT_SYMBOLS_BLOB}"
        )
        set(SYMBOL_SECTIONS_COMMANDS)
