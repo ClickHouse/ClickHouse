@@ -117,7 +117,7 @@ ALTER TABLE t_modify_key_asc MODIFY ORDER BY (c ASC, b);
 SHOW CREATE TABLE t_modify_key_asc;
 ALTER TABLE t_modify_key_asc MODIFY ORDER BY (a ASC, b DESC);
 SHOW CREATE TABLE t_modify_key_asc;
-ALTER TABLE t_modify_key_asc MODIFY ORDER BY (b, a ASC), COMMENT COLUMN c 'the next command';
+ALTER TABLE t_modify_key_asc MODIFY ORDER BY (b, a ASC), ADD COLUMN d UInt64;
 SHOW CREATE TABLE t_modify_key_asc;
 
 DROP TABLE t_modify_key_summing;

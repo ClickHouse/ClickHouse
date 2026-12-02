@@ -27,7 +27,7 @@ ALTER TABLE t_modify_key_r1 MODIFY ORDER BY (b, a);
 SELECT '-- both replicas have the new keys and the previous ones';
 SHOW CREATE TABLE t_modify_key_r1;
 SHOW CREATE TABLE t_modify_key_r2;
-SELECT value LIKE '%previous sorting keys: PREVIOUS ORDER BY (a, b)%' FROM system.zookeeper WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t_modify_key' AND name = 'metadata';
+SELECT value LIKE '%previous sorting keys: PREVIOUS ORDER BY (a, b)%' FROM system.zookeeper WHERE path = (SELECT zookeeper_path FROM system.replicas WHERE database = currentDatabase() AND table = 't_modify_key_r1') AND name = 'metadata';
 
 INSERT INTO t_modify_key_r2 SELECT number % 100, number + 10000, toString(number + 10000) FROM numbers(10000);
 SYSTEM SYNC REPLICA t_modify_key_r1;

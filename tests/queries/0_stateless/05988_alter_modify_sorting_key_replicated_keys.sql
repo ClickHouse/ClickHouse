@@ -31,7 +31,7 @@ SYSTEM SYNC REPLICA t_modify_pk_r2;
 SELECT name, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_pk_r2' AND active ORDER BY name;
 -- The table has no previous keys, so a replica with a version of ClickHouse that does not know about them can read its metadata.
 SELECT value LIKE 'metadata format version: 1\n%' FROM system.zookeeper
-WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t_modify_pk' AND name = 'metadata';
+WHERE path = (SELECT zookeeper_path FROM system.replicas WHERE database = currentDatabase() AND table = 't_modify_pk_r1') AND name = 'metadata';
 
 -- So it does not follow the sorting key anymore: it has to remain its prefix.
 ALTER TABLE t_modify_pk_r2 MODIFY ORDER BY (b, a); -- { serverError BAD_ARGUMENTS }
@@ -72,7 +72,7 @@ ALTER TABLE t_modify_pk_empty_r2 MODIFY PRIMARY KEY c, MODIFY ORDER BY (c, b);
 SHOW CREATE TABLE t_modify_pk_empty_r1;
 -- A table with previous keys has another format version of the metadata: an older version of ClickHouse refuses to read it.
 SELECT value LIKE 'metadata format version: 2\n%' FROM system.zookeeper
-WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t_modify_pk_empty' AND name = 'metadata';
+WHERE path = (SELECT zookeeper_path FROM system.replicas WHERE database = currentDatabase() AND table = 't_modify_pk_empty_r1') AND name = 'metadata';
 
 SELECT '-- a replica that has not applied the change of the sorting key does not accept mutations';
 CREATE TABLE t_modify_pk_lag_r1 (a UInt64, x UInt64)
