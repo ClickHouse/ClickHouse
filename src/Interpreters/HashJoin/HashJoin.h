@@ -226,12 +226,12 @@ public:
         return cloneWith(table_join_, right_sample_block_, build_layout);
     }
 
-    /// `joinPipelinesByShards` never installs `NonJoinedBlocksTransform`: a clone reporting parallel
-    /// non-joined processing would skip the unmatched right rows of a RIGHT/FULL join.
-    std::shared_ptr<IJoin> cloneNoParallel(
+    /// A shard is built by one stream, so the join of a shard has the serial layout.
+    std::shared_ptr<IJoin> cloneForShard(
         const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader,
-        SharedHeader right_sample_block_) const override
+        SharedHeader right_sample_block_,
+        size_t /*num_shards*/) const override
     {
         return cloneWith(table_join_, right_sample_block_, HashJoinBuildLayout::oneBucket(1));
     }

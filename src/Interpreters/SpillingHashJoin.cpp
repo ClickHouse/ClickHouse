@@ -99,6 +99,38 @@ std::string SpillingHashJoin::getName() const
     return fmt::format(name_format, hash_join->getName());
 }
 
+bool SpillingHashJoin::isCloneForShardSupported() const
+{
+    return state.load(std::memory_order_acquire) == State::COLLECTING && hash_join->isCloneSupported();
+}
+
+std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
+    const std::shared_ptr<TableJoin> & table_join_,
+    SharedHeader left_sample_block_,
+    SharedHeader right_sample_block_,
+    size_t num_shards) const
+{
+    /// A shard is built by one stream, so its in-memory join has the serial layout. The statistics of
+    /// the sizes of the hash table are about the whole right side: a shard neither uses nor updates them.
+    auto shard_join = std::make_shared<SpillingHashJoin>(
+        table_join_,
+        std::move(left_sample_block_),
+        std::move(right_sample_block_),
+        tmp_data,
+        initial_num_buckets,
+        max_num_buckets,
+        HashJoinBuildLayout::oneBucket(1),
+        HashJoinStatsCollectingParams{},
+        any_take_last_row);
+
+    shard_join->max_bytes_before_external_join = std::max<size_t>(1, max_bytes_before_external_join / std::max<size_t>(1, num_shards));
+
+    if (keep_left_block_order)
+        shard_join->keepLeftPipelineInOrder();
+
+    return shard_join;
+}
+
 bool SpillingHashJoin::supportParallelJoin() const
 {
     return hash_join->supportParallelJoin();
