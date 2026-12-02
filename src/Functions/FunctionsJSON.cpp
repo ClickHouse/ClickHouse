@@ -218,7 +218,8 @@ public:
             if (!type)
                 return 0;
 
-            DataTypePtr unwrapped = removeNullable(type);
+            DataTypePtr unwrapped = removeLowCardinality(type);
+            unwrapped = removeNullable(unwrapped);
             unwrapped = removeLowCardinality(unwrapped);
             WhichDataType which(unwrapped);
 
@@ -249,7 +250,7 @@ public:
         /// The path was resolved by the native JSON machinery, so the value is serialized
         /// without replaying the path arguments through the parser.
         template <typename TName, template <typename> typename TImpl>
-        static ColumnPtr runForExtractedJSONValue(
+        static NO_INLINE ColumnPtr runForExtractedJSONValue(
             const ColumnsWithTypeAndName & arguments,
             const ColumnPtr & extracted,
             const DataTypePtr & extracted_type,
@@ -310,7 +311,7 @@ public:
         /// - Merge them row-by-row, preferring literal over subobject
         /// - Cast the result to the function's return type
         template <typename TName, template <typename> typename TImpl>
-        static ColumnPtr runForObjectColumn(
+        static NO_INLINE ColumnPtr runForObjectColumn(
             const ColumnsWithTypeAndName & arguments,
             const DataTypePtr & result_type,
             size_t input_rows_count,
@@ -456,19 +457,31 @@ public:
 
                 if constexpr (is_extract)
                 {
-                    auto casted = castColumnAccurateOrNull({merged, merged_type, ""}, result_type);
-                    bool cast_failed = false;
-                    for (size_t row = 0; row < input_rows_count; ++row)
-                    {
-                        if (casted->isNullAt(row))
-                        {
-                            cast_failed = true;
-                            break;
-                        }
-                    }
+                    const auto result_base = removeNullable(result_type);
+                    WhichDataType result_which(result_base);
+                    const bool can_try_native_cast =
+                        !result_which.isArray()
+                        && !result_which.isTuple()
+                        && !result_which.isMap()
+                        && (result_type->isNullable() || result_type->canBeInsideNullable());
 
-                    if (!cast_failed)
-                        return result_type->isNullable() ? casted : removeNullable(casted);
+                    if (can_try_native_cast)
+                    {
+                        auto casted = castColumnAccurateOrNull({merged, merged_type, ""}, result_type);
+                        bool cast_failed = false;
+                        for (size_t row = 0; row < input_rows_count; ++row)
+                        {
+                            /// A NULL in the source is a missing value, not a failed cast.
+                            if (!merged->isNullAt(row) && casted->isNullAt(row))
+                            {
+                                cast_failed = true;
+                                break;
+                            }
+                        }
+
+                        if (!cast_failed)
+                            return result_type->isNullable() ? casted : removeNullable(casted);
+                    }
                 }
 
                 if constexpr (!supports_object_subcolumn_fast_path)

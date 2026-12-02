@@ -115,6 +115,28 @@ SELECT
     JSONExtractIntCaseInsensitive(j, '', 'a.b') = 42
 SETTINGS json_type_escape_dots_in_keys = 0;
 
+
+-- Complex result types must not go through Nullable(cast) and must keep their selected value.
+SELECT JSONExtract('{"": [1,2,3]}'::JSON, '', 'Array(Int64)') = [1,2,3];
+SELECT JSONExtract('{"": {"a":1}}'::JSON, '', 'Map(String, Int64)') = map('a', toInt64(1));
+SELECT JSONExtract('{"": [1,2,3]}'::JSON, '', 'Tuple(x Int64, y Int64, z Int64)')
+    = tuple(toInt64(1), toInt64(2), toInt64(3));
+
+-- A null row in the same block must not force a text round-trip for valid Decimal rows.
+CREATE TABLE review_empty_key_decimal (j JSON(`.a` Nullable(Decimal(38, 3)))) ENGINE = Memory;
+INSERT INTO review_empty_key_decimal VALUES
+    ('{"":{"a":"12345678901234567890.123"}}'),
+    ('{}');
+SELECT JSONExtract(j, '', 'a', 'Decimal(38, 3)') = toDecimal128('12345678901234567890.123', 3)
+FROM review_empty_key_decimal
+WHERE j.`.a` IS NOT NULL;
+DROP TABLE review_empty_key_decimal;
+
+-- Nullable low-cardinality values must report their nested type.
+WITH '{"":{"a":"foo"}}'::JSON(`.a` LowCardinality(Nullable(String))) AS j
+SELECT toString(JSONType(j, '', 'a')) = 'String'
+SETTINGS type_json_skip_null_typed_paths = 0;
+
 -- Paths stored in shared data.
 CREATE TABLE t_json_empty_key_shared (s String, j JSON(max_dynamic_paths = 0)) ENGINE = Memory;
 INSERT INTO t_json_empty_key_shared VALUES ('{"":{"a":42}}', '{"":{"a":42}}');
