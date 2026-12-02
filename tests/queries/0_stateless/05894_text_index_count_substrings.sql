@@ -29,24 +29,24 @@ INSERT INTO tab VALUES
     (3, 'connection Timeout'), (4, 'all good'), (5, 'x.lang.y.lang.z'), (6, ''), (7, 'nothing here');
 
 SELECT '-- comparisons equivalent to the needle being found';
-SELECT '> 0', groupArray(id) FROM tab WHERE countSubstrings(msg, 'PointerExc') > 0 SETTINGS max_rows_to_read = 1;
-SELECT '>= 1', groupArray(id) FROM tab WHERE countSubstrings(msg, 'PointerExc') >= 1 SETTINGS max_rows_to_read = 1;
-SELECT '0 !=', groupArray(id) FROM tab WHERE 0 != countSubstrings(msg, 'PointerExc') SETTINGS max_rows_to_read = 1;
-SELECT 'no index', groupArray(id) FROM tab WHERE countSubstrings(msg, 'PointerExc') > 0 SETTINGS use_skip_indexes = 0;
+SELECT '> 0', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, 'PointerExc') > 0 SETTINGS max_rows_to_read = 1;
+SELECT '>= 1', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, 'PointerExc') >= 1 SETTINGS max_rows_to_read = 1;
+SELECT '0 !=', arraySort(groupArray(id)) FROM tab WHERE 0 != countSubstrings(msg, 'PointerExc') SETTINGS max_rows_to_read = 1;
+SELECT 'no index', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, 'PointerExc') > 0 SETTINGS use_skip_indexes = 0;
 
 SELECT '-- conditions that only imply the needle being found';
-SELECT 'bare', groupArray(id) FROM tab WHERE countSubstrings(msg, '.lang.') SETTINGS max_rows_to_read = 3;
-SELECT 'bare, no index', groupArray(id) FROM tab WHERE countSubstrings(msg, '.lang.') SETTINGS use_skip_indexes = 0;
-SELECT '= 1', groupArray(id) FROM tab WHERE countSubstrings(msg, '.lang.') = 1 SETTINGS max_rows_to_read = 3;
-SELECT '= 1, no index', groupArray(id) FROM tab WHERE countSubstrings(msg, '.lang.') = 1 SETTINGS use_skip_indexes = 0;
-SELECT '>= 2', groupArray(id) FROM tab WHERE countSubstrings(msg, '.lang.') >= 2 SETTINGS max_rows_to_read = 3;
-SELECT '>= 2, no index', groupArray(id) FROM tab WHERE countSubstrings(msg, '.lang.') >= 2 SETTINGS use_skip_indexes = 0;
+SELECT 'bare', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, '.lang.') SETTINGS max_rows_to_read = 3;
+SELECT 'bare, no index', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, '.lang.') SETTINGS use_skip_indexes = 0;
+SELECT '= 1', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, '.lang.') = 1 SETTINGS max_rows_to_read = 3;
+SELECT '= 1, no index', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, '.lang.') = 1 SETTINGS use_skip_indexes = 0;
+SELECT '>= 2', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, '.lang.') >= 2 SETTINGS max_rows_to_read = 3;
+SELECT '>= 2, no index', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, '.lang.') >= 2 SETTINGS use_skip_indexes = 0;
 
 SELECT '-- conditions that accept 0 cannot use the index';
-SELECT '= 0', groupArray(id) FROM tab WHERE countSubstrings(msg, '.lang.') = 0;
-SELECT '= 0, no index', groupArray(id) FROM tab WHERE countSubstrings(msg, '.lang.') = 0 SETTINGS use_skip_indexes = 0;
-SELECT 'start position', groupArray(id) FROM tab WHERE countSubstrings(msg, '.lang.', 4) > 0;
-SELECT 'start position, no index', groupArray(id) FROM tab WHERE countSubstrings(msg, '.lang.', 4) > 0 SETTINGS use_skip_indexes = 0;
+SELECT '= 0', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, '.lang.') = 0;
+SELECT '= 0, no index', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, '.lang.') = 0 SETTINGS use_skip_indexes = 0;
+SELECT 'start position', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, '.lang.', 4) > 0;
+SELECT 'start position, no index', arraySort(groupArray(id)) FROM tab WHERE countSubstrings(msg, '.lang.', 4) > 0 SETTINGS use_skip_indexes = 0;
 
 SELECT '-- the result of countSubstrings is kept where it is not a condition';
 SELECT id, countSubstrings(msg, '.lang.'), countSubstrings(msg, '.lang.') > 0 FROM tab WHERE countSubstrings(msg, '.lang.') ORDER BY id;
@@ -61,9 +61,9 @@ SELECT 'bare', countIf(explain LIKE '%\_\_text\_index\_%') > 0, countIf(explain 
 FROM (EXPLAIN actions = 1 SELECT count() FROM tab WHERE countSubstrings(msg, '.lang.'));
 
 SELECT '-- case-insensitive variants';
-SELECT 'countSubstringsCaseInsensitive', groupArray(id) FROM tab WHERE countSubstringsCaseInsensitive(msg, 'OUTOFMEMORY') > 0 SETTINGS max_rows_to_read = 1;
-SELECT 'countSubstringsCaseInsensitiveUTF8', groupArray(id) FROM tab WHERE countSubstringsCaseInsensitiveUTF8(msg, 'OUTOFMEMORY') > 0 SETTINGS max_rows_to_read = 1;
-SELECT 'countSubstringsCaseInsensitive, no index', groupArray(id) FROM tab WHERE countSubstringsCaseInsensitive(msg, 'OUTOFMEMORY') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'countSubstringsCaseInsensitive', arraySort(groupArray(id)) FROM tab WHERE countSubstringsCaseInsensitive(msg, 'OUTOFMEMORY') > 0 SETTINGS max_rows_to_read = 1;
+SELECT 'countSubstringsCaseInsensitiveUTF8', arraySort(groupArray(id)) FROM tab WHERE countSubstringsCaseInsensitiveUTF8(msg, 'OUTOFMEMORY') > 0 SETTINGS max_rows_to_read = 1;
+SELECT 'countSubstringsCaseInsensitive, no index', arraySort(groupArray(id)) FROM tab WHERE countSubstringsCaseInsensitive(msg, 'OUTOFMEMORY') > 0 SETTINGS use_skip_indexes = 0;
 
 SELECT '-- the variants without UTF8 take a non-ASCII needle with the array tokenizer';
 CREATE TABLE tab_array
@@ -78,12 +78,12 @@ SETTINGS index_granularity = 1;
 INSERT INTO tab_array VALUES (1, 'CAFÉ'), (2, 'café'), (3, 'CAFé'), (4, 'zz');
 
 -- 'É' and 'é' differ outside ASCII, so row 1 does not match.
-SELECT 'countSubstringsCaseInsensitive', groupArray(id) FROM tab_array WHERE countSubstringsCaseInsensitive(msg, 'café') > 0 SETTINGS max_rows_to_read = 2;
-SELECT 'countSubstringsCaseInsensitive, no index', groupArray(id) FROM tab_array WHERE countSubstringsCaseInsensitive(msg, 'café') > 0 SETTINGS use_skip_indexes = 0;
-SELECT 'instr', groupArray(id) FROM tab_array WHERE instr(msg, 'café') > 0 SETTINGS max_rows_to_read = 2;
+SELECT 'countSubstringsCaseInsensitive', arraySort(groupArray(id)) FROM tab_array WHERE countSubstringsCaseInsensitive(msg, 'café') > 0 SETTINGS max_rows_to_read = 2;
+SELECT 'countSubstringsCaseInsensitive, no index', arraySort(groupArray(id)) FROM tab_array WHERE countSubstringsCaseInsensitive(msg, 'café') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'instr', arraySort(groupArray(id)) FROM tab_array WHERE instr(msg, 'café') > 0 SETTINGS max_rows_to_read = 2;
 -- The UTF8 variants also fold 'É', which the dictionary scan does not do, so they do not use the index.
-SELECT 'countSubstringsCaseInsensitiveUTF8', groupArray(id) FROM tab_array WHERE countSubstringsCaseInsensitiveUTF8(msg, 'café') > 0;
-SELECT 'countSubstringsCaseInsensitiveUTF8, no index', groupArray(id) FROM tab_array WHERE countSubstringsCaseInsensitiveUTF8(msg, 'café') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'countSubstringsCaseInsensitiveUTF8', arraySort(groupArray(id)) FROM tab_array WHERE countSubstringsCaseInsensitiveUTF8(msg, 'café') > 0;
+SELECT 'countSubstringsCaseInsensitiveUTF8, no index', arraySort(groupArray(id)) FROM tab_array WHERE countSubstringsCaseInsensitiveUTF8(msg, 'café') > 0 SETTINGS use_skip_indexes = 0;
 SELECT 'countSubstringsCaseInsensitive', countIf(explain LIKE '%\_\_text\_index\_%') > 0, countIf(explain LIKE '%FUNCTION countSubstringsCaseInsensitive(%') > 0
 FROM (EXPLAIN actions = 1 SELECT count() FROM tab_array WHERE countSubstringsCaseInsensitive(msg, 'café') > 0);
 SELECT 'countSubstringsCaseInsensitiveUTF8', countIf(explain LIKE '%\_\_text\_index\_%') > 0, countIf(explain LIKE '%FUNCTION countSubstringsCaseInsensitiveUTF8(%') > 0
@@ -102,8 +102,8 @@ SETTINGS index_granularity = 1;
 -- Row 1 has no key 'k', so m['k'] is ''. It holds 'hello' under another key and must not match.
 INSERT INTO tab_map VALUES (1, map('other', 'hello')), (2, map('k', 'hello')), (3, map('k', 'world'));
 
-SELECT 'map', groupArray(id) FROM tab_map WHERE countSubstrings(m['k'], 'hell') > 0 SETTINGS max_rows_to_read = 2;
-SELECT 'map, no index', groupArray(id) FROM tab_map WHERE countSubstrings(m['k'], 'hell') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'map', arraySort(groupArray(id)) FROM tab_map WHERE countSubstrings(m['k'], 'hell') > 0 SETTINGS max_rows_to_read = 2;
+SELECT 'map, no index', arraySort(groupArray(id)) FROM tab_map WHERE countSubstrings(m['k'], 'hell') > 0 SETTINGS use_skip_indexes = 0;
 SELECT 'map', countIf(explain LIKE '%\_\_text\_index\_%') > 0, countIf(explain LIKE '%FUNCTION countSubstrings(%') > 0
 FROM (EXPLAIN actions = 1 SELECT count() FROM tab_map WHERE countSubstrings(m['k'], 'hell') > 0 SETTINGS query_plan_text_index_add_hint = 1);
 

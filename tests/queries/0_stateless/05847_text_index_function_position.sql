@@ -29,51 +29,51 @@ INSERT INTO tab VALUES
     (3, 'connection Timeout'), (4, 'all good'), (5, 'nullpointerexception in lower case'), (6, '');
 
 SELECT '-- comparisons equivalent to the needle being found';
-SELECT '> 0', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') > 0 SETTINGS max_rows_to_read = 1;
-SELECT '!= 0', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') != 0 SETTINGS max_rows_to_read = 1;
-SELECT '>= 1', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') >= 1 SETTINGS max_rows_to_read = 1;
-SELECT '> 0.5', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') > 0.5 SETTINGS max_rows_to_read = 1;
-SELECT '> -0', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') > toInt8(0) SETTINGS max_rows_to_read = 1;
-SELECT '0 <', groupArray(id) FROM tab WHERE 0 < position(msg, 'PointerExc') SETTINGS max_rows_to_read = 1;
-SELECT '1 <=', groupArray(id) FROM tab WHERE 1 <= position(msg, 'PointerExc') SETTINGS max_rows_to_read = 1;
-SELECT '0 !=', groupArray(id) FROM tab WHERE 0 != position(msg, 'PointerExc') SETTINGS max_rows_to_read = 1;
-SELECT 'no index', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') > 0 SETTINGS use_skip_indexes = 0;
+SELECT '> 0', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') > 0 SETTINGS max_rows_to_read = 1;
+SELECT '!= 0', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') != 0 SETTINGS max_rows_to_read = 1;
+SELECT '>= 1', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') >= 1 SETTINGS max_rows_to_read = 1;
+SELECT '> 0.5', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') > 0.5 SETTINGS max_rows_to_read = 1;
+SELECT '> -0', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') > toInt8(0) SETTINGS max_rows_to_read = 1;
+SELECT '0 <', arraySort(groupArray(id)) FROM tab WHERE 0 < position(msg, 'PointerExc') SETTINGS max_rows_to_read = 1;
+SELECT '1 <=', arraySort(groupArray(id)) FROM tab WHERE 1 <= position(msg, 'PointerExc') SETTINGS max_rows_to_read = 1;
+SELECT '0 !=', arraySort(groupArray(id)) FROM tab WHERE 0 != position(msg, 'PointerExc') SETTINGS max_rows_to_read = 1;
+SELECT 'no index', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') > 0 SETTINGS use_skip_indexes = 0;
 
 SELECT '-- conditions that only imply the needle being found';
 -- They do not use the dictionary scan, which pays off only when the index replaces the predicate: the tokens inside
 -- the needle are searched instead.
-SELECT 'bare', groupArray(id) FROM tab WHERE position(msg, '.lang.') SETTINGS max_rows_to_read = 2;
-SELECT 'bare, no index', groupArray(id) FROM tab WHERE position(msg, '.lang.') SETTINGS use_skip_indexes = 0;
-SELECT '= 5', groupArray(id) FROM tab WHERE position(msg, '.lang.') = 5 SETTINGS max_rows_to_read = 2;
-SELECT '= 5, no index', groupArray(id) FROM tab WHERE position(msg, '.lang.') = 5 SETTINGS use_skip_indexes = 0;
-SELECT '= 3', groupArray(id) FROM tab WHERE position(msg, '.lang.') = 3 SETTINGS max_rows_to_read = 2;
-SELECT '= 3, no index', groupArray(id) FROM tab WHERE position(msg, '.lang.') = 3 SETTINGS use_skip_indexes = 0;
-SELECT '> 4', groupArray(id) FROM tab WHERE position(msg, '.lang.') > 4 SETTINGS max_rows_to_read = 2;
-SELECT '> 4, no index', groupArray(id) FROM tab WHERE position(msg, '.lang.') > 4 SETTINGS use_skip_indexes = 0;
-SELECT 'no tokens', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') = 15;
-SELECT 'no tokens, no index', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') = 15 SETTINGS use_skip_indexes = 0;
-SELECT 'between', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') < 20 AND position(msg, 'PointerExc') > 0 SETTINGS max_rows_to_read = 1;
+SELECT 'bare', arraySort(groupArray(id)) FROM tab WHERE position(msg, '.lang.') SETTINGS max_rows_to_read = 2;
+SELECT 'bare, no index', arraySort(groupArray(id)) FROM tab WHERE position(msg, '.lang.') SETTINGS use_skip_indexes = 0;
+SELECT '= 5', arraySort(groupArray(id)) FROM tab WHERE position(msg, '.lang.') = 5 SETTINGS max_rows_to_read = 2;
+SELECT '= 5, no index', arraySort(groupArray(id)) FROM tab WHERE position(msg, '.lang.') = 5 SETTINGS use_skip_indexes = 0;
+SELECT '= 3', arraySort(groupArray(id)) FROM tab WHERE position(msg, '.lang.') = 3 SETTINGS max_rows_to_read = 2;
+SELECT '= 3, no index', arraySort(groupArray(id)) FROM tab WHERE position(msg, '.lang.') = 3 SETTINGS use_skip_indexes = 0;
+SELECT '> 4', arraySort(groupArray(id)) FROM tab WHERE position(msg, '.lang.') > 4 SETTINGS max_rows_to_read = 2;
+SELECT '> 4, no index', arraySort(groupArray(id)) FROM tab WHERE position(msg, '.lang.') > 4 SETTINGS use_skip_indexes = 0;
+SELECT 'no tokens', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') = 15;
+SELECT 'no tokens, no index', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') = 15 SETTINGS use_skip_indexes = 0;
+SELECT 'between', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') < 20 AND position(msg, 'PointerExc') > 0 SETTINGS max_rows_to_read = 1;
 
 SELECT '-- conditions that accept 0 cannot use the index';
-SELECT '= 0', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') = 0;
-SELECT '= 0, no index', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') = 0 SETTINGS use_skip_indexes = 0;
-SELECT '< 5', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') < 5;
-SELECT '< 5, no index', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') < 5 SETTINGS use_skip_indexes = 0;
-SELECT '>= 0', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') >= 0;
-SELECT '>= 0, no index', groupArray(id) FROM tab WHERE position(msg, 'PointerExc') >= 0 SETTINGS use_skip_indexes = 0;
-SELECT 'not', groupArray(id) FROM tab WHERE NOT position(msg, 'PointerExc') > 0;
-SELECT 'not, no index', groupArray(id) FROM tab WHERE NOT position(msg, 'PointerExc') > 0 SETTINGS use_skip_indexes = 0;
-SELECT 'empty needle', groupArray(id) FROM tab WHERE position(msg, '') > 0;
-SELECT 'empty needle, no index', groupArray(id) FROM tab WHERE position(msg, '') > 0 SETTINGS use_skip_indexes = 0;
-SELECT 'start position', groupArray(id) FROM tab WHERE position(msg, 'PointerExc', 20) > 0;
-SELECT 'start position, no index', groupArray(id) FROM tab WHERE position(msg, 'PointerExc', 20) > 0 SETTINGS use_skip_indexes = 0;
+SELECT '= 0', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') = 0;
+SELECT '= 0, no index', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') = 0 SETTINGS use_skip_indexes = 0;
+SELECT '< 5', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') < 5;
+SELECT '< 5, no index', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') < 5 SETTINGS use_skip_indexes = 0;
+SELECT '>= 0', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') >= 0;
+SELECT '>= 0, no index', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc') >= 0 SETTINGS use_skip_indexes = 0;
+SELECT 'not', arraySort(groupArray(id)) FROM tab WHERE NOT position(msg, 'PointerExc') > 0;
+SELECT 'not, no index', arraySort(groupArray(id)) FROM tab WHERE NOT position(msg, 'PointerExc') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'empty needle', arraySort(groupArray(id)) FROM tab WHERE position(msg, '') > 0;
+SELECT 'empty needle, no index', arraySort(groupArray(id)) FROM tab WHERE position(msg, '') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'start position', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc', 20) > 0;
+SELECT 'start position, no index', arraySort(groupArray(id)) FROM tab WHERE position(msg, 'PointerExc', 20) > 0 SETTINGS use_skip_indexes = 0;
 
 SELECT '-- variants';
-SELECT 'positionUTF8', groupArray(id) FROM tab WHERE positionUTF8(msg, 'PointerExc') > 0 SETTINGS max_rows_to_read = 1;
-SELECT 'positionCaseInsensitive', groupArray(id) FROM tab WHERE positionCaseInsensitive(msg, 'OUTOFMEMORY') > 0 SETTINGS max_rows_to_read = 1;
-SELECT 'positionCaseInsensitive, no index', groupArray(id) FROM tab WHERE positionCaseInsensitive(msg, 'OUTOFMEMORY') > 0 SETTINGS use_skip_indexes = 0;
-SELECT 'positionCaseInsensitiveUTF8', groupArray(id) FROM tab WHERE positionCaseInsensitiveUTF8(msg, 'pointerEXC') != 0 SETTINGS max_rows_to_read = 2;
-SELECT 'positionCaseInsensitiveUTF8, no index', groupArray(id) FROM tab WHERE positionCaseInsensitiveUTF8(msg, 'pointerEXC') != 0 SETTINGS use_skip_indexes = 0;
+SELECT 'positionUTF8', arraySort(groupArray(id)) FROM tab WHERE positionUTF8(msg, 'PointerExc') > 0 SETTINGS max_rows_to_read = 1;
+SELECT 'positionCaseInsensitive', arraySort(groupArray(id)) FROM tab WHERE positionCaseInsensitive(msg, 'OUTOFMEMORY') > 0 SETTINGS max_rows_to_read = 1;
+SELECT 'positionCaseInsensitive, no index', arraySort(groupArray(id)) FROM tab WHERE positionCaseInsensitive(msg, 'OUTOFMEMORY') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'positionCaseInsensitiveUTF8', arraySort(groupArray(id)) FROM tab WHERE positionCaseInsensitiveUTF8(msg, 'pointerEXC') != 0 SETTINGS max_rows_to_read = 2;
+SELECT 'positionCaseInsensitiveUTF8, no index', arraySort(groupArray(id)) FROM tab WHERE positionCaseInsensitiveUTF8(msg, 'pointerEXC') != 0 SETTINGS use_skip_indexes = 0;
 
 SELECT '-- the result of position is kept where it is not a condition';
 SELECT id, position(msg, 'PointerExc'), position(msg, 'PointerExc') > 0 FROM tab WHERE position(msg, 'PointerExc') ORDER BY id;
@@ -81,8 +81,8 @@ SELECT id, position(msg, 'PointerExc') FROM tab WHERE position(msg, 'PointerExc'
 SELECT id, position(msg, '.lang.') + 1 > 1 FROM tab WHERE position(msg, '.lang.') = 5 ORDER BY id;
 
 SELECT '-- without the dictionary scan, the tokens inside the needle are searched';
-SELECT 'tokens', groupArray(id) FROM tab WHERE position(msg, '.lang.') > 0 SETTINGS use_text_index_like_evaluation_by_dictionary_scan = 0, max_rows_to_read = 2;
-SELECT 'tokens, no index', groupArray(id) FROM tab WHERE position(msg, '.lang.') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'tokens', arraySort(groupArray(id)) FROM tab WHERE position(msg, '.lang.') > 0 SETTINGS use_text_index_like_evaluation_by_dictionary_scan = 0, max_rows_to_read = 2;
+SELECT 'tokens, no index', arraySort(groupArray(id)) FROM tab WHERE position(msg, '.lang.') > 0 SETTINGS use_skip_indexes = 0;
 
 SELECT '-- direct read replaces the equivalent comparison only';
 SELECT '> 0', countIf(explain LIKE '%\_\_text\_index\_%') > 0, countIf(explain LIKE '%FUNCTION position(%') > 0
@@ -104,10 +104,10 @@ ORDER BY id
 SETTINGS index_granularity = 1;
 INSERT INTO tab_null SELECT id, if(id % 2 = 0, NULL, msg) FROM tab;
 
-SELECT 'Nullable', groupArray(id) FROM tab_null WHERE position(msg, '.lang.') > 0;
-SELECT 'Nullable, no index', groupArray(id) FROM tab_null WHERE position(msg, '.lang.') > 0 SETTINGS use_skip_indexes = 0;
-SELECT 'Nullable, not', groupArray(id) FROM tab_null WHERE NOT position(msg, '.lang.') > 0;
-SELECT 'Nullable, not, no index', groupArray(id) FROM tab_null WHERE NOT position(msg, '.lang.') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'Nullable', arraySort(groupArray(id)) FROM tab_null WHERE position(msg, '.lang.') > 0;
+SELECT 'Nullable, no index', arraySort(groupArray(id)) FROM tab_null WHERE position(msg, '.lang.') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'Nullable, not', arraySort(groupArray(id)) FROM tab_null WHERE NOT position(msg, '.lang.') > 0;
+SELECT 'Nullable, not, no index', arraySort(groupArray(id)) FROM tab_null WHERE NOT position(msg, '.lang.') > 0 SETTINGS use_skip_indexes = 0;
 
 SELECT '-- a preprocessor that does not preserve substrings';
 DROP TABLE IF EXISTS tab_preprocessor;
@@ -137,8 +137,8 @@ ENGINE = MergeTree
 ORDER BY id
 SETTINGS index_granularity = 1;
 INSERT INTO tab_lower SELECT id, msg FROM tab;
-SELECT 'tokens', groupArray(id) FROM tab_lower WHERE position(msg, '.Lang.') OR position(msg, '.lang.') SETTINGS max_rows_to_read = 2;
-SELECT 'tokens, no index', groupArray(id) FROM tab_lower WHERE position(msg, '.Lang.') OR position(msg, '.lang.') SETTINGS use_skip_indexes = 0;
+SELECT 'tokens', arraySort(groupArray(id)) FROM tab_lower WHERE position(msg, '.Lang.') OR position(msg, '.lang.') SETTINGS max_rows_to_read = 2;
+SELECT 'tokens, no index', arraySort(groupArray(id)) FROM tab_lower WHERE position(msg, '.Lang.') OR position(msg, '.lang.') SETTINGS use_skip_indexes = 0;
 
 SELECT '-- asciiCJK: a connector on the edge of the needle joins tokens depending on the character outside of it';
 DROP TABLE IF EXISTS tab_ascii_cjk;
@@ -154,23 +154,23 @@ SETTINGS index_granularity = 1;
 INSERT INTO tab_ascii_cjk VALUES
     (1, 'xx.lang.yy'), (2, 'a lang b'), (3, 'it\'s.lang:yy'), (4, '1.5.7'), (5, 'see -.lang.- here now'), (6, 'nothing'),
     (7, concat(unhex('F0'), ' lang end now'));
-SELECT '.lang.', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, '.lang.') > 0;
-SELECT '.lang., no index', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, '.lang.') > 0 SETTINGS use_skip_indexes = 0;
-SELECT '.lang., bare', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, '.lang.');
-SELECT '.lang., UTF8', groupArray(id) FROM tab_ascii_cjk WHERE positionUTF8(msg, '.lang.') > 0;
-SELECT '.lang., multiSearchAny', groupArray(id) FROM tab_ascii_cjk WHERE multiSearchAny(msg, ['.lang.']);
-SELECT '.lang:', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, '.lang:') > 0;
-SELECT '.lang:, no index', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, '.lang:') > 0 SETTINGS use_skip_indexes = 0;
-SELECT 's.lang', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, '\'s.lang') > 0;
-SELECT 's.lang, no index', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, '\'s.lang') > 0 SETTINGS use_skip_indexes = 0;
-SELECT '.5.', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, '.5.') > 0;
-SELECT '.5., no index', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, '.5.') > 0 SETTINGS use_skip_indexes = 0;
+SELECT '.lang.', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, '.lang.') > 0;
+SELECT '.lang., no index', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, '.lang.') > 0 SETTINGS use_skip_indexes = 0;
+SELECT '.lang., bare', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, '.lang.');
+SELECT '.lang., UTF8', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE positionUTF8(msg, '.lang.') > 0;
+SELECT '.lang., multiSearchAny', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE multiSearchAny(msg, ['.lang.']);
+SELECT '.lang:', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, '.lang:') > 0;
+SELECT '.lang:, no index', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, '.lang:') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 's.lang', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, '\'s.lang') > 0;
+SELECT 's.lang, no index', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, '\'s.lang') > 0 SETTINGS use_skip_indexes = 0;
+SELECT '.5.', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, '.5.') > 0;
+SELECT '.5., no index', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, '.5.') > 0 SETTINGS use_skip_indexes = 0;
 SELECT '-- the connector is inside the needle: the token is still used';
-SELECT '-.lang.-', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, 'see -.lang.- here ') > 0 SETTINGS max_rows_to_read = 1;
-SELECT '-.lang.-, no index', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, 'see -.lang.- here ') > 0 SETTINGS use_skip_indexes = 0;
+SELECT '-.lang.-', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, 'see -.lang.- here ') > 0 SETTINGS max_rows_to_read = 1;
+SELECT '-.lang.-, no index', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, 'see -.lang.- here ') > 0 SETTINGS use_skip_indexes = 0;
 SELECT '-- a malformed leading byte before the needle';
-SELECT 'malformed', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, ' lang end ') > 0;
-SELECT 'malformed, no index', groupArray(id) FROM tab_ascii_cjk WHERE position(msg, ' lang end ') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'malformed', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, ' lang end ') > 0;
+SELECT 'malformed, no index', arraySort(groupArray(id)) FROM tab_ascii_cjk WHERE position(msg, ' lang end ') > 0 SETTINGS use_skip_indexes = 0;
 
 SELECT '-- values that are not valid UTF-8: a leading byte before the needle swallows its first bytes';
 DROP TABLE IF EXISTS tab_malformed;
@@ -189,19 +189,19 @@ INSERT INTO tab_malformed (id, msg) VALUES
     (1, concat(unhex('C2'), 'needle')), (2, concat(unhex('E0'), 'needle')), (3, concat(unhex('F0'), 'needle')),
     (4, concat('a needle', unhex('F0'))), (5, concat(unhex('F0'), 'привет, needle')), (6, concat(unhex('F0'), 'nee')),
     (7, 'unrelated'), (8, 'another one');
-SELECT 'ngrams', groupArray(id) FROM tab_malformed WHERE position(msg, 'needle') > 0 SETTINGS max_rows_to_read = 6;
-SELECT 'sparseGrams', groupArray(id) FROM tab_malformed WHERE position(msg_sparse, 'needle') > 0;
-SELECT 'no index', groupArray(id) FROM tab_malformed WHERE position(msg, 'needle') > 0 SETTINGS use_skip_indexes = 0;
-SELECT 'ngrams, bare', groupArray(id) FROM tab_malformed WHERE position(msg, 'needle');
-SELECT 'sparseGrams, bare', groupArray(id) FROM tab_malformed WHERE position(msg_sparse, 'needle');
-SELECT 'ngrams, UTF8', groupArray(id) FROM tab_malformed WHERE positionUTF8(msg, 'needle') > 0;
-SELECT 'sparseGrams, UTF8', groupArray(id) FROM tab_malformed WHERE positionUTF8(msg_sparse, 'needle') > 0;
-SELECT 'ngrams, non-ASCII', groupArray(id) FROM tab_malformed WHERE position(msg, 'привет, needle') > 0 SETTINGS max_rows_to_read = 1;
-SELECT 'sparseGrams, non-ASCII', groupArray(id) FROM tab_malformed WHERE position(msg_sparse, 'привет, needle') > 0;
-SELECT 'non-ASCII, no index', groupArray(id) FROM tab_malformed WHERE position(msg, 'привет, needle') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'ngrams', arraySort(groupArray(id)) FROM tab_malformed WHERE position(msg, 'needle') > 0 SETTINGS max_rows_to_read = 6;
+SELECT 'sparseGrams', arraySort(groupArray(id)) FROM tab_malformed WHERE position(msg_sparse, 'needle') > 0;
+SELECT 'no index', arraySort(groupArray(id)) FROM tab_malformed WHERE position(msg, 'needle') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'ngrams, bare', arraySort(groupArray(id)) FROM tab_malformed WHERE position(msg, 'needle');
+SELECT 'sparseGrams, bare', arraySort(groupArray(id)) FROM tab_malformed WHERE position(msg_sparse, 'needle');
+SELECT 'ngrams, UTF8', arraySort(groupArray(id)) FROM tab_malformed WHERE positionUTF8(msg, 'needle') > 0;
+SELECT 'sparseGrams, UTF8', arraySort(groupArray(id)) FROM tab_malformed WHERE positionUTF8(msg_sparse, 'needle') > 0;
+SELECT 'ngrams, non-ASCII', arraySort(groupArray(id)) FROM tab_malformed WHERE position(msg, 'привет, needle') > 0 SETTINGS max_rows_to_read = 1;
+SELECT 'sparseGrams, non-ASCII', arraySort(groupArray(id)) FROM tab_malformed WHERE position(msg_sparse, 'привет, needle') > 0;
+SELECT 'non-ASCII, no index', arraySort(groupArray(id)) FROM tab_malformed WHERE position(msg, 'привет, needle') > 0 SETTINGS use_skip_indexes = 0;
 SELECT '-- a needle of which nothing is left to search for';
-SELECT 'ngrams, short', groupArray(id) FROM tab_malformed WHERE position(msg, 'nee') > 0;
-SELECT 'short, no index', groupArray(id) FROM tab_malformed WHERE position(msg, 'nee') > 0 SETTINGS use_skip_indexes = 0;
+SELECT 'ngrams, short', arraySort(groupArray(id)) FROM tab_malformed WHERE position(msg, 'nee') > 0;
+SELECT 'short, no index', arraySort(groupArray(id)) FROM tab_malformed WHERE position(msg, 'nee') > 0 SETTINGS use_skip_indexes = 0;
 
 DROP TABLE tab;
 DROP TABLE tab_null;
