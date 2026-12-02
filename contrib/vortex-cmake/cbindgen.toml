@@ -19,11 +19,12 @@ usize_is_size_t = true
 header = """
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 /// C bindings for reading and writing Vortex files, implemented in Rust on top of the `vortex`
-/// crate; the other half lives in `contrib/vortex-cmake/src/lib.rs`. Arrays cross the boundary as
-/// Arrow C Data Interface structs, and IO is delegated back through callbacks.
+/// crate. The scan exports into ClickHouse column buffers. Schema exchange and the writer use
+/// the Arrow C Data Interface. IO is delegated back through callbacks.
 ///
 /// THIS FILE IS GENERATED FROM `src/lib.rs` BY `build.rs`. DO NOT EDIT IT BY HAND: change the Rust
 /// side, including its doc comments, and regenerate with
@@ -33,10 +34,7 @@ header = """
 ///   - an Arrow struct passed into a function is consumed by it;
 ///   - an Arrow struct written to an out-parameter belongs to the caller, who has to call its
 ///     `release` - importing it with `arrow::ImportRecordBatch` or `arrow::ImportSchema` does that;
-///   - the Arrow struct passed to the scan's `on_chunk` is only borrowed for the duration of the
-///     call: the callback has to consume it before returning, by moving out of it (importing it
-///     with `arrow::ImportRecordBatch` does that) or by calling its `release`. The pointer must
-///     not be kept, and the struct must not be released after the callback has returned;
+///   - a delivered split and its views are borrowed until `on_chunk` returns;
 ///   - an error message has to be freed with `vortex_ffi_free_string`.
 ///
 /// Every `vortex_ffi_expr_*` builder returns nullptr for input it cannot use, borrows rather than
@@ -86,12 +84,15 @@ struct ArrowArray
 };
 
 #endif // ARROW_C_DATA_INTERFACE
+
+struct FFI_VortexColumn;
+struct FFI_VortexSplit;
 """
 
 [export]
 # The Arrow structs come from the preamble above, not from the Rust definitions the crate uses
 # internally.
-exclude = ["ArrowSchema", "ArrowArray", "FFI_ArrowSchema", "FFI_ArrowArray"]
+exclude = ["FFI_VortexColumn", "FFI_VortexSplit", "ArrowSchema", "ArrowArray", "FFI_ArrowSchema", "FFI_ArrowArray"]
 
 [export.rename]
 # `arrow-array` spells these `FFI_ArrowSchema`/`FFI_ArrowArray`; the C Data Interface, and the

@@ -8,13 +8,8 @@ UNITY_CATALOG_MOCK_DATABASES=()
 # $1 is Python code that defines `routes`, a dict from path to JSON answer.
 function start_unity_catalog_mock()
 {
-    UNITY_CATALOG_MOCK_PORT=$(python3 -c "
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-")
+    # Mock binds port 0 itself and writes its port here. Picking a port in a separate process is racy.
+    UNITY_CATALOG_MOCK_PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
     python3 -c "
 import json
@@ -40,7 +35,7 @@ class Handler(BaseHTTPRequestHandler):
                 and params.get('read_materialized_view_as_managed') == ['true']):
             path = (path, 'as_managed')
 
-        answer = {} if path == '/ready' else routes.get(path, (404, {}))
+        answer = routes.get(path, (404, {}))
 
         # Answer is a dict for HTTP 200, or a tuple (HTTP code, dict).
         code, body = answer if isinstance(answer, tuple) else (200, answer)
@@ -55,17 +50,20 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-ThreadingHTTPServer(('127.0.0.1', $UNITY_CATALOG_MOCK_PORT), Handler).serve_forever()
+server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+with open('$UNITY_CATALOG_MOCK_PORT_FILE', 'w') as f:
+    f.write(str(server.server_address[1]))
+server.serve_forever()
 " &
     UNITY_CATALOG_MOCK_PID=$!
     trap stop_unity_catalog_mock EXIT
 
-    for _ in {1..100}; do
-        if [ "$(${CLICKHOUSE_CURL} -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:${UNITY_CATALOG_MOCK_PORT}/ready")" = "200" ]; then
-            break
-        fi
+    for _ in {1..300}; do
+        [ -s "$UNITY_CATALOG_MOCK_PORT_FILE" ] && break
         sleep 0.1
     done
+    UNITY_CATALOG_MOCK_PORT=$(cat "$UNITY_CATALOG_MOCK_PORT_FILE")
+    [ -n "$UNITY_CATALOG_MOCK_PORT" ] || { echo 'the catalog server did not start'; exit 1; }
 }
 
 # Creates database $1 on the mock, with warehouse `wh`. An optional $2 is the value of `use_unity_catalog_v2`.
@@ -86,6 +84,8 @@ function create_unity_database()
 function stop_unity_catalog_mock()
 {
     kill "$UNITY_CATALOG_MOCK_PID" 2>/dev/null
+    wait "$UNITY_CATALOG_MOCK_PID" 2>/dev/null
+    rm -f "$UNITY_CATALOG_MOCK_PORT_FILE"
     for database in "${UNITY_CATALOG_MOCK_DATABASES[@]}"; do
         ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${database}" 2>/dev/null
     done
