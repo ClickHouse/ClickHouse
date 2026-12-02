@@ -246,7 +246,7 @@ struct SchemaColumn
 {
     /// Primitive type name. For a nested type: `struct`, `list` or `map`.
     String type;
-    bool required;
+    bool required = false;
     /// Field id of column that contains this one. Empty for a top-level column.
     std::optional<Int64> parent_id;
 };
