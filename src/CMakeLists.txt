@@ -155,6 +155,7 @@ add_headers_and_sources(clickhouse_common_io Common/RegexpJIT)
 add_headers_and_sources(clickhouse_common_io Common/Crypto)
 add_headers_and_sources(clickhouse_common_io Common/JSONParsers)
 add_headers_and_sources(clickhouse_common_io Common/HashTable)
+add_headers_and_sources(clickhouse_common_io Common/Geometry)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler/Nodes)
 add_headers_and_sources(clickhouse_common_io Common/Silk)
@@ -206,6 +207,7 @@ endif()
 
 if (USE_PULSAR)
     add_subdirectory(Storages/Pulsar/Client/Proto)
+    add_headers_and_sources(dbms Storages/Pulsar)
     add_headers_and_sources(dbms Storages/Pulsar/Client)
 endif()
 
@@ -240,6 +242,10 @@ add_headers_and_sources(dbms Storages/MergeTree/Streaming/Subscription)
 
 if (USE_RABBITMQ)
     add_headers_and_sources(dbms Storages/RabbitMQ)
+endif()
+
+if (USE_MONGODB)
+    add_headers_and_sources(dbms Core/MongoDB)
 endif()
 
 if (USE_LIBPQXX)
@@ -711,10 +717,6 @@ if (TARGET ch_contrib::silk_fibers)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::silk_fibers)
 endif()
 
-if (TARGET ch_contrib::cpuid)
-    target_link_libraries(clickhouse_common_io PRIVATE ch_contrib::cpuid)
-endif()
-
 if (TARGET ch_contrib::crc32-vpmsum)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::crc32-vpmsum)
  endif()
@@ -779,17 +781,6 @@ target_link_libraries(
 if (TARGET ch_contrib::jwt-cpp)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::jwt-cpp)
 endif()
-
-if (TARGET ch_contrib::mongocxx)
-    target_link_libraries(
-        dbms
-        PUBLIC
-            ch_contrib::libbson
-            ch_contrib::libmongoc
-            ch_contrib::bsoncxx
-            ch_contrib::mongocxx
-    )
-endif ()
 
 if (TARGET ch::mysqlxx)
     target_link_libraries(dbms PUBLIC ch::mysqlxx)
@@ -1021,10 +1012,6 @@ if (TARGET ch_rust::vortex)
     target_link_libraries(clickhouse_common_io PRIVATE ch_rust::vortex)
     target_link_libraries(dbms PRIVATE ch_rust::vortex)
 endif ()
-
-if (TARGET ch_contrib::sha3iuf)
-    target_link_libraries(dbms PUBLIC ch_contrib::sha3iuf)
-endif()
 
 if (TARGET ch_contrib::arrow_flight_proto)
     target_link_libraries(dbms PUBLIC ch_contrib::arrow_flight_proto)
