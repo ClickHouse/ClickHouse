@@ -3020,7 +3020,7 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
 
     if (priority_increase_settings_changed)
     {
-        LOG_INFO(log, "Changed the batching of priority increases: enabled {}, max_batch_size {}, max_delay_ms {}",
+        LOG_INFO(log, "Changed the batching of priority increases: enabled {}, max_applied_per_lock {}, max_delay_ms {}",
                  new_settings[FileCacheSetting::lru_batch_priority_increase].value,
                  new_settings[FileCacheSetting::lru_batch_priority_increase_max_batch_size].value,
                  new_settings[FileCacheSetting::lru_batch_priority_increase_max_delay_ms].value);

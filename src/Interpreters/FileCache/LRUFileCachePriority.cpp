@@ -164,7 +164,7 @@ LRUFileCachePriority::LRUIterator LRUFileCachePriority::add(
 
     /// Earlier hits should end up before the new entry. One batch bounds the time under the lock.
     if (isBatchPriorityIncreaseEnabled())
-        applyPendingPriorityIncreases(maintenance->settings.batch_priority_increase_max_batch_size.load(std::memory_order_relaxed), lock);
+        applyPendingPriorityIncreases(lock);
 
 #ifndef NDEBUG
     for (const auto & queue_entry : queue)
@@ -359,8 +359,8 @@ size_t LRUFileCachePriority::removeInvalidatedEntries(size_t max_batch)
 
 void LRUFileCachePriority::setMaintenance(const Maintenance & maintenance_)
 {
-    /// Allocated here rather than by the first hit, so that a query neither pays for them nor gets an exception from a hit.
-    /// Allocated even if batching is disabled, so that a reload which enables it needs no allocation.
+    /// Creates the buffers of priority increases even if batching is disabled, so that a reload can enable it:
+    /// hits use the buffers without a lock, so they cannot be created later.
     pending_priority_increases.emplace(maintenance_.settings.batch_priority_increase_buffer_size);
     IFileCachePriority::setMaintenance(maintenance_);
 }
@@ -381,12 +381,10 @@ void LRUFileCachePriority::applyAllPendingPriorityIncreases()
         return;
 
     assertNotSealed("applyAllPendingPriorityIncreases");
-    /// Only a priority with `maintenance` records increases.
-    const size_t max_batch_size = maintenance->settings.batch_priority_increase_max_batch_size.load(std::memory_order_relaxed);
     while (increases_to_apply_count)
     {
         auto lock = getPriorityGuard().writeLock();
-        const size_t popped = applyPendingPriorityIncreases(max_batch_size, lock);
+        const size_t popped = applyPendingPriorityIncreases(lock);
         if (!popped)
             break;
         increases_to_apply_count -= std::min(increases_to_apply_count, popped);
@@ -917,6 +915,7 @@ void LRUFileCachePriority::applyPriorityIncreases(const PriorityIncreases & incr
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheApplyPriorityIncreasesMicroseconds);
     size_t applied = 0;
     {
+        /// A moved entry may be where an eviction pass stopped; locked once for the batch rather than per increase.
         std::lock_guard eviction_pos_lock(eviction_pos_mutex);
         for (const auto & increase : increases)
             applied += applyPriorityIncrease(increase, lock);
@@ -925,10 +924,11 @@ void LRUFileCachePriority::applyPriorityIncreases(const PriorityIncreases & incr
         ProfileEvents::increment(ProfileEvents::FilesystemCacheAppliedPriorityIncreases, applied);
 }
 
-size_t LRUFileCachePriority::applyPendingPriorityIncreases(size_t max_increases, const CachePriorityGuard::WriteLock & lock)
+size_t LRUFileCachePriority::applyPendingPriorityIncreases(const CachePriorityGuard::WriteLock & lock)
 {
+    const size_t max_increases_to_apply = maintenance->settings.batch_priority_increase_max_batch_size.load(std::memory_order_relaxed);
     PriorityIncreases increases;
-    pending_priority_increases->pop(increases, max_increases, lock);
+    pending_priority_increases->pop(increases, max_increases_to_apply, lock);
     applyPriorityIncreases(increases, lock);
     return increases.size();
 }
