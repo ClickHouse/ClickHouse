@@ -31,6 +31,7 @@ namespace ErrorCodes
 extern const int BAD_ARGUMENTS;
 extern const int CANNOT_CONNECT_NATS;
 extern const int INVALID_CURSOR_LOOKUP;
+extern const int NOT_IMPLEMENTED;
 }
 
 namespace
@@ -175,11 +176,31 @@ void NATSStreamSource::start()
 
     params.connection->connect();
 
+    const auto stream_info = requestAPI(fmt::format("$JS.API.STREAM.INFO.{}", params.stream_name), "", "get the information");
+
+    /// The messages of a work queue are removed once a consumer acknowledges them, and the server does not accept
+    /// a consumer without acknowledgements for it: a streaming read would take the messages from the consumer of the table.
+    const auto stream_config = stream_info->getObject("config");
+    if (stream_config && stream_config->has("retention") && stream_config->getValue<String>("retention") == "workqueue")
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "STREAM is not supported for a NATS table whose JetStream stream {} has the retention policy WorkQueue: "
+            "its messages are removed once they are acknowledged, so they can be read only by the consumer of the table",
+            params.stream_name);
+
+    /// The sequences of a stream never decrease, also after its messages are removed. So a cursor after the last sequence
+    /// of the stream belongs to another stream with the same name (e.g. the stream was deleted and created again):
+    /// reading after it would skip the messages of the new stream.
+    const UInt64 stream_last_sequence = stream_info->getObject("state")->getValue<UInt64>("last_seq");
+    if (last_sequence > stream_last_sequence)
+        throw Exception(ErrorCodes::INVALID_CURSOR_LOOKUP,
+            "The cursor of the NATS stream {} is at sequence {}, but the last sequence of the stream is {}: "
+            "probably the stream was created again, and the cursor belongs to the previous stream",
+            params.stream_name, last_sequence, stream_last_sequence);
+
     if (!stream_settings.subscribe_for_updates)
     {
         /// A bounded read finishes at the last message of the stream at its start, even if publishing continues.
-        const auto stream_info = requestAPI(fmt::format("$JS.API.STREAM.INFO.{}", params.stream_name), "", "get the information");
-        end_sequence = stream_info->getObject("state")->getValue<UInt64>("last_seq");
+        end_sequence = stream_last_sequence;
 
         if (end_sequence <= last_sequence)
         {

@@ -3197,6 +3197,35 @@ def test_nats_stream_cursor(nats_cluster):
         "SELECT key FROM test.nats_core STREAM", settings={"enable_streaming_queries": 1}
     )
 
+    # The sequences of a stream never decrease, so a cursor after the last sequence belongs to a previous stream
+    # with the same name: reading after it would skip the messages of the new stream.
+    assert "INVALID_CURSOR_LOOKUP" in instance.query_and_get_error(
+        "SELECT key FROM test.nats STREAM BOUNDED CURSOR {'test_stream': 1000}", settings={"enable_streaming_queries": 1}
+    )
+
+    # The messages of a work queue are removed once they are acknowledged, so only the consumer of the table reads them.
+    asyncio.run(add_stream(cluster, "work_stream", ["work_subject"], retention=api.RetentionPolicy.WORK_QUEUE))
+    try:
+        asyncio.run(add_durable_consumer(cluster, "work_stream", "work_consumer"))
+        instance.query(
+            """
+            CREATE TABLE test.nats_work (key UInt64, value UInt64)
+                ENGINE = NATS
+                SETTINGS nats_url = 'nats1:4444',
+                         nats_stream = 'work_stream',
+                         nats_consumer_name = 'work_consumer',
+                         nats_subjects = 'work_subject',
+                         nats_format = 'JSONEachRow';
+            """
+        )
+        nats_helpers.wait_for_table_is_ready(instance, "test.nats_work")
+        assert "NOT_IMPLEMENTED" in instance.query_and_get_error(
+            "SELECT key FROM test.nats_work STREAM BOUNDED", settings={"enable_streaming_queries": 1}
+        )
+        instance.query("DROP TABLE test.nats_work SYNC")
+    finally:
+        asyncio.run(delete_stream(cluster, "work_stream"))
+
 
 def test_nats_stream_concurrent_publishing(nats_cluster):
     """A bounded `STREAM` finishes at the end of the stream at its start while publishing continues, and an

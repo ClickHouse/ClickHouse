@@ -1736,13 +1736,13 @@ If you want to change the target table by using `ALTER`, we recommend disabling 
 
 ## Streaming queries {#streaming-queries}
 
-A streaming query (`SELECT ... FROM nats_table STREAM`, an experimental feature enabled by `enable_streaming_queries`) is supported for a table that reads a JetStream stream (`nats_stream`). It reads the subjects of the table with its own ephemeral ordered consumer, which does not acknowledge the messages of the durable consumer of the table. The cursor is a map from the stream name to the stream sequence of the last read message:
+A streaming query (`SELECT ... FROM nats_table STREAM`, an experimental feature enabled by `enable_streaming_queries`) is supported for a table that reads a JetStream stream (`nats_stream`). It reads the subjects of the table with its own connection and ephemeral pull consumer without acknowledgements, so it does not affect the durable consumer of the table. A stream with the retention policy `WorkQueue` is not supported, because its messages can be read only by one consumer. The cursor is a map from the stream name to the stream sequence of the last read message:
 
 ```sql
 SELECT * FROM nats_table STREAM CURSOR {'events_stream': 41}
 ```
 
-Without the cursor, the stream is read from the beginning. `STREAM BOUNDED` finishes once it has read the messages pending at its start, so such a table can be the source of an incremental refresh of a refreshable materialized view (`APPEND INCREMENTAL`). The core NATS keeps no messages, so a table without `nats_stream` does not support `STREAM`. `WATERMARK` is not supported.
+Without the cursor, the stream is read from the beginning. A cursor after the last sequence of the stream is rejected: it belongs to a previous stream with the same name. `STREAM BOUNDED` finishes once it has read the messages pending at its start, so such a table can be the source of an incremental refresh of a refreshable materialized view (`APPEND INCREMENTAL`). The core NATS keeps no messages, so a table without `nats_stream` does not support `STREAM`. `WATERMARK` is not supported.
 
 ## Virtual columns {#virtual-columns}
 
