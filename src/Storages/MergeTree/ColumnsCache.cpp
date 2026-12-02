@@ -528,11 +528,11 @@ size_t ColumnsCache::setManyImpl(
             continue;
         }
 
-        /// An entry whose weight exceeds the size limit of its shard, or, new to its shard, the room the shard has for a
-        /// new entry, would be evicted right after insertion - in the latter case after the probationary entries of the
-        /// shard. Reject it up front.
+        /// An entry whose weight exceeds the size limit of its shard, or the room the shard has for it, would be evicted
+        /// right after insertion - in the latter case after the probationary entries of the shard. Reject it up front.
+        /// This holds for an entry that grows the one the shard holds as well: the shard keeps that one instead.
         const size_t weight = ColumnsCacheWeightFunction{}(*merged);
-        if (weight > shard_max_size || (from_shard && !existing && !keepsNewEntry(merged->key, weight)))
+        if (weight > shard_max_size || !keepsEntry(merged->key, weight))
             continue;
 
         if (position != position_by_key.end())
@@ -931,11 +931,11 @@ void ColumnsCache::setShardsMaxSize(size_t total_max_size_in_bytes)
     unreserved_shard_size.store(static_cast<size_t>(static_cast<double>(shard_max_size) * unreserved_share), std::memory_order_relaxed);
 }
 
-bool ColumnsCache::keepsNewEntry(const Key & key, size_t weight) const
+bool ColumnsCache::keepsEntry(const Key & key, size_t weight) const
 {
     if (weight <= unreserved_shard_size.load(std::memory_order_relaxed))
         return true;
-    return weight <= shards[shardIndex(key)]->maxSizeOfNewEntry();
+    return weight <= shards[shardIndex(key)]->maxSizeOfEntry(key);
 }
 
 void ColumnsCache::setEffectiveMaxSize(size_t max_size_in_bytes)

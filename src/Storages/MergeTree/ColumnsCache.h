@@ -338,11 +338,11 @@ public:
     /// Also published as the `ColumnsCacheSizeLimit` metric.
     size_t maxSizeInBytes() const { return effective_max_size_in_bytes.load(std::memory_order_relaxed); }
 
-    /// Whether the cache keeps an entry of `weight` that is new under `key`: its shard has room for it next to the
-    /// entries that SLRU protects, which do not make room for a new entry. A heavier entry would be evicted right after
-    /// its insertion - after the probationary entries of its shard. `setMany` does not insert one, and the readers do
-    /// not build one.
-    bool keepsNewEntry(const Key & key, size_t weight) const;
+    /// Whether the cache keeps an entry of `weight` under `key`, new or replacing the entry there: its shard has room for
+    /// it next to the entries that SLRU protects, which do not make room for it (see `SLRUCachePolicy::maxSizeOfEntry`).
+    /// A heavier entry would be evicted right after its insertion - after the probationary entries of its shard. `setMany`
+    /// does not insert one, and the readers do not build one.
+    bool keepsEntry(const Key & key, size_t weight) const;
 
     /// The size as configured by `columns_cache_size`: what `system.server_settings` reports, so
     /// that a configuration surface does not fluctuate with the memory pressure of the moment.
@@ -484,7 +484,7 @@ private:
     std::atomic<size_t> effective_max_size_in_bytes;
 
     /// The share of a shard that the policy never reserves for protected entries, and that much of the current size
-    /// of a shard: an entry up to it is kept without looking at its shard, see `keepsNewEntry`.
+    /// of a shard: an entry up to it is kept without looking at its shard, see `keepsEntry`.
     const double unreserved_share;
     std::atomic<size_t> unreserved_shard_size{0};
 

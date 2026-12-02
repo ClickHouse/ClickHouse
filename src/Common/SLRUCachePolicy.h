@@ -75,9 +75,16 @@ public:
     }
 
     /// A new entry goes to the probationary segment, and the protected segment does not shrink to make room for it.
-    [[nodiscard]] size_t maxSizeOfNewEntry() const override
+    /// An entry that replaces another is protected, see `set`, unless it is heavier than the protected limit: then it
+    /// goes to the probationary segment as well, next to the protected entries other than the one it replaces.
+    [[nodiscard]] size_t maxSizeOfEntry(const Key & key) const override
     {
-        return max_size_in_bytes - std::min(max_size_in_bytes, current_protected_size);
+        auto it = cells.find(key);
+        if (it == cells.end())
+            return max_size_in_bytes - std::min(max_size_in_bytes, current_protected_size);
+
+        const size_t other_protected_size = current_protected_size - (it->second.is_protected ? it->second.size : 0);
+        return std::max(max_protected_size, max_size_in_bytes - std::min(max_size_in_bytes, other_protected_size));
     }
 
     void setMaxCount(size_t max_count_) override

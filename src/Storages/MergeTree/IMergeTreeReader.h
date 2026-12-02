@@ -270,12 +270,11 @@ protected:
     /// is neither copied nor written. `existing` is what the lookup of the range found.
     [[nodiscard]] bool isColumnsCacheRunDropped(const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark) const;
 
-    /// Whether the cache keeps a new entry of about `bytes` for the column at `pos` in `stripe`, see
-    /// `ColumnsCache::keepsNewEntry`. One it does not keep is neither copied nor written.
-    [[nodiscard]] bool columnsCacheKeepsEntry(size_t pos, size_t stripe, size_t bytes) const
-    {
-        return columns_cache->keepsNewEntry(ColumnsCacheKey{column_identities[pos], stripe}, bytes);
-    }
+    /// Whether the cache keeps the entry that a run of about `bytes` for the granules [first_mark, end_mark) of the column
+    /// at `pos` makes of `existing`, the entry of the stripe that the lookup found: the run, or the union of the two (see
+    /// `ColumnsCache::mergeEntries` and `ColumnsCache::keepsEntry`). A run it would not keep is neither copied nor written.
+    [[nodiscard]] bool columnsCacheKeepsRun(
+        size_t pos, const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark, size_t bytes) const;
 
     /// Queue an entry for the granules [first_mark, end_mark) of the result column at `pos`.
     void addPendingColumnsCacheEntry(size_t pos, size_t first_mark, size_t end_mark, ColumnPtr column);

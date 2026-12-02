@@ -100,6 +100,12 @@ ColumnsCache makeCache(size_t max_size_in_bytes = 1 << 24)
     return ColumnsCache("LRU", CurrentMetrics::ColumnsCacheBytes, CurrentMetrics::ColumnsCacheEntries, max_size_in_bytes, /*max_count=*/ 0, /*size_ratio=*/ 0.5);
 }
 
+/// One shard of `SLRU`, which protects up to half of it.
+ColumnsCache makeSLRUCache(size_t max_size_in_bytes)
+{
+    return ColumnsCache("SLRU", CurrentMetrics::ColumnsCacheBytes, CurrentMetrics::ColumnsCacheEntries, max_size_in_bytes, /*max_count=*/ 0, /*size_ratio=*/ 0.5);
+}
+
 /// Lowers the hard limit of `total_memory_tracker` to 1 byte, so that every tracked allocation exceeds it,
 /// and restores it on destruction. For a thread without a `ThreadStatus`, whose every allocation goes to
 /// `total_memory_tracker` at once.
@@ -969,4 +975,57 @@ TEST(ColumnsCache, WriteDuringRemoveTableLeavesNoIndexBehind)
     EXPECT_EQ(cache.count(), 0u);
     EXPECT_EQ(cache.sizeInBytes(), 0u);
     EXPECT_FALSE(cache.containsPart(c.table_uuid, c.part));
+}
+
+TEST(ColumnsCache, AnEntryGrownBeyondTheRoomOfItsShardLeavesTheShardAsItWas)
+{
+    TestColumn a(UUIDHelpers::generateV4(), "part_1", "a");
+    TestColumn b(a.table_uuid, "part_1", "b");
+    TestColumn c(a.table_uuid, "part_1", "c");
+
+    /// The whole stripe of `c` is heavier than the protected limit, half of the shard, and misses the room next to the
+    /// protected `a` by one byte.
+    const size_t weight_a = ColumnsCacheWeightFunction{}(*makeEntry(a, 0, 0, 16));
+    const size_t weight_whole_c = ColumnsCacheWeightFunction{}(*makeEntry(c, 0, 0, 64));
+    auto cache = makeSLRUCache(weight_a + weight_whole_c - 1);
+    const auto generation = cache.getInvalidationGeneration(a.table_uuid);
+
+    EXPECT_GT(cache.setMany({makeEntry(a, 0, 0, 16)}, generation), 0u);
+    ASSERT_TRUE(getOne(cache, a, 0));
+    EXPECT_GT(cache.setMany({makeEntry(b, 0, 0, 1)}, generation), 0u);
+    EXPECT_GT(cache.setMany({makeEntry(c, 0, 0, 1)}, generation), 0u);
+
+    /// Inserted, it would evict `b`, then itself. The cache keeps the first granule of `c` instead, and `b`.
+    EXPECT_EQ(cache.setMany({makeEntry(c, 0, 0, 64)}, generation), 0u);
+    auto entry_c = getOne(cache, c, 0);
+    ASSERT_TRUE(entry_c);
+    EXPECT_TRUE(entry_c->coversMarks(0, 1));
+    EXPECT_FALSE(entry_c->coversMarks(0, 2));
+    EXPECT_TRUE(getOne(cache, b, 0));
+    EXPECT_TRUE(getOne(cache, a, 0));
+    EXPECT_EQ(cache.count(), 3u);
+}
+
+TEST(ColumnsCache, AnEntryThatReplacesAProtectedOneHasItsRoom)
+{
+    TestColumn a(UUIDHelpers::generateV4(), "part_1", "a");
+    TestColumn c(a.table_uuid, "part_1", "c");
+
+    /// `a` and the first 16 granules of `c` are protected. The whole stripe of `c` does not fit next to both, but fits
+    /// next to `a`: the entry it replaces leaves the protected segment.
+    const size_t weight_a = ColumnsCacheWeightFunction{}(*makeEntry(a, 0, 0, 16));
+    const size_t weight_whole_c = ColumnsCacheWeightFunction{}(*makeEntry(c, 0, 0, 64));
+    auto cache = makeSLRUCache(weight_a + weight_whole_c);
+    const auto generation = cache.getInvalidationGeneration(a.table_uuid);
+
+    EXPECT_GT(cache.setMany({makeEntry(a, 0, 0, 16)}, generation), 0u);
+    EXPECT_GT(cache.setMany({makeEntry(c, 0, 0, 16)}, generation), 0u);
+    ASSERT_TRUE(getOne(cache, a, 0));
+    ASSERT_TRUE(getOne(cache, c, 0));
+
+    EXPECT_GT(cache.setMany({makeEntry(c, 0, 0, 64)}, generation), 0u);
+    auto entry_c = getOne(cache, c, 0);
+    ASSERT_TRUE(entry_c);
+    EXPECT_TRUE(entry_c->coversMarks(0, 64));
+    EXPECT_TRUE(getOne(cache, a, 0));
 }

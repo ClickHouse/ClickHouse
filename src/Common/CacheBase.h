@@ -388,11 +388,11 @@ public:
         return cache_policy->maxSizeInBytes();
     }
 
-    /// See `ICachePolicy::maxSizeOfNewEntry`.
-    size_t maxSizeOfNewEntry() const
+    /// See `ICachePolicy::maxSizeOfEntry`.
+    size_t maxSizeOfEntry(const Key & key) const
     {
         std::lock_guard lock(mutex);
-        return cache_policy->maxSizeOfNewEntry();
+        return cache_policy->maxSizeOfEntry(key);
     }
 
     size_t maxCount() const
