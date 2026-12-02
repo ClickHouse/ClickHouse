@@ -595,9 +595,8 @@ void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & pa
         {
             const String partition_path = getPartitionPath(info.getPartitionId());
 
-            Strings names_in_partition;
-            if (zookeeper->tryGetChildren(partition_path, names_in_partition) != Coordination::Error::ZOK)
-                continue;
+            /// The node of a partition is never removed while the table exists, so every error is an exception.
+            const Strings names_in_partition = zookeeper->getChildren(partition_path);
 
             /// The part can be merged, mutated or removed while we are waiting, then the part that contains it is checked.
             String containing_part;

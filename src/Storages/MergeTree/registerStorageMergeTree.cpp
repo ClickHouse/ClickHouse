@@ -4965,6 +4965,7 @@ A new replica of an existing table can be created on a storage that already has 
 Only one replica should write to the storage, and the other replicas should use read-only disks.
 A replica on read-only disks does not write and does not remove anything: it uses the parts that the writing replica has stored,
 and forgets the parts that are replaced or removed. `INSERT` into such a replica is not possible.
+It does not assign merges and mutations, and the `system.replicas` table shows it with `is_readonly = 1` and `is_leader = 0`.
 For example, with the [table_disk](/reference/settings/merge-tree-settings/table#table_disk) setting:
 
 ```sql

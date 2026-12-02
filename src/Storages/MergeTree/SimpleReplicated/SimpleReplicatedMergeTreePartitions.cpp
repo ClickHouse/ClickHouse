@@ -688,9 +688,10 @@ bool StorageSimpleReplicatedMergeTree::isQuorumReached(
         /// The part can be merged while we are waiting, then check the part that contains it.
         const String partition_path = getPartitionPath(info.getPartitionId());
 
-        Strings names_in_partition;
-        if (zookeeper->tryGetChildren(partition_path, names_in_partition) != Coordination::Error::ZOK)
-            continue;
+        /// The node of a partition is never removed while the table exists, so every error is an exception,
+        /// and the query that is waiting for the quorum reports that the status of the insert is unknown.
+        /// No error is treated as a reached quorum.
+        const Strings names_in_partition = zookeeper->getChildren(partition_path);
 
         String containing_part;
         for (const auto & name : names_in_partition)

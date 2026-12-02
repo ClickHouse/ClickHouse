@@ -46,6 +46,11 @@ ${CLICKHOUSE_CLIENT} --query "SYSTEM SYNC REPLICA reader"
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(key) FROM reader"
 compare_parts
 
+echo '-- the replica on the read-only disk is shown as read-only, and it is not a leader, although it has a session with Keeper'
+${CLICKHOUSE_CLIENT} --query "
+    SELECT table, is_readonly, is_leader, can_become_leader, isNotNull(readonly_start_time), is_session_expired
+    FROM system.replicas WHERE database = currentDatabase() ORDER BY table"
+
 echo '-- new parts'
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO writer SELECT number, 'c' FROM numbers(20, 10)"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM SYNC REPLICA reader"

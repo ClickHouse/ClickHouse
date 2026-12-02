@@ -109,6 +109,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char simple_replicated_merge_tree_pause_before_adding_fetched_part[];
+    extern const char simple_replicated_merge_tree_keeper_error_after_adding_fetched_source_part[];
 }
 
 namespace ActionLocks
@@ -655,7 +656,8 @@ void StorageSimpleReplicatedMergeTree::shutdown(bool)
 
 void StorageSimpleReplicatedMergeTree::partialShutdown()
 {
-    if (!is_readonly.exchange(true))
+    /// A replica on read-only disks is read-only since the table was started, see `getStatus`.
+    if (!is_readonly.exchange(true) && !isStaticStorage())
         readonly_start_time = static_cast<UInt32>(time(nullptr));
 
     sync_task->deactivate();
@@ -933,7 +935,9 @@ void StorageSimpleReplicatedMergeTree::tryInitializeReplica()
     }
 
     is_readonly = false;
-    readonly_start_time = 0;
+    /// A replica on read-only disks remains read-only for the queries, see `getStatus`.
+    if (!isStaticStorage())
+        readonly_start_time = 0;
     is_activated = true;
 
     sync_task->activateAndSchedule();
@@ -1602,9 +1606,9 @@ void StorageSimpleReplicatedMergeTree::registerReplicaForSourcePart(
 
     while (true)
     {
-        Strings names_in_partition;
-        if (zookeeper->tryGetChildren(partition_path, names_in_partition) != Coordination::Error::ZOK)
-            return;
+        /// The node of a partition is never removed while the table exists, so every error is an exception:
+        /// the task that has called it fails, and the replica tells about the part when the task is selected again, see `selectPartTask`.
+        const Strings names_in_partition = zookeeper->getChildren(partition_path);
 
         String containing_part;
         for (const auto & name : names_in_partition)
@@ -2178,6 +2182,18 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
                     missing_source_parts.push_back(source_part_name);
             }
 
+            /// The replica has the rows of the source parts that it has, and the inserts with a quorum take it into account.
+            /// The entry tells it about the replicas that had the source parts when the entry was created,
+            /// and a replica that fetches a source part later tells about it itself, see `fetchPart`.
+            /// But that request can fail after the part was added to the working set, and the part is not fetched again,
+            /// so the entry is checked here every time: the replica tells about every source part that the entry does not know about.
+            for (const auto & source_part : source_parts)
+            {
+                const Strings replicas_with_data = entry.getReplicasWithDataOfPart(source_part->info, format_version);
+                if (std::ranges::find(replicas_with_data, replica_name) == replicas_with_data.end())
+                    registerReplicaForSourcePart(zookeeper, source_part->info, source_part->name);
+            }
+
             /// The part can be mutated only if the replica knows all mutations that were known to the replica that has assigned it.
             bool mutations_are_loaded = true;
             if (entry.type == PartEntry::Type::Mutate)
@@ -2525,8 +2541,18 @@ bool StorageSimpleReplicatedMergeTree::fetchPart(const String & part_name, const
 
         /// The part is not in the common set: it is a source part of a merge or a mutation whose result this replica does not have.
         /// The replica has its rows now, and the inserts with a quorum take it into account.
+        /// The part is already in the working set, so it is not fetched again if the request to Keeper fails:
+        /// the replica tells about the part when it looks at the result of the merge or the mutation the next time, see `selectPartTask`.
         if (!is_registered)
+        {
+            fiu_do_on(FailPoints::simple_replicated_merge_tree_keeper_error_after_adding_fetched_source_part,
+            {
+                throw Coordination::Exception::fromMessage(Coordination::Error::ZCONNECTIONLOSS,
+                    "Injected fault: the connection with Keeper is lost after the fetched source part was added to the working set");
+            });
+
             registerReplicaForSourcePart(zookeeper, part_info, part_name);
+        }
 
         prewarmCachesForObtainedPart(part);
 
@@ -2838,10 +2864,13 @@ void StorageSimpleReplicatedMergeTree::getStatus(ReplicatedStatus & res, bool wi
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::getStatus");
     auto zookeeper = tryGetZooKeeper();
 
-    /// Every replica that is not read-only assigns merges and mutations, unless it is forbidden by the setting.
-    res.can_become_leader = (*getSettings())[MergeTreeSetting::replicated_can_become_leader];
-    res.is_leader = !is_readonly && res.can_become_leader;
-    res.is_readonly = is_readonly;
+    /// Every replica that can write assigns merges and mutations, unless it is forbidden by the setting.
+    /// A replica on read-only disks has a session with Keeper and follows the common set of parts, but it does not accept writes
+    /// and does not assign merges and mutations (see `isTableReadOnly`), so it is shown as read-only, and it cannot be a leader.
+    const bool is_static_storage = isStaticStorage();
+    res.can_become_leader = !is_static_storage && (*getSettings())[MergeTreeSetting::replicated_can_become_leader];
+    res.is_readonly = is_readonly || is_static_storage;
+    res.is_leader = !res.is_readonly && res.can_become_leader;
     res.is_session_expired = !zookeeper || zookeeper->expired();
     res.readonly_start_time = readonly_start_time.load(std::memory_order_relaxed);
 
