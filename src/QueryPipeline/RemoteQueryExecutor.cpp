@@ -79,6 +79,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_PACKET_FROM_SERVER;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
     extern const int SYSTEM_ERROR;
     extern const int UNKNOWN_TABLE;
     extern const int UNKNOWN_DATABASE;
@@ -1127,7 +1128,19 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
         case Protocol::Server::Extremes:
             extremes = std::move(packet.block);
             if (!extremes.empty())
+            {
+                /// Extremes are two rows: the minimums and the maximums. Everything that takes them further
+                /// (an output format, or a client of this server with its own output format) relies on it,
+                /// so a block with another number of rows must not get past this point.
+                if (extremes.rows() != 2)
+                    throw Exception(
+                        ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                        "Received extremes with {} rows instead of 2 from one of the following replicas: {}",
+                        extremes.rows(),
+                        connections->dumpAddresses());
+
                 extremes = adaptBlock(std::move(extremes));
+            }
             break;
 
         case Protocol::Server::Log:
