@@ -28,6 +28,12 @@ namespace
 {
 
 constexpr UInt32 NO_SLOT = std::numeric_limits<UInt32>::max();
+constexpr size_t MAX_SLOT_TABLE_SIZE = 1 << 18;
+
+size_t numKeys(size_t ngram_size)
+{
+    return 1ULL << (6 * ngram_size);
+}
 
 /// 1-10 for digits, 11-36 for ASCII letters ignoring case, 37-63 for all other bytes.
 UInt32 foldByte(char c)
@@ -39,92 +45,101 @@ UInt32 foldByte(char c)
     return 37 + static_cast<UInt8>(c) % 27;
 }
 
-template <size_t ngram_size>
-UInt32 ngramKey(const char * data)
+/// Calls `callback` with the key of each n-gram of `text` until it returns false.
+template <typename Callback>
+void forEachNgramKey(std::string_view text, size_t ngram_size, Callback && callback)
 {
+    const auto mask = static_cast<UInt32>(numKeys(ngram_size) - 1);
     UInt32 key = 0;
-    for (size_t i = 0; i < ngram_size; ++i)
-        key = (key << 6) | foldByte(data[i]);
-    return key;
+    for (size_t pos = 0; pos < text.size(); ++pos)
+    {
+        key = ((key << 6) | foldByte(text[pos])) & mask;
+        if (pos + 1 >= ngram_size && !callback(key))
+            return;
+    }
 }
 
 }
 
-template <size_t ngram_size>
-TextIndexNgramFilter<ngram_size>::Builder::Builder()
+TextIndexNgramFilter::Builder::Builder(size_t ngram_size_)
+    : ngram_size(ngram_size_)
 {
-    if constexpr (HAS_SLOT_TABLE)
-        slot_of_key.assign(NUM_KEYS, NO_SLOT);
+    if (ngram_size < MIN_NGRAM_SIZE || ngram_size > MAX_NGRAM_SIZE)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index n-gram filter supports n-grams of {} to {} bytes, but got {}",
+            MIN_NGRAM_SIZE, MAX_NGRAM_SIZE, ngram_size);
+
+    if (numKeys(ngram_size) <= MAX_SLOT_TABLE_SIZE)
+        slot_table.assign(numKeys(ngram_size), NO_SLOT);
 }
 
-template <size_t ngram_size>
-UInt32 & TextIndexNgramFilter<ngram_size>::Builder::slotOf(UInt32 key)
+UInt32 & TextIndexNgramFilter::Builder::slotOf(UInt32 key)
 {
-    if constexpr (HAS_SLOT_TABLE)
-        return slot_of_key[key];
-    else
-        return slot_of_key.try_emplace(key, NO_SLOT).first->second;
+    if (!slot_table.empty())
+        return slot_table[key];
+    return slot_map.try_emplace(key, NO_SLOT).first->second;
 }
 
-template <size_t ngram_size>
-void TextIndexNgramFilter<ngram_size>::Builder::addToken(size_t block, std::string_view token)
+void TextIndexNgramFilter::Builder::addKeyBlock(UInt32 key, UInt32 block)
+{
+    UInt32 & slot = slotOf(key);
+    if (slot == NO_SLOT)
+    {
+        slot = static_cast<UInt32>(key_of_slot.size());
+        key_of_slot.push_back(key);
+        blocks_of_slot.emplace_back();
+    }
+
+    auto & blocks = blocks_of_slot[slot];
+    const size_t word = block / 64;
+    if (!blocks.bits.empty())
+    {
+        if (blocks.bits.size() <= word)
+            blocks.bits.resize(word + 1, 0);
+        blocks.bits[word] |= 1ULL << (block % 64);
+        return;
+    }
+
+    auto & numbers = blocks.numbers;
+    chassert(numbers.empty() || numbers.back() <= block);
+    if (!numbers.empty() && numbers.back() == block)
+        return;
+
+    numbers.push_back(block);
+    if (numbers.size() * sizeof(UInt32) > (word + 1) * sizeof(UInt64))
+    {
+        blocks.bits.resize(word + 1, 0);
+        for (UInt32 number : numbers)
+            blocks.bits[number / 64] |= 1ULL << (number % 64);
+        std::vector<UInt32>().swap(numbers);
+    }
+}
+
+void TextIndexNgramFilter::Builder::addToken(size_t block, std::string_view token)
 {
     if (block > std::numeric_limits<UInt32>::max())
         throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Text index n-gram filter supports at most {} dictionary blocks", std::numeric_limits<UInt32>::max());
 
     const auto block_number = static_cast<UInt32>(block);
-    for (size_t pos = 0; pos + ngram_size <= token.size(); ++pos)
+    forEachNgramKey(token, ngram_size, [&](UInt32 key)
     {
-        const UInt32 key = ngramKey<ngram_size>(token.data() + pos);
-        UInt32 & slot = slotOf(key);
-        if (slot == NO_SLOT)
-        {
-            slot = static_cast<UInt32>(key_of_slot.size());
-            key_of_slot.push_back(key);
-            blocks_of_slot.emplace_back();
-        }
-
-        auto & blocks = blocks_of_slot[slot];
-        const size_t word = block_number / 64;
-        if (!blocks.bits.empty())
-        {
-            if (blocks.bits.size() <= word)
-                blocks.bits.resize(word + 1, 0);
-            blocks.bits[word] |= 1ULL << (block_number % 64);
-            continue;
-        }
-
-        auto & numbers = blocks.numbers;
-        chassert(numbers.empty() || numbers.back() <= block_number);
-        if (!numbers.empty() && numbers.back() == block_number)
-            continue;
-
-        numbers.push_back(block_number);
-        if (numbers.size() * sizeof(UInt32) > (word + 1) * sizeof(UInt64))
-        {
-            blocks.bits.resize(word + 1, 0);
-            for (UInt32 number : numbers)
-                blocks.bits[number / 64] |= 1ULL << (number % 64);
-            std::vector<UInt32>().swap(numbers);
-        }
-    }
+        addKeyBlock(key, block_number);
+        return true;
+    });
 }
 
-template <size_t ngram_size>
-void TextIndexNgramFilter<ngram_size>::Builder::addBlock(size_t block, const ColumnString & tokens)
+void TextIndexNgramFilter::Builder::addBlock(size_t block, const ColumnString & tokens)
 {
     for (size_t i = 0; i < tokens.size(); ++i)
         addToken(block, tokens.getDataAt(i));
 }
 
-template <size_t ngram_size>
-TextIndexNgramFilter<ngram_size> TextIndexNgramFilter<ngram_size>::Builder::build(size_t num_dictionary_blocks) &&
+TextIndexNgramFilter TextIndexNgramFilter::Builder::build(size_t num_dictionary_blocks) &&
 {
     std::vector<UInt32> slots(key_of_slot.size());
     std::iota(slots.begin(), slots.end(), 0);
     std::ranges::sort(slots, {}, [&](UInt32 slot) { return key_of_slot[slot]; });
 
-    TextIndexNgramFilter filter(num_dictionary_blocks);
+    TextIndexNgramFilter filter(ngram_size, num_dictionary_blocks);
     for (UInt32 slot : slots)
     {
         const auto & blocks = blocks_of_slot[slot];
@@ -139,21 +154,19 @@ TextIndexNgramFilter<ngram_size> TextIndexNgramFilter<ngram_size>::Builder::buil
     return filter;
 }
 
-template <size_t ngram_size>
-TextIndexNgramFilter<ngram_size>::TextIndexNgramFilter(size_t num_blocks_)
-    : num_blocks(num_blocks_)
+TextIndexNgramFilter::TextIndexNgramFilter(size_t ngram_size_, size_t num_blocks_)
+    : ngram_size(ngram_size_)
+    , num_blocks(num_blocks_)
     , num_words(num_blocks_ / 64 + (num_blocks_ % 64 != 0))
 {
 }
 
-template <size_t ngram_size>
-bool TextIndexNgramFilter<ngram_size>::isDense(size_t cardinality) const
+bool TextIndexNgramFilter::isDense(size_t cardinality) const
 {
     return cardinality * sizeof(UInt32) >= num_words * sizeof(UInt64);
 }
 
-template <size_t ngram_size>
-void TextIndexNgramFilter<ngram_size>::addKey(UInt32 key, const typename Builder::Blocks & blocks)
+void TextIndexNgramFilter::addKey(UInt32 key, const Builder::Blocks & blocks)
 {
     size_t cardinality = blocks.numbers.size();
     for (UInt64 bits : blocks.bits)
@@ -180,8 +193,7 @@ void TextIndexNgramFilter<ngram_size>::addKey(UInt32 key, const typename Builder
     entries.push_back(entry);
 }
 
-template <size_t ngram_size>
-void TextIndexNgramFilter<ngram_size>::intersect(const Entry & entry, std::vector<UInt64> & blocks, std::vector<UInt64> & scratch) const
+void TextIndexNgramFilter::intersect(const Entry & entry, std::vector<UInt64> & blocks, std::vector<UInt64> & scratch) const
 {
     if (isDense(entry.cardinality))
     {
@@ -199,8 +211,7 @@ void TextIndexNgramFilter<ngram_size>::intersect(const Entry & entry, std::vecto
     blocks.swap(scratch);
 }
 
-template <size_t ngram_size>
-std::vector<UInt64> TextIndexNgramFilter<ngram_size>::candidateBlocks(const std::vector<std::string_view> & literals) const
+std::vector<UInt64> TextIndexNgramFilter::candidateBlocks(const std::vector<std::string_view> & literals) const
 {
     std::vector<UInt64> result(num_words, 0);
     std::vector<UInt64> literal_blocks(num_words);
@@ -213,15 +224,14 @@ std::vector<UInt64> TextIndexNgramFilter<ngram_size>::candidateBlocks(const std:
             literal_blocks.back() = (1ULL << (num_blocks % 64)) - 1;
 
         bool may_match = true;
-        for (size_t pos = 0; may_match && pos + ngram_size <= literal.size(); ++pos)
+        forEachNgramKey(literal, ngram_size, [&](UInt32 key)
         {
-            const UInt32 key = ngramKey<ngram_size>(literal.data() + pos);
             const auto it = std::ranges::lower_bound(keys, key);
-            if (it == keys.end() || *it != key)
-                may_match = false;
-            else
+            may_match = it != keys.end() && *it == key;
+            if (may_match)
                 intersect(entries[it - keys.begin()], literal_blocks, scratch);
-        }
+            return may_match;
+        });
 
         if (may_match)
         {
@@ -233,16 +243,14 @@ std::vector<UInt64> TextIndexNgramFilter<ngram_size>::candidateBlocks(const std:
     return result;
 }
 
-template <size_t ngram_size>
-size_t TextIndexNgramFilter<ngram_size>::memoryUsageBytes() const
+size_t TextIndexNgramFilter::memoryUsageBytes() const
 {
     return keys.capacity() * sizeof(UInt32) + entries.capacity() * sizeof(Entry) + dense_blocks.capacity() * sizeof(UInt64)
         + sparse_blocks.capacity() * sizeof(UInt32);
 }
 
 /// Per n-gram in key order: the key delta, the number of blocks, then the bitset words or the block deltas, as `isDense` decides.
-template <size_t ngram_size>
-void TextIndexNgramFilter<ngram_size>::serialize(WriteBuffer & ostr) const
+void TextIndexNgramFilter::serialize(WriteBuffer & ostr) const
 {
     writeVarUInt(keys.size(), ostr);
 
@@ -272,28 +280,29 @@ void TextIndexNgramFilter<ngram_size>::serialize(WriteBuffer & ostr) const
     }
 }
 
-template <size_t ngram_size>
-TextIndexNgramFilter<ngram_size> TextIndexNgramFilter<ngram_size>::deserialize(ReadBuffer & istr, size_t num_blocks)
+TextIndexNgramFilter TextIndexNgramFilter::deserialize(ReadBuffer & istr, size_t ngram_size, size_t num_blocks)
 {
+    if (ngram_size < MIN_NGRAM_SIZE || ngram_size > MAX_NGRAM_SIZE)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Text index n-gram filter has n-grams of {} bytes, but supports {} to {}",
+            ngram_size, MIN_NGRAM_SIZE, MAX_NGRAM_SIZE);
+
     if (num_blocks > std::numeric_limits<UInt32>::max())
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Text index n-gram filter cannot cover a dictionary with {} blocks", num_blocks);
 
-    TextIndexNgramFilter filter(num_blocks);
+    TextIndexNgramFilter filter(ngram_size, num_blocks);
+    const size_t max_keys = numKeys(ngram_size);
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, istr);
-    if (num_keys > NUM_KEYS)
-        throw Exception(ErrorCodes::CORRUPTED_DATA, "Text index n-gram filter has {} n-grams, but at most {} exist", num_keys, NUM_KEYS);
-
-    filter.keys.reserve(num_keys);
-    filter.entries.reserve(num_keys);
+    if (num_keys > max_keys)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Text index n-gram filter has {} n-grams, but at most {} exist", num_keys, max_keys);
 
     UInt64 key = 0;
     for (size_t i = 0; i < num_keys; ++i)
     {
         UInt64 key_delta = 0;
         readVarUInt(key_delta, istr);
-        if (key_delta == 0 || key_delta >= NUM_KEYS - key)
+        if (key_delta == 0 || key_delta >= max_keys - key)
             throw Exception(ErrorCodes::CORRUPTED_DATA, "Text index n-gram filter has an invalid n-gram {} after n-gram {}", key_delta, key);
         key += key_delta;
 
@@ -344,7 +353,5 @@ TextIndexNgramFilter<ngram_size> TextIndexNgramFilter<ngram_size>::deserialize(R
 
     return filter;
 }
-
-template class TextIndexNgramFilter<3>;
 
 }
