@@ -12,6 +12,7 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/ExpressionActions.h>
@@ -45,7 +46,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageValues.h>
 #include <Storages/checkAndGetLiteralArgument.h>
-#include <Storages/hasSameTypesOfCommonColumns.h>
+#include <Storages/getColumnToReadInsteadOfSubcolumn.h>
 #include <Storages/removeGroupingFunctionSpecializations.h>
 #include <Storages/IStorage.h>
 #include <Storages/VirtualColumnsDescription.h>
@@ -395,7 +396,11 @@ void StorageBuffer::read(
             return get_column(destination_snapshot, destination_columns, column_name);
         };
 
-        const bool dst_has_same_structure = std::all_of(column_names.begin(), column_names.end(), [&](const String & column_name)
+        /// the destination does not have a subcolumn of a column that has another type there
+        const auto destination_column_names
+            = getColumnsToReadInsteadOfSubcolumns(column_names, *destination_snapshot, metadata_snapshot->getColumns());
+
+        const bool dst_has_same_structure = std::ranges::all_of(destination_column_names, [&](const String & column_name)
         {
             auto dest_column = get_destination_column(column_name);
             if (!dest_column)
@@ -408,7 +413,7 @@ void StorageBuffer::read(
         {
             /// The destination table has the same structure of the requested columns and we can simply read blocks from there.
             destination->read(
-                query_plan, column_names, destination_snapshot, query_info,
+                query_plan, destination_column_names, destination_snapshot, query_info,
                 local_context, processed_stage, max_block_size, num_streams);
         }
         else
@@ -417,7 +422,7 @@ void StorageBuffer::read(
             Block header = metadata_snapshot->getSampleBlock();
 
             /// Dynamic subcolumns are not present in the sample block of the table - add the requested ones explicitly.
-            for (const String & column_name : column_names)
+            for (const String & column_name : destination_column_names)
             {
                 if (header.has(column_name))
                     continue;
@@ -425,9 +430,9 @@ void StorageBuffer::read(
                     header.insert(ColumnWithTypeAndName(our_column->type, column_name));
             }
 
-            Names columns_intersection = column_names;
+            Names columns_intersection = destination_column_names;
             Block header_after_adding_defaults = header;
-            for (const String & column_name : column_names)
+            for (const String & column_name : destination_column_names)
             {
                 auto dest_column = get_destination_column(column_name);
                 if (!dest_column)
@@ -459,6 +464,11 @@ void StorageBuffer::read(
                         header.getColumnsWithTypeAndName(),
                         ActionsDAG::MatchColumnsMode::Name,
                         local_context);
+
+                    /// a filter can use a subcolumn of a converted column
+                    if (destination_column_names != column_names)
+                        converting_dag = ActionsDAG::merge(
+                            std::move(converting_dag), createSubcolumnsExtractionActions(header, column_names, local_context));
                 }
 
                 /// The prefix converts the whole sample block, but the filter runs inside the
@@ -595,6 +605,14 @@ void StorageBuffer::read(
 
                     converting->setStepDescription("Convert destination table columns to Buffer table structure");
                     query_plan.addStep(std::move(converting));
+
+                    if (destination_column_names != column_names)
+                    {
+                        auto extracting_actions = createSubcolumnsExtractionActions(*query_plan.getCurrentHeader(), column_names, local_context);
+                        auto extracting = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(extracting_actions));
+                        extracting->setStepDescription("Extract subcolumns of converted columns");
+                        query_plan.addStep(std::move(extracting));
+                    }
                 }
             }
         }
@@ -1157,40 +1175,24 @@ bool StorageBuffer::canMoveConditionsToPrewhere() const
     return false;
 }
 
-/// read() passes the requested subcolumns to the destination. A column of another type there does not have them.
-bool StorageBuffer::canReadSubcolumnsFrom(const IStorage & destination) const
-{
-    auto metadata = getInMemoryMetadataPtr(getContext(), false);
-    auto destination_metadata = destination.getInMemoryMetadataPtr(getContext(), false);
-    return hasSameTypesOfCommonColumns(metadata->getColumns(), destination_metadata->getColumns());
-}
-
-bool StorageBuffer::supportsSubcolumns() const
-{
-    /// the destination must be able to read them (StripeLog can not)
-    if (auto destination = getDestinationTable())
-        return destination->supportsSubcolumns() && canReadSubcolumnsFrom(*destination);
-    return true;
-}
-
 bool StorageBuffer::supportsOptimizationToSubcolumns() const
 {
     if (auto destination = getDestinationTable())
-        return destination->supportsOptimizationToSubcolumns() && canReadSubcolumnsFrom(*destination);
+        return destination->supportsOptimizationToSubcolumns();
     return false;
 }
 
 bool StorageBuffer::supportsOptimizationToTupleElementSubcolumns() const
 {
     if (auto destination = getDestinationTable())
-        return destination->supportsOptimizationToTupleElementSubcolumns() && canReadSubcolumnsFrom(*destination);
+        return destination->supportsOptimizationToTupleElementSubcolumns();
     return false;
 }
 
 bool StorageBuffer::hasBucketedMapSerialization() const
 {
     if (auto destination = getDestinationTable())
-        return destination->hasBucketedMapSerialization() && canReadSubcolumnsFrom(*destination);
+        return destination->hasBucketedMapSerialization();
     return false;
 }
 

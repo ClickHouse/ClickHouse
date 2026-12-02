@@ -94,7 +94,13 @@ public:
 
     bool supportsParallelInsert() const override { return true; }
 
-    bool supportsSubcolumns() const override;
+    bool supportsSubcolumns() const override
+    {
+        /// read() passes the requested subcolumns to the destination, so it must be able to read them (StripeLog can not).
+        if (auto destination = getDestinationTable())
+            return destination->supportsSubcolumns();
+        return true;
+    }
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
 
@@ -138,7 +144,6 @@ public:
     bool supportsOptimizationToSubcolumns() const override;
     bool supportsOptimizationToTupleElementSubcolumns() const override;
     bool hasBucketedMapSerialization() const override;
-    bool canReadSubcolumnsFrom(const IStorage & destination) const;
     bool supportsFinal() const override { return true; }
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;

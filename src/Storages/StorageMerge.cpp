@@ -102,6 +102,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/checkAndGetLiteralArgument.h>
+#include <Storages/getColumnToReadInsteadOfSubcolumn.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/assert_cast.h>
@@ -557,33 +558,6 @@ std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
 
 namespace
 {
-
-/// The column a child table should be read through to serve `column_name`, a name the child cannot
-/// resolve on its own. A subcolumn of a column whose type differs between the child and the `Merge`
-/// table exists only in the `Merge` type: `Merge` derives `seed Variant(String, UInt8)` from children
-/// declaring `seed Nullable(String)` and `seed Nullable(UInt8)`, and neither of them has `seed.UInt8`.
-/// Reading the whole column instead lets `convertAndFilterSourceStream` extract the subcolumn after
-/// the cast to the `Merge` type. Dropping the name, as a name no child declares at all is dropped,
-/// would leave it to `addMissingDefaults`, which fills every row with the subcolumn's default value -
-/// wrong results rather than an error. `optimize_functions_to_subcolumns` reaches this on its own by
-/// rewriting `variantElement(seed, 'UInt8')` into `seed.UInt8`.
-std::optional<String> getColumnToReadInsteadOfSubcolumn(
-    const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
-{
-    /// A column of that exact name wins over any subcolumn of the same name - `Merge` resolves the
-    /// name that way itself - so such a name is genuinely missing from the child and gets a default.
-    if (merge_columns.has(column_name))
-        return {};
-
-    for (auto [name_in_storage, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
-    {
-        auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::All, String(name_in_storage));
-        if (merge_column && merge_column->type->tryGetSubcolumnType(subcolumn_name) && child_columns.has(String(name_in_storage)))
-            return String(name_in_storage);
-    }
-
-    return {};
-}
 
 /// The name a child table reads to serve `column_name`: the name itself if the child declares it as a column or a
 /// subcolumn, otherwise the whole column it is derived from after the conversion to the `Merge` type (see

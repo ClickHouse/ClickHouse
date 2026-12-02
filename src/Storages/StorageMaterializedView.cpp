@@ -30,6 +30,7 @@
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/TemporaryReplaceTableName.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/getTableExpressions.h>
 #include <Interpreters/executeQuery.h>
@@ -38,7 +39,7 @@
 #include <Storages/StorageBuffer.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
-#include <Storages/hasSameTypesOfCommonColumns.h>
+#include <Storages/getColumnToReadInsteadOfSubcolumn.h>
 #include <Storages/StorageMemory.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageSet.h>
@@ -592,6 +593,9 @@ void StorageMaterializedView::readImpl(
     auto target_metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
     auto target_storage_snapshot = storage->getStorageSnapshot(target_metadata_snapshot, context);
 
+    /// the target table does not have a subcolumn of a column that has another type there
+    const auto target_column_names = getColumnsToReadInsteadOfSubcolumns(column_names, *target_storage_snapshot, view_metadata->getColumns());
+
     /// Reading a view column requires `SELECT` on the source-table column with the same name. A subcolumn
     /// read (e.g. `t.a`) must require exactly what reading its parent `t` requires, so normalize against the
     /// view's own schema (the one the names were resolved against), not the target table's, which can diverge.
@@ -608,7 +612,7 @@ void StorageMaterializedView::readImpl(
     /// columns of the target table.
     if (!has_inner_table && !storage_id.empty() && view_metadata->sql_security_type)
         context->checkAccess(
-            AccessType::SELECT, storage_id, target_storage_snapshot->getColumnNamesForSelectAccessCheck(column_names, context, storage_id));
+            AccessType::SELECT, storage_id, target_storage_snapshot->getColumnNamesForSelectAccessCheck(target_column_names, context, storage_id));
 
     auto src_table_query_info = query_info;
     src_table_query_info.initial_storage_snapshot = storage_snapshot;
@@ -619,20 +623,20 @@ void StorageMaterializedView::readImpl(
     {
         auto read_query = make_intrusive<ASTSelectQuery>();
         auto select_list = make_intrusive<ASTExpressionList>();
-        for (const auto & name : column_names)
+        for (const auto & name : target_column_names)
             select_list->children.push_back(make_intrusive<ASTIdentifier>(name));
         read_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list));
         read_query->replaceDatabaseAndTable(storage_id);
         local_context->getQueryContext()->addSQLSecurityOverriddenBody(getStorageID(), context, read_query);
         /// `storage->read` below bypasses the planner, which records what a read accesses.
-        context->getQueryContext()->addQueryAccessInfo(storage_id, column_names);
+        context->getQueryContext()->addQueryAccessInfo(storage_id, target_column_names);
     }
 
-    storage->read(query_plan, column_names, target_storage_snapshot, src_table_query_info, context, processed_stage, max_block_size, num_streams);
+    storage->read(query_plan, target_column_names, target_storage_snapshot, src_table_query_info, context, processed_stage, max_block_size, num_streams);
 
     if (query_plan.isInitialized())
     {
-        auto mv_header = *getHeaderForProcessingStage(column_names, storage_snapshot, query_info, context, processed_stage);
+        auto mv_header = *getHeaderForProcessingStage(target_column_names, storage_snapshot, query_info, context, processed_stage);
         auto target_header = *query_plan.getCurrentHeader();
 
         /// No need to convert columns that does not exist in MV
@@ -659,6 +663,14 @@ void StorageMaterializedView::readImpl(
             auto converting_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(converting_actions));
             converting_step->setStepDescription("Convert target table structure to MaterializedView structure");
             query_plan.addStep(std::move(converting_step));
+        }
+
+        if (target_column_names != column_names)
+        {
+            auto extracting_actions = createSubcolumnsExtractionActions(*query_plan.getCurrentHeader(), column_names, context);
+            auto extracting_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(extracting_actions));
+            extracting_step->setStepDescription("Extract subcolumns of converted columns");
+            query_plan.addStep(std::move(extracting_step));
         }
 
         query_plan.addStorageHolder(storage);
@@ -1539,16 +1551,6 @@ std::optional<NameSet> StorageMaterializedView::supportedPrewhereColumns() const
         std::erase_if(supported_columns, [&](const auto & name) { return !target_supported_columns->contains(name); });
 
     return supported_columns;
-}
-
-/// read() passes the requested subcolumns to the target table. A column of another type there does not have them.
-bool StorageMaterializedView::canReadSubcolumnsFromTarget() const
-{
-    if (has_inner_table)
-        return true;
-    auto metadata = IStorage::getInMemoryMetadataPtr(getContext(), false);
-    auto target_metadata = getTargetTable()->getInMemoryMetadataPtr(getContext(), false);
-    return hasSameTypesOfCommonColumns(metadata->getColumns(), target_metadata->getColumns());
 }
 
 bool StorageMaterializedView::supportedPrewhereColumnsIncludeSubcolumns() const
