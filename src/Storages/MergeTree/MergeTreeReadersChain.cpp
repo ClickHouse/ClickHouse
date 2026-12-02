@@ -703,6 +703,9 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     /// If some columns absent in part, then evaluate default values
     std::vector<size_t> positions_filled_by_defaults;
 
+    /// The columns the pass below evaluated from values of the previous steps before patches, see `ReadResult::values_before_patches`.
+    NameSet columns_evaluated_before_patches;
+
     if (!result.columns_filled_by_defaults.empty())
     {
         for (size_t pos = 0; pos < read_columns.size(); ++pos)
@@ -721,7 +724,8 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
                 positions_filled_by_defaults.push_back(pos);
         }
 
-        evaluateMissingDefaults(range_reader, result, previous_header, read_columns, mayReevaluateDefaultsAfterPatches());
+        evaluateMissingDefaults(
+            range_reader, result, previous_header, read_columns, mayReevaluateDefaultsAfterPatches(), &columns_evaluated_before_patches);
     }
 
     /// The patches applied below are tracked for these columns row by row, if a patch may change what their `DEFAULT` reads.
@@ -732,7 +736,42 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
             result.columns_filled_by_defaults.insert(result_header.getByPosition(pos).name);
     }
 
+    /// The values the pass above gave, for the later steps that evaluate a `DEFAULT` reading one of these columns
+    /// for the first time, see `ReadResult::values_before_patches`. Only the ones the patches or the evaluation
+    /// below change are kept.
+    std::vector<std::pair<size_t, ColumnPtr>> values_before_patches;
+    if (may_reevaluate_defaults && &range_reader < &range_readers[last_reader_evaluating_defaults])
+    {
+        for (size_t pos : positions_filled_by_defaults)
+        {
+            if (read_columns[pos] && !result.values_before_patches.has(result_header.getByPosition(pos).name))
+                values_before_patches.emplace_back(pos, read_columns[pos]);
+        }
+    }
+
     auto columns_patched_after_defaults = apply_patches(ColumnForPatch::Order::AfterEvaluatingDefaults);
+
+    if (may_reevaluate_defaults)
+        reevaluateDefaultsOfStep(range_reader, result, previous_header, read_columns, positions_filled_by_defaults, columns_patched_after_defaults, columns_evaluated_before_patches);
+
+    for (const auto & [pos, column] : values_before_patches)
+    {
+        const auto & column_in_header = result_header.getByPosition(pos);
+        if (read_columns[pos] != column && !result.values_before_patches.has(column_in_header.name))
+            result.values_before_patches.insert({column, column_in_header.type, column_in_header.name});
+    }
+}
+
+void MergeTreeReadersChain::reevaluateDefaultsOfStep(
+    MergeTreeRangeReader & range_reader,
+    ReadResult & result,
+    const Block & previous_header,
+    Columns & read_columns,
+    const std::vector<size_t> & positions_filled_by_defaults,
+    const NameSet & columns_patched_after_defaults,
+    const NameSet & columns_evaluated_before_patches) const
+{
+    const auto & result_header = range_reader.getReadSampleBlock();
 
     /** A column the part does not store comes into existence only in the pass above, so a patch for it
       * can be applied only after that pass, and a `DEFAULT` column whose expression reads such a column
@@ -753,13 +792,18 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
       * mutation this step applies on the fly) is not among them. Such a column keeps its default for
       * now and stays in `columns_filled_by_defaults`; `applyPatchesAfterReader` applies the patch at the
       * step boundary and evaluates the dependents again from the patched value.
+      *
+      * `columns_evaluated_before_patches` holds the columns that the first pass evaluated from values of the previous
+      * steps before patches (see `ReadResult::values_before_patches`): they are evaluated again from the patched values.
       */
-    if (!may_reevaluate_defaults)
-        return;
-
     auto * reader = range_reader.getReader();
 
     auto columns_to_reevaluate = reader->getDefaultsDependingOn(result.columns_filled_by_defaults, columns_patched_after_defaults);
+    for (const auto & name : columns_evaluated_before_patches)
+    {
+        if (result.columns_filled_by_defaults.contains(name))
+            columns_to_reevaluate.insert(name);
+    }
     if (columns_to_reevaluate.empty())
         return;
 
@@ -1238,7 +1282,7 @@ void MergeTreeReadersChain::completeDefaultIntermediates(
 
 void MergeTreeReadersChain::forgetColumnsOverwrittenByStep(ReadResult & result, const MergeTreeRangeReader & range_reader)
 {
-    if (result.columns_filled_by_defaults.empty() && result.default_intermediates.empty())
+    if (result.columns_filled_by_defaults.empty() && result.default_intermediates.empty() && result.values_before_patches.empty())
         return;
 
     const auto * prewhere_info = range_reader.getPrewhereInfo();
@@ -1253,6 +1297,8 @@ void MergeTreeReadersChain::forgetColumnsOverwrittenByStep(ReadResult & result, 
         if (output->type != ActionsDAG::ActionType::INPUT)
         {
             recomputed_columns.insert(output->result_name);
+            if (result.values_before_patches.has(output->result_name))
+                result.values_before_patches.erase(output->result_name);
             result.columns_filled_by_defaults.erase(output->result_name);
             if (result.rows_filled_by_defaults.has(output->result_name))
                 result.rows_filled_by_defaults.erase(output->result_name);
@@ -1344,7 +1390,8 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
     ReadResult & result,
     const Block & previous_header,
     Columns & columns,
-    bool keep_intermediates) const
+    bool keep_intermediates,
+    NameSet * columns_evaluated_before_patches) const
 {
     chassert(range_reader.getReader()->mayEvaluateMissingDefaults());
 
@@ -1378,9 +1425,71 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
         completeDefaultIntermediates(*range_reader.getReader(), result, additional_columns, missing_columns);
     }
 
+    Block * intermediates = keep_intermediates ? &result.default_intermediates : nullptr;
+
+    /// A column of the previous steps that a patch or an evaluation after patches changed is read with the value its
+    /// `DEFAULT` gave before the patches, as if it was evaluated here, before the patches, together with the columns
+    /// reading it, see `ReadResult::values_before_patches`. The caller evaluates the columns that read such a value
+    /// again from the patched one, in their rows that still hold their `DEFAULT`.
+    /// The kept intermediates were evaluated after the patches (the ones evaluated before them and depending on a patched
+    /// column are not kept), and are read as they are: so a column reading the patched value only through them, e.g.
+    /// `y DEFAULT b` with the kept `b DEFAULT a + rand64()` evaluated again after a patch to `a` for `z DEFAULT b` read by
+    /// `PREWHERE`, gets the value `z` got and is not evaluated again.
+    NameSet read_before_patches;
+    NameSet kept_intermediates;
+    Block new_intermediates;
+    if (!result.values_before_patches.empty())
+    {
+        for (const auto & col : result.values_before_patches)
+        {
+            if (auto * column = additional_columns.findByName(col.name))
+            {
+                column->column = col.column;
+                read_before_patches.insert(col.name);
+            }
+        }
+
+        if (!read_before_patches.empty())
+        {
+            for (const auto & col : result.default_intermediates)
+            {
+                if (additional_columns.has(col.name) && !read_before_patches.contains(col.name)
+                    && (previous_header.empty() || !previous_header.has(col.name)) && !result.additional_columns.has(col.name))
+                    kept_intermediates.insert(col.name);
+            }
+
+            if (intermediates)
+            {
+                new_intermediates = result.default_intermediates;
+                intermediates = &new_intermediates;
+            }
+        }
+    }
+
     addDummyColumnWithRowCount(additional_columns, result.num_rows);
-    range_reader.getReader()->evaluateMissingDefaults(
-        additional_columns, columns, keep_intermediates ? &result.default_intermediates : nullptr);
+    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, intermediates);
+
+    if (read_before_patches.empty())
+        return;
+
+    /// The columns evaluated here, and the missing ones they were evaluated through, that read a value before patches.
+    NameSet evaluated = kept_intermediates;
+    for (const auto & col : new_intermediates)
+        evaluated.insert(col.name);
+    for (const auto & column : range_reader.getReader()->getOriginalRequestedColumns())
+        evaluated.insert(column.name);
+
+    auto evaluated_before_patches = range_reader.getReader()->getDefaultsDependingOn(evaluated, read_before_patches, kept_intermediates);
+
+    /// The intermediates evaluated before the patches are not kept: the next evaluations read them after the patches.
+    for (const auto & col : new_intermediates)
+    {
+        if (!result.default_intermediates.has(col.name) && !evaluated_before_patches.contains(col.name))
+            result.default_intermediates.insert(col);
+    }
+
+    if (columns_evaluated_before_patches)
+        *columns_evaluated_before_patches = std::move(evaluated_before_patches);
 }
 
 bool MergeTreeReadersChain::mayReevaluateDefaultsAfterPatches() const
@@ -1706,6 +1815,24 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
     using enum ColumnForPatch::Order;
     std::set<ColumnForPatch::Order> suitable_orders = {AfterConversions, AfterEvaluatingDefaults};
 
+    /// The values the `DEFAULT` columns hold before the patches, for the later steps that evaluate a `DEFAULT` reading
+    /// one of them for the first time, see `ReadResult::values_before_patches`. Only the ones changed below are kept.
+    Block values_before_patches;
+    if (reader_index < last_reader_evaluating_defaults && !result.columns_filled_by_defaults.empty())
+    {
+        auto add_value_before_patches = [&](const ColumnWithTypeAndName & column)
+        {
+            if (column.column && result.columns_filled_by_defaults.contains(column.name)
+                && !result.values_before_patches.has(column.name) && !values_before_patches.has(column.name))
+                values_before_patches.insert(column);
+        };
+
+        for (const auto & column : result_header.cloneWithColumns(result.columns))
+            add_value_before_patches(column);
+        for (const auto & column : result.additional_columns)
+            add_value_before_patches(column);
+    }
+
     Block patched_rows;
     auto patched_columns = applyPatches(
         result_header,
@@ -1754,6 +1881,20 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
     /// The steps up to this one evaluated their `DEFAULT` columns before these patches were
     /// applied, so a `DEFAULT` that reads a column patched here was computed from a stale value.
     reevaluateDefaultsAfterPatches(result, reader_index, patched_columns);
+
+    if (!values_before_patches.empty())
+    {
+        auto current = result_header.cloneWithColumns(result.columns);
+        for (const auto & column : values_before_patches)
+        {
+            const auto * now = current.findByName(column.name);
+            if (!now)
+                now = result.additional_columns.findByName(column.name);
+
+            if (now && now->column != column.column)
+                result.values_before_patches.insert(column);
+        }
+    }
 }
 
 NameSet MergeTreeReadersChain::applyPatches(
@@ -1823,48 +1964,67 @@ NameSet MergeTreeReadersChain::applyPatches(
     /// columns are the ones in which a row was actually updated, not the ones a patch covers.
     /// The versions of a column grow in the rows a patch overwrites. A column without versions yet gets
     /// them filled with `source_data_version` when a patch is applied to it.
-    std::vector<std::pair<String, std::optional<IColumn::Versions>>> versions_before;
-    for (const auto & column : result_block)
+    /// A patch of the legacy formats is applied to every column it updates whenever it is applied to one of them:
+    /// a patch updating a stored `a` and a missing `p` is applied once more for `p` after the defaults are evaluated,
+    /// and the versions skip the second write to `a`. Such a column is not patched here. Keep the versions columns
+    /// as they were before (the patches unshare them before writing, so these stay intact) to tell it.
+    /// The patched columns matter only when a `DEFAULT` may be evaluated again, see `mayReevaluateDefaultsAfterPatches`.
+    const bool check_patched_columns = mayReevaluateDefaultsAfterPatches();
+    std::unordered_map<String, ColumnPtr> versions_before;
+    if (check_patched_columns)
     {
-        if (!column.column || !columns_to_track.contains(column.name))
-            continue;
-
-        auto version_name = getDataVersionColumnName(column.name);
-        if (versions_block.has(version_name))
-        {
-            const auto & versions = getColumnUInt64Data(versions_block, version_name);
-            versions_before.emplace_back(column.name, IColumn::Versions(versions.begin(), versions.end()));
-        }
-        else
-        {
-            versions_before.emplace_back(column.name, std::nullopt);
-        }
+        for (const auto & column : versions_block)
+            versions_before.emplace(column.name, column.column);
     }
 
     applyPatchesToBlock(result_block, versions_block, additional_columns, patch_read_results, source_data_version, &patched_columns);
 
-    for (const auto & [name, before] : versions_before)
+    for (auto it = patched_columns.begin(); check_patched_columns && it != patched_columns.end();)
     {
+        const auto & name = *it;
         auto version_name = getDataVersionColumnName(name);
-        if (!patched_columns.contains(name) || !versions_block.has(version_name))
+        if (!versions_block.has(version_name))
+        {
+            ++it;
             continue;
+        }
 
-        const auto & after = getColumnUInt64Data(versions_block, version_name);
-        auto mask = ColumnUInt8::create(after.size(), static_cast<UInt8>(0));
-        auto & mask_data = mask->getData();
+        const PaddedPODArray<UInt64> * before = nullptr;
+        if (auto before_it = versions_before.find(version_name); before_it != versions_before.end())
+            before = &assert_cast<const ColumnUInt64 &>(*before_it->second).getData();
+
+        const auto & after = getColumnUInt64Data(std::as_const(versions_block), version_name);
+        chassert(!before || before->size() == after.size());
+
+        MutableColumnPtr mask;
+        PaddedPODArray<UInt8> * mask_data = nullptr;
+        if (columns_to_track.contains(name))
+        {
+            mask = ColumnUInt8::create(after.size(), static_cast<UInt8>(0));
+            mask_data = &assert_cast<ColumnUInt8 &>(*mask).getData();
+        }
 
         bool has_patched_rows = false;
         for (size_t row = 0; row < after.size(); ++row)
         {
             if (after[row] != (before ? (*before)[row] : source_data_version))
             {
-                mask_data[row] = 1;
                 has_patched_rows = true;
+                if (!mask_data)
+                    break;
+                (*mask_data)[row] = 1;
             }
         }
 
-        if (has_patched_rows)
+        if (!has_patched_rows)
+        {
+            it = patched_columns.erase(it);
+            continue;
+        }
+
+        if (mask)
             patched_rows.insert({std::move(mask), std::make_shared<DataTypeUInt8>(), name});
+        ++it;
     }
 
     result_columns = result_block.getColumns();

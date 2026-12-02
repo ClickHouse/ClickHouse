@@ -68,12 +68,27 @@ private:
     /// The columns of `result.default_intermediates` are read as they are; the ones that hold a value only in some rows
     /// are evaluated in the other rows first, if they are read. With `keep_intermediates`, the missing
     /// columns evaluated here are added to it, so that the next evaluations give or read the same values.
+    /// The columns of `result.values_before_patches` are read with those values instead of the current ones, and the columns
+    /// evaluated from them are returned in `columns_evaluated_before_patches`.
     void evaluateMissingDefaults(
         MergeTreeRangeReader & range_reader,
         ReadResult & result,
         const Block & previous_header,
         Columns & columns,
-        bool keep_intermediates) const;
+        bool keep_intermediates,
+        NameSet * columns_evaluated_before_patches = nullptr) const;
+
+    /// Evaluates again, after the patches applied by the step `range_reader` once its defaults were evaluated, the `DEFAULT`
+    /// columns of the step that read a column patched there (`columns_patched_after_defaults`), and the ones the first
+    /// evaluation evaluated from values of the previous steps before patches (`columns_evaluated_before_patches`).
+    void reevaluateDefaultsOfStep(
+        MergeTreeRangeReader & range_reader,
+        ReadResult & result,
+        const Block & previous_header,
+        Columns & read_columns,
+        const std::vector<size_t> & positions_filled_by_defaults,
+        const NameSet & columns_patched_after_defaults,
+        const NameSet & columns_evaluated_before_patches) const;
 
     void executePrewhereActions(
         MergeTreeRangeReader & reader,

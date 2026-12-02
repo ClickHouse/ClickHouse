@@ -435,6 +435,7 @@ void MergeTreeRangeReader::ReadResult::clear()
     rows_filled_by_defaults.clear();
     default_intermediates.clear();
     default_intermediates_rows.clear();
+    values_before_patches.clear();
 }
 
 void MergeTreeRangeReader::ReadResult::shrink(Columns & old_columns, const NumRows & rows_per_granule_previous) const
@@ -514,6 +515,11 @@ void MergeTreeRangeReader::ReadResult::checkInternalConsistency() const
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Number of rows in the masks of the intermediate columns evaluated from their defaults {} is not equal to number of rows in result columns {}",
             default_intermediates_rows.rows(), num_rows);
+
+    if (!values_before_patches.empty() && values_before_patches.rows() != num_rows)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Number of rows in the values of columns before patches {} is not equal to number of rows in result columns {}",
+            values_before_patches.rows(), num_rows);
 
     for (const auto & column : columns)
     {
@@ -703,6 +709,7 @@ void MergeTreeRangeReader::ReadResult::applyFilter(const FilterWithCachedCount &
     filterBlock(rows_filled_by_defaults, filter);
     filterBlock(default_intermediates, filter);
     filterBlock(default_intermediates_rows, filter);
+    filterBlock(values_before_patches, filter);
 
     num_rows = filter.countBytesInFilter();
 
@@ -795,6 +802,7 @@ void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & cu
             shrink(rows_filled_by_defaults, rows_per_granule_previous);
             shrink(default_intermediates, rows_per_granule_previous);
             shrink(default_intermediates_rows, rows_per_granule_previous);
+            shrink(values_before_patches, rows_per_granule_previous);
 
             num_rows = total_rows_per_granule;
 

@@ -535,7 +535,7 @@ bool IMergeTreeReader::isSortingKeyColumn(const String & name) const
     return graph.sorting_key_columns.contains(graph.getNameInStorage(name));
 }
 
-NameSet IMergeTreeReader::getDefaultsDependingOn(const NameSet & candidates, const NameSet & changed_columns) const
+NameSet IMergeTreeReader::getDefaultsDependingOn(const NameSet & candidates, const NameSet & changed_columns, const NameSet & stop_at) const
 {
     NameSet result;
     if (candidates.empty() || changed_columns.empty())
@@ -551,6 +551,10 @@ NameSet IMergeTreeReader::getDefaultsDependingOn(const NameSet & candidates, con
     for (const auto & name : changed_columns)
         to_visit.push_back(graph.getNameInStorage(name));
 
+    NameSet stop_at_in_storage;
+    for (const auto & name : stop_at)
+        stop_at_in_storage.insert(graph.getNameInStorage(name));
+
     while (!to_visit.empty())
     {
         auto name = std::move(to_visit.back());
@@ -562,6 +566,9 @@ NameSet IMergeTreeReader::getDefaultsDependingOn(const NameSet & candidates, con
 
         for (const auto & reader_name : it->second)
         {
+            if (stop_at_in_storage.contains(reader_name))
+                continue;
+
             if (depending.insert(reader_name).second)
                 to_visit.push_back(reader_name);
         }

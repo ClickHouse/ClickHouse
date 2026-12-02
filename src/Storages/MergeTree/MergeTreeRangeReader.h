@@ -489,6 +489,16 @@ public:
         /// The other rows are evaluated when a column needs them. A column absent here holds a value in every row.
         Block default_intermediates_rows;
 
+        /// For a column of `columns_filled_by_defaults` in some rows of which a patch part wrote a value: its values
+        /// before the first such patch, i.e. the ones its `DEFAULT` gave. A later step that evaluates for the first time
+        /// a `DEFAULT` reading it, e.g. `z DEFAULT intDiv(100, a)` after `a` was read and patched by a `PREWHERE` step,
+        /// evaluates it from these values, as if both columns were evaluated in the same step before the patches.
+        /// The step then evaluates it again from the patched value in its rows that still hold its `DEFAULT`.
+        /// So a row whose `z` a patch overwrote never executes the expression on the patched `a`, and a sort-key column
+        /// keeps the value its `DEFAULT` gave before the patches, whichever step reads it.
+        /// A column leaves it when a chain step's action recomputes it.
+        Block values_before_patches;
+
         /// Track newly initiated granule ranges during startReadingChain. Does not contain the range started in previous read.
         /// Used to compute _part_offset and align continueReadingChain streams accordingly.
         RangesInfo started_ranges;

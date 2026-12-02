@@ -99,7 +99,8 @@ public:
     /// any other one again would change the value of a non-deterministic `DEFAULT` such as `rand()`.
     /// A column of the sorting key is never among them: the rows of the part are sorted by the value its
     /// `DEFAULT` gave, and ordered reads and merges rely on that order, so it keeps that value.
-    NameSet getDefaultsDependingOn(const NameSet & candidates, const NameSet & changed_columns) const;
+    /// The columns of `stop_at` are taken as they are: the columns reading `changed_columns` only through them are not returned.
+    NameSet getDefaultsDependingOn(const NameSet & candidates, const NameSet & changed_columns, const NameSet & stop_at = {}) const;
 
     /// Returns the columns read by the `DEFAULT` expressions of the columns the part does not store, by their names
     /// both as written and in storage. Unless a patch part may overwrite one of them, `getDefaultsDependingOn`
