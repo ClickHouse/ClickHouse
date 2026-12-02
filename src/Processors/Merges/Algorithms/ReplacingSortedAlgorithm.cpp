@@ -174,7 +174,6 @@ void ReplacingSortedAlgorithm::insertUniqueRows(const SortCursor & current, size
     const auto & chunk = sources[current->order].chunk;
     const size_t source_num = current->order;
     const size_t num_rows = chunk->getNumRows();
-    const auto * mask = chunk->row_filter_mask;
     const UInt8 * is_deleted = is_deleted_column_number == -1 ? nullptr
         : assert_cast<const ColumnUInt8 &>(*current->all_columns[is_deleted_column_number]).getData().data();
 
@@ -186,7 +185,7 @@ void ReplacingSortedAlgorithm::insertUniqueRows(const SortCursor & current, size
         selection = &assert_cast<ColumnUInt64 &>(*chunk->replace_final_selection).getData();
     }
 
-    if (!mask && !is_deleted)
+    if (!is_deleted)
     {
         if (out_row_sources_buf)
             for (size_t row = begin; row < end; ++row)
@@ -208,10 +207,10 @@ void ReplacingSortedAlgorithm::insertUniqueRows(const SortCursor & current, size
     size_t kept_begin = begin;
     for (size_t row = begin; row < end; ++row)
     {
-        if (is_deleted && is_deleted[row] > 1)
+        if (is_deleted[row] > 1)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Incorrect data: is_deleted = {} (must be 1 or 0).", toString(is_deleted[row]));
 
-        const bool skipped = (cleanup && is_deleted && is_deleted[row]) || (mask && !(*mask)[row]);
+        const bool skipped = cleanup && is_deleted[row];
         if (out_row_sources_buf)
             out_row_sources_buf->write(RowSourcePart(source_num, skipped).data);
 
