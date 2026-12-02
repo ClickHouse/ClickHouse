@@ -201,7 +201,7 @@ constexpr size_t THREAD_COMM_SIZE = THREAD_NAME_SIZE;
 
 /// Reads the OS-level name; false where it cannot be read.
 /// Into a buffer of the caller: getThreadName is called while an allocation is sampled, so it must not allocate.
-static bool readThreadComm(char (&comm)[THREAD_COMM_SIZE])
+static bool readThreadComm([[maybe_unused]] char (&comm)[THREAD_COMM_SIZE])
 {
 #if defined(OS_DARWIN)
     if (pthread_getname_np(pthread_self(), comm, THREAD_COMM_SIZE))
