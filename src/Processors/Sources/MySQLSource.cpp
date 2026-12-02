@@ -1,5 +1,4 @@
 #include <Common/VectorWithMemoryTracking.h>
-#include <Formats/FormatSettings.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include "config.h"
 
@@ -451,7 +450,7 @@ namespace
             case ValueType::vtDecimal256:
             {
                 ReadBuffer buffer(const_cast<char *>(value.data()), value.size(), 0);
-                data_type.getDefaultSerialization()->deserializeWholeText(column, buffer, getDefaultFormatSettings());
+                data_type.getDefaultSerialization()->deserializeWholeText(column, buffer, FormatSettings{});
                 read_bytes_size += column.sizeOfValueIfFixed();
                 break;
             }
