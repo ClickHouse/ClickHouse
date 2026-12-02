@@ -319,7 +319,7 @@ bool ReplicatedMergeTreeQueue::isIntersectingWithDropReplaceIntent(
 
 bool ReplicatedMergeTreeQueue::isMergeOfPatchPartsBlocked(const LogEntry & entry, String & out_reason, std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const
 {
-    if (entry.type != LogEntry::MERGE_PARTS || !storage.supportsLightweightUpdate())
+    if (entry.type != LogEntry::MERGE_PARTS || !storage.supportsPatchParts())
         return false;
 
     auto new_part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
@@ -350,7 +350,7 @@ bool ReplicatedMergeTreeQueue::isMergeOfPatchPartsBlocked(const LogEntry & entry
 
 bool ReplicatedMergeTreeQueue::isDropOfPatchPartBlocked(const LogEntry & entry, String & out_reason, std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const
 {
-    if (entry.type != LogEntry::DROP_PART || !storage.supportsLightweightUpdate())
+    if (entry.type != LogEntry::DROP_PART || !storage.supportsPatchParts())
         return false;
 
     auto dropped_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
@@ -384,7 +384,7 @@ bool ReplicatedMergeTreeQueue::havePendingPatchPartsForMutation(
     const CommittingBlocks & committing_blocks,
     std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const
 {
-    if (entry.type != LogEntry::MUTATE_PART || !storage.supportsLightweightUpdate())
+    if (entry.type != LogEntry::MUTATE_PART || !storage.supportsPatchParts())
         return false;
 
     auto new_part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
@@ -2222,7 +2222,7 @@ ReplicatedMergeTreeQueue::SelectedEntryPtr ReplicatedMergeTreeQueue::selectEntry
     LogEntryPtr entry;
     CommittingBlocks committing_blocks;
 
-    if (storage.supportsLightweightUpdate())
+    if (storage.supportsPatchParts())
     {
         auto zookeeper = storage.getZooKeeper();
         std::optional<PartitionIdsHint> partition_ids_hint;
@@ -2697,6 +2697,11 @@ bool ReplicatedMergeTreeQueue::tryFinalizeMutations(zkutil::ZooKeeperPtr zookeep
                 LOG_TRACE(log, "Will check if mutation {} is done", mutation.entry->znode_name);
                 candidates.emplace_back(mutation.entry);
             }
+            else
+            {
+                /// `mutation_pointer` means that every mutation up to it is done, so mutations are finalized in order.
+                break;
+            }
         }
     }
 
@@ -2718,8 +2723,9 @@ bool ReplicatedMergeTreeQueue::tryFinalizeMutations(zkutil::ZooKeeperPtr zookeep
     std::vector<const ReplicatedMergeTreeMutationEntry *> finished;
     for (const auto & candidate : candidates)
     {
-        if (merge_pred->isMutationFinished(candidate->znode_name, candidate->block_numbers, candidate->checked_partitions_cache))
-            finished.push_back(candidate.get());
+        if (!merge_pred->isMutationFinished(candidate->znode_name, candidate->block_numbers, candidate->checked_partitions_cache))
+            break;
+        finished.push_back(candidate.get());
     }
 
     if (!finished.empty())
@@ -2763,10 +2769,6 @@ bool ReplicatedMergeTreeQueue::tryFinalizeMutations(zkutil::ZooKeeperPtr zookeep
         }
     }
 
-    /// Mutations may finish in non sequential order because we may fetch
-    /// already mutated parts from other replicas. So, because we updated
-    /// mutation pointer we have to recheck all previous mutations, they may be
-    /// also finished.
     return !finished.empty();
 }
 
