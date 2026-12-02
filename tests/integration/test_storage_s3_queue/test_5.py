@@ -3361,9 +3361,12 @@ def test_committing_select_loopback_remote_same_queue(started_cluster):
 def test_committing_select_remote_reads_ordered_queue_twice(started_cluster):
     """
     A remote query whose body reads one unbucketed ordered queue twice (a view that scans it in two
-    branches). Both branches are secondary readers of one server-side query sharing the lock group:
-    building the second branch must not wait for the first branch's queue lock (neither pipeline can
-    start until both are built), and every file must be read exactly once and committed once.
+    branches). Both branches are one server-side query scanning the same queue twice: the scans share
+    one pipeline, which may gate one of them on the other's completion (a hash join pulls the build
+    side to completion first; with max_threads = 1 the waiting scan can occupy the only worker), so
+    no schedule of the two scans is deadlock-free and the query is rejected at pipeline
+    construction — the queue stays fully pending. Splitting the read into separate queries is the
+    escape hatch: each single-scan query reads the queue normally and commits its files.
     """
     node = started_cluster.instances["instance_without_keeper_fault_injection"]
     table_name = f"test_remote_read_twice_{generate_random_string()}"
@@ -3404,15 +3407,24 @@ def test_committing_select_remote_reads_ordered_queue_twice(started_cluster):
         "SETTINGS stream_like_engine_allow_direct_select = 1, prefer_localhost_replica = 0, max_execution_time = 15"
     )
 
-    # The queue is empty: the double read returns 0 and must not hang (building the second branch used to
-    # wait forever for the first branch's lock, which can only be released once the query executes).
-    assert 0 == int(node.query(select, timeout=30))
+    # The queue is empty: the double scan is rejected at pipeline construction and must not hang.
+    error = node.query_and_get_error(select)
+    assert "QUERY_NOT_ALLOWED" in error and "more than once" in error, error
+    assert 0 == int(node.query(f"SELECT count() FROM {table_name}"))
 
-    # A populated queue: every file has 10 rows, so the whole queue is 40 rows; a file read by both
-    # branches would double the answer.
+    # A populated queue: the double scan is rejected again, and nothing was read or committed.
     for i in range(4):
         put_file(i)
-    assert 40 == int(node.query(select, timeout=30))
+    error = node.query_and_get_error(select)
+    assert "QUERY_NOT_ALLOWED" in error and "more than once" in error, error
+    assert 0 == int(node.query(
+        f"SELECT countIf(status = 'Processed') FROM system.s3queue_metadata_cache "
+        f"WHERE zookeeper_path ilike '%{table_name}%'"
+    ))
+
+    # Splitting the read into separate queries is the escape hatch: a single-scan query reads the
+    # whole queue (every file has 10 rows, so 40 rows) and commits all the files.
+    assert 40 == int(node.query(f"SELECT count() FROM {table_name}"))
     # The queue is fully consumed: a second (committing) select over it reads nothing.
     assert 0 == int(node.query(f"SELECT count() FROM {table_name}"))
     # Every file is Processed and none is left pending.
@@ -3427,3 +3439,114 @@ def test_committing_select_remote_reads_ordered_queue_twice(started_cluster):
 
     node.query(f"DROP VIEW {view_name}")
     node.query(f"DROP TABLE {table_name} SYNC")
+
+
+def test_committing_select_opposite_order_loopback_compounds(started_cluster):
+    """
+    Two concurrent queries of the same shape with opposite join orders: each joins a local committing
+    queue with a `remote` scan of the other queue (through a view), wrapped in a union with direct
+    reads of both queues. With a hash join and `query_plan_join_swap_table = 'false'`, the `remote`
+    scan is the join's build side: each view's pipeline fills it first, but the build side is blocked
+    on the other view's queue lock, which the other view keeps holding while its own pipeline is
+    gated on its build side. That cross-query wait cycle is detected in the wait graph (a family of
+    queries is one top-level query; a holder whose unit makes no progress for a while counts as
+    gated) and fails the waiting query with a clear error well before the user's timeout; a benign
+    interleaving instead drains and both queries succeed. With the planner's default join side (the
+    local scan as the build side), the same two queries always make progress and both succeed.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    table_a = f"test_opp_a_{generate_random_string()}"
+    table_b = f"test_opp_b_{generate_random_string()}"
+    view_ab = f"test_opp_vab_{generate_random_string()}"
+    view_ba = f"test_opp_vba_{generate_random_string()}"
+
+    for queue in (table_a, table_b):
+        create_table(
+            started_cluster,
+            node,
+            queue,
+            "ordered",
+            f"{queue}_data",
+            additional_settings={
+                "s3queue_processing_threads_num": 1,
+                "commit_on_select": 1,
+                "enable_hash_ring_filtering": 0,
+                "s3queue_polling_min_timeout_ms": 3600000,
+                "s3queue_polling_max_timeout_ms": 3600000,
+                "s3queue_polling_backoff_ms": 3600000,
+            },
+        )
+
+    # The sleep makes each view's local scan take its queue's lock before the build-side fill starts,
+    # so the two views' lock orders are deterministic (opposite).
+    node.query(
+        f"CREATE VIEW {view_ab} AS WITH (SELECT sleep(1)) AS waited "
+        f"SELECT a.x + waited AS x FROM {table_a} AS a ALL INNER JOIN "
+        f"remote('127.0.0.1', 'default', '{table_b}') AS b ON a.x = b.x"
+    )
+    node.query(
+        f"CREATE VIEW {view_ba} AS WITH (SELECT sleep(1)) AS waited "
+        f"SELECT a.x + waited AS x FROM {table_b} AS a ALL INNER JOIN "
+        f"remote('127.0.0.1', 'default', '{table_a}') AS b ON a.x = b.x"
+    )
+
+    def compound(local, other, view, swap):
+        return (
+            f"SELECT count() FROM (SELECT * FROM {local} UNION ALL SELECT * FROM {other} "
+            f"UNION ALL SELECT * FROM remote('127.0.0.1', 'default', '{view}')) "
+            "SETTINGS stream_like_engine_allow_direct_select = 1, prefer_localhost_replica = 0, "
+            "max_threads = 4, join_algorithm = 'hash', "
+            f"query_plan_join_swap_table = '{swap}', max_execution_time = 20"
+        )
+
+    def run_concurrently(swap):
+        results = {}
+
+        def run(name, sql):
+            t0 = time.monotonic()
+            try:
+                results[name] = ("ok", round(time.monotonic() - t0, 2), int(node.query(sql, timeout=60)), None)
+            except Exception as e:
+                results[name] = ("err", round(time.monotonic() - t0, 2), None, str(e))
+
+        sql_a = compound(table_a, table_b, view_ab, swap)
+        sql_b = compound(table_b, table_a, view_ba, swap)
+        threads = [
+            threading.Thread(target=run, args=("a", sql_a)),
+            threading.Thread(target=run, args=("b", sql_b)),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=90)
+        assert not any(t.is_alive() for t in threads), "a query did not finish in time"
+        return results
+
+    # The forced remote build side: the opposite orders can form a cross-query deadlock (each view
+    # keeps its queue's lock while its pipeline is gated on the other's build side). The engine
+    # detects the cycle and fails the waiting query with a clear error well before the user's
+    # timeout; a benign interleaving instead drains and both queries succeed. Either way: nothing
+    # hangs, nothing is double-processed, and the queues stay readable.
+    results = run_concurrently("false")
+    for name in ("a", "b"):
+        status, elapsed, count, err = results[name]
+        if status == "ok":
+            assert 0 == count, f"query {name}: {results[name]}"
+        else:
+            assert "split the reads into separate queries" in err, results[name]
+            assert "TIMEOUT" not in err.upper(), f"query {name} timed out (a hang, not a detected deadlock): {results[name]}"
+        assert elapsed < 15, f"query {name} ran too long (possible hang): {results[name]}"
+    assert 0 == int(node.query(f"SELECT count() FROM {table_a}"))
+    assert 0 == int(node.query(f"SELECT count() FROM {table_b}"))
+
+    # The planner's default join side (local as the build side): the same two queries make progress
+    # and both succeed; the queues are still empty.
+    results = run_concurrently("true")
+    for name in ("a", "b"):
+        assert results[name][0] == "ok", f"query {name}: {results[name]}"
+        assert 0 == results[name][2], results[name]
+
+    node.query(f"DROP VIEW {view_ab}")
+    node.query(f"DROP VIEW {view_ba}")
+    node.query(f"DROP TABLE {table_a} SYNC")
+    node.query(f"DROP TABLE {table_b} SYNC")

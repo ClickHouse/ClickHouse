@@ -4,6 +4,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerSettings.h>
@@ -741,7 +742,12 @@ bool StorageObjectStorageQueue::supportsSubsetOfColumns(const ContextPtr & conte
 /// queries on this server. The query takes the locks of all queues it reads at once and never waits while it holds one,
 /// so queries cannot wait for each other in a cycle; a queue that joins while the query holds a live unit (a secondary
 /// query discovering its table at execution time) is rejected — its reader re-checks at acquisition time and takes it
-/// if the query has since released everything — since taking it then would wait while a lock is held.
+/// if the query has since released everything — since taking it then would wait while a lock is held. A second scan of
+/// one queue in one query is rejected in `startReading`, and no reader waits in `lock` while the query holds a unit
+/// of another queue. A reader waiting in `lock` holds no unit, so it cannot be part of a cycle within its own query;
+/// it can still be blocked forever by a cross-query cycle that runs through a pipeline gate of the holder (a hash
+/// join whose build side is a loopback read of another committing queue): after a short grace period `lock` detects
+/// such a cycle in the wait graph and fails the query with a clear error instead of waiting for the user's timeout.
 class StorageObjectStorageQueue::CommittingSelectLocks
 {
 public:
@@ -761,8 +767,7 @@ public:
     static std::shared_ptr<ICustomResourceHolder> startReading(
         std::shared_ptr<CommittingSelectLocks> locks,
         const StorageObjectStorageQueue & storage,
-        const ObjectStorageQueueMetadata & metadata,
-        const ContextPtr & context);
+        const ObjectStorageQueueMetadata & metadata);
 
     /// True while any committing SELECT on this server locks the queue.
     static bool isLocked(const ObjectStorageQueueMetadata * metadata);
@@ -785,6 +790,9 @@ private:
         bool unit_live = false;
         /// The reader holding the unit, or null while the unit is not attributed to a reader yet.
         const Reading * unit_reader = nullptr;
+        /// When this unit was last (re)acquired or (re)attributed (steady_clock ns); the baseline of the
+        /// "gated holder" test in `walkFamily`.
+        int64_t unit_held_since_ns = 0;
     };
 
     /// Takes this step's share of the locks of all queues added so far, waiting while the query holds none of them.
@@ -800,6 +808,28 @@ private:
     /// is satisfied, never waiting. Used at pipeline construction, where waiting would deadlock.
     bool tryLock(Reading & reader);
 
+    /// True if there is a cycle in the family-level wait graph reachable from this query's family (the sets of one
+    /// top-level query, identified by `initial_query_id`; a loopback `remote` and everything nested under it share
+    /// their initiator's top-level id): a lock edge goes from a family to the family of a set holding the count of
+    /// a queue one of the family's readers waits for in `lock`, counted only while the holder is "gated" (its unit
+    /// has made no progress for the grace period: an idle reader is typically the local scan of a view body whose
+    /// pipeline is gated on its loopback child — the build side of a hash join — and keeps the unit until that
+    /// child is done). A holder still producing blocks will finish and release the unit, so its edge is transient
+    /// and not counted. Must be called under `mutex` (the analysis does not see the wait's `std::unique_lock`, so
+    /// the function is excluded from the thread-safety analysis, like the other members of this class).
+    [[nodiscard]] bool deadlockCycleThrough() const TSA_NO_THREAD_SAFETY_ANALYSIS;
+    /// One step of the depth-first walk behind `deadlockCycleThrough`: true on a back edge (a cycle among families).
+    /// Must be called under `mutex` (excluded from the thread-safety analysis for the same reason).
+    [[nodiscard]] bool walkFamily(const String & fam, std::unordered_set<String> & on_path, std::unordered_set<String> & done) const TSA_NO_THREAD_SAFETY_ANALYSIS;
+    /// The family of the set `holder_key`, or empty if it is gone (looked up in `queries`; the analysis does not
+    /// see the wait's `std::unique_lock`, so the helper is excluded from the thread-safety analysis like the walk).
+    static String familyOf(const String & holder_key) TSA_NO_THREAD_SAFETY_ANALYSIS;
+    /// True while the set `holder_key` holds the unit of `metadata` and that unit has made no progress (see
+    /// `deadlockCycleThrough`); excluded from the thread-safety analysis for the same reason as `familyOf`.
+    static bool unitGated(const String & holder_key, const ObjectStorageQueueMetadata * metadata, int64_t now_ns) TSA_NO_THREAD_SAFETY_ANALYSIS;
+    /// Grace period for the "gated holder" test: an idle unit older than this counts as held indefinitely.
+    static constexpr int64_t kGateGraceNs = 2'000'000'000;
+
     /// True while no committing SELECT holds a unit of `metadata`. Must be called under `mutex`.
     static bool isFree(const ObjectStorageQueueMetadata * metadata);
 
@@ -812,9 +842,9 @@ private:
         return false;
     }
 
-    /// Decrements the count of `metadata` in `locked_queues`, erasing it at zero. Must be called under `mutex`;
-    /// the decrement cannot allocate, so it is safe to use as a rollback.
-    static void decrementLocked(const ObjectStorageQueueMetadata * metadata);
+    /// Decrements the count of `metadata` in `locked_queues` for the set `holder_key`, erasing the count at zero.
+    /// Must be called under `mutex`; the decrement cannot allocate, so it is safe to use as a rollback.
+    static void decrementLocked(const ObjectStorageQueueMetadata * metadata, const String & holder_key);
 
     static std::mutex mutex;
     static std::condition_variable cv;
@@ -822,6 +852,9 @@ private:
     /// The number of committing SELECT readers currently holding a unit of each queue; a queue is locked while
     /// its count is non-zero. Guarded by `mutex` like the members below.
     static std::unordered_map<const ObjectStorageQueueMetadata *, size_t> locked_queues;
+    /// Maps a queue to the keys of the sets whose batches currently hold its count in `locked_queues` (each set
+    /// contributes at most one count per queue): who is holding the queue a lock edge of the wait graph walks to.
+    static std::unordered_map<const ObjectStorageQueueMetadata *, std::vector<String>> holders_of;
 
     const String key;
     /// The first `num_locked` queues are locked by this query. All guarded by `mutex`
@@ -831,6 +864,9 @@ private:
     /// Queues that joined while the query still held a live queue unit (a secondary query discovering its table at
     /// execution time): their readers take them if the query has since released everything, or fail with a clear error.
     std::vector<Queue> rejected;
+    /// The top-level (initial) query id of this query's family: a loopback `remote` and everything nested under it
+    /// share their initiator's top-level id, so one top-level query is one family in the wait-graph walk.
+    String family;
 };
 
 class ReadFromObjectStorageQueue : public SourceStepWithFilter
@@ -978,7 +1014,7 @@ void ReadFromObjectStorageQueue::initializePipeline(QueryPipelineBuilder & pipel
     if (committing_select_locks)
     {
         auto reading
-            = StorageObjectStorageQueue::CommittingSelectLocks::startReading(committing_select_locks, *storage, *metadata, context);
+            = StorageObjectStorageQueue::CommittingSelectLocks::startReading(committing_select_locks, *storage, *metadata);
         if (!reading)
         {
             auto source = std::make_shared<NullSource>(std::make_shared<const Block>(info.source_header));
@@ -2310,6 +2346,8 @@ std::condition_variable StorageObjectStorageQueue::CommittingSelectLocks::cv;
     StorageObjectStorageQueue::CommittingSelectLocks::queries;
 [[clang::no_destroy]] std::unordered_map<const ObjectStorageQueueMetadata *, size_t>
     StorageObjectStorageQueue::CommittingSelectLocks::locked_queues;
+[[clang::no_destroy]] std::unordered_map<const ObjectStorageQueueMetadata *, std::vector<String>>
+    StorageObjectStorageQueue::CommittingSelectLocks::holders_of;
 
 StorageObjectStorageQueue::CommittingSelectLocks::~CommittingSelectLocks()
 {
@@ -2323,7 +2361,7 @@ StorageObjectStorageQueue::CommittingSelectLocks::~CommittingSelectLocks()
             if (queues[i].unit_live)
             {
                 queues[i].unit_live = false;
-                decrementLocked(queues[i].metadata.get());
+                decrementLocked(queues[i].metadata.get(), key);
             }
         }
         /// The entry may already belong to a newer object of the same query.
@@ -2338,11 +2376,13 @@ std::shared_ptr<StorageObjectStorageQueue::CommittingSelectLocks>
 StorageObjectStorageQueue::CommittingSelectLocks::add(
     std::shared_ptr<StorageObjectStorageQueue> storage, std::shared_ptr<ObjectStorageQueueMetadata> metadata, const ContextPtr & context)
 {
-    /// Secondary queries (e.g. a loopback `remote`) share the locks of their initial query: they cannot wait for it.
-    /// The initial address and start time keep apart initial queries with the same id from different initiators.
+    /// Identify the lock set by the current query id, not the initial one: a loopback `remote`'s inner query gets its
+    /// own id, so a query's scans never merge with those of the query that sent it over the wire (a legitimate
+    /// compound), while a second scan of one queue in one query still lands in the same set (and is rejected in
+    /// `startReading`). The initial address and start time keep apart queries with the same id from different initiators.
     const auto & client_info = context->getClientInfo();
     String key = fmt::format("{}/{}/{}",
-        client_info.initial_query_id.empty() ? context->getCurrentQueryId() : client_info.initial_query_id,
+        context->getCurrentQueryId(),
         client_info.initial_address ? client_info.initial_address->toString() : "",
         client_info.initial_query_start_time_microseconds.value);
     /// Declared before the lock: if this is the last reference, its destructor takes the mutex.
@@ -2356,6 +2396,18 @@ StorageObjectStorageQueue::CommittingSelectLocks::add(
         locks = std::make_shared<CommittingSelectLocks>(key);
         queries[key] = locks;
     }
+    if (!locks->family.empty())
+    {
+        // Nothing to do: the family was fixed when the set was created.
+    }
+    else
+    {
+        /// Fix the family (one top-level query = one family): the nested loopback queries share the initiator's
+        /// top-level id in `initial_query_id`, so the wait-graph walk groups them; fall back to this query's own id.
+        locks->family = client_info.initial_query_id.empty()
+            ? key.substr(0, key.find('/'))
+            : client_info.initial_query_id;
+    }
     if (std::ranges::find(locks->queues, metadata, &Queue::metadata) == locks->queues.end()
         && std::ranges::find(locks->rejected, metadata, &Queue::metadata) == locks->rejected.end())
     {
@@ -2363,7 +2415,8 @@ StorageObjectStorageQueue::CommittingSelectLocks::add(
         /// holds a live unit of another queue, taking it would wait while a lock is held and opposite-order queries
         /// could deadlock, so route it to `rejected` (its reader re-checks at acquisition time); with no unit held it
         /// joins `queues`, and its later wait in `lock` can only happen while holding nothing.
-        if (locks->holdsLiveUnit())
+        const bool to_rejected = locks->holdsLiveUnit();
+        if (to_rejected)
             locks->rejected.push_back({std::move(storage), std::move(metadata), /*readers=*/{}, /*unit_live=*/false, /*unit_reader=*/nullptr});
         else
             locks->queues.push_back({std::move(storage), std::move(metadata), /*readers=*/{}, /*unit_live=*/false, /*unit_reader=*/nullptr});
@@ -2399,14 +2452,21 @@ public:
         return registered && !holds_unit;
     }
 
-    /// Take the unit of the queue, waiting while it is held by another reader. A reader waiting here holds no unit
-    /// of its own, so it cannot be part of a wait cycle; it is the source that calls it (at execution time, where
-    /// waiting is safe), never the pipeline construction.
+    /// Take the unit of this step's queue, waiting while it is held by another reader: `lock` keeps the wait safe (no
+    /// unit of any queue is held while waiting, or the query fails with a clear error). Called by the source only.
     bool acquireUnit(const ContextPtr & context) override
     {
         if (!registered || holds_unit)
             return true;
         return locks->lock(context, *this);
+    }
+
+    /// Tell the wait-graph walk that the unit of this queue is making progress (the source produced a block).
+    void touchUnitProgress() override
+    {
+        last_progress_ns.store(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+            std::memory_order_relaxed);
     }
 
     /// Set once `queue` is registered in the readers of its queue in `startReading`.
@@ -2415,8 +2475,20 @@ public:
     std::optional<size_t> queue_index;
     /// Set in `lock` once this reader took the unit of its queue; cleared in `release`.
     bool holds_unit = false;
+    /// The queue whose unit this reader waits for in `lock` (set while the reader waits, cleared when the wait
+    /// ends); an edge of the wait graph that `deadlockCycleThrough` walks.
+    const ObjectStorageQueueMetadata * waiting_on = nullptr;
+    /// When this reader last produced a block for its queue (steady_clock ns); the "gated holder" test in
+    /// `walkFamily` reads it relaxed while holding the set's mutex.
+    std::atomic<int64_t> last_progress_ns{0};
     /// Set once `release` ran, so that `finishEarly` and the destructor release the locks exactly once.
     bool released = false;
+
+    /// The metadata of the queue this reading step reads.
+    [[nodiscard]] const ObjectStorageQueueMetadata * queueMetadata() const
+    {
+        return &queue;
+    }
 
 private:
     const std::shared_ptr<CommittingSelectLocks> locks;
@@ -2429,6 +2501,7 @@ private:
         if (released)
             return;
         released = true;
+        waiting_on = nullptr;
         if (!registered)
             return;
         {
@@ -2441,7 +2514,7 @@ private:
                 chassert(queue_entry.unit_reader == this);
                 queue_entry.unit_reader = nullptr;
                 queue_entry.unit_live = false;
-                decrementLocked(&queue);
+                decrementLocked(&queue, locks->key);
             }
         }
         cv.notify_all();
@@ -2451,10 +2524,8 @@ private:
 std::shared_ptr<ICustomResourceHolder> StorageObjectStorageQueue::CommittingSelectLocks::startReading(
     std::shared_ptr<CommittingSelectLocks> locks,
     const StorageObjectStorageQueue & storage,
-    const ObjectStorageQueueMetadata & metadata,
-    const ContextPtr & context)
+    const ObjectStorageQueueMetadata & metadata)
 {
-    const bool is_secondary = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
     /// Allocated first, so that nothing can throw between registering the reader and owning its release.
     auto reading = std::make_shared<Reading>(locks, metadata);
     {
@@ -2472,11 +2543,13 @@ std::shared_ptr<ICustomResourceHolder> StorageObjectStorageQueue::CommittingSele
             if (rejected_it != locks->rejected.end())
             {
                 if (locks->holdsLiveUnit())
+                {
                     throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
                         "Cannot read {} (keeper path {}) with commit_on_select=1 in a loopback `remote` of a query that "
                         "still holds another queue: taking its lock then risks a deadlock; split the read into a "
                         "separate query",
                         storage.getStorageID().getNameForLogs(), storage.getZooKeeperPath().string());
+                }
                 locks->queues.push_back(std::move(*rejected_it));
                 locks->rejected.erase(rejected_it);
                 queue_it = std::ranges::find_if(locks->queues, [&](const Queue & queue) { return queue.metadata.get() == &metadata; });
@@ -2488,21 +2561,21 @@ std::shared_ptr<ICustomResourceHolder> StorageObjectStorageQueue::CommittingSele
         reading->queue_index = queue_it - locks->queues.begin();
         if (!queue.readers.empty())
         {
-            /// The initial query may have committed files of this queue already, so its secondary query must not fail.
-            if (!is_secondary)
-                throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
-                    "Cannot read {} (keeper path {}) more than once in one query with commit_on_select=1",
-                    storage.getStorageID().getNameForLogs(), storage.getZooKeeperPath().string());
+            /// A second scan of the same queue in one query (a self-join read through `remote`): all readers of this
+            /// set are this query's, and the scans share one pipeline that may gate one of them on the other's
+            /// completion (a hash join's build side), so no schedule of them is deadlock-free; reject it.
+            throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+                "Cannot read {} (keeper path {}) more than once in one query with commit_on_select=1: the scans share "
+                "one pipeline that may wait for each other and deadlock; split them into separate queries",
+                storage.getStorageID().getNameForLogs(), storage.getZooKeeperPath().string());
         }
         queue.readers.push_back(reading.get());
         reading->registered = true;
     }
-    /// Take the unit without waiting: waiting here would block the construction of the whole query, so it would
-    /// deadlock a query that reads the same queue twice (the sibling reader's pipeline cannot start until this one
-    /// is built, and neither can release its unit in the meantime); for a unit held by another query it would only
-    /// narrow the window in which that query may release it. If the unit is not taken now, the source takes it at
-    /// its first `acquireUnit` call, where waiting is always safe (a reader waiting there holds no unit of its own,
-    /// so it cannot be part of a wait cycle).
+    /// Take the unit without waiting: waiting here would block the construction of the whole query, and for a unit
+    /// held by another query it would only narrow the window in which that query may release it. If the unit is not
+    /// taken now, the source takes it at its first `acquireUnit` call, where `lock` keeps the wait safe (no unit of
+    /// any queue is held while waiting, or the query fails with a clear error instead of waiting).
     locks->tryLock(*reading);
     return reading;
 }
@@ -2531,17 +2604,30 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::isFree(const ObjectStorag
     return !locked_queues.contains(metadata);
 }
 
-void StorageObjectStorageQueue::CommittingSelectLocks::decrementLocked(const ObjectStorageQueueMetadata * metadata)
+void StorageObjectStorageQueue::CommittingSelectLocks::decrementLocked(const ObjectStorageQueueMetadata * metadata, const String & holder_key)
 {
     if (!locked_queues.contains(metadata))
         return;
     auto it = locked_queues.find(metadata);
     if (--it->second == 0)
+    {
         locked_queues.erase(it);
+        holders_of.erase(metadata);
+        return;
+    }
+    /// The count is still positive: remove this set's count from the holders.
+    auto holders_it = holders_of.find(metadata);
+    if (holders_it != holders_of.end())
+    {
+        auto & holders = holders_it->second;
+        holders.erase(std::remove(holders.begin(), holders.end(), holder_key), holders.end());
+    }
 }
 
 bool StorageObjectStorageQueue::CommittingSelectLocks::tryAcquire(Reading & reader)
 {
+    const int64_t now_ns
+        = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     bool can_acquire = true;
     if (num_locked < queues.size())
     {
@@ -2573,19 +2659,21 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::tryAcquire(Reading & read
             for (size_t i = num_locked; i < queues.size(); ++i)
             {
                 ++locked_queues[queues[i].metadata.get()];
+                holders_of[queues[i].metadata.get()].push_back(key);
                 ++taken;
             }
         }
         catch (...)
         {
             for (size_t k = 0; k < taken; ++k)
-                decrementLocked(queues[num_locked + k].metadata.get());
+                decrementLocked(queues[num_locked + k].metadata.get(), key);
             cv.notify_all();
             throw;
         }
         for (size_t i = num_locked; i < queues.size(); ++i)
         {
             queues[i].unit_live = true;
+            queues[i].unit_held_since_ns = now_ns;
             /// Attribute the unit to the reader of this queue if one is already registered; a reader
             /// registered later claims it in its own `lock` call.
             queues[i].unit_reader = queues[i].readers.empty() ? nullptr : queues[i].readers.front();
@@ -2598,10 +2686,17 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::tryAcquire(Reading & read
         /// The unit is gone (released by its holder, or never taken): take a new one. `locked_queues` erases
         /// counts at zero, so the successful check in the loop above means the queue is free.
         ++locked_queues[queue.metadata.get()];
+        holders_of[queue.metadata.get()].push_back(key);
         queue.unit_live = true;
+        queue.unit_held_since_ns = now_ns;
     }
     if (queue.unit_reader == nullptr)
+    {
+        /// A freshly attributed unit restarts its "gated holder" idle baseline: the reader has not had a
+        /// chance to make progress since.
         queue.unit_reader = &reader;
+        queue.unit_held_since_ns = now_ns;
+    }
     if (queue.unit_reader == &reader)
     {
         reader.holds_unit = true;
@@ -2620,22 +2715,161 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::tryLock(Reading & reader)
 bool StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & context, Reading & reader)
 {
     auto process_list_element = context->getProcessListElement();
+    const auto wait_start = std::chrono::steady_clock::now();
+    reader.waiting_on = reader.queueMetadata();
     std::unique_lock guard(mutex);
     while (!tryAcquire(reader))
     {
         for (const auto & queue : queues)
             if (queue.storage->shutdown_called)
+            {
+                reader.waiting_on = nullptr;
                 throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table {} is shutting down", queue.storage->getStorageID());
+            }
         if (context->isCurrentQueryKilled())
+        {
+            reader.waiting_on = nullptr;
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled while waiting for another committing SELECT");
+        }
+        /// Waiting while this query still holds a live unit of another of its queues can be a wait cycle (opposite-order
+        /// loopback queries, a sticky re-acquisition after a release): fail clearly instead of waiting for the holder.
+        for (size_t i = 0; i < num_locked; ++i)
+        {
+            if (i == reader.queue_index.value() || !queues[i].unit_live)
+                continue;
+            auto & own = queues.at(reader.queue_index.value());
+            reader.waiting_on = nullptr;
+            throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+                "Cannot read {} (keeper path {}) with commit_on_select=1: taking its lock would wait while this "
+                "query still holds another queue lock, which risks a deadlock; split the read into separate queries",
+                own.storage->getStorageID().getNameForLogs(), own.storage->getZooKeeperPath().string());
+        }
+        /// A reader waiting here holds no unit of any queue (checked above), so it cannot be part of a cycle within its
+        /// own query. It can still be blocked forever by a cross-query cycle that runs through a pipeline gate of the
+        /// holder (a hash join whose build side is a loopback read of another committing queue: the holder keeps its
+        /// unit until that child is done, and the child waits for a unit this query's session locks). Detect such a
+        /// cycle after a short grace period (a transient interleaving that is draining settles well before it) and
+        /// fail this query instead of waiting for the user's timeout.
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - wait_start).count() >= 2000
+            && deadlockCycleThrough())
+        {
+            auto & own = queues.at(reader.queue_index.value());
+            reader.waiting_on = nullptr;
+            throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+                "Cannot read {} (keeper path {}) with commit_on_select=1: waiting for its lock would deadlock with a "
+                "concurrent query that reads this query's result over a loopback connection and locks a queue this "
+                "query is waiting for; split the reads into separate queries",
+                own.storage->getStorageID().getNameForLogs(), own.storage->getZooKeeperPath().string());
+        }
         /// With `timeout_overflow_mode = 'break'` a timeout does not cancel the query: it stops waiting and reads nothing.
         if (process_list_element && !process_list_element->checkTimeLimit())
+        {
+            reader.waiting_on = nullptr;
             return false;
-        /// A reader waiting here holds no unit of its own, so it cannot be part of a wait cycle: it either already
-        /// took its unit (and never waits again) or will take none at all.
+        }
+        /// The wait is safe within this query (no unit held); a cross-query cycle was checked above.
         cv.wait_for(guard, std::chrono::milliseconds(100));
     }
+    reader.waiting_on = nullptr;
     return true;
+}
+
+std::string StorageObjectStorageQueue::CommittingSelectLocks::familyOf(const String & holder_key) TSA_NO_THREAD_SAFETY_ANALYSIS
+{
+    auto holder_it = queries.find(holder_key);
+    if (holder_it == queries.end() || holder_it->second.expired())
+        return {};
+    return holder_it->second.lock()->family;
+}
+
+bool StorageObjectStorageQueue::CommittingSelectLocks::unitGated(const String & holder_key, const ObjectStorageQueueMetadata * metadata, int64_t now_ns) TSA_NO_THREAD_SAFETY_ANALYSIS
+{
+    auto holder_it = queries.find(holder_key);
+    if (holder_it == queries.end() || holder_it->second.expired())
+        return false;
+    const auto & holder = *holder_it->second.lock();
+    for (const auto & queue : holder.queues)
+        if (queue.metadata.get() == metadata && queue.unit_live)
+        {
+            /// Idle since the later of the unit's (re)acquisition and the holder's last produced block.
+            const int64_t baseline
+                = std::max(queue.unit_held_since_ns,
+                    queue.unit_reader
+                    ? queue.unit_reader->last_progress_ns.load(std::memory_order_relaxed)
+                    : queue.unit_held_since_ns);
+            return now_ns - baseline >= kGateGraceNs;
+        }
+    return false;
+}
+
+bool StorageObjectStorageQueue::CommittingSelectLocks::deadlockCycleThrough() const
+{
+    /// The set of this query holds no unit of the queue the reader waits for (checked in `lock`, which fails the
+    /// query that still holds another unit), and `lock` calls this only after a grace period, so a transient
+    /// interleaving that is draining settles before the walk runs. The walk starts from the whole family (all sets
+    /// of this top-level query) so that a cycle nested under this query is seen.
+    std::unordered_set<String> on_path;
+    std::unordered_set<String> done;
+    return walkFamily(family, on_path, done);
+}
+
+bool StorageObjectStorageQueue::CommittingSelectLocks::walkFamily(const String & fam, std::unordered_set<String> & on_path, std::unordered_set<String> & done) const
+{
+    if (done.contains(fam))
+        return false;
+    if (on_path.contains(fam))
+        return true;
+    on_path.insert(fam);
+    bool found = false;
+    const int64_t now_ns
+        = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    /// The family's live sets, collected in the function body: the thread-safety analysis does not propagate to
+    /// lambdas, so the guarded map is touched here only.
+    std::vector<std::shared_ptr<CommittingSelectLocks>> family_sets;
+    for (const auto & [_, set_weak] : queries)
+        if (auto set_ptr = set_weak.lock(); set_ptr && set_ptr->family == fam)
+            family_sets.push_back(std::move(set_ptr));
+    /// A lock edge out of a family: for each of its waiting readers follow the holders of the queue they wait for,
+    /// counting a holder only while it is "gated" (its unit idle for the grace period: the holder's pipeline is
+    /// stuck on its loopback child, so it will not release the unit until that child is done).
+    auto follow_waiters_of = [&](const CommittingSelectLocks & set)
+    {
+        auto follow_readers = [&](const std::vector<Queue> & qs)
+        {
+            for (const auto & queue : qs)
+                for (const auto * r : queue.readers)
+                {
+                    if (found || !r->waiting_on)
+                        continue;
+                    auto holders = holders_of.find(r->waiting_on);
+                    if (holders == holders_of.end())
+                        continue;
+                    for (const String & holder_key : holders->second)
+                    {
+                        if (found)
+                            break;
+                        const String holder_family = familyOf(holder_key);
+                        if (holder_family.empty())
+                            continue;
+                        if (unitGated(holder_key, r->waiting_on, now_ns)
+                            && walkFamily(holder_family, on_path, done))
+                            found = true;
+                    }
+                }
+        };
+        follow_readers(set.queues);
+        if (!found)
+            follow_readers(set.rejected);
+    };
+    for (const auto & set_ptr : family_sets)
+    {
+        if (found)
+            break;
+        follow_waiters_of(*set_ptr);
+    }
+    on_path.erase(fam);
+    done.insert(fam);
+    return found;
 }
 
 ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectStorageQueueTableMetadata * table_metadata_) const
