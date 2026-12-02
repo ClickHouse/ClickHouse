@@ -1178,9 +1178,10 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
 
 }
 
-/// `distributed_product_mode = 'local'` replaces other `Distributed` tables of the query by their local tables,
+/// `distributed_product_mode = 'local'` replaces the `Distributed` tables of the subqueries and joins by their local tables,
 /// which is correct only if the rows they join are on the same shards. A moved partition is not on the shard of its
-/// sharding key, and stays there after the move is removed, so a table with partition moves is co-located with no other table.
+/// sharding key, and stays there after the move is removed, so a table with partition moves is co-located with no table,
+/// not even with itself: the rows of one sharding key can be on two shards.
 static void checkPartitionMovesOfReplacedTables(const QueryTreeNodePtr & node, const StorageID & distributed_table, bool distributed_table_has_moves)
 {
     if (!node)
@@ -1188,18 +1189,18 @@ static void checkPartitionMovesOfReplacedTables(const QueryTreeNodePtr & node, c
 
     const auto * table_node = node->as<TableNode>();
     const auto * dummy = table_node ? typeid_cast<const StorageDummy *>(table_node->getStorage().get()) : nullptr;
-    if (dummy && dummy->getReplacedDistributedTable() && !(*dummy->getReplacedDistributedTable() == distributed_table))
+    if (dummy && dummy->getReplacedDistributedTable())
     {
-        const auto & other_table = *dummy->getReplacedDistributedTable();
+        const auto & replaced_table = *dummy->getReplacedDistributedTable();
         if (dummy->replacedDistributedTableHasPartitionMoves())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Table {} cannot be read by a query of table {} with `distributed_product_mode = 'local'` because its partitions can be moved between shards",
-                other_table.getNameForLogs(), distributed_table.getNameForLogs());
+                replaced_table.getNameForLogs(), distributed_table.getNameForLogs());
 
         if (distributed_table_has_moves)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Table {} cannot be read by a query of table {} with `distributed_product_mode = 'local'` because the partitions of {} can be moved between shards",
-                other_table.getNameForLogs(), distributed_table.getNameForLogs(), distributed_table.getNameForLogs());
+                replaced_table.getNameForLogs(), distributed_table.getNameForLogs(), distributed_table.getNameForLogs());
     }
 
     for (const auto & child : node->getChildren())

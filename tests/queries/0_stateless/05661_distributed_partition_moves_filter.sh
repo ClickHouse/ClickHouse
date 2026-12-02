@@ -86,7 +86,9 @@ $CLICKHOUSE_CLIENT --allow_experimental_distributed_partition_moves 1 -q "
     SETTINGS partition_moves_zookeeper_path = '$MOVES_PATH'"
 wait_for_version $version dist_same
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM dist_same"
-$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same WHERE x IN (SELECT x FROM dist_same)"
+# The rows of one sharding key can be on two shards, so not even the table itself is replaced by its local table.
+$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same WHERE x IN (SELECT x FROM dist_same)" 2>&1 \
+    | grep -o -m1 'NOT_IMPLEMENTED'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM dist_same WHERE x IN (SELECT x FROM ${CLICKHOUSE_DATABASE}.local_data)" 2>&1 \
     | grep -o -m1 'is read directly by a query'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM dist_same AS l INNER JOIN ${CLICKHOUSE_DATABASE}.local_data AS r USING (x)" 2>&1 \
@@ -146,7 +148,8 @@ $CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist
     | grep -o -m1 'NOT_IMPLEMENTED'
 $CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same AS a INNER JOIN plain_other AS b USING (x)" 2>&1 \
     | grep -o -m1 'NOT_IMPLEMENTED'
-$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same AS a INNER JOIN dist_same AS b USING (x)"
+$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same AS a INNER JOIN dist_same AS b USING (x)" 2>&1 \
+    | grep -o -m1 'NOT_IMPLEMENTED'
 $CLICKHOUSE_CLIENT --distributed_product_mode global -q "SELECT count() FROM plain_other WHERE x IN (SELECT x FROM dist_same)"
 
 $CLICKHOUSE_CLIENT -m -q "

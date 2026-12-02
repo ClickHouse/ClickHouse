@@ -32,7 +32,7 @@ This JOIN is not supported for table
 4
 -- a query that also reads the remote table directly fails
 7
-7
+NOT_IMPLEMENTED
 is read directly by a query
 is read directly by a query
 -- a table as the right argument of IN and another Distributed table replaced by its local table fail
@@ -52,5 +52,5 @@ NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 NOT_IMPLEMENTED
-10
+NOT_IMPLEMENTED
 6
