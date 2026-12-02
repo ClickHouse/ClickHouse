@@ -18,8 +18,6 @@
 #include <IO/S3/Client.h>
 #include <IO/S3/URI.h>
 #include <IO/ReadHelpers.h>
-#include <IO/WriteHelpers.h>
-#include <IO/parseURI.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
@@ -42,6 +40,7 @@ namespace DB::ErrorCodes
 
 namespace DB::Setting
 {
+    extern const SettingsUInt64 s3_max_connections;
     extern const SettingsUInt64 s3_max_redirects;
     extern const SettingsUInt64 s3_retry_attempts;
     extern const SettingsBool s3_slow_all_threads_after_network_error;
@@ -65,9 +64,8 @@ S3TablesCatalog::S3TablesCatalog(
     const String & region_,
     const CatalogSettings & catalog_settings_,
     DB::ContextPtr context_,
-    bool allow_server_credentials_in_user_queries_,
-    DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode_)
-    : RestCatalog(warehouse_, base_url_, "", "", false, /* flat_namespaces */false, context_, snapshot_loading_mode_)
+    bool allow_server_credentials_in_user_queries_)
+    : RestCatalog(warehouse_, base_url_, "", "", false, /* flat_namespaces */false, context_)
     , region(region_)
     , storage_endpoint(catalog_settings_.storage_endpoint)
     , signing_service("s3tables")
@@ -109,11 +107,11 @@ S3TablesCatalog::S3TablesCatalog(
         s3_slow_all_threads_after_network_error,
         s3_slow_all_threads_after_retryable_error,
         enable_s3_requests_logging,
-        /* group = */ DB::HTTPConnectionGroupType::STORAGE,
+        /* for_disk_s3 = */ false,
         /* opt_disk_name = */ {},
         /* request_throttler = */ {});
 
-    Aws::Auth::AWSCredentials credentials{Aws::String(catalog_settings_.aws_access_key_id), Aws::String(catalog_settings_.aws_secret_access_key)};
+    Aws::Auth::AWSCredentials credentials(catalog_settings_.aws_access_key_id, catalog_settings_.aws_secret_access_key);
     credentials_provider = DB::S3::getCredentialsProvider(poco_config, credentials, creds_config);
 
     signer = std::make_unique<Aws::Client::AWSAuthV4Signer>(
@@ -145,13 +143,11 @@ CatalogTables S3TablesCatalog::getTables() const
 {
     auto namespaces = listChildNamespaces("");
 
-    /// Must outlive `runner`: its jobs capture them by reference.
-    DB::Names tables;
-    std::mutex mutex;
-
     auto & pool = getContext()->getIcebergCatalogThreadpool();
     DB::ThreadPoolCallbackRunnerLocal<void> runner(pool, DB::ThreadName::DATALAKE_REST_CATALOG);
-    runner.reserve(namespaces.size());
+
+    DB::Names tables;
+    std::mutex mutex;
     for (const auto & ns : namespaces)
     {
         runner.enqueueAndKeepTrack(
@@ -248,13 +244,13 @@ void S3TablesCatalog::dropTable(const String & namespace_name, const String & ta
     const auto state_snapshot = state.get();
     const std::string endpoint
         = (base_url / state_snapshot->config.prefix / "namespaces" / namespace_name / "tables" / table_name).string()
-        + "?purgeRequested=true";
+        + "?purgeRequested=True";
 
     Poco::JSON::Object::Ptr request_body = nullptr;
     try
     {
-        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_DELETE, /* ignore_result */ true, /* allow_retries */ true);
-        LOG_INFO(log, "S3 Tables: dropped table {}.{} (purgeRequested=true)", namespace_name, table_name);
+        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_DELETE, true);
+        LOG_INFO(log, "S3 Tables: dropped table {}.{} (purgeRequested=True)", namespace_name, table_name);
     }
     catch (const DB::HTTPException & ex)
     {
@@ -306,7 +302,7 @@ DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
     const auto & context = getContext();
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
-    Poco::URI url = DB::parseURI(base_url / endpoint, /* enable_url_encoding */ false);
+    Poco::URI url(base_url / endpoint, /* enable_url_encoding */ false);
     if (!params.empty())
         url.setQueryParameters(params);
 
@@ -319,7 +315,7 @@ DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
     for (const auto & h : headers)
         result_headers.push_back(h);
     /// The signed headers contain the access key id, region and session token from the database settings.
-    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(result_headers);
+    context->getGlobalContext()->getHTTPHeaderFilter().checkAndNormalizeHeaders(result_headers);
 
     LOG_DEBUG(log, "Requesting (SigV4): {}", url.toString());
 
@@ -334,13 +330,12 @@ DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
         .create(credentials);
 }
 
-String S3TablesCatalog::sendRequest(
+void S3TablesCatalog::sendRequest(
     const CatalogState & /* catalog_state */,
     const String & endpoint,
     Poco::JSON::Object::Ptr request_body,
     const String & method,
-    bool ignore_result,
-    bool allow_retries) const
+    bool ignore_result) const
 {
     std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
     if (request_body)
@@ -352,7 +347,7 @@ String S3TablesCatalog::sendRequest(
     DB::ReadWriteBufferFromHTTP::OutStreamCallback out_stream_callback;
     if (!body_str.empty())
     {
-        out_stream_callback = [body_str](DB::WriteBuffer & out) { DB::writeString(body_str, out); };
+        out_stream_callback = [body_str](std::ostream & os) { os << body_str; };
     }
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
@@ -366,19 +361,12 @@ String S3TablesCatalog::sendRequest(
 
     auto headers = extractSigV4AuthHeaders(std::move(all_signed));
     headers.emplace_back("Content-Type", "application/json");
-    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers);
-
-    auto read_settings = context->getReadSettings();
-    /// A snapshot commit may succeed even if its response is lost. Replaying it could return HTTP 409,
-    /// which the caller would treat as a confirmed rejection and delete files referenced by the committed snapshot.
-    /// `max_tries` includes the initial attempt, so 1 disables transport retries.
-    if (!allow_retries)
-        read_settings.http_settings.max_tries = 1;
+    context->getGlobalContext()->getHTTPHeaderFilter().checkAndNormalizeHeaders(headers);
 
     auto wb = DB::BuilderRWBufferFromHTTP(url)
         .withConnectionGroup(DB::HTTPConnectionGroupType::HTTP)
         .withMethod(method)
-        .withSettings(read_settings)
+        .withSettings(context->getReadSettings())
         .withTimeouts(DB::ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings()))
         .withHostFilter(&context->getRemoteHostFilter())
         .withHeaders(headers)
@@ -391,7 +379,6 @@ String S3TablesCatalog::sendRequest(
         readJSONObjectPossiblyInvalid(response_str, *wb);
     else
         wb->ignoreAll();
-    return response_str;
 }
 
 }
