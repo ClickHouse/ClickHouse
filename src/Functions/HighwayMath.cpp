@@ -48,6 +48,13 @@ HWY_INLINE V logImpl(D d, V x)
 template <class D, class V>
 HWY_INLINE V tanhImpl(D d, V x)
 {
+    using T = hn::TFromD<D>;
+    /// The same limit as in `hn::Tanh`: above it, the result is exactly +-1.
+    /// If it holds for every lane, skip `Expm1` and the division: columns are often dominated by such arguments.
+    const V limit = hn::Set(d, static_cast<T>(18.714973875));
+    if (hn::AllTrue(d, hn::Gt(hn::Abs(x), limit)))
+        return hn::CopySign(hn::Set(d, static_cast<T>(1)), x);
+
     /// `hn::Tanh` handles infinities and NaN.
     return hn::Tanh(d, x);
 }
@@ -57,7 +64,15 @@ HWY_INLINE V sigmoidImpl(D d, V x)
 {
     /// With e = exp(-|x|): 1 / (1 + e) for x >= 0 and e / (1 + e) for x < 0.
     /// Unlike 1 / (1 + exp(-x)), this does not overflow to 0 for large negative x, where the result is subnormal.
-    const V one = hn::Set(d, static_cast<hn::TFromD<D>>(1));
+    using T = hn::TFromD<D>;
+    const V one = hn::Set(d, static_cast<T>(1));
+
+    /// Above this argument, e = exp(-x) is far less than half of the machine epsilon, so 1 + e rounds to 1 and the result is exactly 1.
+    /// If it holds for every lane, skip `Exp` and the division: columns are often dominated by such arguments.
+    const V saturation_arg = hn::Set(d, sizeof(T) == 8 ? static_cast<T>(40) : static_cast<T>(20));
+    if (hn::AllTrue(d, hn::Gt(x, saturation_arg)))
+        return one;
+
     const V e = hn::Exp(d, hn::Neg(hn::Abs(x)));
     const V res = hn::Div(hn::IfThenElse(hn::Lt(x, hn::Zero(d)), e, one), hn::Add(one, e));
     /// `hn::Exp` gives 0 for NaN.
