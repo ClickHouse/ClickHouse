@@ -502,7 +502,9 @@ public:
                 auto resolver = FunctionFactory::instance().get(func_name, context);
                 match_function->resolveAsFunction(resolver);
             }
-            else if (eligible && !can_use_multi_search && allow_hyperscan && haystack_is_string
+            /// Vectorscan's caseless mode folds U+212A KELVIN SIGN to `k` and U+017F LONG S to `s`,
+            /// which `ilike` does only for some pattern shapes.
+            else if (eligible && !can_use_multi_search && !info.needsCaseInsensitive() && allow_hyperscan && haystack_is_string
                 && info.fitsHyperscanLimits(max_hyperscan_regexp_length, max_hyperscan_regexp_total_length)
                 && !info.hasRawRegexp() && info.allRegexpsValidUTF8() && info.allRegexpsHaveNoEmbeddedNul()
                 && info.allRegexpsHaveNoEndAnchor()
@@ -537,8 +539,8 @@ public:
             if (!match_function)
             {
                 /// We reach here when the group is below the per-target threshold, or no fast path
-                /// applies: a `FixedString`/`Enum` haystack, Hyperscan disabled/unavailable, a raw
-                /// `match()` regexp, a non-UTF-8 pattern, an embedded NUL, an end anchor, an over-limit or
+                /// applies: a `FixedString`/`Enum` haystack, an `ILIKE` pattern, Hyperscan disabled/unavailable,
+                /// a raw `match()` regexp, a non-UTF-8 pattern, an embedded NUL, an end anchor, an over-limit or
                 /// expensive regexp, or a pattern that failed to convert. We do not fall back to a combined
                 /// `match` alternation (it regresses — see the comment above), so we keep the original
                 /// `OR LIKE` branches: always executable and result-preserving.
