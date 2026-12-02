@@ -758,6 +758,15 @@ SETTINGS vector_search_use_quantized_codes = 1;
 较大的乘数可提高召回率，但会增加重新评分开销。
 默认值为 `1` (不进行过采样) ；通常需要将其提高到 (例如) `10`，才能获得良好的召回率。
 
+设置 `vector_search_quantized_codes_with_rescoring = 0` 会跳过重新评分。
+此时各行将按基于编码计算出的近似距离进行排名。
+除非查询以其他方式用到原始向量，否则不会读取原始向量。
+在查询中选取的 `L2Distance` 或 `cosineDistance` 将返回近似距离。
+对于 `prefix` 方法，该距离基于已存储的前若干维度计算。
+此时设置 `vector_search_index_fetch_multiplier` 不起作用。
+`rabitq` 和 `turboquant` 方法无法估算 `L2Distance`，也无法估算 `Array(UInt8)` 列上的 `cosineDistance`。
+不进行重新评分时，此类查询会抛出异常。
+
 ### 量化位 (QBit) {#approximate-nearest-neighbor-search-qbit}
 
 加速精确向量搜索的一种常见方法是使用较低精度的[浮点数据类型](/zh/reference/data-types/float)。

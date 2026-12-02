@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-02T03:33:51.232Z",
+          "updatedAt": "2026-12-02T03:36:15.738Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "zh": {
-          "updatedAt": "2026-12-02T03:33:51.343Z",
+          "updatedAt": "2026-12-02T03:36:15.852Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "fr": {
-          "updatedAt": "2026-12-02T03:33:51.454Z",
+          "updatedAt": "2026-12-02T03:36:15.968Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ar": {
-          "updatedAt": "2026-12-02T03:33:51.398Z",
+          "updatedAt": "2026-12-02T03:36:15.909Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ko": {
-          "updatedAt": "2026-12-02T03:33:51.175Z",
+          "updatedAt": "2026-12-02T03:36:15.680Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ru": {
-          "updatedAt": "2026-12-02T03:33:51.288Z",
+          "updatedAt": "2026-12-02T03:36:15.794Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "es": {
-          "updatedAt": "2026-12-02T03:33:51.056Z",
+          "updatedAt": "2026-12-02T03:36:15.554Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         },
         "ja": {
-          "updatedAt": "2026-12-02T03:33:51.114Z",
+          "updatedAt": "2026-12-02T03:36:15.617Z",
           "fileName": "docs.json",
           "postProcessHash": "d35e776696a78035c7dcf35818668b9c149bced6653127a127cde84291aecb80"
         }
@@ -85888,47 +85888,47 @@
     },
     {
       "fileId": "581ba6d8990ae98bb2b34be41d44de32312a2fe37af1d7fa22cf7d36536a2f1e",
-      "versionId": "1e7edf9faa2ab428a6656fb3d8e612e2fee68e936bb9c5760ec2c5d5c2d8e380",
+      "versionId": "f5429559e85d63cbb6a5c46d63da5b3b7db4a67dc80b29de88f4dd13cb45563b",
       "translations": {
+        "ko": {
+          "updatedAt": "2026-12-02T03:36:17.471Z",
+          "fileName": "ko/reference/engines/table-engines/mergetree-family/annindexes.mdx",
+          "postProcessHash": "0bb7678f00c94a97f4e0dabfd7eef153fa40e83bc0a14fbe8255c5e00cfdd67c"
+        },
         "es": {
-          "updatedAt": "2026-12-01T14:12:00.594Z",
+          "updatedAt": "2026-12-02T03:36:17.471Z",
           "fileName": "es/reference/engines/table-engines/mergetree-family/annindexes.mdx",
-          "postProcessHash": "3e48cc895db145b7790759a19602f83f3035044071ad695f7e6002b74109377b"
-        },
-        "ru": {
-          "updatedAt": "2026-12-01T14:12:00.595Z",
-          "fileName": "ru/reference/engines/table-engines/mergetree-family/annindexes.mdx",
-          "postProcessHash": "f05ed5a4bff47a3dce0a838d213e7b14eb0d91ce1c9e6f03fb7024e9864f71e2"
-        },
-        "fr": {
-          "updatedAt": "2026-12-01T14:12:00.596Z",
-          "fileName": "fr/reference/engines/table-engines/mergetree-family/annindexes.mdx",
-          "postProcessHash": "401bbdd1ccaa01c701c7c3feba01893366a584445d5b4c4dc048bbe171d2ac02"
+          "postProcessHash": "1ef555ecffdc061648dc7a70b5180e3b7404595d418dd1bf89648fe14a933add"
         },
         "zh": {
-          "updatedAt": "2026-12-01T14:12:00.596Z",
+          "updatedAt": "2026-12-02T03:36:17.472Z",
           "fileName": "zh/reference/engines/table-engines/mergetree-family/annindexes.mdx",
-          "postProcessHash": "b4df75e5e94a0df332f18417388f59c964dc97fe77c0aca5e0b67bc8ea6e9396"
+          "postProcessHash": "6921e2dad4da3482e073194fa96ee3ebd60faba0c73408683918c4a31a3684b8"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-01T14:12:00.596Z",
+          "updatedAt": "2026-12-02T03:36:17.472Z",
           "fileName": "pt-BR/reference/engines/table-engines/mergetree-family/annindexes.mdx",
-          "postProcessHash": "65f26b36487dfea5eccfec3f93302047365e1126a3e425dfe07b3b098093e0b4"
+          "postProcessHash": "bf3ab723dba96c26e4cac9b19caab260f8dc6f93e124602931bc9b1b3f45e2fd"
         },
-        "ko": {
-          "updatedAt": "2026-12-01T14:12:00.597Z",
-          "fileName": "ko/reference/engines/table-engines/mergetree-family/annindexes.mdx",
-          "postProcessHash": "5899b5a4f70c44868a24d86add2e02d2ef6cd97c15e0979e43e33205282a10f1"
+        "fr": {
+          "updatedAt": "2026-12-02T03:36:17.472Z",
+          "fileName": "fr/reference/engines/table-engines/mergetree-family/annindexes.mdx",
+          "postProcessHash": "2bdc79e4a17ecafda0fa485f78266e9da5a9ef08adb22d0b731fbf2523c7a955"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T03:36:17.473Z",
+          "fileName": "ru/reference/engines/table-engines/mergetree-family/annindexes.mdx",
+          "postProcessHash": "196f2f1800f87f1d080a01bbed56beeee6b2fc009980473ba54f01db94f35dd2"
         },
         "ar": {
-          "updatedAt": "2026-12-01T14:12:00.597Z",
+          "updatedAt": "2026-12-02T03:36:17.473Z",
           "fileName": "ar/reference/engines/table-engines/mergetree-family/annindexes.mdx",
-          "postProcessHash": "55a32738bf2973affd74c0d90031bbb0680ee3eb4b71150bb024bcb3fb2048ac"
+          "postProcessHash": "4c6a31392258fb56e4e205a65e2206c3938e92ee17c3b0cb6b7134fb2d91db1e"
         },
         "ja": {
-          "updatedAt": "2026-12-01T14:12:00.598Z",
+          "updatedAt": "2026-12-02T03:36:17.474Z",
           "fileName": "ja/reference/engines/table-engines/mergetree-family/annindexes.mdx",
-          "postProcessHash": "27c9a1776cbc56d64673198e8ec17a051c4c3b614655d6f493a84dc8be852ebe"
+          "postProcessHash": "9522d3da9533480f18344620a1228c87f3be463f5ac935d3fe43c6216decf9fa"
         }
       },
       "fileName": "reference/engines/table-engines/mergetree-family/annindexes.mdx"

@@ -751,12 +751,21 @@ SETTINGS vector_search_use_quantized_codes = 1;
 この設定を使用しない場合、同じクエリは元のベクトルに対する通常の完全スキャンとして実行されます。
 すべての手法で距離関数 `cosineDistance` と `L2Distance` がサポートされます。
 手法 `int8`、`prefix`、`product` は、両方の距離を推定します。
-手法 `rabitq` と `turboquant` はベクトルのノルムを保存しないため、コサイン距離のみを推定します。`L2Distance` の場合は、候補リストをコサイン距離で順位付けし、結果を正確な `L2Distance` で再スコアリングします。
-返される距離は正確ですが、再現率はベクトルのノルムのばらつきの大きさに左右されます。正規化されたベクトルであれば、どちらの順位付けも同じになります。
+手法 `rabitq` と `turboquant` はベクトルノルムを保存しないため、コサイン距離のみを推定します。`L2Distance` の場合は、候補リストをコサイン距離で順位付けし、結果を正確な `L2Distance` で再スコアリングします。
+返される距離は正確ですが、再現率はベクトルノルムのばらつきの大きさに左右されます。正規化されたベクトルであれば、どちらの順位付けも同じになります。
 
 `vector_search_index_fetch_multiplier` の設定では、クエリの `LIMIT` に対して候補リストに含める候補数を指定します。
 乗数を大きくすると、再スコアリングが増える代わりに再現率が向上します。
 デフォルトは `1` (オーバーサンプリングなし) です。良好な再現率を得るには、通常これを (たとえば `10` に) 増やす必要があります。
+
+`vector_search_quantized_codes_with_rescoring = 0` を設定すると、再スコアリングがスキップされます。
+この場合、行はコードから求めた近似距離で順位付けされます。
+クエリが他の用途で元のベクトルを使用しない限り、元のベクトルは読み込まれません。
+SELECT 句で指定した `L2Distance` または `cosineDistance` は近似距離を返します。
+手法 `prefix` の場合、これは保存済みの先頭の次元に対する距離です。
+`vector_search_index_fetch_multiplier` の設定は効果はありません。
+手法 `rabitq` と `turboquant` は、`L2Distance` も、`Array(UInt8)` カラムに対する `cosineDistance` も推定できません。
+このようなクエリは再スコアリングに切り替わらず、例外をスローします。
 
 ### 量子化ビット (QBit) {#approximate-nearest-neighbor-search-qbit}
 

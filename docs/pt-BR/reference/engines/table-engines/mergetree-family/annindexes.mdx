@@ -751,12 +751,21 @@ A configuração fica desativada por padrão.
 Sem ela, a mesma consulta é executada como uma varredura exata regular nos vetores originais.
 Todos os métodos oferecem suporte às funções de distância `cosineDistance` e `L2Distance`.
 Os métodos `int8`, `prefix` e `product` estimam ambas as distâncias.
-Os métodos `rabitq` e `turboquant` não armazenam as normas dos vetores e estimam apenas a distância de cosseno: para `L2Distance`, a lista curta é classificada pela distância de cosseno e o resultado passa por um recálculo de pontuações com a `L2Distance` exata.
+Os métodos `rabitq` e `turboquant` não armazenam as normas dos vetores e estimam apenas a distância de cosseno: para `L2Distance`, a lista curta é classificada pela distância de cosseno e o resultado é reavaliado com a `L2Distance` exata.
 As distâncias retornadas são exatas, mas a revocação depende do quanto as normas dos vetores variam. Para vetores normalizados, as duas classificações são idênticas.
 
 A configuração `vector_search_index_fetch_multiplier` especifica quantos candidatos são selecionados para a lista curta em relação ao `LIMIT` da consulta.
 Multiplicadores maiores melhoram a revocação, ao custo de mais recálculo de pontuações.
 O padrão é `1` (sem superamostragem); geralmente é necessário aumentá-lo (por exemplo, para `10`) para obter uma boa revocação.
+
+Definir `vector_search_quantized_codes_with_rescoring = 0` dispensa o recálculo de pontuações.
+Nesse caso, as linhas são classificadas pela distância aproximada obtida a partir dos códigos.
+Os vetores originais não são lidos, a menos que a consulta os utilize para outra finalidade.
+Uma `L2Distance` ou `cosineDistance` selecionada retorna a distância aproximada.
+No método `prefix`, trata-se da distância calculada sobre as dimensões iniciais armazenadas.
+A configuração `vector_search_index_fetch_multiplier` não tem efeito.
+Os métodos `rabitq` e `turboquant` não conseguem estimar `L2Distance`, nem `cosineDistance` sobre uma coluna `Array(UInt8)`.
+Essas consultas lançam uma exceção quando não há recálculo de pontuações.
 
 ### Quantized Bit (QBit) {#approximate-nearest-neighbor-search-qbit}
 

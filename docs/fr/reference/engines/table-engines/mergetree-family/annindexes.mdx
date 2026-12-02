@@ -751,12 +751,21 @@ Ce paramètre est désactivé par défaut.
 Sans lui, la même requête s’exécute sous la forme d’un parcours exact classique sur les vecteurs d’origine.
 Toutes les méthodes prennent en charge les fonctions de distance `cosineDistance` et `L2Distance`.
 Les méthodes `int8`, `prefix` et `product` estiment les deux distances.
-Les méthodes `rabitq` et `turboquant` ne stockent pas les normes des vecteurs et n’estiment que la distance cosinus : pour `L2Distance`, la liste restreinte est classée selon la distance cosinus, puis on recalcule les scores de l’ensemble de résultats à l’aide de la distance `L2Distance` exacte.
-Les distances renvoyées sont exactes, mais le rappel dépend de la variabilité des normes des vecteurs. Pour des vecteurs normalisés, les deux classements sont identiques.
+Les méthodes `rabitq` et `turboquant` ne stockent pas les normes vectorielles et n’estiment que la distance cosinus : pour `L2Distance`, la liste restreinte est classée selon la distance cosinus, puis l’ensemble de résultats est réévalué à l’aide de la distance `L2Distance` exacte.
+Les distances renvoyées sont exactes, mais le rappel dépend de la variabilité des normes vectorielles. Pour des vecteurs normalisés, les deux classements sont identiques.
 
 Le paramètre `vector_search_index_fetch_multiplier` indique le nombre de candidats présélectionnés par rapport à la clause `LIMIT` de la requête.
-Des multiplicateurs plus élevés améliorent le rappel, au prix d’un rescoring plus important.
+Des multiplicateurs plus élevés améliorent le rappel, au prix d’un recalcul des scores plus important.
 La valeur par défaut est `1` (sans suréchantillonnage) ; il est généralement nécessaire de l’augmenter (par exemple à `10`) pour obtenir un bon rappel.
+
+Le paramètre `vector_search_quantized_codes_with_rescoring = 0` désactive le recalcul des scores.
+Les lignes sont alors classées selon la distance approximative calculée à partir des codes.
+Les vecteurs d’origine ne sont pas lus, sauf si la requête les utilise par ailleurs.
+Une distance `L2Distance` ou `cosineDistance` sélectionnée renvoie alors la distance approximative.
+Pour la méthode `prefix`, il s’agit de la distance calculée sur les premières dimensions stockées.
+Le paramètre `vector_search_index_fetch_multiplier` reste alors sans effet.
+Les méthodes `rabitq` et `turboquant` ne peuvent estimer ni `L2Distance`, ni `cosineDistance` sur une colonne `Array(UInt8)`.
+Sans recalcul des scores, de telles requêtes lèvent une exception.
 
 ### Quantized Bit (QBit) {#approximate-nearest-neighbor-search-qbit}
 

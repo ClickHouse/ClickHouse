@@ -758,6 +758,15 @@ El parámetro de configuración `vector_search_index_fetch_multiplier` especific
 Los multiplicadores más altos mejoran la exhaustividad a costa de realizar más recálculo de puntuaciones.
 El valor predeterminado es `1` (sin sobremuestreo); normalmente es necesario aumentarlo (por ejemplo, a `10`) para obtener una buena exhaustividad.
 
+Con el parámetro de configuración `vector_search_quantized_codes_with_rescoring = 0` se omite el recálculo de puntuaciones.
+En ese caso, las filas se ordenan según la distancia aproximada calculada a partir de los códigos.
+Los vectores originales no se leen, salvo que la consulta los utilice para otra cosa.
+Si se selecciona `L2Distance` o `cosineDistance`, se devuelve la distancia aproximada.
+Para el método `prefix`, se trata de la distancia sobre las dimensiones iniciales almacenadas.
+El parámetro de configuración `vector_search_index_fetch_multiplier` no tiene ningún efecto.
+Los métodos `rabitq` y `turboquant` no pueden estimar `L2Distance` ni `cosineDistance` sobre una columna `Array(UInt8)`.
+Sin recálculo de puntuaciones, estas consultas lanzan una excepción.
+
 ### Bit cuantizado (QBit) {#approximate-nearest-neighbor-search-qbit}
 
 Un enfoque habitual para acelerar la búsqueda vectorial exacta es usar un [tipo de dato float](/es/reference/data-types/float) de menor precisión.

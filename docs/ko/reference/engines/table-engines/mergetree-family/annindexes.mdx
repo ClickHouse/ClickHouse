@@ -758,6 +758,15 @@ SETTINGS vector_search_use_quantized_codes = 1;
 승수가 클수록 재점수화가 늘어나는 대신 재현율이 향상됩니다.
 기본값은 `1`(오버샘플링 없음)이며, 일반적으로 좋은 재현율을 얻으려면 값을 높여야 합니다(예: `10`).
 
+`vector_search_quantized_codes_with_rescoring = 0`을 설정하면 재점수화를 건너뜁니다.
+이 경우 행은 코드로부터 계산한 근사 거리를 기준으로 순위가 매겨집니다.
+쿼리에서 원본 벡터를 다른 용도로 사용하지 않는 한 원본 벡터는 읽지 않습니다.
+SELECT 절에서 조회하는 `L2Distance` 또는 `cosineDistance`는 근사 거리를 반환합니다.
+`prefix` 메서드에서는 저장된 선두 차원에 대한 거리입니다.
+`vector_search_index_fetch_multiplier` 설정은 아무런 효과가 없습니다.
+`rabitq` 및 `turboquant` 메서드는 `L2Distance`를 추정할 수 없으며, `Array(UInt8)` 컬럼에 대한 `cosineDistance`도 추정할 수 없습니다.
+재점수화를 하지 않으면 이러한 쿼리는 예외를 발생시킵니다.
+
 ### Quantized Bit (QBit) {#approximate-nearest-neighbor-search-qbit}
 
 정확 벡터 검색의 속도를 높이는 일반적인 방법 중 하나는 더 낮은 정밀도의 [float data type](/ko/reference/data-types/float)을 사용하는 것입니다.
