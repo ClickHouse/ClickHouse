@@ -38,6 +38,13 @@
 #include <skim.h>
 #endif
 
+namespace DB::ErrorCodes
+{
+    extern const int SYNTAX_ERROR;
+    extern const int TOO_DEEP_RECURSION;
+    extern const int TOO_SLOW_PARSING;
+}
+
 namespace
 {
 
@@ -121,9 +128,13 @@ bool endsWithQueryDelimiter(const String & query, const DB::LineReader::Patterns
             return insert.data && !insert.format.empty();
         }
     }
-    catch (const DB::Exception &)
+    catch (const DB::Exception & e)
     {
-        /// An invalid or incomplete header cannot establish the start of inline data.
+        /// Submit a delimited input if parsing reported an error so the client can show the diagnostic.
+        if (e.code() == DB::ErrorCodes::SYNTAX_ERROR || e.code() == DB::ErrorCodes::TOO_DEEP_RECURSION
+            || e.code() == DB::ErrorCodes::TOO_SLOW_PARSING)
+            return true;
+        throw;
     }
     return false;
 }

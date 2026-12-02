@@ -1,14 +1,24 @@
 #!/usr/bin/expect -f
 
 set basedir [file dirname $argv0]
-set timeout 5
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
 log_user 0
+set timeout 60
+# Match the client connection, including when the test runner closes stdin.
 expect_after {
-    timeout { puts stderr "Timed out waiting for client output"; exit 1 }
-    eof { puts stderr "Client exited unexpectedly"; exit 1 }
+    -i $any_spawn_id timeout { puts stderr "Timed out waiting for client output"; exit 1 }
+    -i $any_spawn_id eof { puts stderr "Client exited unexpectedly"; exit 1 }
 }
 
-spawn bash -c "source $basedir/../shell_config.sh && \$CLICKHOUSE_LOCAL --interactive --multiline --highlight 1 --disable_suggestion --output-format-pretty-color 0 --history_file=\$CLICKHOUSE_TMP/[file tail $argv0].history"
+spawn bash -c {source "$1" && exec $CLICKHOUSE_LOCAL --interactive --multiline --highlight 1 --disable_suggestion --output-format-pretty-color 0 --history_file="$2"} bash "$basedir/../shell_config.sh" "$history_file"
 expect ":) "
 
 # Enter should read the current buffer even when highlighting has not refreshed yet.
@@ -47,6 +57,11 @@ send -- "\033\[200~INSERT INTO multiline_input FORMAT TSV\n'raw; \033\[201~\r"
 expect ":) "
 send -- "SELECT countIf(startsWith(s, char(39))) + 46 FROM multiline_input FORMAT TSV;\r"
 expect -re {47\r?\n}
+expect ":) "
+
+# A parser error in a submitted INSERT header is reported at the prompt.
+send -- "\033\[200~INSERT INTO multiline_input FORMAT TSV; 'raw; \033\[201~\r"
+expect "excessive ';' symbol before data for INSERT"
 expect ":) "
 
 send -- "\004"
