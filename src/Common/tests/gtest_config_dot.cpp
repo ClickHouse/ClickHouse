@@ -62,23 +62,23 @@ TEST(Common, ConfigWithSpecialCharactersInKeys)
     const std::vector<std::pair<std::string, std::string>> names_and_keys =
     {
         {"plain", "plain"},
-        {"a.b", "a\\.b"},
-        {"a\\b", "a\\\\b"},
+        {"a.b", R"(a\.b)"},
+        {R"(a\b)", R"(a\\b)"},
         /// If the backslash was not escaped, the key of this name would be `a\\.b`,
         /// which reads as the element `b` inside the element `a\`.
-        {"a\\.b", "a\\\\\\.b"},
-        {"a\\\\b", "a\\\\\\\\b"},
+        {R"(a\.b)", R"(a\\\.b)"},
+        {R"(a\\b)", R"(a\\\\b)"},
         /// Not the second element named `a`.
-        {"a[1]", "a\\[1]"},
-        {"a[b", "a\\[b"},
-        {"\\", "\\\\"},
-        {".", "\\."},
-        {"[", "\\["},
-        {"a\\", "a\\\\"},
-        {"a.", "a\\."},
-        {".a", "\\.a"},
-        {"a..b", "a\\.\\.b"},
-        {"\\[.\\", "\\\\\\[\\.\\\\"},
+        {"a[1]", R"(a\[1])"},
+        {"a[b", R"(a\[b)"},
+        {R"(\)", R"(\\)"},
+        {".", R"(\.)"},
+        {"[", R"(\[)"},
+        {R"(a\)", R"(a\\)"},
+        {"a.", R"(a\.)"},
+        {".a", R"(\.a)"},
+        {"a..b", R"(a\.\.b)"},
+        {R"(\[.\)", R"(\\\[\.\\)"},
     };
 
     Poco::AutoPtr<Poco::XML::Document> document = new Poco::XML::Document;
@@ -140,9 +140,9 @@ TEST(Common, ConfigWithRepeatedElementsWithDotInKeys)
     config->keys("", keys);
     ASSERT_EQ(3, keys.size());
 
-    EXPECT_EQ("a\\.b", keys[0]);
-    EXPECT_EQ("a\\.b[1]", keys[1]);
-    EXPECT_EQ("a\\.b\\[1]", keys[2]);
+    EXPECT_EQ(R"(a\.b)", keys[0]);
+    EXPECT_EQ(R"(a\.b[1])", keys[1]);
+    EXPECT_EQ(R"(a\.b\[1])", keys[2]);
 
     EXPECT_EQ("first", config->getString(keys[0]));
     EXPECT_EQ("second", config->getString(keys[1]));
