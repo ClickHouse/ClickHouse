@@ -498,6 +498,9 @@ def main():
         print("NOTE: no AMD performance comparison in this PR - build without ThinLTO, PGO and BOLT")
         assert "-DENABLE_THINLTO=1" in cmake_cmd
         cmake_cmd = cmake_cmd.replace("-DENABLE_THINLTO=1", "-DENABLE_THINLTO=0")
+        # The binary keeps the DWARF of the `amd_binary` compile commands; the debug symbols
+        # package gets only the symbol table, as in the ThinLTO PR builds.
+        cmake_cmd += " -DSPLIT_DEBUG_SYMBOLS_WITHOUT_DWARF=1"
 
     cmake_cmd += flavor_cmake_options(
         cmake_cmd,
