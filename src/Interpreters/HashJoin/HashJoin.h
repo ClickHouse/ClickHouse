@@ -267,6 +267,7 @@ public:
       */
     JoinResultPtr joinBlock(Block block) override;
     JoinResultPtr joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * history) override;
+    bool canCollectFingerprintProbeHistory() const;
 
     /// Check joinGet arguments and infer the return type.
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const;

@@ -17,6 +17,19 @@ public:
 
     void start() { stage.store(Stage::Counting, std::memory_order_release); }
 
+    void finishInitialDecision()
+    {
+        /// No other probe can pass initial selection until the caller leaves the once block.
+        if (stage.load(std::memory_order_relaxed) == Stage::Idle)
+            stage.store(Stage::Finished, std::memory_order_release);
+    }
+
+    bool mayNeedHistory() const
+    {
+        const auto current = stage.load(std::memory_order_relaxed);
+        return current == Stage::Idle || current == Stage::Counting || current == Stage::Ready;
+    }
+
     bool counting() const { return stage.load(std::memory_order_relaxed) == Stage::Counting; }
 
     uint64_t nextStreamNumber() { return next_stream.fetch_add(1, std::memory_order_relaxed); }

@@ -552,6 +552,12 @@ void GraceHashJoin::initialize(const Block & sample_block)
 
 JoinResultPtr GraceHashJoin::joinBlock(Block block)
 {
+    /// Header calculation and callers outside the probe pipeline have no stream history.
+    return joinBlockWithProbeHistory(std::move(block), nullptr);
+}
+
+JoinResultPtr GraceHashJoin::joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * history)
+{
     if (block.rows() == 0)
         return IJoinResult::createFromBlock(output_sample_block.cloneEmpty());
 
@@ -569,7 +575,7 @@ JoinResultPtr GraceHashJoin::joinBlock(Block block)
     /// All rows went to disk. Leave first-probe initialization to a block with actual local lookups.
     if (!block.rows())
         return IJoinResult::createFromBlock(output_sample_block.cloneEmpty());
-    return hash_join->joinBlock(std::move(block));
+    return hash_join->joinBlockWithProbeHistory(std::move(block), history);
 }
 
 void GraceHashJoin::setTotals(const Block & block)
@@ -700,6 +706,14 @@ GraceHashJoin::getNonJoinedBlocks(const Block & left_sample_block_, const Block 
 
 class GraceHashJoin::DelayedBlocks : public IBlocksStream
 {
+    /// The worker that drains a continuation can differ from the one that read its input.
+    /// Keep its stream history alive until the original block completes.
+    struct Probe
+    {
+        std::unique_ptr<FingerprintProbeHistory> history;
+        JoinResultPtr result;
+    };
+
 public:
     explicit DelayedBlocks(
         size_t current_bucket_,
@@ -718,31 +732,23 @@ public:
 
     Block nextImpl() override
     {
-        JoinResultPtr not_processed = nullptr;
+        Probe probe;
         std::shared_lock shared(eof_mutex);
-
-        while (true)
         {
-            if (not_processed)
-            {
-                auto res = not_processed->next();
-                chassert(!res.next_block);
-                if (!res.is_last)
-                {
-                    std::lock_guard lock(extra_block_mutex);
-                    not_processed_results.emplace_back(std::move(not_processed));
-                }
-
-                return std::move(res.block);
-            }
-
             std::lock_guard lock(extra_block_mutex);
-            if (not_processed_results.empty())
-                break;
-
-            not_processed = std::move(not_processed_results.front());
-            not_processed_results.pop_front();
+            if (!not_processed_results.empty())
+            {
+                probe = std::move(not_processed_results.front());
+                not_processed_results.pop_front();
+            }
+            else if (!available_histories.empty())
+            {
+                probe.history = std::move(available_histories.back());
+                available_histories.pop_back();
+            }
         }
+        if (probe.result)
+            return nextResult(std::move(probe));
 
         Block block;
         size_t num_buckets = buckets.size();
@@ -798,14 +804,28 @@ public:
             }
         } while (block.rows() == 0);
 
-        auto res = hash_join->joinBlock(block);
-        auto next = res->next();
+        if (!probe.history && hash_join->canCollectFingerprintProbeHistory())
+            probe.history = std::make_unique<FingerprintProbeHistory>();
+        probe.result = hash_join->joinBlockWithProbeHistory(std::move(block), probe.history.get());
+        return nextResult(std::move(probe));
+    }
+
+private:
+    Block nextResult(Probe probe)
+    {
+        auto next = probe.result->next();
 
         chassert(!next.next_block);
         if (!next.is_last)
         {
             std::lock_guard lock(extra_block_mutex);
-            not_processed_results.emplace_back(std::move(res));
+            not_processed_results.emplace_back(std::move(probe));
+        }
+        else if (probe.history && hash_join->canCollectFingerprintProbeHistory())
+        {
+            probe.result.reset();
+            std::lock_guard lock(extra_block_mutex);
+            available_histories.emplace_back(std::move(probe.history));
         }
 
         return std::move(next.block);
@@ -821,7 +841,8 @@ public:
     Names right_key_names;
 
     std::mutex extra_block_mutex;
-    std::list<JoinResultPtr> not_processed_results TSA_GUARDED_BY(extra_block_mutex);
+    std::list<Probe> not_processed_results TSA_GUARDED_BY(extra_block_mutex);
+    std::vector<std::unique_ptr<FingerprintProbeHistory>> available_histories TSA_GUARDED_BY(extra_block_mutex);
 
     SharedMutex eof_mutex;
 };

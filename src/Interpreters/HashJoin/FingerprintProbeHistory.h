@@ -20,7 +20,8 @@ struct FingerprintProbeCounts
     }
 };
 
-/// Owned by one probe processor across its input blocks, including when a different worker runs it.
+/// A probe stream keeps this history across blocks of one table. Its current input and
+/// continuations have exclusive access, even if a different worker resumes them.
 struct FingerprintProbeHistory
 {
     FingerprintProbeCounts pending;

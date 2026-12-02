@@ -1863,6 +1863,16 @@ void HashJoin::rejectAutoFingerprints(const char * reason)
     LOG_TEST(log, "{}Automatic fingerprint lookup declined: {}", instance_log_id, reason);
 }
 
+bool HashJoin::canCollectFingerprintProbeHistory() const
+{
+#if defined(__aarch64__)
+    return fingerprint_mode == 4 && late_admission.mayNeedHistory() && build_phase_finished && !right_blocks_may_be_taken
+        && !build_layout.two_level && table_join->getFingerprintProbeHistoryBlocks() && !table_join->getMixedJoinExpression();
+#else
+    return false;
+#endif
+}
+
 void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & block, [[maybe_unused]] bool has_stream_history)
 {
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintCandidates);
@@ -1911,7 +1921,7 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
     {
         /// Adopt the final map representation before any probe obtains a cell pointer.
         /// Allocate the tag bytes only if subsequent input supports a retry.
-        if (has_stream_history && table_join->getFingerprintProbeHistoryBlocks() && !table_join->getMixedJoinExpression()
+        if (has_stream_history && canCollectFingerprintProbeHistory()
             && AutoFingerprintPolicy::select(LateFingerprintAdmission::volume, build_keys, capacity, sample_rows, 0, sample_rows)
                 == AutoFingerprintPolicy::Reason::Selected
             && fingerprintIndexFits(0, block))
@@ -2264,7 +2274,10 @@ JoinResultPtr HashJoin::runJoinDispatch(
             try
             {
                 if (fingerprint_mode == 4)
+                {
                     selectAutoFingerprints(block, stream != nullptr);
+                    late_admission.finishInitialDecision();
+                }
                 else if (!from_storage_join && data.use_count() == 1)
                 {
                     /// Forced modes use the same final physical map and memory limits as automatic mode.
