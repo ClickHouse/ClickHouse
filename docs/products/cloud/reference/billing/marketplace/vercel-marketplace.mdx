@@ -198,7 +198,7 @@ export default function Page() {
 
 To start from a working app, use the
 [`vercel-postgres` template](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres).
-Its **Deploy with Vercel** button provisions a database and deploys a todo list. The template encrypts the connection but doesn't verify the server certificate. For production, add `PG_CA_CERT` as shown above.
+Its **Deploy with Vercel** button provisions a database and deploys a todo list. The template encrypts the connection but doesn't verify the server certificate. For production, change the pool in its `src/lib/postgres.ts` to the configuration above: remove `uselibpqcompat`, delete `sslmode` from the URL and pass `ssl: { ca: process.env.PG_CA_CERT }`. Then add `PG_CA_CERT` to the project.
 
 ## Managed in Vercel and in the ClickHouse Cloud console {#managed-in-vercel-and-console}
 
