@@ -134,6 +134,8 @@ public:
 
     static constexpr auto version_column_name = "_version";
     static constexpr auto is_deleted_column_name = "_is_deleted";
+    /// A table is read from MySQL into a table with this prefix, which then takes the place of the table.
+    static constexpr auto temporary_table_prefix = ".tmp_mysql_snapshot.";
 
 private:
     using Position = MySQLReplication::Position;
@@ -228,6 +230,9 @@ private:
     /// --- The tables of MySQL.
     String normalizeTableName(const String & name) const;
     bool isTableWanted(const String & table) const;
+    /// Why a table with this name and this structure cannot be kept in ClickHouse, or an empty string if it can:
+    /// its name or a name of its column is one which the engine uses itself.
+    String getUnsupportedReason(const String & table, const MySQLReplication::TableSchema & schema) const;
     TableBuffer & getBuffer(const String & table);
     void resetBuffer(const String & table);
     void markTableBroken(const String & table, const String & message);

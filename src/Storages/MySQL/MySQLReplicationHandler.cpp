@@ -105,9 +105,6 @@ constexpr UInt64 version_reservation = 1 << 20;
 constexpr size_t snapshot_block_rows = 65536;
 constexpr size_t snapshot_block_bytes = 64 << 20;
 
-/// A table is read from MySQL into a table with this prefix, which then takes the place of the table.
-constexpr auto temporary_table_prefix = ".tmp_mysql_snapshot.";
-
 /// How many times the snapshot is taken again for the tables which were changed while they were read.
 constexpr size_t max_snapshot_rounds = 5;
 
@@ -731,6 +728,22 @@ void MySQLReplicationHandler::resetBuffer(const String & table)
     it->second.transaction_is_partially_written = false;
 }
 
+String MySQLReplicationHandler::getUnsupportedReason(const String & table, const TableSchema & schema) const
+{
+    /// MySQL allows almost any name of a table, also this one.
+    if (table.starts_with(temporary_table_prefix))
+        return fmt::format(
+            "the name of the table begins with `{}`: the tables with such names are the ones into which the engine reads "
+            "the tables of MySQL before they take their places", temporary_table_prefix);
+
+    for (const auto & column : schema.columns)
+        if (equalsCaseInsensitive(column.name, version_column_name) || equalsCaseInsensitive(column.name, is_deleted_column_name))
+            return fmt::format(
+                "the table has the column {}: a column with this name is added to every table by the engine", column.name);
+
+    return {};
+}
+
 void MySQLReplicationHandler::markTableBroken(const String & table, const String & message)
 {
     auto it = state.tables.find(table);
@@ -952,6 +965,13 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
         {
             dropNestedTable(table);
             markTableSkipped(table, fetched.error);
+            continue;
+        }
+
+        if (const String reason = getUnsupportedReason(table, fetched.schema); !reason.empty())
+        {
+            dropNestedTable(table);
+            markTableSkipped(table, reason);
             continue;
         }
 

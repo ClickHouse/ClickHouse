@@ -925,6 +925,12 @@ void MySQLReplicationHandler::applyCreateTable(const Statement & statement, cons
         return;
     }
 
+    if (const String reason = getUnsupportedReason(table, schema); !reason.empty())
+    {
+        markTableSkipped(table, reason);
+        return;
+    }
+
     try
     {
         for (const auto & column : schema.columns)
@@ -1100,7 +1106,8 @@ void MySQLReplicationHandler::applyDropTable(const String & table)
 
 void MySQLReplicationHandler::applyRenameTable(const String & from, bool from_is_tracked, const String & to, bool to_is_ours)
 {
-    const bool to_is_wanted = to_is_ours && isTableWanted(to);
+    /// A table with a name which the engine uses for its own tables is not kept.
+    const bool to_is_wanted = to_is_ours && isTableWanted(to) && !to.starts_with(temporary_table_prefix);
 
     if (from_is_tracked && state.tables.contains(from))
     {
