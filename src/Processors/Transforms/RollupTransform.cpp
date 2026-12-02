@@ -4,8 +4,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
-#include <DataTypes/DataTypeEnum8.h>
-#include <DataTypes/DataTypeEnum16.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <Core/Field.h>
 #include <Interpreters/AggregateDescription.h>
 #include <Interpreters/Aggregator.h>
