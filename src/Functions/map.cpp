@@ -14,6 +14,7 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
@@ -27,6 +28,7 @@ namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace ErrorCodes
@@ -46,6 +48,9 @@ class FunctionMap final : public IFunction
 {
 public:
     static constexpr auto name = "map";
+
+    static constexpr FunctionResultSetting result_settings[]
+        = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype, Setting::session_timezone};
 
     explicit FunctionMap(ContextPtr context)
         : use_variant_as_common_type(context->getSettingsRef()[Setting::use_variant_as_common_type])
@@ -81,6 +86,16 @@ public:
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        DataTypes keys;
+        DataTypes values;
+        for (size_t i = 0; i < arguments.size(); ++i)
+            (i % 2 == 0 ? keys : values).push_back(arguments[i]);
+        return commonTypeResultDependsOnSetting(setting, keys, result_type) || commonTypeResultDependsOnSetting(setting, values, result_type);
+    }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     /// map(..., Nothing) -> Map(..., Nothing)

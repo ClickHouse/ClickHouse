@@ -1,0 +1,55 @@
+unrelated setting reads in order	1
+declared	DATE_FORMAT	['formatdatetime_parsedatetime_m_is_month_name','formatdatetime_f_prints_single_zero','formatdatetime_f_prints_scale_number_of_digits','formatdatetime_format_without_leading_zeros','formatdatetime_e_with_space_padding','session_timezone']
+declared	locate	['function_locate_has_mysql_compatible_argument_order']
+same session
+primary key	1666
+locate primary key	1
+skip index	2
+changed session
+primary key	336
+primary key expected	336
+shared prefix uses the index	1
+distinct in order	10000
+read in order	1
+locate primary key	1
+locate primary key expected	1
+skip index	1
+skip index expected	1
+nested sample	45
+nested sample without primary key	45
+nested sample expected	45
+lambda primary key	1
+lambda primary key expected	1
+partition filter	336
+partition filter expected	336
+groups per partition	60
+groups expected	60
+json float expected	3
+json float	3
+json overflow expected	1
+json overflow	1
+bool cast expected	25
+bool cast	25
+json inference expected	20
+json inference	20
+format row expected	1
+format row	1
+json string expected	1
+json string	1
+json to string expected	1
+json to string	1
+json raw quote expected	1
+json raw quote	1
+json text quote expected	1
+json text quote	1
+keep nullable expected	1
+keep nullable	1
+json raw time format expected	1
+json raw time format	1
+json setting keeps array key	[2]
+json has expected	1
+json has	1
+if of numbers uses the index	2
+cast to a number uses the index	1
+integer addition uses the index	1
+text comparison in a lambda uses the index	1

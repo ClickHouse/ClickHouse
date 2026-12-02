@@ -10,6 +10,8 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
+#include <Core/Settings.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/TransformDateTime64.h>
@@ -25,6 +27,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
 
 namespace ErrorCodes
 {
@@ -312,6 +319,9 @@ private:
   *
   * The timezone matters because days can have different lengths.
   */
+/// A `Date` is the midnight of the session.
+constexpr FunctionResultSetting date_diff_result_settings[] = {Setting::session_timezone};
+
 class FunctionDateDiff final : public IFunction
 {
 public:
@@ -324,6 +334,12 @@ public:
     }
 
     [[nodiscard]] String getName() const override { return function_name; }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return dateResultDependsOnSetting(setting, arguments);
+    }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
@@ -399,6 +415,15 @@ class FunctionTimeDiff final : public IFunction
 public:
     static constexpr auto name = "timeDiff";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionTimeDiff>(); }
+
+    /// A `Date` is the midnight of the session.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return dateResultDependsOnSetting(setting, arguments);
+    }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -503,7 +528,7 @@ SELECT
 
     factory.registerFunction("dateDiff",
         [](ContextPtr){ return FunctionDateDiff::create("dateDiff", true); },
-        documentation, FunctionFactory::Case::Insensitive);
+        documentation, FunctionFactory::Case::Insensitive, date_diff_result_settings);
     factory.registerAlias("date_diff", "dateDiff");
     factory.registerAlias("DATE_DIFF", "dateDiff");
     factory.registerAlias("timestampDiff", "dateDiff");
@@ -633,7 +658,7 @@ SELECT
 
     factory.registerFunction("age",
         [](ContextPtr){ return FunctionDateDiff::create("age", false); },
-        documentation, FunctionFactory::Case::Insensitive);
+        documentation, FunctionFactory::Case::Insensitive, date_diff_result_settings);
 }
 
 }

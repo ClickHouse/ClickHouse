@@ -210,6 +210,48 @@ struct NullPresence
 
 NullPresence getNullPresense(const ColumnsWithTypeAndName & args);
 
+struct FunctionResultSetting;
+
+/// For `resultDependsOnSetting` of a function that converts a value of type `from` to `to` (a `Dynamic`, `Variant` or `JSON` value
+/// counts as any type, since it holds one at runtime):
+/// - the settings of parsing text apply only when `from` has text, of writing text only when `to` has text, and the spellings of
+///   `Bool` when either has text;
+/// - the settings of `JSON` apply only when either has `JSON`, of writing `JSON` as text only when `from` has `JSON` and `to` has
+///   text, and of type inference only when `to` has a `Dynamic`, `Variant` or `JSON`;
+/// - `session_timezone` applies when a `DateTime` or `DateTime64` without an explicit time zone is written as text, when a type is
+///   inferred from text, when `to` has such a time that the function creates (`creates_result_type`), which takes the time zone of
+///   the session, when text or a value without a time zone (`Date`, `Time`) becomes such a time, when a number becomes a `Date`
+///   as a Unix timestamp, and when such a time becomes a `Time`;
+/// - each setting of writing text applies only when `from` has a type it changes, e.g. `output_format_float_precision` a float;
+/// - `date_time_overflow_behavior` applies only when `to` has a date or a time.
+/// Any other setting always applies.
+bool conversionResultDependsOnSetting(
+    const FunctionResultSetting & setting, const DataTypePtr & from, const DataTypePtr & to, bool creates_result_type = true);
+
+/// For `resultDependsOnSetting` of a comparison of `left` with `right`: no setting applies when text is compared with text, the
+/// spellings of `Bool` apply only when text is compared with a `Bool`, `decimal_check_overflow` only to decimals,
+/// `validate_enum_literals_in_operators` only to enums, `use_variant_default_implementation_for_comparisons` only to `Variant` and
+/// `Dynamic`, `session_timezone` also when a `Date` is compared with a time, and any other setting as in
+/// `conversionResultDependsOnSetting` of either side to the other.
+bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypePtr & left, const DataTypePtr & right);
+
+/// For `resultDependsOnSetting` of arithmetic, `least` and `greatest`: `decimal_check_overflow` applies only to decimals,
+/// `date_time_overflow_behavior` only to dates and times, `least_greatest_legacy_null_behavior` only to arguments that can be
+/// `NULL`, and `session_timezone` only when a `Date` or text becomes a time without an explicit time zone. Any other setting
+/// always applies.
+bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type);
+
+/// For `resultDependsOnSetting` of a function that returns `result_type`, a common type of `types`, e.g. the branches of `if` or the
+/// elements of `array`: `use_variant_as_common_type` and `allow_lossy_numeric_supertype` apply only when `types` have no lossless
+/// common type, and `session_timezone` only when a `Date` becomes a time without an explicit time zone. Any other setting always
+/// applies.
+bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & types, const DataTypePtr & result_type);
+
+/// For `resultDependsOnSetting` of a function of times: `session_timezone` applies only when an argument is a `Date` or `Date32`, which
+/// has no time zone and is the midnight of the session, e.g. `toRelativeSecondNum(d)` or `dateDiff('hour', d, dt)`. Any other setting
+/// always applies.
+bool dateResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments);
+
 bool isDecimalOrNullableDecimal(const DataTypePtr & type);
 bool isLowCardinalityType(const IDataType & type);
 /// Returns true if any of the argument types is or contains LowCardinality

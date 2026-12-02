@@ -1904,6 +1904,12 @@ public:
 
     void updateHash(SipHash & hash) const override { params.updateHash(hash); }
 
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return arguments.size() != 2 || comparisonResultDependsOnSetting(setting, arguments[0], arguments[1]);
+    }
+
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
     [[nodiscard]] ComparisonOrderDomain getComparisonOrderDomain(const DataTypes & arguments) const override

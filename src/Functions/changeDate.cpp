@@ -6,6 +6,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Common/DateLUT.h>
+#include <Core/Settings.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Common/typeid_cast.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeDate.h>
@@ -24,6 +26,11 @@
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -31,6 +38,8 @@ namespace ErrorCodes
 
 namespace
 {
+
+constexpr FunctionResultSetting change_date_result_settings[] = {Setting::session_timezone};
 
 enum class Component
 {
@@ -57,6 +66,13 @@ public:
     [[nodiscard]] String getName() const override { return function_name; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+
+    /// A `Date` with a changed time is a time in the time zone of the session, e.g. `changeHour(d, 5)`.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return arguments.empty() || conversionResultDependsOnSetting(setting, arguments[0], result_type, /*creates_result_type=*/ false);
+    }
 
     [[nodiscard]] String getSignatureString() const override
     {
@@ -369,7 +385,8 @@ REGISTER_FUNCTION(ChangeDate)
         FunctionDocumentation::IntroducedIn introduced_in = {24, 7};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::DateAndTime;
         FunctionDocumentation function_documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
-        factory.registerFunction("changeYear", [](ContextPtr){ return FunctionChangeDate::create("changeYear", Component::Year); }, function_documentation);
+        factory.registerFunction("changeYear", [](ContextPtr){ return FunctionChangeDate::create("changeYear", Component::Year); }, function_documentation,
+            FunctionFactory::Case::Sensitive, change_date_result_settings);
     }
     {
         FunctionDocumentation::Description description = "Changes the month component of a date or date time.";
@@ -385,7 +402,8 @@ REGISTER_FUNCTION(ChangeDate)
         FunctionDocumentation::IntroducedIn introduced_in = {24, 7};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::DateAndTime;
         FunctionDocumentation function_documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
-        factory.registerFunction("changeMonth", [](ContextPtr){ return FunctionChangeDate::create("changeMonth", Component::Month); }, function_documentation);
+        factory.registerFunction("changeMonth", [](ContextPtr){ return FunctionChangeDate::create("changeMonth", Component::Month); }, function_documentation,
+            FunctionFactory::Case::Sensitive, change_date_result_settings);
     }
     {
         FunctionDocumentation::Description description = "Changes the day component of a date or date time.";
@@ -401,7 +419,8 @@ REGISTER_FUNCTION(ChangeDate)
         FunctionDocumentation::IntroducedIn introduced_in = {24, 7};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::DateAndTime;
         FunctionDocumentation function_documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
-        factory.registerFunction("changeDay", [](ContextPtr){ return FunctionChangeDate::create("changeDay", Component::Day); }, function_documentation);
+        factory.registerFunction("changeDay", [](ContextPtr){ return FunctionChangeDate::create("changeDay", Component::Day); }, function_documentation,
+            FunctionFactory::Case::Sensitive, change_date_result_settings);
     }
     {
         FunctionDocumentation::Description description = "Changes the hour component of a date or date time.";
@@ -417,7 +436,8 @@ REGISTER_FUNCTION(ChangeDate)
         FunctionDocumentation::IntroducedIn introduced_in = {24, 7};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::DateAndTime;
         FunctionDocumentation function_documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
-        factory.registerFunction("changeHour", [](ContextPtr){ return FunctionChangeDate::create("changeHour", Component::Hour); }, function_documentation);
+        factory.registerFunction("changeHour", [](ContextPtr){ return FunctionChangeDate::create("changeHour", Component::Hour); }, function_documentation,
+            FunctionFactory::Case::Sensitive, change_date_result_settings);
     }
     {
         FunctionDocumentation::Description description = "Changes the minute component of a `date or date time`.";
@@ -433,7 +453,8 @@ REGISTER_FUNCTION(ChangeDate)
         FunctionDocumentation::IntroducedIn introduced_in = {24, 7};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::DateAndTime;
         FunctionDocumentation function_documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
-        factory.registerFunction("changeMinute", [](ContextPtr){ return FunctionChangeDate::create("changeMinute", Component::Minute); }, function_documentation);
+        factory.registerFunction("changeMinute", [](ContextPtr){ return FunctionChangeDate::create("changeMinute", Component::Minute); }, function_documentation,
+            FunctionFactory::Case::Sensitive, change_date_result_settings);
     }
     {
         FunctionDocumentation::Description description = "Changes the second component of a date or date time.";
@@ -449,7 +470,8 @@ REGISTER_FUNCTION(ChangeDate)
         FunctionDocumentation::IntroducedIn introduced_in = {24, 7};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::DateAndTime;
         FunctionDocumentation function_documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
-        factory.registerFunction("changeSecond", [](ContextPtr){ return FunctionChangeDate::create("changeSecond", Component::Second); }, function_documentation);
+        factory.registerFunction("changeSecond", [](ContextPtr){ return FunctionChangeDate::create("changeSecond", Component::Second); }, function_documentation,
+            FunctionFactory::Case::Sensitive, change_date_result_settings);
     }
 }
 

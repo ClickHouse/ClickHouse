@@ -14,6 +14,7 @@
 #include <Interpreters/castColumn.h>
 #include <Core/Settings.h>
 #include <Functions/castTypeToEither.h>
+#include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 
@@ -76,6 +77,12 @@ private:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return legacy_null_behavior; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return arithmeticResultDependsOnSetting(setting, arguments, result_type);
+    }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & types) const override
     {

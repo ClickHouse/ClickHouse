@@ -2,6 +2,7 @@
 #include <base/arithmeticOverflow.h>
 #include <type_traits>
 #include <Core/AccurateComparison.h>
+#include <Core/Settings.h>
 #include <Core/DecimalFunctions.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/NaNUtils.h>
@@ -20,6 +21,7 @@
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/castTypeToEither.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 
@@ -30,6 +32,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
 
 namespace ErrorCodes
 {
@@ -1053,6 +1060,15 @@ class FunctionDateOrDateTimeAddInterval final : public IFunction
 public:
     static constexpr auto name = Transform::name;
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionDateOrDateTimeAddInterval>(); }
+
+    /// A `Date` or text plus an interval shorter than a day is a time in the time zone of the session, e.g. `addHours(d, 1)`.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return arithmeticResultDependsOnSetting(setting, arguments, result_type);
+    }
 
     [[nodiscard]] String getName() const override { return name; }
 

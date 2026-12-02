@@ -1,0 +1,25 @@
+bool equals expected	4
+bool equals	4
+case bool expected	4
+case bool	4
+text equals uses the index	4
+json duplicated key expected	20
+json duplicated key	20
+float equals expected	4
+float equals	4
+null if expected	4
+null if	4
+json depth expected	10
+json depth	10
+json raw depth expected	1
+json raw depth	1
+json incomplete expected	1
+json incomplete	1
+json array inference expected	1
+json array inference	1
+time64 text expected	1
+time64 text	1
+valid json expected	1
+valid json	1
+hive text expected	1
+hive text	1

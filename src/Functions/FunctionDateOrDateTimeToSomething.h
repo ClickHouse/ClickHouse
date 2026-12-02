@@ -1,6 +1,7 @@
 #pragma once
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/FunctionHelpers.h>
 #include <Functions/IFunctionDateOrDateTime.h>
 #include <Interpreters/castColumn.h>
 
@@ -19,6 +20,13 @@ class FunctionDateOrDateTimeToSomething final : public IFunctionDateOrDateTime<T
 {
 public:
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionDateOrDateTimeToSomething>(); }
+
+    /// E.g. `toRelativeSecondNum` of a `Date`, see `dateResultDependsOnSetting`.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return dateResultDependsOnSetting(setting, arguments);
+    }
 
     [[nodiscard]] String getSignatureString() const override
     {

@@ -1,6 +1,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionHelpers.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Columns/ColumnConst.h>
@@ -16,6 +17,8 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool allow_lossy_numeric_supertype;
+    COMPARISON_RESULT_SETTINGS(DECLARE_RESULT_SETTING)
 }
 
 namespace ErrorCodes
@@ -34,6 +37,11 @@ class FunctionCaseWithExpression final : public IFunction
 {
 public:
     static constexpr auto name = "caseWithExpression";
+
+    /// Also of the `if`, `multiIf` and `equals` it is computed with.
+    static constexpr FunctionResultSetting result_settings[] = {
+        Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype, COMPARISON_RESULT_SETTINGS(LIST_RESULT_SETTING)};
+
     static FunctionPtr create(ContextPtr context_)
     {
         return std::make_shared<FunctionCaseWithExpression>(context_);
@@ -50,6 +58,29 @@ public:
         , use_variant_as_common_type(context_->getSettingsRef()[Setting::use_variant_as_common_type])
     {
     }
+    /// The values are the arguments after each `WHEN` value and the last one, and the expression is compared with each `WHEN` value.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        DataTypes values;
+        for (size_t i = 2; i < arguments.size(); i += 2)
+            values.push_back(arguments[i]);
+        if (!arguments.empty())
+            values.push_back(arguments.back());
+        if (setting == FunctionResultSetting(Setting::use_variant_as_common_type)
+            || setting == FunctionResultSetting(Setting::allow_lossy_numeric_supertype))
+            return commonTypeResultDependsOnSetting(setting, values, result_type);
+        if (setting == FunctionResultSetting(Setting::session_timezone) && commonTypeResultDependsOnSetting(setting, values, result_type))
+            return true;
+
+        for (size_t i = 1; i + 1 < arguments.size(); i += 2)
+        {
+            if (comparisonResultDependsOnSetting(setting, arguments[0], arguments[i]))
+                return true;
+        }
+        return false;
+    }
+
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }

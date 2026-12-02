@@ -28,6 +28,17 @@ struct EmptyImpl
     static constexpr auto is_fixed_to_constant = false;
     static constexpr auto is_volume_reducing = true;
 
+    /// The declared settings are those of `JSON`, which `FunctionEmptyJSON` handles. Here only a `Dynamic` or `Variant` value can
+    /// hold `JSON`, at runtime.
+    static bool resultDependsOnSetting(const DataTypes & arguments)
+    {
+        return std::ranges::any_of(arguments, [](const DataTypePtr & type)
+        {
+            const auto nested = removeLowCardinalityAndNullable(type);
+            return isDynamic(nested) || isVariant(nested);
+        });
+    }
+
     static constexpr bool has_information_about_monotonicity = true;
 
     /// Only the sizes or the bytes of these values are read.

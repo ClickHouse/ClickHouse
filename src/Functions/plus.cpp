@@ -1,4 +1,5 @@
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/FunctionBinaryArithmetic.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -10,6 +11,8 @@ namespace DB
 namespace Setting
 {
 extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
+extern const SettingsBool decimal_check_overflow;
+extern const SettingsTimezone session_timezone;
 }
 
 FormatSettingsEnums::DateTimeOverflowBehavior getDateTimeOverflowBehavior(ContextPtr context)
@@ -74,6 +77,10 @@ struct PlusImpl
 struct NamePlus { static constexpr auto name = "plus"; };
 using FunctionPlus = BinaryArithmeticOverloadResolver<PlusImpl, NamePlus>;
 
+/// `session_timezone`: a `Date` plus a `Time` or an interval shorter than a day is a time in the time zone of the session.
+constexpr FunctionResultSetting result_settings[]
+    = {Setting::decimal_check_overflow, Setting::date_time_overflow_behavior, Setting::session_timezone};
+
 REGISTER_FUNCTION(Plus)
 {
     FunctionDocumentation::Description description = R"(
@@ -102,7 +109,7 @@ with the maximum scale of the two arguments.
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionPlus>(documentation);
+    factory.registerFunction(NamePlus::name, &FunctionPlus::create, documentation, FunctionFactory::Case::Sensitive, result_settings);
 }
 
 }
