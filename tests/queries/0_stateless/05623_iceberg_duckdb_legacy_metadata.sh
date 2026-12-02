@@ -17,13 +17,15 @@ cd "$CUR_DIR/data_iceberg/duckdb" || exit 1
 
 # For metadata that has to be refused: prints `rejected` for an exception, but not for a raw Poco exception,
 # a logical error, a missing file or a rejected metadata file name, which are not the reason to refuse it.
+# The snapshot of `legacy_v1` has embedded `manifests` instead of a `manifest-list`, which is valid in v1,
+# so refusing it for the missing manifest list path is not the reason to refuse the partition spec either.
 function rejected()
 {
     local error
     error=$($CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -m1 'Code: ')
     if [ -z "$error" ]; then
         echo 'not rejected'
-    elif grep -q -E 'Bad metadata file name|\((POCO_EXCEPTION|LOGICAL_ERROR|FILE_DOESNT_EXIST)\)' <<< "$error"; then
+    elif grep -q -E "Bad metadata file name|doesn't contain a manifest list path|\((POCO_EXCEPTION|LOGICAL_ERROR|FILE_DOESNT_EXIST)\)" <<< "$error"; then
         echo 'unexpected error'
     else
         echo 'rejected'
@@ -35,7 +37,8 @@ LEGACY='data/persistent/iceberg_v1_deprecated/default/legacy_v1'
 # A v1 table that has only the deprecated `schema` and `partition-spec` (a bare list of fields), and a snapshot
 # with embedded `manifests` instead of a `manifest-list`. `v1.metadata.json` is the same table before the first insert.
 # `v1.metadata.json` has no `schema-id` (https://github.com/ClickHouse/ClickHouse/issues/129991).
-# Bug metadata-validation (embedded manifests: POCO_EXCEPTION).
+# Bug https://github.com/ClickHouse/ClickHouse/issues/136371: the embedded manifests are refused,
+# "Snapshot object doesn't contain a manifest list path".
 for f in v1 v2
 do
     $CLICKHOUSE_LOCAL -q "
@@ -64,6 +67,8 @@ done
 # Only some fields of a partition spec have a field id, so the missing ones can't be assigned by position.
 # The v1 manifest has no `partition-spec-id`, and its own `partition-spec` (bucket[4]) does not match the
 # partition spec of the table (identity).
+# Bugs metadata-file-names and https://github.com/ClickHouse/ClickHouse/issues/136371 (embedded manifests),
+# which come before the partition spec.
 for f in some-partition-field-ids no-matching-partition-spec
 do
     echo "legacy_v1 $f $(rejected "SELECT * FROM icebergLocal('$LEGACY', SETTINGS iceberg_metadata_file_path = 'metadata/$f.metadata.json')")"
