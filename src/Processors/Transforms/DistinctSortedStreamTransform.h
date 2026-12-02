@@ -7,6 +7,8 @@
 #include <Processors/ISimpleTransform.h>
 #include <QueryPipeline/SizeLimits.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -48,12 +50,17 @@ private:
     inline void saveLatestKey(size_t row_pos);
     inline bool isLatestKeyFromPrevChunk(size_t row_pos) const;
 
-    template <typename Method>
-    size_t buildFilter(Method & method, IColumnFilter & filter, size_t continued_rows, size_t chunk_rows);
-
-    /// Inlined so that `state` stays in registers in the row loop.
+    /// Returns the number of rows the filter keeps, or nothing if the query was cancelled.
+    /// `distinct_on_range` deduplicates a range by the non-sorted columns; without them it is `nullptr`.
+    /// These are inlined so that the hashing state stays in registers in the row loop.
+    template <typename DistinctOnRange>
+    ALWAYS_INLINE std::optional<size_t> buildFilter(IColumnFilter & filter, size_t chunk_rows, DistinctOnRange && distinct_on_range);
+    template <typename DistinctOnRange>
+    ALWAYS_INLINE std::pair<size_t, size_t> continueWithPrevRange(size_t chunk_rows, IColumnFilter & filter, DistinctOnRange & distinct_on_range);
     template <typename Method, typename State>
     ALWAYS_INLINE size_t buildFilterForRange(Method & method, State & state, IColumnFilter & filter, size_t range_begin, size_t range_end);
+
+    bool fillFilterRangeWithPolling(IColumnFilter & filter, size_t begin, size_t end);
 
 
     ClearableSetVariants data;
@@ -71,6 +78,8 @@ private:
     ColumnNumbers other_columns_pos;
     Sizes other_columns_sizes;
     ColumnRawPtrs other_columns; // used during processing
+    Columns other_columns_holder; // owns the columns in `other_columns` with negative zeros replaced
+    ColumnNumbers materialized_columns_pos;
 
     MutableColumns prev_chunk_latest_key;
 };
