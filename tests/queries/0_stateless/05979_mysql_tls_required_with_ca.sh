@@ -76,7 +76,8 @@ s.close()
 
 python3 "$STUB" "$PORT" "$LOG" &
 STUB_PID=$!
-trap 'kill ${STUB_PID} 2>/dev/null; wait ${STUB_PID} 2>/dev/null; rm -f "${STUB}" "${LOG}"' EXIT
+NC="${CLICKHOUSE_TEST_UNIQUE_NAME}_mysql"
+trap 'kill ${STUB_PID} 2>/dev/null; wait ${STUB_PID} 2>/dev/null; rm -f "${STUB}" "${LOG}"; ${CLICKHOUSE_CLIENT} -q "DROP NAMED COLLECTION IF EXISTS ${NC}"' EXIT
 
 for _ in $(seq 1 100); do
     if python3 -c "
@@ -88,9 +89,10 @@ sys.exit(0 if socket.socket().connect_ex(('127.0.0.1', ${PORT})) == 0 else 1)
     sleep 0.1
 done
 
-# The content of the CA is not read: the connection fails before TLS would start.
+# A CA path can only be given in a named collection here. The file is not read: the connection fails before TLS would start.
 echo "--- with a CA ---"
-ERROR=$(${CLICKHOUSE_CLIENT} -q "SELECT * FROM mysql('127.0.0.1:${PORT}', 'db', 't', 'user_with_ca', 'password', ssl_ca_pem = 'not a certificate')" 2>&1)
+${CLICKHOUSE_CLIENT} -q "CREATE NAMED COLLECTION ${NC} AS host = '127.0.0.1', port = ${PORT}, database = 'db', table = 't', user = 'user_with_ca', password = 'password', ssl_ca = '/nonexistent/ca.pem'"
+ERROR=$(${CLICKHOUSE_CLIENT} -q "SELECT * FROM mysql(${NC})" 2>&1)
 if grep -qF "SSL is required, but the server does not support it" <<< "$ERROR"
 then
     echo "OK: the connection was refused"
