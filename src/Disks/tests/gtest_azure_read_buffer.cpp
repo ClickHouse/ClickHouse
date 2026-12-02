@@ -970,7 +970,7 @@ public:
     std::unique_ptr<Azure::Core::Http::RawResponse> Send(
         Azure::Core::Http::Request & request, const Azure::Core::Context & context) override
     {
-        if (request.GetUrl().GetAbsoluteUrl().find("sig=expired") == std::string::npos)
+        if (!request.GetUrl().GetAbsoluteUrl().contains("sig=expired"))
             return accepted.Send(request, context);
 
         ++rejected_requests;
