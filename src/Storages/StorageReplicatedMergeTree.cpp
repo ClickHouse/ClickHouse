@@ -3726,11 +3726,13 @@ void StorageReplicatedMergeTree::executeClonePartFromShard(const LogEntry & entr
 
             try
             {
+                /// Zero-copy locks are kept under the table shared id, and the source shard's table may have another one.
                 auto [fetched_part, lock] = fetcher.fetchSelectedPart(
                     metadata_snapshot, getContext(), entry.new_part_name, zookeeper_info.zookeeper_name, source_replica_path,
                     address.host, address.replication_port,
                     timeouts, credentials->getUser(), credentials->getPassword(), interserver_scheme,
-                    replicated_fetches_throttler, true);
+                    replicated_fetches_throttler, /*to_detached=*/ true, /*tmp_prefix_=*/ "", /*tagger_ptr=*/ nullptr,
+                    /*try_zero_copy=*/ false);
                 part_temp_directory_lock = std::move(lock);
                 return fetched_part;
             }
