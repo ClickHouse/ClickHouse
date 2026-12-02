@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Analyzer/Utils.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/BoolMask.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -1924,6 +1925,8 @@ KeyCondition::KeyCondition(
             for (const auto & mapping : element.set_index->getIndexesMapping())
                 next_function_number += mapping.functions.size();
     }
+
+    forEachAtomWithPolarity(rpn, [](RPNElement & element, bool positive) { element.under_not = !positive; });
 }
 
 KeyCondition::KeyCondition(
@@ -5491,6 +5494,10 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
     if (node.isFunction())
     {
         extractAtomsFromFunction(node, info, group);
+
+        if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_subexpr_names.contains(node.getColumnName())
+            && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
+            extractBareColumnAtoms(node, info, group);
     }
     else
     {
@@ -6486,10 +6493,9 @@ void KeyCondition::extractAtomsFromConstant(const RPNBuilderTreeNode & node, Ato
 
 void KeyCondition::extractBareColumnAtoms(const RPNBuilderTreeNode & node, const BuildInfo & info, AtomGroup & group)
 {
-    /// A bare numeric column used directly as a boolean condition, for example `WHERE id` or
-    /// `WHERE flag`. We only reach this point for a non-function, non-constant node (functions and
-    /// constants are handled by `extractAtomsFromFunction` and `extractAtomsFromConstant`), so this
-    /// matches exactly the boolean-predicate positions that `RPNBuilder::traverseTree` descends to
+    /// A bare numeric column, or a 0/1 function that is itself a key expression, used directly as a boolean condition, for
+    /// example `WHERE flag`, or `WHERE has(arr, 'x')` with `ORDER BY has(arr, 'x')`. We reach this point only for a leaf of
+    /// the predicate tree, so this matches exactly the boolean-predicate positions that `RPNBuilder::traverseTree` descends to
     /// through `and` / `or` / `not` / `indexHint`. Treat the column as `key != 0` and hand it to the
     /// shared comparison machinery, so that every key column the column can constrain produces an
     /// atom, exactly as the explicit predicate `flag != 0` would (including multiple atoms per leaf).
@@ -8233,13 +8239,14 @@ bool keyTypeMayHoldNestedNullOrNaN(const DataTypePtr & key_type)
 /// puts such a value above every value that shares its prefix, and a row whose first differing position
 /// holds one compares greater than the constant at row level too, or is `NULL`, which `WHERE` rejects
 /// as well. So a range bounded above by an ordinary value excludes it on both sides, and only a range
-/// that reaches `+inf` can claim it as matching, while a negated range may claim it either way. A set
-/// atom is not affected: both the set index and the row-level `IN` compare whole tuples by hash, so a
-/// nested `NULL` or `NaN` matches only its identical copy on both sides.
+/// that reaches `+inf` can claim it as matching, while `FUNCTION_NOT_IN_RANGE` or a range under `NOT`
+/// may claim it either way. A set atom is not affected: both the set index and the row-level `IN`
+/// compare whole tuples by hash, so a nested `NULL` or `NaN` matches only its identical copy on both sides.
 bool atomMayClaimNestedNullOrNaN(const KeyCondition::RPNElement & element)
 {
     return element.function == KeyCondition::RPNElement::FUNCTION_NOT_IN_RANGE
-        || (element.function == KeyCondition::RPNElement::FUNCTION_IN_RANGE && element.range.right.isPositiveInfinity());
+        || (element.function == KeyCondition::RPNElement::FUNCTION_IN_RANGE
+            && (element.under_not || element.range.right.isPositiveInfinity()));
 }
 
 /// Whether the analysed range of a key column, read by `element`, may hold a NULL value. A NULL key
