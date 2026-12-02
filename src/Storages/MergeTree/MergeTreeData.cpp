@@ -11597,9 +11597,8 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(cons
 }
 
 /// The date part of a string that a conversion to `Date` or `Date32` reads, such as `toDate` or `CAST`. Like
-/// `ConvertThroughParsing::isAllRead`, they ignore what follows the date, without checking it, if it starts with a space
-/// or `T` and the string has the length of `YYYY-MM-DD hh:mm:ss`, optionally followed by a fraction of a second. So
-/// `toDate('2024-02-29 25:00:00')` is `2024-02-29`, while `toDate('2024-02-2/')` is an error.
+/// `ConvertThroughParsing::isAllRead`, they ignore the time of day after a space or `T` if the whole string is a
+/// `DateTime64`. So `toDate('2024-02-29 25:00:00')` is `2024-02-29`, while `toDate('2024-02-2/')` is an error.
 static std::string_view getDatePartOfDateText(std::string_view text)
 {
     LocalDate date;
@@ -11607,12 +11606,8 @@ static std::string_view getDatePartOfDateText(std::string_view text)
     if (!tryReadDateText(date, in) || in.eof() || (*in.position() != ' ' && *in.position() != 'T'))
         return text;
 
-    const size_t date_size = in.count();
-    if (text.size() == strlen("YYYY-MM-DD hh:mm:ss"))
-        return text.substr(0, date_size);
-    if (text.size() >= strlen("YYYY-MM-DD hh:mm:ss.x") && text[19] == '.'
-        && std::all_of(text.begin() + 20, text.end(), [](char c) { return isNumericASCII(c); }))
-        return text.substr(0, date_size);
+    if (isDateTimeText(text))
+        return text.substr(0, in.count());
     return text;
 }
 
