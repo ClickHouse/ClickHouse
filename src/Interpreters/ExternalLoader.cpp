@@ -1060,14 +1060,10 @@ private:
                 /// not take one of the slots reserved for the long-lived threads of the global pool.
                 thread_it->second = ThreadFromGlobalPool{
                     ThreadFromGlobalPoolScheduleMode::ReturningFailIfNoWorker,
-                    &LoadingDispatcher::doLoading,
-                    this,
-                    info.name,
-                    loading_id,
-                    forced_to_reload,
-                    min_id_to_finish_loading_dependencies_,
-                    true,
-                    CurrentThread::getGroup()};
+                    NamedJob{ThreadName::EXTERNAL_LOADER, [this, name = info.name, loading_id, forced_to_reload, min_id_to_finish_loading_dependencies_, thread_group = CurrentThread::getGroup()]
+                    {
+                        doLoading(name, loading_id, forced_to_reload, min_id_to_finish_loading_dependencies_, true, thread_group);
+                    }}};
             }
             catch (...)
             {

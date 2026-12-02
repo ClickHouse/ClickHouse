@@ -20,6 +20,7 @@
 
 #include <Poco/Event.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ThreadWithStackSize.h>
 #include <Common/Priority.h>
@@ -212,16 +213,20 @@ public:
     /// located on the stack of the current thread, the stack must not be unwound until all jobs are finished. However,
     /// if ThreadPool is a local object, it will wait for all scheduled jobs in its own destructor.
     void scheduleOrThrowOnError(Job job, Priority priority = {});
+    /// The span of a `NamedJob` is named after it; the span of a plain job after the type of the job.
+    void scheduleOrThrowOnError(DB::NamedJob job, Priority priority = {});
 
     /// Similar to scheduleOrThrowOnError(...). Wait for specified amount of time and schedule a job or return false.
     /// The timeout is signed, because it is fed by settings such as `lock_acquire_timeout`, whose value is an
     /// Int64 count of microseconds and can be negative. A negative timeout means "already expired", i.e. give up
     /// immediately if there is no free thread, the same as `wait_microseconds = 0`.
     [[nodiscard]] bool trySchedule(Job job, Priority priority = {}, Int64 wait_microseconds = 0) noexcept;
+    [[nodiscard]] bool trySchedule(DB::NamedJob job, Priority priority = {}, Int64 wait_microseconds = 0) noexcept;
 
     /// Similar to scheduleOrThrowOnError(...). Wait for specified amount of time and schedule a job or throw an exception.
     /// See trySchedule() above about the sign of `wait_microseconds`.
     void scheduleOrThrow(Job job, Priority priority = {}, Int64 wait_microseconds = 0, bool propagate_opentelemetry_tracing_context = true);
+    void scheduleOrThrow(DB::NamedJob job, Priority priority = {}, Int64 wait_microseconds = 0, bool propagate_opentelemetry_tracing_context = true);
 
     /// Schedules a job that occupies its worker for the whole lifetime of that worker, i.e. the job
     /// *is* a thread (see `ThreadFromGlobalPoolImpl`). Such a job must be handed a worker slot at
@@ -233,6 +238,7 @@ public:
     /// workers are busy with ordinary jobs, because one of those jobs may be the one waiting for this
     /// thread.
     void scheduleThreadOrThrow(Job job, Priority priority = {}, bool propagate_opentelemetry_tracing_context = true);
+    void scheduleThreadOrThrow(DB::NamedJob job, Priority priority = {}, bool propagate_opentelemetry_tracing_context = true);
 
     /// Like `scheduleThreadOrThrow`, the job takes one of the `max_threads` slots and is rejected when
     /// all of them are already taken by long-lived jobs, but it may wait in the queue when the workers
@@ -241,6 +247,7 @@ public:
     /// the local pool keeps its jobs queued until the worker comes, so a worker delayed by a transient
     /// saturation of the global pool is not an error.
     void scheduleThreadOrQueueOrThrow(Job job, Priority priority = {}, bool propagate_opentelemetry_tracing_context = true);
+    void scheduleThreadOrQueueOrThrow(DB::NamedJob job, Priority priority = {}, bool propagate_opentelemetry_tracing_context = true);
 
     /// Like `scheduleThreadOrQueueOrThrow`, but for a thread that is known to return after a finite
     /// time, such as a worker of a local pool whose jobs return. It does not take a slot, because it
@@ -248,12 +255,14 @@ public:
     /// the slots are already taken by long-lived jobs: then no worker would ever be free for it.
     /// Otherwise it waits in the queue for any number of such threads scheduled at the same time.
     void scheduleReturningThreadOrQueueOrThrow(Job job, Priority priority = {}, bool propagate_opentelemetry_tracing_context = true);
+    void scheduleReturningThreadOrQueueOrThrow(DB::NamedJob job, Priority priority = {}, bool propagate_opentelemetry_tracing_context = true);
 
     /// Like `scheduleThreadOrThrow`, the job is handed a worker right away or rejected, but it is for a
     /// thread that is known to return after a finite time, such as the thread of a gRPC call or of a
     /// dictionary load. It takes no slot, so a number of such threads running at the same time do not
     /// make the slots look exhausted to `scheduleReturningThreadOrQueueOrThrow`.
     void scheduleReturningThreadOrThrow(Job job, Priority priority = {}, bool propagate_opentelemetry_tracing_context = true);
+    void scheduleReturningThreadOrThrow(DB::NamedJob job, Priority priority = {}, bool propagate_opentelemetry_tracing_context = true);
 
     /// Wait for all currently active jobs to be done.
     /// You may call schedule and wait many times in arbitrary order.
@@ -397,6 +406,7 @@ private:
 
     template <typename ReturnType>
     ReturnType scheduleImpl(
+        DB::ThreadName name,
         Job job,
         Priority priority,
         std::optional<Int64> wait_microseconds,
@@ -508,6 +518,7 @@ enum class ThreadFromGlobalPoolScheduleMode : uint8_t
 /// Worker entry point implementing ThreadFromGlobalPoolImpl's constructor body.
 /// Lives in the .cpp so that ThreadStatus, scope_guard and friends do not leak via this header.
 void startThreadFromGlobalPool(
+    DB::ThreadName name,
     std::shared_ptr<ThreadFromGlobalPoolState> state,
     std::function<void()> func,
     UInt64 global_profiler_real_time_period_ns,
@@ -537,15 +548,28 @@ public:
 
     template <typename Function, typename... Args>
     explicit ThreadFromGlobalPoolImpl(ThreadFromGlobalPoolScheduleMode schedule_mode, Function && func, Args &&... args)
-        : state(std::make_shared<ThreadFromGlobalPoolState>())
-    {
-        startThreadFromGlobalPool(
-            state,
+        : ThreadFromGlobalPoolImpl(schedule_mode, DB::NamedJob{DB::ThreadName::UNKNOWN,
             [my_func = std::forward<Function>(func),
              my_args = std::make_tuple(std::forward<Args>(args)...)]() mutable
             {
                 std::apply(my_func, my_args);
-            },
+            }})
+    {
+    }
+
+    /// The span of the thread in the trace is named after the job, see ThreadPool::scheduleOrThrow.
+    explicit ThreadFromGlobalPoolImpl(DB::NamedJob job)
+        : ThreadFromGlobalPoolImpl(ThreadFromGlobalPoolScheduleMode::QueueUnlessSlotsExhausted, std::move(job))
+    {
+    }
+
+    ThreadFromGlobalPoolImpl(ThreadFromGlobalPoolScheduleMode schedule_mode, DB::NamedJob job)
+        : state(std::make_shared<ThreadFromGlobalPoolState>())
+    {
+        startThreadFromGlobalPool(
+            job.name,
+            state,
+            std::move(job.function),
             GlobalThreadPool::instance().global_profiler_real_time_period_ns,
             GlobalThreadPool::instance().global_profiler_cpu_time_period_ns,
             global_trace_collector_allowed,
