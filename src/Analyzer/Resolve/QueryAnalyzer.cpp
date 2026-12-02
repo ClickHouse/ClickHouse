@@ -4121,18 +4121,7 @@ ProjectionName QueryAnalyzer::resolveWindow(QueryTreeNodePtr & node, IdentifierR
                 frame_end_offset_projection_names.size());
     }
 
-    const WindowFrame & window_frame = window_node.getWindowFrame();
-
-    /// A RANGE frame with an offset shifts the ORDER BY key, so there must be exactly one key.
-    {
-        const bool has_frame_offset = window_node.hasFrameBeginOffset() || window_node.hasFrameEndOffset();
-        const size_t order_by_size = window_node.getOrderBy().getNodes().size();
-        if (window_frame.type == WindowFrame::FrameType::RANGE && has_frame_offset && order_by_size != 1)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The RANGE OFFSET window frame requires exactly one ORDER BY column, {} given", order_by_size);
-    }
-
-    window_frame.checkValid();
+    assertWindowFrameIsValid(window_node, scope.context);
 
     if (result_projection_name.empty())
     {
