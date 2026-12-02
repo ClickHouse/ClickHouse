@@ -10,6 +10,7 @@
 #include <Poco/Net/Context.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/Net/SecureServerSocket.h>
+#include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SecureStreamSocket.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <Poco/Net/SocketAddress.h>
@@ -19,6 +20,7 @@
 #include <openssl/ssl.h>
 
 #include <poll.h>
+#include <unistd.h>
 
 #include <cerrno>
 
@@ -208,6 +210,34 @@ TEST(TLSSendReceiveNow, EndOfStreamWithoutCloseNotify)
     char buffer[16];
     EXPECT_EQ(pair.receiveSome(buffer, static_cast<int>(sizeof(buffer))), -1);
     EXPECT_EQ(pair.socket().sendNow("x", 1), 1);
+}
+
+
+/// A close after a held send error skips `close_notify` for good: a later close, as in the destructor,
+/// must not send it through the old descriptor number, which a new connection may have taken.
+TEST(TLSSendReceiveNow, CloseAfterAHeldErrorWritesNothingLater)
+{
+    TLSLoopbackPair pair;
+    pair.server.setLinger(true, 0);
+    pair.server.close();
+    pollfd fd{.fd = pair.client.impl()->sockfd(), .events = 0, .revents = 0};
+    ASSERT_EQ(::poll(&fd, 1, 5000), 1);
+
+    const std::string body(1024, 'x');
+    ASSERT_EQ(pair.socket().sendNow(body.data(), static_cast<int>(body.size())), -1);
+    const int old_fd = pair.client.impl()->sockfd();
+    pair.client.close();
+
+    /// A new connection takes the old descriptor number.
+    Poco::Net::ServerSocket other_listener(Poco::Net::SocketAddress("127.0.0.1", 0));
+    Poco::Net::StreamSocket other;
+    other.connect(other_listener.address());
+    Poco::Net::StreamSocket other_peer = other_listener.acceptConnection();
+    ASSERT_EQ(::dup2(other.impl()->sockfd(), old_fd), old_fd);
+
+    pair.client.close();
+    EXPECT_FALSE(other_peer.poll(Poco::Timespan(0, 200'000), Poco::Net::Socket::SELECT_READ));
+    ::close(old_fd);
 }
 
 
