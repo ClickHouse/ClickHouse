@@ -18,7 +18,6 @@
 #include <Common/tests/gtest_global_register.h>
 
 #include <array>
-#include <atomic>
 #include <barrier>
 #include <initializer_list>
 #include <limits>
@@ -1013,7 +1012,7 @@ TEST(RuntimeFilterLookup, ConcurrentAddsPublishTheUnion)
     }
 
     std::barrier<> start(partial_count);
-    std::atomic<bool> failed{false};
+    std::array<std::exception_ptr, partial_count> exceptions;
     std::vector<std::thread> writers;
     writers.reserve(partial_count);
     SCOPE_EXIT({
@@ -1036,14 +1035,16 @@ TEST(RuntimeFilterLookup, ConcurrentAddsPublishTheUnion)
                 }
                 catch (...)
                 {
-                    failed.store(true, std::memory_order_relaxed);
+                    exceptions[index] = std::current_exception();
                 }
             });
     }
     for (auto & writer : writers)
         writer.join();
 
-    ASSERT_FALSE(failed.load());
+    for (const auto & exception : exceptions)
+        if (exception)
+            std::rethrow_exception(exception);
     auto merged = lookup->find("runtime_filter");
     ASSERT_TRUE(merged);
     EXPECT_TRUE(merged->isReady());
