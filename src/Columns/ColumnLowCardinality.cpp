@@ -1167,16 +1167,16 @@ ColumnLowCardinality::MutablePtr ColumnLowCardinality::compactPreservingEncoding
     for (size_t i = 0; i < unique_indexes->size(); ++i)
     {
         const UInt64 position = unique_indexes->getUInt(i);
-        UInt64 new_position;
         if (unique.isNullAt(position))
-            new_position = new_unique.getNullValueIndex();
+        {
+            new_positions->insert(Field(static_cast<UInt64>(new_unique.getNullValueIndex())));
+        }
         else
         {
             /// Unlike `uniqueInsertRangeFrom`, `uniqueInsertData` takes the value as it is.
             const auto value = nested.getDataAt(position);
-            new_position = new_unique.uniqueInsertData(value.data(), value.size());
+            new_positions->insert(Field(static_cast<UInt64>(new_unique.uniqueInsertData(value.data(), value.size()))));
         }
-        new_positions->insert(Field(new_position));
     }
 
     return ColumnLowCardinality::create(

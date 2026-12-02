@@ -3,7 +3,6 @@
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnsNumber.h>
-#include <Common/assert_cast.h>
 
 #include <algorithm>
 #include <bit>
@@ -75,11 +74,35 @@ ColumnPtr replaceNegativeZerosImpl(const ColumnPtr & column)
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get()))
     {
         /// The dictionary can hold both zeros as different values, so it cannot be modified in place:
-        /// the column is rebuilt with a new dictionary.
-        auto full = replaceNegativeZerosImpl(low_cardinality->convertToFullColumn());
-        auto res = low_cardinality->cloneEmpty();
-        assert_cast<ColumnLowCardinality &>(*res).insertRangeFromFullColumn(*full, 0, full->size());
-        return res;
+        /// the column is rebuilt with a new dictionary. The values are inserted one by one with `uniqueInsertData`,
+        /// because inserting a range replaces every `NaN` by one canonical `NaN`, and a legacy dictionary can hold
+        /// different `NaN` values, which have to stay different keys.
+        auto compacted = low_cardinality->compactPreservingEncodings();
+        const auto & unique = compacted->getDictionary();
+        const auto replaced = replaceNegativeZerosImpl(unique.getNestedNotNullableColumn());
+
+        auto new_column_unique = unique.cloneEmpty();
+        auto & new_unique = static_cast<IColumnUnique &>(*new_column_unique);
+        /// The new dictionary has no more values than the compacted one, whose positions fit in the type of its indexes.
+        auto new_positions = compacted->getIndexes().cloneEmpty();
+        new_positions->reserve(unique.size());
+        for (size_t position = 0; position < unique.size(); ++position)
+        {
+            UInt64 new_position = 0;
+            if (unique.isNullAt(position))
+            {
+                new_position = new_unique.getNullValueIndex();
+            }
+            else
+            {
+                const auto value = replaced->getDataAt(position);
+                new_position = new_unique.uniqueInsertData(value.data(), value.size());
+            }
+            new_positions->insert(Field(new_position));
+        }
+
+        return ColumnLowCardinality::create(
+            std::move(new_column_unique), IColumn::mutate(new_positions->index(compacted->getIndexes(), 0)), /*is_shared=*/false);
     }
 
     /// The source column is still referenced, so this is a copy. It is only made when there are negative zeros.
