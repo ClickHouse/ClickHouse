@@ -85,6 +85,14 @@ echo -n "r=-0.5: "; promql_instances "limit_ratio(-0.5, up)"
 echo -n "r=0.2:  "; promql_instances "limit_ratio(0.2, up)"
 echo -n "r=-0.3: "; promql_instances "limit_ratio(-0.3, up)"
 
+echo "-- A ratio which varies along the grid of a range query is applied at each step, as in Prometheus."
+echo "-- r = -1, 0, 1 at the three steps: all series are kept at the first and the last step, none at the middle one."
+$CLICKHOUSE_CLIENT --allow_experimental_time_series_table 1 \
+    -q "SELECT * FROM prometheusQueryRange(ts, 'limit_ratio((time() - 1700000010) / 10, up)', 1700000000, 1700000020, 10) ORDER BY tags"
+echo "-- r = 0.5 at the first step and -0.5 at the second one: each series is kept at the step of its subset above."
+$CLICKHOUSE_CLIENT --allow_experimental_time_series_table 1 \
+    -q "SELECT * FROM prometheusQueryRange(ts, 'limit_ratio(0.5 - (time() > bool 1700000000), up)', 1700000000, 1700000060, 60) ORDER BY tags"
+
 echo "-- limit_ratio over abs(up), which has no metric name, hashes the labels left, as in Prometheus."
 echo -n "abs, r=0.5:  "; promql_instances "limit_ratio(0.5, abs(up))"
 echo -n "abs, r=-0.5: "; promql_instances "limit_ratio(-0.5, abs(up))"

@@ -26,6 +26,21 @@ r=0.5:  host1 host2 host3 host4 host6
 r=-0.5: host5 
 r=0.2:  host1 host4 
 r=-0.3: host5 
+-- A ratio which varies along the grid of a range query is applied at each step, as in Prometheus.
+-- r = -1, 0, 1 at the three steps: all series are kept at the first and the last step, none at the middle one.
+[('__name__','up'),('instance','host1')]	[('2023-11-14 22:13:20.000',1),('2023-11-14 22:13:40.000',1)]
+[('__name__','up'),('instance','host2')]	[('2023-11-14 22:13:20.000',2),('2023-11-14 22:13:40.000',2)]
+[('__name__','up'),('instance','host3')]	[('2023-11-14 22:13:20.000',3),('2023-11-14 22:13:40.000',3)]
+[('__name__','up'),('instance','host4')]	[('2023-11-14 22:13:20.000',4),('2023-11-14 22:13:40.000',4)]
+[('__name__','up'),('instance','host5')]	[('2023-11-14 22:13:20.000',5),('2023-11-14 22:13:40.000',5)]
+[('__name__','up'),('instance','host6')]	[('2023-11-14 22:13:20.000',6),('2023-11-14 22:13:40.000',6)]
+-- r = 0.5 at the first step and -0.5 at the second one: each series is kept at the step of its subset above.
+[('__name__','up'),('instance','host1')]	[('2023-11-14 22:13:20.000',1)]
+[('__name__','up'),('instance','host2')]	[('2023-11-14 22:13:20.000',2)]
+[('__name__','up'),('instance','host3')]	[('2023-11-14 22:13:20.000',3)]
+[('__name__','up'),('instance','host4')]	[('2023-11-14 22:13:20.000',4)]
+[('__name__','up'),('instance','host5')]	[('2023-11-14 22:14:20.000',5)]
+[('__name__','up'),('instance','host6')]	[('2023-11-14 22:13:20.000',6)]
 -- limit_ratio over abs(up), which has no metric name, hashes the labels left, as in Prometheus.
 abs, r=0.5:  host1 host5 
 abs, r=-0.5: host2 host3 host4 host6 
