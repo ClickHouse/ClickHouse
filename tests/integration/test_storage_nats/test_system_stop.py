@@ -456,9 +456,9 @@ def test_stop_aborts_inflight_block_pause_commits_it(nats_cluster):
             # STOP aborts the in-flight block. With core NATS there is no redelivery, so the 5 rows
             # are lost permanently - they never appear, even after START.
             assert_dst_count_stable(table, 0, seconds=12)
-            instance.query(f"SYSTEM START test.{table}")
-            instance.wait_for_log_line(f"test.{table}.*Started streaming to 1 attached views")
-            assert_dst_count_stable(table, 0)
+            start_and_wait_for_streaming(table)
+            # Longer than the new round's 10 s held block, so rows it read would be committed within it.
+            assert_dst_count_stable(table, 0, seconds=12)
 
 
 def test_stop_during_insert_does_not_duplicate(nats_cluster):
