@@ -22,7 +22,7 @@ struct PrometheusQueryDistributedTarget
     String skip_unavailable_shards_mode;
 };
 
-/// Checks the SELECT grant and that the table is a TimeSeries table or a Distributed table over them.
+/// Checks the SELECT grant (and READ ON REMOTE for a Distributed table) and that the table is a TimeSeries table or a Distributed table over them.
 /// Returns std::nullopt for a TimeSeries table.
 std::optional<PrometheusQueryDistributedTarget> resolvePrometheusQueryTarget(const IStorage & storage, const ContextPtr & context);
 

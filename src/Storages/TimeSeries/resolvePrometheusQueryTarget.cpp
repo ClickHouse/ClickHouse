@@ -1,6 +1,7 @@
 #include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Common/Exception.h>
@@ -59,6 +60,10 @@ std::optional<PrometheusQueryDistributedTarget> resolvePrometheusQueryTarget(con
             "the engine of table {} is {}",
             storage.getStorageID().getNameForLogs(), storage.getName());
     }
+
+    /// The shards are read by a generated cluster() call, which needs READ ON REMOTE. It is checked here as well,
+    /// so that the result structure, which depends on the table, isn't revealed by DESCRIBE or CREATE TABLE AS either.
+    context->getAccess()->checkAccessWithFilter(AccessType::READ, toStringSource(AccessTypeObjects::Source::REMOTE), /* filter */ "");
 
     PrometheusQueryDistributedTarget target;
 
