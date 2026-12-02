@@ -15860,6 +15860,18 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
                 setting_name));
     }
 
+    /// Patch parts read these virtual columns by name, so a table column with the same name hides them.
+    const auto & columns = metadata->getColumns();
+    for (const auto & column : getAllPatchPartSystemColumns())
+    {
+        if (columns.has(column.name))
+            return std::unexpected(PreformattedMessage::create(
+                "Lightweight updates are not supported for tables with a column named {}, "
+                "because lightweight updates use the virtual column with this name. "
+                "Rename the column to use lightweight updates",
+                backQuote(column.name)));
+    }
+
     return {};
 }
 

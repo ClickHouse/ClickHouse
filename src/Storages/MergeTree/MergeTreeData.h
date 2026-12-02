@@ -1813,6 +1813,7 @@ public:
     /// Whether a new lightweight update can be executed. In addition to `supportsPatchParts`, it requires
     /// `enable_block_number_column` and `enable_block_offset_column` to be enabled in the definition of the table
     /// and not only by the server configuration: only then it is known that all parts were written with them.
+    /// It also requires that no column is named like a patch part virtual column.
     std::expected<void, PreformattedMessage> supportsLightweightUpdate() const override;
 
     /// Whether the table may have patch parts, according to the settings in effect.
