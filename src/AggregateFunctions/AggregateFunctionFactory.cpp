@@ -7,6 +7,7 @@
 #include <AggregateFunctions/Combinators/AggregateFunctionState.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -122,7 +123,7 @@ static DataTypePtr convertVariantArgument(const DataTypePtr & type, const String
             "Illegal type {} of argument for aggregate function {}: "
             "the alternatives of the Variant don't have a common supertype that can be inside Nullable{}",
             type->getName(), name, getNumericVariantSupertypeHint(type));
-    return makeNullable(supertype);
+    return makeNullable(removeSimpleAggregateFunction(supertype));
 }
 
 /// Keep the state combinators outside the adapter, so `Aggregator` can unwrap them and call the
