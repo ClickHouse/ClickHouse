@@ -3,6 +3,7 @@
 #include <Common/clearPasswordFromCommandLine.h>
 
 #if defined(OS_WINDOWS)
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <Poco/UnWindows.h>
@@ -42,6 +43,131 @@ void overwrite(Char * text, const std::basic_string<Char> & value)
     }
 }
 
+/// Splits `text` the way `CommandLineToArgvW` does, and calls `on_argument(begin, end, decoded)` for every
+/// argument after the program name, with the range it occupies in `text`. The raw spelling of an argument can
+/// differ from its value: quotes, and backslashes before a quote, are consumed by the parsing.
+template <typename Char, typename F>
+void forEachRawArgument(Char * text, F && on_argument)
+{
+    if (!text)
+        return;
+
+    Char * pos = text;
+
+    /// The program name is taken verbatim up to the closing quote or the first whitespace, without escapes.
+    if (*pos == Char('"'))
+    {
+        ++pos;
+        while (*pos && *pos != Char('"'))
+            ++pos;
+        if (*pos)
+            ++pos;
+    }
+    else
+    {
+        while (*pos && *pos != Char(' ') && *pos != Char('\t'))
+            ++pos;
+    }
+
+    std::basic_string<Char> decoded;
+    while (true)
+    {
+        while (*pos == Char(' ') || *pos == Char('\t'))
+            ++pos;
+        if (!*pos)
+            break;
+
+        Char * begin = pos;
+        decoded.clear();
+        bool in_quotes = false;
+        while (*pos && (in_quotes || (*pos != Char(' ') && *pos != Char('\t'))))
+        {
+            if (*pos == Char('\\'))
+            {
+                /// 2n backslashes before a quote are n backslashes and the quote is special;
+                /// 2n+1 are n backslashes and a literal quote; elsewhere backslashes are literal.
+                size_t backslashes = 0;
+                while (*pos == Char('\\'))
+                {
+                    ++backslashes;
+                    ++pos;
+                }
+                if (*pos == Char('"'))
+                {
+                    decoded.append(backslashes / 2, Char('\\'));
+                    if (backslashes % 2)
+                    {
+                        decoded += Char('"');
+                        ++pos;
+                    }
+                }
+                else
+                {
+                    decoded.append(backslashes, Char('\\'));
+                }
+            }
+            else if (*pos == Char('"'))
+            {
+                /// A doubled quote inside quotes is a literal quote.
+                if (in_quotes && pos[1] == Char('"'))
+                {
+                    decoded += Char('"');
+                    pos += 2;
+                }
+                else
+                {
+                    in_quotes = !in_quotes;
+                    ++pos;
+                }
+            }
+            else
+            {
+                decoded += *pos;
+                ++pos;
+            }
+        }
+        on_argument(begin, pos, decoded);
+    }
+    SecureZeroMemory(decoded.data(), decoded.size() * sizeof(Char));
+}
+
+/// Blanks `value` in a command line the process was started with. It is found by the value of each argument
+/// rather than by its spelling, which can be escaped: as a whole argument, or as the value of `--option=value`
+/// (or `--option:value`), in which case everything in the argument after the separator is blanked.
+template <typename Char>
+void overwriteInCommandLine(Char * text, const std::basic_string<Char> & value)
+{
+    if (value.empty())
+        return;
+
+    forEachRawArgument(text, [&](Char * begin, Char * end, const std::basic_string<Char> & decoded)
+    {
+        if (decoded == value)
+        {
+            std::fill(begin, end, Char('*'));
+            return;
+        }
+
+        if (decoded.size() > value.size() + 3 && decoded[0] == Char('-') && decoded[1] == Char('-')
+            && decoded.ends_with(value))
+        {
+            const Char separator = decoded[decoded.size() - value.size() - 1];
+            if (separator != Char('=') && separator != Char(':'))
+                return;
+            /// The option name has no characters that need escaping, so the first separator in the
+            /// spelling is the one that ends it.
+            for (Char * pos = begin; pos != end; ++pos)
+            {
+                if (*pos == Char('=') || *pos == Char(':'))
+                {
+                    std::fill(pos + 1, end, Char('*'));
+                    return;
+                }
+            }
+        }
+    });
+}
+
 /// On Windows `argv` here is a UTF-8 copy made by `main` (see `getUtf8Argv`), while the process keeps
 /// the command line it was started with: the UTF-16 one that other processes read from its process
 /// parameters (`GetCommandLineW` points into it), its narrow copy, and the C runtime's `__argv` built
@@ -56,14 +182,14 @@ void clearFromWindowsCommandLine(std::string_view utf8_value)
         return;
     std::wstring wide(wide_size, L'\0');
     MultiByteToWideChar(CP_UTF8, 0, utf8_value.data(), static_cast<int>(utf8_value.size()), wide.data(), wide_size);
-    overwrite(GetCommandLineW(), wide);
+    overwriteInCommandLine(GetCommandLineW(), wide);
 
     const int narrow_size = WideCharToMultiByte(CP_ACP, 0, wide.data(), wide_size, nullptr, 0, nullptr, nullptr);
     if (narrow_size > 0)
     {
         std::string narrow(narrow_size, '\0');
         WideCharToMultiByte(CP_ACP, 0, wide.data(), wide_size, narrow.data(), narrow_size, nullptr, nullptr);
-        overwrite(GetCommandLineA(), narrow);
+        overwriteInCommandLine(GetCommandLineA(), narrow);
         if (__argv)
             for (char ** arg = __argv; *arg; ++arg)
                 overwrite(*arg, narrow);
