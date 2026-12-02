@@ -986,19 +986,13 @@ def main():
     if is_targeted_check:
         assert not args.test, "--test cannot override the test selection"
         try:
-            # Every targeted job selects on its own. The inputs are pinned to
-            # `Targeting.selection_cutoff`, so all jobs of an attempt agree.
-            if targeter.selection_code_changed():
-                Shell.check(
-                    "python3 -m ci.jobs.scripts.test_selection_smoke", strict=True
-                )
-            # Always rerun the PR's changed/new tests, including in the merge
-            # queue: run against the merge group state they catch a changed test
-            # that a `master` commit landing after the PR's last CI run broke.
-            # (The merge queue used to leave this to a separate flaky check.)
-            tests, selection_result = targeter.get_all_relevant_tests_with_info(
-                include_changed_tests=True
-            )
+            # The CIDB-backed selection runs host-side in the targeted-selection
+            # pre-hook (`job_hooks/select_tests_hook.py`), where the CIDB secret
+            # is reachable; this job only loads its result. The loader fails the
+            # job when the pre-hook left no manifest. The pre-hook also runs the
+            # selector self-test (`test_selection_smoke`) before its live queries,
+            # so there is no in-container smoke check here.
+            tests, selection_result = targeter.load_prehook_selection()
             SELECTION_MANIFEST.parent.mkdir(parents=True, exist_ok=True)
             SELECTION_MANIFEST.write_text(
                 json.dumps(
