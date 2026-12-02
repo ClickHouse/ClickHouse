@@ -9196,18 +9196,19 @@ void StorageReplicatedMergeTree::fetchPartition(
             });
         }
 
-        String part_path;
+        /// All active replicas having the part, in the order of preference. They are tried one by one: if the preferred
+        /// replica is active but cannot send the part, the part is fetched from the next one.
+        Strings part_paths;
         for (const String & replica : replicas)
         {
             if (zookeeper->exists(fs::path(from) / "replicas" / replica / "parts" / part_name)
                 && zookeeper->exists(fs::path(from) / "replicas" / replica / "is_active"))
             {
-                part_path = fs::path(from) / "replicas" / replica;
-                break;
+                part_paths.push_back(fs::path(from) / "replicas" / replica);
             }
         }
 
-        if (part_path.empty())
+        if (part_paths.empty())
             throw Exception(ErrorCodes::NO_REPLICA_HAS_PART, "Part {} does not exist on any replica", part_name);
 
         auto part_info = MergeTreePartInfo::fromPartName(part_name, format_version);
@@ -9229,19 +9230,23 @@ void StorageReplicatedMergeTree::fetchPartition(
             throw Exception(ErrorCodes::DUPLICATE_DATA_PART, "Detached part {} already exists.", part_name);
         LOG_INFO(log, "Will fetch part {} from shard {}", part_name, from_);
 
-        try
+        for (const String & part_path : part_paths)
         {
-            /// part name, metadata, part_path, true, 0, zookeeper
-            if (!fetchPart(part_name, metadata_snapshot, from_zookeeper_name, part_path, true, 0, zookeeper, /* try_fetch_shared = */ false))
-                throw Exception(ErrorCodes::UNFINISHED, "Failed to fetch part {} from {}", part_name, from_);
-        }
-        catch (const DB::Exception & e)
-        {
-            if (e.code() != ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER && e.code() != ErrorCodes::RECEIVED_ERROR_TOO_MANY_REQUESTS
-                && e.code() != ErrorCodes::CANNOT_READ_ALL_DATA)
-                throw;
+            try
+            {
+                /// part name, metadata, part_path, true, 0, zookeeper
+                if (!fetchPart(part_name, metadata_snapshot, from_zookeeper_name, part_path, true, 0, zookeeper, /* try_fetch_shared = */ false))
+                    throw Exception(ErrorCodes::UNFINISHED, "Failed to fetch part {} from {}", part_name, from_);
+                return;
+            }
+            catch (const DB::Exception & e)
+            {
+                if (e.code() != ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER && e.code() != ErrorCodes::RECEIVED_ERROR_TOO_MANY_REQUESTS
+                    && e.code() != ErrorCodes::CANNOT_READ_ALL_DATA)
+                    throw;
 
-            LOG_INFO(log, getExceptionMessageAndPattern(e, /* with_stacktrace */ false));
+                LOG_INFO(log, "Cannot fetch part {} from {}: {}", part_name, part_path, getExceptionMessage(e, /* with_stacktrace */ false));
+            }
         }
         return;
     }
@@ -9257,7 +9262,8 @@ void StorageReplicatedMergeTree::fetchPartition(
 
     zkutil::Strings replicas;
     zkutil::Strings active_replicas;
-    String best_replica;
+    /// Active replicas to fetch from, the best one first.
+    zkutil::Strings source_replicas;
 
     {
         /// List of replicas of source shard.
@@ -9355,33 +9361,64 @@ void StorageReplicatedMergeTree::fetchPartition(
         * NOTE This is not exactly the best criteria. It does not make sense to download old partitions,
         *  and it would be nice to be able to choose the replica closest by network.
         * NOTE Of course, there are data races here. You can solve it by retrying.
+        *
+        * The other active replicas are kept, ordered by the same criteria, as fallback sources: if a part cannot be
+        * fetched from the selected replica because of a network error (e.g. the replica is active but cannot send parts),
+        * the fetch switches to the next source. The candidates of the same region come first.
         */
-        Int64 max_log_pointer = -1;
-        UInt64 min_queue_size = std::numeric_limits<UInt64>::max();
-
-        for (const String & replica : candidate_replicas)
+        struct SourceCandidate
         {
-            String current_replica_path = fs::path(from) / "replicas" / replica;
+            String replica;
+            Int64 log_pointer;
+            UInt64 queue_size;
+        };
 
-            String log_pointer_str = zookeeper->get(fs::path(current_replica_path) / "log_pointer");
-            Int64 log_pointer = log_pointer_str.empty() ? 0 : parse<UInt64>(log_pointer_str);
-
-            Coordination::Stat stat;
-            zookeeper->get(fs::path(current_replica_path) / "queue", &stat);
-            size_t queue_size = stat.numChildren;
-
-            if (log_pointer > max_log_pointer
-                || (log_pointer == max_log_pointer && queue_size < min_queue_size))
+        auto order_by_relevance = [&](std::span<const String> replicas_to_order)
+        {
+            std::vector<SourceCandidate> ordered;
+            ordered.reserve(replicas_to_order.size());
+            for (const String & replica : replicas_to_order)
             {
-                max_log_pointer = log_pointer;
-                min_queue_size = queue_size;
-                best_replica = replica;
+                String current_replica_path = fs::path(from) / "replicas" / replica;
+
+                String log_pointer_str = zookeeper->get(fs::path(current_replica_path) / "log_pointer");
+                Int64 log_pointer = log_pointer_str.empty() ? 0 : parse<UInt64>(log_pointer_str);
+
+                Coordination::Stat stat;
+                zookeeper->get(fs::path(current_replica_path) / "queue", &stat);
+                ordered.push_back({replica, log_pointer, static_cast<UInt64>(stat.numChildren)});
             }
+
+            std::stable_sort(ordered.begin(), ordered.end(), [](const SourceCandidate & lhs, const SourceCandidate & rhs)
+            {
+                return lhs.log_pointer > rhs.log_pointer || (lhs.log_pointer == rhs.log_pointer && lhs.queue_size < rhs.queue_size);
+            });
+
+            Strings result;
+            result.reserve(ordered.size());
+            for (auto & candidate : ordered)
+                result.push_back(std::move(candidate.replica));
+            return result;
+        };
+
+        source_replicas = order_by_relevance(candidate_replicas);
+        if (candidate_replicas.size() != active_replicas.size())
+        {
+            Strings other_replicas;
+            for (const String & replica : active_replicas)
+                if (std::find(same_region_replicas.begin(), same_region_replicas.end(), replica) == same_region_replicas.end())
+                    other_replicas.push_back(replica);
+
+            for (auto & replica : order_by_relevance(other_replicas))
+                source_replicas.push_back(std::move(replica));
         }
     }
 
-    if (best_replica.empty())
+    if (source_replicas.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot choose best replica.");
+
+    size_t source_replica_index = 0;
+    String best_replica = source_replicas[source_replica_index];
 
     LOG_INFO(log, "Found {} replicas, {} of them are active. Selected {} to fetch from.", replicas.size(), active_replicas.size(), best_replica);
 
@@ -9464,14 +9501,16 @@ void StorageReplicatedMergeTree::fetchPartition(
         missing_parts.clear();
 
         std::mutex missing_parts_mutex; /// Must be created before runner, so it outlives it
+        bool source_failed = false; /// Protected by `missing_parts_mutex`.
         ThreadPoolCallbackRunnerLocal<void> fetch_partition_runner(getFetchPartitionThreadPool().get(), ThreadName::MERGETREE_FETCH_PARTITION);
 
         for (const String & part : parts_to_fetch)
         {
             /// Passing by reference here is ok. All passed variables are created before the runner, so they will outlive it
-            fetch_partition_runner.enqueueAndKeepTrack([this, &part, &metadata_snapshot, &from_zookeeper_name, &best_replica_path, &zookeeper, &missing_parts_mutex, &missing_parts]()
+            fetch_partition_runner.enqueueAndKeepTrack([this, &part, &metadata_snapshot, &from_zookeeper_name, &best_replica_path, &zookeeper, &missing_parts_mutex, &missing_parts, &source_failed]()
             {
                 bool fetched = false;
+                bool failed = false;
 
                 try
                 {
@@ -9492,16 +9531,28 @@ void StorageReplicatedMergeTree::fetchPartition(
                         throw;
 
                     LOG_INFO(log, getExceptionMessageAndPattern(e, /* with_stacktrace */ false));
+                    failed = true;
                 }
 
                 if (!fetched)
                 {
                     std::lock_guard lock(missing_parts_mutex);
                     missing_parts.push_back(part);
+                    source_failed |= failed;
                 }
             });
         }
         fetch_partition_runner.waitForAllToFinishAndRethrowFirstError();
+
+        /// The source could not send some parts: retry them from the next source instead of insisting on the same one.
+        /// The missing parts are then looked up among the parts of the new source on the next try.
+        if (source_failed && source_replicas.size() > 1)
+        {
+            source_replica_index = (source_replica_index + 1) % source_replicas.size();
+            best_replica = source_replicas[source_replica_index];
+            best_replica_path = fs::path(from) / "replicas" / best_replica;
+            LOG_INFO(log, "Failed to fetch {} parts because of network errors, will fetch them from {}", missing_parts.size(), best_replica);
+        }
 
         ++try_no;
     } while (!missing_parts.empty());

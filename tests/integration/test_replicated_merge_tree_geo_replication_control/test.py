@@ -639,6 +639,48 @@ def test_fetch_partition_prefers_same_region(start_cluster):
         apac1.query("DROP TABLE IF EXISTS dst_table SYNC")
 
 
+def test_fetch_falls_back_when_same_region_cannot_send(start_cluster):
+    src_path = "/clickhouse/tables/fetch_unsendable_src"
+    try:
+        for node, replica in [(apac2, "apac2"), (us3, "us3")]:
+            node.query(
+                f"CREATE TABLE unsendable_src(key UInt64, data String) ENGINE = ReplicatedMergeTree('{src_path}', '{replica}') ORDER BY tuple() PARTITION BY key"
+                + " SETTINGS geo_replication_control_leader_wait = 1, geo_replication_control_leader_wait_timeout = 60"
+            )
+            time.sleep(1)
+
+        apac1.query(
+            "CREATE TABLE unsendable_dst(key UInt64, data String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/fetch_unsendable_dst', 'apac1') ORDER BY tuple() PARTITION BY key"
+        )
+
+        us3.query("INSERT INTO unsendable_src SELECT 1, '0'")
+        us3.query("INSERT INTO unsendable_src SELECT 2, '0'")
+        apac2.query("SYSTEM SYNC REPLICA unsendable_src")
+
+        # The same-region replica is active and has all the data, so it is preferred, but it cannot send parts.
+        apac2.query("SYSTEM STOP REPLICATED SENDS unsendable_src")
+
+        apac1.query(f"ALTER TABLE unsendable_dst FETCH PARTITION 1 FROM '{src_path}'")
+        assert apac1.contains_in_log(
+            "Selected apac2 to fetch from"
+        ), "FETCH PARTITION did not choose the same-region replica"
+
+        part_name = us3.query(
+            "SELECT name FROM system.parts WHERE table = 'unsendable_src' AND partition_id = '2' AND active"
+        ).strip()
+        apac1.query(f"ALTER TABLE unsendable_dst FETCH PART '{part_name}' FROM '{src_path}'")
+
+        detached = apac1.query(
+            "SELECT partition_id FROM system.detached_parts WHERE table = 'unsendable_dst' ORDER BY partition_id"
+        ).split()
+        assert detached == ["1", "2"], "Expected parts of partitions 1 and 2 to be fetched from the out-of-region replica, got {}".format(detached)
+
+    finally:
+        for node in [apac2, us3]:
+            node.query("DROP TABLE IF EXISTS unsendable_src SYNC")
+        apac1.query("DROP TABLE IF EXISTS unsendable_dst SYNC")
+
+
 def test_fetch_partition_falls_back_when_same_region_has_no_partition(start_cluster):
     src_path = "/clickhouse/tables/fetch_partition_fallback_src"
     try:
