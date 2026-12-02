@@ -805,30 +805,12 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     const ClusterPtr & cluster,
     const std::optional<NameSet> & key_columns) const
 {
-    if (remote_table_function_ptr)
-        return;
-
-    /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
-    /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
-    /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
-    NameOrderedSet remote_database_names;
-    if (cluster->getLocalShardCount() > 0)
-        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
-    for (const auto & replicas : cluster->getShardsAddresses())
-        for (const auto & replica : replicas)
-            if (replica.is_this_server && !replica.default_database.empty())
-                remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
-
     /// `ALIAS` columns cross the same cast, so they are compared too.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
-    for (const auto & remote_database_name : remote_database_names)
+    for (const auto & remote_table_storage : getLocalShardTables(local_context, cluster))
     {
-        StorageID remote_table_id{remote_database_name, remote_table};
-        auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
-        if (!remote_table_storage)
-            continue;
-
+        const StorageID remote_table_id{remote_table_storage->getStorageID().database_name, remote_table};
         const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
         for (const auto & remote_column : remote_metadata->getColumns().get(order_relevant_columns))
         {
@@ -860,22 +842,27 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     }
 }
 
-StoragePtr StorageDistributed::tryGetLocalShardTable(ContextPtr local_context, const ClusterPtr & cluster) const
+std::vector<StoragePtr> StorageDistributed::getLocalShardTables(ContextPtr local_context, const ClusterPtr & cluster) const
 {
     if (remote_table_function_ptr)
-        return nullptr;
+        return {};
 
-    /// A shard that is this server reads `remote_database.remote_table` from here, whatever
-    /// `prefer_localhost_replica` says, so that table's types are the ones a shard sorts by. Nothing
-    /// is known about the tables behind remote-only shards, and a local table that merely shares
-    /// their name would be unrelated to them.
-    if (cluster->getLocalShardCount() == 0)
-        return nullptr;
+    /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
+    /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
+    /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
+    NameOrderedSet remote_database_names;
+    if (cluster->getLocalShardCount() > 0)
+        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
+    for (const auto & replicas : cluster->getShardsAddresses())
+        for (const auto & replica : replicas)
+            if (replica.is_this_server && !replica.default_database.empty())
+                remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
 
-    /// An empty remote database means the shard's default database, which for this server is the
-    /// query's current database (`createLocalPlan` runs the shard query in a copy of this context).
-    const String & remote_database_name = remote_database.empty() ? local_context->getCurrentDatabase() : remote_database;
-    return DatabaseCatalog::instance().tryGetTable(StorageID{remote_database_name, remote_table}, local_context);
+    std::vector<StoragePtr> tables;
+    for (const auto & remote_database_name : remote_database_names)
+        if (auto table = DatabaseCatalog::instance().tryGetTable(StorageID{remote_database_name, remote_table}, local_context))
+            tables.push_back(std::move(table));
+    return tables;
 }
 
 /// Reuses the logic of isPartitionKeySuitsGroupByKey in useDataParallelAggregation.cpp
@@ -1263,12 +1250,13 @@ void StorageDistributed::read(
 
         /// A shard resolves the columns of its own table, `ALIAS` ones too, in that table's types.
         DriftedColumnTypes drifted_columns;
-        if (auto shard_table = tryGetLocalShardTable(local_context, getCluster()))
+        for (const auto & shard_table : getLocalShardTables(local_context, getCluster()))
         {
             const auto shard_metadata = shard_table->getInMemoryMetadataPtr(local_context, false);
-            drifted_columns = getDriftedColumns(
+            auto shard_drifted_columns = getDriftedColumns(
                 shard_metadata->getColumns(), storage_snapshot->metadata->getColumns(), nullptr, GetColumnsOptions::AllPhysicalAndAliases);
-            std::erase_if(drifted_columns, [](const auto & column) { return !conversionPreservesOrder(*column.second.first, *column.second.second); });
+            std::erase_if(shard_drifted_columns, [](const auto & column) { return !conversionPreservesOrder(*column.second.first, *column.second.second); });
+            drifted_columns.insert(shard_drifted_columns.begin(), shard_drifted_columns.end());
         }
 
         TableExpressionNodePtr shard_table_expression;

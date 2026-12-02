@@ -32,7 +32,8 @@ namespace DB
 
     /// Casts each reference to a column of `table_expression` named in `types` from its source type to its declared type,
     /// except the number comparisons of WHERE and PREWHERE that no other clause shares. Subqueries are other scopes.
-    /// A reference made Nullable by `join_use_nulls` is cast to the Nullable declared type.
+    /// A reference made Nullable by `join_use_nulls` is cast to the Nullable declared type. A reference to a `JOIN ... USING`
+    /// key that takes a value from such a column, on either side, is cast to the type of the key.
     void castDriftedColumns(
         QueryTreeNodePtr & query_tree,
         const TableExpressionNodePtr & table_expression,

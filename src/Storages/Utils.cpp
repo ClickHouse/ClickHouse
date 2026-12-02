@@ -9,6 +9,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -186,7 +187,80 @@ std::optional<bool> isNullSuppliedByJoin(const QueryTreeNodePtr & node, const IQ
     return {};
 }
 
-/// Wraps every reference to a column of `table_expression` named in `types` into a cast to its declared type. Subqueries are other scopes.
+/// A column that a `JOIN ... USING` key takes its value from; references to it have the type of the key.
+struct UsingKeyColumn
+{
+    const IQueryTreeNode * source;
+    String name;
+    DataTypePtr key_type;
+    bool keep_nullable;
+};
+
+/// Adds the columns in `node`. Subqueries are other scopes.
+void collectColumns(const QueryTreeNodePtr & node, VectorWithMemoryTracking<const ColumnNode *> & columns)
+{
+    if (node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION)
+        return;
+    if (const auto * column = node->as<ColumnNode>())
+    {
+        columns.push_back(column);
+        return;
+    }
+    for (const auto & child : node->getChildren())
+        if (child)
+            collectColumns(child, columns);
+}
+
+/// Adds the columns of each `USING` key in `node` that takes a value from a column of `table_expression` named in `types`.
+void collectUsingKeyColumns(
+    const QueryTreeNodePtr & node,
+    const QueryTreeNodePtr & join_tree,
+    const IQueryTreeNode * table_expression,
+    const DriftedColumnTypes & types,
+    bool join_use_nulls,
+    VectorWithMemoryTracking<UsingKeyColumn> & key_columns)
+{
+    if (const auto * array_join = node->as<ArrayJoinNode>())
+    {
+        collectUsingKeyColumns(array_join->getTableExpressionNode(), join_tree, table_expression, types, join_use_nulls, key_columns);
+        return;
+    }
+    if (const auto * cross_join = node->as<CrossJoinNode>())
+    {
+        for (const auto & child : cross_join->getTableExpressions())
+            collectUsingKeyColumns(child, join_tree, table_expression, types, join_use_nulls, key_columns);
+        return;
+    }
+    const auto * join = node->as<JoinNode>();
+    if (!join)
+        return;
+
+    collectUsingKeyColumns(join->getLeftTableExpressionNode(), join_tree, table_expression, types, join_use_nulls, key_columns);
+    collectUsingKeyColumns(join->getRightTableExpressionNode(), join_tree, table_expression, types, join_use_nulls, key_columns);
+    if (!join->isUsingJoinExpression())
+        return;
+
+    for (const auto & key : join->getJoinExpression()->as<const ListNode &>().getNodes())
+    {
+        const auto * key_column = key->as<ColumnNode>();
+        if (!key_column || !key_column->hasExpression())
+            continue;
+        VectorWithMemoryTracking<const ColumnNode *> columns;
+        collectColumns(key_column->getExpression(), columns);
+        if (std::ranges::none_of(columns, [&](const ColumnNode * column)
+                { return column->getColumnSourceOrNull().get() == table_expression && types.contains(column->getColumnName()); }))
+            continue;
+        for (const auto * column : columns)
+        {
+            const auto * source = column->getColumnSourceOrNull().get();
+            key_columns.push_back(
+                {source, column->getColumnName(), key_column->getColumnType(), join_use_nulls && isNullSuppliedByJoin(join_tree, source).value_or(false)});
+        }
+    }
+}
+
+/// Wraps every reference to a column of `table_expression` named in `types` into a cast to its declared type, and every reference
+/// to a column of `using_key_columns` into a cast to the type of its key. Subqueries are other scopes.
 void castColumnsToTypes(
     QueryTreeNodePtr & node,
     const TableExpressionNodePtr & table_expression,
@@ -194,7 +268,8 @@ void castColumnsToTypes(
     const ColumnsDescription & declared_columns,
     const ContextPtr & context,
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & casts,
-    bool keep_nullable)
+    bool keep_nullable,
+    const VectorWithMemoryTracking<UsingKeyColumn> & using_key_columns)
 {
     if (casts.contains(node.get()))
         return;
@@ -204,7 +279,8 @@ void castColumnsToTypes(
         const auto source = column->getColumnSourceOrNull();
         /// An `ARRAY JOIN` column holds the expression it expands.
         if (source && source->getNodeType() == QueryTreeNodeType::ARRAY_JOIN && column->hasExpression())
-            castColumnsToTypes(column->getExpressionOrThrow(), table_expression, types, declared_columns, context, casts, keep_nullable);
+            castColumnsToTypes(
+                column->getExpressionOrThrow(), table_expression, types, declared_columns, context, casts, keep_nullable, using_key_columns);
 
         auto it = source == table_expression ? types.find(column->getColumnName()) : types.end();
         /// A reference of another type comes from a storage that reads this one through its own types.
@@ -234,12 +310,29 @@ void castColumnsToTypes(
                 casts.insert(node.get());
             }
         }
+        else if (auto key_column = std::ranges::find_if(
+                     using_key_columns,
+                     [&](const UsingKeyColumn & key)
+                     {
+                         return key.source == source.get() && key.name == column->getColumnName()
+                             && removeNullableOrLowCardinalityNullable(key.key_type)->equals(*removeNullableOrLowCardinalityNullable(column->getColumnType()));
+                     });
+                 key_column != using_key_columns.end())
+        {
+            const auto & key_type = key_column->key_type;
+            node = buildCastFunction(
+                std::make_shared<ColumnNode>(NameAndTypePair{column->getColumnName(), key_type}, source),
+                key_column->keep_nullable && isNullableOrLowCardinalityNullable(column->getColumnType()) ? makeNullableOrLowCardinalityNullable(key_type)
+                                                                                                       : key_type,
+                context);
+            casts.insert(node.get());
+        }
         return;
     }
 
     for (auto & child : node->getChildren())
         if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
-            castColumnsToTypes(child, table_expression, types, declared_columns, context, casts, keep_nullable);
+            castColumnsToTypes(child, table_expression, types, declared_columns, context, casts, keep_nullable, using_key_columns);
 }
 
 }
@@ -290,10 +383,13 @@ void castDriftedColumns(
 {
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
     bool keep_nullable = false;
+    VectorWithMemoryTracking<UsingKeyColumn> using_key_columns;
     if (const auto * query_node = query_tree->as<QueryNode>())
     {
-        keep_nullable = query_node->getContext()->getSettingsRef()[Setting::join_use_nulls]
-            && isNullSuppliedByJoin(query_node->getJoinTreeNode(), table_expression.get()).value_or(false);
+        const bool join_use_nulls = query_node->getContext()->getSettingsRef()[Setting::join_use_nulls];
+        const auto & join_tree = query_node->getJoinTreeNode();
+        keep_nullable = join_use_nulls && isNullSuppliedByJoin(join_tree, table_expression.get()).value_or(false);
+        collectUsingKeyColumns(join_tree, join_tree, table_expression.get(), types, join_use_nulls, using_key_columns);
         UnorderedSetWithMemoryTracking<const IQueryTreeNode *> outside_filters;
         for (const auto & child : query_node->getChildren())
             if (child && &child != &query_node->getWhere() && &child != &query_node->getPrewhere())
@@ -303,7 +399,7 @@ void castDriftedColumns(
         if (query_node->hasPrewhere())
             keepNumberComparisons(query_node->getPrewhere(), table_expression, types, declared_columns, outside_filters, casts);
     }
-    castColumnsToTypes(query_tree, table_expression, types, declared_columns, context, casts, keep_nullable);
+    castColumnsToTypes(query_tree, table_expression, types, declared_columns, context, casts, keep_nullable, using_key_columns);
 }
 
 }

@@ -21,6 +21,8 @@ DROP TABLE IF EXISTS t_a;
 DROP TABLE IF EXISTS d_fs;
 DROP TABLE IF EXISTS t_fs;
 DROP TABLE IF EXISTS t_r;
+DROP TABLE IF EXISTS t_u;
+DROP TABLE IF EXISTS t_i;
 DROP TABLE IF EXISTS t8;
 
 CREATE TABLE t8 (k UInt32, n UInt8, dec Decimal(9, 2), INDEX bf n TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY k;
@@ -67,6 +69,19 @@ INSERT INTO t_r VALUES (1, 10), (2, 20), (3, 30);
 SELECT d1.k, bitNot(d1.n) FROM d1 JOIN t_r ON d1.k = t_r.k ORDER BY d1.k;
 SELECT t_r.k, d1.n, bitNot(d1.n) FROM d1 RIGHT JOIN t_r ON d1.k = t_r.k ORDER BY t_r.k SETTINGS join_use_nulls = 1;
 SELECT d1.n, count() FROM d1 FULL JOIN t_r ON d1.k = t_r.k GROUP BY ROLLUP(d1.n) ORDER BY d1.n, count() SETTINGS join_use_nulls = 1, group_by_use_nulls = 1;
+
+SELECT 'JOIN USING';
+-- The key has the supertype of both sides, which a shard infers from its own table.
+CREATE TABLE t_i (n Int8) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_i VALUES (1), (2), (3);
+CREATE TABLE t_u (n UInt8) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_u VALUES (1), (3);
+SELECT n, bitShiftLeft(n, 15), toTypeName(n) FROM d1 INNER JOIN t_i USING (n) ORDER BY n;
+SELECT n FROM d1 INNER JOIN t_i USING (n) WHERE bitShiftLeft(n, 15) > 32768 ORDER BY n;
+SELECT n, bitNot(n) FROM d1 RIGHT JOIN t_u USING (n) ORDER BY n;
+SELECT n, bitShiftLeft(n, 15) FROM d1 FULL JOIN t_i USING (n) ORDER BY n SETTINGS join_use_nulls = 1;
+SELECT max(n), bitShiftLeft(max(n), 15) FROM d2 INNER JOIN t_i USING (n);
+SELECT n, bitShiftLeft(n, 15), count() FROM d1 INNER JOIN t_i USING (n) GROUP BY ROLLUP(n) ORDER BY n SETTINGS group_by_use_nulls = 1;
 
 SELECT 'LowCardinality over FixedString';
 CREATE TABLE t_fs (k UInt32, s FixedString(4)) ENGINE = MergeTree ORDER BY k;
@@ -141,6 +156,8 @@ DROP TABLE t_a;
 DROP TABLE d_fs;
 DROP TABLE t_fs;
 DROP TABLE t_r;
+DROP TABLE t_u;
+DROP TABLE t_i;
 DROP TABLE d2;
 DROP TABLE d1;
 DROP TABLE t8;
