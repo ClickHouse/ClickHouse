@@ -13,9 +13,6 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
-#if CLICKHOUSE_CLOUD
-#include <Processors/QueryPlan/ReadFromMergeTreeAtWorker.h>
-#endif
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
@@ -187,6 +184,12 @@ static std::optional<TopKForRead> prepareTopKForMergeTreeRead(
     /// and the query returns fewer rows than the `LIMIT` - or none at all - even though later marks hold rows
     /// the policy keeps.
     const bool where_clause = has_filter_step || facts.prewhere_info || facts.row_level_filter;
+
+    /// The stamp of a plan shipped to workers serves only to select the top-K granules before the read is split, which
+    /// a `WHERE` prevents. It would then only cost the read the query condition cache: its key is salted, or turned off
+    /// by `use_query_condition_cache_for_top_k`. Each worker selects the index for its own top-K.
+    if (plan_will_be_shipped && where_clause)
+        return {};
 
     /// The skip-index top-k path ranks granules via raw Field comparison
     /// (MinMaxGranuleItem::operator<) which does not respect nulls_direction
@@ -397,42 +400,6 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes
     /// The steps between the sort and the read. The filters of the read itself are checked with the read.
     const bool steps_depend_on_block = (filter_step && dependsOnItsBlock(filter_step->getExpression()))
         || (expression_step && dependsOnItsBlock(expression_step->getExpression()));
-
-#if CLICKHOUSE_CLOUD
-    if (auto * worker_read = typeid_cast<ReadFromMergeTreeAtWorker *>(node->step.get()))
-    {
-        /// Only on the worker, which optimizes its fragment again: the coordinator still serializes the step. Read in
-        /// order, the filter rejects every later row, so the LIMIT cannot stop the read early.
-        const auto & query_info = worker_read->getQueryInfo();
-        if (!worker_read->getWorkerPartsInfo() || worker_read->isSelectedForTopKFilterOptimization() || query_info.input_order_info)
-            return 0;
-
-        /// The coordinator checked the index for this sort before it sent it.
-        const TopKReadFacts facts{
-            .is_final = query_info.table_expression_modifiers && query_info.table_expression_modifiers->hasFinal(),
-            .returns_sort_column = worker_read->returnsStoredColumn(read_sort_column),
-            .has_minmax_index = settings.use_skip_indexes_on_data_read && worker_read->hasTopKIndexFor(sort_column_name),
-            .can_skip_granules_while_reading = true,
-            .prewhere_info = query_info.prewhere_info,
-            .row_level_filter = query_info.row_level_filter};
-        auto top_k = prepareTopKForMergeTreeRead(
-            read_sort_column, sort_col_desc, num_sort_columns, n, filter_step != nullptr, steps_depend_on_block, plan_will_be_shipped, facts, settings);
-        if (!top_k)
-            return 0;
-
-        PrewhereInfoPtr worker_prewhere_info;
-        if (top_k->use_dynamic_filter)
-            worker_prewhere_info = buildTopKDynamicFilterPrewhereForRead(query_info.prewhere_info, top_k->info, *worker_read->getOutputHeader());
-        if (worker_prewhere_info || top_k->use_index)
-        {
-            LOG_TRACE(getLogger("optimizeTopK"), "Top-K on {} (LIMIT {}) of a worker read: dynamic filter {}, skip index {}",
-                sort_column_name, n, worker_prewhere_info != nullptr, top_k->use_index);
-            sorting_step->setTopKThresholdTracker(top_k->info.threshold_tracker);
-            worker_read->setTopKThreshold(top_k->info.threshold_tracker, std::move(worker_prewhere_info), top_k->use_index);
-        }
-        return 0;
-    }
-#endif
 
     if (!read_from_mergetree_step)
     {
