@@ -45,6 +45,12 @@ public:
         ContextPtr context,
         bool async_insert) override;
 
+    StorageWriteSessionPtr beginWrite(
+        const ASTPtr & query,
+        const StorageMetadataPtr & metadata_snapshot,
+        ContextPtr context,
+        bool async_insert) override;
+
     bool isDataLake() const override { return configuration->isDataLakeConfiguration(); }
 
     bool isObjectStorage() const override { return true; }
@@ -102,7 +108,8 @@ private:
         ASTPtr & query,
         const StorageSnapshotPtr & storage_snapshot,
         const ContextPtr & context,
-        const String & target_cluster_name) override;
+        const String & target_cluster_name,
+        bool add_structure_and_format) override;
 
     const String engine_name;
     const StorageObjectStorageConfigurationPtr configuration;
