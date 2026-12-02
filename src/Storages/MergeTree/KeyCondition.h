@@ -1025,6 +1025,8 @@ private:
         String function_name;
         std::vector<SpaceFillingCurveArgument> arguments;
         SpaceFillingCurveType type{};
+        /// Whether the curve is `mortonEncode128` or `hilbertEncode128`, whose value is a `UInt128`.
+        bool is_128_bit = false;
     };
     using SpaceFillingCurveDescriptions = std::vector<SpaceFillingCurveDescription>;
     SpaceFillingCurveDescriptions key_space_filling_curves;
