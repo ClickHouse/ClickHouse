@@ -19,6 +19,21 @@ function error_code()
     $CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -o -m1 'Code: [0-9]*'
 }
 
+# For data that has to be refused: prints `rejected` for an exception, but not for a raw Poco exception,
+# a logical error or a missing file, which are not the reason to refuse it.
+function rejected()
+{
+    local error
+    error=$($CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -m1 'Code: ')
+    if [ -z "$error" ]; then
+        echo 'not rejected'
+    elif grep -q -E '\((POCO_EXCEPTION|LOGICAL_ERROR|FILE_DOESNT_EXIST)\)' <<< "$error"; then
+        echo 'unexpected error'
+    else
+        echo 'rejected'
+    fi
+}
+
 # Written by PyIceberg: 'col1' is the original column, all other columns were added later with an `initial-default`
 # (two rows written before, one row after). Iceberg 'time' is read as Int64 microseconds since midnight.
 # Bug initial-default: the defaults are not applied, NULL is returned.
@@ -97,12 +112,12 @@ do
 done
 
 # A map key, a map in a struct and a map in a list with a field id in the data file that the table never assigned.
-# DuckDB refuses to read `payload` of these data files. ClickHouse does not refuse a field id that is not in the schema
-# (https://github.com/ClickHouse/ClickHouse/pull/129421), and the key of a map is taken by its position, so the map is read.
+# The key of a map is required, so a data file without the field id of the key has to be refused, as DuckDB does.
+# Bug https://github.com/ClickHouse/ClickHouse/issues/136370: the key is taken by its position, so the map is read.
 echo 'missing_map_keys'
 for t in map struct list
 do
-    echo "$t $($CLICKHOUSE_LOCAL -q "SELECT * FROM icebergLocal('data/persistent/missing_map_keys/$t', SETTINGS iceberg_metadata_file_path = 'metadata/v1.metadata.json')" 2>&1 | grep -o -m1 'Code: [0-9]*\|^[0-9].*')"
+    echo "$t $(rejected "SELECT * FROM icebergLocal('data/persistent/missing_map_keys/$t', SETTINGS iceberg_metadata_file_path = 'metadata/v1.metadata.json')")"
 done
 # A map column missing from the data file is empty.
 # The data files are fine, but the maps in the manifest (column_sizes, value_counts and so on) have no field id for the key.
