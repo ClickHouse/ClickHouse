@@ -314,9 +314,13 @@ Allow missing columns while reading Parquet input formats
 Min bytes required for local read (file) to do seek, instead of read with ignore in Parquet input format
 )", 0) \
     DECLARE(UInt64, input_format_parquet_filesystem_cache_min_bytes_for_seek, 1024 * 1024, R"(
-Min bytes required to do seek, instead of read with ignore, in Parquet input format (reader v3) for a file in object storage when everything the reader would read with this threshold is already in the filesystem cache. Every read from the cache has a fixed cost, so a shorter gap between the needed ranges is read from the cache instead of skipped, and a shorter column chunk is read in one piece instead of page by page. A value not lower than `remote_read_min_bytes_for_seek` reads such files as if they were not cached.
+Min bytes required to do seek, instead of read with ignore, in Parquet input format (reader v3) for a file in object storage when everything the reader would read with this threshold is already in the filesystem cache. Every read from the cache has a fixed cost, so a shorter gap between the needed ranges is read from the cache instead of skipped. A value not lower than `remote_read_min_bytes_for_seek` skips gaps in such files as if they were not cached. Column chunks are split into pages by `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read`.
 )", 0, \
         {"26.12", 4 * 1024 * 1024, 1024 * 1024, "New setting: the seek threshold of a Parquet file whose ranges are all in the filesystem cache; the value of `remote_read_min_bytes_for_seek` (4 MiB by default) reads such files as before."}) \
+    DECLARE(UInt64, input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read, 1024 * 1024, R"(
+Min length of a column chunk (or a bloom filter) that Parquet input format (reader v3) reads page by page (block by block) instead of in one piece, for a file in object storage whose ranges to read are all in the filesystem cache (see `input_format_parquet_filesystem_cache_min_bytes_for_seek`). Every read from the cache has a fixed cost, so a shorter chunk is read with one read instead of one read per row subgroup. A value not lower than `remote_read_min_bytes_for_seek` splits such files as if they were not cached.
+)", 0, \
+        {"26.12", 4 * 1024 * 1024, 1024 * 1024, "New setting: the length from which a column chunk of a Parquet file whose ranges are all in the filesystem cache is read page by page; the value of `remote_read_min_bytes_for_seek` (4 MiB by default) reads such files as before."}) \
     DECLARE(Bool, input_format_parquet_enable_row_group_prefetch, true, R"(
 Enable row group prefetching during parquet parsing. Currently, only single-threaded parsing can prefetch.
 )", 0, \

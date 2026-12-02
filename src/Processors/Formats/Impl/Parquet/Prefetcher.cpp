@@ -42,7 +42,9 @@ static bool gapAtLeast(size_t from, size_t to, size_t gap)
 void Prefetcher::init(ReadBuffer * reader_, const ReadOptions & options, FormatParserSharedResourcesPtr parser_shared_resources_)
 {
     min_bytes_for_seek = options.min_bytes_for_seek;
-    cache_min_bytes_for_seek = options.format.parquet.filesystem_cache_min_bytes_for_seek;
+    min_bytes_for_page_read = min_bytes_for_seek;
+    cache_min_bytes_for_seek = std::min(options.format.parquet.filesystem_cache_min_bytes_for_seek, min_bytes_for_seek);
+    cache_min_bytes_for_page_read = std::min(options.format.parquet.filesystem_cache_min_column_chunk_bytes_for_page_read, min_bytes_for_seek);
     bytes_per_read_task = options.bytes_per_read_task;
     parser_shared_resources = parser_shared_resources_;
     determineReadModeAndFileSize(reader_, options);
@@ -209,8 +211,9 @@ void Prefetcher::finalizeRanges()
             chassert(s == RequestState::State::Cancelled);
     }
 
-    /// If everything the reads cover with the cache seek threshold is in a local cache, it replaces the remote one.
-    if (cache_min_bytes_for_seek < min_bytes_for_seek && read_mode == ReadMode::RandomRead)
+    /// If everything the reads cover with the cache seek threshold is in a local cache, the cache thresholds replace the file's.
+    if ((cache_min_bytes_for_seek < min_bytes_for_seek || cache_min_bytes_for_page_read < min_bytes_for_page_read)
+        && read_mode == ReadMode::RandomRead)
     {
         bool all_cached = true;
         std::optional<std::pair<size_t, size_t>> run;
@@ -231,7 +234,10 @@ void Prefetcher::finalizeRanges()
             run.emplace(range.start, range.end);
         }
         if (all_cached && run && reader->isRangeCachedLocally(run->first, run->second - run->first))
+        {
             min_bytes_for_seek = cache_min_bytes_for_seek;
+            min_bytes_for_page_read = cache_min_bytes_for_page_read;
+        }
     }
 }
 
@@ -419,7 +425,7 @@ VectorWithMemoryTracking<PrefetchHandle> Prefetcher::splitRange(
             }
 
             /// If the request is already short, don't split it, and try to coalesce with other ranges.
-            if (range.length() < min_bytes_for_seek)
+            if (range.length() < min_bytes_for_page_read)
             {
                 pickRangesAndCreateTaskIfNotExists(parent_req, request, /*splitting=*/ true, subrange_start, subrange_end, std::move(lock));
             }
