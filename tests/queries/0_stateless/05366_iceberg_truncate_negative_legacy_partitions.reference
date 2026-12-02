@@ -33,6 +33,8 @@ compacted icebergTruncate(10, i64) = 9223372036854775806	1	1	1
 many a = -1	2	2	2
 1
 1
+1
+1
 null -icebergTruncate(10, a) > 5	1	1	1
 0
 1

@@ -585,20 +585,31 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
             }
 
             Hyperrectangle hyperrectangle(index_value.begin(), index_value.end());
-            const KeyCondition * condition = &key_condition;
+            std::optional<Hyperrectangle> legacy_fields_unbounded;
             /// A row of an entry with a legacy truncate value has one of the two multiples of `W` around it as its key.
             for (const auto & [tuple_index, width] : integer_truncate_fields)
             {
                 if (!isLegacyTruncateValue(partition_value[tuple_index], width))
                     continue;
-                condition = holds_null ? &*nullable_partition_key_range_condition : &*partition_key_range_condition;
+                if (!legacy_fields_unbounded)
+                    legacy_fields_unbounded = hyperrectangle;
+                (*legacy_fields_unbounded)[tuple_index] = Range::createWholeUniverse();
                 if (const auto multiple = floorToMultiple(partition_value[tuple_index].safeGet<Int64>(), width))
                     hyperrectangle[tuple_index] = Range(*multiple, true, *multiple + width, true);
                 else
                     hyperrectangle[tuple_index] = Range::createWholeUniverse();
             }
 
-            bool can_be_true = ambiguous_key || condition->checkInHyperrectangle(hyperrectangle, key.data_types).can_be_true;
+            bool can_be_true = ambiguous_key;
+            if (!can_be_true && !legacy_fields_unbounded)
+                can_be_true = key_condition.checkInHyperrectangle(hyperrectangle, key.data_types).can_be_true;
+            else if (!can_be_true)
+            {
+                /// The point condition, with the legacy fields unbounded, still checks any deterministic predicate of the other fields.
+                const auto & range_condition = holds_null ? *nullable_partition_key_range_condition : *partition_key_range_condition;
+                can_be_true = range_condition.checkInHyperrectangle(hyperrectangle, key.data_types).can_be_true
+                    && key_condition.checkInHyperrectangle(*legacy_fields_unbounded, key.data_types).can_be_true;
+            }
 
             if (!can_be_true)
             {

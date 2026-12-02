@@ -135,7 +135,8 @@ DROP TABLE t_compacted;
 
 -- The same writer with PARTITION BY (icebergTruncate(10, a), ..., icebergTruncate(10, e), icebergBucket(2, k)),
 -- rows a = b = c = d = e = -1 and k = 0 / 3: partitions {-6, -6, -6, -6, -6, 0} and {-6, -6, -6, -6, -6, 1}.
--- However many legacy fields an entry has, its bucket field still skips it.
+-- However many legacy fields an entry has, its bucket field still skips it, also through a function without
+-- monotonicity information.
 DROP TABLE IF EXISTS t_many;
 CREATE TABLE t_many ENGINE = IcebergS3(s3_conn, filename = 'iceberg_truncate_negative_legacy_many');
 SELECT 'many a = -1',
@@ -144,10 +145,15 @@ SELECT 'many a = -1',
     (SELECT count() FROM t_many WHERE a = -1 SETTINGS use_iceberg_partition_pruning = 0);
 SELECT count() FROM t_many WHERE icebergBucket(2, k) = 1
 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0, log_comment = '05366_many_fields_probe';
+SELECT count() FROM t_many WHERE cityHash64(icebergBucket(2, k)) = cityHash64(toInt32(1))
+SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0, log_comment = '05366_many_hash_probe';
 SYSTEM FLUSH LOGS query_log;
 SELECT ProfileEvents['IcebergPartitionPrunedFiles']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_many_fields_probe';
+SELECT ProfileEvents['IcebergPartitionPrunedFiles']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_many_hash_probe';
 DROP TABLE t_many;
 
 -- The same writer with PARTITION BY (icebergTruncate(10, a), icebergTruncate(10, n)), row a = -1, n = NULL:
