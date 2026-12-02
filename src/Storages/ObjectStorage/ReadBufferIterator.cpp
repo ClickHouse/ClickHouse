@@ -12,7 +12,6 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Storages/ObjectStorage/Utils.h>
-#include <base/scope_guard.h>
 
 #include <algorithm>
 #include <exception>
@@ -240,6 +239,28 @@ ParquetFileSchema readParquetSchema(
             getCurrentExceptionMessage(false));
     }
 }
+
+using PendingSchema = std::future<std::optional<ParquetFileSchema>>;
+
+struct ParquetSchemaBatch
+{
+    struct Item
+    {
+        ObjectInfoPtr object;
+        std::optional<ColumnsDescription> cached_schema;
+        PendingSchema pending_schema;
+    };
+
+    VectorWithMemoryTracking<Item> items;
+
+    ~ParquetSchemaBatch()
+    {
+        /// On error, wait for outstanding reads before the reader settings go out of scope.
+        for (auto & item : items)
+            if (item.pending_schema.valid())
+                item.pending_schema.wait();
+    }
+};
 }
 
 std::optional<size_t> ReadBufferIterator::tryAppendRemainingSchemas(FileSchemas & schemas)
@@ -260,31 +281,32 @@ std::optional<size_t> ReadBufferIterator::tryAppendRemainingSchemas(FileSchemas 
         settings = getFormatSettings(local_context);
     settings->log_full_buffer_fallback_during_schema_inference = true;
 
-    using PendingSchema = std::future<std::optional<ParquetFileSchema>>;
-    struct Item
+    struct ReadParquetSchemaTask
     {
+        const ReadBufferIterator & iterator;
         ObjectInfoPtr object;
-        std::optional<ColumnsDescription> cached_schema;
-        PendingSchema pending_schema;
+        ContextPtr context;
+        const std::optional<FormatSettings> & settings;
+
+        std::optional<ParquetFileSchema> operator()() const
+        {
+            if (auto buffer = iterator.openReadBuffer(*object, iterator.query_settings.skip_empty_files))
+                return readParquetSchema(*buffer, context, settings);
+            return std::nullopt;
+        }
     };
 
     size_t files_read = 0;
-    auto schedule = threadPoolCallbackRunnerUnsafe<std::optional<ParquetFileSchema>>(pool, ThreadName::PARALLEL_READ);
-    VectorWithMemoryTracking<Item> batch;
+    auto schedule = threadPoolCallbackRunnerUnsafe<std::optional<ParquetFileSchema>, ReadParquetSchemaTask>(pool, ThreadName::PARALLEL_READ);
+    ParquetSchemaBatch batch;
     do
     {
-        batch.clear();
-        /// On error, wait for workers before their settings go out of scope.
-        SCOPE_EXIT({
-            for (auto & item : batch)
-                if (item.pending_schema.valid())
-                    item.pending_schema.wait();
-        });
+        batch.items.clear();
 
         std::exception_ptr next_file_error;
         try
         {
-            while (batch.size() < batch_size)
+            while (batch.items.size() < batch_size)
             {
                 current_object_info = file_iterator->next(0);
                 if (!current_object_info)
@@ -292,16 +314,11 @@ std::optional<size_t> ReadBufferIterator::tryAppendRemainingSchemas(FileSchemas 
                 if (query_settings.skip_empty_files && isKnownEmptyObject(*current_object_info))
                     continue;
 
-                /// Allocate the slot before scheduling so the guard can always wait for a submitted task.
-                auto & item = batch.emplace_back(current_object_info, tryGetColumnsFromCache({&current_object_info, 1}), PendingSchema{});
+                /// Allocate the slot before scheduling so the batch can always wait for a submitted task.
+                auto & item = batch.items.emplace_back(current_object_info, tryGetColumnsFromCache({&current_object_info, 1}), PendingSchema{});
                 if (!item.cached_schema)
                     item.pending_schema = schedule(
-                        [this, object = current_object_info->clone(), local_context, &settings]() -> std::optional<ParquetFileSchema>
-                        {
-                            if (auto buffer = openReadBuffer(*object, query_settings.skip_empty_files))
-                                return readParquetSchema(*buffer, local_context, settings);
-                            return std::nullopt;
-                        },
+                        ReadParquetSchemaTask{*this, current_object_info->clone(), local_context, settings},
                         Priority{});
             }
         }
@@ -312,7 +329,7 @@ std::optional<size_t> ReadBufferIterator::tryAppendRemainingSchemas(FileSchemas 
         }
 
         auto last_listed_object = std::move(current_object_info);
-        for (auto & item : batch)
+        for (auto & item : batch.items)
         {
             current_object_info = std::move(item.object);
             if (item.cached_schema)
