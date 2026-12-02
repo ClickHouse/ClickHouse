@@ -98,7 +98,20 @@
             "ru/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
             "ru/resources/support-center/knowledge-base/troubleshooting/part-intersects-previous-part",
             "ru/resources/support-center/knowledge-base/troubleshooting/recovering-from-corrupt-keeper-snapshot",
-            "ru/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure"
+            "ru/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
+            "ru/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
+            "ru/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
+            "ru/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+            "ru/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
+            "ru/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+            "ru/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+            "ru/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
+            "ru/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
+            "ru/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
+            "ru/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
+            "ru/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+            "ru/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
+            "ru/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote"
           ]
         },
         {

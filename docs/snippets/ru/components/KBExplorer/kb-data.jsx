@@ -856,6 +856,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/memory-limit-exceeded-insert-select",
+      "title": "Как сократить потребление памяти при INSERT INTO ... SELECT (MEMORY_LIMIT_EXCEEDED)",
+      "description": "Почему INSERT INTO ... SELECT может завершаться ошибкой MEMORY_LIMIT_EXCEEDED и как max_insert_threads, max_threads и min_insert_block_size_rows влияют на соотношение потребления памяти, скорости и количества частей данных.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "security/remove-default-user-in-cluster-use-secret",
       "title": "Как удалить пользователя default в кластере и использовать секрет кластера для аутентификации между узлами",
       "description": "В кластере под самостоятельным управлением запросы к таблицам Distributed устанавливают соединения с другими серверами от имени пользователя default. Прежде чем удалить этого пользователя, настройте учётную запись администратора и секрет кластера.",
@@ -885,6 +897,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/troubleshoot-async-inserts",
+      "title": "Как устранить неполадки при сбоях асинхронных вставок",
+      "description": "Используйте system.asynchronous_insert_log, чтобы найти асинхронные вставки, при разборе или сбросе которых на диск произошёл сбой, просмотреть исключение и узнать, какие ещё вставки из того же пакета были потеряны.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "System Tables"
       ]
     },
     {
@@ -935,6 +959,29 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/create-table-as-select-replicated-database",
+      "title": "Как обойти ошибку «CREATE AS SELECT не поддерживается в реплицируемых базах данных»",
+      "description": "В Replicated database команда CREATE TABLE ... AS SELECT с реплицируемым движком таблицы отклоняется. Вместо этого создайте таблицу с помощью EMPTY AS SELECT и заполните её с помощью INSERT ... SELECT.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/http-request-uri-invalid-or-too-long",
+      "title": "HTTP 400 «URI HTTP-запроса недопустим или слишком длинный»: почему запроса нет в system.query_log и как это исправить",
+      "description": "HTTP-интерфейс отклоняет HTTP-запрос, если длина его URL превышает http_max_uri_size (1 МиБ), ещё до создания запроса к базе данных, поэтому в system.query_log нет соответствующей записи. Перенесите большие значения из URL в тело запроса.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Native Clients and Interfaces"
       ]
     },
     {
@@ -1077,6 +1124,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "title": "Запросы с предложением ON CLUSTER завершаются ошибкой после замены вышедшей из строя реплики",
+      "description": "После потери и замены реплики запросы с предложением ON CLUSTER на новом узле завершаются по тайм-ауту или с ошибкой. Обновите определение кластера, заново создайте таблицы на новом узле и удалите потерянную реплику.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Deployments and Scaling",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "monitoring-debugging/profiling-clickhouse-with-llvm-xray",
       "title": "Profiling ClickHouse with LLVM's XRay",
       "description": "Learn how to profile ClickHouse using LLVM's XRay instrumentation profiler, visualize traces, and analyze performance.",
@@ -1120,6 +1179,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "title": "Устранение ошибки «Не удалось разобрать escape-последовательность: отсутствует вторая часть суррогатной пары» при вставке JSON",
+      "description": "Почему вставка JSON завершается ошибкой CANNOT_PARSE_ESCAPE_SEQUENCE (код 25) при наличии непарного суррогата или некорректной escape-последовательности Unicode и как пропустить такие строки или сохранить их как есть.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Data Formats",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "Устранение ошибки проверки SSL-сертификата в ClickHouse",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1151,6 +1222,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/unknown-table-in-subquery-with-remote",
+      "title": "Устранение ошибок UNKNOWN_DATABASE и UNKNOWN_TABLE в подзапросах и JOIN с remote и remoteSecure",
+      "description": "Подзапрос или JOIN в запросе, который читает данные через remote или remoteSecure, выполняется на удалённом сервере, где нет вашей локальной таблицы. GLOBAL IN и GLOBAL JOIN передают на этот сервер также и локальные данные.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "tables-schema/runbook-json",
       "title": "Runbook: схема JSON",
       "description": "Выберите подходящий подход к схеме для данных JSON в ClickHouse — типизированные столбцы, гибридный вариант, нативный JSON или хранение в виде String",
@@ -1159,6 +1241,18 @@ export const kbIndex = {
       "tags": [
         "Runbooks",
         "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/s3queue-no-zookeeper-configuration",
+      "title": "Ошибка S3Queue «В конфигурации сервера отсутствует конфигурация Zookeeper» при работе на одном узле",
+      "description": "Для таблицы S3Queue требуется ClickHouse Keeper даже при работе на одном сервере, которым вы управляете самостоятельно. Чтобы устранить ошибку NO_ELEMENTS_IN_CONFIG, включите встроенный ClickHouse Keeper в clickhouse-server.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Ingestion"
       ]
     },
     {
@@ -1241,6 +1335,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "title": "Устранение неполадок: высокое использование памяти из-за роста рабочего набора или фрагментации аллокатора?",
+      "description": "Как по jemalloc.allocated, jemalloc.active и jemalloc.resident определить, вызвано ли высокое использование памяти активными данными или фрагментацией аллокатора, и сколько памяти можно освободить при очистке.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {
@@ -1445,6 +1551,42 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/http-long-running-query-no-response",
+      "title": "Почему long-running запрос INSERT ... SELECT по HTTP завершается по тайм-ауту без ответа?",
+      "description": "Длительный запрос INSERT ... SELECT через HTTP-интерфейс ничего не отправляет до завершения, поэтому клиенты и load balancer разрывают неактивное соединение. Запускайте запрос в фоновом режиме или отправляйте заголовки с информацией о ходе выполнения.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "title": "Почему небольшой INSERT в таблицу с большим количеством столбцов использует так много памяти?",
+      "description": "INSERT, записывающий части данных в формате Wide, резервирует около 2 МиБ памяти под буферы записи на каждый поток столбца каждой открытой части независимо от количества строк. Как найти такие вставки и сократить использование памяти.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "title": "Почему запрос возвращает ноль строк без ошибки, если задан max_execution_time?",
+      "description": "Запрос, остановленный по достижении max_execution_time при timeout_overflow_mode = break, завершается без ошибки и может вернуть пустой результат. Как проверить это в system.query_log и устранить проблему.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Settings",
+        "System Tables"
+      ]
+    },
+    {
       "id": "integrations/postgresql-more-connections-than-pool-size",
       "title": "Почему PostgreSQL показывает больше соединений от ClickHouse, чем указано в postgresql_connection_pool_size?",
       "description": "Ограничение размера пула в 16 соединений действует для каждого пула отдельно, а у каждой таблицы, базы данных и словаря PostgreSQL, а также у каждой реплики ClickHouse есть собственный пул. Как подсчитать количество пулов и сократить число соединений.",
@@ -1466,6 +1608,18 @@ export const kbIndex = {
         "Security and Authentication",
         "System Tables",
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/system-log-table-missing-after-enabling",
+      "title": "Почему системная таблица логов, например system.s3queue_log, отсутствует после её включения?",
+      "description": "Системные таблицы логов, например system.s3queue_log, создаются при первом сбросе данных на диск, а не при запуске сервера. Создайте их с помощью команды SYSTEM FLUSH LOGS или настройки prepare_system_log_tables_on_startup.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {

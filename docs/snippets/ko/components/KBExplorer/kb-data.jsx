@@ -856,6 +856,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/memory-limit-exceeded-insert-select",
+      "title": "INSERT INTO ... SELECT의 메모리 사용량을 줄이는 방법(MEMORY_LIMIT_EXCEEDED)",
+      "description": "INSERT INTO ... SELECT가 MEMORY_LIMIT_EXCEEDED 오류로 실패하는 이유와 max_insert_threads, max_threads, min_insert_block_size_rows 설정에 따른 메모리 사용량, 처리 속도, 데이터 파트 수 간의 절충 관계를 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "security/remove-default-user-in-cluster-use-secret",
       "title": "클러스터에서 default 사용자를 제거하고 노드 간 인증에 클러스터 시크릿을 사용하는 방법",
       "description": "자체 관리형 클러스터에서 Distributed 쿼리는 default 사용자로 다른 서버에 연결합니다. default 사용자를 제거하기 전에 관리자 계정과 클러스터 시크릿을 사용하도록 전환하십시오.",
@@ -885,6 +897,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/troubleshoot-async-inserts",
+      "title": "비동기 삽입(asynchronous inserts) 실패 문제 해결 방법",
+      "description": "system.asynchronous_insert_log를 사용하여 파싱이나 플러시에 실패한 비동기 삽입(asynchronous inserts)을 찾고 예외 내용을 확인하세요. 같은 배치에서 함께 유실된 다른 삽입도 확인할 수 있습니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "System Tables"
       ]
     },
     {
@@ -935,6 +959,29 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/create-table-as-select-replicated-database",
+      "title": "\"복제된 데이터베이스(Replicated databases)에서는 CREATE AS SELECT가 지원되지 않습니다\" 오류 우회 방법",
+      "description": "Replicated 데이터베이스에서는 복제된 테이블(replicated table) 엔진을 사용하는 CREATE TABLE ... AS SELECT가 거부됩니다. 대신 EMPTY AS SELECT로 테이블을 생성한 다음 INSERT ... SELECT로 데이터를 삽입하세요.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/http-request-uri-invalid-or-too-long",
+      "title": "HTTP 400 \"HTTP 요청 URI가 유효하지 않거나 너무 깁니다\": 쿼리가 system.query_log에 기록되지 않는 이유와 해결 방법",
+      "description": "HTTP 인터페이스는 URL이 http_max_uri_size(1 MiB)를 초과하면 쿼리가 생성되기 전에 요청을 거부하므로 system.query_log에 기록이 남지 않습니다. 크기가 큰 값은 URL 대신 요청 본문에 넣으세요.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Native Clients and Interfaces"
       ]
     },
     {
@@ -1077,6 +1124,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "title": "장애가 발생한 레플리카를 교체한 후 ON CLUSTER 쿼리 실패",
+      "description": "레플리카가 유실되어 교체되면 새 호스트에서 ON CLUSTER 쿼리가 시간 초과되거나 실패합니다. 클러스터 정의를 업데이트하고 새 호스트에 테이블을 다시 생성한 다음 유실된 레플리카를 삭제하세요.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Deployments and Scaling",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "monitoring-debugging/profiling-clickhouse-with-llvm-xray",
       "title": "Profiling ClickHouse with LLVM's XRay",
       "description": "Learn how to profile ClickHouse using LLVM's XRay instrumentation profiler, visualize traces, and analyze performance.",
@@ -1120,6 +1179,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "title": "JSON 삽입 시 \"이스케이프 시퀀스를 파싱할 수 없습니다: 서로게이트 쌍의 두 번째 부분이 없습니다\" 오류 해결",
+      "description": "짝이 없는 서로게이트나 잘못된 유니코드 이스케이프로 인해 JSON 삽입이 CANNOT_PARSE_ESCAPE_SEQUENCE(코드 25) 오류로 실패하는 이유와 해당 행(rows)을 건너뛰거나 그대로 저장하는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Data Formats",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "ClickHouse에서 SSL 인증서 검증 오류 해결하기",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1151,6 +1222,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/unknown-table-in-subquery-with-remote",
+      "title": "remote 및 remoteSecure를 사용하는 서브쿼리와 조인에서 UNKNOWN_DATABASE 또는 UNKNOWN_TABLE 오류 해결",
+      "description": "remote 또는 remoteSecure로 데이터를 읽는 쿼리의 서브쿼리(subquery)나 JOIN은 원격 서버에서 실행되지만, 해당 서버에는 로컬 테이블이 존재하지 않습니다. GLOBAL IN과 GLOBAL JOIN을 사용하면 로컬 데이터도 함께 전송됩니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "tables-schema/runbook-json",
       "title": "Runbook: JSON 스키마",
       "description": "ClickHouse에서 JSON 데이터에 적합한 스키마 방식을 선택하세요 — 타입이 지정된 컬럼, 하이브리드, 네이티브 JSON, 또는 String 저장 방식",
@@ -1159,6 +1241,18 @@ export const kbIndex = {
       "tags": [
         "Runbooks",
         "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/s3queue-no-zookeeper-configuration",
+      "title": "단일 노드 서버에서 \"서버 구성에 ZooKeeper 구성이 없습니다\" 오류로 S3Queue 실패",
+      "description": "S3Queue 테이블을 사용하려면 자체 관리형 단일 서버에서도 ClickHouse Keeper가 필요합니다. clickhouse-server에 내장된 ClickHouse Keeper를 활성화하여 NO_ELEMENTS_IN_CONFIG 오류를 해결하세요.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Ingestion"
       ]
     },
     {
@@ -1241,6 +1335,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "title": "높은 메모리 사용량(memory usage) 문제 해결: 작업 집합 증가 때문입니까, 메모리 할당자 단편화 때문입니까?",
+      "description": "jemalloc.allocated, jemalloc.active, jemalloc.resident를 통해 높은 메모리 사용량(memory usage)의 원인이 사용 중인 데이터인지 메모리 할당자 단편화인지 구분하고, 퍼지로 회수할 수 있는 메모리를 확인하는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {
@@ -1445,6 +1551,42 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/http-long-running-query-no-response",
+      "title": "HTTP를 통한 장기 실행 INSERT ... SELECT가 응답 없이 타임아웃되는 이유는 무엇입니까?",
+      "description": "HTTP 인터페이스를 통한 장기 실행 INSERT ... SELECT는 완료될 때까지 아무것도 전송하지 않으므로 클라이언트와 로드 밸런서가 유휴 연결을 끊습니다. 백그라운드에서 실행하거나 진행 상황 header를 전송하십시오.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "title": "컬럼이 많은 테이블(table)에 소량의 데이터를 INSERT할 때 메모리를 많이 사용하는 이유는 무엇입니까?",
+      "description": "와이드 파트(wide parts)를 기록하는 INSERT는 행(rows) 수와 관계없이 열려 있는 각 파트의 컬럼 스트림마다 약 2 MiB의 쓰기 버퍼를 확보합니다. 이러한 삽입을 찾아 메모리 사용량을 줄이는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "title": "max_execution_time을 설정하면 쿼리가 오류 없이 행(rows)을 하나도 반환하지 않는 이유는 무엇입니까?",
+      "description": "timeout_overflow_mode = break 설정에서 max_execution_time에 의해 중단된 쿼리는 오류 없이 종료되며 빈 결과를 반환할 수 있습니다. system.query_log에서 이를 확인하고 해결하는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Settings",
+        "System Tables"
+      ]
+    },
+    {
       "id": "integrations/postgresql-more-connections-than-pool-size",
       "title": "PostgreSQL에 표시되는 ClickHouse 연결 수가 postgresql_connection_pool_size보다 많은 이유는 무엇입니까?",
       "description": "풀 크기 16은 개별 풀에 적용되며, 각 PostgreSQL 테이블(table), 데이터베이스(database), 딕셔너리(dictionary) 및 ClickHouse 복제본(replica)마다 별도의 풀이 있습니다. 풀 개수를 계산하고 연결 수를 줄이는 방법을 알아봅니다.",
@@ -1466,6 +1608,18 @@ export const kbIndex = {
         "Security and Authentication",
         "System Tables",
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/system-log-table-missing-after-enabling",
+      "title": "system.s3queue_log와 같은 시스템 로그 테이블(system log table)을 활성화해도 찾을 수 없는 이유는 무엇입니까?",
+      "description": "system.s3queue_log와 같은 시스템 로그 테이블(system log tables)은 서버 시작 시점이 아니라 첫 플러시 시점에 생성됩니다. SYSTEM FLUSH LOGS 또는 prepare_system_log_tables_on_startup을 사용하여 생성하십시오.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {

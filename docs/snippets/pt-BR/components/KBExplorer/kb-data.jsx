@@ -856,6 +856,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/memory-limit-exceeded-insert-select",
+      "title": "Como reduzir o uso de memória de INSERT INTO ... SELECT (MEMORY_LIMIT_EXCEEDED)",
+      "description": "Por que INSERT INTO ... SELECT pode falhar com MEMORY_LIMIT_EXCEEDED e como max_insert_threads, max_threads e min_insert_block_size_rows determinam o equilíbrio entre uso de memória, velocidade e número de partes.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "security/remove-default-user-in-cluster-use-secret",
       "title": "Como remover o usuário default de um cluster e usar um segredo do cluster para autenticação entre nós",
       "description": "Em um cluster autogerenciado, as consultas Distributed se conectam aos outros servidores como o usuário default. Antes de remover esse usuário, passe a usar uma conta de administrador e um segredo do cluster.",
@@ -885,6 +897,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/troubleshoot-async-inserts",
+      "title": "Como solucionar falhas em inserções assíncronas",
+      "description": "Use system.asynchronous_insert_log para identificar inserções assíncronas que falharam na interpretação ou na gravação em disco, consultar a exceção e verificar quais outros insert do lote foram perdidos.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "System Tables"
       ]
     },
     {
@@ -935,6 +959,29 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/create-table-as-select-replicated-database",
+      "title": "Como contornar o erro “CREATE AS SELECT não é compatível com bancos de dados Replicated”",
+      "description": "CREATE TABLE ... AS SELECT com um mecanismo de tabela replicada é rejeitado em um banco de dados Replicated. Em vez disso, crie a tabela com EMPTY AS SELECT e preencha-a com INSERT ... SELECT.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/http-request-uri-invalid-or-too-long",
+      "title": "HTTP 400 “URI da requisição HTTP inválida ou longa demais”: por que a consulta não aparece em system.query_log e como resolver",
+      "description": "A interface HTTP rejeita requisições cuja URL excede http_max_uri_size (1 MiB) antes mesmo de criar uma consulta, por isso não há registro em system.query_log. Mova os valores grandes da URL para o corpo da requisição.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Native Clients and Interfaces"
       ]
     },
     {
@@ -1077,6 +1124,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "title": "Consultas ON CLUSTER falham após a substituição de uma réplica com falha",
+      "description": "Após a perda e a substituição de uma réplica, as consultas ON CLUSTER excedem o tempo limite ou falham no novo host. Atualize a definição do cluster, recrie as tabelas no novo host e remova a réplica perdida.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Troubleshooting",
+        "Deployments and Scaling",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "monitoring-debugging/profiling-clickhouse-with-llvm-xray",
       "title": "Profiling ClickHouse with LLVM's XRay",
       "description": "Learn how to profile ClickHouse using LLVM's XRay instrumentation profiler, visualize traces, and analyze performance.",
@@ -1120,6 +1179,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "title": "Como resolver o erro “Não é possível interpretar a sequência de escape: falta a segunda parte do par substituto” ao inserir JSON",
+      "description": "Por que um insert de JSON falha com CANNOT_PARSE_ESCAPE_SEQUENCE (código 25) ao encontrar um substituto sem par ou uma sequência de escape Unicode malformada e como ignorar essas linhas ou armazená-las como estão.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Errors and Exceptions",
+        "Data Formats",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "Como resolver o erro de verificação de certificado SSL no ClickHouse",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1151,6 +1222,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/unknown-table-in-subquery-with-remote",
+      "title": "Como resolver erros UNKNOWN_DATABASE ou UNKNOWN_TABLE em subconsultas e junções com remote e remoteSecure",
+      "description": "Uma subconsulta ou um JOIN em uma consulta que lê dados de remote ou remoteSecure é executado no servidor remoto, onde sua tabela local não existe. GLOBAL IN e GLOBAL JOIN enviam os dados locais junto com a consulta.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "tables-schema/runbook-json",
       "title": "Runbook: JSON schema",
       "description": "Escolha a abordagem de schema correta para dados JSON no ClickHouse — colunas tipadas, híbrida, JSON nativo ou armazenamento em String",
@@ -1159,6 +1241,18 @@ export const kbIndex = {
       "tags": [
         "Runbooks",
         "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/s3queue-no-zookeeper-configuration",
+      "title": "S3Queue falha com “Não há configuração do Zookeeper na configuração do servidor” em um servidor de nó único",
+      "description": "Uma tabela S3Queue precisa do ClickHouse Keeper mesmo em um único servidor autogerenciado. Resolva o erro NO_ELEMENTS_IN_CONFIG habilitando o ClickHouse Keeper integrado ao clickhouse-server.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Ingestion"
       ]
     },
     {
@@ -1241,6 +1335,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "title": "Solução de problemas de alto uso de memória: crescimento do conjunto de trabalho ou fragmentação do alocador?",
+      "description": "Como usar jemalloc.allocated, jemalloc.active e jemalloc.resident para identificar se o alto uso de memória se deve a dados em uso ou à fragmentação do alocador e quanto uma purga pode liberar.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {
@@ -1445,6 +1551,42 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/http-long-running-query-no-response",
+      "title": "Por que um INSERT ... SELECT de longa duração via HTTP excede o tempo limite sem retornar uma resposta?",
+      "description": "Um INSERT ... SELECT de longa duração pela interface HTTP não envia nada até ser concluído, fazendo com que clientes e balanceadores de carga encerrem a conexão ociosa. Execute-o em segundo plano ou envie cabeçalhos de progresso.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Troubleshooting",
+        "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "title": "Por que um INSERT pequeno em uma tabela com muitas colunas usa tanta memória?",
+      "description": "Um INSERT que grava partes no formato wide reserva cerca de 2 MiB de buffers de gravação para cada fluxo de coluna de cada parte aberta, independentemente do número de linhas. Saiba como identificar esses insert e reduzir o uso de memória.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "title": "Por que minha consulta retorna zero linhas sem erro quando max_execution_time está definido?",
+      "description": "Uma consulta interrompida por max_execution_time com timeout_overflow_mode = break termina sem erro e pode retornar um resultado vazio. Saiba como confirmar isso em system.query_log e corrigir o problema.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Troubleshooting",
+        "Settings",
+        "System Tables"
+      ]
+    },
+    {
       "id": "integrations/postgresql-more-connections-than-pool-size",
       "title": "Por que o PostgreSQL mostra mais conexões do ClickHouse do que o valor de postgresql_connection_pool_size?",
       "description": "O tamanho de 16 se aplica a um único pool, e cada tabela, banco de dados e dicionário PostgreSQL, assim como cada réplica do ClickHouse, tem seu próprio pool. Veja como contar os pools e reduzir o número de conexões.",
@@ -1466,6 +1608,18 @@ export const kbIndex = {
         "Security and Authentication",
         "System Tables",
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/system-log-table-missing-after-enabling",
+      "title": "Por que uma tabela de logs do sistema, como system.s3queue_log, não aparece depois de ser habilitada?",
+      "description": "As tabelas de logs do sistema, como system.s3queue_log, são criadas no primeiro flush, não na inicialização do servidor. Crie-as com SYSTEM FLUSH LOGS ou com prepare_system_log_tables_on_startup.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {

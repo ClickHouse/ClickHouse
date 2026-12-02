@@ -856,6 +856,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/memory-limit-exceeded-insert-select",
+      "title": "كيفية تقليل استهلاك الذاكرة عند تنفيذ INSERT INTO ... SELECT ‏(MEMORY_LIMIT_EXCEEDED)",
+      "description": "لماذا قد يفشل تنفيذ INSERT INTO ... SELECT مع ظهور MEMORY_LIMIT_EXCEEDED، وكيف توازن إعدادات max_insert_threads وmax_threads وmin_insert_block_size_rows بين استهلاك الذاكرة والسرعة وعدد الأجزاء.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "security/remove-default-user-in-cluster-use-secret",
       "title": "كيفية إزالة المستخدم default من عنقود واستخدام secret الخاص بالـ cluster للمصادقة بين العقد",
       "description": "في عنقود مُدار ذاتيًا، تتصل استعلامات Distributed بالخوادم الأخرى باستخدام المستخدم default. قبل إزالته، استخدم بدلًا منه حساب مسؤول مع secret الخاص بالـ cluster.",
@@ -885,6 +897,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/troubleshoot-async-inserts",
+      "title": "كيفية استكشاف مشكلات عمليات الإدراج غير المتزامنة الفاشلة وإصلاحها",
+      "description": "استخدم system.asynchronous_insert_log لتحديد عمليات الإدراج غير المتزامنة التي تعذّر تحليلها أو تفريغها إلى التخزين، والاطلاع على الاستثناء، ومعرفة عمليات الإدراج الأخرى التي فُقدت من الدفعة نفسها.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "System Tables"
       ]
     },
     {
@@ -935,6 +959,29 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/create-table-as-select-replicated-database",
+      "title": "كيفية تجاوز مشكلة «CREATE AS SELECT غير مدعوم مع قواعد بيانات Replicated»",
+      "description": "يُرفض تنفيذ CREATE TABLE ... AS SELECT باستخدام محرك جداول متماثل في قاعدة بيانات Replicated. أنشئ الجدول باستخدام EMPTY AS SELECT ثم املأه باستخدام INSERT ... SELECT بدلاً من ذلك.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/http-request-uri-invalid-or-too-long",
+      "title": "HTTP 400 «عنوان URI لطلب HTTP غير صالح أو طويل جداً»: سبب عدم ظهور الاستعلام في system.query_log وكيفية حل المشكلة",
+      "description": "ترفض واجهة HTTP أي طلب يتجاوز طول عنوان URL فيه الحد http_max_uri_size ‏(1 ميبيبايت) قبل إنشاء الاستعلام، لذلك لا يُسجَّل في system.query_log. انقل القيم الكبيرة من عنوان URL إلى متن الطلب.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Native Clients and Interfaces"
       ]
     },
     {
@@ -1077,6 +1124,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "title": "فشل استعلامات ON CLUSTER بعد استبدال نسخة متماثلة معطّلة",
+      "description": "بعد فقدان نسخة متماثلة واستبدالها، تنتهي مهلة استعلامات ON CLUSTER أو تفشل على المضيف الجديد. حدّث تعريف العنقود، وأعد إنشاء الجداول على المضيف الجديد، واحذف النسخة المتماثلة المفقودة.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "Deployments and Scaling",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "monitoring-debugging/profiling-clickhouse-with-llvm-xray",
       "title": "Profiling ClickHouse with LLVM's XRay",
       "description": "Learn how to profile ClickHouse using LLVM's XRay instrumentation profiler, visualize traces, and analyze performance.",
@@ -1120,6 +1179,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "title": "حل مشكلة «تعذّر تحليل تسلسل الإفلات: الجزء الثاني من الزوج البديل مفقود» عند إدراج JSON",
+      "description": "لماذا يفشل إدراج JSON مع ظهور CANNOT_PARSE_ESCAPE_SEQUENCE (الرمز 25) عند وجود محرف بديل غير مقترن أو تسلسل إفلات Unicode غير سليم، وكيفية تخطي هذه الصفوف أو تخزينها كما هي.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Errors and Exceptions",
+        "Data Formats",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "حل خطأ تعذّر التحقق من شهادة SSL في ClickHouse",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1151,6 +1222,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/unknown-table-in-subquery-with-remote",
+      "title": "حل أخطاء UNKNOWN_DATABASE أو UNKNOWN_TABLE في الاستعلامات الفرعية وعمليات الربط باستخدام remote وremoteSecure",
+      "description": "يُنفَّذ الاستعلام الفرعي أو عملية JOIN ضمن استعلام يقرأ من remote أو remoteSecure على الخادم البعيد، حيث لا يوجد جدولك المحلي. تُرسل GLOBAL IN وGLOBAL JOIN البيانات المحلية مع الاستعلام.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "tables-schema/runbook-json",
       "title": "Runbook: JSON schema",
       "description": "اختر نهج المخطط المناسب لبيانات JSON في ClickHouse — أعمدة محدّدة الأنواع، أو نهج هجين، أو JSON أصلي، أو التخزين كـ String",
@@ -1159,6 +1241,18 @@ export const kbIndex = {
       "tags": [
         "Runbooks",
         "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/s3queue-no-zookeeper-configuration",
+      "title": "فشل S3Queue مع ظهور الرسالة «لا توجد تهيئة Zookeeper في إعداد الخادم» على خادم ذي عقدة واحدة",
+      "description": "يتطلب جدول S3Queue وجود ClickHouse Keeper حتى على خادم واحد تديره بنفسك. عالج error ‏NO_ELEMENTS_IN_CONFIG بتمكين ClickHouse Keeper المضمّن في clickhouse-server.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Ingestion"
       ]
     },
     {
@@ -1241,6 +1335,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "title": "استكشاف مشكلة ارتفاع استخدام الذاكرة وإصلاحها: هل السبب نمو مجموعة العمل أم تجزؤ الذاكرة لدى المُخصِّص؟",
+      "description": "كيفية تحديد ما إذا كان ارتفاع استخدام الذاكرة ناتجًا عن بيانات قيد الاستخدام أم عن تجزؤ الذاكرة لدى المُخصِّص بالاستعانة بالقيم jemalloc.allocated وjemalloc.active وjemalloc.resident، ومقدار الذاكرة الذي يمكن لعملية التطهير تحريره.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {
@@ -1445,6 +1551,42 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/http-long-running-query-no-response",
+      "title": "لماذا تنتهي مهلة عملية INSERT ... SELECT طويلة التنفيذ عبر HTTP دون استجابة؟",
+      "description": "لا ترسل عملية INSERT ... SELECT طويلة التنفيذ عبر واجهة HTTP أي شيء حتى تكتمل، لذا تقطع برامج العميل وموازنات الأحمال الاتصال الخامل. شغّلها في الخلفية أو أرسل ترويسات التقدم.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "title": "لماذا تستهلك عملية INSERT صغيرة في جدول يحتوي على عدد كبير من column كل هذه الذاكرة؟",
+      "description": "تحجز عملية INSERT التي تكتب الأجزاء ذات التنسيق العريض نحو 2 ميبيبايت من مخازن الكتابة المؤقتة لكل تدفق column في كل جزء مفتوح، بغض النظر عن عدد الصفوف. تعرّف على كيفية العثور على عمليات الإدراج هذه وتقليل استهلاكها للذاكرة.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "title": "لماذا يُرجع استعلامي صفر صفوف دون حدوث error عند ضبط max_execution_time؟",
+      "description": "ينتهي الاستعلام الذي يوقفه max_execution_time عند ضبط timeout_overflow_mode = break دون حدوث error، وقد يُرجع نتيجة فارغة. تعرّف على كيفية التحقق من ذلك في system.query_log ومعالجة المشكلة.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "Settings",
+        "System Tables"
+      ]
+    },
+    {
       "id": "integrations/postgresql-more-connections-than-pool-size",
       "title": "لماذا يعرض PostgreSQL عددًا من الاتصالات الواردة من ClickHouse يتجاوز قيمة postgresql_connection_pool_size؟",
       "description": "ينطبق حجم مجمّع الاتصالات البالغ 16 على مجمّع واحد فقط، ولكل جدول وقاعدة بيانات وقاموس في PostgreSQL ولكل نسخة متماثلة في ClickHouse مجمّع اتصالات خاص به. تعرّف على كيفية حساب عدد مجمّعات الاتصالات وتقليل عدد الاتصالات.",
@@ -1466,6 +1608,18 @@ export const kbIndex = {
         "Security and Authentication",
         "System Tables",
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/system-log-table-missing-after-enabling",
+      "title": "لماذا لا يظهر جدول من جداول سجلات النظام مثل system.s3queue_log بعد تفعيله؟",
+      "description": "تُنشأ جداول سجلات النظام مثل system.s3queue_log عند أول عملية تفريغ، وليس عند بدء تشغيل الخادم. أنشئها باستخدام SYSTEM FLUSH LOGS أو prepare_system_log_tables_on_startup.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {

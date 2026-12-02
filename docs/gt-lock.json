@@ -7,44 +7,44 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-02T12:43:45.905Z",
+          "updatedAt": "2026-12-02T12:47:49.087Z",
           "fileName": "docs.json",
-          "postProcessHash": "a804f1bd66c991e5b99e24536423824ed899ad063f5e5ffa67b4fda7878cf836"
+          "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "zh": {
-          "updatedAt": "2026-12-02T12:43:46.019Z",
+          "updatedAt": "2026-12-02T12:47:49.198Z",
           "fileName": "docs.json",
-          "postProcessHash": "a804f1bd66c991e5b99e24536423824ed899ad063f5e5ffa67b4fda7878cf836"
+          "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "fr": {
-          "updatedAt": "2026-12-02T12:43:46.134Z",
+          "updatedAt": "2026-12-02T12:47:49.307Z",
           "fileName": "docs.json",
-          "postProcessHash": "a804f1bd66c991e5b99e24536423824ed899ad063f5e5ffa67b4fda7878cf836"
+          "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "ar": {
-          "updatedAt": "2026-12-02T12:43:46.077Z",
+          "updatedAt": "2026-12-02T12:47:49.252Z",
           "fileName": "docs.json",
-          "postProcessHash": "a804f1bd66c991e5b99e24536423824ed899ad063f5e5ffa67b4fda7878cf836"
+          "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "ko": {
-          "updatedAt": "2026-12-02T12:43:45.848Z",
+          "updatedAt": "2026-12-02T12:47:49.029Z",
           "fileName": "docs.json",
-          "postProcessHash": "a804f1bd66c991e5b99e24536423824ed899ad063f5e5ffa67b4fda7878cf836"
+          "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "ru": {
-          "updatedAt": "2026-12-02T12:43:45.962Z",
+          "updatedAt": "2026-12-02T12:47:49.142Z",
           "fileName": "docs.json",
-          "postProcessHash": "a804f1bd66c991e5b99e24536423824ed899ad063f5e5ffa67b4fda7878cf836"
+          "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "es": {
-          "updatedAt": "2026-12-02T12:43:45.723Z",
+          "updatedAt": "2026-12-02T12:47:48.912Z",
           "fileName": "docs.json",
-          "postProcessHash": "a804f1bd66c991e5b99e24536423824ed899ad063f5e5ffa67b4fda7878cf836"
+          "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         },
         "ja": {
-          "updatedAt": "2026-12-02T12:43:45.783Z",
+          "updatedAt": "2026-12-02T12:47:48.973Z",
           "fileName": "docs.json",
-          "postProcessHash": "a804f1bd66c991e5b99e24536423824ed899ad063f5e5ffa67b4fda7878cf836"
+          "postProcessHash": "d87a7eae52e30e551d3ee9b55a0b78c37b4a0f52c9b6310b6e5849bd860d9821"
         }
       },
       "fileName": "docs.json"
@@ -103005,47 +103005,47 @@
     },
     {
       "fileId": "b749ae4e6faf6838df2b0bba323bc2b926a113c16aa280174a4d057aba9d3a62",
-      "versionId": "39058af758b677b498c81d18fb16e02a13f892c4052bdffd9349ed286620d88a",
+      "versionId": "c3ddc73fa4734d9484ec0e2754ecff17c9788d17796dd9023d47d645fe806ffc",
       "translations": {
-        "ar": {
-          "updatedAt": "2026-12-02T10:15:38.611Z",
-          "fileName": "snippets/ar/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "51a2fd3cc7525aa78e6b6aa19db8a1999b703186842824b429d432d720d88b00"
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.777Z",
+          "fileName": "snippets/ja/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "6aa0c164d3aa866c9f06191c0f38b9158c3d7b0003472563843563145059fe56"
         },
         "zh": {
-          "updatedAt": "2026-12-02T10:15:38.617Z",
+          "updatedAt": "2026-12-02T12:47:51.778Z",
           "fileName": "snippets/zh/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "d4add67efb4d67afd7dceac89085d87c825f35b8b91ceb81dc25565421e73aa2"
+          "postProcessHash": "e6ec67d6f593eeef2eadf6b3eec1c07991efa771f82fdb8d98a8747455eafdcb"
         },
-        "pt-BR": {
-          "updatedAt": "2026-12-02T10:15:38.619Z",
-          "fileName": "snippets/pt-BR/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "49eaa42bb0e402fc2353ba5151e9b2f55aea756f01ed14a0b535e9c6199eb9dd"
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.783Z",
+          "fileName": "snippets/ar/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "0d2e19fecee07a1238e4ac1b8281eeec9b02f9f6e3bb2996d37d95c739cc432a"
         },
         "es": {
-          "updatedAt": "2026-12-02T10:15:38.629Z",
+          "updatedAt": "2026-12-02T12:47:51.783Z",
           "fileName": "snippets/es/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "d3f0a12137e1279fe294286601ec0287c47283deef2c42a59bf2e2eee60a13ee"
-        },
-        "ja": {
-          "updatedAt": "2026-12-02T10:15:38.629Z",
-          "fileName": "snippets/ja/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "062197b2f17f35fbdf0e216369d7a641192996c45bf444e5c464a93696889b9a"
-        },
-        "ko": {
-          "updatedAt": "2026-12-02T10:15:38.633Z",
-          "fileName": "snippets/ko/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "fd1a417cbcc6cd53c933bde63d38da673a31388567052e73f43bb07c4410f3b0"
-        },
-        "ru": {
-          "updatedAt": "2026-12-02T10:15:38.636Z",
-          "fileName": "snippets/ru/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "72ffcbd22df881080c6adc5310cc36c4326a5ae0405221f373efa41f5a77b10d"
+          "postProcessHash": "4d40507843e9fe07b695a1710c4e0b304c578d0c77a1f5ca3a75d61eea3fb620"
         },
         "fr": {
-          "updatedAt": "2026-12-02T10:15:38.647Z",
+          "updatedAt": "2026-12-02T12:47:51.790Z",
           "fileName": "snippets/fr/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "6b73e6be3d2a1484dd019f3a5caa592dcaa76aae49303da663fc12ba8af98650"
+          "postProcessHash": "a9cfca1100f30753a52ef4e5d81b5f07b0d2f5cc82492f24bd7906ef5dc4cab0"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.791Z",
+          "fileName": "snippets/pt-BR/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "4483de33460c742d80f2daffbc7c59d4bc9e1c03f0fbc61eb289481507acb738"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.792Z",
+          "fileName": "snippets/ru/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "a7a085743117484087b44c0f0850227095632e88e09dd8ce74e3316bea27eed7"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.793Z",
+          "fileName": "snippets/ko/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "588db8711ecc3a41c85f42914bb378080caabe6eea864374c20284cde52459c8"
         }
       },
       "fileName": "snippets/components/KBExplorer/kb-data.jsx"
@@ -154431,6 +154431,617 @@
         }
       },
       "fileName": "resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps.mdx"
+    },
+    {
+      "fileId": "cac6aa2cb09114139d76394d84e6d97a83d84893b285006ab59cacfb39f180d7",
+      "versionId": "822eb61334e8578cfa74d5c51467e0f1bc0ecf6c754b872724a16b5dc78420f3",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.772Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database.mdx",
+          "postProcessHash": "bbe8bca66e58acde1f75f5104ff70cc642e3467feaf34035885493097744ba23"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.774Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database.mdx",
+          "postProcessHash": "3d1e1299b5a8aca03c96587c1f98bafaf1668cf67b80bd6c2c6b5619f007236e"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.776Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database.mdx",
+          "postProcessHash": "f0191639ee32a10da55ff228613de3bed496326fc0e57eae555573e2ec465ab0"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.779Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database.mdx",
+          "postProcessHash": "2221bf2fe46fb2eae4853a31490d0ee05380af0b0a97f1a8af7b2e28c141d94d"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.781Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database.mdx",
+          "postProcessHash": "52eeaedd1761ac511c0080157a05f2ac505a2b2c3f0f1c103c4fac9dff40654f"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.787Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database.mdx",
+          "postProcessHash": "20f05db5e53b6b2ed38d08e396e56af014a0ad7709b6fae7886162e366af581c"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.787Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database.mdx",
+          "postProcessHash": "bb4bbfccdd09132c15be28086cad81e234842963f3eb2ed95daf021cee1dc330"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.794Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database.mdx",
+          "postProcessHash": "e36c5d1db4fa2507f805541bc9d9c5a7ad724fb31a369c7548c1f6da75846bb8"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database.mdx"
+    },
+    {
+      "fileId": "0f18b274f1c3dfaade93af3f499d8cb366fb78e5f769a2ab71e2eb8e0907d857",
+      "versionId": "22f9bf9975610ad7fb0ae5eb71d9c1f2b038b074ac7446e8aa06058fcfe66b70",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.773Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select.mdx",
+          "postProcessHash": "b82a2725f286d7fc72fbb89c0ddb6b1a1813fd09ad0f84a39d6e338212dde9bb"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.775Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select.mdx",
+          "postProcessHash": "ed2c561400f65e6d8dc25157d3474f41ce6a83dae218e60d664f52e43f214b6b"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.783Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select.mdx",
+          "postProcessHash": "04ee0a26cab347350d3eaba25e535622433fccfa76bee66facea87af6171478f"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.784Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select.mdx",
+          "postProcessHash": "e7fb2912602d9c45808328f2a7b2483fffb3517dec7e9d8707208ad6f1018613"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.784Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select.mdx",
+          "postProcessHash": "ec713e0044d05b8d3d4d65f9a1132ecb4a0434c082bf83cf8c85c9c1f5d740b4"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.785Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select.mdx",
+          "postProcessHash": "228f30d132b8181d552e5214941ba76af363e27452e43c57d0951b5cf1baecf1"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.825Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select.mdx",
+          "postProcessHash": "720d4d47495deff10e0c3cb1b2be7df3f2e21e54ce23a45188c70e4f3c583b99"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.825Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select.mdx",
+          "postProcessHash": "2ea921047a1a19415018ba645e82c37fdef37541540a3f091853ffe543eec49b"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select.mdx"
+    },
+    {
+      "fileId": "f986af1d1cbcb5d38dd270e8fed7d729bbaff60900bf655d142c7fefffabae17",
+      "versionId": "0dba85919bd9055aec4ee5a82e7976bd2a3e51917093ed7d8836ca6a847f4c0c",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.774Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long.mdx",
+          "postProcessHash": "f6fb3e95114e1b771897e65bf246992482682240ec482bcde9a7f1569915a1f6"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.775Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long.mdx",
+          "postProcessHash": "6d643d97df11549328ad892ec128b3dfbc57fdd5e5a528b3d41e5ae4dd357cdd"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.775Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long.mdx",
+          "postProcessHash": "e76bf5aff06a97a506be3598fa85e693b58ab0e8735d42d11bc9da94085e6404"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.776Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long.mdx",
+          "postProcessHash": "07232276e2ceb6a88b873792808c07d0420d2229a813a45a3143f4495d98fde0"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.776Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long.mdx",
+          "postProcessHash": "5ebccdd56af801d02186be7f2f848d96c880acbefcbbb7e4604439cc2befd8a5"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.779Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long.mdx",
+          "postProcessHash": "d731446ba188299a62d781f8287efc6d56ef7862eab1a23c3fde1cc2aa8a01c2"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.784Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long.mdx",
+          "postProcessHash": "5479a50df3a77d5df23abe1d9d72135b5cf37661be8ad5e1f9b1a30da7315a2d"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.784Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long.mdx",
+          "postProcessHash": "e9f0929db38a49a413480a4eb4188178a9ee6d58f79c69c6b20f4a564284a0aa"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long.mdx"
+    },
+    {
+      "fileId": "4a810bcab069cd54f2f3a21257a80d205eda430f2bc15d3871f6c8bf731b69cc",
+      "versionId": "f4a3b2286414aee1ba10cd811d2f682cd21f004bd0724e4f7ebc612f0cec2f74",
+      "translations": {
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.774Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation.mdx",
+          "postProcessHash": "88e23ec78f8bbd5b83125003ca808a44b21c9cd45436a1be4cd63fdbfd41cc11"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.775Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation.mdx",
+          "postProcessHash": "6ce840bc9e13fa3fa2c811516267af9eb5c2c18f685be323d45fd35d3524d4cf"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.776Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation.mdx",
+          "postProcessHash": "0d6278ac698d4cd6ac5a72aac5baa5d4784265ccf689cff950c509696ee599d2"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.778Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation.mdx",
+          "postProcessHash": "117467a8cb926630264e5bc9ae6ed6bda03cd8046864e1d3011b0abad131545e"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.784Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation.mdx",
+          "postProcessHash": "b3c9181afbd752c3bdccaf9fa3b9eaa93534085d6b98ace2e3e785537fff4101"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.788Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation.mdx",
+          "postProcessHash": "9d725dd743667eb29b22869efe1a3302770ce7040b82cad1d2bd9795654059b9"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.789Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation.mdx",
+          "postProcessHash": "bfe6631caec9e0746e4f092a5633abd5234b3c2d93364b2bd0ff22573de4b3da"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.825Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation.mdx",
+          "postProcessHash": "26da32bde18be20560483fe21106d53c9a15aec7e0f0a625ed8b97324d596707"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation.mdx"
+    },
+    {
+      "fileId": "dcf95325b80c8a0cc79bd2364d87ec7dcae6986de622ca5465a6f34e08779cf0",
+      "versionId": "ece8ae63e555a81b43e86ceab56930453cd900110f02794f838d28734f8bcbc6",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.774Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break.mdx",
+          "postProcessHash": "0cbd7e7345ee320f61b28cafc58fafc46b23c737069ec85f4de5d6788c08d917"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.775Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break.mdx",
+          "postProcessHash": "eb36e81823f52a4fb79a4e746043102f34357ae2b5ea35253589f9d9cc6fbddb"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.777Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break.mdx",
+          "postProcessHash": "cbeaf33f6165cb81b2de4d9d826fb97e754eed3700e04096c18057495b1ea9a1"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.778Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break.mdx",
+          "postProcessHash": "8fa188d0d879bc3a9cbe70cda6d3f4e6260bdc9270713dda8a5b5bc4339af50c"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.784Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break.mdx",
+          "postProcessHash": "61261d1a2a6417fb2c38eda5301488a41efd1ed4e0d6d4c107a30788883f123e"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.785Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break.mdx",
+          "postProcessHash": "ae8c857de2d6199afe6a317cb879ded3f700e57ef7a0cb9201d8f7eb6b300839"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.791Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break.mdx",
+          "postProcessHash": "1a3ead22685ad4cac98e3b0b0040afc648fdd77c838e98c526f458f1e3c5f135"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.792Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break.mdx",
+          "postProcessHash": "3c5d5a6513bc91955cdcc5d2fb7bf26826ec8bbdd2b6f007c974c9c836492527"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break.mdx"
+    },
+    {
+      "fileId": "37c8631bfcbdd4727dfd361563ac267f034f8cc53c1562c8f0479edfe03ff649",
+      "versionId": "6a2c5f2577ebf64adb1991d636f969326efb39c5d0e083a8a985f03cfa1a24d7",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.774Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration.mdx",
+          "postProcessHash": "f77af1e31a9ec4080fc0dadabd3e9eab057ca126d30f371a4c91761baaa3ede7"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.776Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration.mdx",
+          "postProcessHash": "4c9e5a97942991fc5e8e57474cbbef5445d404eec486ea0a4accc10a50e246d1"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.779Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration.mdx",
+          "postProcessHash": "56bdf7b3de5c6fbb0a80d276489212538df5c76486de07a38e4214ed6386be2e"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.780Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration.mdx",
+          "postProcessHash": "f8a6191efb0b0286cd61da07be5d1feb22ac8b8d606fb4e540be08a769a0cfe5"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.785Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration.mdx",
+          "postProcessHash": "0165a269543e4fb752d201c03646ac6d332b071dac60b5de2c9369bb4bc37625"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.785Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration.mdx",
+          "postProcessHash": "ad939562b3cc7ed8d78583f602e267c1da5acf37cca24d27035f700ba1c471a4"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.787Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration.mdx",
+          "postProcessHash": "465e7dbb4db859f9f458e95a355757948d2dde8846f2f612f61bd724b108c481"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.791Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration.mdx",
+          "postProcessHash": "e975f77ed4e1b149371d4fc4b25a898b55bd27d5c6fa86e6e91ef792ba6e8ef9"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration.mdx"
+    },
+    {
+      "fileId": "d53d41b2cf572da2ce0d809e00765ec83eb5fcded2e590f12356e1bc9dac7881",
+      "versionId": "63aa8d2862eedd78ef83b3539da4aacecbc8d9388abf35d7a9efcb6c8ad9163a",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.774Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote.mdx",
+          "postProcessHash": "d00411e497dcac08b12820cb7b993fc0086d31f34f60f2a2d1c68c3655d5ab18"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.775Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote.mdx",
+          "postProcessHash": "5facf7ea6f82c6fccd11c1cfa47a6f20b5c44bfe3f1c560cdb3b159d3c8413da"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.776Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote.mdx",
+          "postProcessHash": "cb30d73349af409ebcfb96ca84a1fe71b6fe66dcc5af67943112ccbd81acc745"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.779Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote.mdx",
+          "postProcessHash": "31b77afa9cdf1c7d79b52dd3cd7088d21d1da5d3ada61d96e3b951d7b876c7ef"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.780Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote.mdx",
+          "postProcessHash": "fdeb4b284c7afd04a704f9370e7f298305c16a0ea106509bfa2557f996df603b"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.780Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote.mdx",
+          "postProcessHash": "2e0b46643a5022d29cde5344e8650bf1bceab05055f321010ecbc386de53799d"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.781Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote.mdx",
+          "postProcessHash": "8e0abe7d05d736fafc93aaf83a4bf9f37cba63d4c3d444ffaf74b4a47ebdb73b"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.783Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote.mdx",
+          "postProcessHash": "e76b858020eab4316842bed08e01e871dd5e218de648a6a63133b50d2169760f"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote.mdx"
+    },
+    {
+      "fileId": "8418c2f2dcf62c99907cf1dcdbf7e96be9fdd949e2826d5767c844fbccb88efc",
+      "versionId": "8902e956fa06f364268c37c4874ef882ba9d9978b04bad9e8ef8414b9814af46",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.775Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling.mdx",
+          "postProcessHash": "e32bc4eb335d2de070ce8d3b57767c039e5847c22ee5e014c91c9c9d14556ec6"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.775Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling.mdx",
+          "postProcessHash": "30072bb08f477c329b988d184d6f8cbd09ae68cff150e349a195cf89ef14351c"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.776Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling.mdx",
+          "postProcessHash": "c70d93fc5757040dbbf3cd4f68f2cdb35cb8f52118633f26f7c14449d050eafa"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.784Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling.mdx",
+          "postProcessHash": "20729390b303a5e80a0515472396c043674670875facd9e608e3bf009b91a0f5"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.784Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling.mdx",
+          "postProcessHash": "f9ecbb356314b7fc427626513159b3caee4e27028d0baaedceeddb0710343004"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.784Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling.mdx",
+          "postProcessHash": "b2e97f0cec1da6cec102c9607f83827752ee16b848de2e4fe9304045a8716360"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.786Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling.mdx",
+          "postProcessHash": "ca000a19b50083f1aba08896e5a8ccbdd69bf7d8c226eaffd537a8d4e3413657"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.791Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling.mdx",
+          "postProcessHash": "c9c0f282a81cce117623207f6f7ceea38e8a817a20cfced2ff425da659921161"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling.mdx"
+    },
+    {
+      "fileId": "a33889dfacea594e835059798cabbcf3c7f480dcb7d8889f22f419431db24073",
+      "versionId": "0cd07561a265f6515cd03ae8964ad86fa58462ad465a5e1f42c2d0c4de983a9a",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.776Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response.mdx",
+          "postProcessHash": "6c524159f0930bd23ab373f7866ea3ca9208c4f06b2e338212c01c0cd4bb7c47"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.777Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response.mdx",
+          "postProcessHash": "511b1c5197705c7a394d149bd21d5713a443b7f15c5a6e53bd565d5a9a087800"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.779Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response.mdx",
+          "postProcessHash": "85ddfac14292702933052f9cdaa76b7e58974a74cb0ce08b71d04090b6770af1"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.781Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response.mdx",
+          "postProcessHash": "9f2d42d136fe7688eb77c6cc4d13538a13323fd7c8a33309684bfbf0495777f2"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.790Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response.mdx",
+          "postProcessHash": "40b5a3029d733997fcb53abf47efa016b44e8d76ee2123a9a4f94a2915828bf8"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.790Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response.mdx",
+          "postProcessHash": "658796aa4cd703987996638c8a0c5c7ac0db8e3de29c7514aee7599738f36368"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.792Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response.mdx",
+          "postProcessHash": "969453ac775c3356d06d0b7521d1487b2d564de147cc96e664d61a9af541d197"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.824Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response.mdx",
+          "postProcessHash": "0be6db9e988fceb1eb1b4cb51ee376c8586cac915bbc24cee8d4aa9b57f72ce1"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response.mdx"
+    },
+    {
+      "fileId": "b842d38c881d3423ea26a04f4263daf021e9c92b6174f1045f7388bf193876c0",
+      "versionId": "20c5732ae9f21b01c3e009beefb23abd737e7d78f1b559372c46c3545be27139",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.776Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair.mdx",
+          "postProcessHash": "08bd0fd172c8fb481ec6fa14228ee92deb040ec651ce87f18f7910d8400d1e47"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.786Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair.mdx",
+          "postProcessHash": "d45975a51e0dc63d518aa1d7e653fa6b5610d0c1d359961da48c836e0c05d37c"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.788Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair.mdx",
+          "postProcessHash": "5cd8e6994723d35102b21351d9475383ca0023a17c89abdaf9c244ef27052c38"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.793Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair.mdx",
+          "postProcessHash": "77493838ef274962bd5dfbbf45b975f878edb9f967d3596c6a48a88d44445401"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.794Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair.mdx",
+          "postProcessHash": "d5576b424d385f9f948bd97060966058054a3d2219fbd990ed62eb14a01553ae"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.823Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair.mdx",
+          "postProcessHash": "eee096718cb3d83cbe90b5d250a771a4cf9ba858fb1d1968c3ce13a3c3347a9f"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.824Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair.mdx",
+          "postProcessHash": "a8f6af2a722c08102a6b5c4b47f94839fc1f71d8117c92461ae8e45e4bdfafb4"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.825Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair.mdx",
+          "postProcessHash": "dfe2047b5a37bbbff97f06de3305ed6d4ca4097e4bef32cab413bdc2ebd7eb4f"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair.mdx"
+    },
+    {
+      "fileId": "9ac9e5d475fa5bdb40f2ef90c1db27742f69cbfca215e5ad58f84f0c37e54a3c",
+      "versionId": "05bd690d0b24fa6104aaf177431e1f4b32445d287837f2d63d6301a799c41e8d",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.778Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica.mdx",
+          "postProcessHash": "593ecf597adffb217bb96f5a797bd7cf1c9ab2f02cbced1347e878f9f0993074"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.782Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica.mdx",
+          "postProcessHash": "ec99411808a9754c60e02834e4304c3feffc033bce9e857f5115c757fde0cf2b"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.785Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica.mdx",
+          "postProcessHash": "72a9051ae8f5b5747a72fb96004ce60a66b88725e24b2517a8d53204800fdb64"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.786Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica.mdx",
+          "postProcessHash": "b0d8a34e0f555e21de453c42f8fcff0c5b3e051cda5f10073553e002f2a190d9"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.786Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica.mdx",
+          "postProcessHash": "40a393ce72af49d279e65e928a86cd897b4708b2feb620be87fdf3d6a504b3f0"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.788Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica.mdx",
+          "postProcessHash": "c146251762e9e4f032929eaf5b766dd27fc6c9a8415e063c349c6887678037de"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.789Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica.mdx",
+          "postProcessHash": "fa51a1c2b92ed245f627a728a8afc485689624edaa358cf8a02f69191d267fb6"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.825Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica.mdx",
+          "postProcessHash": "6be52a1e4a4ecac847c628059ec2db0671823f8972d8e5642980c1ec27a3ec08"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica.mdx"
+    },
+    {
+      "fileId": "bafc9ed93403fd5f5d9544f6bc3791573b8dfae83a549505eaf489f7ead78b85",
+      "versionId": "388d8ec34ee272925deff27a9987dfec17e690dce3e9df48f28437ca8a2ba53d",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.779Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts.mdx",
+          "postProcessHash": "ca24bf8ce8f419579a8b0e5e5640e61111e52348b85a8f81b5fb3750e7c233bb"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.780Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts.mdx",
+          "postProcessHash": "0e39b33a7fe43c5063efd6272946c3bd81ffed1948912327397c00be0da7858b"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.781Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts.mdx",
+          "postProcessHash": "2fd1a33e118e154fa501862b3356cad2d3a5bb363c253fb3fd054e5b2fcd5fb0"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.782Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts.mdx",
+          "postProcessHash": "6bb51261c0e5c0ffe5bdd5ea7399cd6e1a123e16a549468747a8705859b4a04c"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.787Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts.mdx",
+          "postProcessHash": "afdaffdcc7012d8e017befa9de946bd64e47498524317b814914ab87760b043a"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.792Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts.mdx",
+          "postProcessHash": "314e81692150e7613483c6719be8f61ef4e3cad58f18c8a114cee904d20e98bf"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.824Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts.mdx",
+          "postProcessHash": "79f8f8f8e8e176a5eee58c5f41fedf0f3cf72db61118b52c036e9a85f6adb83a"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.824Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts.mdx",
+          "postProcessHash": "caa585bd0a1a9e4f06a9daf021e29afe4eead7e6a2a5a2bd4a2ced6682150b1f"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts.mdx"
+    },
+    {
+      "fileId": "3875b8cecfe3fa46934ca74ee78c70caf4acc9b409009161bcc7f34f8a65075d",
+      "versionId": "18407af1ebef5d7fb3302b9b1644f535c21232ece411f54ea0264fbe4ac35d22",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-02T12:47:51.781Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table.mdx",
+          "postProcessHash": "921e7ce5aaf42a4fa2daec8713da7ea2c772e5ff79bf520a7968a03a704a71ed"
+        },
+        "ru": {
+          "updatedAt": "2026-12-02T12:47:51.788Z",
+          "fileName": "ru/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table.mdx",
+          "postProcessHash": "6d293f1c7a909bd4c8b44336dbef3b1137033a14ea04d28f639ba95c0f590d9c"
+        },
+        "fr": {
+          "updatedAt": "2026-12-02T12:47:51.788Z",
+          "fileName": "fr/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table.mdx",
+          "postProcessHash": "e804ad71602e74ab6b8168d033d9983d39463e1f343923e137f1a15ae9f49679"
+        },
+        "zh": {
+          "updatedAt": "2026-12-02T12:47:51.794Z",
+          "fileName": "zh/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table.mdx",
+          "postProcessHash": "225485fa45a80ca85e586ee93e512bbeb1d3f87b403b467b4087ee63c8c6196f"
+        },
+        "ar": {
+          "updatedAt": "2026-12-02T12:47:51.795Z",
+          "fileName": "ar/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table.mdx",
+          "postProcessHash": "9534936bde8b44079226d6eedf0192a3cec0502ae5a3b3e17e0abb430a6306fe"
+        },
+        "es": {
+          "updatedAt": "2026-12-02T12:47:51.824Z",
+          "fileName": "es/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table.mdx",
+          "postProcessHash": "36da9fc85c5add21c554da8da91555c582462161b3a04914c527b75054d2935a"
+        },
+        "ja": {
+          "updatedAt": "2026-12-02T12:47:51.825Z",
+          "fileName": "ja/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table.mdx",
+          "postProcessHash": "9610fb882666a516dfb81fca54093e74eb3e252f00e064d3b139cd2453f571fc"
+        },
+        "ko": {
+          "updatedAt": "2026-12-02T12:47:51.825Z",
+          "fileName": "ko/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table.mdx",
+          "postProcessHash": "122d0313a8993aec66d23889452d76519b7ea35f1f5a721267c115a5d8d695cd"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table.mdx"
     }
   ]
 }

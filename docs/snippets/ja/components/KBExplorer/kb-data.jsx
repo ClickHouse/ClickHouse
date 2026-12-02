@@ -856,6 +856,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/memory-limit-exceeded-insert-select",
+      "title": "INSERT INTO ... SELECT のメモリ使用量を削減する方法（MEMORY_LIMIT_EXCEEDED）",
+      "description": "INSERT INTO ... SELECT が MEMORY_LIMIT_EXCEEDED で失敗する理由と、max_insert_threads、max_threads、min_insert_block_size_rows の設定によるメモリ使用量、処理速度、パート数のトレードオフについて説明します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "security/remove-default-user-in-cluster-use-secret",
       "title": "クラスターのdefaultユーザーを削除し、ノード間認証にクラスターシークレットを使用する方法",
       "description": "自己管理型クラスターでは、Distributedクエリはdefaultユーザーとして他のサーバーに接続します。このユーザーを削除する前に、管理者アカウントとクラスターシークレットを使用する構成に切り替えてください。",
@@ -885,6 +897,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/troubleshoot-async-inserts",
+      "title": "失敗した非同期挿入のトラブルシューティング方法",
+      "description": "system.asynchronous_insert_log を使用して、パースまたはフラッシュに失敗した非同期挿入を特定し、例外の内容と、同じバッチ内でほかにどの挿入処理が失われたかを確認します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "System Tables"
       ]
     },
     {
@@ -935,6 +959,29 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/create-table-as-select-replicated-database",
+      "title": "「Replicatedデータベースでは CREATE AS SELECT はサポートされていません」の回避方法",
+      "description": "Replicatedデータベースでは、レプリケートテーブルエンジンを使用した CREATE TABLE ... AS SELECT は拒否されます。代わりに EMPTY AS SELECT でテーブルを作成し、INSERT ... SELECT でデータを挿入してください。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/http-request-uri-invalid-or-too-long",
+      "title": "HTTP 400「HTTP リクエストの URI が無効か長すぎます」：クエリが system.query_log に記録されない理由と解決方法",
+      "description": "HTTP インターフェースは、URL が http_max_uri_size（1 MiB）を超えるリクエストをクエリが生成される前に拒否するため、system.query_log に記録が残りません。大きな値は URL ではなくリクエストボディに含めてください。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Native Clients and Interfaces"
       ]
     },
     {
@@ -1077,6 +1124,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "title": "障害が発生したレプリカの置き換え後に ON CLUSTER クエリが失敗する",
+      "description": "失われたレプリカを置き換えた後、新しいホストで ON CLUSTER クエリがタイムアウトしたり失敗したりします。クラスター定義を更新し、新しいホストでテーブルを再作成して、失われたレプリカを削除してください。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Deployments and Scaling",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "monitoring-debugging/profiling-clickhouse-with-llvm-xray",
       "title": "Profiling ClickHouse with LLVM's XRay",
       "description": "Learn how to profile ClickHouse using LLVM's XRay instrumentation profiler, visualize traces, and analyze performance.",
@@ -1120,6 +1179,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "title": "JSON 挿入時の「エスケープシーケンスをパースできません：サロゲートペアの後半がありません」の解決方法",
+      "description": "対になっていないサロゲートや不正な Unicode エスケープにより、JSON の挿入が CANNOT_PARSE_ESCAPE_SEQUENCE（コード 25）で失敗する理由と、該当する行をスキップする方法やそのまま保存する方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Data Formats",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "ClickHouse の SSL 証明書検証エラーを解決する",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1151,6 +1222,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/unknown-table-in-subquery-with-remote",
+      "title": "remote と remoteSecure を使用するサブクエリや結合で発生する UNKNOWN_DATABASE または UNKNOWN_TABLE エラーの解決方法",
+      "description": "remote または remoteSecure からデータを読み取るクエリ内のサブクエリや JOIN は、ローカルテーブルが存在しないリモートサーバー上で実行されます。GLOBAL IN と GLOBAL JOIN を使用すると、ローカルデータも一緒に送信されます。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "tables-schema/runbook-json",
       "title": "Runbook: JSONスキーマ",
       "description": "ClickHouse の JSON データに適したスキーマアプローチを選択する — 型付きカラム、ハイブリッド、ネイティブ JSON、または String ストレージ",
@@ -1159,6 +1241,18 @@ export const kbIndex = {
       "tags": [
         "Runbooks",
         "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/s3queue-no-zookeeper-configuration",
+      "title": "単一ノードのサーバーで S3Queue が「サーバー設定に Zookeeper の設定がありません」というエラーで失敗する",
+      "description": "セルフマネージドの単一サーバーでも、S3Queue テーブルには ClickHouse Keeper が必要です。clickhouse-server に組み込まれた ClickHouse Keeper を有効にして、NO_ELEMENTS_IN_CONFIG エラーを解決してください。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Ingestion"
       ]
     },
     {
@@ -1241,6 +1335,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "title": "メモリ使用量が多い場合のトラブルシューティング：ワーキングセットの増大か、アロケータの断片化か？",
+      "description": "jemalloc.allocated、jemalloc.active、jemalloc.resident から、メモリ使用量が多い原因が使用中のデータかアロケータの断片化かを見分け、パージで解放できるメモリ量を判断する方法。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {
@@ -1445,6 +1551,42 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/http-long-running-query-no-response",
+      "title": "HTTP 経由で長時間実行される INSERT ... SELECT が応答なしでタイムアウトするのはなぜですか？",
+      "description": "HTTP インターフェース経由で長時間実行される INSERT ... SELECT は、完了するまで何も送信しないため、クライアントやロードバランサーがアイドル状態の接続を切断します。バックグラウンドで実行するか、進捗ヘッダーを送信してください。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "title": "カラム数の多いテーブルへの少量の INSERT で、大量のメモリが使用されるのはなぜですか？",
+      "description": "Wide パートを書き込む INSERT は、行数に関係なく、開いている各パートのカラムストリームごとに約 2 MiB の書き込みバッファを確保します。このような挿入処理を特定し、メモリ使用量を削減する方法。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "title": "max_execution_time を設定すると、クエリがエラーなしでゼロ行を返すのはなぜですか？",
+      "description": "timeout_overflow_mode = break の場合、max_execution_time によって停止されたクエリはエラーなしで終了し、空の結果を返すことがあります。system.query_log での確認方法と対処方法。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Settings",
+        "System Tables"
+      ]
+    },
+    {
       "id": "integrations/postgresql-more-connections-than-pool-size",
       "title": "PostgreSQLに表示されるClickHouseからの接続数がpostgresql_connection_pool_sizeを超えるのはなぜですか？",
       "description": "プールサイズ16はプール単位で適用されます。PostgreSQLの各テーブル、データベース、ディクショナリ、およびClickHouseの各レプリカには、それぞれ個別のプールがあります。プール数の確認方法と接続数を減らす方法を説明します。",
@@ -1466,6 +1608,18 @@ export const kbIndex = {
         "Security and Authentication",
         "System Tables",
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/system-log-table-missing-after-enabling",
+      "title": "system.s3queue_log などのシステムログテーブルを有効にしたのに、テーブルが存在しないのはなぜですか？",
+      "description": "system.s3queue_log などのシステムログテーブルは、サーバー起動時ではなく、最初の flush 時に作成されます。SYSTEM FLUSH LOGS または prepare_system_log_tables_on_startup を使用して作成してください。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {

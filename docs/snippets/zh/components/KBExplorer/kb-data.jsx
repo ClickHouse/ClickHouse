@@ -856,6 +856,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/memory-limit-exceeded-insert-select",
+      "title": "如何降低 INSERT INTO ... SELECT 的内存使用量（MEMORY_LIMIT_EXCEEDED）",
+      "description": "为什么 INSERT INTO ... SELECT 会因 MEMORY_LIMIT_EXCEEDED 而失败，以及如何通过 max_insert_threads、max_threads 和 min_insert_block_size_rows 在内存使用量、执行速度和数据片段数量之间取得平衡。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "security/remove-default-user-in-cluster-use-secret",
       "title": "如何移除集群中的 default 用户并使用集群 secret 进行节点间身份验证",
       "description": "在自管理集群中，Distributed 查询以 default 用户身份连接到其他服务器。移除该用户之前，请先改用管理员账户和集群 secret。",
@@ -885,6 +897,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/troubleshoot-async-inserts",
+      "title": "如何排查异步插入失败问题",
+      "description": "使用 system.asynchronous_insert_log 查找解析或刷盘失败的异步插入，查看异常信息，并确认同一批次中还有哪些插入操作的数据丢失。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "System Tables"
       ]
     },
     {
@@ -935,6 +959,29 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/create-table-as-select-replicated-database",
+      "title": "如何绕过“Replicated 数据库不支持 CREATE AS SELECT”的限制",
+      "description": "在 Replicated 数据库中，使用复制表引擎的 CREATE TABLE ... AS SELECT 操作会被拒绝。请改用 EMPTY AS SELECT 创建表，再使用 INSERT ... SELECT 写入数据。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/http-request-uri-invalid-or-too-long",
+      "title": "HTTP 400“HTTP 请求 URI 无效或过长”：为什么 system.query_log 中没有该查询记录，以及如何解决",
+      "description": "如果请求的 URL 长度超过 http_max_uri_size（1 MiB），HTTP 接口会在创建查询前拒绝该请求，因此 system.query_log 中不会有相关记录。请将较大的值从 URL 移至请求体。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Native Clients and Interfaces"
       ]
     },
     {
@@ -1077,6 +1124,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "title": "替换故障副本后 ON CLUSTER 查询失败",
+      "description": "副本丢失并被替换后，ON CLUSTER 查询会在新主机上超时或失败。请更新集群定义，在新主机上重新创建表，并删除丢失的副本。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Deployments and Scaling",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "monitoring-debugging/profiling-clickhouse-with-llvm-xray",
       "title": "Profiling ClickHouse with LLVM's XRay",
       "description": "Learn how to profile ClickHouse using LLVM's XRay instrumentation profiler, visualize traces, and analyze performance.",
@@ -1120,6 +1179,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "title": "解决插入 JSON 时出现的“无法解析转义序列：缺少代理项对的第二部分”错误",
+      "description": "为什么插入 JSON 时，未配对的代理项或格式错误的 Unicode 转义会触发 CANNOT_PARSE_ESCAPE_SEQUENCE（错误代码 25），以及如何跳过这些行或将其原样存储。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Data Formats",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "解决 ClickHouse 中的 SSL 证书验证失败错误",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1151,6 +1222,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/unknown-table-in-subquery-with-remote",
+      "title": "解决使用 remote 和 remoteSecure 时子查询和连接中的 UNKNOWN_DATABASE 或 UNKNOWN_TABLE 错误",
+      "description": "在通过 remote 或 remoteSecure 读取数据的查询中，子查询或 JOIN 会在远程服务器上执行，但远程服务器上不存在本地表。使用 GLOBAL IN 和 GLOBAL JOIN 可将本地数据一并发送到远程服务器。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "tables-schema/runbook-json",
       "title": "Runbook：JSON schema",
       "description": "为 ClickHouse 中的 JSON 数据选择合适的 schema 方案——类型化列、混合模式、原生 JSON 或 String 存储",
@@ -1159,6 +1241,18 @@ export const kbIndex = {
       "tags": [
         "Runbooks",
         "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/s3queue-no-zookeeper-configuration",
+      "title": "S3Queue 在单节点服务器上运行失败，提示“服务器 config 中没有 Zookeeper 配置”",
+      "description": "即使只使用单台自行管理的服务器，S3Queue 表也需要 ClickHouse Keeper。请在 clickhouse-server 中启用内嵌的 ClickHouse Keeper，以解决 NO_ELEMENTS_IN_CONFIG 错误。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Ingestion"
       ]
     },
     {
@@ -1241,6 +1335,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "title": "内存使用量过高的故障排查：工作集增长还是分配器内存碎片？",
+      "description": "如何通过 jemalloc.allocated、jemalloc.active 和 jemalloc.resident 判断内存使用量过高是由活跃数据还是分配器内存碎片导致的，以及清理操作能归还多少内存。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {
@@ -1445,6 +1551,42 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/http-long-running-query-no-response",
+      "title": "为什么通过 HTTP 执行耗时较长的 INSERT ... SELECT 会超时且无响应？",
+      "description": "通过 HTTP 接口执行耗时较长的 INSERT ... SELECT 时，操作完成前不会发送任何内容，因此客户端和负载均衡器会断开空闲连接。可在后台运行该操作，或发送进度请求头。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "title": "为什么向列数较多的表中 INSERT 少量数据也会占用大量内存？",
+      "description": "写入宽格式数据分片的 INSERT 会为每个已打开数据分片的每个列数据流预留约 2 MiB 的写入缓冲区，与行数无关。本文介绍如何找出此类插入操作并减少内存使用量。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "title": "为什么设置 max_execution_time 后，查询返回零行却不报错？",
+      "description": "当 timeout_overflow_mode = break 时，因达到 max_execution_time 而停止的查询不会报错，且可能返回空结果。本文介绍如何在 system.query_log 中确认这一情况并解决问题。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Settings",
+        "System Tables"
+      ]
+    },
+    {
       "id": "integrations/postgresql-more-connections-than-pool-size",
       "title": "为什么 PostgreSQL 显示的来自 ClickHouse 的连接数超过 postgresql_connection_pool_size 的设置值？",
       "description": "连接池大小 16 仅适用于单个连接池，而每个 PostgreSQL 表、数据库、字典以及每个 ClickHouse 副本都有自己的连接池。了解如何统计连接池数量并减少连接数。",
@@ -1466,6 +1608,18 @@ export const kbIndex = {
         "Security and Authentication",
         "System Tables",
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "troubleshooting/system-log-table-missing-after-enabling",
+      "title": "为什么启用后仍找不到 system.s3queue_log 等系统日志表？",
+      "description": "system.s3queue_log 等系统日志表在首次刷写时创建，而非服务器启动时。可执行 SYSTEM FLUSH LOGS 或配置 prepare_system_log_tables_on_startup 来创建这些表。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Server Admin"
       ]
     },
     {
