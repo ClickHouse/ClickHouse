@@ -7,12 +7,6 @@
 #include <Disks/DiskFactory.h>
 #include <Disks/IDisk.h>
 
-#include "config.h"
-
-#if USE_AZURE_BLOB_STORAGE
-#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
-#endif
-
 #include <fmt/ranges.h>
 
 namespace DB
@@ -36,7 +30,7 @@ void registerDiskObjectStorage(DiskFactory & factory, bool global_skip_access_ch
         bool attach,
         bool custom_disk) -> DiskPtr
     {
-        bool run_access_check = !config.getBool(config_prefix + ".skip_access_check", false) && !global_skip_access_check;
+        const bool run_access_check = !config.getBool(config_prefix + ".skip_access_check", false) && !global_skip_access_check;
         const bool run_local_paths_check = custom_disk && !attach;
         /// Custom disk from a query: a rejection throws. Custom disk loaded from existing metadata (attach:
         /// server start, UNDROP): a rejection is reported. A user ATTACH, short or with a definition, is not attach here.
@@ -67,14 +61,6 @@ void registerDiskObjectStorage(DiskFactory & factory, bool global_skip_access_ch
             object_storage_registry["main"] = object_storage;
             cluster_registry["main"] = { .enabled = true, .local = true, .config_prefix = config_prefix };
         }
-
-#if USE_AZURE_BLOB_STORAGE
-        /// A custom Azure disk loaded without the server's identity is inaccessible on purpose, but its table must still load.
-        for (const auto & [_, object_storage] : object_storage_registry)
-            if (object_storage->getType() == ObjectStorageType::Azure
-                && object_storage->getAzureBlobStorageConnectionParams()->checkOrDropServerManagedCredentials())
-                run_access_check = false;
-#endif
 
         ClusterConfigurationPtr cluster = std::make_shared<ClusterConfiguration>(name, std::move(cluster_registry));
         ObjectStorageRouterPtr object_storages = std::make_shared<ObjectStorageRouter>(std::move(object_storage_registry));
@@ -153,12 +139,6 @@ void registerDiskObjectStorage(DiskFactory & factory, bool global_skip_access_ch
         .description = "A disk backed by Microsoft Azure Blob Storage. Retained for compatibility; equivalent to `object_storage` with `object_storage_type = azure_blob_storage`.",
         .syntax = "disk(type = azure_blob_storage, storage_account_url = '...', container_name = '...')",
         .related = {"object_storage"}}); /// For compatibility
-#endif
-#if USE_GOOGLE_CLOUD
-    factory.registerDiskType("gcs", creator, Documentation{
-        .description = "A disk backed by Google Cloud Storage using the native Google Cloud SDK. Equivalent to `object_storage` with `object_storage_type = gcs`.",
-        .syntax = "disk(type = gcs, endpoint = 'https://storage.googleapis.com/<bucket>/<path>/')",
-        .related = {"object_storage", "s3"}});
 #endif
     factory.registerDiskType("local_blob_storage", creator, Documentation{
         .description = "A disk backed by a local directory treated as object storage. Retained for compatibility; equivalent to `object_storage` with `object_storage_type = local`.",

@@ -143,7 +143,7 @@ try
         case ExternalResultDescription::ValueType::vtDecimal256:
         {
             ReadBufferFromString istr(value);
-            data_type->getDefaultSerialization()->deserializeWholeText(column, istr, getDefaultFormatSettings());
+            data_type->getDefaultSerialization()->deserializeWholeText(column, istr, FormatSettings{});
             break;
         }
         case ExternalResultDescription::ValueType::vtArray:
