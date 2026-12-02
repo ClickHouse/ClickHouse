@@ -2897,9 +2897,14 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
         TimeSeriesSettings settings;
         if (create_query.storage)
             settings.loadFromQuery(*create_query.storage);
-        for (auto kind : {ViewTarget::Samples, ViewTarget::RecentSamples})
+        for (auto kind : getTargetKinds())
         {
-            if (const auto & inner_engine = create_query.getTargetInnerEngine(kind); inner_engine && inner_engine->engine)
+            if (hasTargetTableID(create_query, kind))
+                continue;
+            if (const auto * inner_columns = create_query.getTargetInnerColumns(kind))
+                checkTargetTable(toColumnsDescription(*inner_columns, kind, table_id), kind, /* is_external = */ false, settings, resolved_types, table_id);
+            const auto * inner_engine = create_query.getTargetInnerEngine(kind);
+            if (inner_engine && inner_engine->engine && (kind == ViewTarget::Samples || kind == ViewTarget::RecentSamples))
                 checkSamplesInnerEngine(inner_engine->engine->name, kind, settings, table_id);
         }
         checkInnerEnginesReplicationTypesMatch(create_query, table_id);

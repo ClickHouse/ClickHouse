@@ -16,6 +16,7 @@
 #include <Backups/IBackupEntry.h>
 #include <Backups/IRestoreCoordination.h>
 #include <Backups/RestorerFromBackup.h>
+#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/DatabaseBackup.h>
@@ -23,6 +24,7 @@
 #include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/ProcessList.h>
@@ -62,9 +64,15 @@ namespace Setting
     extern const SettingsUInt64 backup_restore_keeper_retry_initial_backoff_ms;
     extern const SettingsUInt64 backup_restore_keeper_retry_max_backoff_ms;
     extern const SettingsUInt64 backup_restore_keeper_max_retries;
+    extern const SettingsUInt64 distributed_ddl_entry_format_version;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
+}
+
+namespace ServerSetting
+{
+    extern const ServerSettingsBool distributed_ddl_use_initial_user_and_roles;
 }
 
 namespace FailPoints
@@ -483,7 +491,11 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
             {
                 required_access.append_range(StorageFactory::instance().getCreateAccess(create));
-                required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, /*created_without_user=*/ mode == Mode::CHECK_ACCESS_ONLY));
+                /// The hosts of `ON CLUSTER` run without the user unless the entry carries it, as `executeDDLQueryOnCluster` decides.
+                const bool hosts_run_without_user = mode == Mode::CHECK_ACCESS_ONLY
+                    && !(context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]
+                         && context->getSettingsRef()[Setting::distributed_ddl_entry_format_version] >= DDLLogEntry::INITIATOR_USER_VERSION);
+                required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, hosts_run_without_user));
             }
 
             /// A skipped database creates none of its tables, so their targets are never written to.
@@ -544,6 +556,12 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     {
                         for (const ASTStorage * inner_engine : create.targets->getInnerEngines())
                             add_engine(*inner_engine);
+                    }
+                    if (create.as_table_function)
+                    {
+                        if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
+                                create.as_table_function->ptr(), context, /*is_replayed_definition=*/ false))
+                            required_access.push_back(std::move(*access));
                     }
                 }
             }

@@ -1311,22 +1311,6 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                     StorageID{as_database_name, create.as_table}.getNameForLogs());
         };
 
-        /// The copied columns are a new declaration of them, so they are checked as if they were written in the query.
-        if (isFreshDefinition(mode))
-        {
-            auto copied_columns = make_intrusive<ASTColumns>();
-            copied_columns->set(copied_columns->columns, formatColumns(properties.columns));
-            if (auto codec_declarations = formatCodecDeclarations(properties.columns); !codec_declarations->children.empty())
-                copied_columns->set(copied_columns->codec_declarations, codec_declarations);
-            /// The validation evaluates the defaults, and an exception can show their values.
-            check_access_to_copied_definition(*copied_columns);
-            /// The copy keeps the columns of the source as they are, so they are neither made `Nullable` nor flattened here.
-            auto validation_context = Context::createCopy(getContext());
-            validation_context->setSetting("data_type_default_nullable", false);
-            validation_context->setSetting("flatten_nested", false);
-            getColumnsDescription(*copied_columns, validation_context, mode, is_restore_from_backup, /*check_defaults_over_virtual_columns=*/ true);
-        }
-
         if (!create.comment && !as_storage_metadata->comment.empty())
             create.set(create.comment, make_intrusive<ASTLiteral>(as_storage_metadata->comment));
 
@@ -1394,6 +1378,21 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
               formatProjections(properties.projections),
               formatConstraints(properties.constraints)})
             check_access_to_copied_definition(*copied);
+
+        /// After the access checks: the validation evaluates the defaults, and an exception can show their values.
+        /// The copied columns are a new declaration of them, so they are checked as if they were written in the query.
+        if (isFreshDefinition(mode))
+        {
+            auto copied_columns = make_intrusive<ASTColumns>();
+            copied_columns->set(copied_columns->columns, formatColumns(properties.columns));
+            if (auto codec_declarations = formatCodecDeclarations(properties.columns); !codec_declarations->children.empty())
+                copied_columns->set(copied_columns->codec_declarations, codec_declarations);
+            /// The copy keeps the columns of the source as they are, so they are neither made `Nullable` nor flattened here.
+            auto validation_context = Context::createCopy(getContext());
+            validation_context->setSetting("data_type_default_nullable", false);
+            validation_context->setSetting("flatten_nested", false);
+            getColumnsDescription(*copied_columns, validation_context, mode, is_restore_from_backup, /*check_defaults_over_virtual_columns=*/ true);
+        }
 
         if (create.is_clone_as)
         {
