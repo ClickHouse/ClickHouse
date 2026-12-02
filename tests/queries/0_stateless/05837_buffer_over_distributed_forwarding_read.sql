@@ -1,5 +1,7 @@
 -- A Buffer over Distributed read through a materialized view, an Alias or another Buffer, so the query names the forwarding table.
 
+SET send_logs_level = 'error';
+
 DROP ROW POLICY IF EXISTS p_05837 ON t_05837_mv;
 DROP TABLE IF EXISTS t_05837_merge_mv;
 DROP TABLE IF EXISTS t_05837_merge_buf;
