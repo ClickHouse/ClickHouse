@@ -761,6 +761,7 @@ class ClickHouseCluster:
         enable_thread_fuzzer=False,
         thread_fuzzer_settings={},
         azurite_default_port=0,
+        gcs_default_port=0,
         server_binaries=[],
         with_dolor=False,
         s3_server="minio",
@@ -876,6 +877,7 @@ class ClickHouseCluster:
         self.base_redis_cmd = []
         self.base_elasticsearch_cmd = []
         self.base_azurite_cmd = []
+        self.base_gcs_cmd = []
         self.base_nginx_cmd = []
         self.base_hdfs_cmd = []
         self.base_prometheus_cmd = []
@@ -962,6 +964,13 @@ class ClickHouseCluster:
         self.azurite_account = "devstoreaccount1"
         self.azurite_key = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
         self.azure_container_name = "cont"
+
+        # available when with_gcs == True (native GCS via fake-gcs-server)
+        self.with_gcs = False
+        self.gcs_host = "fake-gcs1"
+        self.gcs_ip = None
+        self._gcs_port = gcs_default_port
+        self.gcs_bucket = "test-bucket"
 
         # available when with_kafka == True
         self.kafka_host = "kafka1"
@@ -1163,6 +1172,8 @@ class ClickHouseCluster:
         self.prometheus_servers = set()
         self.prometheus_remote_write_handlers = []
         self.prometheus_remote_read_handlers = []
+        # Whether the "writer" Prometheus scrapes native histograms and sends them over remote-write.
+        self.prometheus_writer_native_histograms = False
 
         # available when with_ytsaurus = True
         self._ytsaurus_port = None
@@ -1187,22 +1198,6 @@ class ClickHouseCluster:
         if p.exists(self.instances_dir):
             shutil.rmtree(self.instances_dir, ignore_errors=True)
             logging.debug(f"Removed :{self.instances_dir}")
-
-        if with_spark:
-            pass
-
-            # (
-            #     pyspark.sql.SparkSession.builder.appName("spark_test")
-            #     # The jars are now linked to "$SPARK_HOME/jars" and we don't
-            #     # need packages to be downloaded once and once again
-            #     # .config(
-            #     #     "spark.jars.packages",
-            #     #     "org.apache.hudi:hudi-spark3.3-bundle_2.12:0.13.0,io.delta:delta-core_2.12:2.2.0,org.apache.iceberg:iceberg-spark-runtime-3.3_2.12:1.1.0",
-            #     # )
-            #     .master("local")
-            #     .getOrCreate()
-            #     .stop()
-            # )
 
         self.port_pool = PortPoolManager()
         # For La Casa Del Dolor to run upgrades
@@ -1259,6 +1254,13 @@ class ClickHouseCluster:
             return self._azurite_port
         self._azurite_port = self.port_pool.get_port()
         return self._azurite_port
+
+    @property
+    def gcs_port(self):
+        if self._gcs_port:
+            return self._gcs_port
+        self._gcs_port = self.port_pool.get_port()
+        return self._gcs_port
 
     @property
     def mongo_port(self):
@@ -1471,13 +1473,6 @@ class ClickHouseCluster:
         # We used to remove unused images, but it is too aggressive and causes issues in
         # CI because of races between pulling and pruning.
         # https://github.com/ClickHouse/ClickHouse/issues/80470#issuecomment-3631989064
-        # try:
-        #     logging.debug("Trying to prune unused images...")
-
-        #     run_and_check(["docker", "image", "prune", "-f"])
-        #     logging.debug("Images pruned")
-        # except:
-        #     pass
 
         # Remove unused volumes
         try:
@@ -2178,6 +2173,25 @@ class ClickHouseCluster:
         )
         return self.base_azurite_cmd
 
+    def setup_gcs_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_gcs = True
+        env_variables["GCS_PORT"] = str(self.gcs_port)
+        # Endpoint the ClickHouse container uses to reach fake-gcs-server (the docker-network host).
+        # Tests build object/bucket URLs from cluster.gcs_host + cluster.gcs_port; this is also
+        # exported for config-based tests that want a ready endpoint.
+        env_variables["GCS_ENDPOINT"] = f"http://{self.gcs_host}:{env_variables['GCS_PORT']}"
+
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_gcs.yml")]
+        )
+        self.base_gcs_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_gcs.yml"),
+        )
+        return self.base_gcs_cmd
+
     def setup_cassandra_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_cassandra = True
         env_variables["CASSANDRA_PORT"] = str(self.cassandra_port)
@@ -2319,12 +2333,20 @@ class ClickHouseCluster:
         self.with_prometheus = True
         return self.base_prometheus_cmd
 
+    def setup_prometheus_writer_native_histograms(self, env_variables):
+        # With `scrape_native_histograms` Prometheus prefers the protobuf scrape format, so the classic `_bucket` series of a metric
+        # which also has a native histogram are no longer scraped. Native histograms with custom buckets are not sent by Prometheus
+        # over remote-write 1.0, so classic histograms are not converted to them here.
+        self.prometheus_writer_native_histograms = True
+        env_variables["PROMETHEUS_WRITER_SCRAPE_NATIVE_HISTOGRAMS"] = "true"
+
     def setup_prometheus_remote_write_handler(self, instance, env_variables, handler_port, handler_path):
         self.prometheus_remote_write_handlers.append((instance.hostname, handler_port, handler_path))
         handler_urls = []
         for host, port, path in self.prometheus_remote_write_handlers:
             handler_urls.append(f"http://{host}:{port}/{path.strip('/')}")
-        env_variables["PROMETHEUS_REMOTE_WRITE_HANDLERS"] = '[' + ', '.join([f"{{'url': '{url}'}}" for url in handler_urls]) + ']'
+        handler_options = ", 'send_native_histograms': true" if self.prometheus_writer_native_histograms else ""
+        env_variables["PROMETHEUS_REMOTE_WRITE_HANDLERS"] = '[' + ', '.join([f"{{'url': '{url}'{handler_options}}}" for url in handler_urls]) + ']'
 
     def setup_prometheus_remote_read_handler(self, instance, env_variables, handler_port, handler_path):
         self.prometheus_remote_read_handlers.append((instance.hostname, handler_port, handler_path))
@@ -2376,12 +2398,14 @@ class ClickHouseCluster:
         # So, we set the default value of with_remote_database_disk to None and try to enable it if possible in ASAN build (i.e. if not explicitly set to false)
         with_remote_database_disk=None,
         with_azurite=False,
+        with_gcs=False,
         with_cassandra=False,
         with_ldap=False,
         with_jdbc_bridge=False,
         with_hive=False,
         with_coredns=False,
         with_prometheus_writer=False,
+        prometheus_writer_native_histograms=False,
         with_prometheus_reader=False,
         with_prometheus_receiver=False,
         with_iceberg_catalog=False,
@@ -2529,6 +2553,7 @@ class ClickHouseCluster:
             with_minio=with_minio,
             with_remote_database_disk=with_remote_database_disk,
             with_azurite=with_azurite,
+            with_gcs=with_gcs,
             with_jdbc_bridge=with_jdbc_bridge,
             with_hive=with_hive,
             with_coredns=with_coredns,
@@ -2794,6 +2819,11 @@ class ClickHouseCluster:
                 self.setup_azurite_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
+        if with_gcs and not self.with_gcs:
+            cmds.append(
+                self.setup_gcs_cmd(instance, env_variables, docker_compose_yml_dir)
+            )
+
         if minio_certs_dir is not None:
             assert self.s3_server == "minio", "TLS for the S3 server needs s3_server='minio'"
             if self.minio_certs_dir is None:
@@ -2845,6 +2875,8 @@ class ClickHouseCluster:
             cmds.append(
                 self.setup_prometheus_cmd(instance, env_variables, docker_compose_yml_dir, 'writer')
             )
+            if prometheus_writer_native_histograms:
+                self.setup_prometheus_writer_native_histograms(env_variables)
         if with_prometheus_reader:
             cmds.append(
                 self.setup_prometheus_cmd(instance, env_variables, docker_compose_yml_dir, 'reader')
@@ -2924,8 +2956,6 @@ class ClickHouseCluster:
     def get_instance_ip(self, instance_name):
         logging.debug("get_instance_ip instance_name={}".format(instance_name))
         docker_id = self.get_instance_docker_id(instance_name)
-        # for cont in self.docker_client.containers.list():
-        # logging.debug("CONTAINERS LIST: ID={} NAME={} STATUS={}".format(cont.id, cont.name, cont.status))
         handle = self.docker_client.containers.get(docker_id)
         return list(handle.attrs["NetworkSettings"]["Networks"].values())[0][
             "IPAddress"
@@ -2934,8 +2964,6 @@ class ClickHouseCluster:
     def get_instance_global_ipv6(self, instance_name):
         logging.debug("get_instance_ip instance_name={}".format(instance_name))
         docker_id = self.get_instance_docker_id(instance_name)
-        # for cont in self.docker_client.containers.list():
-        # logging.debug("CONTAINERS LIST: ID={} NAME={} STATUS={}".format(cont.id, cont.name, cont.status))
         handle = self.docker_client.containers.get(docker_id)
         return list(handle.attrs["NetworkSettings"]["Networks"].values())[0][
             "GlobalIPv6Address"
@@ -2943,9 +2971,6 @@ class ClickHouseCluster:
 
     def get_container_id(self, instance_name):
         return self.get_instance_docker_id(instance_name)
-        # docker_id = self.get_instance_docker_id(instance_name)
-        # handle = self.docker_client.containers.get(docker_id)
-        # return handle.attrs['Id']
 
     def get_container_logs(self, instance_name):
         container_id = self.get_container_id(instance_name)
@@ -3872,6 +3897,33 @@ class ClickHouseCluster:
 
         raise Exception("Can't wait Azurite to start")
 
+    def wait_gcs_to_start(self, timeout=180):
+        import requests
+
+        self.gcs_ip = self.get_instance_ip(self.gcs_host)
+        # The pytest host reaches the emulator via the published port on localhost.
+        base_url = f"http://127.0.0.1:{self.env_variables['GCS_PORT']}/storage/v1/b"
+        start = time.time()
+        while time.time() - start < timeout:
+            try:
+                resp = requests.get(f"{base_url}?project=test-project", timeout=5)
+                if resp.status_code == 200:
+                    # (Re)create the test bucket. A 409 means it already exists, which is fine.
+                    requests.post(
+                        f"{base_url}?project=test-project",
+                        json={"name": self.gcs_bucket},
+                        timeout=5,
+                    )
+                    logging.debug(
+                        "fake-gcs-server is up; ensured bucket '%s'", self.gcs_bucket
+                    )
+                    return
+            except Exception as ex:
+                logging.debug("Can't connect to fake-gcs-server: %s", str(ex))
+            time.sleep(1)
+
+        raise Exception("Can't wait fake-gcs-server to start")
+
     def wait_schema_registry_to_start(self, timeout=180):
         for port in self.schema_registry_port, self.schema_registry_auth_port:
             reg_url = "http://localhost:{}".format(port)
@@ -4567,6 +4619,25 @@ class ClickHouseCluster:
                 self.up_called = True
                 logging.info("Trying to connect to Azurite")
                 self.wait_azurite_to_start()
+
+            if self.with_gcs and self.base_gcs_cmd:
+                gcs_start_cmd = self.base_gcs_cmd + common_opts
+                logging.info(
+                    "Trying to create fake-gcs-server instance by command %s",
+                    " ".join(map(str, gcs_start_cmd)),
+                )
+
+                def logging_gcs_initialization(exception, retry_number, sleep_time):
+                    logging.info(
+                        f"fake-gcs-server initialization failed with error: {exception}"
+                    )
+
+                retry(
+                    log_function=logging_gcs_initialization,
+                )(run_and_check, gcs_start_cmd)
+                self.up_called = True
+                logging.info("Trying to connect to fake-gcs-server")
+                self.wait_gcs_to_start()
 
             if self.with_cassandra and self.base_cassandra_cmd:
                 subprocess_check_call(self.base_cassandra_cmd + ["up", "-d"])
@@ -5400,6 +5471,7 @@ class ClickHouseInstance:
         with_minio,
         with_remote_database_disk,
         with_azurite,
+        with_gcs,
         with_jdbc_bridge,
         with_hive,
         with_coredns,
@@ -5536,6 +5608,7 @@ class ClickHouseInstance:
         self.with_minio = with_minio
         self.with_remote_database_disk = with_remote_database_disk
         self.with_azurite = with_azurite
+        self.with_gcs = with_gcs
         self.with_cassandra = with_cassandra
         self.with_ldap = with_ldap
         self.with_jdbc_bridge = with_jdbc_bridge
@@ -7427,6 +7500,9 @@ class ClickHouseInstance:
 
         if self.with_azurite:
             depends_on.append("azurite1")
+
+        if self.with_gcs:
+            depends_on.append("fake-gcs1")
 
         if self.with_arrowflight:
             depends_on.append("arrowflight1")

@@ -30,6 +30,10 @@ Number of ACME certificate orders issued.
 
 Number of two-level buckets whose arena slot the adaptive aggregation's merge released right after the bucket's last unit was converted. The slot holds the merged states of one unit at a time, so the states of every earlier unit are released after its own conversion.
 
+### AdaptiveAggregationCombinedRows {#adaptiveaggregationcombinedrows}
+
+How many missed rows a thread of the adaptive aggregation combined into a record it had already staged for their key, instead of staging records of their own.
+
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
 How many merge units of the adaptive aggregation counted their groups first and built the other aggregate states only for the best groups by the count, because the aggregation feeds `ORDER BY count() LIMIT n` and its final conversion keeps only those.
@@ -81,6 +85,10 @@ How many key bytes the adaptive aggregation staged into its partition buffers.
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 How many delayed records the adaptive aggregation staged into its partition buffers.
+
+### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
+
+How many times a thread of the adaptive aggregation stopped looking its missed rows up in the last records of their partitions, because too few of the lookups found a record of their key.
 
 ### AdaptiveAggregationThaws {#adaptiveaggregationthaws}
 
@@ -2830,11 +2838,11 @@ The number of hard page faults in query execution threads. High values indicate 
 
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
-Number of hash tables built for hash joins as several parts. Up to `max_threads` threads fill the parts at the same time, and with `max_threads = 1` one thread fills them all. The `parallel_hash_join_threshold` setting decides which hash joins are built this way.
+Number of hash tables built for hash joins as several parts. Up to `max_threads` threads fill the parts at the same time, and with `max_threads = 1` one thread fills them all. The `parallel_hash_join_threshold` setting decides which hash joins are built this way. A grace hash join adds one for every bucket that it builds with this layout.
 
 ### HashJoinBuiltWithSerialLayout {#hashjoinbuiltwithseriallayout}
 
-Number of hash tables built for hash joins as one part, one insert at a time. Each hash table counts once, so a grace hash join adds one for every bucket that it loads into memory. See HashJoinBuiltWithParallelLayout.
+Number of hash tables built for hash joins as one part, one insert at a time. Each hash table counts once, so a grace hash join adds one for every bucket that it builds with this layout. See HashJoinBuiltWithParallelLayout.
 
 ### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
 
@@ -3878,7 +3886,7 @@ Total time threads have spent executing the actual work.
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-Counts the total number of times threads have been borrowed from the global thread pool to expand local thread pools.
+Counts the total number of times local thread pools have expanded with a thread borrowed from the global thread pool or, for the pools serving connections, a new thread.
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3894,11 +3902,11 @@ Total time threads have spent waiting for locks in the local thread pools.
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-Counts the total number of times threads have been returned to the global thread pool from local thread pools.
+Counts the total number of times local thread pools have released a thread, back to the global thread pool or, for the pools serving connections, by ending it.
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-Total time local thread pools have spent waiting to borrow a thread from the global pool.
+Total time local thread pools have spent waiting to borrow a thread from the global pool or, for the pools serving connections, to create one.
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -5152,6 +5160,14 @@ Number of times an entry has not been found in the primary index cache, so we ha
 
 Number of exemplars received through the Prometheus remote-write protocol and dropped because the TimeSeries table does not store exemplars. They are counted only when the write is stored, for an async insert when its flush succeeds.
 
+### PrometheusRemoteWriteDroppedHistograms {#prometheusremotewritedroppedhistograms}
+
+Number of native histogram samples received through the Prometheus remote-write protocol and dropped because the TimeSeries table stores no histograms (its version predates them)
+
+### PrometheusRemoteWriteHistograms {#prometheusremotewritehistograms}
+
+Number of native histogram samples received through the Prometheus remote-write protocol, including the dropped ones
+
 ### QueriesWithSubqueries {#querieswithsubqueries}
 
 Count queries with all subqueries
@@ -5524,6 +5540,10 @@ How many times refreshable materialized views failed to refresh
 
 How many times refreshable materialized views refreshed
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+How many times a refreshable materialized view failed to persist its refresh schedule state, so the schedule-state transition was not applied and will be retried
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 How many times a SELECT from refreshable materialized view failed and retried an implicit SYNC REPLICA
@@ -5655,6 +5675,10 @@ Number of times a data part was failed to download from replica of a ReplicatedM
 ### ReplicatedPartFetches {#replicatedpartfetches}
 
 Number of times a data part was downloaded from replica of a ReplicatedMergeTree table.
+
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+Number of times a fetch of a data part could not start because no active replica of a ReplicatedMergeTree table had the part or a covering part (yet). It is usually transient: the part is not published yet, or it was merged into a bigger part that is fetched instead.
 
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 
@@ -7083,6 +7107,14 @@ Time spent getting the data in asynchronous reading
 ### ThrottlerSleepMicroseconds {#throttlersleepmicroseconds}
 
 Total time a query was sleeping to conform all throttling settings.
+
+### TimeSeriesGroupArrayHistogramsAppendOnlyMerges {#timeseriesgrouparrayhistogramsappendonlymerges}
+
+Number of results of the aggregate function timeSeriesGroupArray over histogram samples built by appending input arrays that do not overlap in time, in the order of their timestamps, without sorting their samples.
+
+### TimeSeriesGroupArrayHistogramsSortedMerges {#timeseriesgrouparrayhistogramssortedmerges}
+
+Number of results of the aggregate function timeSeriesGroupArray over histogram samples built by sorting and deduplicating the samples of the input arrays that overlap in time.
 
 ### TimeSeriesMetricFamiliesDeduplicationCacheHits {#timeseriesmetricfamiliesdeduplicationcachehits}
 
