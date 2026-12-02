@@ -105,26 +105,30 @@ Client::~Client()
         shutdown = true;
     }
     background_condition.notify_all();
-    if (background_thread)
-        background_thread->join();
+    if (tasks_thread.thread)
+        tasks_thread.thread->join();
+    if (lease_renewal_thread.thread)
+        lease_renewal_thread.thread->join();
 }
 
-void Client::startBackgroundThread()
+/// Under `background_mutex`.
+void Client::startBackgroundThread(BackgroundThread & background, void (Client::*function)())
 {
-    if (background_running || shutdown)
+    if (background.running || shutdown)
         return;
     /// The previous thread finished when it had nothing to do, and it no longer needs the mutex.
-    if (background_thread)
-        background_thread->join();
-    background_thread.reset();
-    background_thread = std::make_unique<ThreadFromGlobalPool>([this] { runBackgroundTasks(); });
-    background_running = true;
+    if (background.thread)
+        background.thread->join();
+    background.thread.reset();
+    background.thread = std::make_unique<ThreadFromGlobalPool>([this, function] { (this->*function)(); });
+    background.running = true;
 }
 
 void Client::registerOutputStream(OutputStream & stream)
 {
     std::lock_guard lock(background_mutex);
-    startBackgroundThread();
+    startBackgroundThread(tasks_thread, &Client::runBackgroundTasks);
+    startBackgroundThread(lease_renewal_thread, &Client::runLeaseRenewal);
     output_streams.insert(&stream);
 }
 
@@ -133,7 +137,7 @@ void Client::onIdleConnection()
     try
     {
         std::lock_guard lock(background_mutex);
-        startBackgroundThread();
+        startBackgroundThread(tasks_thread, &Client::runBackgroundTasks);
     }
     catch (...)
     {
@@ -148,13 +152,12 @@ void Client::unregisterOutputStream(OutputStream & stream)
     output_streams.erase(&stream);
 }
 
-/// See `LeaseRenewer.run` in Hadoop. The heartbeats of the pipelines are sent by `DataStreamer.run` there.
+/// The heartbeats of the pipelines are sent by `DataStreamer.run` in Hadoop.
 void Client::runBackgroundTasks()
 {
-    setThreadName(ThreadName::HDFS_LEASE_RENEWER);
+    setThreadName(ThreadName::HDFS_CLIENT_TASKS);
     const auto heartbeat_interval = std::chrono::milliseconds(settings->heartbeat_interval.totalMilliseconds());
-    const auto tick = std::min<std::chrono::milliseconds>(std::max(heartbeat_interval / 2, std::chrono::milliseconds(100)), LEASE_RENEWAL_INTERVAL);
-    auto last_renewal = std::chrono::steady_clock::now();
+    const auto tick = std::max(heartbeat_interval / 2, std::chrono::milliseconds(100));
 
     std::unique_lock lock(background_mutex);
     while (!background_condition.wait_for(lock, tick, [this] { return shutdown; }))
@@ -167,16 +170,31 @@ void Client::runBackgroundTasks()
         {
             if (has_idle_connections)
                 continue;
-            background_running = false;
+            tasks_thread.running = false;
             return;
         }
 
         /// Under the mutex: a stream unregisters before it is destroyed.
         for (auto * stream : output_streams)
             stream->sendHeartbeats(heartbeat_interval);
+    }
+}
 
-        if (std::chrono::steady_clock::now() - last_renewal < LEASE_RENEWAL_INTERVAL)
-            continue;
+/// See `LeaseRenewer.run` in Hadoop.
+void Client::runLeaseRenewal()
+{
+    setThreadName(ThreadName::HDFS_LEASE_RENEWER);
+
+    std::unique_lock lock(background_mutex);
+    while (!background_condition.wait_for(lock, LEASE_RENEWAL_INTERVAL, [this] { return shutdown; }))
+    {
+        /// The thread does not stay in the pool while it has nothing to do.
+        if (output_streams.empty())
+        {
+            lease_renewal_thread.running = false;
+            return;
+        }
+
         VectorWithMemoryTracking<String> holders;
         try
         {
@@ -189,7 +207,8 @@ void Client::runBackgroundTasks()
             tryLogCurrentException(log, "Cannot renew the leases of the HDFS files being written");
             continue;
         }
-        last_renewal = std::chrono::steady_clock::now();
+
+        /// The calls to the namenode are made without the mutex, so the streams can register and unregister meanwhile.
         lock.unlock();
         for (const auto & holder : holders)
         {

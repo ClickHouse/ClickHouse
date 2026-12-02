@@ -70,10 +70,18 @@ public:
 private:
     Client(const VectorWithMemoryTracking<std::pair<String, UInt16>> & namenodes, Credentials credentials_, std::shared_ptr<const ClientSettings> settings_);
 
-    /// While files are written or connections to the namenodes are idle: renews the leases, sends the heartbeats
-    /// and closes the idle connections.
+    struct BackgroundThread
+    {
+        bool running = false;
+        std::unique_ptr<ThreadFromGlobalPool> thread;
+    };
+
+    /// While files are written or connections to the namenodes are idle: sends the heartbeats and closes the idle connections.
     void runBackgroundTasks();
-    void startBackgroundThread();
+    /// While files are written: renews their leases. It has its own thread, the same as `LeaseRenewer` in Hadoop,
+    /// so a slow namenode does not delay the heartbeats, without which the datanodes close the idle pipelines.
+    void runLeaseRenewal();
+    void startBackgroundThread(BackgroundThread & background, void (Client::*function)());
     void onIdleConnection();
 
     const Credentials credentials;
@@ -85,9 +93,9 @@ private:
     std::mutex background_mutex;
     std::condition_variable background_condition;
     SetWithMemoryTracking<OutputStream *> output_streams;
-    bool background_running = false;
     bool shutdown = false;
-    std::unique_ptr<ThreadFromGlobalPool> background_thread;
+    BackgroundThread tasks_thread;
+    BackgroundThread lease_renewal_thread;
 };
 
 using ClientPtr = std::shared_ptr<Client>;
