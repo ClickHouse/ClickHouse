@@ -439,6 +439,36 @@ void checkForwardedInsertAccess(const StoragePtr & table, const ContextPtr & con
     }
 }
 
+/// Runs the current thread, and any thread it starts, in a child of its query's thread group without the client logs
+/// queue (`createForExplainAnalyze` makes a plain child), so their log records do not reach the client of the query,
+/// while memory and profile events are still accounted to it. Detaching the query's own group instead would race with
+/// the other threads of the query that run in it in parallel: whichever finished first would restore the queue for the
+/// others.
+class LogsHiddenFromClient
+{
+public:
+    explicit LogsHiddenFromClient(ThreadName thread_name)
+    {
+        if (auto query_thread_group = CurrentThread::getGroup())
+        {
+            auto thread_group = ThreadGroup::createForExplainAnalyze(query_thread_group);
+            thread_group->attachInternalTextLogsQueue(nullptr, LogsLevel::none);
+            switcher.emplace(thread_group, thread_name, /*allow_existing_group=*/ true);
+            if (CurrentThread::getGroup() != thread_group)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot run in a thread group without the client logs queue");
+        }
+        else
+        {
+            /// Without a thread group no other thread can inherit the queue, so hiding the current thread's is enough.
+            hide_logs_from_client.emplace();
+        }
+    }
+
+private:
+    std::optional<ThreadGroupSwitcher> switcher;
+    std::optional<CurrentThread::HideLogsFromClientScope> hide_logs_from_client;
+};
+
 }
 
 std::unique_lock<std::mutex> StorageBuffer::Buffer::lockForReading() const
@@ -1257,6 +1287,8 @@ public:
             /// written here. Once per insert, as it costs about as much as planning an insert into the destination.
             if (!forwarded_insert_checked)
             {
+                /// Rebuilding the access of the definer of a view the check reaches logs its grants at trace level.
+                LogsHiddenFromClient logs_hidden_from_client(getThreadName());
                 checkForwardedInsertAccess(destination, storage.makeFlushContext(*write_identity));
                 forwarded_insert_checked = true;
             }
@@ -1756,28 +1788,12 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
         flushed_for_other_identity = !buffer.write_identity->hasSameAccess(*captureWriteIdentity(triggering_context));
     }
 
-    /// Such a flush runs in a thread group of its own: a child of the triggering query's group without its client
-    /// logs queue (`createForExplainAnalyze` makes a plain child), so its records and those of any thread it starts,
-    /// e.g. the workers of a foreground `Distributed` insert, do not reach that client, while memory and profile
-    /// events are still accounted to the query. Detaching the query's own group instead would race with flushes of
-    /// other shards that run in it in parallel: whichever finished first would restore the queue for the others.
-    std::optional<ThreadGroupSwitcher> flush_thread_group_switcher;
-    std::optional<CurrentThread::HideLogsFromClientScope> hide_logs_from_client;
+    /// Its records and those of any thread it starts, e.g. the workers of a foreground `Distributed` insert, are kept
+    /// from that client, even while flushes of other shards run in its thread group in parallel.
+    std::optional<LogsHiddenFromClient> logs_hidden_from_client;
     if (flushed_for_other_identity)
     {
-        if (auto query_thread_group = CurrentThread::getGroup())
-        {
-            auto flush_thread_group = ThreadGroup::createForExplainAnalyze(query_thread_group);
-            flush_thread_group->attachInternalTextLogsQueue(nullptr, LogsLevel::none);
-            flush_thread_group_switcher.emplace(flush_thread_group, ThreadName::BACKGROUND_BUFFER_FLUSH_SCHEDULE_POOL, /*allow_existing_group=*/ true);
-            if (CurrentThread::getGroup() != flush_thread_group)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot run a flush for another identity in a thread group of its own");
-        }
-        else
-        {
-            /// Without a thread group no other thread can inherit the queue, so hiding the current thread's is enough.
-            hide_logs_from_client.emplace();
-        }
+        logs_hidden_from_client.emplace(ThreadName::BACKGROUND_BUFFER_FLUSH_SCHEDULE_POOL);
         FailPointInjection::pauseFailPoint(FailPoints::storage_buffer_pause_flush_for_other_identity);
     }
 
