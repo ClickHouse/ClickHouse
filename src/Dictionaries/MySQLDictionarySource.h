@@ -49,7 +49,7 @@ public:
         const Configuration & configuration_,
         mysqlxx::PoolWithFailoverPtr pool_,
         const Block & sample_block_,
-        const MySQLStreamSettings & settings_);
+        const StreamSettings & settings_);
 
     /// copy-constructor is provided in order to support cloneability
     MySQLDictionarySource(const MySQLDictionarySource & other);
@@ -93,7 +93,7 @@ private:
     ExternalQueryBuilder query_builder;
     const std::string load_all_query;
     mutable InvalidateQueryResponse invalidate_query_response;
-    const MySQLStreamSettings settings;
+    const StreamSettings settings;
 };
 
 }
