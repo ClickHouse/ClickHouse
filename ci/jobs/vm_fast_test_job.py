@@ -27,11 +27,20 @@ LOOKUP_MONITOR = (
     "echo \"$(date +%T) getfqdn $s\"; sleep 3; done ) > ci/tmp/getfqdn.log 2>&1 & MON=$!"
 )
 
-RESOLVER_DIAG = (
-    "echo '=== TEMP-DIAG resolver'; cat /etc/hosts; scutil --dns | head -40; "
-    "for c in 'dscacheutil -q host -a ip_address 127.0.0.1' 'dscacheutil -q host -a name localhost' 'host -W 5 127.0.0.1'; do "
-    "s=$(date +%s); timeout 60 $c; echo \"$c: $(( $(date +%s) - s )) s\"; done"
-)
+RESOLVER_DIAG = r"""echo '=== TEMP-DIAG resolver'; scutil --get HostName; scutil --get LocalHostName; hostname
+timeout 60 python3 - <<'PYEOF'
+import socket, time
+for e in ['socket.gethostbyaddr("127.0.0.1")', 'socket.getnameinfo(("127.0.0.1", 0), 0)', 'socket.getnameinfo(("127.0.0.1", 0), socket.NI_NAMEREQD)',
+          'socket.gethostname()', 'socket.getaddrinfo(socket.gethostname(), None)', 'socket.getfqdn("127.0.0.1")']:
+    t = time.time()
+    try:
+        r = eval(e)
+    except Exception as x:
+        r = repr(x)
+    print(f"{time.time() - t:.2f} s {e} -> {r}", flush=True)
+PYEOF
+s=$(date +%s); timeout 30 dig @192.168.64.1 -x 127.0.0.1 +tries=1 +time=5 | grep -E 'status|SERVER'; echo "dig: $(( $(date +%s) - s )) s"
+"""
 
 
 def sanitize(result):
