@@ -474,7 +474,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
     const auto stage_misses = [&]
     {
         accountStagedBatch(
-            columns, adaptive, appendDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool));
+            columns, adaptive, stageDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool));
     };
 
     if (all_keys_are_const)
@@ -629,7 +629,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
     const auto stage_misses = [&]
     {
         accountStagedBatch(
-            columns, adaptive, appendDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool));
+            columns, adaptive, stageDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool));
     };
 
     /// Returns the slot of the NULL key, which takes the rows of the key without a lookup (see
@@ -928,11 +928,48 @@ static NO_INLINE std::optional<AdaptiveStagedBytes> appendCombinedKeyBatch(
 }
 
 template <typename Method, typename State>
-AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
+AdaptiveStagedBytes NO_INLINE Aggregator::stageDelayedRecords(
     const AggregateFunctionInstruction * aggregate_instructions,
     AdaptiveAggregationProducer & adaptive,
     State & local_find_state,
     Arena & scratch_pool) const
+{
+    using RecordKey = AdaptiveRecordKey<Method>;
+
+    const auto & misses = adaptive.misses;
+    const size_t total = misses.size();
+    if (!total)
+        return {};
+
+    auto & partitions = *adaptive.partitions;
+    auto * tails = adaptive.tails ? &assert_cast<AdaptivePartitionTails<RecordKey> &>(*adaptive.tails) : nullptr;
+    char ** const record_positions = tails ? tails->startBatch(misses.getHashes().data(), total) : nullptr;
+
+    /// The records that the combining lines hold go to the chunks before a batch whose positions point there.
+    if (record_positions)
+        partitions.stopCombining();
+    else if constexpr (!is_keys_and_packed_string<RecordKey> && !adaptive_key_stages_bytes<RecordKey>)
+    {
+        if (is_simple_count || !adaptive_argument_layout)
+            if (const auto staged = appendCombinedKeyBatch<Method>(
+                    adaptive_argument_layout.get(),
+                    is_simple_count,
+                    adaptive_packed_key_bytes,
+                    partitions,
+                    adaptive.session->layout,
+                    misses))
+                return *staged;
+    }
+    return appendDelayedRecords<Method>(aggregate_instructions, adaptive, local_find_state, scratch_pool, record_positions);
+}
+
+template <typename Method, typename State>
+AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
+    const AggregateFunctionInstruction * aggregate_instructions,
+    AdaptiveAggregationProducer & adaptive,
+    State & local_find_state,
+    Arena & scratch_pool,
+    char ** const record_positions) const
 {
     using RecordKey = AdaptiveRecordKey<Method>;
 
@@ -970,18 +1007,6 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     /// positions: the appends wait on memory, so every instruction that a record does not need shortens how
     /// many records' cache misses overlap.
     auto * tails = adaptive.tails ? &assert_cast<AdaptivePartitionTails<RecordKey> &>(*adaptive.tails) : nullptr;
-    char ** const record_positions = tails ? tails->startBatch(hashes, total) : nullptr;
-
-    /// The records that the combining lines hold go to the chunks before a batch whose positions point there.
-    if (record_positions)
-        partitions.stopCombining();
-    else if constexpr (!is_keys_and_packed_string<RecordKey> && !adaptive_key_stages_bytes<RecordKey>)
-    {
-        if (is_simple_count || !adaptive_argument_layout)
-            if (const auto staged = appendCombinedKeyBatch<Method>(
-                    adaptive_argument_layout.get(), is_simple_count, adaptive_packed_key_bytes, partitions, layout, misses))
-                return *staged;
-    }
 
     /// The appends go to random partitions, so the loops below prefetch the append position of
     /// the record `adaptive_append_prefetch_distance` ahead.

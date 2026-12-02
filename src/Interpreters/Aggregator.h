@@ -1279,16 +1279,26 @@ private:
     /// `AdaptiveRowSelection`). The records of byte-staged keys also carry a hash and lengths; those of
     /// fixed-width keys recover the hash from the key when drained. The tails of the producer's partitions
     /// learn where the records went while they are open, and their gate watches the batch while they are
-    /// closed (see `AdaptivePartitionTails::startBatch`). Returns what it staged for the accounting of the
-    /// batch (see `accountStagedBatch`).
+    /// closed (see `AdaptivePartitionTails::startBatch`), which returned `record_positions`. Returns what it
+    /// staged for the accounting of the batch (see `accountStagedBatch`).
     template <typename Method, typename State>
     AdaptiveStagedBytes appendDelayedRecords(
         const AggregateFunctionInstruction * aggregate_instructions,
         AdaptiveAggregationProducer & adaptive,
         State & local_find_state,
+        Arena & scratch_pool,
+        char ** record_positions) const;
+
+    /// Stages the producer's batch of misses: the count and key-only records of a fixed-width key go through
+    /// the partitions' combining lines while the tails take no positions, the others to `appendDelayedRecords`.
+    template <typename Method, typename State>
+    AdaptiveStagedBytes stageDelayedRecords(
+        const AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveAggregationProducer & adaptive,
+        State & local_find_state,
         Arena & scratch_pool) const;
 
-    /// Accounts the producer's batch of misses, which `appendDelayedRecords` staged with `staged`, then clears the
+    /// Accounts the producer's batch of misses, which `stageDelayedRecords` staged with `staged`, then clears the
     /// batch: adds the batch's rows to the count bins, its records to the merge-work estimate and to the profile events,
     /// and its footprint and sampled hashes to the thaw evidence (see `adaptiveStagingRepeats`).
     void accountStagedBatch(const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const;
