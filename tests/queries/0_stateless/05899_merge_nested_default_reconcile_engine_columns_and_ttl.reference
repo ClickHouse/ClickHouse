@@ -1,0 +1,23 @@
+The stored version of ReplacingMergeTree is kept, so the same row wins before and after the merge
+1	1	[30]	['new']
+1	1	[30]	['new']
+The stored sign of CollapsingMergeTree is kept
+1	1	[10,20]	['','']
+2	1	[30]	['new']
+A value summed by an earlier merge of SummingMergeTree is kept
+1	2	[10,20,30]
+1	2	[10,20,30]	['','','']
+2	1	[40]	['new']
+A merge calculates the TTL of the rows from the reconciled column
+2100-01-01 00:00:00	2100-01-01 00:00:00
+2	[30]	['x']
+2100-01-01 00:00:00	2100-01-01 00:00:00
+A merge calculates the TTL that reads a stored column computed again from the reconciled column
+2100-01-01 00:00:00	2100-01-01 00:00:00
+2	[30]	['x']	2100-01-01 00:00:00
+2100-01-01 00:00:00	2100-01-01 00:00:00
+A mutation that rewrites the whole part and stores the reconciled column calculates the TTL bounds from it
+2100-01-01 00:00:00	2100-01-01 00:00:00
+1	[10,20]	['','']
+2	[30]	['x']
+2000-01-01 00:00:00	2100-01-01 00:00:00

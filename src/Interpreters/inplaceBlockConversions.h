@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <unordered_map>
 
 namespace DB
 {
@@ -20,6 +21,9 @@ class ColumnsDescription;
 class IColumn;
 using ColumnPtr = COW<IColumn>::Ptr;
 using Columns = std::vector<ColumnPtr>;
+
+class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 
 struct StorageSnapshot;
 using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;
@@ -64,6 +68,12 @@ NameSet getNonDeterministicDefaults(
     const std::function<bool(const String &)> & is_filled_from_default_in_some_part,
     ContextPtr context);
 
+/// If `shared_offsets_of_missing_defaults` is passed, then for every requested column that is
+/// missing from the part but deferred to `evaluateMissingDefaults` because it has a default
+/// expression, the array offsets the part already stores for it (the shared offsets of a `Nested`
+/// structure, read from a sibling subcolumn or salvaged from the partial read of the missing
+/// column itself) are exported there, keyed by the requested column name, one offsets column per
+/// consecutive array level starting from the outermost.
 void fillMissingColumns(
     Columns & res_columns,
     size_t num_rows,
@@ -73,7 +83,20 @@ void fillMissingColumns(
     StorageSnapshotPtr storage_snapshot,
     const NameSet & missing_columns = {},
     bool share_nested_offsets = true,
-    const NameSet & additional_available_columns = {});
+    const NameSet & additional_available_columns = {},
+    std::unordered_map<String, Columns> * shared_offsets_of_missing_defaults = nullptr);
+
+/// Reconcile a column evaluated from its default expression with the array sizes the data part
+/// already stores for it (see `shared_offsets_of_missing_defaults` above). The expression knows
+/// nothing about the shared offsets of the `Nested` structure the column belongs to, so its value
+/// may have different array sizes; writing such a value next to the sibling subcolumns would
+/// corrupt the shared offsets. Per row: the evaluated value is kept when its array sizes agree
+/// with the shared offsets at every level they pin down, and degrades to the type-default value
+/// shaped by those offsets otherwise (exactly what a column without a default expression reads as).
+ColumnPtr reconcileEvaluatedDefaultWithSharedOffsets(
+    const ColumnPtr & evaluated_column,
+    const DataTypePtr & type,
+    const Columns & shared_offsets);
 
 /// Whether `fillMissingColumns` may leave `column` unfilled for `evaluateMissingDefaults`.
 bool mayLeaveColumnToMissingDefaults(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column);
