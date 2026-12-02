@@ -22,6 +22,9 @@ For an organization created through the Vercel Marketplace:
 - Vercel manages sign-in, members and roles, the plan and billing.
 - You can't use SAML SSO or invite members from ClickHouse Cloud. Members come from your Vercel team.
 - Other ClickHouse Cloud products, such as ClickStack, Langfuse and Inference, can't be enabled.
+- Installing the integration creates a new ClickHouse Cloud organization. An existing organization can't be linked.
+
+You choose the region when you create a resource. ClickHouse is available in these Vercel regions: Washington, D.C., Cleveland, Portland, Montréal, Dublin, London, Frankfurt, Mumbai, Singapore, Sydney, Tokyo and Seoul. Postgres is available in the same regions except Montréal.
 
 ## Prerequisites {#prerequisites}
 
@@ -34,7 +37,7 @@ For an organization created through the Vercel Marketplace:
 
 <Step title="Install the integration" id="clickhouse-install">
 
-Open the [ClickHouse integration](https://vercel.com/marketplace/clickhouse) in the Vercel Marketplace, select **Install**, accept the [terms](https://clickhouse.com/legal/clickhouse-general-terms-and-conditions) and choose a plan.
+Open the [ClickHouse integration](https://vercel.com/marketplace/clickhouse) in the Vercel Marketplace, select **Install**, accept the [terms of service](https://clickhouse.com/legal/agreements/terms-of-service) and choose a plan. The [privacy policy](https://clickhouse.com/legal/privacy-policy) applies to your data.
 
 </Step>
 <Step title="Create a resource" id="clickhouse-create-resource">
@@ -68,10 +71,13 @@ Install the [official JavaScript client](/integrations/language-clients/js/index
 npm install @clickhouse/client
 ```
 
-Use it in a Server Component or a route handler:
+Use it in a Server Component. `connection()` renders the query at request time, not at build time:
 
 ```tsx
+// app/page.tsx
 import { createClient } from '@clickhouse/client';
+import { connection } from 'next/server';
+import { Suspense } from 'react';
 
 const client = createClient({
   url: process.env.CLICKHOUSE_HOST,
@@ -79,15 +85,22 @@ const client = createClient({
   password: process.env.CLICKHOUSE_PASSWORD,
 });
 
-export const dynamic = 'force-dynamic';
-
-export default async function Page() {
+async function Version() {
+  await connection();
   const result = await client.query({
     query: 'SELECT version() AS version',
     format: 'JSONEachRow',
   });
   const rows = await result.json<{ version: string }>();
   return <p>ClickHouse {rows[0].version}</p>;
+}
+
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading…</p>}>
+      <Version />
+    </Suspense>
+  );
 }
 ```
 
@@ -125,6 +138,8 @@ Connect the resource to a Vercel project. Vercel adds these environment variable
 | `PGPASSWORD` | The password |
 | `PGDATABASE` | The database name |
 
+Serverless functions can open many short-lived connections. To pool them, use [PgBouncer](/products/managed-postgres/connection#pgbouncer): copy the connection string with **via PgBouncer** turned on from the console, and use it instead of `DATABASE_URL`.
+
 </Step>
 <Step title="Query from Next.js" id="postgres-nextjs">
 
@@ -135,17 +150,23 @@ npm install pg @vercel/functions
 npm install -D @types/pg
 ```
 
-Use it in a Server Component or a route handler. The injected `DATABASE_URL` has `sslmode=require`, which `pg` treats as `verify-full`, and that fails against the private certificate authority of the database. Setting `uselibpqcompat=true` makes `pg` follow the `libpq` meaning of `sslmode=require`. The connection is encrypted, but the server certificate and hostname aren't verified. For production, use [verified TLS](/products/managed-postgres/connection#verified-tls) with the CA certificate of your instance.
+The database uses its own certificate authority. Download the CA certificate from the database's **Settings** tab in the ClickHouse Cloud console (see [verified TLS](/products/managed-postgres/connection#verified-tls)) and add its contents to the project as the environment variable `PG_CA_CERT`.
+
+Use it in a Server Component. The snippet removes `sslmode` from `DATABASE_URL`, because `pg` 8 ignores the `ssl` option when the connection string has `sslmode`. The connection then verifies the server certificate and hostname against `PG_CA_CERT`.
 
 ```tsx
+// app/page.tsx
 import { attachDatabasePool } from '@vercel/functions';
+import { connection } from 'next/server';
 import { Pool } from 'pg';
+import { Suspense } from 'react';
 
 const url = new URL(process.env.DATABASE_URL!);
-url.searchParams.set('uselibpqcompat', 'true');
+url.searchParams.delete('sslmode');
 
 const pool = new Pool({
   connectionString: url.toString(),
+  ssl: { ca: process.env.PG_CA_CERT },
 });
 
 // An idle client can be disconnected by the server, for example during a failover.
@@ -157,11 +178,18 @@ pool.on('error', (err) => {
 // Closes idle connections before Vercel suspends the function, so they don't leak.
 attachDatabasePool(pool);
 
-export const dynamic = 'force-dynamic';
-
-export default async function Page() {
+async function Version() {
+  await connection();
   const { rows } = await pool.query('SELECT version()');
   return <p>{rows[0].version}</p>;
+}
+
+export default function Page() {
+  return (
+    <Suspense fallback={<p>Loading…</p>}>
+      <Version />
+    </Suspense>
+  );
 }
 ```
 
@@ -193,19 +221,21 @@ The integration offers the Basic, Scale and Enterprise plans. A plan covers the 
 
 Change the plan in Vercel, under the integration's **Installation Settings** > **Update Billing Plan**. The change takes effect in place, without reinstalling.
 
-A downgrade can be refused while the organization uses features of the higher plan. In that case Vercel shows the reason, with a link to the plans page in the ClickHouse Cloud console.
+A downgrade can be refused while the organization uses features of the higher plan. In that case Vercel shows the reason, with the address of the plans page in the ClickHouse Cloud console.
 
 ## Uninstall and reinstall {#uninstall-and-reinstall}
 
-Uninstalling the integration deletes the resources of the installation, so back up the data you need first.
+Deleting a resource or uninstalling the integration permanently deletes the service or database and its data. This can't be undone, so back up the data you need first. Uninstalling deletes every resource of the installation.
 
 After you uninstall, Vercel keeps the installation for up to 24 hours, so ClickHouse can send the final invoice for usage up to that point. Until then, you may not be able to install the integration again.
 
 ## Invoicing {#invoicing}
 
-Vercel invoices you for ClickHouse usage. Besides the monthly invoice, you receive a threshold invoice each time the month's bill, after any credits, reaches another USD 1,000.
+Vercel invoices you for ClickHouse usage. Besides the monthly invoice, ClickHouse can also invoice during the month when usage reaches a payment threshold (USD 1,000 at the time of writing).
 
 One bill period can therefore have more than one invoice. All invoices appear in Vercel. Charges appear in Vercel only once they're invoiced. To see current usage, open the ClickHouse Cloud console.
+
+If an invoice isn't paid, ClickHouse can stop the resources, and Vercel shows them as suspended.
 
 ## Troubleshooting {#troubleshooting}
 
@@ -221,10 +251,12 @@ While the old installation is being deleted, you may not be able to install the 
 
 Check that the resource is connected to the project, and that the variables are enabled for the environment you deploy to. Then redeploy: a deployment only sees variables that existed when it was built.
 
+Without the variables, the ClickHouse client connects to `localhost:8123`, and the Postgres snippet fails with `Invalid URL`.
+
 ### I can't use SAML SSO or invite members {#members-and-sso}
 
 Vercel owns sign-in and members of the organization. Add or remove members in your Vercel team.
 
 ## Support {#support}
 
-Contact [ClickHouse support](https://clickhouse.com/support/program) for service issues, to dispute a charge or to ask for a refund. For account and plan questions about your Vercel installation, start with Vercel.
+Contact [ClickHouse support](https://clickhouse.com/support/program) for service issues and billing questions. For account and plan questions about your Vercel installation, start with Vercel.
