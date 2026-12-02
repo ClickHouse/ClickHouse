@@ -26,7 +26,8 @@ namespace MySQLReplication
   */
 void convertBinaryJSONToText(std::string_view data, WriteBuffer & out, bool whole_doubles_with_fraction);
 
-/// Writes a floating point number as MySQL does in the result of a query.
+/// Writes a floating point number of a `JSON` value as MySQL does in the result of a query.
+/// The number must be finite.
 void writeDoubleAsMySQL(Float64 value, WriteBuffer & out);
 
 /// The value of a `DECIMAL` in the binary form of MySQL as text. Returns the number of bytes which the value takes.

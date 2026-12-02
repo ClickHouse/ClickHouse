@@ -416,7 +416,9 @@ void writeValue(JSONType type, Fragment fragment, WriteBuffer & out, size_t dept
 
 void convertBinaryJSONToText(std::string_view data, WriteBuffer & out, bool whole_doubles_with_fraction)
 {
-    /// An empty value is the `null` of JSON.
+    /// An empty value is the `null` of JSON, and it is not a damaged one. MySQL stores an empty string in a `JSON` column
+    /// which is not nullable when it is given `NULL` in a mode which is not strict (`INSERT IGNORE`), shows it as `null`,
+    /// and writes it to the binary log as a value of zero bytes (the row event of MySQL 8.0 has the length 0 there).
     if (data.empty())
     {
         writeString("null", out);
@@ -429,12 +431,9 @@ void convertBinaryJSONToText(std::string_view data, WriteBuffer & out, bool whol
 
 void writeDoubleAsMySQL(Float64 value, WriteBuffer & out)
 {
-    /// MySQL does not have infinities and NaN in the values, but it must not be a reason to fail.
+    /// JSON does not have infinities and NaN, and MySQL does not write them: such bytes are a damaged value.
     if (!std::isfinite(value))
-    {
-        out.write('0');
-        return;
-    }
+        throwInvalid("a number which is not finite");
 
     /// The shortest sequence of digits which is read back as the same number.
     char digits[32];

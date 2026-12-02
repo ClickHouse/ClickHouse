@@ -165,6 +165,28 @@ TEST(MySQLBinaryJSON, DamagedTemporal)
     EXPECT_EQ(out.str(), "\"-00:00:00.000000\"");
 }
 
+TEST(MySQLBinaryJSON, EmptyAndNotFinite)
+{
+    auto convert = [](std::string_view data)
+    {
+        WriteBufferFromOwnString out;
+        convertBinaryJSONToText(data, out, true);
+        return out.str();
+    };
+
+    /// MySQL writes a value of zero bytes for a `JSON` column which is not nullable and was given `NULL`
+    /// in a mode which is not strict, and shows it as `null`.
+    EXPECT_EQ(convert(""), "null");
+    /// The literal `null`.
+    EXPECT_EQ(convert(std::string_view("\x04\x00", 2)), "null");
+
+    /// A number: 1.5, and the ones which JSON does not have.
+    EXPECT_EQ(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf8\x3f", 9)), "1.5");
+    EXPECT_THROW(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf8\x7f", 9)), Exception);
+    EXPECT_THROW(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf0\x7f", 9)), Exception);
+    EXPECT_THROW(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf0\xff", 9)), Exception);
+}
+
 TEST(MySQLBinaryDecimal, Groups)
 {
     auto read = [](std::initializer_list<UInt8> bytes, UInt32 precision, UInt32 scale)
