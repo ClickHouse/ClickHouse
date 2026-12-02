@@ -30,6 +30,10 @@ tx	1085	217	230	0
 5000000
 5000000
 1	1	0	0	1	1	0
+0
+0
+05873_keys_JSONExtractInt	1
+05873_keys_JSONHas	1
 -- session_timezone
 1	1	1	1	1	1	1	1	1	1
 1

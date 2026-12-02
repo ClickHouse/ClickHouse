@@ -415,6 +415,18 @@ SELECT JSONHas(j, 'o'), JSONHas(j, 'o', 'pad'), JSONHas(j, 'o', 'zz'), JSONHas(j
 FROM tms SETTINGS max_memory_usage = '20M';
 "
 
+# 500 constant keys of 200 characters: the peak memory of a call does not grow with the square of their total length.
+KEY="'$(printf 'a%.0s' {1..200})'"
+KEYS="$(printf "$KEY, %.0s" {1..499})$KEY"
+for f in JSONHas JSONExtractInt; do
+    $CLICKHOUSE_CLIENT --log_comment "05873_keys_$f" <<< "SELECT $f(j, $KEYS) FROM (SELECT materialize('{}'::JSON) AS j) SETTINGS log_queries = 1"
+done
+$CLICKHOUSE_CLIENT -q "
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, memory_usage < 20000000 FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment LIKE '05873_keys_%' AND type = 'QueryFinish' ORDER BY log_comment;
+"
+
 # A typed, a dynamic and a shared data path with the same `DateTime`, written in one session time zone and read in another:
 # the text is in the server time zone, the date time read back is the stored one, and the index agrees with a full scan.
 $CLICKHOUSE_CLIENT -q "
