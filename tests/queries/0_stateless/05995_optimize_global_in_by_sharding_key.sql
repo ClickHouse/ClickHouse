@@ -46,6 +46,10 @@ DROP TABLE IF EXISTS l_local_cast_05995;
 DROP TABLE IF EXISTS r_local_cast_05995;
 DROP TABLE IF EXISTS l_dist_cast_05995;
 DROP TABLE IF EXISTS r_dist_cast_05995;
+DROP TABLE IF EXISTS l_local_float_05995;
+DROP TABLE IF EXISTS r_local_float_05995;
+DROP TABLE IF EXISTS l_dist_float_05995;
+DROP TABLE IF EXISTS r_dist_float_05995;
 DROP TABLE IF EXISTS l_local_cast_loc_05995;
 DROP TABLE IF EXISTS r_local_cast_loc_05995;
 DROP TABLE IF EXISTS shard_1.l_local_cast_loc_05995;
@@ -130,9 +134,8 @@ CREATE TABLE r_dist_skip_05995 AS r_local_05995
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_05995, rk)
 SETTINGS skip_unavailable_shards = 1;
 
--- Physical String -> declared UInt64 conversion on right key column:
--- `__castColumn` matches `castColumn` (throws CANNOT_PARSE_INPUT_ASSERTION_FAILED / CANNOT_PARSE_TEXT),
--- independent of session cast settings.
+-- Physical UInt16 -> declared UInt8 conversion on right key column:
+-- `__castColumn` wraps 256, 257, 258 to 0, 1, 2, matching the original GLOBAL IN path.
 CREATE TABLE l_local_cast_05995 (k UInt64) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE r_local_cast_05995 (rk UInt16) ENGINE = MergeTree ORDER BY rk;
 INSERT INTO l_local_cast_05995 SELECT number FROM numbers(50);
@@ -141,6 +144,19 @@ CREATE TABLE l_dist_cast_05995 (k UInt8)
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_cast_05995, k);
 CREATE TABLE r_dist_cast_05995 (rk UInt8)
 ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_cast_05995, rk);
+
+-- Context-independent conversion semantics: physical DateTime64(3) -> declared String under
+-- `date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1`.
+-- Remote `castColumn` ignores session format settings (producing '2020-01-01 00:00:00.100'),
+-- whereas session-dependent `_CAST` would cut trailing zeros ('2020-01-01 00:00:00.1').
+CREATE TABLE l_local_float_05995 (s String) ENGINE = MergeTree ORDER BY s;
+CREATE TABLE r_local_float_05995 (rs DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY rs;
+INSERT INTO l_local_float_05995 VALUES ('2020-01-01 00:00:00.100'), ('2020-01-01 00:00:00.1');
+INSERT INTO r_local_float_05995 VALUES ('2020-01-01 00:00:00.100');
+CREATE TABLE l_dist_float_05995 (s String)
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), l_local_float_05995, cityHash64(s));
+CREATE TABLE r_dist_float_05995 (rs String)
+ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), r_local_float_05995, cityHash64(rs));
 
 -- Local shard with prefer_localhost_replica = 1: skip localization.
 CREATE DATABASE IF NOT EXISTS shard_1;
@@ -200,11 +216,22 @@ FROM l_dist_direct_05995
 WHERE k GLOBAL IN r_dist_1col_05995
 SETTINGS optimize_global_in_by_sharding_key = 1, max_rows_to_transfer = 10;
 
--- WHERE + transform_null_in = 1
+-- WHERE + transform_null_in = 1 (`globalNullIn` and `globalNotNullIn`)
 SELECT count(), sum(lv)
 FROM l_dist_direct_05995
 WHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
 SETTINGS optimize_global_in_by_sharding_key = 1, transform_null_in = 1, max_rows_to_transfer = 10;
+
+SELECT count(), sum(lv)
+FROM l_dist_direct_05995
+WHERE k GLOBAL NOT IN (SELECT rk FROM r_dist_direct_05995)
+SETTINGS optimize_global_in_by_sharding_key = 1, transform_null_in = 1, max_rows_to_transfer = 10;
+
+-- Table aliases on both sides
+SELECT count(), sum(l.lv)
+FROM l_dist_direct_05995 AS l
+WHERE l.k GLOBAL IN (SELECT r.rk FROM r_dist_direct_05995 AS r)
+SETTINGS optimize_global_in_by_sharding_key = 1, max_rows_to_transfer = 10;
 
 -- Compound WHERE with AND
 SELECT count(), sum(lv)
@@ -317,15 +344,41 @@ SETTINGS optimize_global_in_by_sharding_key = 1, max_rows_to_transfer = 10; -- {
 
 SELECT 'key_declared_type_conversion_preserved';
 -- Physical rk is UInt16(256, 257, 258), declared UInt8 -> wraps to 0, 1, 2 (matching k = 0, 1, 2 on each shard = 6 rows).
+-- Disable `enable_add_distinct_to_in_subqueries` here because `optimize_skip_unused_shards = 1` +
+-- `enable_add_distinct_to_in_subqueries = 1` rejects lossy `UInt16 -> UInt8` DISTINCT at `Complete` stage.
 SELECT count()
 FROM l_dist_cast_05995
 WHERE k GLOBAL IN (SELECT rk FROM r_dist_cast_05995)
-SETTINGS optimize_global_in_by_sharding_key = 0;
+SETTINGS optimize_global_in_by_sharding_key = 0, enable_add_distinct_to_in_subqueries = 0;
 
 SELECT count()
 FROM l_dist_cast_05995
 WHERE k GLOBAL IN (SELECT rk FROM r_dist_cast_05995)
-SETTINGS optimize_global_in_by_sharding_key = 1, max_rows_to_transfer = 1;
+SETTINGS optimize_global_in_by_sharding_key = 1, enable_add_distinct_to_in_subqueries = 0, max_rows_to_transfer = 1;
+
+-- When `enable_add_distinct_to_in_subqueries = 1` + `optimize_skip_unused_shards = 1` + `optimize_distributed_group_by_sharding_key = 1`,
+-- both optimize = 0 and optimize = 1 agree on throwing INCOMPATIBLE_COLUMNS for lossy UInt16 -> UInt8 DISTINCT.
+SELECT count()
+FROM l_dist_cast_05995
+WHERE k GLOBAL IN (SELECT rk FROM r_dist_cast_05995)
+SETTINGS optimize_global_in_by_sharding_key = 0, enable_add_distinct_to_in_subqueries = 1, optimize_skip_unused_shards = 1, optimize_distributed_group_by_sharding_key = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+
+SELECT count()
+FROM l_dist_cast_05995
+WHERE k GLOBAL IN (SELECT rk FROM r_dist_cast_05995)
+SETTINGS optimize_global_in_by_sharding_key = 1, enable_add_distinct_to_in_subqueries = 1, optimize_skip_unused_shards = 1, optimize_distributed_group_by_sharding_key = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+
+SELECT 'context_independent_cast_column_preserved';
+-- Must match '2020-01-01 00:00:00.100' (not '.1') even when date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1.
+SELECT DISTINCT s
+FROM l_dist_float_05995
+WHERE s GLOBAL IN (SELECT rs FROM r_dist_float_05995)
+SETTINGS optimize_global_in_by_sharding_key = 0, enable_add_distinct_to_in_subqueries = 0, optimize_distributed_group_by_sharding_key = 0, date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1;
+
+SELECT DISTINCT s
+FROM l_dist_float_05995
+WHERE s GLOBAL IN (SELECT rs FROM r_dist_float_05995)
+SETTINGS optimize_global_in_by_sharding_key = 1, enable_add_distinct_to_in_subqueries = 0, optimize_distributed_group_by_sharding_key = 0, date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1, max_rows_to_transfer = 0;
 
 SELECT 'empty_remote_db_resolves_on_shard';
 -- Must read `default.r_local_empty_db_05995` (3 keys per shard = 6), NOT the decoy in currentDatabase() (30 keys per shard = 60).
@@ -409,6 +462,10 @@ DROP TABLE l_dist_cast_05995;
 DROP TABLE r_dist_cast_05995;
 DROP TABLE l_local_cast_05995;
 DROP TABLE r_local_cast_05995;
+DROP TABLE l_dist_float_05995;
+DROP TABLE r_dist_float_05995;
+DROP TABLE l_local_float_05995;
+DROP TABLE r_local_float_05995;
 DROP TABLE l_dist_cast_loc_05995;
 DROP TABLE r_dist_cast_loc_05995;
 DROP TABLE l_local_cast_loc_05995;

@@ -182,6 +182,7 @@ namespace Setting
     extern const SettingsUInt64 distributed_group_by_no_merge;
     extern const SettingsBool distributed_foreground_insert;
     extern const SettingsUInt64 distributed_push_down_limit;
+    extern const SettingsBool enable_add_distinct_to_in_subqueries;
     extern const SettingsBool extremes;
     extern const SettingsBool fallback_to_stale_replicas_for_distributed_queries;
     extern const SettingsUInt64 force_optimize_skip_unused_shards;
@@ -1124,8 +1125,9 @@ public:
         if (!left_key || left_key->hasExpression() || left_key->getColumnSourceOrNull().get() != replaced_left_table)
             return;
 
-        const auto * left_description = source_table.getStorageSnapshot()->metadata->getColumns().tryGet(left_key->getColumnName());
-        if (!left_description || left_description->default_desc.expression)
+        const auto & left_declared_columns = source_table.getStorageSnapshot()->metadata->getColumns();
+        const auto * left_description = left_declared_columns.tryGet(left_key->getColumnName());
+        if (!left_description || left_description->default_desc.expression || !left_declared_columns.hasPhysical(left_key->getColumnName()))
             return;
 
         const TableNode * right_table = nullptr;
@@ -1201,6 +1203,34 @@ public:
                 {left_key->getColumnName(), left_key->getColumnType()},
                 right_key))
             return;
+
+        /// Check `checkRemoteTableConversionPreservesOrder` compatibility when the original `GLOBAL IN`
+        /// path would add `DISTINCT` to the right subquery (`enable_add_distinct_to_in_subqueries` or
+        /// explicit `DISTINCT`) and run `getOptimizedQueryProcessingStageAnalyzer` at `Complete` stage:
+        /// skip localization if the right table's shard column conversion does not preserve order/distinctness
+        /// so `optimize_global_in_by_sharding_key = 0` and `1` agree on whether `INCOMPATIBLE_COLUMNS` is thrown.
+        const bool right_has_distinct = (right_query && right_query->isDistinct())
+            || settings[Setting::enable_add_distinct_to_in_subqueries];
+        if (right_has_distinct && cluster->getLocalShardCount() > 0)
+        {
+            const bool right_stage_is_complete = settings[Setting::distributed_group_by_no_merge] != 0
+                || (settings[Setting::optimize_skip_unused_shards] && settings[Setting::optimize_distributed_group_by_sharding_key]);
+            if (right_stage_is_complete)
+            {
+                const String & right_remote_db = right_storage->getRemoteDatabaseName().empty()
+                    ? context->getCurrentDatabase()
+                    : right_storage->getRemoteDatabaseName();
+                if (auto right_local = DatabaseCatalog::instance().tryGetTable({right_remote_db, right_storage->getRemoteTableName()}, context))
+                {
+                    const auto remote_meta = right_local->getInMemoryMetadataPtr(context, false);
+                    if (auto remote_col = remote_meta->getColumns().tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, right_key.name))
+                    {
+                        if (!conversionPreservesOrder(*remote_col->type, *right_key.type))
+                            return;
+                    }
+                }
+            }
+        }
 
         /// Keep the raw remote StorageID (empty database resolves on the receiving shard, just like the left table).
         auto column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
