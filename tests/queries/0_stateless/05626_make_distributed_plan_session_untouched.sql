@@ -8,6 +8,10 @@
 
 SET compile_expressions = 1;
 
+-- A trivial `INSERT ... SELECT` runs its `SELECT` with `max_threads` set to the number of insert threads,
+-- which follows the load of the server, so the two snapshots could read different values.
+SET optimize_trivial_insert_select = 0;
+
 CREATE TEMPORARY TABLE settings_before AS SELECT name, value, changed FROM system.settings;
 
 SET distributed_plan_workers_num = 3;
