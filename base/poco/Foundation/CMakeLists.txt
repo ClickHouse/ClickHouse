@@ -53,7 +53,6 @@ set (SRCS
     src/DateTimeParser.cpp
     src/Debugger.cpp
     src/DeflatingStream.cpp
-    src/DigestEngine.cpp
     src/DirectoryIterator.cpp
     src/DirectoryIteratorStrategy.cpp
     src/Environment.cpp
@@ -115,7 +114,6 @@ set (SRCS
     src/Runnable.cpp
     src/RWLock.cpp
     src/Semaphore.cpp
-    src/SHA1Engine.cpp
     src/SharedLibrary.cpp
     src/SharedMemory.cpp
     src/SignalHandler.cpp
