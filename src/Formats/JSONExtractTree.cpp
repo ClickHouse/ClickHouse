@@ -69,6 +69,10 @@
 
 #include <bit>
 #include <limits>
+#include <Common/ListWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -1348,7 +1352,8 @@ template <typename JSONParser, typename Type>
 class EnumNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    explicit EnumNode(const std::vector<std::pair<String, Type>> & name_value_pairs_, Type default_value_) : name_value_pairs(name_value_pairs_), default_value(default_value_)
+    explicit EnumNode(const typename EnumValues<Type>::Values & name_value_pairs_, Type default_value_)
+        : name_value_pairs(name_value_pairs_.begin(), name_value_pairs_.end()), default_value(default_value_)
     {
         for (const auto & name_value_pair : name_value_pairs)
         {
@@ -1419,9 +1424,9 @@ public:
     }
 
 private:
-    std::vector<std::pair<String, Type>> name_value_pairs;
-    std::unordered_map<std::string_view, Type> name_to_value_map;
-    std::unordered_set<Type> only_values;
+    VectorWithMemoryTracking<std::pair<String, Type>> name_value_pairs;
+    UnorderedMapWithMemoryTracking<std::string_view, Type> name_to_value_map;
+    UnorderedSetWithMemoryTracking<Type> only_values;
     Type default_value;
 };
 
@@ -1651,10 +1656,10 @@ class TupleNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
     TupleNode(
-        std::vector<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> nested_,
-        const std::vector<String> & explicit_names_,
+        VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> nested_,
+        const Strings & explicit_names_,
         const DataTypePtr & type)
-        : nested(std::move(nested_)), explicit_names(explicit_names_), type_for_default(getTypeForDefault(type))
+        : nested(std::move(nested_)), explicit_names(explicit_names_.begin(), explicit_names_.end()), type_for_default(getTypeForDefault(type))
     {
         for (size_t i = 0; i != explicit_names.size(); ++i)
             name_to_index_map.emplace(explicit_names[i], i);
@@ -1840,9 +1845,9 @@ public:
     }
 
 private:
-    std::vector<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> nested;
-    std::vector<String> explicit_names;
-    std::unordered_map<std::string_view, size_t> name_to_index_map;
+    VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> nested;
+    VectorWithMemoryTracking<String> explicit_names;
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> name_to_index_map;
     DataTypePtr type_for_default;
     DataTypes element_types_for_default;
 };
@@ -1921,7 +1926,7 @@ template <typename JSONParser>
 class VariantNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    VariantNode(std::vector<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes_, std::vector<size_t> order_)
+    VariantNode(VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes_, VectorWithMemoryTracking<size_t> order_)
         : variant_nodes(std::move(variant_nodes_)), order(std::move(order_))
     {
     }
@@ -1989,10 +1994,10 @@ public:
     }
 
 private:
-    std::vector<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes;
+    VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes;
     /// Order in which we should try variants nodes.
     /// For example, String should be always the last one.
-    std::vector<size_t> order;
+    VectorWithMemoryTracking<size_t> order;
 };
 
 
@@ -2365,9 +2370,9 @@ private:
     }
 
     /// Avoid building JSONExtractTreeNode for the same data types on each row by using cache.
-    mutable std::unordered_map<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> json_extract_nodes_cache;
+    mutable UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> json_extract_nodes_cache;
     /// Avoid calling getVariantsDeserializeTextOrder for the same data types on each row by using cache.
-    mutable std::unordered_map<String, std::vector<size_t>> variants_order_cache;
+    mutable UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<size_t>> variants_order_cache;
 };
 
 template <typename JSONParser>
@@ -2376,13 +2381,13 @@ class ObjectJSONNode : public JSONExtractTreeNode<JSONParser>
 public:
     ObjectJSONNode(
         const DataTypeObject::TypedPathsMap & typed_paths_types_,
-        std::unordered_map<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes_,
-        const std::unordered_set<String> & paths_to_skip_,
-        const std::vector<String> & path_regexps_to_skip_,
+        UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes_,
+        const std::unordered_set<String> & paths_to_skip_, /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `DataTypeObject::getPathsToSkip`.
+        const Strings & path_regexps_to_skip_,
         const DataTypePtr & type_of_nested_objects)
         : typed_paths_types(typed_paths_types_)
         , typed_path_nodes(std::move(typed_path_nodes_))
-        , paths_to_skip(paths_to_skip_)
+        , paths_to_skip(paths_to_skip_.begin(), paths_to_skip_.end())
         , dynamic_node(std::make_unique<DynamicNode<JSONParser>>(type_of_nested_objects))
     {
         sorted_paths_to_skip.assign(paths_to_skip.begin(), paths_to_skip.end());
@@ -2430,7 +2435,7 @@ public:
         /// Paths in shared data should be sorted, so we cannot insert paths there during traverse.
         /// Instead we collect all paths and values that should go to shared data, sort them and insert later.
         /// It's not optimal, but it's a price we pay for faster reading of subcolumns.
-        std::vector<std::pair<String, typename JSONParser::Element>> paths_and_values_for_shared_data;
+        VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> paths_and_values_for_shared_data;
         /// One reused buffer accumulates the current path as the traversal descends and pops as it returns.
         String current_path;
         if (!traverseAndInsert(column_object, element, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, prev_size, error, true, 1))
@@ -2520,7 +2525,7 @@ private:
         String & current_path,
         const JSONExtractInsertSettings & insert_settings,
         const FormatSettings & format_settings,
-        std::vector<std::pair<String, typename JSONParser::Element>> & paths_and_values_for_shared_data,
+        VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> & paths_and_values_for_shared_data,
         size_t current_size,
         String & error,
         bool is_root,
@@ -2564,7 +2569,7 @@ private:
             ///  - throw errors immediately for invalid duplicates (before any data is inserted),
             ///  - handle both orderings of literal+object duplicates in the main loop
             ///    (e.g. {"a":42,"a":{"b":42}} and {"a":{"b":42},"a":42} are both valid).
-            std::unordered_map<std::string_view, KeyTypes> key_element_types;
+            UnorderedMapWithMemoryTracking<std::string_view, KeyTypes> key_element_types;
             for (auto [key, value] : element.getObject())
             {
                 auto value_element_type = getJSONElementType(value);
@@ -2980,7 +2985,7 @@ private:
 
         /// The type is written before the values, so all elements are checked first. Values parsed from strings
         /// (all elements have the first element's kind, so it decides) are kept to be written without parsing again.
-        std::vector<InferredScalar> parsed_scalars;
+        VectorWithMemoryTracking<InferredScalar> parsed_scalars;
         InferredScalar scalar;
         bool is_first = true;
         bool is_parsed_from_string = false;
@@ -3034,11 +3039,11 @@ private:
     }
 
     DataTypeObject::TypedPathsMap typed_paths_types;
-    std::unordered_map<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
+    UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
     bool all_typed_paths_have_trivial_defaults = true;
-    std::unordered_set<String> paths_to_skip;
-    std::vector<String> sorted_paths_to_skip;
-    std::list<re2::RE2> path_regexps_to_skip;
+    UnorderedSetWithMemoryTracking<String> paths_to_skip;
+    VectorWithMemoryTracking<String> sorted_paths_to_skip;
+    ListWithMemoryTracking<re2::RE2> path_regexps_to_skip;
     std::unique_ptr<DynamicNode<JSONParser>> dynamic_node;
 
     /// Reused per-inferred-type machinery for serializing non-scalar values into shared data.
@@ -3049,7 +3054,7 @@ private:
         MutableColumnPtr column;
         SerializationPtr serialization;
     };
-    mutable std::unordered_map<String, SharedDataValueBuilder> shared_data_value_builders;
+    mutable UnorderedMapWithMemoryTracking<String, SharedDataValueBuilder> shared_data_value_builders;
     static constexpr size_t MAX_SHARED_DATA_VALUE_BUILDERS = 256;
 
     const DateLUTImpl & time_zone_for_schema_inference = DateLUT::instance();
@@ -3237,7 +3242,7 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
         {
             const auto & tuple = assert_cast<const DataTypeTuple &>(*type);
             const auto & tuple_elements = tuple.getElements();
-            std::vector<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> elements;
+            VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> elements;
             elements.reserve(tuple_elements.size());
             for (const auto & tuple_element : tuple_elements)
                 elements.emplace_back(buildJSONExtractTree<JSONParser>(tuple_element, source_for_exception_message));
@@ -3261,7 +3266,7 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
         {
             const auto & variant_type = assert_cast<const DataTypeVariant &>(*type);
             const auto & variants = variant_type.getVariants();
-            std::vector<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes;
+            VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes;
             variant_nodes.reserve(variants.size());
             for (const auto & variant : variants)
                 variant_nodes.push_back(buildJSONExtractTree<JSONParser>(variant, source_for_exception_message));
@@ -3273,7 +3278,7 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
         {
             const auto & object_type = assert_cast<const DataTypeObject &>(*type);
             const auto & typed_paths = object_type.getTypedPaths();
-            std::unordered_map<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
+            UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
             typed_path_nodes.reserve(typed_paths.size());
             for (const auto & [path, path_type] : typed_paths)
                 typed_path_nodes[path] = buildJSONExtractTree<JSONParser>(path_type, source_for_exception_message);
