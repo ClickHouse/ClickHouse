@@ -69,7 +69,6 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
                 {
                     source_step_with_filter->setLimit(*rows_to_read);
 
-                    /// A vertical FINAL merge emits the rows of a chunk before the chunk ends only when the LIMIT can close its input.
                     if (!limit_step->alwaysReadTillEnd())
                         if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(source_step_with_filter))
                             read_from_merge_tree->setLimitCanStopReading();
