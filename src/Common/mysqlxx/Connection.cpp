@@ -195,6 +195,12 @@ void Connection::connect(const char* db,
     if (mysql_options(driver.get(), MYSQL_OPT_RECONNECT, reinterpret_cast<const char *>(&opt_reconnect)))
         throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
 
+    /// Generated queries escape string literals with backslashes, so `NO_BACKSLASH_ESCAPES` must be off: with it, a quote
+    /// escaped as `\'` ends the literal. The library runs this command on every connect, including automatic reconnects.
+    if (mysql_options(driver.get(), MYSQL_INIT_COMMAND,
+            "SET sql_mode = TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @@sql_mode, ','), ',NO_BACKSLASH_ESCAPES,', ','))"))
+        throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
+
     /// Enable classic MySQL protocol compression if requested.
     if (enable_compression && mysql_options(driver.get(), MYSQL_OPT_COMPRESS, nullptr))
         throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
@@ -202,6 +208,15 @@ void Connection::connect(const char* db,
     /// Specifies particular ssl key and certificate if it needs
     if (mysql_ssl_set(driver.get(), ifNotEmpty(ssl_key), ifNotEmpty(ssl_cert), ifNotEmpty(ssl_ca), nullptr, nullptr))
         throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
+
+    /// With a CA the server certificate is verified anyway. This also makes the library refuse a server that does not
+    /// offer TLS before it sends the credentials, instead of going on without TLS.
+    if (ifNotEmpty(ssl_ca))
+    {
+        my_bool verify_server_cert = 1;
+        if (mysql_options(driver.get(), MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify_server_cert))
+            throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
+    }
 
     /// mariadb-connector-c hands this to OpenSSL when the private key is encrypted
     /// (`BEGIN ENCRYPTED PRIVATE KEY`). Without it the client library cannot load such a key.
