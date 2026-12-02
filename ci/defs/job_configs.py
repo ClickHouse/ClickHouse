@@ -356,6 +356,8 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/promql_compliance_job.py",
             "./ci/jobs/scripts/job_hooks/promql_compliance_comment_hook.py",
             "./tests/integration/",
+            # The gRPC tests import these through symlinks.
+            "./utils/grpc-client/pb2",
             "./ci/docker/integration",
             "./ci/jobs/scripts/docker_in_docker.sh",
             "./ci/jobs/scripts/prefetch-integration-test-images",
@@ -1571,6 +1573,8 @@ class JobConfigs:
                 # upgrade_runner.sh symlinks and runs both of these
                 "./ci/tools/get_previous_release_tag.py",
                 "./ci/tools/download_release_packages.py",
+                # ... and both download through this one
+                "./ci/tools/build_download_helper.py",
             ]
         ),
         timeout=3600 * 2,
@@ -2715,14 +2719,16 @@ class JobConfigs:
     build_profile_diff_job = Job.Config(
         name=JobNames.BUILD_PROFILE_DIFF,
         runs_on=RunnerLabels.ARM_SMALL,
-        # stateless-test rather than test-base: the job reads the CI logs
-        # cluster credentials from AWS SSM, and stateless-test is the test
-        # image that ships the aws CLI.
         run_in_docker="clickhouse/stateless-test",
         requires=["Build (arm_release)"],
         command="python3 ./ci/jobs/build_profile_diff_job.py",
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         digest_config=Job.CacheDigestConfig(
-            include_paths=["./ci/jobs/build_profile_diff_job.py"],
+            include_paths=[
+                "./ci/jobs/build_profile_diff_job.py",
+                "./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py",
+                "./ci/jobs/scripts/log_export.py",
+            ],
         ),
         timeout=1800,
         enable_gh_auth=True,
