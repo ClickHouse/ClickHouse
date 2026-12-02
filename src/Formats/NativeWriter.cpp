@@ -13,6 +13,7 @@
 #include <Formats/FormatSettings.h>
 
 #include <Common/typeid_cast.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnReplicated.h>
 #include <DataTypes/DataTypeArray.h>
@@ -123,7 +124,7 @@ std::optional<String> renderTypeNameWithLiveVersions(
         /// Keep the per-element results optional until a sibling is known to have changed: materializing
         /// the fallback `getName()` eagerly would pay a recursive string build for every element of every
         /// unchanged type, since `value_or`'s argument is evaluated even when the optional is engaged.
-        std::vector<std::optional<String>> rendered(elements.size());
+        VectorWithMemoryTracking<std::optional<String>> rendered(elements.size());
         bool changed = false;
         for (size_t i = 0; i < elements.size(); ++i)
         {
@@ -219,7 +220,7 @@ std::optional<String> renderTypeNameWithLiveVersions(
             return {};
 
         /// Optional until a sibling changed, for the same reason as in the `Nested` branch above.
-        std::vector<std::optional<String>> rendered(elements.size());
+        VectorWithMemoryTracking<std::optional<String>> rendered(elements.size());
         bool changed = false;
         for (size_t i = 0; i < elements.size(); ++i)
         {
