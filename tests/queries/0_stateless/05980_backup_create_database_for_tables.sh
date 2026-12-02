@@ -41,12 +41,20 @@ ${CLICKHOUSE_CLIENT} -m --query "
 drop user if exists ${user};
 create user ${user};
 grant backup on ${db}.kept to ${user};
+grant cluster on *.* to ${user};
 grant write on DISK to ${user};
 "
 
+# The check runs on both the local and the ON CLUSTER entrypoints (the latter checks on the
+# initiator before dispatching, since workers run with full access).
 echo "table grant + setting: rejected"
 ${CLICKHOUSE_CLIENT} --user "${user}" --query "
 backup table ${db}.kept to $(backup denied) settings backup_create_database_for_tables = 1;
+" 2>&1 | grep -m1 -o "ACCESS_DENIED"
+
+echo "table grant + setting on cluster: rejected"
+${CLICKHOUSE_CLIENT} --user "${user}" --query "
+backup table ${db}.kept on cluster test_shard_localhost to $(backup denied_cluster) settings backup_create_database_for_tables = 1;
 " 2>&1 | grep -m1 -o "ACCESS_DENIED"
 
 echo "table grant, no setting: allowed"
@@ -59,6 +67,11 @@ ${CLICKHOUSE_CLIENT} --query "grant backup on ${db}.* to ${user}"
 ${CLICKHOUSE_CLIENT} --user "${user}" --query "
 backup table ${db}.kept to $(backup allowed) settings backup_create_database_for_tables = 1;
 " | grep -o "BACKUP_CREATED"
+
+echo "database grant + setting on cluster: allowed"
+${CLICKHOUSE_CLIENT} --user "${user}" --query "
+backup table ${db}.kept on cluster test_shard_localhost to $(backup allowed_cluster) settings backup_create_database_for_tables = 1;
+" | grep -m1 -o "BACKUP_CREATED"
 
 ${CLICKHOUSE_CLIENT} -m --query "
 drop user ${user};

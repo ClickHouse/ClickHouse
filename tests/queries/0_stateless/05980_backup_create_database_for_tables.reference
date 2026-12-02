@@ -5,7 +5,11 @@ carried by backup
 kept
 table grant + setting: rejected
 ACCESS_DENIED
+table grant + setting on cluster: rejected
+ACCESS_DENIED
 table grant, no setting: allowed
 BACKUP_CREATED
 database grant + setting: allowed
+BACKUP_CREATED
+database grant + setting on cluster: allowed
 BACKUP_CREATED
