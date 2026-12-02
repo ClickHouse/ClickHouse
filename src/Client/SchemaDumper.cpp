@@ -526,6 +526,8 @@ struct NamedObjects
     std::vector<NameMatcher> merge_databases;
     /// The plain sharding keys of a `Distributed` engine, which the server lists as tables.
     std::set<String> sharding_keys;
+    /// The identifier arguments of the table functions and engines it calls, which can name a named collection.
+    std::set<String> call_identifiers;
 };
 
 /// Collects what the stored CREATE of an object in `database` names, where `overlay_sources` gives the dumped sources of
@@ -702,6 +704,9 @@ private:
         if (function.arguments)
             forEachNode(*function.arguments, [&](const IAST & node) { addStructure(node); });
         ASTs arguments = function.arguments ? function.arguments->children : ASTs{};
+        for (const auto & argument : arguments)
+            if (const auto * identifier = argument->as<ASTIdentifier>())
+                result.call_identifiers.insert(identifier->name());
         if (equalsCaseInsensitive(function.name, "merge"))
         {
             if (arguments.size() == 1 || arguments.size() == 2)
@@ -1463,6 +1468,7 @@ void dumpDatabaseSchema(
     std::map<QualifiedName, std::set<QualifiedName>> unseen_references;
     std::map<QualifiedName, std::set<String>> outside_merge_databases;
     std::map<QualifiedName, std::set<String>> function_calls;
+    std::map<QualifiedName, std::set<String>> call_identifiers;
     for (const auto & object : objects)
     {
         NamedObjects named = NameCollector(object.database, emitted, overlay_sources, inner_owner).collect(object.create());
@@ -1494,6 +1500,7 @@ void dumpDatabaseSchema(
             if (dumped.contains(name.first))
                 names.insert(name);
         function_calls[object.key()] = std::move(named.calls);
+        call_identifiers[object.key()] = std::move(named.call_identifiers);
 
         const QualifiedName self = owner_of(object.key());
         for (const auto & matches : named.merge_databases)
@@ -1631,10 +1638,18 @@ void dumpDatabaseSchema(
                 err << "Warning: database " << backQuoteIfNeed(db) << " uses named collection " << backQuoteIfNeed(collection)
                     << ", which the dump does not create; create it before replaying.\n";
         for (const auto & object : objects)
-            if (object.emit)
-                for (const auto & collection : namedCollectionUses(object.create(), *collections))
-                    err << "Warning: " << fullName(object.key()) << " uses named collection " << backQuoteIfNeed(collection)
-                        << ", which the dump does not create; create it before replaying.\n";
+        {
+            if (!object.emit)
+                continue;
+            /// Also the calls in the strings that the server parses later, such as a dictionary source's query.
+            auto uses = namedCollectionUses(object.create(), *collections);
+            for (const auto & name : call_identifiers.at(object.key()))
+                if (collections->contains(name))
+                    uses.insert(name);
+            for (const auto & collection : uses)
+                err << "Warning: " << fullName(object.key()) << " uses named collection " << backQuoteIfNeed(collection)
+                    << ", which the dump does not create; create it before replaying.\n";
+        }
     }
 
     for (const auto & object : objects)

@@ -5,6 +5,8 @@ Warning: d_a.dangling references d_a.missing, which this session cannot see or w
 Warning: d_a.dangling_with references d_a.missing, which this session cannot see or which does not exist.
 Warning: d_a.dict uses named collection d_nc, which the dump does not create; create it before replaying.
 Warning: d_a.eng uses named collection d_nc, which the dump does not create; create it before replaying.
+Warning: d_a.query_nc uses named collection d_rnc, which the dump does not create; create it before replaying.
+Warning: d_a.settings_nc uses named collection d_rnc, which the dump does not create; create it before replaying.
 Warning: d_a.tf uses named collection d_nc, which the dump does not create; create it before replaying.
 Warning: d_a.definer runs as definer user d_user, which the dump does not create; create it before replaying.
 Warning: d_a.udf_dict calls user-defined function d_udf, which the dump does not create; create it before replaying.

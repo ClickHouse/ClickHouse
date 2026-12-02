@@ -10,7 +10,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/04836_client_dump_schema.lib
 exec < /dev/null
 
-collection="CREATE NAMED COLLECTION ${D}_nc AS url = 'http://localhost:11111/test/x.csv'"
+collection="CREATE NAMED COLLECTION ${D}_nc AS url = 'http://localhost:11111/test/x.csv';
+CREATE NAMED COLLECTION ${D}_rnc AS host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, database = '${D}_b', table = 't'"
 run "
 $collection;
 CREATE USER ${D}_user;
@@ -37,6 +38,8 @@ CREATE DICTIONARY ${D}_a.host_query (x UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(H
 CREATE DICTIONARY ${D}_a.default_query (x UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(QUERY 'SELECT x FROM ${D}_only_default')) LAYOUT(FLAT()) LIFETIME(0);
 CREATE DICTIONARY ${D}_a.udf_query (x UInt64, y UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(QUERY 'SELECT 1 AS x, ${D}_udf(1) AS y')) LAYOUT(FLAT()) LIFETIME(0);
 CREATE TABLE ${D}_a.udf_structure (v UInt64) AS null('v UInt64 DEFAULT ${D}_udf(1)');
+CREATE DICTIONARY ${D}_a.query_nc (x UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(QUERY 'SELECT toUInt64(1) AS x SETTINGS filter = ''x IN (SELECT x FROM remote(${D}_rnc))''')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY ${D}_a.settings_nc (x UInt64) PRIMARY KEY x SOURCE(CLICKHOUSE(QUERY 'SELECT toUInt64(1) AS x')) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(filter = 'x IN (SELECT x FROM remote(${D}_rnc))');
 "
 
 dbs="${D}_a,${D}_s3"
@@ -47,7 +50,7 @@ echo "named collections in the dump: $(grep -c 'NAMED COLLECTION' "$WORK/dump.sq
 
 echo '--- the replay needs the collections'
 drop "${D}_a" "${D}_s3"
-run "DROP NAMED COLLECTION ${D}_nc"
+run "DROP NAMED COLLECTION ${D}_nc; DROP NAMED COLLECTION ${D}_rnc"
 $CLICKHOUSE_CLIENT --multiquery --queries-file "$WORK/dump.sql" 2>&1 | grep -oE '\((NAMED_COLLECTION_DOESNT_EXIST)\)' | head -1
 drop "${D}_a" "${D}_s3"
 run "$collection"
@@ -55,5 +58,5 @@ $CLICKHOUSE_CLIENT --multiquery --queries-file "$WORK/dump.sql"
 echo "replay with the collections rc=$?"
 
 drop "${D}_a" "${D}_b" "${D}_s3"
-run "DROP NAMED COLLECTION ${D}_nc; DROP USER ${D}_user; DROP FUNCTION ${D}_udf"
+run "DROP NAMED COLLECTION ${D}_nc; DROP NAMED COLLECTION ${D}_rnc; DROP USER ${D}_user; DROP FUNCTION ${D}_udf"
 rm -rf "$WORK"
