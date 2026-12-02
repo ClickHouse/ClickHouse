@@ -1241,10 +1241,13 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
 static bool mayFixColumn(const ActionsDAG::Node * conjunct)
 {
     VectorWithMemoryTracking<const ActionsDAG::Node *> stack{conjunct};
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
     while (!stack.empty())
     {
         const auto * node = stack.back();
         stack.pop_back();
+        if (!visited.insert(node).second)
+            continue;
         if (node->type == ActionsDAG::ActionType::INPUT)
             return true;
         if (node->type == ActionsDAG::ActionType::ALIAS
@@ -1522,14 +1525,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
     ///
     /// It is possible to filter columns before and after WITH FILL, but such change is not idempotent.
     /// So, appliying this to pair (Filter -> Filling) several times will create several similar filters.
-    // if (auto * filling = typeid_cast<FillingStep *>(child.get()))
-    // {
-    // }
-
-    /// Same reason for Cube
-    // if (auto * cube = typeid_cast<CubeStep *>(child.get()))
-    // {
-    // }
+    /// The same applies to `CubeStep`.
 
     if (typeid_cast<SortingStep *>(child.get()))
     {
