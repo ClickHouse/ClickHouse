@@ -397,16 +397,6 @@ void NameNode::renewLease(const String & client_name)
     call("renewLease", request, true);
 }
 
-void NameNode::recoverLease(const String & path, const String & client_name)
-{
-    /// `RecoverLeaseRequestProto` of `ClientNamenodeProtocol.proto`.
-    String request;
-    ProtobufWireWriter writer(request);
-    writer.writeBytes(1, path); /// src
-    writer.writeBytes(2, client_name); /// clientName
-    call("recoverLease", request, true);
-}
-
 LocatedBlock NameNode::getAdditionalDatanode(const String & path, const ExtendedBlock & block, const VectorWithMemoryTracking<DatanodeInfo> & existing,
     const VectorWithMemoryTracking<String> & existing_storage_ids, const VectorWithMemoryTracking<DatanodeInfo> & excluded, const String & client_name, UInt64 file_id)
 {

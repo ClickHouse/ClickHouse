@@ -53,8 +53,6 @@ public:
     bool complete(const String & path, const String & client_name, const std::optional<ExtendedBlock> & last, UInt64 file_id);
     void fsync(const String & path, const String & client_name, UInt64 file_id, Int64 last_block_length);
     void renewLease(const String & client_name);
-    /// Closes the file of a write that failed, which releases its lease.
-    void recoverLease(const String & path, const String & client_name);
 
     /// The pipeline recovery.
     LocatedBlock getAdditionalDatanode(const String & path, const ExtendedBlock & block, const VectorWithMemoryTracking<DatanodeInfo> & existing,

@@ -57,6 +57,7 @@ public:
     /// For the streams.
     NameNode & getNameNode() { return namenode; }
     const ClientSettings & getSettings() const { return *settings; }
+    /// The name of the client in the requests to the datanodes. The writes have their own names, as the holders of their leases.
     const String & getClientName() const { return client_name; }
     BlockReaderContext getBlockReaderContext() const { return {settings, credentials, client_name}; }
     /// The files that are being written must have their leases renewed, and their idle pipelines need heartbeats.
@@ -160,9 +161,13 @@ public:
 
     /// Called by the background thread of the client: sends heartbeats to the pipelines without data for `interval`.
     virtual void sendHeartbeats(std::chrono::milliseconds interval) = 0;
+    /// The holder of the lease of the file, which the client renews.
+    virtual const String & getClientName() const = 0;
 };
 
 /// Creates the stream for a file that `Client::create` or `Client::append` opened.
-std::unique_ptr<OutputStream> createOutputStream(ClientPtr client, const String & path, const FileStatus & status, std::optional<LocatedBlock> last_block);
+/// Each stream has its own `client_name`, so its own lease, the same as each write buffer had with libhdfs3: the lease of a stream
+/// that failed expires, while the client keeps renewing the leases of its other streams.
+std::unique_ptr<OutputStream> createOutputStream(ClientPtr client, const String & path, const String & client_name, const FileStatus & status, std::optional<LocatedBlock> last_block);
 
 }

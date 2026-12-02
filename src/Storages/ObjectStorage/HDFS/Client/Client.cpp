@@ -178,14 +178,20 @@ void Client::runBackgroundTasks()
         if (std::chrono::steady_clock::now() - last_renewal < LEASE_RENEWAL_INTERVAL)
             continue;
         last_renewal = std::chrono::steady_clock::now();
+        VectorWithMemoryTracking<String> holders;
+        for (auto * stream : output_streams)
+            holders.push_back(stream->getClientName());
         lock.unlock();
-        try
+        for (const auto & holder : holders)
         {
-            namenode.renewLease(client_name);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log, "Cannot renew the lease of the HDFS files being written");
+            try
+            {
+                namenode.renewLease(holder);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, "Cannot renew the lease of an HDFS file being written");
+            }
         }
         lock.lock();
     }
@@ -261,6 +267,7 @@ std::unique_ptr<InputStream> Client::open(const String & path)
 std::unique_ptr<OutputStream> Client::create(const String & path, bool overwrite, UInt32 replication)
 {
     const String file = normalizePath(path);
+    const String stream_client_name = generateClientName();
     /// The namenode removes the file to overwrite before the client learns that it is encrypted, so it is checked first.
     if (overwrite)
     {
@@ -269,14 +276,14 @@ std::unique_ptr<OutputStream> Client::create(const String & path, bool overwrite
     }
     const UInt32 flags = CREATE_FLAG_CREATE | (overwrite ? CREATE_FLAG_OVERWRITE : 0);
     /// The permissions are the same as with libhdfs3, without the umask.
-    FileStatus status = namenode.create(file, 0777, client_name, flags, /* create_parent= */ false,
+    FileStatus status = namenode.create(file, 0777, stream_client_name, flags, /* create_parent= */ false,
         replication ? replication : settings->default_replication, settings->default_block_size);
     try
     {
         /// The namenode reports the encryption zone only in the status of the created file.
         if (status.encrypted)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot write the HDFS file {}: encryption zones are not supported", file);
-        return createOutputStream(shared_from_this(), file, status, {});
+        return createOutputStream(shared_from_this(), file, stream_client_name, status, {});
     }
     catch (...)
     {
@@ -284,7 +291,7 @@ std::unique_ptr<OutputStream> Client::create(const String & path, bool overwrite
         /// as another writer may have replaced it: `complete` refers to this file by its id.
         try
         {
-            namenode.complete(file, client_name, /* last= */ std::nullopt, status.file_id);
+            namenode.complete(file, stream_client_name, /* last= */ std::nullopt, status.file_id);
         }
         catch (...)
         {
@@ -297,6 +304,7 @@ std::unique_ptr<OutputStream> Client::create(const String & path, bool overwrite
 std::unique_ptr<OutputStream> Client::append(const String & path)
 {
     const String file = normalizePath(path);
+    const String stream_client_name = generateClientName();
     auto status = namenode.getFileInfo(file);
     if (!status)
         return create(file, /* overwrite= */ false, 0);
@@ -307,10 +315,10 @@ std::unique_ptr<OutputStream> Client::append(const String & path)
     UInt32 flags = CREATE_FLAG_APPEND;
     if (isErasureCoded(status->ec_policy))
         flags |= CREATE_FLAG_NEW_BLOCK;
-    AppendResult result = namenode.append(file, client_name, flags);
+    AppendResult result = namenode.append(file, stream_client_name, flags);
     if (!result.status.ec_policy)
         result.status.ec_policy = status->ec_policy;
-    return createOutputStream(shared_from_this(), file, result.status, std::move(result.last_block));
+    return createOutputStream(shared_from_this(), file, stream_client_name, result.status, std::move(result.last_block));
 }
 
 

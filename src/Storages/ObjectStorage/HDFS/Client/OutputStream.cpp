@@ -70,6 +70,8 @@ struct PipelineContext
     UInt64 block_size;
     /// The sequence numbers of the packets increase across the blocks of a file.
     Int64 & next_seqno;
+    /// The holder of the lease of the file.
+    const String & client_name;
     /// The internal blocks of the erasure-coded files are written without the recovery.
     bool recover;
     PipelineRegistry & registry;
@@ -130,7 +132,7 @@ public:
             buffer_offset = bytes_sent = bytes_acked = block.num_bytes;
             appended = true;
             /// An error of the namenode is not a failure of a datanode, so it is not recovered.
-            LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client.getClientName());
+            LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client_name);
             token = updated.token;
             bool connected = false;
             try
@@ -283,7 +285,7 @@ private:
             /// `OpWriteBlockProto` of `datatransfer.proto`, the same as `Sender.writeBlock` in Hadoop.
             String request;
             ProtobufWireWriter writer(request);
-            serializeClientOperationHeader(writer, 1, header_block, token, context.client.getClientName()); /// header
+            serializeClientOperationHeader(writer, 1, header_block, token, context.client_name); /// header
             for (size_t i = 1; i < nodes.size(); ++i)
                 writeMessage(writer, 2, [&](ProtobufWireWriter & w) { nodes[i].serialize(w); }); /// targets
             writer.writeVarint(4, static_cast<UInt64>(stage)); /// stage
@@ -328,7 +330,7 @@ private:
         old_block.num_bytes = bytes_acked;
         ExtendedBlock new_block = old_block;
         new_block.generation_stamp = updated.block.generation_stamp;
-        context.client.getNameNode().updatePipeline(context.client.getClientName(), old_block, new_block, nodes, storage_ids);
+        context.client.getNameNode().updatePipeline(context.client_name, old_block, new_block, nodes, storage_ids);
         block = new_block;
     }
 
@@ -478,7 +480,7 @@ private:
 
             /// An error of the namenode is not a failure of a datanode, so it fails the write.
             stage = recoveryStage();
-            LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client.getClientName());
+            LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client_name);
             /// The same as in Hadoop: the old token may have expired.
             token = updated.token;
             try
@@ -520,7 +522,7 @@ private:
         ExtendedBlock current = block;
         current.num_bytes = bytes_acked;
         LocatedBlock result = context.client.getNameNode().getAdditionalDatanode(
-            context.path, current, nodes, storage_ids, failed_nodes, context.client.getClientName(), context.file_id);
+            context.path, current, nodes, storage_ids, failed_nodes, context.client_name, context.file_id);
 
         std::optional<size_t> new_index;
         for (size_t i = 0; i < result.locations.size(); ++i)
@@ -543,7 +545,7 @@ private:
             /// `OpTransferBlockProto` of `datatransfer.proto`, the same as `Sender.transferBlock` in Hadoop.
             String request;
             ProtobufWireWriter writer(request);
-            serializeClientOperationHeader(writer, 1, current, result.token, context.client.getClientName()); /// header
+            serializeClientOperationHeader(writer, 1, current, result.token, context.client_name); /// header
             writeMessage(writer, 2, [&](ProtobufWireWriter & w) { nodes[*new_index].serialize(w); }); /// targets
             transfer.sendRequest(DataTransferOp::TransferBlock, request);
             checkResponse(transfer.receiveResponse(), source, "transfer the " + describe() + " to " + nodes[*new_index].toString());
@@ -598,9 +600,10 @@ void PipelineRegistry::sendHeartbeats(std::chrono::milliseconds interval)
 class OutputStreamBase : public OutputStream
 {
 public:
-    OutputStreamBase(ClientPtr client_, const String & path_, const FileStatus & status)
+    OutputStreamBase(ClientPtr client_, const String & path_, const String & client_name_, const FileStatus & status)
         : client(std::move(client_))
         , path(path_)
+        , client_name(client_name_)
         , file_id(status.file_id)
         , block_size(status.block_size ? status.block_size : client->getSettings().default_block_size)
         , replication(status.replication ? status.replication : client->getSettings().default_replication)
@@ -634,6 +637,8 @@ public:
             run([&] { closeImpl(); });
     }
 
+    [[nodiscard]] const String & getClientName() const final { return client_name; }
+
     void sendHeartbeats(std::chrono::milliseconds interval) final
     {
         if (!failed && !finished)
@@ -652,8 +657,8 @@ protected:
         registered = false;
     }
 
-    /// After an error, the state of the pipelines is unknown, so the stream cannot be used, the same as with libhdfs3.
-    /// The file is closed with `recoverLease`, as its lease is the one of the client, which its other files keep renewing.
+    /// After an error, the state of the pipelines is unknown, so the stream cannot be used, the same as with libhdfs3:
+    /// the file is left incomplete, and the namenode closes it after the lease of the stream expires.
     template <typename F>
     void run(F && operation)
     {
@@ -667,22 +672,13 @@ protected:
         catch (...)
         {
             failed = true;
-            /// Ok: the error of closing the file is logged, and the error of the write is rethrown.
-            try
-            {
-                client->getNameNode().recoverLease(path, client->getClientName());
-            }
-            catch (...)
-            {
-                tryLogCurrentException(log, fmt::format("Cannot close the HDFS file {} after a failed write", path));
-            }
             throw;
         }
     }
 
     PipelineContext getPipelineContext(bool recover)
     {
-        return PipelineContext{*client, path, file_id, replication, block_size, next_seqno, recover, pipeline_registry};
+        return PipelineContext{*client, path, file_id, replication, block_size, next_seqno, client_name, recover, pipeline_registry};
     }
 
     /// See `DFSOutputStream.addBlock` in Hadoop.
@@ -694,7 +690,7 @@ protected:
         {
             try
             {
-                return client->getNameNode().addBlock(path, client->getClientName(), previous, excluded, file_id);
+                return client->getNameNode().addBlock(path, client_name, previous, excluded, file_id);
             }
             catch (const RemoteException & e)
             {
@@ -714,7 +710,7 @@ protected:
     {
         Stopwatch watch;
         UInt64 sleep_milliseconds = 10;
-        while (!client->getNameNode().complete(path, client->getClientName(), previous, file_id))
+        while (!client->getNameNode().complete(path, client_name, previous, file_id))
         {
             const auto & timeout = client->getSettings().output_close_timeout;
             if (timeout != 0 && watch.elapsedMicroseconds() > static_cast<UInt64>(timeout.totalMicroseconds()))
@@ -729,6 +725,7 @@ protected:
 
     const ClientPtr client;
     const String path;
+    const String client_name;
     const UInt64 file_id;
     const UInt64 block_size;
     const UInt32 replication;
@@ -751,8 +748,8 @@ protected:
 class ReplicatedOutputStream : public OutputStreamBase
 {
 public:
-    ReplicatedOutputStream(ClientPtr client_, const String & path_, const FileStatus & status, const std::optional<LocatedBlock> & last_block)
-        : OutputStreamBase(std::move(client_), path_, status)
+    ReplicatedOutputStream(ClientPtr client_, const String & path_, const String & client_name_, const FileStatus & status, const std::optional<LocatedBlock> & last_block)
+        : OutputStreamBase(std::move(client_), path_, client_name_, status)
     {
         if (last_block)
         {
@@ -792,11 +789,11 @@ public:
         if (!pipeline)
         {
             if (previous)
-                client->getNameNode().fsync(path, client->getClientName(), file_id, static_cast<Int64>(previous->num_bytes));
+                client->getNameNode().fsync(path, client_name, file_id, static_cast<Int64>(previous->num_bytes));
             return;
         }
         pipeline->flush(/* sync_block= */ true);
-        client->getNameNode().fsync(path, client->getClientName(), file_id, static_cast<Int64>(pipeline->getAckedBytes()));
+        client->getNameNode().fsync(path, client_name, file_id, static_cast<Int64>(pipeline->getAckedBytes()));
     }
 
     void closeImpl() override
@@ -833,7 +830,7 @@ private:
                 errors += getCurrentExceptionMessage(false) + "; ";
             }
             LOG_WARNING(log, "Cannot set up the pipeline for a new block of {}, excluding {}", path, bad_node ? bad_node->toString() : "nothing");
-            client->getNameNode().abandonBlock(located.block, path, client->getClientName(), file_id);
+            client->getNameNode().abandonBlock(located.block, path, client_name, file_id);
             if (bad_node)
                 excluded.push_back(*bad_node);
         }
@@ -860,8 +857,8 @@ UInt64 getGroupCapacity(UInt64 block_size, UInt64 data_units)
 class StripedOutputStream : public OutputStreamBase
 {
 public:
-    StripedOutputStream(ClientPtr client_, const String & path_, const FileStatus & status, const std::optional<LocatedBlock> & last_block)
-        : OutputStreamBase(std::move(client_), path_, status)
+    StripedOutputStream(ClientPtr client_, const String & path_, const String & client_name_, const FileStatus & status, const std::optional<LocatedBlock> & last_block)
+        : OutputStreamBase(std::move(client_), path_, client_name_, status)
         , policy(*status.ec_policy)
         , coder(createErasureCoder(policy))
         , data_units(policy.data_units)
@@ -1068,13 +1065,13 @@ private:
 }
 
 
-std::unique_ptr<OutputStream> createOutputStream(ClientPtr client, const String & path, const FileStatus & status, std::optional<LocatedBlock> last_block)
+std::unique_ptr<OutputStream> createOutputStream(ClientPtr client, const String & path, const String & client_name, const FileStatus & status, std::optional<LocatedBlock> last_block)
 {
     std::unique_ptr<OutputStreamBase> stream;
     if (status.ec_policy && status.ec_policy->isErasureCoded())
-        stream = std::make_unique<StripedOutputStream>(std::move(client), path, status, last_block);
+        stream = std::make_unique<StripedOutputStream>(std::move(client), path, client_name, status, last_block);
     else
-        stream = std::make_unique<ReplicatedOutputStream>(std::move(client), path, status, last_block);
+        stream = std::make_unique<ReplicatedOutputStream>(std::move(client), path, client_name, status, last_block);
     stream->registerInClient();
     return stream;
 }
