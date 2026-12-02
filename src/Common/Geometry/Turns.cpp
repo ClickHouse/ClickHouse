@@ -6,7 +6,10 @@
 #include <Common/Geometry/SegmentIntersection.h>
 #include <Common/Geometry/SphericalSegmentEnvelope.h>
 #include <Common/Geometry/SphericalSegmentIntersection.h>
+#include <Common/Geometry/SphericalTrig.h>
 #include <Common/Geometry/TurnInfo.h>
+
+#include <optional>
 
 namespace DB::Geo
 {
@@ -16,6 +19,27 @@ namespace
 
 using Detail::Section;
 using Detail::SectionList;
+
+/// On the sphere a search needs the trigonometric functions of a point several times: for the boxes of the sections,
+/// and for every pair of sections the point takes part in. If the caller has no table of them (`SphericalTrigCache`),
+/// the search keeps its own.
+template <typename CS>
+struct OwnTrigCache
+{
+    explicit OwnTrigCache(size_t /*point_count*/) {}
+};
+
+template <>
+struct OwnTrigCache<Spherical>
+{
+    explicit OwnTrigCache(size_t point_count)
+    {
+        if (!Detail::spherical_trig_table)
+            cache.emplace(point_count);
+    }
+
+    std::optional<SphericalTrigCache> cache;
+};
 
 /// The sections of all rings, in the order of the rings.
 template <typename CS>
@@ -204,6 +228,8 @@ bool getTurns(
     const ArealGeometry & geometry2, Int32 source_index2, bool reverse2,
     const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns)
 {
+    [[maybe_unused]] OwnTrigCache<CS> trig_cache(geometry1.pointCount() + geometry2.pointCount());
+
     SectionList sections1;
     SectionList sections2;
     sectionalize<CS>(geometry1, reverse1, sections1);
@@ -241,6 +267,8 @@ bool getSelfTurns(
     const ArealGeometry & geometry, bool reverse, Int32 source_index, bool skip_adjacent,
     const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns)
 {
+    [[maybe_unused]] OwnTrigCache<CS> trig_cache(geometry.pointCount());
+
     SectionList sections;
     sectionalize<CS>(geometry, reverse, sections);
 

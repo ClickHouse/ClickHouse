@@ -60,6 +60,14 @@ inline constexpr RelateMask relate_mask_interiors_intersect{"T", "*T", "***T"};
 namespace Detail
 {
 
+/// What the tests want to know about how an answer was found.
+struct RelateDiagnostics
+{
+    /// The turns were sorted by a comparison that is not an ordering of them, in a range too long for the result
+    /// of `std::sort` to be defined: the answer of Boost.Geometry for these geometries is not defined either.
+    bool undefined_turn_order = false;
+};
+
 enum class RelateField : UInt8
 {
     Interior = 0,

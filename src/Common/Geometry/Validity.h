@@ -12,7 +12,10 @@ namespace DB::Geo
 /// and the polygons of a multi-polygon do not overlap.
 ///
 /// `order` is the direction the exterior rings must have (the interior rings must have the opposite one).
-/// If the geometry is not valid and `message` is not null, the reason is written to it.
+/// If `message` is not null, the reason is written to it (and "Geometry is valid" for a valid geometry).
+///
+/// Boost.Geometry has undefined behaviour for a ring that is a few machine epsilons wide (all its points are equal
+/// to the last one within the tolerance): such a ring is not valid here.
 bool isValid(const GeometryView & geometry, RingOrder order, String * message = nullptr);
 
 }

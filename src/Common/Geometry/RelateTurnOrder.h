@@ -92,7 +92,8 @@ public:
         const RelateTurnLess<CS, Turn, LessOperation> less{turns, op_id, less_operation};
         if (count <= max_size_for_insertion_sort)
         {
-            sortLikeStd(order, order + count, less);
+            if (sortLikeStd(order, order + count, less) != SortLikeStdResult::LikeStd)
+                is_undefined = true;
             return;
         }
 
@@ -102,12 +103,17 @@ public:
         mergeSort(sorted.data(), sorted.data() + count, buffer.data(), less);
 
         bool has_ties = false;
-        if (isOrdered(turns, op_id, sorted.data(), less, has_ties) && has_ties)
+        if (isOrdered(turns, op_id, sorted.data(), less, has_ties))
         {
-            /// The order of the turns that compare equal is the one that `std::sort` makes.
-            sortLikeStdWithOrdering(order, order + count, less);
-            return;
+            if (has_ties)
+            {
+                /// The order of the turns that compare equal is the one that `std::sort` makes.
+                sortLikeStdWithOrdering(order, order + count, less);
+                return;
+            }
         }
+        else
+            is_undefined = true;
 
         /// Without ties every sort gives this. And if the comparison is not an ordering, nothing better is defined.
         std::copy(sorted.begin(), sorted.end(), order);
@@ -116,12 +122,17 @@ public:
     [[nodiscard]] const UInt32 * data() const { return order; }
     [[nodiscard]] size_t size() const { return count; }
 
+    /// One of the sorts was by a comparison that is not an ordering of the turns (or could not be verified to be one):
+    /// what `std::sort` would make of it is not defined, so the answer of Boost.Geometry for the geometries is not defined.
+    [[nodiscard]] bool isUndefined() const { return is_undefined; }
+
 private:
     static constexpr size_t inline_capacity = 32;
     /// Longer runs of turns at close positions of one segment are not verified.
     static constexpr size_t max_verified_run = 64;
 
     size_t count;
+    bool is_undefined = false;
     UInt32 inline_order[inline_capacity];
     Vector<UInt32> heap_order;
     UInt32 * order = inline_order;

@@ -13,4 +13,13 @@ namespace DB::Geo
 template <typename CS>
 bool relateLinear(const GeometryView & a, const GeometryView & b, const RelateMask & mask);
 
+namespace Detail
+{
+
+/// The same, with the diagnostics for the tests.
+template <typename CS>
+bool relateLinear(const GeometryView & a, const GeometryView & b, const RelateMask & mask, RelateDiagnostics * diagnostics);
+
+}
+
 }

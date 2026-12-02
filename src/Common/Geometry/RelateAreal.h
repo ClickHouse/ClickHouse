@@ -17,4 +17,14 @@ namespace DB::Geo
 template <typename CS>
 bool relateAreal(const GeometryView & a, const GeometryView & b, const RelateMask & mask, bool reverse_a = false, bool reverse_b = false);
 
+namespace Detail
+{
+
+/// The same, with the diagnostics for the tests.
+template <typename CS>
+bool relateAreal(
+    const GeometryView & a, const GeometryView & b, const RelateMask & mask, bool reverse_a, bool reverse_b, RelateDiagnostics * diagnostics);
+
+}
+
 }

@@ -59,11 +59,12 @@ constexpr RingCorrection ringCorrectionFor()
         return RingCorrection::Spherical;
 }
 
-/** The geometries of all rows of a column, to be passed to the algorithms of `Common/Geometry`.
+/** The geometries of the rows of a column, to be passed to the algorithms of `Common/Geometry`.
   *
-  * The coordinates of the column are copied once into one array of points (a column keeps x and y separately),
-  * and every row is a `Geo::GeometryView` into it, so no memory is allocated per row or per ring.
-  * Rings are corrected while they are copied.
+  * A column keeps x and y separately, and the algorithms take points, so the coordinates of a row are copied
+  * into an array of points when the row is asked for, and the row is a `Geo::GeometryView` into it.
+  * The array is reused for the next row: no memory is allocated per row or per ring, and the points of the row
+  * being processed stay in the cache whatever the size of the column is. Rings are corrected while they are copied.
   *
   * A constant column is converted once and gives the same view for every row.
   */
@@ -72,27 +73,41 @@ class ColumnGeometries
 public:
     /// `rows` is the number of rows of the block: a constant column of an empty block is not converted,
     /// so that an invalid constant does not throw when there is nothing to calculate.
-    /// With `check_finite`, throws if a coordinate is NaN or infinite.
-    ColumnGeometries(const ColumnPtr & column, GeometryKind kind_, RingCorrection correction, size_t rows, bool check_finite = true);
+    /// With `check_finite`, throws if a coordinate of any row is NaN or infinite.
+    ColumnGeometries(const ColumnPtr & column, GeometryKind kind_, RingCorrection correction_, size_t rows, bool check_finite = true);
 
     ColumnGeometries(const ColumnGeometries &) = delete;
     ColumnGeometries & operator=(const ColumnGeometries &) = delete;
 
-    Geo::GeometryView get(size_t row) const
+    /// The view is valid until the next call for another row.
+    Geo::GeometryView get(size_t row)
     {
         if (is_const)
             row = 0;
-        return Geo::GeometryView{dimension, std::span<const Geo::Part>(parts.data() + row_parts[row], row_parts[row + 1] - row_parts[row]), kind};
+        if (row != converted_row)
+            convert(row);
+        return Geo::GeometryView{dimension, std::span<const Geo::Part>(parts.data(), parts.size()), kind};
     }
 
 private:
     GeometryKind kind;
     Geo::Dimension dimension;
+    RingCorrection correction;
     bool is_const = false;
+
+    /// The nesting of arrays above the points: the offsets from the outermost to the innermost.
+    const IColumn::Offsets * polygon_offsets = nullptr; /// rows of a multi-polygon -> polygons
+    const IColumn::Offsets * ring_offsets = nullptr;    /// polygons -> rings, or rows of a multi-line -> lines
+    const IColumn::Offsets * point_offsets = nullptr;   /// rings / lines / point sets -> points
+    const Float64 * x = nullptr;
+    const Float64 * y = nullptr;
+
+    /// The row that `points` and `parts` hold now.
+    size_t converted_row = static_cast<size_t>(-1);
     Geo::Vector<Geo::Point> points;
     Geo::Vector<Geo::Part> parts;
-    /// The parts of row `i` are `parts[row_parts[i] .. row_parts[i + 1])`.
-    Geo::Vector<size_t> row_parts;
+
+    void convert(size_t row);
 };
 
 

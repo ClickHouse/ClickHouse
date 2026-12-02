@@ -4,6 +4,7 @@
 #include <Common/Geometry/Types.h>
 
 #include <compare>
+#include <new>
 
 /** The data that the stages of the overlay of two areal geometries (union, intersection, difference) pass to each other.
   *
@@ -241,18 +242,18 @@ public:
     ArealGeometry(const ArealGeometry &) = delete;
     ArealGeometry & operator=(const ArealGeometry &) = delete;
 
-    [[nodiscard]] size_t ringCount() const { return rings.size(); }
-    [[nodiscard]] size_t polygonCount() const { return polygon_first_ring.size(); }
+    [[nodiscard]] size_t ringCount() const { return ring_count; }
+    [[nodiscard]] size_t polygonCount() const { return polygon_count; }
 
     [[nodiscard]] const ArealRing & ring(size_t position) const { return rings[position]; }
 
     /// The position of a ring in the list of rings, or -1 if there is no such ring.
     [[nodiscard]] Int64 ringPosition(Int32 multi_index, Int32 ring_index) const
     {
-        if (multi_index < 0 || static_cast<size_t>(multi_index) >= polygon_first_ring.size())
+        if (multi_index < 0 || static_cast<size_t>(multi_index) >= polygon_count)
             return -1;
         size_t begin = polygon_first_ring[multi_index];
-        size_t end = static_cast<size_t>(multi_index) + 1 < polygon_first_ring.size() ? polygon_first_ring[multi_index + 1] : rings.size();
+        size_t end = static_cast<size_t>(multi_index) + 1 < polygon_count ? polygon_first_ring[multi_index + 1] : ring_count;
         size_t position = begin + static_cast<size_t>(ring_index + 1);
         return ring_index >= -1 && position < end ? static_cast<Int64>(position) : -1;
     }
@@ -261,7 +262,7 @@ public:
     [[nodiscard]] size_t interiorRingCount(Int32 multi_index) const
     {
         size_t begin = polygon_first_ring[multi_index];
-        size_t end = static_cast<size_t>(multi_index) + 1 < polygon_first_ring.size() ? polygon_first_ring[multi_index + 1] : rings.size();
+        size_t end = static_cast<size_t>(multi_index) + 1 < polygon_count ? polygon_first_ring[multi_index + 1] : ring_count;
         return end - begin - 1;
     }
 
@@ -275,17 +276,33 @@ public:
 
     /// The rings of the geometry can touch each other, so turns of the geometry with itself have to be looked for:
     /// it has several polygons or a polygon with interior rings.
-    [[nodiscard]] bool needsSelfTurns() const { return polygon_first_ring.size() > 1 || rings.size() > polygon_first_ring.size(); }
+    [[nodiscard]] bool needsSelfTurns() const { return polygon_count > 1 || ring_count > polygon_count; }
 
 private:
-    Vector<ArealRing> rings;
+    /// A geometry of a few rings, the most frequent case by far, needs no memory besides the object itself.
+    static constexpr size_t inline_ring_count = 4;
+    ArealRing inline_rings[inline_ring_count];
+    size_t inline_polygon_first_ring[inline_ring_count];
+    Vector<ArealRing> heap_rings;
+    Vector<size_t> heap_polygon_first_ring;
+
+    const ArealRing * rings = inline_rings;
+    size_t ring_count = 0;
     /// The position of the exterior ring of every polygon.
-    Vector<size_t> polygon_first_ring;
+    const size_t * polygon_first_ring = inline_polygon_first_ring;
+    size_t polygon_count = 0;
     size_t total_points = 0;
 
     /// Reversed copies of the rings, made lazily: the offsets of the copies in `reversed_points`.
-    mutable Vector<Point> reversed_points;
-    mutable Vector<size_t> reversed_offsets;
+    /// The difference of two geometries reads the second one backwards, so a small geometry has room for them in place too.
+    static constexpr size_t inline_reversed_point_count = 32;
+    /// Plain memory: the points are written when the copy is made (a `Point` array would be filled with zeros first).
+    alignas(Point) mutable unsigned char inline_reversed_points[inline_reversed_point_count * sizeof(Point)];
+    mutable size_t inline_reversed_offsets[inline_ring_count];
+    mutable Vector<Point> heap_reversed_points;
+    mutable Vector<size_t> heap_reversed_offsets;
+    mutable const Point * reversed_points = nullptr;
+    mutable const size_t * reversed_offsets = nullptr;
     void makeReversed() const;
 };
 

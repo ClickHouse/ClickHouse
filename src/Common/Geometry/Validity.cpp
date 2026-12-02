@@ -421,7 +421,7 @@ struct AcceptableTurns
     }
 
     /// The callback of the search of turns: stops it at the first turn that is not acceptable.
-    bool operator()(const Turns & turns, size_t first_new_turn) const
+    [[nodiscard]] bool operator()(const Turns & turns, size_t first_new_turn) const
     {
         for (size_t i = first_new_turn; i < turns.size(); ++i)
             if (!isAcceptable(turns[i]))
@@ -522,7 +522,7 @@ private:
         }
     }
 
-    Box boxOf(const Indexes & input, Box box = inverseBox()) const
+    [[nodiscard]] Box boxOf(const Indexes & input, Box box = inverseBox()) const
     {
         for (const UInt32 index : input)
             expand(box, boxes[index]);
@@ -827,7 +827,7 @@ private:
         out.insert(out.end(), from - 1, std::min(to, last) + 1);
     }
 
-    bool anyOf(const Vector<Point> & points) const
+    [[nodiscard]] bool anyOf(const Vector<Point> & points) const
     {
         /// The coordinates are finite, so the orders are total.
         Vector<UInt32> points_order(points.size());
@@ -1051,7 +1051,7 @@ private:
     const GeometryView & geometry;
     RingOrder order;
 
-    Failure checkRing(PointsView ring, FailureDetails & details) const
+    [[nodiscard]] Failure checkRing(PointsView ring, FailureDetails & details) const
     {
         if (const Failure failure = checkRingPoints(ring, details); failure != Failure::None)
             return failure;
@@ -1064,7 +1064,7 @@ private:
     }
 
     /// Returns false if a turn that is not acceptable is found.
-    bool findTurns(const ArealGeometry & areal, Turns & turns) const
+    [[nodiscard]] bool findTurns(const ArealGeometry & areal, Turns & turns) const
     {
         /// The rings are read as they are, in both directions of the exterior rings: only the acceptable operations differ.
         AcceptableTurns acceptable(geometry.type, order);
@@ -1072,7 +1072,7 @@ private:
     }
 
     /// The checks of the relations between the rings, when all turns are acceptable.
-    Failure checkPolygons(const ArealGeometry & areal, const Turns & turns) const
+    [[nodiscard]] Failure checkPolygons(const ArealGeometry & areal, const Turns & turns) const
     {
         const size_t polygon_count = areal.polygonCount();
         const size_t ring_count = areal.ringCount();
@@ -1136,7 +1136,7 @@ private:
     static constexpr UInt8 has_turns = 2;
 
     /// The interior rings of a polygon are inside its exterior ring, and no two of them have common inner points.
-    Failure checkHoles(
+    [[nodiscard]] Failure checkHoles(
         const ArealGeometry & areal, size_t polygon, const Turns & turns, std::span<const UInt32> turn_indexes, Vector<UInt8> & ring_flags) const
     {
         const size_t hole_count = areal.interiorRingCount(static_cast<Int32>(polygon));

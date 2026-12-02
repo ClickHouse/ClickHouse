@@ -136,20 +136,42 @@ VectorWithMemoryTracking<Sequence> convertSequences(const ColumnPtr & col)
     return answer;
 }
 
-/// The correction of a ring that is already in `points[begin, end)` at the end of the array:
-/// it may be reversed in place, and a closing point may be appended.
-void correctRingInPlace(Geo::Vector<Geo::Point> & points, size_t begin, bool is_exterior, RingCorrection correction)
+/// The correction of a ring of `size` points at `ring`: it may be reversed in place, and a closing point may be appended
+/// (there must be room for it). Returns the new number of points.
+size_t correctRingInPlace(Geo::Point * ring, size_t size, bool is_exterior, RingCorrection correction)
 {
-    Geo::PointsView ring(points.data() + begin, points.size() - begin);
+    const Geo::PointsView view(ring, size);
     const Geo::RingCorrection decision = correction == RingCorrection::Cartesian
-        ? Geo::ringCorrection<Geo::Cartesian>(ring, is_exterior)
-        : Geo::ringCorrection<Geo::Spherical>(ring, is_exterior);
+        ? Geo::ringCorrection<Geo::Cartesian>(view, is_exterior)
+        : Geo::ringCorrection<Geo::Spherical>(view, is_exterior);
 
     if (decision.append_first)
-        points.push_back(points[begin]);
+    {
+        ring[size] = ring[0];
+        ++size;
+    }
     if (decision.reverse)
-        std::reverse(points.begin() + begin, points.end());
+        std::reverse(ring, ring + size);
+    return size;
 }
+
+/// Throws if a coordinate of a point of the column is NaN or infinite.
+void checkPointsAreFinite(const PointsOfColumn & column)
+{
+    /// One pass with the check of all values combined into a single flag: the loop has no branches.
+    bool all_finite = true;
+    for (size_t i = 0; i < column.size; ++i)
+        if (!std::isfinite(column.x[i]) || !std::isfinite(column.y[i]))
+            all_finite = false;
+
+    if (!all_finite)
+    {
+        for (size_t i = 0; i < column.size; ++i)
+            if (!std::isfinite(column.x[i]) || !std::isfinite(column.y[i]))
+                throwBadCoordinate(column.x[i], column.y[i]);
+    }
+}
+
 
 }
 
@@ -236,8 +258,9 @@ VectorWithMemoryTracking<Geo::MultiPolygon> ColumnToMultiPolygonsConverter::conv
 }
 
 
-ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_, RingCorrection correction, size_t rows, bool check_finite)
+ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_, RingCorrection correction_, size_t rows, bool check_finite)
     : kind(kind_)
+    , correction(isAreal(kind_) ? correction_ : RingCorrection::None)
 {
     switch (kind)
     {
@@ -265,23 +288,12 @@ ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_,
         if (rows == 0)
         {
             /// One empty geometry, which nobody is going to ask for.
-            row_parts.assign(2, 0);
+            converted_row = 0;
             return;
         }
     }
 
-    const size_t num_rows = data->size();
-    row_parts.reserve(num_rows + 1);
-    row_parts.push_back(0);
-
-    const bool correct = correction != RingCorrection::None && isAreal(kind);
-
-    /// The nesting of arrays above the points: the offsets from the outermost to the innermost.
-    const IColumn::Offsets * polygon_offsets = nullptr; /// rows of a multi-polygon -> polygons
-    const IColumn::Offsets * ring_offsets = nullptr;    /// polygons -> rings, or rows of a multi-line -> lines
-    const IColumn::Offsets * point_offsets = nullptr;   /// rings / lines / point sets -> points
     const IColumn * points_column = data;
-
     auto descend = [&](const IColumn::Offsets *& offsets)
     {
         const auto & array = typeid_cast<const ColumnArray &>(*points_column);
@@ -312,26 +324,88 @@ ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_,
             throw Exception(ErrorCodes::LOGICAL_ERROR, "A box is not a geometry data type");
     }
 
-    PointsOfColumn source(*points_column);
+    const PointsOfColumn source(*points_column);
+    x = source.x;
+    y = source.y;
 
-    /// A corrected ring can get one more point. With the room reserved in advance the array is never reallocated,
-    /// so the parts can point into it while it is being filled.
-    const size_t num_sequences = point_offsets ? point_offsets->size() : 0;
-    points.reserve(source.size + (correct ? num_sequences : 0));
-    const Geo::Point * const points_begin = points.data();
+    /// All rows are checked before the first one is calculated, so that a query with a bad coordinate
+    /// fails with this error whatever else is wrong with its other rows.
+    if (check_finite)
+        checkPointsAreFinite(source);
 
-    /// Copies the sequence of points number `sequence` (or the single point of a row) and adds a part for it.
+    /// A constant is converted now: it is needed for every row.
+    if (is_const)
+        convert(0);
+}
+
+void ColumnGeometries::convert(size_t row)
+{
+    auto offset_at = [](const IColumn::Offsets & offsets, size_t i) -> size_t { return i == 0 ? 0 : offsets[i - 1]; };
+
+    /// The sequences of points (rings, lines, point sets) of the row, and its points.
+    size_t sequence_begin = 0;
+    size_t sequence_end = 0;
+    size_t polygon_begin = 0;
+    size_t polygon_end = 0;
+    size_t point_begin = row;
+    size_t point_end = row + 1;
+
+    switch (kind)
+    {
+        case GeometryKind::Point:
+            break;
+        case GeometryKind::MultiPoint:
+        case GeometryKind::LineString:
+        case GeometryKind::Ring:
+            sequence_begin = row;
+            sequence_end = row + 1;
+            break;
+        case GeometryKind::MultiLineString:
+        case GeometryKind::Polygon:
+            polygon_begin = row;
+            polygon_end = row + 1;
+            sequence_begin = offset_at(*ring_offsets, row);
+            sequence_end = (*ring_offsets)[row];
+            break;
+        case GeometryKind::MultiPolygon:
+            polygon_begin = offset_at(*polygon_offsets, row);
+            polygon_end = (*polygon_offsets)[row];
+            sequence_begin = offset_at(*ring_offsets, polygon_begin);
+            sequence_end = offset_at(*ring_offsets, polygon_end);
+            break;
+        case GeometryKind::Box:
+            break;
+    }
+
+    if (point_offsets)
+    {
+        point_begin = offset_at(*point_offsets, sequence_begin);
+        point_end = offset_at(*point_offsets, sequence_end);
+    }
+
+    const bool correct = correction != RingCorrection::None;
+
+    /// A corrected ring can get one more point. The array only grows, and its elements are overwritten below.
+    const size_t max_points = (point_end - point_begin) + (correct ? sequence_end - sequence_begin : 0);
+    if (points.size() < max_points)
+        points.resize(max_points);
+    Geo::Point * const out = points.data();
+    size_t used = 0;
+
+    parts.clear();
+
+    /// Copies the points `[begin, end)` of the column and adds a part for them.
     auto add_part = [&](size_t begin, size_t end, bool starts_polygon)
     {
-        const size_t old_size = points.size();
-        points.resize(old_size + (end - begin));
-        copyPoints(source, begin, end, points.data() + old_size, check_finite);
+        Geo::Point * const part = out + used;
+        size_t size = end - begin;
+        for (size_t i = 0; i < size; ++i)
+            part[i] = Geo::Point(x[begin + i], y[begin + i]);
         if (correct)
-            correctRingInPlace(points, old_size, starts_polygon, correction);
-        parts.push_back(Geo::Part{points_begin + old_size, points.size() - old_size, starts_polygon});
+            size = correctRingInPlace(part, size, starts_polygon, correction);
+        parts.push_back(Geo::Part{part, size, starts_polygon});
+        used += size;
     };
-
-    auto offset_at = [](const IColumn::Offsets & offsets, size_t i) -> size_t { return i == 0 ? 0 : offsets[i - 1]; };
 
     /// The rings of the polygon number `polygon`. A polygon without rings still is a polygon: it gets an empty exterior ring.
     auto add_polygon = [&](size_t polygon)
@@ -340,7 +414,7 @@ ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_,
         const size_t ring_end = (*ring_offsets)[polygon];
         if (ring_begin == ring_end)
         {
-            parts.push_back(Geo::Part{points_begin + points.size(), 0, true});
+            parts.push_back(Geo::Part{out + used, 0, true});
             return;
         }
         for (size_t ring = ring_begin; ring < ring_end; ++ring)
@@ -350,54 +424,30 @@ ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_,
     switch (kind)
     {
         case GeometryKind::Point:
-            parts.reserve(num_rows);
-            for (size_t row = 0; row < num_rows; ++row)
-            {
-                add_part(row, row + 1, false);
-                row_parts.push_back(parts.size());
-            }
+            add_part(row, row + 1, false);
             break;
         case GeometryKind::MultiPoint:
         case GeometryKind::LineString:
         case GeometryKind::Ring:
-            parts.reserve(num_rows);
-            for (size_t row = 0; row < num_rows; ++row)
-            {
-                add_part(offset_at(*point_offsets, row), (*point_offsets)[row], kind == GeometryKind::Ring);
-                row_parts.push_back(parts.size());
-            }
+            add_part(point_begin, point_end, kind == GeometryKind::Ring);
             break;
         case GeometryKind::MultiLineString:
-            parts.reserve(num_sequences);
-            for (size_t row = 0; row < num_rows; ++row)
-            {
-                for (size_t line = offset_at(*ring_offsets, row); line < (*ring_offsets)[row]; ++line)
-                    add_part(offset_at(*point_offsets, line), (*point_offsets)[line], false);
-                row_parts.push_back(parts.size());
-            }
+            for (size_t line = sequence_begin; line < sequence_end; ++line)
+                add_part(offset_at(*point_offsets, line), (*point_offsets)[line], false);
             break;
         case GeometryKind::Polygon:
-            parts.reserve(num_sequences + num_rows);
-            for (size_t row = 0; row < num_rows; ++row)
-            {
-                add_polygon(row);
-                row_parts.push_back(parts.size());
-            }
+            add_polygon(row);
             break;
         case GeometryKind::MultiPolygon:
-            parts.reserve(num_sequences + ring_offsets->size());
-            for (size_t row = 0; row < num_rows; ++row)
-            {
-                for (size_t polygon = offset_at(*polygon_offsets, row); polygon < (*polygon_offsets)[row]; ++polygon)
-                    add_polygon(polygon);
-                row_parts.push_back(parts.size());
-            }
+            for (size_t polygon = polygon_begin; polygon < polygon_end; ++polygon)
+                add_polygon(polygon);
             break;
         case GeometryKind::Box:
             break;
     }
 
-    chassert(points.data() == points_begin);
+    chassert(used <= max_points);
+    converted_row = row;
 }
 
 }

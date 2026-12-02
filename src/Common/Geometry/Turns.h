@@ -9,7 +9,9 @@
   * the later stages depend on every bit of them and on their order.
   *
   * The functions are defined for the coordinate systems `Cartesian` and `Spherical`.
-  * On the sphere they look at the same points many times: create a `SphericalTrigCache` around the calls.
+  * On the sphere they look at the same points many times, and keep the trigonometric functions of the points
+  * in a table for the time of a call. A `SphericalTrigCache` of the caller is used instead if there is one:
+  * create it around several calls for the same geometries.
   */
 
 namespace DB::Geo

@@ -6,6 +6,8 @@
 #include <Common/Geometry/SphericalLongitude.h>
 #include <Common/Geometry/Types.h>
 
+#include <base/defines.h>
+
 #include <cmath>
 
 /** Bounding boxes on the sphere, and the directions of arcs, as the sections of rings need them.
@@ -28,37 +30,34 @@ struct SegmentEnvelope<Spherical>
 
     static void expandBox(Box & box, const Box & other);
 
-    static bool disjoint(const Box & box1, const Box & box2)
+    /// It is called for every pair of boxes that the partition of the sections looks at, with the same first box
+    /// for many second ones: the usual case is here, to be inlined into those loops.
+    ALWAYS_INLINE static bool disjoint(const Box & box1, const Box & box2)
     {
+        /// Boxes with disjoint latitudes are disjoint, whatever their longitudes are.
+        if (box1.max_corner.y < box2.min_corner.y || box1.min_corner.y > box2.max_corner.y)
+            return true;
+
         const Float64 b1_min = box1.min_corner.x;
         const Float64 b1_max = box1.max_corner.x;
         const Float64 b2_min = box2.min_corner.x;
         const Float64 b2_max = box2.max_corner.x;
 
-        const Float64 width1 = b1_max - b1_min;
-        const Float64 width2 = b2_max - b2_min;
+        /// For boxes that are far from the antimeridian and not too far from each other, the general comparison
+        /// of the longitudes (`disjointLongitudes`) comes to one comparison. If the second box starts to the east
+        /// of the start of the first one, it is not moved (but its start is calculated through the difference,
+        /// and the rounding of that is kept), and its end moved a turn back is before everything. Otherwise its start
+        /// moves a turn forward, after everything, and its end stays.
+        const Float64 difference = b2_min - b1_min;
+        if (b1_min > -179.0 && b1_max < 179.0 && b1_min <= b1_max && b2_min > -179.0 && b2_max < 179.0 && b2_min <= b2_max
+            && difference > -179.0 && difference < 179.0)
+            return difference >= 0 ? (b1_min + difference > b1_max) : (b2_max < b1_min);
 
-        /// The longitudes are compared unless one of the boxes goes around the globe.
-        if (width1 < 360.0 && width2 < 360.0)
-        {
-            /// The second box is moved by whole turns to start to the east of the start of the first one.
-            /// (A difference of longitudes that is far from a half of a turn is in the canonical form as it is.)
-            const Float64 difference = b2_min - b1_min;
-            const Float64 distance = (difference >= 0 && difference < 179.0) ? difference : Detail::longitudeDistanceUnsigned(b1_min, b2_min);
-            const Float64 b2_min_moved = b1_min + distance;
-            Float64 b2_max_moved = b2_min_moved - 360.0 + width2;
-
-            /// If the moved end is almost where it was, it is taken as it was.
-            if (std::fabs(b2_max_moved - b2_max) < 180.0)
-                b2_max_moved = b2_max;
-
-            /// The second box starts after the end of the first one, and ends before the first one starts.
-            if (b2_min_moved > b1_max && b2_max_moved < b1_min)
-                return true;
-        }
-
-        return box1.max_corner.y < box2.min_corner.y || box1.min_corner.y > box2.max_corner.y;
+        return disjointLongitudes(box1, box2);
     }
+
+    /// The intervals of the longitudes of two boxes have no common point.
+    static bool disjointLongitudes(const Box & box1, const Box & box2);
 
     /// The box of one arc.
     static void assignSegment(Box & box, const Point & p1, const Point & p2);

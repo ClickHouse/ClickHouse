@@ -3,9 +3,20 @@
 namespace DB::Geo
 {
 
-ArealGeometry::ArealGeometry(const GeometryView & geometry)
+ArealGeometry::ArealGeometry(const GeometryView & geometry) /// NOLINT(cppcoreguidelines-pro-type-member-init): the inline lists are written before they are read.
 {
-    rings.reserve(geometry.parts.size());
+    ArealRing * ring_list = inline_rings;
+    size_t * polygon_list = inline_polygon_first_ring;
+    if (geometry.parts.size() > inline_ring_count)
+    {
+        heap_rings.resize(geometry.parts.size());
+        heap_polygon_first_ring.resize(geometry.parts.size());
+        ring_list = heap_rings.data();
+        polygon_list = heap_polygon_first_ring.data();
+        rings = ring_list;
+        polygon_first_ring = polygon_list;
+    }
+
     Int32 multi_index = -1;
     Int32 ring_index = -1;
     for (const Part & part : geometry.parts)
@@ -14,9 +25,11 @@ ArealGeometry::ArealGeometry(const GeometryView & geometry)
         {
             ++multi_index;
             ring_index = -1;
-            polygon_first_ring.push_back(rings.size());
+            polygon_list[polygon_count] = ring_count;
+            ++polygon_count;
         }
-        rings.push_back(ArealRing{part.points(), multi_index, ring_index});
+        ring_list[ring_count] = ArealRing{part.points(), multi_index, ring_index};
+        ++ring_count;
         ++ring_index;
         total_points += part.size;
     }
@@ -24,17 +37,28 @@ ArealGeometry::ArealGeometry(const GeometryView & geometry)
 
 void ArealGeometry::makeReversed() const
 {
-    reversed_points.resize(total_points);
-    reversed_offsets.resize(rings.size());
-    size_t offset = 0;
-    for (size_t i = 0; i < rings.size(); ++i)
+    Point * points_out = std::launder(reinterpret_cast<Point *>(inline_reversed_points));
+    size_t * offsets_out = inline_reversed_offsets;
+    if (total_points > inline_reversed_point_count || ring_count > inline_ring_count)
     {
-        reversed_offsets[i] = offset;
+        heap_reversed_points.resize(total_points);
+        heap_reversed_offsets.resize(ring_count);
+        points_out = heap_reversed_points.data();
+        offsets_out = heap_reversed_offsets.data();
+    }
+
+    size_t offset = 0;
+    for (size_t i = 0; i < ring_count; ++i)
+    {
+        offsets_out[i] = offset;
         PointsView points = rings[i].points;
         for (size_t j = 0; j < points.size(); ++j)
-            reversed_points[offset + j] = points[points.size() - 1 - j];
+            points_out[offset + j] = points[points.size() - 1 - j];
         offset += points.size();
     }
+
+    reversed_points = points_out;
+    reversed_offsets = offsets_out;
 }
 
 PointsView ArealGeometry::ringPoints(Int32 multi_index, Int32 ring_index, bool reversed) const
@@ -46,9 +70,9 @@ PointsView ArealGeometry::ringPoints(Int32 multi_index, Int32 ring_index, bool r
     if (!reversed)
         return rings[position].points;
 
-    if (reversed_offsets.empty() && !rings.empty())
+    if (!reversed_points)
         makeReversed();
-    return PointsView(reversed_points.data() + reversed_offsets[position], rings[position].points.size());
+    return PointsView(reversed_points + reversed_offsets[position], rings[position].points.size());
 }
 
 }

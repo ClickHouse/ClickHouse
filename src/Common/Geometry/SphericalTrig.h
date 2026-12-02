@@ -2,7 +2,6 @@
 
 #include <Common/Geometry/Types.h>
 
-#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <numbers>
@@ -45,18 +44,37 @@ namespace Detail
 
 struct SphericalTrigEntry
 {
-    /// The bits of the coordinates. An entry that was never written holds the point (0, 0) with its values,
-    /// so that every entry is right for the point it names, and no flag of emptiness is needed.
+    /// The bits of the coordinates. An entry that was never written is all zeros: it names the point (+0, +0),
+    /// which is never looked up in the table, so no flag of emptiness is needed and a new table is just zeroed memory.
     UInt64 x_bits = 0;
     UInt64 y_bits = 0;
-    SphericalTrig value{1, 0, 1, 0};
+    SphericalTrig value{0, 0, 0, 0};
 };
 
 struct SphericalTrigTable
 {
     SphericalTrigEntry * entries = nullptr;
-    /// The number of entries minus one; the number is a power of two.
-    size_t mask = 0;
+    /// The entry of a point is `hash >> shift`: 64 minus the binary logarithm of the number of entries.
+    UInt32 shift = 64;
+    /// The number of entries, and the number it may grow to.
+    size_t size = 0;
+    size_t max_size = 0;
+    /// How many values were calculated since the table got its current size.
+    size_t calculated = 0;
+    /// The memory of the table after it has grown.
+    Vector<SphericalTrigEntry> heap_entries;
+
+    /// The index of the entry of a point. The high bits of a product depend on all bits of the key; the low bits
+    /// do not: the coordinates are often "round" numbers, with zeros in most of the low bits.
+    static UInt64 hash(UInt64 x_bits, UInt64 y_bits)
+    {
+        return (x_bits ^ (y_bits * 0x9E3779B97F4A7C15ULL)) * 0xFF51AFD7ED558CCDULL;
+    }
+
+    /// Calculates the values of a point that is not in the table and puts them there. The table grows when it has
+    /// received as many values as it has entries: an algorithm that asks for a few points of a large geometry
+    /// (two large polygons that meet in a few places) then keeps a small table, which costs nothing to prepare.
+    SphericalTrig calculateAndStore(const Point & point, UInt64 x_bits, UInt64 y_bits);
 };
 
 /// The table of the algorithm that runs in the thread now, if it has one.
@@ -74,54 +92,26 @@ inline SphericalTrig sphericalTrig(const Point & point)
     const UInt64 x_bits = std::bit_cast<UInt64>(point.x);
     const UInt64 y_bits = std::bit_cast<UInt64>(point.y);
 
-    /// Mix the bits of both coordinates: the points of a geometry often share one of them.
-    UInt64 hash = (x_bits ^ (y_bits * 0x9E3779B97F4A7C15ULL)) * 0xFF51AFD7ED558CCDULL;
-    hash ^= hash >> 33;
+    /// The point that an empty entry names: its values are exact.
+    if ((x_bits | y_bits) == 0)
+        return SphericalTrig{1, 0, 1, 0};
 
-    Detail::SphericalTrigEntry & entry = table->entries[hash & table->mask];
-    if (entry.x_bits != x_bits || entry.y_bits != y_bits) [[unlikely]]
-    {
-        entry.value = calculateSphericalTrig(point);
-        entry.x_bits = x_bits;
-        entry.y_bits = y_bits;
-    }
-    return entry.value;
+    const Detail::SphericalTrigEntry & entry = table->entries[Detail::SphericalTrigTable::hash(x_bits, y_bits) >> table->shift];
+    if (entry.x_bits == x_bits && entry.y_bits == y_bits) [[likely]]
+        return entry.value;
+
+    return table->calculateAndStore(point, x_bits, y_bits);
 }
 
 /// Makes `sphericalTrig` remember its values while this object lives, in the thread that created it.
-/// `point_count` is how many different points the algorithm is going to look at, roughly: the table gets about
-/// two entries per point. A table for a few points is inside the object and costs almost nothing to prepare.
+/// `point_count` is how many different points the algorithm can look at: the table grows up to about two entries
+/// per point, as the points are asked for. A table for a few points is inside the object and costs almost nothing.
 /// If the thread has a table already (of an enclosing algorithm), it is used and this object does nothing.
 class SphericalTrigCache
 {
 public:
-    explicit SphericalTrigCache(size_t point_count)
-    {
-        if (Detail::spherical_trig_table)
-            return;
-
-        if (2 * point_count <= inline_size)
-        {
-            table.entries = inline_entries;
-            table.mask = inline_size - 1;
-        }
-        else
-        {
-            const size_t size = std::bit_ceil(std::min(2 * point_count, max_size));
-            heap_entries.resize(size);
-            table.entries = heap_entries.data();
-            table.mask = size - 1;
-        }
-
-        Detail::spherical_trig_table = &table;
-        installed = true;
-    }
-
-    ~SphericalTrigCache()
-    {
-        if (installed)
-            Detail::spherical_trig_table = nullptr;
-    }
+    explicit SphericalTrigCache(size_t point_count);
+    ~SphericalTrigCache();
 
     SphericalTrigCache(const SphericalTrigCache &) = delete;
     SphericalTrigCache & operator=(const SphericalTrigCache &) = delete;
@@ -133,7 +123,6 @@ private:
     Detail::SphericalTrigTable table;
     bool installed = false;
     Detail::SphericalTrigEntry inline_entries[inline_size];
-    Vector<Detail::SphericalTrigEntry> heap_entries;
 };
 
 /// The same for an algorithm that is written once for all coordinate systems: `SphericalTrigCache` on the sphere,

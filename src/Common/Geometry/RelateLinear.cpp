@@ -612,7 +612,7 @@ struct TurnsOutput
 };
 
 template <typename CS>
-void relate(const GeometryView & geometry1, const GeometryView & geometry2, RelateResult & result)
+void relate(const GeometryView & geometry1, const GeometryView & geometry2, RelateResult & result, Detail::RelateDiagnostics * diagnostics)
 {
     const BoundaryChecker<CS> boundary_checker1(geometry1);
     const BoundaryChecker<CS> boundary_checker2(geometry2);
@@ -671,23 +671,36 @@ void relate(const GeometryView & geometry1, const GeometryView & geometry2, Rela
     if (mayLearnFromTurns(result, false))
         analyseTurns<CS>(0, turns, order, geometry1, geometry2, boundary_checker1, boundary_checker2, result);
 
-    if (result.interrupt)
-        return;
-
-    if (mayLearnFromTurns(result, true))
+    if (!result.interrupt && mayLearnFromTurns(result, true))
         analyseTurns<CS>(1, turns, order, geometry2, geometry1, boundary_checker2, boundary_checker1, result);
+
+    if (diagnostics)
+        diagnostics->undefined_turn_order = order.isUndefined();
 }
+
+}
+
+namespace Detail
+{
+
+template <typename CS>
+bool relateLinear(const GeometryView & a, const GeometryView & b, const RelateMask & mask, RelateDiagnostics * diagnostics)
+{
+    const TrigCacheFor<CS> trig_cache(pointCount(a) + pointCount(b));
+
+    RelateResult result(mask);
+    relate<CS>(a, b, result, diagnostics);
+    return result.result();
+}
+
+template bool relateLinear<Cartesian>(const GeometryView &, const GeometryView &, const RelateMask &, RelateDiagnostics *);
 
 }
 
 template <typename CS>
 bool relateLinear(const GeometryView & a, const GeometryView & b, const RelateMask & mask)
 {
-    const TrigCacheFor<CS> trig_cache(pointCount(a) + pointCount(b));
-
-    RelateResult result(mask);
-    relate<CS>(a, b, result);
-    return result.result();
+    return Detail::relateLinear<CS>(a, b, mask, nullptr);
 }
 
 template bool relateLinear<Cartesian>(const GeometryView &, const GeometryView &, const RelateMask &);

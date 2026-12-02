@@ -2,12 +2,15 @@
 
 #include <Common/Geometry/OverlayTypes.h>
 #include <Common/Geometry/PointInGeometry.h>
+#include <Common/Geometry/RelateSegments.h>
 #include <Common/Geometry/RelateTurnOrder.h>
 #include <Common/Geometry/Side.h>
 #include <Common/Geometry/SphericalTrig.h>
+#include <Common/Geometry/TurnInfo.h>
 #include <Common/Geometry/Turns.h>
 
 #include <algorithm>
+#include <type_traits>
 
 /** The relation of two areal geometries, found the way Boost.Geometry does (`detail::relate::areal_areal`):
   * 1. The turns between the boundaries: every turn tells how the boundaries meet there (they cross, touch, or overlap).
@@ -34,6 +37,83 @@ using Operation = TurnOperationType;
 constexpr RelateField interior = RelateField::Interior;
 constexpr RelateField boundary = RelateField::Boundary;
 constexpr RelateField exterior = RelateField::Exterior;
+
+/// Finds the rings of the polygons of an areal geometry by their numbers.
+class PolygonIndex
+{
+public:
+    explicit PolygonIndex(const GeometryView & geometry_)
+        : geometry(geometry_)
+    {
+        const auto & parts = geometry.parts;
+        for (size_t i = 0; i < parts.size(); ++i)
+            polygon_count += i == 0 || parts[i].starts_polygon;
+
+        if (polygon_count > inline_capacity)
+        {
+            heap_first_parts.resize(polygon_count);
+            first_parts = heap_first_parts.data();
+        }
+
+        size_t polygon = 0;
+        for (size_t i = 0; i < parts.size(); ++i)
+            if (i == 0 || parts[i].starts_polygon)
+                first_parts[polygon++] = static_cast<UInt32>(i);
+    }
+
+    PolygonIndex(const PolygonIndex &) = delete;
+    PolygonIndex & operator=(const PolygonIndex &) = delete;
+
+    [[nodiscard]] size_t polygonCount() const { return polygon_count; }
+
+    [[nodiscard]] size_t interiorRingCount(Int32 multi_index) const { return partsEnd(multi_index) - first_parts[multi_index] - 1; }
+
+    /// The points of a ring (-1 is the exterior ring), as they are stored. An empty view if there is no such ring.
+    [[nodiscard]] PointsView ringPoints(Int32 multi_index, Int32 ring_index) const
+    {
+        if (multi_index < 0 || static_cast<size_t>(multi_index) >= polygon_count || ring_index < -1)
+            return {};
+        const size_t position = first_parts[multi_index] + static_cast<size_t>(ring_index + 1);
+        return position < partsEnd(multi_index) ? geometry.parts[position].points() : PointsView();
+    }
+
+private:
+    static constexpr size_t inline_capacity = 8;
+
+    const GeometryView & geometry;
+    size_t polygon_count = 0;
+    UInt32 inline_first_parts[inline_capacity];
+    Vector<UInt32> heap_first_parts;
+    UInt32 * first_parts = inline_first_parts;
+
+    [[nodiscard]] size_t partsEnd(Int32 multi_index) const
+    {
+        return static_cast<size_t>(multi_index) + 1 < polygon_count ? first_parts[multi_index + 1] : geometry.parts.size();
+    }
+};
+
+/// The other geometry, as the place of a point is looked up in it.
+struct PointLocator
+{
+    const GeometryView & geometry;
+    /// It is known that every point that is asked about is outside (see `Detail::certainlyApartInX`).
+    bool all_outside;
+
+    template <typename CS>
+    [[nodiscard]] int position(const Point & point) const
+    {
+        return all_outside ? -1 : pointInGeometry<CS>(point, geometry);
+    }
+};
+
+/// What is known before the turns are looked for.
+struct RelateHints
+{
+    /// No two segments of the geometries have a common point.
+    bool no_turns = false;
+    /// And no point of one geometry is in the other one or on its boundary.
+    bool all_outside = false;
+};
 
 /// The interior of the first geometry reaches into the second one (and the boundary with it; and the exterior
 /// of the second geometry does not cover the first one).
@@ -90,7 +170,7 @@ template <typename CS>
 class NoTurnsPredicate
 {
 public:
-    NoTurnsPredicate(const ArealGeometry & other_, RelateResult & result_, bool transpose_)
+    NoTurnsPredicate(const PointLocator & other_, RelateResult & result_, bool transpose_)
         : other(other_)
         , result(result_)
         , transpose(transpose_)
@@ -106,7 +186,7 @@ public:
     }
 
     /// Returns false if the other polygons do not have to be looked at.
-    bool operator()(const ArealGeometry & geometry, Int32 multi_index)
+    bool operator()(const PolygonIndex & geometry, Int32 multi_index)
     {
         if (flags == 3)
             return false;
@@ -117,7 +197,7 @@ public:
 
         /// The first point of the exterior ring tells where the polygon is: it does not meet the other boundary.
         /// (A point on the boundary can be only if the geometries are not valid; it is taken as outside.)
-        const bool inside = pointInGeometry<CS>(outer[0], other) > 0;
+        const bool inside = other.template position<CS>(outer[0]) > 0;
         if (inside)
         {
             updateInside(result, transpose);
@@ -138,7 +218,7 @@ public:
             if (hole.empty())
                 continue;
 
-            const int hole_position = pointInGeometry<CS>(hole[0], other);
+            const int hole_position = other.template position<CS>(hole[0]);
             if (inside && hole_position < 0)
             {
                 updateOutside(result, transpose);
@@ -157,7 +237,7 @@ public:
     }
 
 private:
-    const ArealGeometry & other;
+    const PointLocator & other;
     RelateResult & result;
     bool transpose;
     /// 1: nothing to learn about the inside of the other geometry; 2: about its outside.
@@ -167,7 +247,7 @@ private:
 /// Calls the predicate for the polygons of `geometry` that have no turns, until it returns false.
 /// `op_id` tells which operation of a turn is of this geometry.
 template <typename CS>
-void forEachPolygonWithoutTurns(const Turns & turns, size_t op_id, const ArealGeometry & geometry, NoTurnsPredicate<CS> & predicate)
+void forEachPolygonWithoutTurns(const Turns & turns, size_t op_id, const PolygonIndex & geometry, NoTurnsPredicate<CS> & predicate)
 {
     const size_t polygon_count = geometry.polygonCount();
     if (turns.empty())
@@ -333,7 +413,7 @@ template <typename CS>
 class UncertainRingsAnalyser
 {
 public:
-    UncertainRingsAnalyser(size_t op_id_, RelateResult & result_, const ArealGeometry & geometry_, const ArealGeometry & other_)
+    UncertainRingsAnalyser(size_t op_id_, RelateResult & result_, const PolygonIndex & geometry_, const PointLocator & other_)
         : op_id(op_id_)
         , transpose(op_id_ != 0)
         , result(result_)
@@ -392,8 +472,8 @@ private:
     size_t op_id;
     bool transpose;
     RelateResult & result;
-    const ArealGeometry & geometry;
-    const ArealGeometry & other;
+    const PolygonIndex & geometry;
+    const PointLocator & other;
     /// Nothing more can be learnt.
     bool interrupt;
     /// 1: the interior is known to reach inside the other geometry; 2: outside of it;
@@ -410,7 +490,7 @@ private:
         if (ring.empty())
             return;
 
-        if (pointInGeometry<CS>(ring[0], other) > 0)
+        if (other.template position<CS>(ring[0]) > 0)
         {
             updateInside(result, transpose);
             flags |= 1 | 4;
@@ -475,7 +555,7 @@ bool mayLearnFromTurns(const RelateResult & result, bool transpose)
 /// The stages 3 and 4 for one of the geometries. Returns false if the answer is known.
 template <typename CS>
 bool analyseTurns(
-    size_t op_id, const Turns & turns, Detail::RelateTurnOrder & order, const ArealGeometry & geometry, const ArealGeometry & other, RelateResult & result)
+    size_t op_id, const Turns & turns, Detail::RelateTurnOrder & order, const PolygonIndex & geometry, const PointLocator & other, RelateResult & result)
 {
     const bool transpose = op_id != 0;
     if (!mayLearnFromTurns(result, transpose))
@@ -505,10 +585,39 @@ bool analyseTurns(
     return true;
 }
 
+/// The turns of the two geometries, in the order in which Boost.Geometry finds them; `result` learns from every
+/// pair of segments at once, and the search stops when the answer is known.
+template <typename CS>
+void findTurns(const GeometryView & geometry1, const GeometryView & geometry2, RelateResult & result, Turns & turns)
+{
+    const Detail::SectionedGeometry<CS> sections1(geometry1);
+    const Detail::SectionedGeometry<CS> sections2(geometry2);
+
+    auto visitor = [&](const Detail::Section & section1, size_t index1, const Detail::Section & section2, size_t index2, const SegmentIntersectionResult & info)
+    {
+        const size_t size_before = turns.size();
+
+        /// The search for the next distinct point wraps around the end of a ring differently in the two geometries.
+        const Detail::TurnSubRange<CS> range_p(section1.points, section1.range_count, index1, true);
+        const Detail::TurnSubRange<CS> range_q(section2.points, section2.range_count, index2, false);
+
+        Detail::TurnInfo<CS>::apply(
+            range_p, range_q, info,
+            SegmentId{0, section1.multi_index, section1.ring_index, static_cast<Int32>(index1)},
+            SegmentId{1, section2.multi_index, section2.ring_index, static_cast<Int32>(index2)},
+            turn_policy_relate, turns);
+
+        return turns.size() != size_before && updateByNewTurns(result, turns, size_before);
+    };
+    Detail::forEachIntersectingSegmentPair<CS>(sections1.sectionList(), sections2.sectionList(), visitor);
+}
+
 /// With `reverse1` (`reverse2`), the rings of the geometry are oriented the other way round. Only the turns depend on it:
 /// they are found with the rings read backwards. A point is inside a ring whatever its orientation is.
 template <typename CS>
-void relate(const ArealGeometry & geometry1, const ArealGeometry & geometry2, bool reverse1, bool reverse2, RelateResult & result)
+void relate(
+    const GeometryView & view1, const GeometryView & view2, bool reverse1, bool reverse2, const RelateHints & hints,
+    RelateResult & result, Detail::RelateDiagnostics * diagnostics)
 {
     /// The geometries are bounded: their exteriors always have a common part.
     result.update(exterior, exterior, '2');
@@ -516,17 +625,33 @@ void relate(const ArealGeometry & geometry1, const ArealGeometry & geometry2, bo
         return;
 
     Turns turns;
-    auto on_new_turns = [&](const Turns & found, size_t first_new_turn) { return updateByNewTurns(result, found, first_new_turn); };
-    getTurns<CS>(geometry1, 0, reverse1, geometry2, 1, reverse2, turn_policy_relate, TurnInterrupt::of(on_new_turns), turns);
-    if (result.interrupt)
-        return;
+    if (!hints.no_turns)
+    {
+        if (reverse1 || reverse2)
+        {
+            const ArealGeometry areal1(view1);
+            const ArealGeometry areal2(view2);
+            auto on_new_turns = [&](const Turns & found, size_t first_new_turn) { return updateByNewTurns(result, found, first_new_turn); };
+            getTurns<CS>(areal1, 0, reverse1, areal2, 1, reverse2, turn_policy_relate, TurnInterrupt::of(on_new_turns), turns);
+        }
+        else
+            findTurns<CS>(view1, view2, result, turns);
 
-    NoTurnsPredicate<CS> predicate1(geometry2, result, false);
+        if (result.interrupt)
+            return;
+    }
+
+    const PolygonIndex geometry1(view1);
+    const PolygonIndex geometry2(view2);
+    const PointLocator locator1{view1, hints.all_outside};
+    const PointLocator locator2{view2, hints.all_outside};
+
+    NoTurnsPredicate<CS> predicate1(locator2, result, false);
     forEachPolygonWithoutTurns(turns, 0, geometry1, predicate1);
     if (result.interrupt)
         return;
 
-    NoTurnsPredicate<CS> predicate2(geometry1, result, true);
+    NoTurnsPredicate<CS> predicate2(locator1, result, true);
     forEachPolygonWithoutTurns(turns, 1, geometry2, predicate2);
     if (result.interrupt)
         return;
@@ -535,23 +660,51 @@ void relate(const ArealGeometry & geometry1, const ArealGeometry & geometry2, bo
         return;
 
     Detail::RelateTurnOrder order(turns.size());
-    if (!analyseTurns<CS>(0, turns, order, geometry1, geometry2, result))
-        return;
-    analyseTurns<CS>(1, turns, order, geometry2, geometry1, result);
+    if (analyseTurns<CS>(0, turns, order, geometry1, locator2, result))
+        analyseTurns<CS>(1, turns, order, geometry2, locator1, result);
+
+    if (diagnostics)
+        diagnostics->undefined_turn_order = order.isUndefined();
 }
+
+}
+
+namespace Detail
+{
+
+template <typename CS>
+bool relateAreal(
+    const GeometryView & a, const GeometryView & b, const RelateMask & mask, bool reverse_a, bool reverse_b, RelateDiagnostics * diagnostics)
+{
+    const TrigCacheFor<CS> trig_cache(pointCount(a) + pointCount(b));
+
+    /// Geometries that are apart are the most frequent case: the ranges of their coordinates tell it at once.
+    RelateHints hints;
+    if constexpr (std::is_same_v<CS, Cartesian>)
+    {
+        const PlaneExtent extent_a = planeExtent(a);
+        const PlaneExtent extent_b = planeExtent(b);
+        if (extent_a.usable && extent_b.usable)
+        {
+            hints.all_outside = certainlyApartInX(extent_a, extent_b);
+            hints.no_turns = hints.all_outside || segmentsCertainlyApart(extent_a, extent_b);
+        }
+    }
+
+    RelateResult result(mask);
+    relate<CS>(a, b, reverse_a, reverse_b, hints, result, diagnostics);
+    return result.result();
+}
+
+template bool relateAreal<Cartesian>(const GeometryView &, const GeometryView &, const RelateMask &, bool, bool, RelateDiagnostics *);
+template bool relateAreal<Spherical>(const GeometryView &, const GeometryView &, const RelateMask &, bool, bool, RelateDiagnostics *);
 
 }
 
 template <typename CS>
 bool relateAreal(const GeometryView & a, const GeometryView & b, const RelateMask & mask, bool reverse_a, bool reverse_b)
 {
-    const ArealGeometry geometry1(a);
-    const ArealGeometry geometry2(b);
-    const TrigCacheFor<CS> trig_cache(geometry1.pointCount() + geometry2.pointCount());
-
-    RelateResult result(mask);
-    relate<CS>(geometry1, geometry2, reverse_a, reverse_b, result);
-    return result.result();
+    return Detail::relateAreal<CS>(a, b, mask, reverse_a, reverse_b, nullptr);
 }
 
 template bool relateAreal<Cartesian>(const GeometryView &, const GeometryView &, const RelateMask &, bool, bool);

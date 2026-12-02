@@ -1,7 +1,9 @@
 #pragma once
 
+#include <Common/Geometry/Math.h>
 #include <Common/Geometry/OverlayTypes.h>
 #include <Common/Geometry/Partition.h>
+#include <Common/Geometry/PointInGeometry.h>
 #include <Common/Geometry/Sections.h>
 #include <Common/Geometry/SegmentEnvelope.h>
 #include <Common/Geometry/SegmentIntersection.h>
@@ -10,6 +12,9 @@
 #include <Common/Geometry/Types.h>
 
 #include <base/defines.h>
+
+#include <algorithm>
+#include <limits>
 
 /** The search for the pairs of segments of two geometries (lines or rings in any combination) that have a common point.
   *
@@ -21,6 +26,114 @@
 
 namespace DB::Geo::Detail
 {
+
+/** The ranges of the coordinates of all points of a geometry in the plane, and what they tell before any segment
+  * is looked at. The tests below are not approximations: each of them holds only if every comparison that
+  * Boost.Geometry would make gives the answer assumed here, whatever the tolerance of that comparison is.
+  */
+struct PlaneExtent
+{
+    Float64 min_x = std::numeric_limits<Float64>::infinity();
+    Float64 max_x = -std::numeric_limits<Float64>::infinity();
+    Float64 min_y = std::numeric_limits<Float64>::infinity();
+    Float64 max_y = -std::numeric_limits<Float64>::infinity();
+    /// There are points, and all their coordinates are numbers. Nothing is concluded from the ranges otherwise.
+    bool usable = false;
+};
+
+/// Extends the ranges with the coordinates of the points. Coordinates that are not numbers do not get into the ranges;
+/// `all_numbers` is cleared if there are any.
+///
+/// A minimum is a chain of operations each of which waits for the previous one, so the points are taken four at a time,
+/// with a range of its own for every one of the four: the chains are four times shorter, and each step is the same
+/// operation on four points, which the compiler turns into operations on vectors.
+inline void accumulateExtent(
+    const Point * data, size_t size, Float64 & min_x, Float64 & max_x, Float64 & min_y, Float64 & max_y, bool & all_numbers)
+{
+    size_t i = 0;
+    if (size >= 8)
+    {
+        constexpr Float64 infinity = std::numeric_limits<Float64>::infinity();
+        Float64 mins_x[4] = {infinity, infinity, infinity, infinity};
+        Float64 maxs_x[4] = {-infinity, -infinity, -infinity, -infinity};
+        Float64 mins_y[4] = {infinity, infinity, infinity, infinity};
+        Float64 maxs_y[4] = {-infinity, -infinity, -infinity, -infinity};
+        bool numbers[4] = {true, true, true, true};
+
+        for (; i + 4 <= size; i += 4)
+        {
+            for (size_t k = 0; k < 4; ++k)
+            {
+                const Float64 x = data[i + k].x;
+                const Float64 y = data[i + k].y;
+                mins_x[k] = x < mins_x[k] ? x : mins_x[k];
+                maxs_x[k] = x > maxs_x[k] ? x : maxs_x[k];
+                mins_y[k] = y < mins_y[k] ? y : mins_y[k];
+                maxs_y[k] = y > maxs_y[k] ? y : maxs_y[k];
+                numbers[k] &= (x == x) & (y == y);
+            }
+        }
+
+        for (size_t k = 0; k < 4; ++k)
+        {
+            min_x = mins_x[k] < min_x ? mins_x[k] : min_x;
+            max_x = maxs_x[k] > max_x ? maxs_x[k] : max_x;
+            min_y = mins_y[k] < min_y ? mins_y[k] : min_y;
+            max_y = maxs_y[k] > max_y ? maxs_y[k] : max_y;
+            all_numbers &= numbers[k];
+        }
+    }
+
+    for (; i < size; ++i)
+    {
+        const Float64 x = data[i].x;
+        const Float64 y = data[i].y;
+        min_x = x < min_x ? x : min_x;
+        max_x = x > max_x ? x : max_x;
+        min_y = y < min_y ? y : min_y;
+        max_y = y > max_y ? y : max_y;
+        all_numbers &= (x == x) & (y == y);
+    }
+}
+
+inline PlaneExtent planeExtent(const GeometryView & geometry)
+{
+    PlaneExtent res;
+    bool all_numbers = true;
+    size_t count = 0;
+    for (const Part & part : geometry.parts)
+    {
+        accumulateExtent(part.data, part.size, res.min_x, res.max_x, res.min_y, res.max_y, all_numbers);
+        count += part.size;
+    }
+    res.usable = all_numbers && count != 0;
+    return res;
+}
+
+/// Every point of one geometry is on one side, in `x`, of every point of the other geometry, and by more than
+/// the tolerance of the comparison of the coordinates. Then:
+/// - no two segments have a common point (see `segmentsCertainlyApart`);
+/// - a point of one geometry is outside every ring of the other one and on no segment of it: the winding strategy
+///   looks only at the segments that reach the vertical line of the point (see `PointInRing<Cartesian>::certainlyOutside`,
+///   whose margins are used here: they do not get smaller when the coordinate moves away);
+/// - no two points are equal.
+/// So the geometries have no common point by any rule of Boost.Geometry. (In `y` it is not so: a point can be taken
+/// to be on a segment that is far above it, if the segment is short enough for the tolerance of the side.)
+inline bool certainlyApartInX(const PlaneExtent & a, const PlaneExtent & b)
+{
+    using Strategy = PointInRing<Cartesian>;
+    return (a.max_x < Strategy::probe(Point(b.min_x, 0)).lower && b.min_x > Strategy::probe(Point(a.max_x, 0)).upper)
+        || (b.max_x < Strategy::probe(Point(a.min_x, 0)).lower && a.min_x > Strategy::probe(Point(b.max_x, 0)).upper);
+}
+
+/// The ranges of the geometries are apart in one of the dimensions by more than the tolerance: then every pair
+/// of their segments is found disjoint by the first check of the intersection of segments (which compares
+/// the ranges of the two segments the same way, and a gap between the geometries is a gap between any two segments).
+inline bool segmentsCertainlyApart(const PlaneExtent & a, const PlaneExtent & b)
+{
+    return Math::smaller(a.max_x, b.min_x) || Math::smaller(b.max_x, a.min_x)
+        || Math::smaller(a.max_y, b.min_y) || Math::smaller(b.max_y, a.min_y);
+}
 
 /// The lines or the rings of a geometry, cut into sections.
 /// The sections of an areal geometry get the number of the polygon and the number of the ring in it (-1 for
