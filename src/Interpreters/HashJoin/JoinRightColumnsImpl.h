@@ -12,6 +12,9 @@
 #include <Interpreters/HashJoin/KnownRowsHolder.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 
+#include <Columns/ColumnsNumber.h>
+
+#include <cstring>
 #include <type_traits>
 
 /// The single pass and the match steps of the hash join probe, `selectFunctions` and `probeBlock`. Only
@@ -851,6 +854,51 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     return left_rows;
 }
 
+/// An equal first key nominates a period. Check the full suffix only after the actual prefix misses.
+struct ProbePeriodCandidate
+{
+    size_t rows = 0;
+    const char * first = nullptr;
+    size_t width = 0;
+
+    bool suffixEqualsPrefix(size_t total_rows) const
+    {
+        return std::memcmp(first, first + rows * width, (total_rows - rows) * width) == 0;
+    }
+};
+
+inline ProbePeriodCandidate nominateProbePeriod(const JoinRightColumnsData & data)
+{
+    const size_t rows = data.batch_rows;
+    const auto type = data.tables[0]->type();
+    if (type != HashJoin::Type::fingerprint_key32 && type != HashJoin::Type::fingerprint_key64)
+        return {};
+    const size_t search_rows = data.search_batch_rows;
+    if (search_rows == 0 || search_rows > rows / 2)
+        return {};
+
+    const auto & columns = data.left_block_state.disjuncts[0].columns.key_columns;
+    if (columns.size() != 1)
+        return {};
+    const IColumn * column = columns.front();
+    size_t width;
+    if (typeid_cast<const ColumnVector<UInt64> *>(column) || typeid_cast<const ColumnVector<Int64> *>(column))
+        width = sizeof(UInt64);
+    else if (typeid_cast<const ColumnVector<UInt32> *>(column) || typeid_cast<const ColumnVector<Int32> *>(column))
+        width = sizeof(UInt32);
+    else
+        return {};
+
+    const auto * first = column->getRawData().data() + data.batch_first_row * width;
+    for (size_t period = search_rows; period <= rows / 2; period *= 2)
+    {
+        const auto * next = first + period * width;
+        if (std::memcmp(first, next, width) == 0)
+            return {period, first, width};
+    }
+    return {};
+}
+
 /// One disjunct and no additional filter: finds the keys and adds the output of each row in one pass, so that nothing is
 /// stored and loaded again. It searches the block in search batches, with one adder for the whole block.
 template <HashJoin::Type TYPE, bool fast_path, typename Handling, typename Lookup>
@@ -859,25 +907,46 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
     using Maps = typename Handling::Maps;
     static_assert(Lookup::retires_rows_in_order, "`MatchAdder` adds rows in row order");
     MatchAdder<Handling> adder(data);
-    for (size_t begin = 0; begin < data.batch_rows; begin += data.search_batch_rows)
+    auto search = [&]<bool track_hits>(size_t start, size_t end)
     {
-        const size_t size = std::min(data.search_batch_rows, data.batch_rows - begin);
-        const size_t first = data.batch_first_row + begin;
-        Lookup::template run<TYPE, Maps, fast_path, /*row_list=*/false>(
-            {.table = *data.tables[0],
-             .disjunct = data.left_block_state.disjuncts[0],
-             .rows = {.first = first, .rows = nullptr, .size = size},
-             .enable_prefetch = data.added_columns.enable_prefetch},
-            [&](size_t i, size_t, const auto & result) ALWAYS_INLINE
-            {
-                if (!result.isFound())
-                    return adder.addMiss(begin + i);
-                size_t key_offset = 0;
-                if constexpr (Handling::used_flag_action != UsedFlagAction::None)
-                    key_offset = result.getOffset();
-                adder.addFound(begin + i, key_offset, [&] ALWAYS_INLINE { return matchWordOf<Maps>(result); });
-            });
+        bool found = false;
+        for (size_t begin = start; begin < end; begin += data.search_batch_rows)
+        {
+            const size_t size = std::min(data.search_batch_rows, end - begin);
+            const size_t first = data.batch_first_row + begin;
+            Lookup::template run<TYPE, Maps, fast_path, /*row_list=*/false>(
+                {.table = *data.tables[0],
+                 .disjunct = data.left_block_state.disjuncts[0],
+                 .rows = {.first = first, .rows = nullptr, .size = size},
+                 .enable_prefetch = data.added_columns.enable_prefetch},
+                [&](size_t i, size_t, const auto & result) ALWAYS_INLINE
+                {
+                    if (!result.isFound())
+                        return adder.addMiss(begin + i);
+                    if constexpr (track_hits)
+                        found = true;
+                    size_t key_offset = 0;
+                    if constexpr (Handling::used_flag_action != UsedFlagAction::None)
+                        key_offset = result.getOffset();
+                    adder.addFound(begin + i, key_offset, [&] ALWAYS_INLINE { return matchWordOf<Maps>(result); });
+                });
+        }
+        return found;
+    };
+    if constexpr (fast_path && std::is_same_v<Lookup, FingerprintLookup>)
+    {
+        const auto period = nominateProbePeriod(data);
+        if (period.rows)
+        {
+            if (search.template operator()<true>(0, period.rows) || !period.suffixEqualsPrefix(data.batch_rows))
+                search.template operator()<false>(period.rows, data.batch_rows);
+            else
+                for (size_t i = period.rows; i < data.batch_rows; ++i)
+                    adder.addMiss(i);
+            return adder.finish();
+        }
     }
+    search.template operator()<false>(0, data.batch_rows);
     return adder.finish();
 }
 
