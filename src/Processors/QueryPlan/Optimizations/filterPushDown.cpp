@@ -857,7 +857,6 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             if (!canComputeJoinKeyTwice(source))
                 return;
 
-            cross_type_equivalent_columns.insert(replaced_name);
 
             /// The side that already has the supertype is not cast by the JOIN either.
             if (source.getType()->equals(*supertype))
