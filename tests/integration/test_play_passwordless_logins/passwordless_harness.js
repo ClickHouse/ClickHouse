@@ -21,7 +21,11 @@
 ///  - the login of an empty `user` field is offered under a placeholder name, and nothing is
 ///    offered (and nothing throws) in a browser without `PasswordCredential`;
 ///  - the placeholder the password manager fills back makes the `user` field read as empty, in the
-///    requests, in the links to the other pages of the server and in the bookkeeping above.
+///    requests, in the links to the other pages of the server and in the bookkeeping above;
+///  - the other pages with a login form (`/dashboard`, `/schema`, `/docs`, `/merges`, `/jemalloc`,
+///    `/processors-profile`), which the browser offers the same saved login to, read that
+///    placeholder as an empty user as well. They are fetched from the same server, or read from
+///    the same directory of a checkout.
 ///
 /// Driven by `test.py` inside the `clickhouse/mysql-js-client` container (node:22-alpine),
 /// against the `/play` page served by a real ClickHouse server. Can also be run standalone
@@ -34,6 +38,7 @@
 
 const vm = require('vm');
 const fs = require('fs');
+const path = require('path');
 
 function extractScript(html) {
     const blocks = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]);
@@ -86,6 +91,57 @@ class UserField {
     set value(text) { this.text = String(text); }
 }
 
+/// A stand-in for `PasswordCredential`, which rejects an empty `id` and an empty password like the
+/// real one.
+function PasswordCredentialStub(data) {
+    if (!data.id) throw new TypeError("Failed to construct 'PasswordCredential': 'id' must not be empty.");
+    if (!data.password) throw new TypeError("Failed to construct 'PasswordCredential': 'password' must not be empty.");
+    Object.assign(this, data);
+}
+
+/// A stand-in for `navigator`, which collects the logins offered to the password manager.
+function navigatorStub(stored) {
+    return { credentials: { store: ({ id, password, name }) => { stored.push({ id, password, name }); return Promise.resolve(); } } };
+}
+
+/// The other pages of the Web UI with a login form: the path each is served at, and its file.
+const OTHER_PAGES = {
+    'dashboard': 'dashboard.html',
+    'schema': 'schema.html',
+    'docs': 'docs.html',
+    'merges': 'merges.html',
+    'jemalloc': 'jemalloc.html',
+    'processors-profile': 'processors_profile.html',
+};
+
+/// The part of another page that deals with the placeholder: its own `IMPLICIT_USER_LOGIN` with the
+/// block after it, run against a stand-in for its `user` field, and its `storeCredentials` if the
+/// page offers logins to the password manager as well (`schema.html`).
+function loadOtherPage(html) {
+    const js = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]).join('\n');
+    const declaration = js.match(/\n( *)const IMPLICIT_USER_LOGIN = /);
+    const end = declaration ? js.indexOf(`\n${declaration[1]}}\n`, declaration.index) : -1;
+    if (end < 0) throw new Error('the placeholder block is not found in the page script');
+    const stores = js.includes('\nfunction storeCredentials(');
+    const stored = [];
+    const fields = { user: new UserField(), url: { value: '' }, password: { value: '' } };
+    const context = {
+        document: { getElementById: id => fields[id] },
+        $: id => fields[id],
+        window: { PasswordCredential: PasswordCredentialStub },
+        PasswordCredential: PasswordCredentialStub,
+        navigator: navigatorStub(stored),
+        isSameOriginTarget: () => true,
+        console: { warn() {} },
+    };
+    vm.runInNewContext(
+        js.slice(declaration.index, end + declaration[1].length + 3) +
+        (stores ? functionSource(js, 'storeCredentials') : '') +
+        `\nthis.api = { placeholder: IMPLICIT_USER_LOGIN, storeCredentials: ${stores ? 'storeCredentials' : 'null'} };`,
+        context, { filename: 'other_page.js' });
+    return { ...context.api, field: fields.user, fields, stored };
+}
+
 /// Everything of the page that talks to the browser's password manager, on top of the helpers above:
 /// the placeholder of an empty `user` field (`IMPLICIT_USER_LOGIN` and the block after it, which
 /// makes the field read as empty), the autofill detection with `dropAutofilledStalePassword`, and
@@ -122,22 +178,12 @@ function loadPasswordManager(js, { password_credential = true } = {}) {
             autofilled: false,
             matches(selector) { return selector === ':autofill' && this.autofilled; },
         },
-        navigator: {
-            credentials: {
-                store: ({ id, password, name }) => { stored.push({ id, password, name }); return Promise.resolve(); },
-            },
-        },
+        navigator: navigatorStub(stored),
         docs_icon: {},
         terminalIcon: { setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; } },
         effectiveConnectionUser: (server_address, user) => user,
     };
-    if (password_credential) {
-        context.PasswordCredential = function (data) {
-            if (!data.id) throw new TypeError("Failed to construct 'PasswordCredential': 'id' must not be empty.");
-            if (!data.password) throw new TypeError("Failed to construct 'PasswordCredential': 'password' must not be empty.");
-            Object.assign(this, data);
-        };
-    }
+    if (password_credential) context.PasswordCredential = PasswordCredentialStub;
     vm.runInNewContext(
         js.slice(placeholder_start, placeholder_end + 3) +
         js.slice(start, end + 3) +
@@ -197,15 +243,18 @@ async function main() {
         console.error('usage: node passwordless_harness.js <path-or-url-of-play.html>');
         process.exit(2);
     }
-    let html;
-    if (/^https?:/.test(src)) {
-        const resp = await fetch(src);
-        if (!resp.ok) throw new Error(`GET ${src} -> HTTP ${resp.status}`);
-        html = await resp.text();
-    } else {
-        html = fs.readFileSync(src, 'utf8');
+    /// A page of the Web UI: the one given on the command line, or (`route` and `file`) another
+    /// page served by the same server, which is a sibling file of a checkout.
+    async function readPage(route = null, file = null) {
+        if (/^https?:/.test(src)) {
+            const url = route === null ? src : new URL('/' + route, src).href;
+            const resp = await fetch(url);
+            if (!resp.ok) throw new Error(`GET ${url} -> HTTP ${resp.status}`);
+            return await resp.text();
+        }
+        return fs.readFileSync(file === null ? src : path.join(path.dirname(src), file), 'utf8');
     }
-    const js = extractScript(html);
+    const js = extractScript(await readPage());
 
     const server = 'http://localhost:8123/';
     const user = 'u';
@@ -319,6 +368,28 @@ async function main() {
         check('refill-stale', 'both fields read as empty', h.fields(), ['', '']);
         h.storeCredentials();
         check('refill-stale', 'and nothing is offered', h.stored, []);
+    }
+
+    /// Contract 8: the browser offers a saved login to every page of the server, so each page with
+    /// a login form reads the placeholder of `play.html` as an empty user in the same way.
+    {
+        const placeholder = loadPasswordManager(js).IMPLICIT_USER_LOGIN;
+        for (const [route, file] of Object.entries(OTHER_PAGES)) {
+            const page = loadOtherPage(await readPage(route, file));
+            page.field.text = placeholder;
+            const read_placeholder = page.field.value;
+            page.field.text = user;
+            check('pages', `/${route} reads the placeholder as an empty user`,
+                [page.placeholder, read_placeholder, page.field.value], [placeholder, '', user]);
+            if (page.storeCredentials) {
+                page.fields.url.value = server;
+                page.fields.password.value = 'secret';
+                page.field.text = '';
+                page.storeCredentials();
+                check('pages', `/${route} offers an empty user under the placeholder`, page.stored,
+                    [{ id: placeholder, password: 'secret', name: server }]);
+            }
+        }
     }
 
     if (failures) {
