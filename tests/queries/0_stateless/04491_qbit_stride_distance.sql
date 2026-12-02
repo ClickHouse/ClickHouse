@@ -68,6 +68,8 @@ DROP TABLE qbit_plain;
 SELECT 'Non-strided and strided copies of the same vectors give equal distances at every precision';
 -- The non-strided column may untranspose all bit planes of a row at once, the strided column (groups of fewer than 8 bytes per
 -- plane) always goes one plane at a time; both must reconstruct the same words (`diff` must be 0).
+-- The kernels are the same with partial reads off, which avoids reading hundreds of stride-group streams per query.
+SET optimize_qbit_distance_function_reads = 0;
 DROP TABLE IF EXISTS qbit_kernels_f32_64;
 CREATE TABLE qbit_kernels_f32_64 (id UInt32, a QBit(Float32, 64), b QBit(Float32, 64, 32)) ENGINE = Memory;
 INSERT INTO qbit_kernels_f32_64 SELECT number, v, v FROM
