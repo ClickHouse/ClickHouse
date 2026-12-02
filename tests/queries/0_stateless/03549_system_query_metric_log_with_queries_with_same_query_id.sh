@@ -1,13 +1,9 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Tags: no-msan
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
-
-
-# Disable force_primary_key_reverse_order: tests query_metric_log, creates MergeTree tables internally
-CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
 
 readonly query_prefix=$CLICKHOUSE_DATABASE
 readonly same_query_not_finish="${query_prefix}_not_two_finish"
@@ -20,7 +16,7 @@ $CLICKHOUSE_CLIENT --query-id="$same_query_not_finish" -q "SELECT sleep(120) SET
 $CLICKHOUSE_CLIENT --query-id="$same_query_finish" -q "SELECT sleep(120) SETTINGS function_sleep_max_microseconds_per_block=1000000000, query_metric_log_interval=0, replace_running_query=0 FORMAT Null; -- { serverError QUERY_WAS_CANCELLED}" &
 
 # Ensure both queries have started
-while clickhouse_test_time_left; do
+while true; do
     $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS system.query_log;"
     count=$($CLICKHOUSE_CLIENT -q """
         SELECT
@@ -41,14 +37,7 @@ while clickhouse_test_time_left; do
     sleep 0.5
 done
 
-# Use a larger `replace_running_query_max_wait_ms` than the 5000ms default because on slow
-# builds (e.g. `amd_llvm_coverage`) the chain
-#     is_killed=true → sleep() notices cancellation → QUERY_WAS_CANCELLED unwinds →
-#     ProcessListEntry destructor removes query from map → notify_all
-# can take longer than 5s, causing a spurious `QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING`
-# "already running and can't be stopped" failure. 30s is well beyond worst-case coverage
-# timing but still bounded.
-$CLICKHOUSE_CLIENT --query-id="$same_query_finish" -q "SELECT sleep(2) SETTINGS query_metric_log_interval=100, replace_running_query=1, replace_running_query_max_wait_ms=30000 FORMAT Null;" &
+$CLICKHOUSE_CLIENT --query-id="$same_query_finish" -q "SELECT sleep(2) SETTINGS query_metric_log_interval=100, replace_running_query=1 FORMAT Null;" &
 $CLICKHOUSE_CLIENT --query-id="$same_query_not_finish" -q "SELECT 'a' SETTINGS query_metric_log_interval=0, replace_running_query=0 FORMAT Null;" 2> /dev/null
 
 # Kill the initial query because the second one didn't replace it
