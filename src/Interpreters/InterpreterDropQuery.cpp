@@ -28,6 +28,8 @@
 #include <Common/re2.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -649,12 +651,12 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             };
 
             /// Preparing a table for shutdown cannot be undone, so every check that can refuse the drop runs for all tables first.
-            auto check_tables = [&](const std::unordered_set<String> & skip_size_check)
+            auto check_tables = [&](const UnorderedSetWithMemoryTracking<String> & skip_size_check)
             {
                 const auto & settings = getContext()->getSettingsRef();
                 bool check_ref_deps = settings[Setting::check_referential_table_dependencies];
                 bool check_loading_deps = !check_ref_deps && settings[Setting::check_table_dependencies];
-                std::vector<StoragePtr> tables_to_check_size;
+                VectorWithMemoryTracking<StoragePtr> tables_to_check_size;
                 for (const auto & [table_id, _] : tables_to_drop)
                 {
                     /// Not `DatabaseCatalog::tryGetTable`: it would pin the name to this storage for the rest of the query.
@@ -686,7 +688,7 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             /// If there are refreshable materialized views, we need to stop them before getting the
             /// final list of tables to drop.
             std::vector<StoragePtr> tables_to_prepare_early;
-            std::unordered_set<String> running_refresh_tables;
+            UnorderedSetWithMemoryTracking<String> running_refresh_tables;
             auto collect_and_check_tables = [&]
             {
                 collect_tables();

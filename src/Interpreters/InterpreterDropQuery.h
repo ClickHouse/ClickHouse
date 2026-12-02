@@ -1,12 +1,12 @@
 #pragma once
 
+#include <Common/SetWithMemoryTracking.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/IInterpreter.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/IAST_fwd.h>
 
 #include <memory>
-#include <set>
 
 namespace DB
 {
@@ -53,7 +53,7 @@ private:
     bool internal = false;
     /// Storages whose size check in `executeToDatabaseImpl` consumed `force_drop_table`; a second check would fail without the flag.
     /// Keyed by `resolveStorageProxy`: the database replaces a loaded lazy proxy by its storage.
-    std::set<std::weak_ptr<IStorage>, std::owner_less<>> tables_with_checked_size;
+    SetWithMemoryTracking<std::weak_ptr<IStorage>, std::owner_less<>> tables_with_checked_size;
 
     BlockIO executeSingleDropQuery(const ASTPtr & drop_query_ptr);
     BlockIO executeToDatabase(const ASTDropQuery & query);
