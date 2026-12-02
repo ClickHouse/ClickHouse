@@ -41,7 +41,7 @@ ${CLICKHOUSE_CLIENT} -m --query "
 drop user if exists ${user};
 create user ${user};
 grant backup on ${db}.kept to ${user};
-grant write on disk to ${user};
+grant write on DISK to ${user};
 "
 
 echo "table grant + setting: rejected"
