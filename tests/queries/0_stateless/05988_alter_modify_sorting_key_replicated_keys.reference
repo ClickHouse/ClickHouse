@@ -16,3 +16,7 @@ all_1_1_0	1
 100	4950
 CREATE TABLE default.t_modify_pk_empty_r1\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_pk_empty\', \'r1\')\nPRIMARY KEY c\nORDER BY (c, b)\nPREVIOUS PRIMARY KEY a ORDER BY (a, b)\nPREVIOUS ORDER BY tuple()\nSETTINGS merge_parts_with_previous_sorting_key = 0, index_granularity = 8192
 1
+-- a replica that has not applied the change of the sorting key does not accept mutations
+102	10
+101	20
+0

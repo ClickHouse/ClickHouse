@@ -12,6 +12,8 @@ DROP TABLE IF EXISTS t_modify_pk_r1 SYNC;
 DROP TABLE IF EXISTS t_modify_pk_r2 SYNC;
 DROP TABLE IF EXISTS t_modify_pk_empty_r1 SYNC;
 DROP TABLE IF EXISTS t_modify_pk_empty_r2 SYNC;
+DROP TABLE IF EXISTS t_modify_pk_lag_r1 SYNC;
+DROP TABLE IF EXISTS t_modify_pk_lag_r2 SYNC;
 
 SELECT '-- MODIFY PRIMARY KEY with the columns that the primary key already has makes it explicitly defined';
 CREATE TABLE t_modify_pk_r1 (a UInt64, b UInt64, c UInt64)
@@ -72,7 +74,33 @@ SHOW CREATE TABLE t_modify_pk_empty_r1;
 SELECT value LIKE 'metadata format version: 2\n%' FROM system.zookeeper
 WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t_modify_pk_empty' AND name = 'metadata';
 
+SELECT '-- a replica that has not applied the change of the sorting key does not accept mutations';
+CREATE TABLE t_modify_pk_lag_r1 (a UInt64, x UInt64)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_modify_pk_lag', 'r1') ORDER BY a
+SETTINGS merge_parts_with_previous_sorting_key = 0;
+CREATE TABLE t_modify_pk_lag_r2 (a UInt64, x UInt64)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_modify_pk_lag', 'r2') ORDER BY a
+SETTINGS merge_parts_with_previous_sorting_key = 0;
+
+INSERT INTO t_modify_pk_lag_r1 VALUES (1, 20), (2, 10);
+SYSTEM SYNC REPLICA t_modify_pk_lag_r2;
+SYSTEM STOP REPLICATION QUEUES t_modify_pk_lag_r1;
+ALTER TABLE t_modify_pk_lag_r2 MODIFY ORDER BY x SETTINGS alter_sync = 1;
+-- The mutation would be checked against the keys that this replica has, where `x` is not a key column.
+ALTER TABLE t_modify_pk_lag_r1 UPDATE x = x + 100 WHERE 1 SETTINGS mutations_sync = 0; -- { serverError CANNOT_ASSIGN_ALTER }
+SYSTEM START REPLICATION QUEUES t_modify_pk_lag_r1;
+SYSTEM SYNC REPLICA t_modify_pk_lag_r1;
+ALTER TABLE t_modify_pk_lag_r1 UPDATE x = x + 100 WHERE 1 SETTINGS mutations_sync = 0; -- { serverError CANNOT_UPDATE_COLUMN }
+ALTER TABLE t_modify_pk_lag_r1 UPDATE a = a + 100 WHERE 1 SETTINGS mutations_sync = 2; -- { serverError CANNOT_UPDATE_COLUMN }
+OPTIMIZE TABLE t_modify_pk_lag_r1 FINAL;
+SYSTEM SYNC REPLICA t_modify_pk_lag_r2;
+ALTER TABLE t_modify_pk_lag_r1 UPDATE a = a + 100 WHERE 1 SETTINGS mutations_sync = 2;
+SELECT * FROM t_modify_pk_lag_r2 ORDER BY x;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table LIKE 't_modify_pk_lag%' AND NOT is_done;
+
 DROP TABLE t_modify_pk_r1 SYNC;
 DROP TABLE t_modify_pk_r2 SYNC;
+DROP TABLE t_modify_pk_lag_r1 SYNC;
+DROP TABLE t_modify_pk_lag_r2 SYNC;
 DROP TABLE t_modify_pk_empty_r1 SYNC;
 DROP TABLE t_modify_pk_empty_r2 SYNC;

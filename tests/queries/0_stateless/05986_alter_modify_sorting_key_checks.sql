@@ -10,6 +10,8 @@ DROP TABLE IF EXISTS t_modify_key_ttl_group;
 DROP TABLE IF EXISTS t_modify_key_asc;
 DROP TABLE IF EXISTS t_modify_key_offset;
 DROP TABLE IF EXISTS t_modify_key_offset_added;
+DROP TABLE IF EXISTS t_modify_key_offset_created;
+DROP TABLE IF EXISTS t_modify_key_versioned;
 
 SELECT '-- the parameters of the engine are checked against the new keys';
 CREATE TABLE t_modify_key_summing (k UInt64, s UInt64, x UInt64) ENGINE = SummingMergeTree(s) ORDER BY k;
@@ -28,7 +30,7 @@ SHOW CREATE TABLE t_modify_key_aggregating;
 SELECT '-- an unfinished mutation of a column cannot be left behind by a sorting key that uses the column';
 CREATE TABLE t_modify_key_mutation
 (
-    a UInt64, c UInt64, d UInt64,
+    a UInt64, c UInt64, d UInt64, e UInt64,
     m UInt64 MATERIALIZED c + 1, m2 UInt64 MATERIALIZED m + 1,
     ac UInt64 ALIAS c + 1, m3 UInt64 MATERIALIZED ac + 1
 )
@@ -43,6 +45,9 @@ ALTER TABLE t_modify_key_mutation MODIFY ORDER BY m; -- { serverError BAD_ARGUME
 ALTER TABLE t_modify_key_mutation MODIFY ORDER BY m2; -- { serverError BAD_ARGUMENTS }
 -- Or through an alias.
 ALTER TABLE t_modify_key_mutation MODIFY ORDER BY m3; -- { serverError BAD_ARGUMENTS }
+-- CLEAR COLUMN is a mutation as well.
+ALTER TABLE t_modify_key_mutation CLEAR COLUMN e SETTINGS alter_sync = 0;
+ALTER TABLE t_modify_key_mutation MODIFY ORDER BY (e, a); -- { serverError BAD_ARGUMENTS }
 -- Another column is fine.
 ALTER TABLE t_modify_key_mutation MODIFY ORDER BY d;
 SYSTEM START MERGES t_modify_key_mutation;
@@ -87,7 +92,22 @@ ALTER TABLE t_modify_key_offset_added MODIFY ORDER BY b;
 ALTER TABLE t_modify_key_offset_added ADD COLUMN `_part_offset` UInt64; -- { serverError NOT_IMPLEMENTED }
 ALTER TABLE t_modify_key_offset_added ADD COLUMN c UInt64;
 SHOW CREATE TABLE t_modify_key_offset_added;
+CREATE TABLE t_modify_key_offset_created (a UInt64, b UInt64, `_part_offset` UInt64) ENGINE = MergeTree ORDER BY a PREVIOUS ORDER BY tuple(); -- { serverError NOT_IMPLEMENTED }
 SET allow_reserved_column_names = 0;
+
+SELECT '-- a previous sorting key of VersionedCollapsingMergeTree is retired when no part needs it';
+CREATE TABLE t_modify_key_versioned (a UInt64, b UInt64, s Int8, v UInt64)
+ENGINE = VersionedCollapsingMergeTree(s, v) ORDER BY a SETTINGS merge_parts_with_previous_sorting_key = 0;
+INSERT INTO t_modify_key_versioned VALUES (1, 2, 1, 1), (3, 4, 1, 2);
+ALTER TABLE t_modify_key_versioned MODIFY ORDER BY b;
+ALTER TABLE t_modify_key_versioned DROP COLUMN a; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+OPTIMIZE TABLE t_modify_key_versioned FINAL;
+SELECT sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key_versioned' AND active;
+ALTER TABLE t_modify_key_versioned DROP COLUMN a;
+SHOW CREATE TABLE t_modify_key_versioned;
+DETACH TABLE t_modify_key_versioned;
+ATTACH TABLE t_modify_key_versioned;
+SELECT * FROM t_modify_key_versioned FINAL ORDER BY b;
 
 SELECT '-- an explicit ASC is accepted, as in CREATE TABLE';
 CREATE TABLE t_modify_key_asc (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY a SETTINGS allow_experimental_reverse_key = 1;
@@ -108,3 +128,4 @@ DROP TABLE t_modify_key_ttl_group;
 DROP TABLE t_modify_key_asc;
 DROP TABLE t_modify_key_offset;
 DROP TABLE t_modify_key_offset_added;
+DROP TABLE t_modify_key_versioned;

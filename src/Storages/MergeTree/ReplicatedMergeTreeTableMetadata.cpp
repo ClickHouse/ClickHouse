@@ -153,6 +153,13 @@ void ReplicatedMergeTreeTableMetadata::setKeys(const StorageInMemoryMetadata & m
     previous_sorting_keys = formatPreviousSortingKeys(metadata);
 }
 
+UInt32 ReplicatedMergeTreeTableMetadata::getSortingKeyVersion() const
+{
+    if (previous_sorting_keys.empty())
+        return 0;
+    return static_cast<UInt32>(parsePreviousSortingKeys(previous_sorting_keys)->children.size());
+}
+
 void ReplicatedMergeTreeTableMetadata::write(WriteBuffer & out) const
 {
     /// Important notes: new added field must always be append to the end of serialized metadata

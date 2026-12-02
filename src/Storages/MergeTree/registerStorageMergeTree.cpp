@@ -803,7 +803,12 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         /// The keys that the table had before they were changed by ALTER. The data parts written with them still exist.
         if (args.storage_def->previous_keys)
+        {
             metadata.setPreviousSortingKeysFromAST(args.storage_def->previous_keys->ptr(), context);
+            /// Not for a table that is being loaded: it has to be possible to drop the column.
+            if (args.mode <= LoadingStrictnessLevel::CREATE)
+                MergeTreeData::checkNoColumnHidesPartOffsetForPreviousSortingKeys(metadata);
+        }
 
         auto minmax_columns = metadata.getColumnsRequiredForPartitionKey();
         auto partition_key = metadata.partition_key.expression_list_ast->clone();

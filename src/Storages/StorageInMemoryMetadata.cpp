@@ -1280,7 +1280,10 @@ StorageMetadataPtr StorageInMemoryMetadata::getForSortingKeyVersion(const Storag
         /// The version is not known to this metadata, e.g. a part was fetched from a replica that has already
         /// applied an `ALTER` which this replica has not. Nothing is known about the order of rows
         /// or about the layout of the primary index of such a part.
-        res->sorting_key = KeyDescription::buildEmptyKey();
+        /// The columns that the engine adds to the sorting key are a property of the table, an assignment must not lose them.
+        auto empty_sorting_key = KeyDescription::buildEmptyKey();
+        empty_sorting_key.additional_columns = res->sorting_key.additional_columns;
+        res->sorting_key = empty_sorting_key;
         res->primary_key = KeyDescription::buildEmptyKey();
         res->primary_key.definition_ast = nullptr;
     }

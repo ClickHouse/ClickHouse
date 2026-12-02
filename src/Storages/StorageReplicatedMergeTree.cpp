@@ -7491,6 +7491,22 @@ void StorageReplicatedMergeTree::alter(
             future_metadata_in_zk.constraints = new_constraints_str;
 
         Coordination::Requests ops;
+        /// A mutation that is not finished yet must not change a column of a new sorting key, and `checkAlterIsPossible`
+        /// has checked only the mutations that this replica knew about. All the mutations are loaded and checked here,
+        /// and the version of the node with mutations, which every new mutation changes, is checked together with
+        /// the change of the metadata below: a mutation and a change of the sorting key cannot miss each other.
+        const bool starts_new_sorting_key_version = future_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion();
+        if (starts_new_sorting_key_version)
+        {
+            if (!pulled_queue)
+            {
+                auto [_, mutations_version] = queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
+                maybe_mutations_version_after_logs_pull.emplace(mutations_version);
+                pulled_queue = true;
+            }
+            checkUnfinishedMutationsDoNotAffectSortingKey(future_metadata, getUnfinishedMutationCommands(), query_context);
+        }
+
         size_t alter_path_idx = std::numeric_limits<size_t>::max();
         size_t mutation_path_idx = std::numeric_limits<size_t>::max();
 
@@ -7618,6 +7634,10 @@ void StorageReplicatedMergeTree::alter(
             ops.emplace_back(
                 zkutil::makeCreateRequest(fs::path(mutations_path) / "", mutation_entry.toString(), zkutil::CreateMode::PersistentSequential));
         }
+
+        /// With a mutation of its own, the ALTER has set the version of the node with mutations above.
+        if (starts_new_sorting_key_version && !have_mutation)
+            ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "mutations", *maybe_mutations_version_after_logs_pull));
 
         if (auto txn = query_context->getZooKeeperMetadataTransaction())
         {
@@ -9334,6 +9354,24 @@ void StorageReplicatedMergeTree::mutate(const MutationCommands & commands, Conte
         Coordination::Stat mutations_stat;
         zookeeper->get(mutations_path, &mutations_stat);
 
+        /// The mutation is checked against the keys that the table has on this replica (see `MutationsInterpreter`).
+        /// If the sorting key has been changed on another replica and this one has not applied the change yet,
+        /// the check was made against other keys than the parts will have: a mutation of a column of the new sorting key
+        /// would never finish. So the mutation is refused until the replica has the keys of the shared metadata, and
+        /// the version of the shared metadata is checked when the mutation is created.
+        Coordination::Stat shared_metadata_stat;
+        const String shared_metadata_path = fs::path(zookeeper_path) / "metadata";
+        const auto shared_metadata = ReplicatedMergeTreeTableMetadata::parseRaw(zookeeper->get(shared_metadata_path, &shared_metadata_stat));
+        {
+            const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, false);
+            if (shared_metadata.getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
+                throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                    "Cannot assign a mutation: the sorting key of the table has been changed on another replica "
+                    "(it has the version {} there), and this replica has not applied the change yet (it has the version {}). "
+                    "Try again later",
+                    shared_metadata.getSortingKeyVersion(), metadata_snapshot->getSortingKeyVersion());
+        }
+
         PartitionBlockNumbersHolder partition_block_numbers_holder =
                 allocateBlockNumbersInAffectedPartitions(mutation_entry.commands, CommittingBlock::Op::Mutation, query_context, zookeeper);
 
@@ -9347,6 +9385,7 @@ void StorageReplicatedMergeTree::mutate(const MutationCommands & commands, Conte
         requests.emplace_back(zkutil::makeSetRequest(mutations_path, String(), mutations_stat.version));
         requests.emplace_back(zkutil::makeCreateRequest(
             fs::path(mutations_path) / "", mutation_entry.toString(), zkutil::CreateMode::PersistentSequential));
+        requests.emplace_back(zkutil::makeCheckRequest(shared_metadata_path, shared_metadata_stat.version));
 
         if (auto txn = query_context->getZooKeeperMetadataTransaction())
             txn->moveOpsTo(requests);

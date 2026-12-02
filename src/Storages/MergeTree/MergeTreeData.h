@@ -1311,6 +1311,16 @@ public:
 
     /// Checks that the expressions added to the sorting key by ALTER depend only on the columns added by the same ALTER:
     /// then the existing data parts are sorted by the new sorting key as well.
+    /// Throws if a mutation that is not finished yet changes a column that the sorting key of `new_metadata` depends on.
+    /// It is checked when ALTER starts a new version of the sorting key, see `StorageInMemoryMetadata::previous_sorting_keys`.
+    void checkUnfinishedMutationsDoNotAffectSortingKey(
+        const StorageInMemoryMetadata & new_metadata,
+        const std::map<std::string, MutationCommands> & unfinished_mutations,
+        ContextPtr local_context) const;
+
+    /// Throws if the table has previous sorting keys and a column named `_part_offset`.
+    static void checkNoColumnHidesPartOffsetForPreviousSortingKeys(const StorageInMemoryMetadata & metadata);
+
     void checkAddedSortingKeyExpressionsUseOnlyNewColumns(
         const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata) const;
 

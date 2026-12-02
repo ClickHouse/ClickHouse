@@ -2108,8 +2108,12 @@ void AlterCommands::apply(
 
             if (!is_valid)
             {
-                previous_key.sorting_key = KeyDescription::getKeyFromAST(makeASTOperator("tuple"), metadata_copy.columns, metadata_copy.virtuals, key_context);
-                previous_key.primary_key = previous_key.sorting_key;
+                /// As it is read from `PREVIOUS ORDER BY tuple()`, see `StorageInMemoryMetadata::setPreviousSortingKeysFromAST`:
+                /// the sorting key keeps the columns that the engine adds to it (the version column of `VersionedCollapsingMergeTree`).
+                const auto empty_key_ast = makeASTOperator("tuple");
+                previous_key.sorting_key = KeyDescription::getKeyFromAST(
+                    empty_key_ast, metadata_copy.columns, metadata_copy.virtuals, key_context, metadata_copy.sorting_key.additional_columns);
+                previous_key.primary_key = KeyDescription::getKeyFromAST(empty_key_ast, metadata_copy.columns, metadata_copy.virtuals, key_context);
                 previous_key.primary_key.definition_ast = nullptr;
             }
         }

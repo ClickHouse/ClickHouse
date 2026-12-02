@@ -7831,64 +7831,13 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         /// for example, a column to sum of `SummingMergeTree` cannot be in the sorting key.
         merging_params.check(*alter_effective_settings, new_metadata, /*sanity_checks=*/ true);
 
-        /// A mutation that is not finished yet was accepted with the keys that the table had: it cannot write
-        /// a column of the sorting key in place, so it would fail on every data part that a merge has already
-        /// written with the new sorting key and would remain applied to a part of the table only.
-        if (!unfinished_mutations.empty())
-        {
-            /// The columns in storage that the new sorting key is calculated from.
-            NameSet new_key_columns;
-            for (const auto & name : new_metadata.getColumnsRequiredForSortingKey())
-            {
-                const auto column = new_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
-                new_key_columns.insert(column ? column->getNameInStorage() : name);
-            }
-
-            /// A mutation also calculates again the materialized columns that depend on the columns it writes, directly
-            /// or through other columns. This is the analysis that it does itself (see `MutationsInterpreter`).
-            MaterializedColumnDependencies materialized_dependencies(new_metadata.columns, local_context);
-
-            for (const auto & [mutation_name, mutation_commands] : unfinished_mutations)
-            {
-                for (const auto & mutation_command : mutation_commands)
-                {
-                    NameSet written_columns;
-                    if (mutation_command.type == MutationCommand::UPDATE)
-                    {
-                        if (const auto alter = mutation_command.ast(); alter && alter->update_assignments)
-                            for (const auto & child : alter->update_assignments->children)
-                                written_columns.insert(child->as<ASTAssignment &>().column_name);
-                    }
-                    else if (mutation_command.type == MutationCommand::MATERIALIZE_COLUMN)
-                    {
-                        written_columns.insert(mutation_command.column_name);
-                    }
-
-                    if (written_columns.empty())
-                        continue;
-
-                    for (const auto & name : new_key_columns)
-                        if (written_columns.contains(name) || !materialized_dependencies.findColumnsToRecalculate(name, written_columns).empty())
-                            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                                "Cannot change the sorting key: it would depend on column {} that is affected by mutation with ID '{}' "
-                                "which is not finished yet. Wait this mutation, or KILL it with command "
-                                "\"KILL MUTATION WHERE mutation_id = '{}'\"",
-                                backQuoteIfNeed(name), mutation_name, mutation_name);
-                }
-            }
-        }
+        checkUnfinishedMutationsDoNotAffectSortingKey(new_metadata, unfinished_mutations, local_context);
     }
 
-    /// The rows of a data part with a previous sorting key are sorted by merges and by `FINAL` with the offset of a row
-    /// in its part as the last column to sort by, which keeps the rows with equal values of the sorting key in the order
-    /// of the part. It is the virtual column `_part_offset`, and a column of the table with this name hides it.
-    static constexpr auto part_offset_column_name = "_part_offset";
-    if (is_initial_alter && new_metadata.hasPreviousSortingKeys() && new_metadata.columns.has(part_offset_column_name)
-        && !(old_metadata.hasPreviousSortingKeys() && old_metadata.columns.has(part_offset_column_name)))
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "A table whose sorting key was changed by ALTER so that its data parts had to be sorted again cannot have "
-            "a column named {}: it hides the virtual column with this name, which is needed to sort these data parts",
-            backQuoteIfNeed(part_offset_column_name));
+    /// Any ALTER that leaves the table with previous sorting keys and with a column that hides `_part_offset` is refused,
+    /// so the way out of this state, if a table has got into it, is to drop or to rename the column.
+    if (is_initial_alter)
+        checkNoColumnHidesPartOffsetForPreviousSortingKeys(new_metadata);
 
     /// The keys that the existing data parts were written with describe these parts, see `StorageInMemoryMetadata::previous_sorting_keys`.
     /// An ALTER of a column that such a key depends on makes it useless, which is fine only when no part needs it anymore.
@@ -7902,7 +7851,10 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 : old_metadata.sorting_key;
             const KeyDescription & new_key = new_metadata.previous_sorting_keys[version].sorting_key;
 
-            if (old_key.column_names.empty() || !new_key.column_names.empty())
+            /// A key that an ALTER has replaced with an empty one has only the columns that the engine adds
+            /// (the version column of `VersionedCollapsingMergeTree`).
+            auto is_empty = [](const KeyDescription & key) { return key.column_names.size() <= key.additional_columns.size(); };
+            if (is_empty(old_key) || !is_empty(new_key))
                 continue;
 
             if (!versions_of_parts)
@@ -17028,6 +16980,83 @@ void MergeTreeData::verifySortingKey(const KeyDescription & sorting_key)
     {
         if (dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(data_type->getCustomName()))
             throw Exception(ErrorCodes::DATA_TYPE_CANNOT_BE_USED_IN_KEY, "Column with type {} is not allowed in key expression", data_type->getCustomName()->getName());
+    }
+}
+
+void MergeTreeData::checkNoColumnHidesPartOffsetForPreviousSortingKeys(const StorageInMemoryMetadata & metadata)
+{
+    /// The rows of a data part with a previous sorting key are sorted by merges and by `FINAL` with the offset of a row
+    /// in its part as the last column to sort by, which keeps the rows with equal values of the sorting key in the order
+    /// of the part. It is the virtual column `_part_offset`, and a column of the table with this name hides it.
+    static constexpr auto part_offset_column_name = "_part_offset";
+    if (metadata.hasPreviousSortingKeys() && metadata.columns.has(part_offset_column_name))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "A table with previous sorting keys (its sorting key was changed by ALTER so that the data parts have to be "
+            "sorted again) cannot have a column named {}: it hides the virtual column with this name, "
+            "which is needed to sort these data parts",
+            backQuoteIfNeed(part_offset_column_name));
+}
+
+void MergeTreeData::checkUnfinishedMutationsDoNotAffectSortingKey(
+    const StorageInMemoryMetadata & new_metadata,
+    const std::map<std::string, MutationCommands> & unfinished_mutations,
+    ContextPtr local_context) const
+{
+    /// A mutation that is not finished yet was accepted with the keys that the table had: it cannot change
+    /// a column of the sorting key in place, so it would fail on every data part that a merge has already
+    /// written with the new sorting key and would remain applied to a part of the table only.
+    if (unfinished_mutations.empty())
+        return;
+
+    /// The columns in storage that the new sorting key is calculated from.
+    NameSet new_key_columns;
+    for (const auto & name : new_metadata.getColumnsRequiredForSortingKey())
+    {
+        const auto column = new_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        new_key_columns.insert(column ? column->getNameInStorage() : name);
+    }
+
+    /// A mutation also calculates again the materialized columns that depend on the columns it writes, directly
+    /// or through other columns. This is the analysis that it does itself (see `MutationsInterpreter`).
+    MaterializedColumnDependencies materialized_dependencies(new_metadata.columns, local_context);
+
+    for (const auto & [mutation_name, mutation_commands] : unfinished_mutations)
+    {
+        for (const auto & mutation_command : mutation_commands)
+        {
+            NameSet changed_columns;
+            switch (mutation_command.type)
+            {
+                case MutationCommand::UPDATE:
+                    if (const auto alter = mutation_command.ast(); alter && alter->update_assignments)
+                        for (const auto & child : alter->update_assignments->children)
+                            changed_columns.insert(child->as<ASTAssignment &>().column_name);
+                    break;
+                /// `CLEAR COLUMN` is `DROP_COLUMN` too, and `READ_COLUMN` writes the column with another type.
+                case MutationCommand::MATERIALIZE_COLUMN:
+                case MutationCommand::DROP_COLUMN:
+                case MutationCommand::READ_COLUMN:
+                    changed_columns.insert(mutation_command.column_name);
+                    break;
+                case MutationCommand::RENAME_COLUMN:
+                    changed_columns.insert(mutation_command.column_name);
+                    changed_columns.insert(mutation_command.rename_to);
+                    break;
+                default:
+                    break;
+            }
+
+            if (changed_columns.empty())
+                continue;
+
+            for (const auto & name : new_key_columns)
+                if (changed_columns.contains(name) || !materialized_dependencies.findColumnsToRecalculate(name, changed_columns).empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Cannot change the sorting key: it would depend on column {} that is affected by mutation with ID '{}' "
+                        "which is not finished yet. Wait this mutation, or KILL it with command "
+                        "\"KILL MUTATION WHERE mutation_id = '{}'\"",
+                        backQuoteIfNeed(name), mutation_name, mutation_name);
+        }
     }
 }
 
