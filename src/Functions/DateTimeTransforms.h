@@ -892,12 +892,12 @@ struct ToStartOfWeekImpl
 
     static UInt16 execute(Int64 t, WeekSpec spec, const DateLUTImpl & time_zone)
     {
-        const int res = time_zone.toFirstDayNumOfWeek(time_zone.toDayNum(t), spec.first_weekday);
+        const int res = time_zone.toFirstDayNumOfWeek(t, spec.first_weekday);
         return static_cast<UInt16>(std::clamp(res, 0, DATE_LUT_MAX_DAY_NUM));
     }
     static UInt16 execute(UInt32 t, WeekSpec spec, const DateLUTImpl & time_zone)
     {
-        const int res = time_zone.toFirstDayNumOfWeek(time_zone.toDayNum(t), spec.first_weekday);
+        const int res = time_zone.toFirstDayNumOfWeek(t, spec.first_weekday);
         return static_cast<UInt16>(std::clamp(res, 0, DATE_LUT_MAX_DAY_NUM));
     }
     static UInt16 execute(Int32 d, WeekSpec spec, const DateLUTImpl & time_zone)
@@ -911,7 +911,7 @@ struct ToStartOfWeekImpl
     }
     static Int64 executeExtendedResult(Int64 t, WeekSpec spec, const DateLUTImpl & time_zone)
     {
-        return time_zone.toFirstDayNumOfWeek(time_zone.toDayNum(t), spec.first_weekday);
+        return time_zone.toFirstDayNumOfWeek(t, spec.first_weekday);
     }
     static Int32 executeExtendedResult(Int32 d, WeekSpec spec, const DateLUTImpl & time_zone)
     {
@@ -930,12 +930,12 @@ struct ToLastDayOfWeekImpl
 
     static UInt16 execute(Int64 t, WeekSpec spec, const DateLUTImpl & time_zone)
     {
-        const int res = time_zone.toLastDayNumOfWeek(time_zone.toDayNum(t), spec.first_weekday);
+        const int res = time_zone.toLastDayNumOfWeek(t, spec.first_weekday);
         return static_cast<UInt16>(std::clamp(res, 0, DATE_LUT_MAX_DAY_NUM));
     }
     static UInt16 execute(UInt32 t, WeekSpec spec, const DateLUTImpl & time_zone)
     {
-        return time_zone.toLastDayNumOfWeek(time_zone.toDayNum(t), spec.first_weekday);
+        return time_zone.toLastDayNumOfWeek(t, spec.first_weekday);
     }
     static UInt16 execute(Int32 d, WeekSpec spec, const DateLUTImpl & time_zone)
     {
@@ -951,7 +951,7 @@ struct ToLastDayOfWeekImpl
     }
     static Int64 executeExtendedResult(Int64 t, WeekSpec spec, const DateLUTImpl & time_zone)
     {
-        return time_zone.toLastDayNumOfWeek(time_zone.toDayNum(t), spec.first_weekday);
+        return time_zone.toLastDayNumOfWeek(t, spec.first_weekday);
     }
     static Int32 executeExtendedResult(Int32 d, WeekSpec spec, const DateLUTImpl & time_zone)
     {

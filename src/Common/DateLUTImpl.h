@@ -1497,43 +1497,55 @@ public:
     template <typename DateOrTime>
     [[nodiscard]] auto toFirstDayNumOfWeek(DateOrTime v, UInt8 first_weekday) const
     {
-        if (first_weekday == 1)
-            return toFirstDayNumOfWeek(v);
-
-        /// Out of LUT range the day number must be clamped before any arithmetic, otherwise the subtraction below
-        /// overflows a signed day number.
-        if constexpr (may_be_out_of_lut_range<DateOrTime>)
-            if (unlikely(isOutOfLUTRange(v)))
-                return dayNumOfDayIndex(outOfRangeDayIndex(v) - daysSinceStartOfWeek(outOfRangeValues(v).day_of_week, first_weekday));
-
-        /// Without a branch for `days_since_start == 0`: the day number is then returned as it is either way.
-        const UInt8 days_since_start = daysSinceStartOfWeek(toDayOfWeek(v), first_weekday);
-        if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
-            return DayNum(static_cast<UInt16>(saturateMinus(v, days_since_start)));
+        /// A time is converted to its day number first, so that the arithmetic below is on days, not seconds.
+        if constexpr (!std::is_same_v<DateOrTime, DayNum> && !std::is_same_v<DateOrTime, ExtendedDayNum>)
+            return toFirstDayNumOfWeek(toDayNum(v), first_weekday);
         else
-            return ExtendedDayNum(v - days_since_start);
+        {
+            if (first_weekday == 1)
+                return toFirstDayNumOfWeek(v);
+
+            /// Out of LUT range the day number must be clamped before any arithmetic, otherwise the subtraction below
+            /// overflows a signed day number.
+            if constexpr (may_be_out_of_lut_range<DateOrTime>)
+                if (unlikely(isOutOfLUTRange(v)))
+                    return dayNumOfDayIndex(outOfRangeDayIndex(v) - daysSinceStartOfWeek(outOfRangeValues(v).day_of_week, first_weekday));
+
+            /// Without a branch for `days_since_start == 0`: the day number is then returned as it is either way.
+            const UInt8 days_since_start = daysSinceStartOfWeek(toDayOfWeek(v), first_weekday);
+            if constexpr (std::is_same_v<DateOrTime, DayNum>)
+                return DayNum(static_cast<UInt16>(saturateMinus(v, days_since_start)));
+            else
+                return ExtendedDayNum(v - days_since_start);
+        }
     }
 
     /// The last day of the week that starts on `first_weekday`, 1 = Monday ... 7 = Sunday.
     template <typename DateOrTime>
     [[nodiscard]] auto toLastDayNumOfWeek(DateOrTime v, UInt8 first_weekday) const
     {
-        if (first_weekday == 1)
-            return toLastDayNumOfWeek(v);
-
-        /// Out of LUT range the day number must be clamped before any arithmetic, otherwise `v += 6` below
-        /// overflows a signed day number.
-        if constexpr (may_be_out_of_lut_range<DateOrTime>)
-            if (unlikely(isOutOfLUTRange(v)))
-                return dayNumOfDayIndex(outOfRangeDayIndex(v) + 6 - daysSinceStartOfWeek(outOfRangeValues(v).day_of_week, first_weekday));
-
-        /// Without a branch for `days_since_start == 0`: the day number is then returned as it is either way.
-        const UInt8 days_since_start = daysSinceStartOfWeek(toDayOfWeek(v), first_weekday);
-        v += 6;
-        if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
-            return DayNum(static_cast<UInt16>(saturateMinus(v, days_since_start)));
+        /// A time is converted to its day number first, so that the arithmetic below is on days, not seconds.
+        if constexpr (!std::is_same_v<DateOrTime, DayNum> && !std::is_same_v<DateOrTime, ExtendedDayNum>)
+            return toLastDayNumOfWeek(toDayNum(v), first_weekday);
         else
-            return ExtendedDayNum(v - days_since_start);
+        {
+            if (first_weekday == 1)
+                return toLastDayNumOfWeek(v);
+
+            /// Out of LUT range the day number must be clamped before any arithmetic, otherwise `v += 6` below
+            /// overflows a signed day number.
+            if constexpr (may_be_out_of_lut_range<DateOrTime>)
+                if (unlikely(isOutOfLUTRange(v)))
+                    return dayNumOfDayIndex(outOfRangeDayIndex(v) + 6 - daysSinceStartOfWeek(outOfRangeValues(v).day_of_week, first_weekday));
+
+            /// Without a branch for `days_since_start == 0`: the day number is then returned as it is either way.
+            const UInt8 days_since_start = daysSinceStartOfWeek(toDayOfWeek(v), first_weekday);
+            v += 6;
+            if constexpr (std::is_same_v<DateOrTime, DayNum>)
+                return DayNum(static_cast<UInt16>(saturateMinus(v, days_since_start)));
+            else
+                return ExtendedDayNum(v - days_since_start);
+        }
     }
 
     /// Calculate days in one year.
