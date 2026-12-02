@@ -7,6 +7,7 @@ other engine: ACCESS_DENIED
 describe local: ACCESS_DENIED
 describe range local: ACCESS_DENIED
 describe selector: ACCESS_DENIED
+select selector: ACCESS_DENIED
 --- SELECT on the local TimeSeries table only
 describe: ACCESS_DENIED
 describe range: ACCESS_DENIED
@@ -15,7 +16,8 @@ select: ACCESS_DENIED
 other engine: ACCESS_DENIED
 describe local: OK
 describe range local: OK
-describe selector: ACCESS_DENIED
+describe selector: OK
+select selector: ACCESS_DENIED
 --- with grants
 describe: OK
 describe range: OK
@@ -25,3 +27,4 @@ other engine: MergeTree UNEXPECTED_TABLE_ENGINE
 describe local: OK
 describe range local: OK
 describe selector: OK
+select selector: OK
