@@ -701,6 +701,9 @@ private:
     /// The transaction that commits the new parts replaces the nodes of such blocks, see `ensureDuplicatesAreNotLost`.
     std::vector<Strings> commitNewParts(
         std::vector<NewPart> & parts, Int64 metadata_version_to_check, ContextPtr query_context, const NameSet & blocks_of_removed_parts = {});
+    /// Whether every part (or the part that contains it) is on at least `quorum` replicas.
+    bool isQuorumReached(const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & infos, size_t quorum) const;
+
     void waitForQuorum(const zkutil::ZooKeeperPtr & zookeeper, const Strings & part_names, size_t quorum, UInt64 timeout_ms, ContextPtr query_context);
     /// The blocks `conflicts` of the new parts are already inserted. Makes sure that the data of those inserts is not lost,
     /// so the new parts can be skipped as duplicates: the replica must have the parts that the blocks were inserted with

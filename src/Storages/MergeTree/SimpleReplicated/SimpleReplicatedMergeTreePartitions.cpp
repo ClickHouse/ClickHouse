@@ -43,6 +43,7 @@ namespace Setting
 namespace FailPoints
 {
     extern const char simple_replicated_merge_tree_insert_fail_after_commit[];
+    extern const char simple_replicated_merge_tree_keeper_error_while_waiting_for_quorum[];
 }
 
 namespace ErrorCodes
@@ -604,64 +605,39 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
     for (const auto & part_name : part_names)
         infos.push_back(MergeTreePartInfo::fromPartName(part_name, format_version));
 
+    /// The parts are already in the common set of parts: the data is inserted, and the other replicas will get it.
+    /// So if the quorum cannot be checked, it is not a failure of the INSERT: its status is unknown.
+    auto unknown_status = [&](const String & reason)
+    {
+        ProfileEvents::increment(ProfileEvents::QuorumFailedInserts);
+        return Exception(ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
+            "The data is inserted, but it is unknown whether the quorum of {} replicas is reached: {}. The other replicas will get the data later",
+            quorum, reason);
+    };
+
     Stopwatch watch;
     while (true)
     {
+        if (shutdown_called)
+            throw unknown_status("the table is shut down");
+
         checkCanContinueWaiting(query_context);
 
-        bool satisfied = true;
+        bool satisfied = false;
 
-        /// The replicas that were removed can remain in the entries of the parts.
-        const Strings existing_replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
-
-        for (const auto & info : infos)
+        try
         {
-            /// The part can be merged while we are waiting, then check the part that contains it.
-            const String partition_path = getPartitionPath(info.getPartitionId());
-
-            Strings names_in_partition;
-            if (zookeeper->tryGetChildren(partition_path, names_in_partition) != Coordination::Error::ZOK)
-                continue;
-
-            String containing_part;
-            for (const auto & name : names_in_partition)
+            fiu_do_on(FailPoints::simple_replicated_merge_tree_keeper_error_while_waiting_for_quorum,
             {
-                auto common_info = MergeTreePartInfo::tryParsePartName(name, format_version);
-                if (common_info && containsPart(*common_info, info))
-                {
-                    containing_part = name;
-                    break;
-                }
-            }
+                throw Coordination::Exception::fromMessage(Coordination::Error::ZCONNECTIONLOSS,
+                    "Injected fault: the connection with Keeper is lost while the INSERT is waiting for the quorum");
+            });
 
-            /// The part was removed.
-            if (containing_part.empty())
-                continue;
-
-            String data;
-            if (!zookeeper->tryGet(fs::path(partition_path) / containing_part, data))
-            {
-                satisfied = false;
-                continue;
-            }
-
-            auto entry = PartEntry::parse(data);
-            if (entry.type == PartEntry::Type::Drop)
-                continue;
-
-            /// If the inserted part was merged or mutated in the meantime, the replicas that had it at that moment are counted as well:
-            /// they have the inserted rows even if they do not have the result of the merge yet, and even if they cannot produce it,
-            /// because they do not have another source part of the merge.
-            /// A replica that obtains the inserted part after the merge was assigned tells about it in the entry of the result,
-            /// see `registerReplicaForSourcePart`.
-            const Strings replicas_with_data = entry.getReplicasWithDataOfPart(info, format_version);
-            size_t num_replicas_with_data = static_cast<size_t>(std::ranges::count_if(replicas_with_data, [&](const String & replica)
-            {
-                return std::ranges::find(existing_replicas, replica) != existing_replicas.end();
-            }));
-
-            if (num_replicas_with_data < quorum)
-                satisfied = false;
+            satisfied = isQuorumReached(zookeeper, infos, quorum);
+        }
+        catch (const Coordination::Exception & e)
+        {
+            throw unknown_status(e.message());
         }
 
         if (satisfied)
@@ -677,6 +653,67 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
 
         sleepForMilliseconds(50);
     }
+}
+
+bool StorageSimpleReplicatedMergeTree::isQuorumReached(
+    const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & infos, size_t quorum) const
+{
+    bool satisfied = true;
+
+    /// The replicas that were removed can remain in the entries of the parts.
+    const Strings existing_replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
+
+    for (const auto & info : infos)
+    {
+        /// The part can be merged while we are waiting, then check the part that contains it.
+        const String partition_path = getPartitionPath(info.getPartitionId());
+
+        Strings names_in_partition;
+        if (zookeeper->tryGetChildren(partition_path, names_in_partition) != Coordination::Error::ZOK)
+            continue;
+
+        String containing_part;
+        for (const auto & name : names_in_partition)
+        {
+            auto common_info = MergeTreePartInfo::tryParsePartName(name, format_version);
+            if (common_info && containsPart(*common_info, info))
+            {
+                containing_part = name;
+                break;
+            }
+        }
+
+        /// The part was removed.
+        if (containing_part.empty())
+            continue;
+
+        String data;
+        if (!zookeeper->tryGet(fs::path(partition_path) / containing_part, data))
+        {
+            satisfied = false;
+            continue;
+        }
+
+        auto entry = PartEntry::parse(data);
+        if (entry.type == PartEntry::Type::Drop)
+            continue;
+
+        /// If the inserted part was merged or mutated in the meantime, the replicas that had it at that moment are counted as well:
+        /// they have the inserted rows even if they do not have the result of the merge yet, and even if they cannot produce it,
+        /// because they do not have another source part of the merge.
+        /// A replica that obtains the inserted part after the merge was assigned tells about it in the entry of the result,
+        /// see `registerReplicaForSourcePart`.
+        const Strings replicas_with_data = entry.getReplicasWithDataOfPart(info, format_version);
+        size_t num_replicas_with_data = static_cast<size_t>(std::ranges::count_if(replicas_with_data, [&](const String & replica)
+        {
+            return std::ranges::find(existing_replicas, replica) != existing_replicas.end();
+        }));
+
+        if (num_replicas_with_data < quorum)
+            satisfied = false;
+    }
+
+    return satisfied;
 }
 
 void StorageSimpleReplicatedMergeTree::attachRestoredParts(

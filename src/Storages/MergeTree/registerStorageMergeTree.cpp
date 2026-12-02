@@ -4990,7 +4990,7 @@ The following is not supported yet:
 
 - `REPLACE PARTITION`, `ATTACH PARTITION FROM`, `MOVE PARTITION TO TABLE`, `MOVE PARTITION TO SHARD`, `FETCH PARTITION`, `FORGET PARTITION`.
 - Lightweight updates (patch parts), transactions, zero-copy replication, streaming queries.
-- `select_sequential_consistency`.
+- `select_sequential_consistency`: a query with this setting throws an exception.
 - The retries of an `INSERT` when the connection with ClickHouse Keeper is lost (`insert_keeper_max_retries`).
 - `ATTACH TABLE ... AS REPLICATED` and `ATTACH TABLE ... AS NOT REPLICATED`, `SYSTEM RESTORE REPLICA`.
 - The `system.replication_queue` table does not show tables with this engine.

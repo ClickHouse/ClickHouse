@@ -6729,6 +6729,22 @@ def collect_changed_merge_tree_settings(args):
     return list(map(lambda s: s.decode(), changed_settings))
 
 
+def check_replicated_merge_tree_is_replaced(args):
+    """`--simple-replicated-merge-tree` means that the server creates the tables of the
+    `Replicated*MergeTree` family as `SimpleReplicated*MergeTree`. If the server does not do it,
+    the tests would pass while they test `ReplicatedMergeTree`, so the run is refused."""
+    setting = "replace_replicated_merge_tree_with_simple_replicated_merge_tree"
+    value = clickhouse_execute(
+        args, f"SELECT value FROM system.settings WHERE name = '{setting}'"
+    ).decode()
+    if value != "1":
+        raise TestException(
+            f"--simple-replicated-merge-tree is specified, but the setting {setting} "
+            f"is not enabled on the server (its value is '{value}'): "
+            "the tests would run with ReplicatedMergeTree"
+        )
+
+
 def check_table_column(args, database, table, column):
     return (
         int(
@@ -7602,6 +7618,9 @@ def main(args):
 
     args.build_flags = collect_build_flags(args)
     args.changed_merge_tree_settings = collect_changed_merge_tree_settings(args)
+
+    if args.simple_replicated_merge_tree:
+        check_replicated_merge_tree_is_replaced(args)
 
     if args.protocols:
         prepare_protocols(args)

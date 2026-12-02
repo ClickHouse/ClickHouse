@@ -62,6 +62,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 max_partitions_per_insert_block;
+    extern const SettingsUInt64 select_sequential_consistency;
 }
 
 namespace MergeTreeSetting
@@ -3008,6 +3009,13 @@ void StorageSimpleReplicatedMergeTree::read(
     size_t max_block_size,
     size_t num_streams)
 {
+    /// It is not recorded in Keeper which parts were inserted with a quorum, so a replica cannot tell
+    /// which of its parts are on the quorum of replicas, and which parts of the quorum it does not have.
+    /// The setting is not ignored: the query would return the data that the setting must hide.
+    if (local_context->getSettingsRef()[Setting::select_sequential_consistency])
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The setting `select_sequential_consistency` is not supported by the table engine {}", getName());
+
     /// The reading step for parallel replicas is built in the Planner, so don't do it here.
     const bool enable_parallel_reading = local_context->canUseParallelReplicasOnFollower();
 
@@ -3041,6 +3049,10 @@ std::optional<UInt64> StorageSimpleReplicatedMergeTree::totalRows(ContextPtr que
     if (query_context->getCurrentTransaction())
         return {};
 
+    /// The number of rows is not known, so a query is not answered without reading the table, and `read` throws an exception.
+    if (query_context->getSettingsRef()[Setting::select_sequential_consistency])
+        return {};
+
     UInt64 res = 0;
     auto lock = readLockParts();
     for (const auto & part : getDataPartsStateRange(DataPartState::Active, MergeTreePartInfo::Kind::Regular))
@@ -3051,6 +3063,10 @@ std::optional<UInt64> StorageSimpleReplicatedMergeTree::totalRows(ContextPtr que
 std::optional<UInt64> StorageSimpleReplicatedMergeTree::totalRowsByPartitionPredicate(const ActionsDAG & filter_actions_dag, ContextPtr query_context) const
 {
     if (query_context->getCurrentTransaction())
+        return {};
+
+    /// See `totalRows`.
+    if (query_context->getSettingsRef()[Setting::select_sequential_consistency])
         return {};
 
     auto parts = getDataPartsVectorForInternalUsage();
