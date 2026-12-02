@@ -13,8 +13,17 @@ b
 2	20	0
 3	10	0
 0
+-- MergeTree: a lightweight update does not get a block number while the keys are being changed
+the sorting key of the table is being changed. Try again later. (CANNOT_ASSIGN_ALTER)
+b
+1	30	0
+2	20	0
+3	10	0
+0
 -- ReplicatedMergeTree: the keys are not changed on a replica while a lightweight update is in progress on another one
 a lightweight update is in progress. Try again later. (CANNOT_ASSIGN_ALTER)
+-- nor until the replica has got the patch part of that update
+this replica has not got the patch part
 -- then its patch part has to be applied
 there are 1 unapplied patch parts
 -- ReplicatedMergeTree: a replica refuses a lightweight update until it has applied the change of the keys

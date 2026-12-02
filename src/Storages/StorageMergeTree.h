@@ -206,6 +206,9 @@ private:
 
     CommittingBlocksSet committing_blocks;
     mutable std::mutex committing_blocks_mutex;
+    /// Set while ALTER changes the sorting key or the primary key to the ones that the existing data parts do not have:
+    /// a lightweight update does not get a block number in the meantime. Protected by `committing_blocks_mutex`.
+    bool sorting_key_change_in_progress = false;
     mutable std::condition_variable committing_blocks_cv;
 
     void removeCommittingBlock(CommittingBlock block);

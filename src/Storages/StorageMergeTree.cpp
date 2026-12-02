@@ -113,6 +113,7 @@ namespace FailPoints
     extern const char mt_alter_settings_throw_before_metadata_commit[];
     extern const char mt_throw_after_renaming_empty_parts[];
     extern const char mt_alter_settings_pause_before_metadata_commit[];
+    extern const char mt_alter_pause_before_sorting_key_change[];
     extern const char mt_alter_readonly_pause_after_metadata_commit[];
     extern const char mt_move_partition_pause_before_commit[];
     extern const char mt_drop_partition_pause_after_merges_stopped[];
@@ -177,6 +178,7 @@ namespace ErrorCodes
     extern const int NOT_ENOUGH_SPACE;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
+    extern const int CANNOT_ASSIGN_ALTER;
     extern const int CANNOT_ASSIGN_OPTIMIZE;
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNKNOWN_POLICY;
@@ -864,6 +866,42 @@ void StorageMergeTree::alter(
         }
 
         {
+            /// A change of the keys and a lightweight update exclude each other: a patch part finds the rows by the sorting
+            /// key that the table has when the update starts. `checkAlterIsPossible` has refused the change if an update
+            /// was in progress or if a patch part was not applied, but an update does not take the lock of ALTER, so it
+            /// could get its block number since then. From here until the new keys are set, an update does not get
+            /// a block number (see `allocateBlockNumber`), and an update that has got one before is either found in
+            /// `committing_blocks` or has committed its patch part, which is looked for after that.
+            const bool starts_new_sorting_key_version = new_metadata.getSortingKeyVersion() != old_metadata.getSortingKeyVersion();
+            SCOPE_EXIT({
+                if (starts_new_sorting_key_version)
+                {
+                    std::lock_guard lock(committing_blocks_mutex);
+                    sorting_key_change_in_progress = false;
+                }
+            });
+
+            if (starts_new_sorting_key_version)
+            {
+                /// Under a Replicated database the initiator has decided, and this replica cannot refuse, see `isInitialAlterQuery`.
+                const bool is_initial_alter = isInitialAlterQuery(local_context);
+                {
+                    std::lock_guard lock(committing_blocks_mutex);
+                    if (is_initial_alter
+                        && std::ranges::any_of(committing_blocks, [](const CommittingBlock & block) { return block.op == CommittingBlock::Op::Update; }))
+                        throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                            "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because a lightweight update is in progress. "
+                            "Try again later");
+                    sorting_key_change_in_progress = true;
+                }
+
+                if (is_initial_alter)
+                    assertNoPatchesForSortingKeyChange(local_context);
+
+                /// Here a lightweight update does not get a block number, and the keys are not changed yet.
+                FailPointInjection::pauseFailPoint(FailPoints::mt_alter_pause_before_sorting_key_change);
+            }
+
             /// Settings, the rename `mutation_*.txt`, and the durable metadata commit are
             /// done in one try so that any pre-commit throw restores the old settings.
             /// `prepareMutationEntry` writes the file but leaves `is_registered == false`,
@@ -5233,6 +5271,11 @@ void StorageMergeTree::removeCommittingBlock(CommittingBlock block)
 std::unique_ptr<PlainCommittingBlockHolder> StorageMergeTree::allocateBlockNumber(CommittingBlock::Op op)
 {
     std::lock_guard lock(committing_blocks_mutex);
+
+    /// The patch part of the update would be written for the keys that the table has now, see `alter`.
+    if (op == CommittingBlock::Op::Update && sorting_key_change_in_progress)
+        throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+            "Cannot execute a lightweight update: the sorting key of the table is being changed. Try again later");
 
     CommittingBlock block(op, increment.get());
     auto block_holder = std::make_unique<PlainCommittingBlockHolder>(std::move(block), *this);

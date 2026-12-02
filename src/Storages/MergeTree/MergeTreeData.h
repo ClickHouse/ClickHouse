@@ -969,6 +969,10 @@ public:
 
     bool assertNoPatchesForParts(const DataPartsVector & parts, const DataPartsVector & patches, std::string_view command, bool throw_on_error = true) const;
 
+    /// A patch part of a lightweight update finds the rows to update by the sorting key that the data parts
+    /// had when it was written, so the unapplied patches have to be applied or dropped before the keys are changed.
+    void assertNoPatchesForSortingKeyChange(ContextPtr local_context) const;
+
     /// Metadata mutations (RENAME/DROP COLUMN) are applied to a part on read, as alter conversions derived from the
     /// table's own mutation history, which a clone into another table leaves behind. Call on the SOURCE table of a
     /// cross-table clone. Refuses a part only if a column the table has would read through a lost conversion.
@@ -1304,6 +1308,10 @@ public:
     /// A patch part finds the rows to update by the sorting key that the table has when the update starts,
     /// so the keys are not changed in the meantime.
     virtual bool hasLightweightUpdatesInProgress() const { return false; }
+
+    /// Under a Replicated database every replica runs ALTER again over an entry that the initiator has already committed,
+    /// and it must not be failed by a check: the queue of the database would stall on an entry that cannot be skipped.
+    static bool isInitialAlterQuery(const ContextPtr & local_context);
 
     /// Versions of the sorting key (see `StorageInMemoryMetadata::previous_sorting_keys`) that the regular data parts
     /// of the table in the states PreActive and Active have.

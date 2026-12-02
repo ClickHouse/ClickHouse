@@ -101,6 +101,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
+#include <Common/FailPoint.h>
 #include <Common/JSONBuilder.h>
 #include <Common/Logger.h>
 #include <Common/SipHash.h>
@@ -451,12 +452,18 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 distributed_index_analysis_min_indexes_bytes_to_activate;
 }
 
+namespace FailPoints
+{
+    extern const char distributed_plan_read_in_order_with_another_sorting_key[];
+}
+
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
     extern const int INCOMPATIBLE_COLUMNS;
     extern const int INDEX_NOT_USED;
     extern const int LOGICAL_ERROR;
+    extern const int METADATA_MISMATCH;
     extern const int NOT_IMPLEMENTED;
     extern const int TOO_MANY_PARTITIONS;
     extern const int NO_SUCH_DATA_PART;
@@ -8642,6 +8649,30 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
             writeVarUInt(query_info.input_order_info->used_prefix_of_sorting_key_size, ctx.out);
             writeIntBinary(static_cast<Int8>(query_info.input_order_info->direction), ctx.out);
             writeVarUInt(query_info.input_order_info->limit, ctx.out);
+
+            /// The receiver applies the length of the prefix to the sorting key that its table has. The key can be
+            /// changed by ALTER, and the servers apply the change one after another, so the prefix itself is sent as
+            /// well: the receiver refuses the plan if it is not a prefix of its own sorting key (see `deserialize`).
+            if (ctx.step_version >= 2)
+            {
+                const auto & sorting_key = getStorageMetadata()->getSortingKey();
+                const size_t prefix_size
+                    = std::min(query_info.input_order_info->used_prefix_of_sorting_key_size, sorting_key.column_names.size());
+
+                writeVarUInt(prefix_size, ctx.out);
+                for (size_t i = 0; i < prefix_size; ++i)
+                {
+                    String column_name = sorting_key.column_names[i];
+                    /// A test pretends that the table of the coordinator has another sorting key.
+                    fiu_do_on(FailPoints::distributed_plan_read_in_order_with_another_sorting_key,
+                    {
+                        column_name += "_of_another_sorting_key";
+                    });
+
+                    writeStringBinary(column_name, ctx.out);
+                    writeBinary(static_cast<UInt8>(!sorting_key.reverse_flags.empty() && sorting_key.reverse_flags[i]), ctx.out);
+                }
+            }
         }
     }
     else if (ship_input_order_info)
@@ -8723,6 +8754,9 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     Int8 input_order_direction = 1;
     UInt64 input_order_limit = 0;
     bool has_input_order_info = false;
+    /// The expressions of the sorting key that the coordinator reads in the order of, and whether each of them is in reverse order.
+    /// A peer below `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SORTING_KEY` does not send them.
+    std::optional<VectorWithMemoryTracking<std::pair<String, bool>>> input_order_sorting_key_prefix;
     if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER)
     {
         readVarUInt(has_input_order_info, ctx.in);
@@ -8731,6 +8765,23 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
             readVarUInt(input_order_prefix_size, ctx.in);
             readIntBinary(input_order_direction, ctx.in);
             readVarUInt(input_order_limit, ctx.in);
+
+            if (ctx.step_version >= 2)
+            {
+                size_t prefix_size = 0;
+                readVarUInt(prefix_size, ctx.in);
+
+                /// Not reserved: the size comes from the network.
+                input_order_sorting_key_prefix.emplace();
+                for (size_t i = 0; i < prefix_size; ++i)
+                {
+                    String column_name;
+                    UInt8 is_reverse = 0;
+                    readStringBinary(column_name, ctx.in);
+                    readBinary(is_reverse, ctx.in);
+                    input_order_sorting_key_prefix->emplace_back(std::move(column_name), is_reverse != 0);
+                }
+            }
         }
     }
     /// A version-1 bucketed step had a trailing part-name payload this reader would leave unconsumed; fail
@@ -8813,6 +8864,35 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
             /// drives the ordinary in-order path, including the per-layer merge and the reverse transform.
             /// Only a bucketed read carries the contract: findReadingStep installs the order only when the
             /// exchange pair collapses, which means the read was made distributed.
+            /// The length of the prefix is applied to the sorting key that the table has on this server. If the coordinator
+            /// has built the plan for another sorting key (it was changed by ALTER, and this server or the coordinator has
+            /// not applied the change yet), the rows would be given in another order than the plan expects.
+            if (has_input_order_info && input_order_sorting_key_prefix)
+            {
+                const auto & sorting_key = read_from_merge_tree_step->getStorageMetadata()->getSortingKey();
+
+                bool is_prefix_of_sorting_key = input_order_sorting_key_prefix->size() <= sorting_key.column_names.size();
+                for (size_t i = 0; is_prefix_of_sorting_key && i < input_order_sorting_key_prefix->size(); ++i)
+                {
+                    const auto & [column_name, is_reverse] = (*input_order_sorting_key_prefix)[i];
+                    is_prefix_of_sorting_key = column_name == sorting_key.column_names[i]
+                        && is_reverse == (!sorting_key.reverse_flags.empty() && sorting_key.reverse_flags[i]);
+                }
+
+                if (!is_prefix_of_sorting_key)
+                {
+                    Names expected_names;
+                    for (const auto & [column_name, is_reverse] : *input_order_sorting_key_prefix)
+                        expected_names.push_back(is_reverse ? column_name + " DESC" : column_name);
+
+                    throw Exception(ErrorCodes::METADATA_MISMATCH,
+                        "The query plan reads table {} in the order of ({}), which is not a prefix of the sorting key ({}) "
+                        "that the table has on this server. The sorting key was changed by ALTER, "
+                        "and not all servers have applied the change yet. Try again later",
+                        table_id.getNameForLogs(), fmt::join(expected_names, ", "), fmt::join(sorting_key.column_names, ", "));
+                }
+            }
+
             if (has_input_order_info
                 && !read_from_merge_tree_step->requestReadingInOrder(
                     input_order_prefix_size, static_cast<int>(input_order_direction), input_order_limit))
@@ -8852,10 +8932,13 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte).
+    /// Version 2 carries the prefix of the sorting key of a distributed read in order.
     registry.registerStep(
         "ReadFromMergeTree",
         ReadFromMergeTree::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG}});
+        {{0, 0},
+         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG},
+         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SORTING_KEY}});
 }
 
 }

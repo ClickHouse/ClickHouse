@@ -6849,13 +6849,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// Under a Replicated database every replica re-runs this interpreter over an entry the initiator already
     /// committed. A replica catching up on an ALTER accepted by an older version must not be failed by a check
     /// that version did not have, or the DDL queue stalls on an entry it cannot skip.
-    bool is_initial_alter = true;
-    if (auto txn = local_context->getZooKeeperMetadataTransaction())
-        is_initial_alter = txn->isInitialQuery();
-#if CLICKHOUSE_CLOUD
-    if (local_context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(local_context))
-        is_initial_alter = false;
-#endif
+    const bool is_initial_alter = isInitialAlterQuery(local_context);
 
     /// `CLEAR COLUMN` of `_block_number` / `_block_offset` changes the values by which patch parts find their rows.
     /// The mutation applies the patches that precede it, but a patch written for a part whose values of these columns
@@ -7836,16 +7830,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         /// An update that has got its block number but has not written its patch part yet is looked for first:
         /// if it commits its patch part after that, the patch part is found below. And an update that gets
         /// its block number later finds that the keys were changed, see `updateLightweightImpl`.
+        /// It is an early refusal: an update does not wait for ALTER, so the storage looks for the updates again
+        /// at the moment when it changes the keys, see `alter`.
         if (hasLightweightUpdatesInProgress())
             throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
                 "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because a lightweight update is in progress. "
                 "Try again later");
 
-        std::map<String, DataPartsVector> parts_by_partition;
-        for (const auto & part : getVisibleDataPartsVector(local_context))
-            parts_by_partition[part->info.getPartitionId()].push_back(part);
-        for (const auto & [id, partition_parts] : parts_by_partition)
-            assertNoPatchesForParts(partition_parts, getPatchPartsVectorForPartition(id), "MODIFY ORDER BY or MODIFY PRIMARY KEY");
+        assertNoPatchesForSortingKeyChange(local_context);
 
         /// The parameters of the engine were checked against the keys that the table was created with,
         /// for example, a column to sum of `SummingMergeTree` cannot be in the sorting key.
@@ -13421,6 +13413,27 @@ void MergeTreeData::assertNoPatchesForClearOfBlockColumns(const AlterCommand & c
     /// A patch committed after this check is applied by the mutation, as the ones before it.
     for (const auto & [id, partition_parts] : parts_by_partition)
         assertNoPatchesForParts(partition_parts, getPatchPartsVectorForPartition(id), "CLEAR COLUMN " + command.column_name);
+}
+
+bool MergeTreeData::isInitialAlterQuery(const ContextPtr & local_context)
+{
+    bool is_initial_alter = true;
+    if (auto txn = local_context->getZooKeeperMetadataTransaction())
+        is_initial_alter = txn->isInitialQuery();
+#if CLICKHOUSE_CLOUD
+    if (local_context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(local_context))
+        is_initial_alter = false;
+#endif
+    return is_initial_alter;
+}
+
+void MergeTreeData::assertNoPatchesForSortingKeyChange(ContextPtr local_context) const
+{
+    std::map<String, DataPartsVector> parts_by_partition;
+    for (const auto & part : getVisibleDataPartsVector(local_context))
+        parts_by_partition[part->info.getPartitionId()].push_back(part);
+    for (const auto & [id, partition_parts] : parts_by_partition)
+        assertNoPatchesForParts(partition_parts, getPatchPartsVectorForPartition(id), "MODIFY ORDER BY or MODIFY PRIMARY KEY");
 }
 
 bool MergeTreeData::assertNoPatchesForParts(const DataPartsVector & parts, const DataPartsVector & patches, std::string_view command, bool throw_on_error) const

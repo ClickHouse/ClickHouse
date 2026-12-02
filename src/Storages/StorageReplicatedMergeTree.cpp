@@ -7499,11 +7499,41 @@ void StorageReplicatedMergeTree::alter(
         const bool starts_new_sorting_key_version = future_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion();
         if (starts_new_sorting_key_version)
         {
-            if (!pulled_queue)
+            /// A change of the keys and a lightweight update exclude each other: a patch part finds the rows by the sorting
+            /// key that the table has when the update starts. `checkAlterIsPossible` has refused the change if an update
+            /// was in progress or if a patch part was not applied on this replica, but an update does not wait for ALTER,
+            /// so it could get its block numbers or commit its patch part since then, also on another replica.
+            /// The order of the three checks matters: an update that still has its block numbers in Keeper; then the logs
+            /// are pulled, so a patch part that another replica has committed before that is in the queue of this replica
+            /// until it is fetched; then the patch parts that this replica has.
+            /// It is not atomic with the change of the metadata below: an update that gets its block numbers after
+            /// the first check, and reads the shared metadata before it is changed, is not found. See `updateLightweight`.
+            if (hasLightweightUpdatesInProgress())
+                throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                    "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because a lightweight update is in progress. "
+                    "Try again later");
+
             {
                 auto [_, mutations_version] = queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
-                maybe_mutations_version_after_logs_pull.emplace(mutations_version);
+                /// If the logs were pulled above, the mutations were checked against that state: its version stays.
+                if (!pulled_queue)
+                    maybe_mutations_version_after_logs_pull.emplace(mutations_version);
             }
+
+            {
+                ReplicatedMergeTreeQueue::LogEntriesData queue_entries;
+                queue.getEntries(queue_entries);
+                for (const auto & entry : queue_entries)
+                {
+                    if (entry.new_part_name.starts_with(MergeTreePartInfo::PATCH_PART_PREFIX))
+                        throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                            "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because this replica has not got "
+                            "the patch part {} of a lightweight update yet. Try again later", entry.new_part_name);
+                }
+            }
+
+            assertNoPatchesForSortingKeyChange(query_context);
+
             checkUnfinishedMutationsDoNotAffectSortingKey(future_metadata, getUnfinishedMutationCommands(), query_context);
         }
 
