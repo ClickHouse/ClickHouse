@@ -477,7 +477,6 @@ namespace ErrorCodes
     extern const int BACKUP_VERSION_NOT_SUPPORTED;
     extern const int BAD_TYPE_OF_FIELD;
     extern const int BAD_ARGUMENTS;
-    extern const int CANNOT_UPDATE_COLUMN;
     extern const int CANNOT_ASSIGN_ALTER;
     extern const int INVALID_PARTITION_VALUE;
     extern const int METADATA_MISMATCH;
@@ -17144,7 +17143,7 @@ void MergeTreeData::checkMutationDoesNotAffectSortingKey(
     MaterializedColumnDependencies materialized_dependencies(metadata.columns, local_context);
 
     if (const auto name = findKeyColumnChangedByMutation(key_columns, materialized_dependencies, commands))
-        throw Exception(ErrorCodes::CANNOT_UPDATE_COLUMN,
+        throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
             "Cannot assign a mutation that changes column {}: the sorting key of the table, or a previous sorting key "
             "that some of its data parts still have, depends on it. "
             "The sorting key has been changed by ALTER after the mutation was checked",

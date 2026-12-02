@@ -60,7 +60,7 @@ function run_case()
 
     # Usually the sorting key is changed while the mutation waits, and the mutation is refused when it wakes up.
     # If ALTER was too slow, the mutation is assigned first, and then it is ALTER that is refused. But never both succeed.
-    if [ $alter_failed -eq 0 ] && [ $update_failed -ne 0 ] && [[ "$update_result" == *CANNOT_UPDATE_COLUMN* ]]; then
+    if [ $alter_failed -eq 0 ] && [ $update_failed -ne 0 ] && [[ "$update_result" == *ALTER_OF_COLUMN_IS_FORBIDDEN* ]]; then
         echo "$table: either the mutation or the change of the sorting key is refused"
     elif [ $alter_failed -ne 0 ] && [ $update_failed -eq 0 ] && [[ "$alter_result" == *BAD_ARGUMENTS* ]]; then
         echo "$table: either the mutation or the change of the sorting key is refused"
