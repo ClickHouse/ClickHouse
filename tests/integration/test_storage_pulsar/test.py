@@ -12,9 +12,14 @@ from helpers.test_tools import TSV
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
     "instance",
-    main_configs=["configs/macros.xml", "configs/remote_hosts.xml"],
+    main_configs=[
+        "configs/macros.xml",
+        "configs/remote_hosts.xml",
+        "configs/disable_insertion.xml",
+    ],
     user_configs=["configs/users.xml"],
     with_pulsar=True,
+    stay_alive=True,
 )
 
 
@@ -2371,3 +2376,93 @@ def test_view_replaced_during_long_poll(pulsar_cluster):
         # here does not leave the other tables of the test in use.
         instance.query(f"DROP TABLE IF EXISTS test.{table} SYNC")
         instance.query("DROP TABLE IF EXISTS test.view_replaced SYNC")
+
+
+def test_disable_insertion_keeps_table_idle(pulsar_cluster):
+    # With `disable_insertion_and_mutation` (or `message_queue_disable_insertion`) a
+    # `Pulsar` table must stay idle. Subscribing is not a passive check: it creates the
+    # subscription on the broker and fixes where it starts. So while the setting is on,
+    # the subscription of the table must not exist on the broker, and once the setting
+    # is off, the table reads what was published in the meantime.
+    suffix = uuid.uuid4().hex[:8]
+    table = f"pulsar_idle_{suffix}"
+    topic = f"disabled_insertion_topic_{suffix}"
+    group = f"disabled_insertion_group_{suffix}"
+    config = "/etc/clickhouse-server/config.d/disable_insertion.xml"
+    enabled = "<disable_insertion_and_mutation>0</disable_insertion_and_mutation>"
+    disabled = "<disable_insertion_and_mutation>1</disable_insertion_and_mutation>"
+
+    def in_broker(*command):
+        return subprocess.run(
+            ["docker", "exec", pulsar_cluster.pulsar_docker_id, *command],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def is_disabled():
+        return (
+            instance.query("SELECT getServerSetting('disable_insertion_and_mutation')").strip()
+            == "true"
+        )
+
+    instance.query("CREATE DATABASE IF NOT EXISTS test")
+    try:
+        # It is a startup-only server setting.
+        instance.replace_in_config(config, enabled, disabled)
+        instance.restart_clickhouse()
+        assert is_disabled()
+
+        instance.query(pulsar_table(f"test.{table}", topic, group))
+
+        # A direct SELECT has no consumers to read with, and says why.
+        error = instance.query_and_get_error(f"SELECT * FROM test.{table}")
+        assert "QUERY_NOT_ALLOWED" in error
+        assert "message_queue_disable_insertion" in error
+
+        instance.query(
+            """
+            CREATE TABLE test.view (key UInt64, value UInt64)
+            ENGINE = MergeTree ORDER BY key
+            """
+        )
+        instance.query(
+            f"""
+            CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+            SELECT key, value FROM test.{table}
+            """
+        )
+
+        # Publish from outside the server. This also creates the topic.
+        for key in range(3):
+            message = json.dumps({"key": key, "value": key})
+            assert (
+                in_broker(
+                    "bin/pulsar-client", "produce", topic, "-s", ";", "-m", message
+                ).returncode
+                == 0
+            )
+
+        # The table has not subscribed: the broker knows the topic, but not the
+        # subscription of the table, so no message is handed to it or held for it.
+        subscriptions = in_broker("bin/pulsar-admin", "topics", "subscriptions", topic)
+        assert subscriptions.returncode == 0, subscriptions.stderr
+        assert group not in subscriptions.stdout
+        assert instance.query("SELECT count() FROM test.view") == "0\n"
+
+        instance.replace_in_config(config, disabled, enabled)
+        instance.restart_clickhouse()
+        assert not is_disabled()
+
+        # Now the table subscribes, from the earliest position by default, and reads
+        # what was published while it was idle. Delivery is at-least-once.
+        wait_query_result(
+            "0\t0\n1\t1\n2\t2",
+            "SELECT DISTINCT key, value FROM test.view ORDER BY key",
+        )
+        assert group in in_broker("bin/pulsar-admin", "topics", "subscriptions", topic).stdout
+    finally:
+        instance.replace_in_config(config, disabled, enabled)
+        if is_disabled():
+            instance.restart_clickhouse()
+        instance.query(f"DROP TABLE IF EXISTS test.{table} SYNC")
