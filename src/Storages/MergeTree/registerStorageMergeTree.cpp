@@ -4962,7 +4962,10 @@ If the part is already there, because another replica has written it, the replic
 with the checksums of the common set of parts, instead of fetching the part or producing it by a merge or a mutation.
 A new replica of an existing table can be created on a storage that already has the parts of the table.
 
-Only one replica should write to the storage, and the other replicas should use read-only disks.
+Only one replica can write to a storage, and the other replicas on it must use read-only disks.
+It is not checked: a replica does not know which replicas use the same storage, and nothing protects the files on the storage
+from a second replica that writes to it. If the disks of a second replica are left writable by mistake, the data can be corrupted or lost.
+
 A replica on read-only disks does not write and does not remove anything: it uses the parts that the writing replica has stored,
 and forgets the parts that are replaced or removed. `INSERT` into such a replica is not possible.
 It does not assign merges and mutations, and the `system.replicas` table shows it with `is_readonly = 1` and `is_leader = 0`.
@@ -4982,8 +4985,10 @@ The operations of the replicas on the storage are not coordinated:
 
 - The writing replica removes the old parts from the storage after [old_parts_lifetime](/reference/settings/merge-tree-settings/other#old_parts_lifetime),
   even if a query on another replica still reads them.
-- If several replicas write to the same storage, the temporary directories of their inserts, merges and mutations can conflict,
-  every replica removes the old parts by itself, and `DROP TABLE` on one replica removes the data of all of them.
+- `DROP TABLE` on the writing replica removes the data from the storage, although the replicas on read-only disks still use it.
+- If several replicas write to the same storage, the temporary directories of their inserts, merges and mutations have the same names,
+  so the files of a part can be written by two replicas at once, every replica removes the old parts by itself,
+  and `DROP TABLE` on one replica removes the data of all of them.
 
 ## Limitations {#limitations}
 

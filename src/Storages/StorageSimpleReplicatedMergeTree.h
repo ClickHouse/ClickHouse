@@ -100,8 +100,12 @@ namespace DB
   * There is a rudimentary support for replicas that keep their data on the same storage. When a replica needs a part of the common set,
   * it looks for the directory of the part on its disks first: if another replica has already written the part there, the part is loaded
   * from the disk instead of being fetched or produced, see `tryUseExistingLocalPart`. A replica whose disks are read-only obtains parts
-  * only this way, and it never writes to its disks or removes anything from them. The operations of several replicas that write
-  * to the same storage are not coordinated (temporary directories, removal of old parts, removal of the data of a dropped table).
+  * only this way, and it never writes to its disks or removes anything from them.
+  * The operations of the replicas on the storage are not coordinated, so only one replica can write to a storage, and it is not checked:
+  * a replica does not know which replicas use the same storage. Several replicas that write to the same storage corrupt or remove
+  * the data of each other (the same names of temporary directories, removal of old parts, removal of the data of a dropped table).
+  * The writing replica also removes the old parts and the data of a dropped table while the replicas on read-only disks use them.
+  * A protection would need the storage to have an owner that is known to all replicas, and it is not a part of this rudimentary support.
   */
 class StorageSimpleReplicatedMergeTree final : public MergeTreeData
 {
