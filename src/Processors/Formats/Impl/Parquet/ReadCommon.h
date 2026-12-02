@@ -283,7 +283,7 @@ struct PruningMemoryReservation
     std::atomic<size_t> * extra_memory = nullptr;
     size_t extra_limit = 0;
 
-    bool isBounded() const { return (stage_memory != nullptr && watermark != 0) || extra_memory != nullptr; }
+    [[nodiscard]] bool isBounded() const { return (stage_memory != nullptr && watermark != 0) || extra_memory != nullptr; }
 
     /// Reserve `bytes` against the shared budget. Returns true and charges the counter if it fits;
     /// otherwise charges nothing and returns false (skip pruning). Unbounded reservations always fit.

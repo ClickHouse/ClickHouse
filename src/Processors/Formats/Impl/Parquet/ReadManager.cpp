@@ -1378,10 +1378,13 @@ void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
                     /// A dictionary decoded only to bound the size of the strings is read before `PREWHERE`, even if no row
                     /// that passes it needs the column, so its decoded size is also bounded by the small part of the memory
                     /// limit of the query that the compressed pages of the row group are bounded by: a compressed page may
-                    /// expand a lot, and the watermark of the reader may be larger than the memory limit of the query.
+                    /// expand a lot, and the watermark of the reader may be larger than the memory limit of the query. The budget
+                    /// is shared by all row groups of the reader, since several of them may be in this stage at the same time.
+                    /// When the dictionary filter or the TopN threshold needs the dictionary too, it is decoded for them as
+                    /// without the cache, so this budget is not applied.
                     if (column.decode_dictionary_early && !column.use_dictionary_filter && !column.decode_dictionary_for_top_k)
                     {
-                        column.dictionary_reservation.extra_memory = &row_group.early_dictionary_bytes;
+                        column.dictionary_reservation.extra_memory = &reader.early_dictionary_decoded_bytes;
                         column.dictionary_reservation.extra_limit = reader.max_early_dictionary_bytes;
                     }
                     if (!reader.decodeDictionaryPage(
