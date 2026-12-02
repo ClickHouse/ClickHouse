@@ -344,6 +344,18 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "general-faqs/perfect-forward-secrecy",
+      "title": "Does ClickHouse support perfect forward secrecy?",
+      "description": "Every TLS 1.3 connection and every SSH session of ClickHouse is forward secret: a private key stolen tomorrow cannot decrypt traffic recorded today. The page tells the story of forward secrecy, of the incidents where it was missing, and lists what ClickHouse guarantees.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "general-faqs/updates",
       "title": "Does ClickHouse support real-time updates?",
       "description": "ClickHouse supports lightweight real-time updates",
@@ -359,6 +371,18 @@ export const kbIndex = {
       "category": "Security & access control",
       "tags": [
         "Security and Authentication"
+      ]
+    },
+    {
+      "id": "general-faqs/post-quantum-cryptography",
+      "title": "Does ClickHouse use post-quantum cryptography?",
+      "description": "Data at rest in ClickHouse is encrypted with AES, which a quantum computer does not break. Data in transit is protected by the hybrid post-quantum key exchange X25519MLKEM768 in TLS 1.3, negotiated by default and enforceable by configuration.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
       ]
     },
     {

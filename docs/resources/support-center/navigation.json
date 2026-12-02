@@ -253,6 +253,8 @@
                 "resources/support-center/knowledge-base/general-faqs/mapreduce",
                 "resources/support-center/knowledge-base/general-faqs/ne-tormozit",
                 "resources/support-center/knowledge-base/general-faqs/olap",
+                "resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+                "resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
                 "resources/support-center/knowledge-base/general-faqs/sql",
                 "resources/support-center/knowledge-base/general-faqs/updates",
                 "resources/support-center/knowledge-base/general-faqs/who-is-using-clickhouse",
