@@ -1047,8 +1047,9 @@ public:
     /// the replacement is loaded by the same scan. Same gating as `retirePartsVanishedFromStorage`.
     /// Returns the number of parts forgotten.
     /// A part in another state (`PreActive`, `Deleting`) is held by an operation that started before the scan, so
-    /// it cannot be forgotten. If the directory of such a part was replaced, the takeover scan throws: the takeover
-    /// is retried once the operation, which is fenced by the leadership epoch, has given the part up.
+    /// it cannot be forgotten. If a listed directory would stay unloaded because of such a part, while it is not
+    /// the directory of that part (it replaced it, or it is on another disk), `loadNewlyAppearedParts` refuses the
+    /// takeover: it is retried once the operation, which is fenced by the leadership epoch, has given the part up.
     size_t retirePartsReplacedOnStorage(
         const PartDirectoriesByDisk & part_directories_by_disk, bool strict_takeover);
 

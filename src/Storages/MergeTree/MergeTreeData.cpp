@@ -4598,31 +4598,9 @@ size_t MergeTreeData::retirePartsReplacedOnStorage(
             return current_incarnation && *current_incarnation != *part->shared_storage_incarnation;
         };
 
-        /// A part in another state is held by an operation that started before this scan: `Deleting` by a cleanup
-        /// that selected it, `PreActive` by a write that published its directory and has not committed it. Such a
-        /// part cannot be forgotten here, because its operation still refers to it, and the seeding treats it as
-        /// already known. The replacement of its directory would then stay unloaded after the operation gives the
-        /// part up, because a writable leader does not refresh its parts: the rows of the replacement would not be
-        /// served, and a merge of the neighbouring parts would cover its block numbers. The operation is fenced by
-        /// the leadership epoch, so it gives the part up as soon as it goes on. Until then the takeover is refused,
-        /// like on any other failure of this scan, and it is retried on a later heartbeat, when the part is either
-        /// gone or `Outdated` and is reconciled below. This pass forgets nothing before this check.
-        if (strict_takeover)
-        {
-            for (auto state : {DataPartState::PreActive, DataPartState::Deleting})
-            {
-                for (const auto & part : getDataPartsStateRange(state))
-                {
-                    if (is_replaced_on_storage(part))
-                        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
-                            "Part {} is still held by an operation that started before this leadership takeover, and its "
-                            "directory on the shared storage was replaced by another one with the same name; "
-                            "refusing to enable writes until the operation gives the part up (leader_election)",
-                            part->getNameWithState());
-                }
-            }
-        }
-
+        /// A part in another state (`PreActive`, `Deleting`) is held by an operation that started before this scan,
+        /// which still refers to it, so it is not forgotten here. See `loadNewlyAppearedParts`, which refuses a
+        /// takeover that would leave a listed directory unloaded because of such a part.
         DataPartsVector candidates;
         for (auto state : {DataPartState::Active, DataPartState::Outdated})
             for (const auto & part : getDataPartsStateRange(state))
@@ -4879,6 +4857,48 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover, NameSet * sta
 
     PartLoadingTreeNodes parts_to_add;
 
+    /// A takeover may leave a listed directory unloaded only for a part that was loaded from that very directory: the leader
+    /// does not refresh its parts once it is writable, so a directory skipped here stays unknown to it. Its rows would not be
+    /// served, and a merge of the neighbouring parts would cover its block numbers. The `retireParts*` passes above have
+    /// forgotten every `Active` and `Outdated` part whose directory is no longer the listed one. A part in another state is
+    /// held by an operation that started before this scan: `Deleting` by a cleanup that selected it, `PreActive` by a write
+    /// that published its directory and has not committed it. Such a part cannot be forgotten, because its operation still
+    /// refers to it, and the directory listed under its name is another one in two cases: it replaced the directory of the
+    /// part on the same disk (a name reused after an empty-table restart), or it is on another disk while the directory of the
+    /// part is not listed on its own disk (the other leader moved the replacement there). The operation is fenced by the
+    /// leadership epoch, so it gives the part up as soon as it goes on. Until then the takeover is refused, like on any other
+    /// failure of this scan, and it is retried on a later heartbeat, when the part is either gone or `Outdated` and is
+    /// reconciled by the passes above.
+    /// Must be called with the parts lock held, with a part that is indexed under the part info of a listed directory.
+    auto refuse_takeover_if_held_part_hides_another_directory = [&](const DataPartPtr & part)
+    {
+        if (part->getState() == DataPartState::Active || part->getState() == DataPartState::Outdated)
+            return;
+
+        const auto & part_storage = part->getDataPartStorage();
+        const auto disk_name = part_storage.getDiskName();
+
+        auto directories_on_disk = part_directories_by_disk.find(disk_name);
+        if (directories_on_disk == part_directories_by_disk.end()
+            || !directories_on_disk->second.contains(part_storage.getPartDirectory()))
+            throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                "Part {} is still held by an operation that started before this leadership takeover, and its directory is not "
+                "listed on its disk {} of the shared storage, while a directory with the same name is listed on another disk; "
+                "refusing to enable writes until the operation gives the part up (leader_election)",
+                part->getNameWithState(), disk_name);
+
+        if (!part->shared_storage_incarnation)
+            return;
+
+        auto current_incarnation = getPartSharedStorageIncarnation(*part);
+        if (current_incarnation && *current_incarnation != *part->shared_storage_incarnation)
+            throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                "Part {} is still held by an operation that started before this leadership takeover, and its "
+                "directory on the shared storage was replaced by another one with the same name; "
+                "refusing to enable writes until the operation gives the part up (leader_election)",
+                part->getNameWithState());
+    };
+
     /// Only an already-indexed active part shadows its subtree, unless it is listed only on another disk (moved there).
     /// Under `leader_election` such a part is already forgotten by `retirePartsRelocatedToAnotherDisk`.
     /// Must be called with the parts lock held.
@@ -4891,6 +4911,8 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover, NameSet * sta
             parts_to_add.emplace_back(node);
             return;
         }
+        if (strict_takeover)
+            refuse_takeover_if_held_part_hides_another_directory(*it);
         if ((*it)->getState() != DataPartState::Active)
             for (const auto & [_, child] : node->children)
                 seed(child);
