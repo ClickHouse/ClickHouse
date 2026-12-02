@@ -57,7 +57,15 @@ struct PrefetchingLookup
 
         bool use_prefetch = false;
         if constexpr (can_prefetch)
-            use_prefetch = shouldUseJoinPrefetch(args.enable_prefetch, &map);
+        {
+            if constexpr ((TYPE == HashJoin::Type::fingerprint_key32 || TYPE == HashJoin::Type::fingerprint_key64) && requires {
+                              map.serialCells();
+                          })
+                use_prefetch = args.enable_prefetch
+                    && map.getBufferSizeInBytes() + args.table.lateFingerprintBytes() > getMinBytesForPrefetchInJoin();
+            else
+                use_prefetch = shouldUseJoinPrefetch(args.enable_prefetch, &map);
+        }
 
         /// `on_row` can stop the search, at the row limit, only if it returns `bool`.
         constexpr bool can_stop_early = std::is_same_v<decltype(on_row(size_t{}, size_t{}, std::declval<const FindResult &>())), bool>;

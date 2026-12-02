@@ -84,6 +84,7 @@ namespace ProfileEvents
 {
     extern const Event HashJoinAutoFingerprintCandidates;
     extern const Event HashJoinAutoFingerprintSelected;
+    extern const Event HashJoinAutoFingerprintLateSelected;
     extern const Event HashJoinAutoFingerprintRejected;
     extern const Event HashJoinAutoFingerprintSampleRows;
     extern const Event HashJoinAutoFingerprintSampleHits;
@@ -1544,10 +1545,11 @@ void HashJoin::checkTypesOfKeys(const Block & block) const
 class HashJoin::ContinuationResult final : public IJoinResult
 {
 public:
-    ContinuationResult(HashJoin & join_, ScatteredBlock block)
+    ContinuationResult(HashJoin & join_, ScatteredBlock block, FingerprintProbeHistory * history_)
         : join(join_)
+        , history(history_)
     {
-        current_result = join.runJoinDispatch(std::move(block), left_block_state);
+        current_result = join.runJoinDispatch(std::move(block), left_block_state, history ? &observation : nullptr);
     }
 
     JoinResultBlock next() override
@@ -1559,9 +1561,13 @@ public:
             addMatchedRightRows(matched_right_rows, current_result->getMatchedRightRows());
 
             if (result.next_block)
-                current_result = join.runJoinDispatch(std::move(*result.next_block), left_block_state);
+                current_result = join.runJoinDispatch(std::move(*result.next_block), left_block_state, nullptr);
             else
+            {
                 current_result.reset();
+                if (observation.rows)
+                    join.late_admission.complete(*history, observation, join.table_join->getFingerprintProbeHistoryBlocks());
+            }
         }
 
         return {std::move(result.block), nullptr, !current_result};
@@ -1574,12 +1580,16 @@ public:
 
 private:
     HashJoin & join;
+    FingerprintProbeHistory * history;
+    FingerprintProbeCounts observation;
     JoinProbe::LeftBlockState left_block_state;
     JoinResultPtr current_result;
     std::optional<size_t> matched_right_rows = 0;
 };
 
-JoinResultPtr HashJoin::joinBlock(Block block)
+JoinResultPtr HashJoin::joinBlock(Block block) { return joinBlockWithProbeHistory(std::move(block), nullptr); }
+
+JoinResultPtr HashJoin::joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * history)
 {
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot join after data has been released");
@@ -1593,7 +1603,7 @@ JoinResultPtr HashJoin::joinBlock(Block block)
 
     materializeColumnsFromLeftBlock(block);
 
-    return std::make_unique<ContinuationResult>(*this, ScatteredBlock(std::move(block)));
+    return std::make_unique<ContinuationResult>(*this, ScatteredBlock(std::move(block)), history);
 }
 
 namespace
@@ -1786,10 +1796,10 @@ UInt64 sampledProbeBudget(UInt64 budget, size_t eligible, size_t source)
 
 }
 
-bool HashJoin::fingerprintIndexFits(size_t bytes, const ScatteredBlock & block) const
+bool HashJoin::fingerprintIndexFits(size_t bytes, const ScatteredBlock & block, bool adopt_wrapper) const
 {
     /// During adoption both wrappers exist. The existing cell buffers transfer without another allocation.
-    const size_t wrapper = data->tables.front()->fingerprintWrapperBytes();
+    const size_t wrapper = adopt_wrapper ? data->tables.front()->fingerprintWrapperBytes() : 0;
     if (bytes > std::numeric_limits<size_t>::max() - wrapper)
         return false;
     bytes += wrapper;
@@ -1852,7 +1862,7 @@ void HashJoin::rejectAutoFingerprints(const char * reason)
     LOG_TEST(log, "{}Automatic fingerprint lookup declined: {}", instance_log_id, reason);
 }
 
-void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & block)
+void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & block, [[maybe_unused]] bool has_stream_history)
 {
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintCandidates);
 #if !defined(__aarch64__)
@@ -1898,6 +1908,30 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
     constexpr size_t sample_rows = AutoFingerprintPolicy::initial_sample_rows;
     if (AutoFingerprintPolicy::select(source_budget, build_keys, capacity, sample_rows, 0, sample_rows) != AutoFingerprintPolicy::Reason::Selected)
     {
+        /// Adopt the final map representation before any probe obtains a cell pointer.
+        /// Allocate the tag bytes only if subsequent input supports a retry.
+        if (has_stream_history && table_join->getFingerprintProbeHistoryBlocks() && !table_join->getMixedJoinExpression()
+            && AutoFingerprintPolicy::select(LateFingerprintAdmission::volume, build_keys, capacity, sample_rows, 0, sample_rows)
+                == AutoFingerprintPolicy::Reason::Selected
+            && fingerprintIndexFits(0, block))
+        {
+            LOG_TEST(
+                log,
+                "{}Late fingerprint standby: build={}, capacity={}, first budget={}, first block={}, wrapper allocation={}",
+                instance_log_id,
+                build_keys,
+                capacity,
+                source_budget,
+                block.rows(),
+                table.fingerprintWrapperBytes());
+            late_cells_fit_in_l2 = table.bufferBytes() <= getMinBytesForPrefetchInJoin();
+            table.prepareFingerprintIndex(true, {});
+            recomputeBucketBytes();
+            updatePeakBuildBytes(getTotalByteCount());
+            late_admission.start();
+            fingerprint_decision.store("waiting for completed probe volume", std::memory_order_relaxed);
+            return;
+        }
         rejectAutoFingerprints(use_current_block ? "current eligible probe block does not repay preparation" : "estimated probe budget does not repay preparation");
         return;
     }
@@ -1937,6 +1971,79 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
     updatePeakBuildBytes(getTotalByteCount());
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSelected);
 #endif
+}
+
+FingerprintProbeCounts HashJoin::observeFingerprintProbe(const ScatteredBlock & block) const
+{
+    auto keys = fingerprintProbeKeys(block, *table_join, keyType());
+    if (!keys)
+        return {};
+
+    /// Measure key presence before output fanout and weight the sample by the number of input rows.
+    std::array<UInt64, AutoFingerprintPolicy::monitor_sample_rows>
+        buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    size_t eligible = 0;
+    const size_t sampled = visitFingerprintSample(block, *keys, buffer.size(), [&](UInt64 key) { buffer[eligible++] = key; });
+    const size_t hits = data->tables.front()->countFingerprintSampleHits(std::span(buffer).first(eligible));
+    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSampleRows, eligible);
+    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSampleHits, hits);
+    return {block.rows(), sampledProbeBudget(block.rows(), eligible, sampled), sampledProbeBudget(block.rows(), hits, sampled)};
+}
+
+bool HashJoin::evaluateLateFingerprints(const ScatteredBlock & block, const FingerprintProbeCounts & history)
+{
+    if (!history.eligible || history.hits > history.eligible / 10)
+    {
+        rejectAutoFingerprints("completed probe blocks have too few eligible misses");
+        return false;
+    }
+    auto & table = *data->tables.front();
+    const auto keys = fingerprintProbeKeys(block, *table_join, keyType());
+    if (!keys)
+    {
+        rejectAutoFingerprints("unsupported physical probe key at late admission");
+        return false;
+    }
+    std::array<UInt64, AutoFingerprintPolicy::initial_sample_rows> buffer;
+    const auto sample = sampleFingerprintKeys(block, *keys, table, buffer);
+    /// Completed source volume predicts future work. Scale it by eligible sampled positions from this new block.
+    const auto budget = sampledProbeBudget(LateFingerprintAdmission::volume, sample.eligible, sample.source);
+    const auto capacity = table.bufferSizeInCells();
+    LOG_TEST(
+        log,
+        "{}Late fingerprint budget={}, build={}, capacity={}, hits={}, eligible={}, distinct={}, source={}",
+        instance_log_id,
+        budget,
+        table.keys(),
+        capacity,
+        sample.hits,
+        sample.eligible,
+        sample.distinct,
+        sample.source);
+    if (sample.reuseRejection(late_cells_fit_in_l2)
+        || AutoFingerprintPolicy::select(budget, table.keys(), capacity, sample.eligible, sample.hits, sample.source)
+            != AutoFingerprintPolicy::Reason::Selected)
+    {
+        rejectAutoFingerprints("late probe sample does not repay preparation");
+        return false;
+    }
+    if (!fingerprintIndexFits(FingerprintHashTableDetails::indexBytes(capacity), block, false))
+    {
+        rejectAutoFingerprints("insufficient remaining memory at late admission");
+        return false;
+    }
+    table.activateLateFingerprintIndex(
+        [&](size_t bytes)
+        {
+            LOG_TEST(
+                log, "{}Admitting late fingerprint index: build={}, capacity={}, bytes={}", instance_log_id, table.keys(), capacity, bytes);
+            ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSelected);
+            ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintLateSelected);
+            data->addBytes(data->bucket_bytes, bytes);
+            updatePeakBuildBytes(data->total_bytes.load(std::memory_order_relaxed));
+            fingerprint_decision.store("selected after completed probe volume", std::memory_order_relaxed);
+        });
+    return true;
 }
 
 void HashJoin::selectPartitionedFingerprints(const ScatteredBlock & block, bool use_current_block)
@@ -2081,7 +2188,8 @@ bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
     return false;
 }
 
-JoinResultPtr HashJoin::runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlockState & left_block_state)
+JoinResultPtr
+HashJoin::runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlockState & left_block_state, FingerprintProbeCounts * observation)
 {
     auto dispatch = [&]() -> JoinResultPtr
     {
@@ -2114,6 +2222,7 @@ JoinResultPtr HashJoin::runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlo
             std::lock_guard lock(fingerprint_empty_probe_mutex);
             if (fingerprint_exception)
                 std::rethrow_exception(fingerprint_exception);
+            late_admission.consider(false, [](const auto &) { return false; });
             return dispatch();
         }
         bool initialized_here = false;
@@ -2125,7 +2234,7 @@ JoinResultPtr HashJoin::runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlo
             try
             {
                 if (fingerprint_mode == 4)
-                    selectAutoFingerprints(block);
+                    selectAutoFingerprints(block, observation != nullptr);
                 else if (!from_storage_join && data.use_count() == 1)
                 {
                     /// Forced modes use the same final physical map and memory limits as automatic mode.
@@ -2166,7 +2275,15 @@ JoinResultPtr HashJoin::runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlo
         });
         if (fingerprint_exception)
             std::rethrow_exception(fingerprint_exception);
-        left_block_state.use_ordinary_fingerprint_lookup = fingerprint_mode == 4 && !initialized_here && monitorAutoFingerprints(block);
+        if (fingerprint_mode == 4)
+        {
+            const bool may_sample = observation && block.rows() >= AutoFingerprintPolicy::initial_sample_rows;
+            const bool admitted
+                = late_admission.consider(may_sample, [&](const auto & history) { return evaluateLateFingerprints(block, history); });
+            if (observation && late_admission.counting())
+                *observation = observeFingerprintProbe(block);
+            left_block_state.use_ordinary_fingerprint_lookup = !initialized_here && !admitted && monitorAutoFingerprints(block);
+        }
     }
 
     return dispatch();

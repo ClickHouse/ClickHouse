@@ -316,8 +316,10 @@ public:
     /// Allocate all indexes before moving any cells. Called under the first-probe barrier.
     static constexpr size_t fingerprint_bucket_monitor_bytes = NUM_HASH_TABLE_BUCKETS * sizeof(std::atomic<UInt64>);
     void prepareFingerprintIndex(bool simd, const FingerprintBucketMask & buckets, bool monitor = false);
+    void activateLateFingerprintIndex(absl::FunctionRef<void(size_t)> account);
+    [[nodiscard]] size_t lateFingerprintBytes() const { return late_index_bytes.load(std::memory_order_relaxed); }
     [[nodiscard]] size_t preparedFingerprintBuckets() const { return prepared_fingerprint_buckets.load(std::memory_order_relaxed); }
-    [[nodiscard]] size_t activeFingerprintBuckets() const { return active_fingerprint_buckets.load(std::memory_order_relaxed); }
+    [[nodiscard]] size_t activeFingerprintBuckets() const { return active_fingerprint_buckets.load(std::memory_order_acquire); }
     [[nodiscard]] bool fingerprintsEnabled(size_t bucket) const;
     [[nodiscard]] bool disableFingerprints(size_t bucket);
     /// Pool hit and within-block repeat counts over a window of this bucket's eligible probes.
@@ -540,6 +542,9 @@ private:
     template <bool is_signed, typename Key, typename Maps>
     bool tryConvertToFixedHashMapImpl(Maps & maps_);
 
+    using IndexDeleter = FingerprintHashTableDetails::MetadataDeleter<HashTableAllocator>;
+    std::unique_ptr<uint8_t, IndexDeleter> late_index{nullptr, IndexDeleter{}};
+    std::atomic<size_t> late_index_bytes{0};
     Type key_type;
     std::atomic<size_t> prepared_fingerprint_buckets{0};
     std::atomic<size_t> active_fingerprint_buckets{0};

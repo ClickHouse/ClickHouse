@@ -46,6 +46,11 @@ public:
         return join->joinBlock(block);
     }
 
+    JoinResultPtr joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * history) override
+    {
+        return join->joinBlockWithProbeHistory(std::move(block), history);
+    }
+
     const Block & getTotals() const override
     {
         return join->getTotals();

@@ -323,7 +323,7 @@ Block JoiningTransform::readExecute(Chunk & chunk)
     {
         Block block = inputs.front().getHeader().cloneWithColumns(chunk.detachColumns());
         ProfileEvents::increment(ProfileEvents::JoinProbeTableRowCount, block.rows());
-        join_result = join->joinBlock(std::move(block));
+        join_result = join->joinBlockWithProbeHistory(std::move(block), &probe_history);
     }
 
     auto data = join_result->next();

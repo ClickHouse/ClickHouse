@@ -3,6 +3,7 @@
 #include <Core/Block.h>
 #include <Core/Block_fwd.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
+#include <Interpreters/HashJoin/FingerprintProbeHistory.h>
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
 #include <Processors/ISource.h>
@@ -132,6 +133,7 @@ private:
     bool default_totals;
     bool initialized = false;
 
+    FingerprintProbeHistory probe_history;
     JoinResultPtr join_result;
 
     FinishCounterPtr finish_counter;

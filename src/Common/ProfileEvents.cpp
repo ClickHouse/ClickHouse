@@ -571,6 +571,7 @@
     M(HashJoinFingerprintBytes, "Bytes allocated for numeric join fingerprint read indexes, including wraparound padding.", ValueType::Bytes) \
     M(HashJoinAutoFingerprintCandidates, "Number of eligible joins considered for automatic fingerprint lookup.", ValueType::Number) \
     M(HashJoinAutoFingerprintSelected, "Number of joins whose probe estimate and key sample selected SIMD fingerprint lookup.", ValueType::Number) \
+    M(HashJoinAutoFingerprintLateSelected, "Number of automatic fingerprint indexes built after reconsidering completed probe blocks.", ValueType::Number) \
     M(HashJoinAutoFingerprintRejected, "Number of automatic fingerprint candidates that retained the existing post-build lookup method.", ValueType::Number) \
     M(HashJoinAutoFingerprintDisabled, "Number of automatic fingerprint indexes disabled by the probe monitor; allocated metadata remains owned until destruction.", ValueType::Number) \
     M(HashJoinAutoFingerprintDisabledBuckets, "Number of hash join buckets in which the probe monitor stopped using fingerprints.", ValueType::Number) \

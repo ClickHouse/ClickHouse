@@ -122,6 +122,7 @@ struct JoinSettings
     /// Local acceleration only: capture the query scope, but keep received plans on ordinary lookup.
     /// This setting is not written to `QueryPlanSerializationSettings`.
     UInt64 experimental_join_fingerprint_mode = 0;
+    UInt64 join_fingerprint_probe_history_blocks = 0;
     UInt64 join_output_by_rowlist_perkey_rows_threshold;
     bool allow_experimental_join_right_table_sorting;
     UInt64 join_to_sort_minimum_perkey_rows;

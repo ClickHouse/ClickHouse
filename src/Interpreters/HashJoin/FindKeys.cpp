@@ -42,7 +42,7 @@ void findFingerprintHits(
         const auto & map = args.table.mapOf<TYPE, Maps>();
         if constexpr (std::remove_cvref_t<decltype(map)>::NUM_BUCKETS == 1)
         {
-            /// The original cell storage stays owned by the map. A disabled index cannot be re-enabled.
+            /// The original cell storage stays owned by the map. A block that starts before publication or after retirement uses the original cells.
             if (!map.fingerprintsEnabled())
             {
                 PrefetchingLookup::runOnMap<TYPE, Maps, fast_path, row_list>(args, size, map.serialCells(), on_row);

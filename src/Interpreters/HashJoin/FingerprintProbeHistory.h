@@ -1,0 +1,30 @@
+#pragma once
+
+#include <cstdint>
+
+namespace DB
+{
+
+/// Estimates of eligible and matched probe rows. A hit counts once regardless of join output fanout.
+struct FingerprintProbeCounts
+{
+    uint64_t rows = 0;
+    uint64_t eligible = 0;
+    uint64_t hits = 0;
+
+    void add(const FingerprintProbeCounts & other)
+    {
+        rows += other.rows;
+        eligible += other.eligible;
+        hits += other.hits;
+    }
+};
+
+/// Owned by one probe processor across its input blocks, including when a different worker runs it.
+struct FingerprintProbeHistory
+{
+    FingerprintProbeCounts pending;
+    uint64_t blocks = 0;
+};
+
+}

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/HashJoin/LateFingerprintAdmission.h>
 #include <Interpreters/HashJoin/FingerprintLookupStats.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/RowDataStore.h>
@@ -265,6 +266,7 @@ public:
       * Could be called from different threads in parallel.
       */
     JoinResultPtr joinBlock(Block block) override;
+    JoinResultPtr joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * history) override;
 
     /// Check joinGet arguments and infer the return type.
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const;
@@ -313,6 +315,8 @@ public:
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override
     {
         hash_table_matches = matched_right_rows;
+        if (late_admission.awaitingMoreInput())
+            rejectAutoFingerprints("probe ended before late fingerprint admission");
         probe_phase_finished = true;
     }
 
@@ -836,13 +840,17 @@ private:
     std::atomic<const char *> fingerprint_decision{nullptr};
     size_t retained_fingerprint_byte_limit = 0;
     std::optional<UInt64> estimated_probe_rows;
+    LateFingerprintAdmission late_admission;
+    bool late_cells_fit_in_l2 = false;
+    FingerprintProbeCounts observeFingerprintProbe(const ScatteredBlock & block) const;
+    bool evaluateLateFingerprints(const ScatteredBlock & block, const FingerprintProbeCounts & history);
     std::once_flag fingerprint_once;
     std::mutex fingerprint_empty_probe_mutex;
     std::exception_ptr fingerprint_exception;
 
     void rejectAutoFingerprints(const char * reason);
-    void selectAutoFingerprints(const ScatteredBlock & block);
-    bool fingerprintIndexFits(size_t bytes, const ScatteredBlock & block) const;
+    void selectAutoFingerprints(const ScatteredBlock & block, bool has_stream_history);
+    bool fingerprintIndexFits(size_t bytes, const ScatteredBlock & block, bool adopt_wrapper = true) const;
     void selectPartitionedFingerprints(const ScatteredBlock & block, bool use_current_block);
     bool monitorPartitionedFingerprints(const ScatteredBlock & block);
     void disableFingerprintBucket(size_t bucket);
@@ -931,7 +939,7 @@ private:
     void initRightBlockStructure(Block & saved_block_sample);
 
     class ContinuationResult;
-    JoinResultPtr runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlockState & left_block_state);
+    JoinResultPtr runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlockState & left_block_state, FingerprintProbeCounts * observation);
 
     bool preferUseMapsAll() const;
 

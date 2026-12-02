@@ -24,6 +24,14 @@ class ReadBuffer;
 
 namespace FingerprintHashTableDetails
 {
+template <typename MetadataAllocator>
+struct MetadataDeleter
+{
+    size_t bytes = 0;
+
+    void operator()(uint8_t * data) const { MetadataAllocator().free(data, bytes); }
+};
+
 inline constexpr size_t group_width = 16;
 
 /// One byte per cell followed by the prefix needed for a wrapping SIMD load.
@@ -43,23 +51,18 @@ class FingerprintHashTable : public BaseTable
     using Cell = typename BaseTable::cell_type;
     static_assert(std::is_same_v<Key, UInt32> || std::is_same_v<Key, UInt64>);
 
-    struct MetadataDeleter
-    {
-        size_t bytes = 0;
-
-        void operator()(uint8_t * data) const
-        {
-            MetadataAllocator().free(data, bytes);
-        }
-    };
+    using MetadataDeleter = FingerprintHashTableDetails::MetadataDeleter<MetadataAllocator>;
 
     std::unique_ptr<uint8_t, MetadataDeleter> metadata{nullptr, MetadataDeleter{}};
     mutable std::atomic<const uint8_t *> active_metadata{nullptr};
     static constexpr size_t width = FingerprintHashTableDetails::group_width;
 
+    static constexpr bool supports_late = simd && tag_shift == 24;
+    static constexpr auto read_order = supports_late ? std::memory_order_acquire : std::memory_order_relaxed;
+
     void invalidateFingerprints()
     {
-        if (metadata)
+        if (metadata || (supports_late && active_metadata.load(std::memory_order_relaxed)))
         {
             active_metadata.store(nullptr, std::memory_order_relaxed);
             metadata.reset();
@@ -213,16 +216,21 @@ public:
         return *this;
     }
 
+    /// The frozen join owns these bytes through every probe, including readers that race retirement.
+    void publishBorrowedReadIndex(const PreparedIndex & index)
+    requires(supports_late)
+    {
+        chassert(index && !metadata && !fingerprintsEnabled());
+        active_metadata.store(index.get(), std::memory_order_release);
+    }
+
     bool disableFingerprints() const
     {
         /// Readers may finish an indexed lookup. Keep its allocation alive until table destruction.
         return active_metadata.exchange(nullptr, std::memory_order_relaxed) != nullptr;
     }
 
-    bool fingerprintsEnabled() const
-    {
-        return active_metadata.load(std::memory_order_relaxed) != nullptr;
-    }
+    bool fingerprintsEnabled() const { return active_metadata.load(read_order) != nullptr; }
 
     ConstLookupResult findInBase(const Key & key, size_t hash) const
     {
@@ -256,7 +264,7 @@ public:
     ConstLookupResult ALWAYS_INLINE find(const Key & key, size_t hash) const
     {
         /// Lookups during incremental build use the ordinary table, before a read index exists.
-        const auto * index = active_metadata.load(std::memory_order_relaxed);
+        const auto * index = active_metadata.load(read_order);
         if (!index)
             return BaseTable::find(key, hash);
         return findPrepared(key, hash, index);
@@ -300,7 +308,7 @@ public:
 
     void ALWAYS_INLINE prefetchByHash(size_t hash) const
     {
-        if (const auto * index = active_metadata.load(std::memory_order_relaxed))
+        if (const auto * index = active_metadata.load(read_order))
             __builtin_prefetch(index + this->grower.place(hash));
         else
             BaseTable::prefetchByHash(hash);

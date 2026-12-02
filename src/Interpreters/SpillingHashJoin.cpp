@@ -453,14 +453,16 @@ void SpillingHashJoin::initialize(const Block & sample_block)
     hash_join->initialize(sample_block);
 }
 
-JoinResultPtr SpillingHashJoin::joinBlock(Block block)
+JoinResultPtr SpillingHashJoin::joinBlock(Block block) { return joinBlockWithProbeHistory(std::move(block), nullptr); }
+
+JoinResultPtr SpillingHashJoin::joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * history)
 {
     /// During header computation (transformHeader), `joinBlock` is called with an empty block
     /// before any data is added. Delegate to the appropriate join in COLLECTING state.
     if (state.load(std::memory_order_acquire) == State::COLLECTING)
-        return hash_join->joinBlock(std::move(block));
+        return hash_join->joinBlockWithProbeHistory(std::move(block), history);
 
-    return chosen_join->joinBlock(std::move(block));
+    return chosen_join->joinBlockWithProbeHistory(std::move(block), history);
 }
 
 void SpillingHashJoin::setTotals(const Block & block)

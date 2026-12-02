@@ -88,6 +88,7 @@ namespace Setting
     extern const SettingsBool enable_join_fixed_hash_table_conversion;
     extern const SettingsBool enable_join_key_only_hash_tables;
     extern const SettingsUInt64 experimental_join_fingerprint_mode;
+    extern const SettingsUInt64 join_fingerprint_probe_history_blocks;
     extern const SettingsBool enable_robin_hood_hash_for_joins;
     extern const SettingsBool join_runtime_filter_from_fixed_hash_table;
     extern const SettingsBool enable_packed_string_keys_in_hash_join;
@@ -242,6 +243,7 @@ TableJoin::TableJoin(
     , enable_join_fixed_hash_table_conversion(settings[Setting::enable_join_fixed_hash_table_conversion])
     , enable_join_key_only_hash_tables(settings[Setting::enable_join_key_only_hash_tables])
     , fingerprint_mode(settings[Setting::experimental_join_fingerprint_mode])
+    , fingerprint_probe_history_blocks(settings[Setting::join_fingerprint_probe_history_blocks])
     , enable_robin_hood_hash_for_joins(settings[Setting::enable_robin_hood_hash_for_joins])
     , join_runtime_filter_from_fixed_hash_table(settings[Setting::join_runtime_filter_from_fixed_hash_table])
     , enable_packed_string_keys_in_hash_join(settings[Setting::enable_packed_string_keys_in_hash_join])
@@ -282,6 +284,7 @@ TableJoin::TableJoin(const JoinSettings & settings, bool join_use_nulls_, Volume
     , enable_join_fixed_hash_table_conversion(settings.enable_join_fixed_hash_table_conversion)
     , enable_join_key_only_hash_tables(settings.enable_join_key_only_hash_tables)
     , fingerprint_mode(settings.experimental_join_fingerprint_mode)
+    , fingerprint_probe_history_blocks(settings.join_fingerprint_probe_history_blocks)
     , enable_robin_hood_hash_for_joins(settings.enable_robin_hood_hash_for_joins)
     , join_runtime_filter_from_fixed_hash_table(settings.join_runtime_filter_from_fixed_hash_table)
     , enable_packed_string_keys_in_hash_join(settings.enable_packed_string_keys_in_hash_join)
