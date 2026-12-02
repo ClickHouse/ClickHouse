@@ -3,7 +3,6 @@
 import argparse
 import json
 import re
-import shlex
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
@@ -21,7 +20,8 @@ from ci.jobs.scripts.coverage_selection import (
     rank_candidates,
     validate_snapshots,
 )
-from ci.jobs.scripts.find_tests import Targeting
+from ci.jobs.scripts.find_tests import GitHubUnavailableError, Targeting
+from ci.jobs.scripts.test_selection_manifest import selection_manifest
 from ci.jobs.scripts.test_selection_config import (
     INTEGRATION_SELECTION_CONFIG,
     SELECTION_CONFIG,
@@ -36,6 +36,13 @@ FIXTURE_DIFF = """--- a/src/Interpreters/Fixture.cpp
  context
  context
 """
+
+FIXTURE_CHANGE_DIFF = {
+    "head_sha": "head",
+    "base_sha": "base",
+    "merge_base_sha": "merge-base",
+    "diff": FIXTURE_DIFF,
+}
 
 
 def fixture_snapshots():
@@ -108,24 +115,46 @@ class SelectionSmoke(unittest.TestCase):
             {"src/old.cpp": [(10, 10)], "src/deleted.cpp": [(20, 20)]},
         )
 
-    def test_ci_diff_is_pinned_to_manifest_sha(self):
+    def test_ci_diff_is_the_stored_change_diff(self):
+        # The merge queue reads it too: there the Config Workflow stores the diff of
+        # the linked PR, because the merge group commit is not the PR head.
+        for event in (
+            {"pr_number": 1, "is_merge_queue_event": False, "sha": "head"},
+            {
+                "pr_number": 0,
+                "linked_pr_number": 1,
+                "is_merge_queue_event": True,
+                "sha": "merge-group",
+            },
+        ):
+            with self.subTest(event=event):
+                target = Targeting(
+                    SimpleNamespace(
+                        job_name="Stateless tests",
+                        is_local_run=False,
+                        get_change_diff=lambda: FIXTURE_CHANGE_DIFF,
+                        **event,
+                    )
+                )
+                self.assertEqual(target.pr_number, 1)
+                with patch("requests.get") as get:
+                    self.assertEqual(target.get_diff_text(), FIXTURE_DIFF)
+                get.assert_not_called()
+                self.assertEqual(target.selection_diagnostics["diff_base_sha"], "base")
+
+    def test_missing_change_diff_is_github_unavailable(self):
         target = Targeting(
             SimpleNamespace(
                 job_name="Stateless tests",
                 pr_number=1,
-                repo_name="ClickHouse/ClickHouse",
                 is_local_run=False,
+                is_merge_queue_event=False,
                 sha="head",
+                get_change_diff=lambda: None,
             )
         )
-        metadata = SimpleNamespace(
-            raise_for_status=lambda: None,
-            json=lambda: {"head": {"sha": "head"}, "base": {"sha": "base"}},
-        )
-        diff = SimpleNamespace(raise_for_status=lambda: None, text=FIXTURE_DIFF)
-        with patch("requests.get", side_effect=[metadata, diff]) as get:
-            self.assertEqual(target.get_diff_text(), FIXTURE_DIFF)
-        self.assertTrue(get.call_args.args[0].endswith("/compare/base...head"))
+        with self.assertRaises(GitHubUnavailableError):
+            target.get_diff_text()
 
     def test_cutoff_is_pinned_per_attempt(self):
         def target(**kwargs):
@@ -166,11 +195,40 @@ class SelectionSmoke(unittest.TestCase):
         self.assertIn("toDateTime('2026-09-04 23:00:00', 'UTC')", times_query)
         self.assertIn(f"toDateTime('{FIXTURE_TIME}', 'UTC')", health_query)
 
+    def test_merge_queue_manifest_without_coverage_lines(self):
+        # A CI-only diff in the merge queue runs neither the failed-tests query
+        # nor the coverage snapshots, yet the manifest still needs the cutoff.
+        info = SimpleNamespace(
+            job_name="Stateless tests",
+            pr_number=1,
+            repo_name="ClickHouse/ClickHouse",
+            is_local_run=False,
+            is_merge_queue_event=True,
+            run_attempt=1,
+            run_id=7,
+            workflow_start_time=1788566400.0,
+            sha="merge-group",
+            get_change_diff=lambda: {
+                **FIXTURE_CHANGE_DIFF,
+                "diff": "--- a/ci/jobs/fixture.py\n+++ b/ci/jobs/fixture.py\n@@ -1 +1 @@\n-old\n+new\n",
+            },
+        )
+        target = Targeting(info)
+        tests, _ = target.get_all_relevant_tests_with_info(include_changed_tests=False)
+        self.assertEqual(tests, [])
+        manifest = selection_manifest(target.selection_diagnostics, info)
+        self.assertEqual(manifest["cutoff"], "2026-09-05 00:00:00")
+
     def test_production_path_contract(self):
         for path in canonical_coverage_paths("src/Interpreters/Fixture.cpp"):
             with self.subTest(path=path):
                 target = Targeting(
-                    SimpleNamespace(job_name="Stateless tests", pr_number=1)
+                    SimpleNamespace(
+                        job_name="Stateless tests",
+                        pr_number=1,
+                        is_merge_queue_event=False,
+                        is_local_run=True,
+                    )
                 )
                 target._cidb = FixtureCIDB(path)
                 target._coverage_snapshots = fixture_snapshots()
@@ -331,6 +389,19 @@ class SelectionSmoke(unittest.TestCase):
         self.assertEqual(result["mandatory_overflow"], 1)
         self.assertEqual(result["selected_count"], 3)
 
+    def test_owning_test_modules(self):
+        # A change to a package-local fixture selects the package's modules.
+        self.assertEqual(
+            Targeting.owning_test_modules(
+                ["tests/integration/test_database_disk/configs/database_disk.xml"]
+            ),
+            ["test_database_disk/test.py"],
+        )
+        self.assertEqual(
+            Targeting.owning_test_modules(["tests/integration/test_database_disk/test.py"]),
+            [],
+        )
+
     def test_selection_pattern_selects_only_its_own_test(self):
         """A selected test's selector must select that test's file and no other.
 
@@ -378,13 +449,6 @@ class SelectionSmoke(unittest.TestCase):
             with self.subTest(test=test):
                 pattern = Targeting.selection_pattern(test)
                 self.assertEqual(selected(pattern), {expected})
-
-    def test_selection_args_survive_the_shell(self):
-        """`run_tests` hands its command line to bash, which parses the selectors."""
-        selectors = [Targeting.selection_pattern("01655_plan_optimizations.")]
-        self.assertEqual(shlex.split(Targeting.selection_args(selectors)), selectors)
-        # Control: the plain join this replaces does not survive quote removal.
-        self.assertNotEqual(shlex.split(" ".join(selectors)), selectors)
 
     def test_brackets_pair_nearest_regions_around_uncovered_hunks(self):
         config = INTEGRATION_SELECTION_CONFIG

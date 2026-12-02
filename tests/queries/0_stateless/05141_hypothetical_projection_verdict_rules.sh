@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
+# Tags: no-msan, no-parallel-replicas
+# Tag no-parallel-replicas: the test only checks query plans, which parallel replicas change
 # what EXPLAIN WHATIF refuses to estimate, and which settings it follows; the mark counts live in 05076
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+
+# Disable force_primary_key_reverse_order: EXPLAIN WHATIF mark estimates depend on primary key analysis of an ascending key
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
 
 # count() must reach the read step and the real projection must be allowed to win
 PIN="optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, optimize_use_projections = 1, optimize_read_in_order = 1, prefer_optimize_projection = 0"

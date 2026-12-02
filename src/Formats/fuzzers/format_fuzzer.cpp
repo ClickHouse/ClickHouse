@@ -25,6 +25,7 @@
 #include <Parsers/SecretArguments.h>
 
 #include <iostream>
+#include <Common/MapWithMemoryTracking.h>
 
 /// No engine is registered, so the secrets of their arguments are shown.
 [[maybe_unused]] static const bool secret_arguments_finder_installed
@@ -67,9 +68,9 @@ extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
 // Helper function to parse settings from command line arguments
-static std::map<std::string, std::string> parseSettingsFromArgs(int argc, char ** argv)
+static MapWithMemoryTracking<std::string, std::string> parseSettingsFromArgs(int argc, char ** argv)
 {
-    std::map<std::string, std::string> settings;
+    MapWithMemoryTracking<std::string, std::string> settings;
     bool ignore_remaining = false;
 
     for (int i = 1; i < argc; ++i)
