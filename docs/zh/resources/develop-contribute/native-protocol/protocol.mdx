@@ -772,7 +772,7 @@ Query 字段 4 (`auth_hash`) 在传输格式中**并不是**共享的集群 secr
 
 服务器 → 客户端。当查询启用了活跃的日志队列时发送 (通过 `send_logs_level` 设置开启；参见[日志流式传输](#log-streaming)) 。
 
-外层封装和请求正文格式均与 [Data](#data) 相同。该块固定为 `num_columns = 8`，并采用预定义的 schema。每条日志对应一行，横跨全部 8 列；单个日志数据包可包含多行。
+外层封装和请求正文格式均与 [Data](#data) 相同。该数据块固定为 `num_columns = 8`，并采用预定义的 schema。每条日志对应一行，横跨全部 8 列；单个日志数据包可包含多行。
 
 ```text
 [VarUInt: 10]               packet type
@@ -782,16 +782,20 @@ Query 字段 4 (`auth_hash`) 在传输格式中**并不是**共享的集群 secr
 
 共 8 列，严格按以下顺序排列：
 
-| # | 名称                              | 类型       | 描述                                              |
-| - | ------------------------------- | -------- | ----------------------------------------------- |
-| 1 | event&#95;time                  | DateTime | 事件时间戳 (自纪元起的秒数)                                 |
-| 2 | event&#95;time&#95;microseconds | UInt32   | 微秒部分                                            |
-| 3 | host&#95;name                   | String   | 产生该日志的服务器主机名                                    |
-| 4 | query&#95;id                    | String   | 该日志所属查询的 ID                                     |
-| 5 | thread&#95;id                   | UInt64   | 操作系统线程 ID                                       |
-| 6 | priority                        | Int8     | 日志级别 (Poco 优先级：1 = Fatal，…，8 = Trace，9 = Test)  |
-| 7 | source                          | String   | 日志记录器名称                                         |
-| 8 | text                            | String   | 日志消息文本                                          |
+| # | 名称                              | 类型       | 描述                                             |
+| - | ------------------------------- | -------- | ---------------------------------------------- |
+| 1 | event&#95;time                  | DateTime | 事件时间戳 (自纪元起的秒数)                                |
+| 2 | event&#95;time&#95;microseconds | UInt32   | 微秒部分                                           |
+| 3 | host&#95;name                   | String   | 产生该日志的服务器主机名                                   |
+| 4 | query&#95;id                    | String   | 该日志所属查询的 ID                                    |
+| 5 | thread&#95;id                   | UInt64   | 操作系统线程 ID                                      |
+| 6 | priority                        | Int8     | 日志级别 (Poco 优先级：1 = Fatal，…，8 = Trace，9 = Test) |
+| 7 | source                          | String   | 日志记录器名称                                        |
+| 8 | text                            | String   | 日志消息文本                                         |
+
+<Note>
+  在分布式查询中，服务器从另一台服务器收到该数据包后，仅当该数据块的 schema 与上述完全一致时，才会将这些行转发给自己的客户端：列的数量、顺序、名称和类型均须相同，且每列都采用默认的[序列化类型](/zh/resources/develop-contribute/native-protocol/format#kind-stack-and-sparse-encoding)。对于任何其他结构的数据块，服务器会将其丢弃并记录一条警告日志。
+</Note>
 
 ### ProfileEvents (数据包类型 14) {#profileevents}
 
@@ -809,17 +813,19 @@ Query 字段 4 (`auth_hash`) 在传输格式中**并不是**共享的集群 secr
 
 共 6 列：
 
-| # | 名称               | 类型       | 描述                                                |
-| - | ---------------- | -------- | ------------------------------------------------- |
-| 1 | host&#95;name    | String   | 服务器主机名                                            |
-| 2 | current&#95;time | DateTime | 事件时间戳                                             |
-| 3 | thread&#95;id    | UInt64   | 线程 ID                                             |
-| 4 | type             | Enum8    | 事件类型：1 = Increment (计数器) ，2 = Gauge。底层以一个有符号字节存储。 |
-| 5 | name             | String   | 事件名称 (例如 `"Query"`、`"NetworkReceiveBytes"`)       |
-| 6 | value            | Int64    | 计数器值或 Gauge 读数                                    |
+| # | 名称               | 类型       | 描述                                                                                            |
+| - | ---------------- | -------- | --------------------------------------------------------------------------------------------- |
+| 1 | host&#95;name    | String   | 服务器主机名                                                                                        |
+| 2 | current&#95;time | DateTime | 事件时间戳                                                                                         |
+| 3 | thread&#95;id    | UInt64   | 线程 ID                                                                                         |
+| 4 | type             | Enum8    | 事件类型：1 = Increment (计数器) ，2 = Gauge。底层以一个有符号字节存储。完整类型为 `Enum8('increment' = 1, 'gauge' = 2)`。 |
+| 5 | name             | String   | 事件名称 (例如 `"Query"`、`"NetworkReceiveBytes"`)                                                   |
+| 6 | value            | Int64    | 计数器值或 Gauge 读数                                                                                |
 
 <Note>
-  `value` 列的元素类型在不同数据包中并不固定：较旧的服务器发送 `UInt64`，较新的服务器则发送 `Int64`。请从数据块头中读取该列的类型字符串，不要假定其为某一固定宽度。
+  修订版本为 54450 的服务器会以 `UInt64` 类型发送 `value` 列，并在其中填入计数器的累计值，而非增量。ClickHouse 会读取此类数据包，但丢弃其内容。
+
+  从修订版本 54451 起，该 schema 严格固定。ClickHouse 无论是作为客户端，还是作为在分布式查询中从另一台服务器接收该数据包的服务器，只要数据块在列的数量、顺序、名称或类型上与该 schema 不一致，或包含采用非默认[序列化类型](/zh/resources/develop-contribute/native-protocol/format#kind-stack-and-sparse-encoding)的列，都会拒绝该数据块，并报告 `UNEXPECTED_PACKET_FROM_SERVER` 错误。
 </Note>
 
 ### TableColumns (数据包类型 11) {#tablecolumns}

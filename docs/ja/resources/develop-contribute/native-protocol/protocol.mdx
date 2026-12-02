@@ -770,7 +770,7 @@ Server → Client。クエリ実行中に定期的に送信されます。すべ
 
 ### Log (パケットタイプ 10) {#log}
 
-サーバー → Client。クエリでログキューが有効になっている場合に送信されます(`send_logs_level` 設定で制御されます。[ログストリーミング](#log-streaming)を参照してください)。
+サーバー → クライアント。クエリでログキューが有効になっている場合に送信されます(`send_logs_level` 設定で制御されます。[ログストリーミング](#log-streaming)を参照してください)。
 
 エンベロープとボディのフォーマットは [Data](#data) と同じです。Block は `num_columns = 8` で固定されており、スキーマも事前に定義されています。各ログ行は 8 つのカラムすべてにわたる 1 行に対応し、1 つの Log パケットに複数の行を含めることができます。
 
@@ -782,16 +782,20 @@ Server → Client。クエリ実行中に定期的に送信されます。すべ
 
 以下の 8 つのカラムが、この順序で並びます。
 
-| # | 名前                              | 型        | 説明                                                 |
-| - | ------------------------------- | -------- | -------------------------------------------------- |
-| 1 | event&#95;time                  | DateTime | イベントのタイムスタンプ (エポックからの秒数)                           |
-| 2 | event&#95;time&#95;microseconds | UInt32   | マイクロ秒部分                                            |
-| 3 | host&#95;name                   | String   | ログを出力したサーバーのホスト名                                   |
-| 4 | query&#95;id                    | String   | ログが属するクエリの ID                                      |
-| 5 | thread&#95;id                   | UInt64   | OS のスレッド ID                                        |
-| 6 | priority                        | Int8     | ログレベル (Poco の優先度: 1 = Fatal、… 8 = Trace、9 = Test)  |
-| 7 | source                          | String   | ロガー名                                               |
-| 8 | text                            | String   | ログメッセージ本文                                          |
+| # | 名前                              | 型        | 説明                                                |
+| - | ------------------------------- | -------- | ------------------------------------------------- |
+| 1 | event&#95;time                  | DateTime | イベントのタイムスタンプ (エポックからの秒数)                          |
+| 2 | event&#95;time&#95;microseconds | UInt32   | マイクロ秒部分                                           |
+| 3 | host&#95;name                   | String   | ログを出力したサーバーのホスト名                                  |
+| 4 | query&#95;id                    | String   | ログが属するクエリの ID                                     |
+| 5 | thread&#95;id                   | UInt64   | OS のスレッド ID                                       |
+| 6 | priority                        | Int8     | ログレベル (Poco の優先度: 1 = Fatal、… 8 = Trace、9 = Test) |
+| 7 | source                          | String   | ロガー名                                              |
+| 8 | text                            | String   | ログメッセージ本文                                         |
+
+<Note>
+  分散クエリで別のサーバーからこのパケットを受信したサーバーは、ブロックがこのスキーマと完全に一致する場合、つまりカラムの数、順序、名前、型がすべて同一で、各カラムがデフォルトの[シリアライゼーションの種類](/ja/resources/develop-contribute/native-protocol/format#kind-stack-and-sparse-encoding)である場合に限り、その行を自身のクライアントへ転送します。それ以外の構造のブロックは破棄され、警告がログに記録されます。
+</Note>
 
 ### ProfileEvents (パケットタイプ 14) {#profileevents}
 
@@ -809,17 +813,19 @@ Server → Client。クエリ実行中に定期的に送信されます。すべ
 
 6 つのカラム:
 
-| # | 名前               | 型        | 説明                                                              |
-| - | ---------------- | -------- | --------------------------------------------------------------- |
-| 1 | host&#95;name    | String   | サーバーのホスト名                                                       |
-| 2 | current&#95;time | DateTime | イベントのタイムスタンプ                                                    |
-| 3 | thread&#95;id    | UInt64   | スレッド ID                                                         |
-| 4 | type             | Enum8    | イベント種別: 1 = Increment (カウンター)、2 = Gauge。内部的には符号付き 1 バイトで格納されます。 |
-| 5 | name             | String   | イベント名 (例: `"Query"`、`"NetworkReceiveBytes"`)                    |
-| 6 | value            | Int64    | カウンター値または Gauge の計測値                                            |
+| # | 名前               | 型        | 説明                                                                                                             |
+| - | ---------------- | -------- | -------------------------------------------------------------------------------------------------------------- |
+| 1 | host&#95;name    | String   | サーバーのホスト名                                                                                                      |
+| 2 | current&#95;time | DateTime | イベントのタイムスタンプ                                                                                                   |
+| 3 | thread&#95;id    | UInt64   | スレッド ID                                                                                                        |
+| 4 | type             | Enum8    | イベント種別: 1 = Increment (カウンター)、2 = Gauge。内部的には符号付き 1 バイトで格納されます。完全な型は `Enum8('increment' = 1, 'gauge' = 2)` です。 |
+| 5 | name             | String   | イベント名 (例: `"Query"`、`"NetworkReceiveBytes"`)                                                                   |
+| 6 | value            | Int64    | カウンター値または Gauge の計測値                                                                                           |
 
 <Note>
-  `value` カラムの要素型はパケットによって異なります。古いサーバーは `UInt64` を、新しいサーバーは `Int64` を送信します。特定のビット幅を前提とせず、Block ヘッダーからカラムの型文字列を読み取ってください。
+  リビジョン 54450 のサーバーは、`value` カラムを `UInt64` として送信し、カウンターの増分ではなく合計値を格納します。ClickHouse はこのようなパケットを読み取りますが、その内容は破棄します。
+
+  リビジョン 54451 以降、スキーマは厳密に定められています。ClickHouse は、クライアントとして動作する場合も、分散クエリで別のサーバーからパケットを受信するサーバーとして動作する場合も、カラムの数、順序、名前、型のいずれかがこのスキーマと異なる Block、またはデフォルト以外の [シリアライゼーションの種類](/ja/resources/develop-contribute/native-protocol/format#kind-stack-and-sparse-encoding) のカラムを含む Block を、`UNEXPECTED_PACKET_FROM_SERVER` エラーで拒否します。
 </Note>
 
 ### TableColumns (パケットタイプ 11) {#tablecolumns}

@@ -793,6 +793,10 @@ Les 8 colonnes, dans cet ordre précis :
 | 7 | source                          | String   | Nom du logger                                                               |
 | 8 | text                            | String   | Texte du message de journal                                                 |
 
+<Note>
+  Lorsqu’un serveur reçoit ce paquet d’un autre serveur dans le cadre d’une requête distribuée, il ne transmet les lignes à son propre client que si le bloc respecte exactement ce schéma : même nombre, même ordre, mêmes noms et mêmes types de colonnes, chacune utilisant le [type de sérialisation](/fr/resources/develop-contribute/native-protocol/format#kind-stack-and-sparse-encoding) par défaut. Tout bloc ayant une autre structure est supprimé, et un avertissement est consigné dans le journal.
+</Note>
+
 ### ProfileEvents (type de paquet 14) {#profileevents}
 
 Serveur → Client. Transmet les compteurs de performance de chaque requête.
@@ -809,17 +813,19 @@ Enveloppe et format de corps identiques à ceux de [Data](#data). Le bloc compor
 
 Les 6 colonnes :
 
-| # | Nom              | Type     | Description                                                                               |
-| - | ---------------- | -------- | ----------------------------------------------------------------------------------------- |
-| 1 | host&#95;name    | String   | Nom d’hôte du serveur                                                                     |
-| 2 | current&#95;time | DateTime | Timestamp de l’événement                                                                  |
-| 3 | thread&#95;id    | UInt64   | Identifiant du thread                                                                              |
-| 4 | type             | Enum8    | Type d’événement : 1 = Increment (compteur), 2 = Jauge. Il est stocké sur un octet signé. |
-| 5 | name             | String   | Nom de l’événement (par ex. `"Query"`, `"NetworkReceiveBytes"`)                           |
-| 6 | value            | Int64    | Valeur du compteur ou de la jauge                                                         |
+| # | Nom              | Type     | Description                                                                                                                                          |
+| - | ---------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 | host&#95;name    | String   | Nom d’hôte du serveur                                                                                                                                |
+| 2 | current&#95;time | DateTime | Timestamp de l’événement                                                                                                                             |
+| 3 | thread&#95;id    | UInt64   | Identifiant du thread                                                                                                                                |
+| 4 | type             | Enum8    | Type d’événement : 1 = Increment (compteur), 2 = Jauge. Il est stocké sur un octet signé. Le type complet est `Enum8('increment' = 1, 'gauge' = 2)`. |
+| 5 | name             | String   | Nom de l’événement (par ex. `"Query"`, `"NetworkReceiveBytes"`)                                                                                      |
+| 6 | value            | Int64    | Valeur du compteur ou de la jauge                                                                                                                    |
 
 <Note>
-  Le type des éléments de la colonne `value` varie d&#39;un paquet à l&#39;autre : les serveurs plus anciens émettent du `UInt64`, les plus récents du `Int64`. Lisez la string de type de la colonne dans l&#39;en-tête du bloc plutôt que de présupposer une largeur donnée.
+  Un serveur en révision 54450 transmet la colonne `value` en `UInt64` et y place les valeurs totales des compteurs au lieu de leurs incréments. ClickHouse lit un tel paquet et en ignore le contenu.
+
+  À partir de la révision 54451, le schéma est strict. ClickHouse, qu’il agisse en tant que client ou en tant que serveur recevant le paquet d’un autre serveur dans le cadre d’une requête distribuée, rejette avec l’erreur `UNEXPECTED_PACKET_FROM_SERVER` tout bloc qui s’en écarte par le nombre, l’ordre, les noms ou les types des colonnes, ou qui contient une colonne utilisant un [type de sérialisation](/fr/resources/develop-contribute/native-protocol/format#kind-stack-and-sparse-encoding) autre que celui par défaut.
 </Note>
 
 ### TableColumns (type de paquet 11) {#tablecolumns}

@@ -793,6 +793,10 @@ As 8 colunas, exatamente nesta ordem:
 | 7 | source                          | String   | Nome do logger                                                   |
 | 8 | text                            | String   | Texto da mensagem de log                                         |
 
+<Note>
+  Um servidor que recebe o pacote de outro servidor em uma consulta distribuída só encaminha as linhas ao seu próprio cliente se o bloco tiver exatamente este schema: o mesmo número, a mesma ordem, os mesmos nomes e os mesmos tipos de colunas, cada uma com o [tipo de serialização](/pt-BR/resources/develop-contribute/native-protocol/format#kind-stack-and-sparse-encoding) padrão. Blocos com qualquer outra estrutura são descartados, e um aviso é registrado no log.
+</Note>
+
 ### ProfileEvents (tipo de pacote 14) {#profileevents}
 
 Servidor → Cliente. Transporta contadores de desempenho por consulta.
@@ -809,17 +813,19 @@ Usa o mesmo envelope e formato de corpo de [Data](#data). O bloco tem `num_colum
 
 As 6 colunas:
 
-| # | Nome             | Tipo     | Descrição                                                                                            |
-| - | ---------------- | -------- | ---------------------------------------------------------------------------------------------------- |
-| 1 | host&#95;name    | String   | Hostname do servidor                                                                                 |
-| 2 | current&#95;time | DateTime | Timestamp do evento                                                                                  |
-| 3 | thread&#95;id    | UInt64   | ID da thread                                                                                         |
-| 4 | type             | Enum8    | Tipo de evento: 1 = Increment (contador), 2 = Gauge. O armazenamento subjacente é um byte com sinal. |
-| 5 | name             | String   | Nome do evento (por exemplo, `"Query"`, `"NetworkReceiveBytes"`)                                     |
-| 6 | value            | Int64    | Valor do contador ou leitura do gauge                                                                |
+| # | Nome             | Tipo     | Descrição                                                                                                                                                     |
+| - | ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 | host&#95;name    | String   | Hostname do servidor                                                                                                                                          |
+| 2 | current&#95;time | DateTime | Timestamp do evento                                                                                                                                           |
+| 3 | thread&#95;id    | UInt64   | ID da thread                                                                                                                                                  |
+| 4 | type             | Enum8    | Tipo de evento: 1 = Increment (contador), 2 = Gauge. O armazenamento subjacente é um byte com sinal. O tipo completo é `Enum8('increment' = 1, 'gauge' = 2)`. |
+| 5 | name             | String   | Nome do evento (por exemplo, `"Query"`, `"NetworkReceiveBytes"`)                                                                                              |
+| 6 | value            | Int64    | Valor do contador ou leitura do gauge                                                                                                                         |
 
 <Note>
-  O tipo de elemento da coluna `value` não é o mesmo em todos os pacotes — servidores mais antigos emitem `UInt64`, e os mais recentes, `Int64`. Leia a string do tipo da coluna no cabeçalho do bloco, em vez de presumir uma largura fixa.
+  Um servidor na revisão 54450 emite a coluna `value` como `UInt64` e a preenche com os valores totais dos contadores, em vez de seus incrementos. O ClickHouse lê esse pacote e descarta seu conteúdo.
+
+  A partir da revisão 54451, o schema é exato. O ClickHouse, tanto como cliente quanto como servidor que recebe o pacote de outro servidor em uma consulta distribuída, rejeita com o erro `UNEXPECTED_PACKET_FROM_SERVER` todo bloco que difira dele no número, na ordem, nos nomes ou nos tipos das colunas, ou que contenha uma coluna com um [tipo de serialização](/pt-BR/resources/develop-contribute/native-protocol/format#kind-stack-and-sparse-encoding) diferente do padrão.
 </Note>
 
 ### TableColumns (tipo de pacote 11) {#tablecolumns}

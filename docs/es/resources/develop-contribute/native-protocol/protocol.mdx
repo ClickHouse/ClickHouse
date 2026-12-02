@@ -768,11 +768,11 @@ Server → Client. Se envía cuando la configuración `extremes` está habilitad
 [Block]                     num_rows = 2
 ```
 
-### Log (packet type 10) {#log}
+### Log (tipo de paquete 10) {#log}
 
-Server → Client. Se envía cuando la consulta tiene una cola de log activa (configuración `send_logs_level`; consulte [streaming de logs](#log-streaming)).
+Servidor → Cliente. Se envía cuando la consulta tiene una cola de log activa (parámetro de configuración `send_logs_level`; consulte [streaming de logs](#log-streaming)).
 
-Usa el mismo envelope y el mismo formato de cuerpo que [Data](#data). El bloque tiene un valor fijo de `num_columns = 8` y un esquema predefinido. Cada línea de log corresponde a una fila que abarca las 8 columnas, y un único paquete Log puede contener muchas filas.
+Usa el mismo envoltorio y el mismo formato de cuerpo que [Data](#data). El bloque tiene un valor fijo de `num_columns = 8` y un esquema predefinido. Cada línea de log corresponde a una fila que abarca las 8 columnas, y un único paquete Log puede contener muchas filas.
 
 ```text
 [VarUInt: 10]               packet type
@@ -793,9 +793,13 @@ Las 8 columnas, exactamente en este orden:
 | 7 | source                          | String   | Nombre del logger                                                  |
 | 8 | text                            | String   | Texto del mensaje de log                                           |
 
+<Note>
+  Cuando un servidor recibe el paquete de otro servidor en el marco de una consulta distribuida, solo reenvía las filas a su propio Client si el bloque tiene exactamente este esquema: el mismo número, orden, nombres y tipos de columnas, cada una con el [tipo de serialización](/es/resources/develop-contribute/native-protocol/format#kind-stack-and-sparse-encoding) predeterminado. Cualquier bloque con otra estructura se descarta y se registra una advertencia en el log.
+</Note>
+
 ### ProfileEvents (tipo de paquete 14) {#profileevents}
 
-Servidor → Cliente. Transporta contadores de rendimiento por consulta.
+Servidor → Client. Transporta contadores de rendimiento por consulta.
 
 El servidor los envía cuando `send_profile_events` está habilitado para la consulta y, en el caso de una consulta secundaria (`query_kind = SecondaryQuery` en [ClientInfo](#clientinfo)), con independencia de ese parámetro de configuración: el initiator de una consulta distribuida imputa los eventos de perfilado notificados por los servidores remotos a las cuotas del usuario que la inició, por lo que ni la cláusula `SETTINGS` de la consulta ni una restricción del usuario en el servidor remoto pueden desactivar estos informes.
 
@@ -809,17 +813,19 @@ Usa el mismo envoltorio y formato de cuerpo que [Data](#data). El bloque tiene u
 
 Las 6 columnas:
 
-| # | Nombre           | Tipo     | Descripción                                                                                           |
-| - | ---------------- | -------- | ----------------------------------------------------------------------------------------------------- |
-| 1 | host&#95;name    | String   | Nombre del host del servidor                                                                          |
-| 2 | current&#95;time | DateTime | Marca de tiempo del evento                                                                            |
-| 3 | thread&#95;id    | UInt64   | ID del thread                                                                                         |
-| 4 | type             | Enum8    | Tipo de evento: 1 = Increment (contador), 2 = Gauge. Internamente se almacena como un byte con signo. |
-| 5 | name             | String   | Nombre del evento (p. ej., `"Query"`, `"NetworkReceiveBytes"`)                                        |
-| 6 | value            | Int64    | Valor del contador o lectura del gauge                                                                |
+| # | Nombre           | Tipo     | Descripción                                                                                                                                                      |
+| - | ---------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 | host&#95;name    | String   | Nombre del host del servidor                                                                                                                                     |
+| 2 | current&#95;time | DateTime | Marca de tiempo del evento                                                                                                                                       |
+| 3 | thread&#95;id    | UInt64   | ID del thread                                                                                                                                                    |
+| 4 | type             | Enum8    | Tipo de evento: 1 = Increment (contador), 2 = Gauge. Internamente se almacena como un byte con signo. El tipo completo es `Enum8('increment' = 1, 'gauge' = 2)`. |
+| 5 | name             | String   | Nombre del evento (p. ej., `"Query"`, `"NetworkReceiveBytes"`)                                                                                                   |
+| 6 | value            | Int64    | Valor del contador o lectura del gauge                                                                                                                           |
 
 <Note>
-  El tipo de elemento de la columna `value` no es el mismo en todos los paquetes: los servidores más antiguos emiten `UInt64` y los más recientes, `Int64`. Lea la cadena de tipo de la columna en el encabezado del bloque en lugar de dar por supuesto un ancho determinado.
+  Un servidor con la revisión 54450 emite la columna `value` como `UInt64` y la rellena con los valores totales de los contadores en lugar de sus incrementos. ClickHouse lee dicho paquete y descarta su contenido.
+
+  A partir de la revisión 54451, el esquema es exacto. ClickHouse, tanto en calidad de Client como de servidor que recibe el paquete de otro servidor en una consulta distribuida, rechaza con el error `UNEXPECTED_PACKET_FROM_SERVER` cualquier bloque que difiera de él en el número, el orden, los nombres o los tipos de las columnas, o que contenga una columna con un [tipo de serialización](/es/resources/develop-contribute/native-protocol/format#kind-stack-and-sparse-encoding) distinto del predeterminado.
 </Note>
 
 ### TableColumns (packet type 11) {#tablecolumns}
