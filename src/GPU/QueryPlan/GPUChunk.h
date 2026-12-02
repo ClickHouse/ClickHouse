@@ -75,18 +75,18 @@ private:
     std::vector<std::shared_ptr<const void>> held;
 };
 
-/// An expression that a processor launches over the rows of chunks, whose kernel stays loaded until the streams of the
-/// chunks are done with it: they are synchronized when it is gone.
-class GPUExpressionLaunches
+/// An expression that a processor evaluates over the rows of chunks, its kernel loaded until the streams of the chunks are
+/// done with it: they are synchronized when it is gone.
+class LoadedGPUExpression
 {
 public:
-    explicit GPUExpressionLaunches(GPU::CompiledGPUExpression compiled_) : compiled(std::move(compiled_)) { }
-    ~GPUExpressionLaunches();
+    explicit LoadedGPUExpression(GPU::CompiledGPUExpression compiled_) : compiled(std::move(compiled_)) { }
+    ~LoadedGPUExpression();
 
-    GPUExpressionLaunches(const GPUExpressionLaunches &) = delete;
-    GPUExpressionLaunches & operator=(const GPUExpressionLaunches &) = delete;
+    LoadedGPUExpression(const LoadedGPUExpression &) = delete;
+    LoadedGPUExpression & operator=(const LoadedGPUExpression &) = delete;
 
-    /// Of the columns of `chunk` at `positions`, as the expression reads them, for a launch on the stream of `chunk`.
+    /// Of the columns of `chunk` at `positions`, as the expression reads them, to evaluate it on the stream of `chunk`.
     std::vector<GPU::GPUExpressionInput> inputsOn(const GPUChunk & chunk, const std::vector<size_t> & positions);
 
     const GPU::GPUExpression & expression() const { return compiled.expression; }
