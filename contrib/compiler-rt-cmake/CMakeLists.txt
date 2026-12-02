@@ -511,6 +511,9 @@ if (SANITIZE STREQUAL "memory")
         #                    functions that MSan needs to intercept)
         -fPIE
         -ffreestanding
+        # -ffreestanding also turns off clang's default asynchronous unwind tables, which an unwind
+        # started from a signal handler needs (musl-cmake pairs the two flags the same way).
+        -fasynchronous-unwind-tables
     )
     target_compile_definitions(clang_rt_msan PRIVATE ${SANITIZER_COMMON_DEFS})
     set_target_properties(clang_rt_msan PROPERTIES
@@ -521,7 +524,7 @@ if (SANITIZE STREQUAL "memory")
     add_library(clang_rt_msan_cxx STATIC "${MSAN_DIR}/${MSAN_CXX_SOURCES}")
     target_include_directories(clang_rt_msan_cxx PRIVATE ${SANITIZER_INCLUDE_DIRS})
     target_compile_options(clang_rt_msan_cxx PRIVATE
-        ${SANITIZER_COMMON_FLAGS} -fPIE -ffreestanding
+        ${SANITIZER_COMMON_FLAGS} -fPIE -ffreestanding -fasynchronous-unwind-tables
     )
     set_target_properties(clang_rt_msan_cxx PROPERTIES
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

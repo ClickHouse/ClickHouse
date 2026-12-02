@@ -640,4 +640,11 @@ struct FormatSettings : FormatSettingsEnums
 
 };
 
+/// Constructing `FormatSettings` is not cheap, so callers without settings share this default-constructed instance.
+[[nodiscard]] inline const FormatSettings & getDefaultFormatSettings()
+{
+    static const FormatSettings settings;
+    return settings;
+}
+
 }
