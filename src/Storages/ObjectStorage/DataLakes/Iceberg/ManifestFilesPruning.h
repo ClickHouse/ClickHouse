@@ -104,6 +104,9 @@ private:
     std::optional<DB::KeyDescription> nullable_partition_key;
     std::optional<DB::KeyCondition> nullable_partition_key_condition;
     std::vector<IntegerTruncateField> integer_truncate_fields;
+    /// The two conditions above for ranges, which an entry with a legacy truncate value is checked as.
+    std::optional<DB::KeyCondition> partition_key_range_condition;
+    std::optional<DB::KeyCondition> nullable_partition_key_range_condition;
 
     std::unordered_map<Int32, DB::KeyCondition> min_max_key_conditions;
     /// Float bounds exclude NaN, so these are used for a data file unless its `nan_value_counts` proves the column has none.

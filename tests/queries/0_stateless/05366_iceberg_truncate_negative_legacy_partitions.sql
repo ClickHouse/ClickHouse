@@ -43,6 +43,15 @@ SELECT 'i32 = 23',
     (SELECT count() FROM t_legacy WHERE i32 = 23 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 1),
     (SELECT count() FROM t_legacy WHERE i32 = 23 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0),
     (SELECT count() FROM t_legacy WHERE i32 = 23 SETTINGS use_iceberg_partition_pruning = 0);
+-- A decreasing function of the key reverses the range that a legacy value is checked as.
+SELECT '-icebergTruncate(10, i32) > 5',
+    (SELECT count() FROM t_legacy WHERE -icebergTruncate(10, i32) > 5 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 1),
+    (SELECT count() FROM t_legacy WHERE -icebergTruncate(10, i32) > 5 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0),
+    (SELECT count() FROM t_legacy WHERE -icebergTruncate(10, i32) > 5 SETTINGS use_iceberg_partition_pruning = 0);
+SELECT '-icebergTruncate(10, i32) IN (10, 20)',
+    (SELECT count() FROM t_legacy WHERE -icebergTruncate(10, i32) IN (10, 20) SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 1),
+    (SELECT count() FROM t_legacy WHERE -icebergTruncate(10, i32) IN (10, 20) SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0),
+    (SELECT count() FROM t_legacy WHERE -icebergTruncate(10, i32) IN (10, 20) SETTINGS use_iceberg_partition_pruning = 0);
 
 -- A spec-valid key still skips every other manifest.
 SELECT count() FROM t_legacy WHERE i32 = 23
@@ -139,6 +148,16 @@ SELECT ProfileEvents['IcebergPartitionPrunedFiles']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_many_fields_probe';
 DROP TABLE t_many;
+
+-- The same writer with PARTITION BY (icebergTruncate(10, a), icebergTruncate(10, n)), row a = -1, n = NULL:
+-- partition {-6, NULL}, which is checked by the key over Nullable inputs.
+DROP TABLE IF EXISTS t_null;
+CREATE TABLE t_null ENGINE = IcebergS3(s3_conn, filename = 'iceberg_truncate_negative_legacy_null');
+SELECT 'null -icebergTruncate(10, a) > 5',
+    (SELECT count() FROM t_null WHERE -icebergTruncate(10, a) > 5 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 1),
+    (SELECT count() FROM t_null WHERE -icebergTruncate(10, a) > 5 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0),
+    (SELECT count() FROM t_null WHERE -icebergTruncate(10, a) > 5 SETTINGS use_iceberg_partition_pruning = 0);
+DROP TABLE t_null;
 
 -- A current server stores truncate(10, INT64_MIN) as a positive value that is not a multiple of 10
 -- (the subtraction wraps). That is a spec value, so it must not be taken for a legacy one: the

@@ -177,6 +177,26 @@ ManifestFilesPruner::ManifestFilesPruner(
             /* skip_analysis_ */ false,
             require_ready_sets);
 
+        if (!integer_truncate_fields.empty())
+        {
+            partition_key_range_condition.emplace(
+                inverted_dag,
+                context,
+                partition_key->column_names,
+                partition_key->expression,
+                /* single_point_ */ false,
+                /* skip_analysis_ */ false,
+                require_ready_sets);
+            nullable_partition_key_range_condition.emplace(
+                inverted_dag,
+                context,
+                nullable_partition_key->column_names,
+                nullable_partition_key->expression,
+                /* single_point_ */ false,
+                /* skip_analysis_ */ false,
+                require_ready_sets);
+        }
+
         int32_truncate_wraparounds = getInt32TruncateWraparounds(partition_specification, schema_processor, initial_schema_id);
     }
 
@@ -565,18 +585,20 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
             }
 
             Hyperrectangle hyperrectangle(index_value.begin(), index_value.end());
+            const KeyCondition * condition = &key_condition;
             /// A row of an entry with a legacy truncate value has one of the two multiples of `W` around it as its key.
             for (const auto & [tuple_index, width] : integer_truncate_fields)
             {
                 if (!isLegacyTruncateValue(partition_value[tuple_index], width))
                     continue;
+                condition = holds_null ? &*nullable_partition_key_range_condition : &*partition_key_range_condition;
                 if (const auto multiple = floorToMultiple(partition_value[tuple_index].safeGet<Int64>(), width))
                     hyperrectangle[tuple_index] = Range(*multiple, true, *multiple + width, true);
                 else
                     hyperrectangle[tuple_index] = Range::createWholeUniverse();
             }
 
-            bool can_be_true = ambiguous_key || key_condition.checkInHyperrectangle(hyperrectangle, key.data_types).can_be_true;
+            bool can_be_true = ambiguous_key || condition->checkInHyperrectangle(hyperrectangle, key.data_types).can_be_true;
 
             if (!can_be_true)
             {

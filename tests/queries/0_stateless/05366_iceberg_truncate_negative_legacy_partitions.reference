@@ -11,6 +11,8 @@ i32 IN (-1, -12)	2	2	2
 i64 = -1	1	1	1
 i64 = -150	1	1	1
 i32 = 23	1	1	1
+-icebergTruncate(10, i32) > 5	3	3	3
+-icebergTruncate(10, i32) IN (10, 20)	3	3	3
 1
 1
 1
@@ -30,6 +32,7 @@ compacted icebergTruncate(10, i64) = 9223372036854775806	1	1	1
 many a = -1	2	2	2
 1
 1
+null -icebergTruncate(10, a) > 5	1	1	1
 {-10}
 {0}
 {9223372036854775806}
