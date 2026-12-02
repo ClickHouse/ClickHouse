@@ -59,7 +59,7 @@ static_assert(sizeof(IPv6) == ipcrypt_block_size);
 class AES128Blocks
 {
 public:
-    AES128Blocks(const EVP_CIPHER * cipher, const UInt8 * key, bool encrypt)
+    AES128Blocks(const EVP_CIPHER * cipher, const uint8_t * key, bool encrypt)
         : ctx(EVP_CIPHER_CTX_new(), &EVP_CIPHER_CTX_free)
     {
         if (!ctx)
@@ -71,7 +71,7 @@ public:
     }
 
     /// Transforms `num_blocks` blocks from `in` to `out`. `in` and `out` may be equal, but must not overlap otherwise.
-    void apply(const UInt8 * in, UInt8 * out, size_t num_blocks)
+    void apply(const uint8_t * in, uint8_t * out, size_t num_blocks)
     {
         /// `EVP_CipherUpdate` takes an `int` length.
         static constexpr size_t max_blocks_per_call = 4096;
@@ -99,12 +99,12 @@ private:
 class DeterministicTransform
 {
 public:
-    DeterministicTransform(const EVP_CIPHER * cipher, const UInt8 * key, bool encrypt)
+    DeterministicTransform(const EVP_CIPHER * cipher, const uint8_t * key, bool encrypt)
         : aes(cipher, key, encrypt)
     {
     }
 
-    void apply(const UInt8 * in, UInt8 * out, size_t num_blocks) { aes.apply(in, out, num_blocks); }
+    void apply(const uint8_t * in, uint8_t * out, size_t num_blocks) { aes.apply(in, out, num_blocks); }
 
 private:
     AES128Blocks aes;
@@ -123,13 +123,13 @@ template <bool encrypt>
 class PrefixPreservingTransform
 {
 public:
-    PrefixPreservingTransform(const EVP_CIPHER * cipher, const UInt8 * key)
+    PrefixPreservingTransform(const EVP_CIPHER * cipher, const uint8_t * key)
         : k1(cipher, key, true)
         , k2(cipher, key + ipcrypt_key_bytes, true)
     {
     }
 
-    void apply(const UInt8 * in, UInt8 * out, size_t num_blocks)
+    void apply(const uint8_t * in, uint8_t * out, size_t num_blocks)
     {
         for (size_t batch_start = 0; batch_start < num_blocks; batch_start += batch_size)
             applyBatch(in + batch_start * ipcrypt_block_size, out + batch_start * ipcrypt_block_size,
@@ -161,7 +161,7 @@ private:
         lo = (lo << 1) | bit;
     }
 
-    void applyBatch(const UInt8 * in, UInt8 * out, size_t num_rows)
+    void applyBatch(const uint8_t * in, uint8_t * out, size_t num_rows)
     {
         /// Rows that are not IPv4-mapped go first: they take part in all 128 steps,
         /// and the IPv4-mapped rows at the end join them for the last 32 steps.
@@ -169,7 +169,7 @@ private:
         size_t num_ipv4_rows = 0;
         for (size_t i = 0; i < num_rows; ++i)
         {
-            const UInt8 * src = in + i * ipcrypt_block_size;
+            const uint8_t * src = in + i * ipcrypt_block_size;
             const UInt64 hi = unalignedLoadBigEndian<UInt64>(src);
             const UInt64 lo = unalignedLoadBigEndian<UInt64>(src + 8);
             if (hi == 0 && (lo >> 32) == 0xFFFF)
@@ -225,7 +225,7 @@ private:
         /// The whole batch is read before it is written, so `in` and `out` may be equal.
         for (size_t i = 0; i < num_rows; ++i)
         {
-            UInt8 * dst = out + rows[i].index * ipcrypt_block_size;
+            uint8_t * dst = out + rows[i].index * ipcrypt_block_size;
             unalignedStoreBigEndian<UInt64>(dst, rows[i].result_hi);
             unalignedStoreBigEndian<UInt64>(dst + 8, rows[i].result_lo);
         }
@@ -235,9 +235,9 @@ private:
     AES128Blocks k2;
 
     Row rows[batch_size]{};
-    UInt8 prefixes[batch_size * ipcrypt_block_size]{};
-    UInt8 encrypted_with_k1[batch_size * ipcrypt_block_size]{};
-    UInt8 encrypted_with_k2[batch_size * ipcrypt_block_size]{};
+    uint8_t prefixes[batch_size * ipcrypt_block_size]{};
+    uint8_t encrypted_with_k1[batch_size * ipcrypt_block_size]{};
+    uint8_t encrypted_with_k2[batch_size * ipcrypt_block_size]{};
 };
 
 }
@@ -369,19 +369,19 @@ private:
         else if (key_str.size() == hex_len)
         {
             /// Lowercase hex digits only, as in the reference implementation.
-            auto hex_digit = [&](char c) -> UInt8
+            auto hex_digit = [&](char c) -> uint8_t
             {
                 if (c >= '0' && c <= '9')
-                    return static_cast<UInt8>(c - '0');
+                    return static_cast<uint8_t>(c - '0');
                 if (c >= 'a' && c <= 'f')
-                    return static_cast<UInt8>(c - 'a' + 10);
+                    return static_cast<uint8_t>(c - 'a' + 10);
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Invalid hex key for function {}. Expected {} hex characters.",
                     getName(), hex_len);
             };
             for (size_t i = 0; i < required_key_bytes; ++i)
-                key_bytes[i] = static_cast<UInt8>((hex_digit(key_str[2 * i]) << 4) | hex_digit(key_str[2 * i + 1]));
+                key_bytes[i] = static_cast<uint8_t>((hex_digit(key_str[2 * i]) << 4) | hex_digit(key_str[2 * i + 1]));
         }
         else
         {
@@ -458,7 +458,7 @@ private:
     {
         auto col_res = ColumnIPv6::create(count);
         auto & vec_res = col_res->getData();
-        transform.apply(reinterpret_cast<const UInt8 *>(vec_in.data()), reinterpret_cast<UInt8 *>(vec_res.data()), count);
+        transform.apply(reinterpret_cast<const uint8_t *>(vec_in.data()), reinterpret_cast<uint8_t *>(vec_res.data()), count);
         return col_res;
     }
 
@@ -470,7 +470,7 @@ private:
             /// prefix is kept, and the encrypted address is again IPv4-mapped. Its last 4 bytes are the encrypted IPv4
             /// address, and nothing is lost by returning `IPv4`: the specification defines `ipcrypt-pfx` of an IPv4 address
             /// as an IPv4 address, and this is what the reference implementation returns for IPv4 text input.
-            PaddedPODArray<UInt8> blocks(count * ipcrypt_block_size);
+            PaddedPODArray<uint8_t> blocks(count * ipcrypt_block_size);
             for (size_t i = 0; i < count; ++i)
                 ipv4ToIPv4MappedIPv6(vec_in[i].toUnderType(), &blocks[i * ipcrypt_block_size]);
             transform.apply(blocks.data(), blocks.data(), count);
@@ -479,7 +479,7 @@ private:
             auto & vec_res = col_res->getData();
             for (size_t i = 0; i < count; ++i)
             {
-                const UInt8 * buf = &blocks[i * ipcrypt_block_size];
+                const uint8_t * buf = &blocks[i * ipcrypt_block_size];
                 if (!isIPv4Mapped(buf))
                     throw Exception(
                         ErrorCodes::LOGICAL_ERROR,
@@ -495,7 +495,7 @@ private:
             /// The deterministic `ipcrypt` encrypts all 16 bytes, so the result is an arbitrary IPv6 address,
             /// and it is returned as `IPv6` as is: it cannot be folded to an `IPv4` without losing information.
             auto col_res = ColumnIPv6::create(count);
-            auto * res = reinterpret_cast<UInt8 *>(col_res->getData().data());
+            auto * res = reinterpret_cast<uint8_t *>(col_res->getData().data());
             for (size_t i = 0; i < count; ++i)
                 ipv4ToIPv4MappedIPv6(vec_in[i].toUnderType(), res + i * ipcrypt_block_size);
             transform.apply(res, res, count);
@@ -508,7 +508,7 @@ private:
         const auto & chars = col_str.getChars();
         const auto & offsets = col_str.getOffsets();
 
-        PaddedPODArray<UInt8> input_blocks(count * ipcrypt_block_size, 0);
+        PaddedPODArray<uint8_t> input_blocks(count * ipcrypt_block_size, 0);
         size_t prev_offset = 0;
         for (size_t i = 0; i < count; ++i)
         {
@@ -519,13 +519,13 @@ private:
             prev_offset = offsets[i];
         }
 
-        PaddedPODArray<UInt8> output_blocks(count * ipcrypt_block_size);
+        PaddedPODArray<uint8_t> output_blocks(count * ipcrypt_block_size);
         transform.apply(input_blocks.data(), output_blocks.data(), count);
 
         auto col_res = ColumnString::create();
         for (size_t i = 0; i < count; ++i)
         {
-            const UInt8 * buf = &output_blocks[i * ipcrypt_block_size];
+            const uint8_t * buf = &output_blocks[i * ipcrypt_block_size];
 
             if constexpr (is_prefix_preserving)
             {
