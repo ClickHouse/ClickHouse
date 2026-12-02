@@ -443,9 +443,8 @@ static __attribute__((constructor(0))) void init_je_malloc_message()
 
 #if defined(OS_LINUX) && !defined(ADDRESS_SANITIZER) && !defined(THREAD_SANITIZER) && !defined(MEMORY_SANITIZER)
 /// Linux grows the descriptor table of a multithreaded process only after an RCU grace period, and threads that open
-/// files meanwhile wait. Grow it before jemalloc starts its background thread: glibc runs `.preinit_array` before any
-/// constructor; musl ignores it, but in the static binary a priority 0 constructor runs first. Not in sanitizer builds:
-/// their runtimes intercept these calls and are not initialized yet there.
+/// files meanwhile wait. Grow it before jemalloc starts its background thread: from `.preinit_array` on glibc, from a
+/// priority 0 constructor on musl, which skips it. Sanitizer runtimes would intercept these calls uninitialized.
 static void reserveFileDescriptorTable(int, char **, char **)
 {
     rlimit rlim{};
