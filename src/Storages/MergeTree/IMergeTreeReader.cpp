@@ -643,7 +643,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     /// column is always dense) so it does not interfere with the Default/Sparse kind stack of ordinary columns.
     const auto & type_in_storage = required_column.getTypeInStorage();
     if (const auto * custom = type_in_storage->getCustomSerialization();
-        custom && typeid(*custom) == typeid(SerializationQuantizedVector))
+        custom && typeidEquals(typeid(*custom), typeid(SerializationQuantizedVector)))
     {
         auto serialization = type_in_storage->getDefaultSerialization();
         if (required_column.isSubcolumn())

@@ -227,7 +227,7 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
 
     /// The column-level block sizes of a `Quantized` column are for its vectors; its other streams use the table-level ones.
     const auto * custom_serialization = name_and_type.type->getCustomSerialization();
-    const bool is_quantized = custom_serialization && typeid(*custom_serialization) == typeid(SerializationQuantizedVector);
+    const bool is_quantized = custom_serialization && typeidEquals(typeid(*custom_serialization), typeid(SerializationQuantizedVector));
 
     ISerialization::StreamCallback callback = [&](const auto & substream_path)
     {
