@@ -457,16 +457,15 @@ public:
 
     void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override
     {
-        if (nested_size_of_data == 0)
+        if (nested_size_of_data == 0 || places.empty())
             return;
 
-        size_t max_size = 0;
-        for (auto * place : places)
-            max_size = std::max(max_size, data(place).dynamic_array_size);
+        /// The nested prepare takes the first place as the destination, so only the elements the destination has are prepared.
+        const size_t size = data(places[0]).dynamic_array_size;
 
         AggregateDataPtrs nested_places;
         nested_places.reserve(places.size());
-        for (size_t i = 0; i < max_size; ++i)
+        for (size_t i = 0; i < size; ++i)
         {
             nested_places.clear();
             for (auto * place : places)

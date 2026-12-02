@@ -245,6 +245,18 @@ TableTimeRange getTimeRangeToFilterIDs(
     return TableTimeRange::ALL_TIMESTAMPS;
 }
 
+/// An external tags target needs the grant too, and an `Alias` one also on the table it points to.
+void checkTagsTargetAccess(
+    const StorageTimeSeries & time_series_storage, const StoragePtr & tags_target, AccessType access_type, const ContextPtr & context)
+{
+    if (time_series_storage.isInnerTable(ViewTarget::Tags))
+        return;
+    context->checkAccess(access_type, tags_target->getStorageID());
+    if (const auto * alias = tags_target->as<StorageAlias>(); alias && !alias->isTargetTableGranted(context, access_type, {}))
+        throw Exception(ErrorCodes::ACCESS_DENIED, "Not enough privileges to access the table that {} points to",
+                        tags_target->getStorageID().getNameForLogs());
+}
+
 }
 
 StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfiguration(ASTs & args, const ContextPtr & context)
@@ -283,8 +295,11 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     {
         if (args.size() == min_num_args)
         {
-            /// timeSeriesSelector( 'my_time_series_table', ... )
-            time_series_storage_id.table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            /// timeSeriesSelector( '[my_db.]my_time_series_table', ... )
+            auto table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
+            time_series_storage_id.database_name = qualified_name.database;
+            time_series_storage_id.table_name = qualified_name.table;
         }
         else
         {
@@ -298,8 +313,6 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     /// The configuration is read from the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does. Checked before the table
     /// is looked up, so that an error tells nothing about a table without the grant: neither whether it exists nor its version.
     context->checkAccess(AccessType::SHOW_COLUMNS, time_series_storage_id);
-    /// Checked before the engine or the metadata of the table is revealed.
-    context->checkAccess(AccessType::SELECT, time_series_storage_id);
 
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
@@ -307,11 +320,8 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     auto [table_timestamp_type, table_value_type] = splitTimeSeriesType(
         time_series_metadata->columns.get(TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion())).type);
     auto tags_target = time_series_storage->getTargetTable(ViewTarget::Tags, context);
-    /// The selector reads the tags target, and the metadata of an external `Alias` target is that of the table it points to.
-    context->checkAccess(AccessType::SELECT, tags_target->getStorageID());
-    if (const auto * alias = tags_target->as<StorageAlias>(); alias && !alias->isTargetTableGranted(context, AccessType::SELECT, {}))
-        throw Exception(ErrorCodes::ACCESS_DENIED, "Not enough privileges to access the table that {} points to",
-                        tags_target->getStorageID().getNameForLogs());
+    /// The type of `id` comes from the metadata of the tags target, which is that of the table an `Alias` target points to.
+    checkTagsTargetAccess(*time_series_storage, tags_target, AccessType::SHOW_COLUMNS, context);
     auto tags_target_metadata = tags_target->getInMemoryMetadataPtr(context, false);
     DataTypePtr table_id_type = tags_target_metadata->columns.get(TimeSeriesColumnNames::ID).type;
 
@@ -1315,11 +1325,12 @@ void StorageTimeSeriesSelector::readImpl(
     size_t /* max_block_size */,
     size_t /* num_streams */)
 {
-    /// Checked again: a table created AS this function keeps its configuration, and is read later, and by another user.
+    /// Checked on every read: the configuration needs only SHOW COLUMNS, and a table created AS this function is read later by other users.
     context->checkAccess(AccessType::SELECT, config.time_series_storage_id);
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(config.time_series_storage_id, context));
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
     checkTimeSeriesSelectorSource(config.time_series_storage_id, context);
+    checkTagsTargetAccess(*time_series_storage, time_series_storage->getTargetTable(ViewTarget::Tags, context), AccessType::SELECT, context);
     auto time_series_settings = time_series_storage->getStorageSettings();
 
     const auto & matchers = typeid_cast<const PrometheusQueryTree::InstantSelector &>(*config.selector.getRoot()).matchers;
