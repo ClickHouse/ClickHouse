@@ -25,7 +25,6 @@ namespace DB
     M(AZURE_BACKUP_WRITER, "BackupWRAzure") \
     M(AZURE_COPY_POOL, "AzureObjCopy") \
     M(AZURE_LIST_POOL, "AzureObjList") \
-    M(GCS_LIST_POOL, "GCSObjList") \
     M(BACKGROUND_BUFFER_FLUSH_SCHEDULE_POOL, "BgBufSchPool") \
     M(BACKGROUND_QUERY, "BackgroundQuery") \
     M(BACKGROUND_SCHEDULE_POOL, "BgSchPool") \
@@ -70,7 +69,6 @@ namespace DB
     M(EXTERNAL_LOADER, "ExternalLoader") \
     M(FILE_LOG_WATCH, "FileLogWatch") \
     M(FILESYSTEM_CACHE_DROP, "FSCacheDropKeys") \
-    M(GRACE_HASH_JOIN_LOAD, "GraceJoinLoad") \
     M(GRPC_SERVER_CALL, "gRPCServerCall") \
     M(GRPC_SERVER_QUEUE, "gRPCServerQueue") \
     M(HASHED_DICT_DTOR, "HashedDictDtor") \

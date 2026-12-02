@@ -192,7 +192,6 @@
           "pages": [
             "integrations/connectors/data-ingestion/community-integrations/artie-and-clickhouse",
             "integrations/connectors/data-ingestion/community-integrations/erathos",
-            "integrations/connectors/data-ingestion/community-integrations/olake-and-clickhouse",
             "integrations/connectors/data-ingestion/community-integrations/sqlflow",
             {
               "group": "Estuary",
@@ -244,8 +243,7 @@
         "integrations/connectors/tools/misc-index",
         "integrations/connectors/tools/gui",
         "integrations/connectors/tools/proxy",
-        "integrations/connectors/tools/third-party-libraries",
-        "integrations/connectors/tools/nightingale/index"
+        "integrations/connectors/tools/third-party-libraries"
       ]
     }
   ],

@@ -1304,7 +1304,6 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/thread/tss_delete.c"
     "${MUSL_SOURCE_DIR}/src/thread/tss_set.c"
     "${MUSL_SOURCE_DIR}/src/thread/vmlock.c"
-    "${MUSL_SOURCE_DIR}/src/time/__clock_offset.c"
     "${MUSL_SOURCE_DIR}/src/time/__map_file.c"
     "${MUSL_SOURCE_DIR}/src/time/__month_to_secs.c"
     "${MUSL_SOURCE_DIR}/src/time/__secs_to_tm.c"
@@ -1684,22 +1683,6 @@ target_compile_options(musl PRIVATE
     -Werror=pointer-sign
     -Werror=pointer-arith
 )
-
-if (ENABLE_CFI)
-    # Clang CFI needs no runtime, so turn it back on after `-fno-sanitize=all`.
-    separate_arguments(_musl_cfi_flags UNIX_COMMAND "${CFI_FLAGS}")
-    # C only: clang rejects `-fsanitize=cfi` on preprocessed assembly (`.S`) without the C flags `-flto` and `-fvisibility`.
-    target_compile_options(musl PRIVATE "$<$<COMPILE_LANGUAGE:C>:${_musl_cfi_flags}>")
-    if (ENABLE_CFI_DIAGNOSTICS)
-        # A function built without CFI has no entry in the CFI jump tables, so a checked indirect call to it always
-        # fails. With diagnostics, the UBSan runtime that reports the violations is linked in, is built without CFI,
-        # and passes its own functions to musl: `atexit` handlers (e.g. `__sanitizer_cov_dump`) and `dl_iterate_phdr`
-        # callbacks (while it symbolizes a report). `CFI_UNCHECKED_RUNTIME` exempts only the musl functions that call
-        # them, those marked `no_cfi_icall_runtime` (see src/include/features.h in musl). Without diagnostics there is
-        # no runtime: those callbacks are built with CFI, and the calls stay checked.
-        target_compile_definitions(musl PRIVATE CFI_UNCHECKED_RUNTIME)
-    endif ()
-endif ()
 
 if (ENABLE_XRAY)
     # Emit XRay sleds in libc too, so `SYSTEM INSTRUMENT` can patch musl

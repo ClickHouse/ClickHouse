@@ -10,7 +10,6 @@
 #include <Common/ProfileEvents.h>
 
 #include <shared_mutex>
-#include <base/arithmeticOverflow.h>
 
 namespace DB::ErrorCodes
 {
@@ -31,22 +30,12 @@ namespace ProfileEvents
 namespace DB::Parquet
 {
 
-/// Whether `to - from >= gap`, without wrapping around for large `gap` (it comes from unrestricted settings).
-static bool gapAtLeast(size_t from, size_t to, size_t gap)
-{
-    return to >= from && to - from >= gap;
-}
-
-void Prefetcher::init(
-    ReadBuffer * reader_,
-    const ReadOptions & options,
-    FormatParserSharedResourcesPtr parser_shared_resources_,
-    const std::atomic<int> * is_cancelled)
+void Prefetcher::init(ReadBuffer * reader_, const ReadOptions & options, FormatParserSharedResourcesPtr parser_shared_resources_)
 {
     min_bytes_for_seek = options.min_bytes_for_seek;
     bytes_per_read_task = options.bytes_per_read_task;
     parser_shared_resources = parser_shared_resources_;
-    determineReadModeAndFileSize(reader_, options, is_cancelled);
+    determineReadModeAndFileSize(reader_, options);
     range_sets.resize(1);
 }
 
@@ -66,27 +55,36 @@ Prefetcher::~Prefetcher()
     }));
 }
 
-bool Prefetcher::supportsRandomAccess(ReadBuffer & reader_, const ReadOptions & options)
+void Prefetcher::determineReadModeAndFileSize(ReadBuffer * reader_, const ReadOptions & options)
 {
     /// `input_format_allow_seeks`. When seeks are disallowed we read the whole file sequentially
-    /// instead of fetching the footer and the needed column ranges.
-    if (!options.format.seekable_read || !isBufferWithFileSize(reader_))
-        return false;
-    auto * seekable = dynamic_cast<SeekableReadBuffer *>(&reader_);
-    return seekable && (seekable->supportsReadAt() || seekable->checkIfActuallySeekable());
-}
-
-void Prefetcher::determineReadModeAndFileSize(ReadBuffer * reader_, const ReadOptions & options, const std::atomic<int> * is_cancelled)
-{
-    if (supportsRandomAccess(*reader_, options))
+    /// below instead of fetching the footer and the needed column ranges.
+    if (options.format.seekable_read)
     {
-        reader = dynamic_cast<SeekableReadBuffer *>(reader_);
-        read_mode = reader->supportsReadAt() ? ReadMode::RandomRead : ReadMode::SeekAndRead;
-        file_size = getFileSizeFromReadBuffer(*reader);
-        if (auto * file_buf = dynamic_cast<ReadBufferFromFileBase *>(reader))
+        bool has_file_size = isBufferWithFileSize(*reader_);
+        auto * seekable = dynamic_cast<SeekableReadBuffer *>(reader_);
+        if (has_file_size && seekable)
         {
-            size_t view_offset = 0;
-            is_local_file = file_buf->isRegularLocalFile(&view_offset);
+            if (seekable->supportsReadAt())
+            {
+                reader = seekable;
+                read_mode = ReadMode::RandomRead;
+            }
+            else if (seekable->checkIfActuallySeekable())
+            {
+                reader = seekable;
+                read_mode = ReadMode::SeekAndRead;
+            }
+
+            if (reader)
+            {
+                file_size = getFileSizeFromReadBuffer(*seekable);
+                if (auto * file_buf = dynamic_cast<ReadBufferFromFileBase *>(seekable))
+                {
+                    size_t view_offset = 0;
+                    is_local_file = file_buf->isRegularLocalFile(&view_offset);
+                }
+            }
         }
     }
 
@@ -101,10 +99,7 @@ void Prefetcher::determineReadModeAndFileSize(ReadBuffer * reader_, const ReadOp
         }
 
         WriteBufferFromVector<PaddedPODArray<char>> out(entire_file);
-        if (is_cancelled)
-            copyData(*reader_, out, *is_cancelled);
-        else
-            copyData(*reader_, out);
+        copyData(*reader_, out);
         out.finalize();
 
         read_mode = ReadMode::EntireFileIsInMemory;
@@ -268,7 +263,7 @@ std::optional<size_t> Prefetcher::startPrefetchWithinLimit(
         for (size_t i = 0; i < ranges_to_read.size();)
         {
             auto [start, end] = ranges_to_read[i];
-            for (++i; i < ranges_to_read.size() && !gapAtLeast(end, ranges_to_read[i].first, min_bytes_for_seek); ++i)
+            for (++i; i < ranges_to_read.size() && ranges_to_read[i].first < end + min_bytes_for_seek; ++i)
                 end = std::max(end, ranges_to_read[i].second);
             bound += end - start;
         }
@@ -309,43 +304,6 @@ std::optional<size_t> Prefetcher::startPrefetchWithinLimit(
 bool Prefetcher::extendsAdjacentRanges(const AdjacentRanges & run, const AdjacentRanges & next) const
 {
     return next.first_range_idx == run.last_range_idx + 1 && (next.begin <= run.end || next.begin - run.end < min_bytes_for_seek);
-}
-
-bool Prefetcher::readsSeparately(const VectorWithMemoryTracking<PrefetchHandle *> & handles)
-{
-    chassert(ranges_finalized.load(std::memory_order_relaxed));
-
-    UnorderedSetWithMemoryTracking<const RequestState *> own;
-    for (const PrefetchHandle * handle : handles)
-        if (*handle)
-            own.insert(handle->request);
-
-    UnorderedSetWithMemoryTracking<const RequestState *> covered;
-    covered.reserve(own.size());
-
-    std::lock_guard lock(mutex);
-    bool any_unread = false;
-    for (const PrefetchHandle * handle : handles)
-    {
-        if (!*handle)
-            continue;
-        const RequestState * req = handle->request;
-        if (covered.contains(req) || req->state.load(std::memory_order_acquire) != RequestState::State::HasRange)
-            continue;
-        any_unread = true;
-        /// Must pick the same ranges, in the same order, as startPrefetch.
-        auto picked = pickRangesLocked(req, /*splitting=*/ false, 0, 0, &own, /*allow_incidental=*/ true);
-        const auto & ranges = range_sets.at(req->range_set_idx).ranges;
-        for (size_t idx = picked.start_idx; idx < picked.end_idx; ++idx)
-        {
-            const RequestState * range_req = ranges[idx].request;
-            if (own.contains(range_req))
-                covered.insert(range_req);
-            else if (range_req->state.load(std::memory_order_relaxed) == RequestState::State::HasRange)
-                return false;
-        }
-    }
-    return any_unread;
 }
 
 std::optional<Prefetcher::AdjacentRanges> Prefetcher::getAdjacentRanges(const VectorWithMemoryTracking<PrefetchHandle *> & handles)
@@ -494,17 +452,27 @@ void Prefetcher::pickRangesAndCreateTaskIfNotExists(RequestState * initial_req, 
         scheduleTask(task);
 }
 
-Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
-    const RequestState * initial_req, bool splitting, size_t start_offset, size_t end_offset,
-    const UnorderedSetWithMemoryTracking<const RequestState *> * coalesce_set, bool allow_incidental) const
+Prefetcher::Task * Prefetcher::pickRangesAndCreateTaskLocked(RequestState * initial_req, bool splitting, size_t start_offset, size_t end_offset, const UnorderedSetWithMemoryTracking<const RequestState *> * coalesce_only)
 {
-    auto may_coalesce = [coalesce_set, allow_incidental](const RequestState * req)
+    /// Re-check state after locking mutex.
+    switch (initial_req->state.load(std::memory_order_acquire))
     {
-        return (coalesce_set && coalesce_set->contains(req)) || (allow_incidental && req->allow_incidental_read.load(std::memory_order_relaxed));
+        case RequestState::State::Cancelled: // impossible, we hold a PrefetchHandle
+            chassert(false);
+            break;
+        case RequestState::State::HasRange:
+            break;
+        case RequestState::State::HasTask:
+            /// Another thread created a task while we were locking the mutex.
+            return nullptr;
+    }
+    auto may_coalesce = [coalesce_only](const RequestState * req)
+    {
+        return coalesce_only ? coalesce_only->contains(req) : req->allow_incidental_read.load(std::memory_order_relaxed);
     };
     size_t range_set_idx = initial_req->range_set_idx;
     size_t range_idx = initial_req->range_idx;
-    const auto & ranges = range_sets.at(range_set_idx).ranges;
+    auto & ranges = range_sets.at(range_set_idx).ranges;
     chassert(ranges.at(range_idx).request == initial_req);
     if (!splitting)
     {
@@ -524,8 +492,8 @@ Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
     for (size_t idx = range_idx; idx > 0; --idx)
     {
         const RangeState & r = ranges[idx - 1];
-        if (gapAtLeast(r.end, start_offset, min_bytes_for_seek) || // short gap
-            gapAtLeast(r.start, initial_offset, bytes_per_read_task) || // task not too big
+        if (r.end + min_bytes_for_seek <= start_offset || // short gap
+            r.start + bytes_per_read_task <= initial_offset || // task not too big
             !may_coalesce(r.request)) // range wants to be coalesced
             break;
 
@@ -558,10 +526,9 @@ Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
     initial_offset = end_offset;
     for (size_t idx = range_idx + 1; idx < ranges.size(); ++idx)
     {
-        /// `end_idx` only advances past accepted ranges, so it would stay on a cancelled one.
-        const RangeState & r = ranges[idx];
-        if (gapAtLeast(end_offset, r.start, min_bytes_for_seek) ||
-            gapAtLeast(initial_offset, r.end, bytes_per_read_task) ||
+        const RangeState & r = ranges[end_idx];
+        if (end_offset + min_bytes_for_seek <= r.start ||
+            initial_offset + bytes_per_read_task <= r.end ||
             !may_coalesce(r.request))
             break;
 
@@ -581,43 +548,22 @@ Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
         }
     }
 
-    return PickedRanges{.start_idx = start_idx, .end_idx = end_idx, .start_offset = start_offset, .end_offset = end_offset,
-        .total_length_of_covered_ranges = total_length_of_covered_ranges};
-}
-
-Prefetcher::Task * Prefetcher::pickRangesAndCreateTaskLocked(RequestState * initial_req, bool splitting, size_t start_offset, size_t end_offset, const UnorderedSetWithMemoryTracking<const RequestState *> * coalesce_only)
-{
-    /// Re-check state after locking mutex.
-    switch (initial_req->state.load(std::memory_order_acquire))
-    {
-        case RequestState::State::Cancelled: // impossible, we hold a PrefetchHandle
-            chassert(false);
-            break;
-        case RequestState::State::HasRange:
-            break;
-        case RequestState::State::HasTask:
-            /// Another thread created a task while we were locking the mutex.
-            return nullptr;
-    }
-    auto picked = pickRangesLocked(initial_req, splitting, start_offset, end_offset, coalesce_only, /*allow_incidental=*/ coalesce_only == nullptr);
-    const auto & ranges = range_sets.at(initial_req->range_set_idx).ranges;
-
     /// Create task.
     Task & task = tasks.emplace_back();
-    task.offset = picked.start_offset;
-    task.length = picked.end_offset - task.offset;
+    task.offset = start_offset;
+    task.length = end_offset - task.offset;
     /// All covered ranges can be empty, e.g. column chunks with zero length in a malformed file. Then
     /// the ratio would be NaN or infinity, which is UB to convert to size_t in `startPrefetch`. The
     /// memory usage of such requests is their length, i.e. zero.
-    if (picked.total_length_of_covered_ranges == 0)
+    if (total_length_of_covered_ranges == 0)
         task.memory_amplification = 1.;
     else
-        task.memory_amplification = 1. * static_cast<double>(task.length) / static_cast<double>(picked.total_length_of_covered_ranges);
-    size_t initial_refcount = picked.end_idx - picked.start_idx + 1;
+        task.memory_amplification = 1. * static_cast<double>(task.length) / static_cast<double>(total_length_of_covered_ranges);
+    size_t initial_refcount = end_idx - start_idx + 1;
     task.refcount.store(initial_refcount);
 
     size_t actual_refcount = 0;
-    for (size_t idx = picked.start_idx; idx < picked.end_idx; ++idx)
+    for (size_t idx = start_idx; idx < end_idx; ++idx)
     {
         const RangeState & range = ranges[idx];
         RequestState * req = range.request;
@@ -625,11 +571,7 @@ Prefetcher::Task * Prefetcher::pickRangesAndCreateTaskLocked(RequestState * init
         if (req->state.load(std::memory_order_relaxed) == RequestState::State::Cancelled)
             continue;
         req->task = &task;
-        /// `task.offset` is the minimum over the ranges in state `HasRange`; a cancelled range in
-        /// this span took no part in that minimum and can start before the task. Its `task_offset`
-        /// is never read - the compare-exchange below fails for it - so keep the value and drop the
-        /// wraparound.
-        req->task_offset = common::subIgnoreOverflow(range.start, task.offset);
+        req->task_offset = range.start - task.offset;
 
         RequestState::State s = RequestState::State::HasRange;
         if (req->state.compare_exchange_strong(s, RequestState::State::HasTask))

@@ -70,6 +70,8 @@ using ThrowIfQueryCanceledPredicate = std::function<void()>;
 class ThreadGroup;
 using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
+class MemorySpillScheduler;
+using MemorySpillSchedulerPtr = std::shared_ptr<MemorySpillScheduler>;
 
 class ThreadGroup
 {
@@ -104,6 +106,7 @@ public:
 
     const Int32 os_threads_nice_value;
 
+    MemorySpillSchedulerPtr memory_spill_scheduler;
     ProfileEvents::Counters performance_counters{VariableContext::Process};
     MemoryTracker memory_tracker{VariableContext::Process};
 
@@ -301,10 +304,10 @@ protected:
 private:
     explicit ThreadStatus(UInt64 thread_id_);
 
-public:
     /// Whether this ThreadStatus owns a dedicated OS thread (as opposed to a fiber).
     bool boundToOSThread() const { return thread_id != NO_OS_THREAD; }
 
+public:
     struct NoOSThreadTag {};
 
     ThreadStatus();
