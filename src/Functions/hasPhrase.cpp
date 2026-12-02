@@ -284,11 +284,20 @@ ExecutableFunctionHasPhrase::executeImpl(const ColumnsWithTypeAndName & argument
         return col_result;
     }
 
+    /// Stateful tokenizers cannot be shared across threads; use a per-execution clone.
+    std::unique_ptr<ITokenizer> stateful_tokenizer;
+    const ITokenizer * current_tokenizer = tokenizer.get();
+    if (tokenizer->isStateful())
+    {
+        stateful_tokenizer = tokenizer->clone();
+        current_tokenizer = stateful_tokenizer.get();
+    }
+
     ColumnPtr col_input = arguments[arg_input].column;
     if (const auto * col_input_string = checkAndGetColumn<ColumnString>(col_input.get()))
-        executeMatchPhrase(*col_input_string, col_result->getData(), input_rows_count, tokenizer.get(), phrase_tokens, failure_table);
+        executeMatchPhrase(*col_input_string, col_result->getData(), input_rows_count, current_tokenizer, phrase_tokens, failure_table);
     else if (const auto * col_input_fixedstring = checkAndGetColumn<ColumnFixedString>(col_input.get()))
-        executeMatchPhrase(*col_input_fixedstring, col_result->getData(), input_rows_count, tokenizer.get(), phrase_tokens, failure_table);
+        executeMatchPhrase(*col_input_fixedstring, col_result->getData(), input_rows_count, current_tokenizer, phrase_tokens, failure_table);
     else if (const auto * col_input_array = checkAndGetColumn<ColumnArray>(col_input.get()))
     {
         const IColumn * elements = &col_input_array->getData();
@@ -303,7 +312,7 @@ ExecutableFunctionHasPhrase::executeImpl(const ColumnsWithTypeAndName & argument
                 elements_nullable,
                 col_result->getData(),
                 input_rows_count,
-                tokenizer.get(),
+                current_tokenizer,
                 phrase_tokens,
                 failure_table);
         else if (const auto * col_elements_fixedstring = checkAndGetColumn<ColumnFixedString>(elements))
@@ -313,7 +322,7 @@ ExecutableFunctionHasPhrase::executeImpl(const ColumnsWithTypeAndName & argument
                 elements_nullable,
                 col_result->getData(),
                 input_rows_count,
-                tokenizer.get(),
+                current_tokenizer,
                 phrase_tokens,
                 failure_table);
         else
