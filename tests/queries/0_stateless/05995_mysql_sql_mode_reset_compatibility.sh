@@ -40,7 +40,10 @@ USERS = {
     "nbse_reject_set": ("NO_BACKSLASH_ESCAPES", "reject", False, 1064),
     "nbse_ignores_set": ("no_backslash_escapes", "ignore", False, 1064),
     "nbse_flag_no_variables": (None, "reject", True, 1064),
+    # The first session does not use `NO_BACKSLASH_ESCAPES` and is closed after one query, the next ones do.
+    "reconnect": ("STRICT_TRANS_TABLES", "accept", False, 1064),
 }
+connections = {}
 
 
 def lenenc_str(data):
@@ -108,6 +111,9 @@ def serve(sock):
             return
         user = packet[1][32:].split(b"\x00", 1)[0].decode(errors="replace")
         mode, on_set, reports_flag, error_code = USERS[user]
+        connections[user] = connections.get(user, 0) + 1
+        if user == "reconnect" and connections[user] > 1:
+            mode = "STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES"
 
         def status():
             nbse = reports_flag and (mode is None or "NO_BACKSLASH_ESCAPES" in mode.upper())
@@ -138,7 +144,11 @@ def serve(sock):
                 else:
                     send_string_result(sock, sequence_id, mode, status())
             elif query.upper().startswith("SELECT"):
-                send_string_result(sock, sequence_id, "ok", status())
+                # A generated query must not run in a session with `NO_BACKSLASH_ESCAPES`.
+                unsafe = mode is not None and "NO_BACKSLASH_ESCAPES" in mode.upper()
+                send_string_result(sock, sequence_id, "unsafe" if unsafe else "ok", status())
+                if user == "reconnect" and connections[user] == 1:
+                    return
             else:  # `SET NAMES utf8mb4` and the like.
                 send_packet(sock, sequence_id + 1, ok_packet(status()))
     except OSError:
@@ -193,6 +203,17 @@ for user in reject_set no_variables no_variables_error_3000 nbse_accept nbse_rej
     fi
     ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS t_${user}"
 done
+
+# The pooled connection is closed by the server after the first query; the session the pool opens instead
+# must be checked before the second query.
+echo "--- reconnect"
+${CLICKHOUSE_CLIENT} --send_logs_level=none -q "
+    DROP TABLE IF EXISTS t_reconnect;
+    CREATE TABLE t_reconnect (x String) ENGINE = MySQL('127.0.0.1:${PORT}', 'db', 't', 'reconnect', 'password')
+        SETTINGS connection_auto_close = 0;
+    SELECT x FROM t_reconnect;
+    SELECT x FROM t_reconnect;
+    DROP TABLE t_reconnect;" 2>&1
 
 echo "--- sql_mode set in the sessions of nbse_accept"
 grep "^nbse_accept:" "$LOG" 2>/dev/null | sort -u
