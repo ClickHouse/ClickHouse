@@ -7,9 +7,9 @@
 namespace DB
 {
 
-/// ReadBuffer wrapper that detects BOM (Byte Order Mark) and converts non-UTF-8 encodings to UTF-8.
+/// ReadBuffer wrapper that detects UTF-16/UTF-32 BOM (Byte Order Mark) and converts non-UTF-8 encodings to UTF-8.
 /// Supports:
-/// - UTF-8 BOM: skipped, data passed through in zero-copy fashion
+/// - UTF-8 (including UTF-8 BOM): passed through unchanged in zero-copy fashion
 /// - UTF-16 LE/BE: converted to UTF-8 on the fly
 /// - UTF-32 LE/BE: converted to UTF-8 on the fly
 /// Invalid sequences are replaced with U+FFFD ().
@@ -18,7 +18,7 @@ class UTFConvertingReadBuffer : public ReadBuffer, public ReadBufferWrapperBase
 public:
     enum class Encoding
     {
-        UTF8, /// UTF-8 BOM detected or no BOM (passthrough mode)
+        UTF8, /// No UTF-16/UTF-32 BOM detected (passthrough mode)
         UTF16_LE, /// UTF-16 Little Endian
         UTF16_BE, /// UTF-16 Big Endian
         UTF32_LE, /// UTF-32 Little Endian

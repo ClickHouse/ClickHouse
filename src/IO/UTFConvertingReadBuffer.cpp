@@ -20,8 +20,7 @@ namespace ErrorCodes
 
 namespace
 {
-/// BOM (Byte Order Mark) signatures
-constexpr uint8_t UTF8_BOM[] = {0xEF, 0xBB, 0xBF};
+/// BOM (Byte Order Mark) signatures for non-UTF-8 encodings
 constexpr uint8_t UTF16_LE_BOM[] = {0xFF, 0xFE};
 constexpr uint8_t UTF16_BE_BOM[] = {0xFE, 0xFF};
 constexpr uint8_t UTF32_LE_BOM[] = {0xFF, 0xFE, 0x00, 0x00};
@@ -63,14 +62,10 @@ bool isBOMPrefix(const uint8_t * prefix, size_t len)
     }
     if (len == 1)
     {
-        return prefix[0] == 0xEF || prefix[0] == 0xFF || prefix[0] == 0xFE || prefix[0] == 0x00;
+        return prefix[0] == 0xFF || prefix[0] == 0xFE || prefix[0] == 0x00;
     }
     if (len == 2)
     {
-        if (prefix[0] == 0xEF)
-        {
-            return prefix[1] == 0xBB;
-        }
         if (prefix[0] == 0xFF)
         {
             return prefix[1] == 0xFE;
@@ -87,10 +82,6 @@ bool isBOMPrefix(const uint8_t * prefix, size_t len)
     }
     if (len == 3)
     {
-        if (prefix[0] == 0xEF && prefix[1] == 0xBB)
-        {
-            return prefix[2] == 0xBF;
-        }
         if (prefix[0] == 0xFF && prefix[1] == 0xFE)
         {
             return prefix[2] == 0x00;
@@ -121,13 +112,6 @@ bool isDefinitiveBOM(const uint8_t * prefix, size_t len)
     if (len == 2)
     {
         if (prefix[0] == 0xFE && prefix[1] == 0xFF)
-        {
-            return true;
-        }
-    }
-    if (len == 3)
-    {
-        if (prefix[0] == 0xEF && prefix[1] == 0xBB && prefix[2] == 0xBF)
         {
             return true;
         }
@@ -206,24 +190,6 @@ void UTFConvertingReadBuffer::detectBOM()
     if (bytes_read >= 4 && memcmp(bom_buffer, UTF32_BE_BOM, 4) == 0)
     {
         encoding = Encoding::UTF32_BE;
-        return;
-    }
-
-    if (bytes_read >= 3 && memcmp(bom_buffer, UTF8_BOM, 3) == 0)
-    {
-        encoding = Encoding::UTF8;
-        if (bytes_read > 3)
-        {
-            if (!called_next)
-            {
-                impl->position() -= (bytes_read - 3);
-            }
-            else
-            {
-                memcpy(pending_bytes, bom_buffer + 3, bytes_read - 3);
-                pending_bytes_count = bytes_read - 3;
-            }
-        }
         return;
     }
 

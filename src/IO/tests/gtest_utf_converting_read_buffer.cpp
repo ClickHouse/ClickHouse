@@ -80,7 +80,7 @@ TEST(UTFConvertingReadBuffer, UTF8Passthrough)
     EXPECT_EQ(output, "Hello, world!");
     EXPECT_EQ(utf_in.getEncoding(), UTFConvertingReadBuffer::Encoding::UTF8);
 
-    // With UTF-8 BOM
+    // With UTF-8 BOM: passed through unchanged (UTF-8 BOM handling stays at the format layer)
     String input_bom = "\xEF\xBB\xBFHello, world!";
     auto in_bom = std::make_unique<ReadBufferFromString>(input_bom);
     UTFConvertingReadBuffer utf_in_bom(std::move(in_bom));
@@ -88,7 +88,7 @@ TEST(UTFConvertingReadBuffer, UTF8Passthrough)
     WriteBufferFromString out_bom(output_bom);
     copyData(utf_in_bom, out_bom);
     out_bom.finalize();
-    EXPECT_EQ(output_bom, "Hello, world!");
+    EXPECT_EQ(output_bom, input_bom);
     EXPECT_EQ(utf_in_bom.getEncoding(), UTFConvertingReadBuffer::Encoding::UTF8);
 }
 
