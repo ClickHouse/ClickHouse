@@ -11,6 +11,7 @@ m	prod
 1
 --- a failed tags write rejects the bad metric name ---
 0
+1
 0
 0
 --- a failed recent samples write rejects the bad value after the tags are committed ---
@@ -72,3 +73,5 @@ ok
 --- the same insert with a recent samples table ---
 4
 4
+--- part-count admission is checked once per insert ---
+[0,1,2]
