@@ -1085,7 +1085,10 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(
         }
         case ASTAlterCommand::RECOMPRESS_COLUMN:
         {
-            required_access.emplace_back(AccessType::ALTER_RECOMPRESS_COLUMN, database, table, column_name());
+            /// Checked for the whole table, not only for the target column, like `MATERIALIZE COLUMN`:
+            /// the mutation can fall back to rewriting the whole part (e.g. a compact part), which re-serializes
+            /// every column of the part with its current codec, so it is not confined to the target column.
+            required_access.emplace_back(AccessType::ALTER_RECOMPRESS_COLUMN, database, table);
             break;
         }
         case ASTAlterCommand::MODIFY_ORDER_BY:
