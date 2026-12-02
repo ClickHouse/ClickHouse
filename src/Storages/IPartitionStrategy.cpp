@@ -247,6 +247,16 @@ IPartitionStrategy::getPartitionExpressionActions(ASTPtr & expression_ast) const
     return result;
 }
 
+ColumnPtr IPartitionStrategy::computePartitionKey(
+    const Chunk & chunk, const PartitionExpressionActionsAndColumnName & partition_key_actions) const
+{
+    Block block_with_partition_by_expr = sample_block.cloneWithoutColumns();
+    block_with_partition_by_expr.setColumns(chunk.getColumns());
+    partition_key_actions.actions->execute(block_with_partition_by_expr);
+
+    return block_with_partition_by_expr.getByName(partition_key_actions.column_name).column;
+}
+
 std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType strategy,
                                                                  ASTPtr partition_by,
                                                                  const NamesAndTypesList & partition_columns,
@@ -306,18 +316,12 @@ WildcardPartitionStrategy::WildcardPartitionStrategy(KeyDescription partition_ke
     cacheDeterministicActions(cached_result, actions_with_column);
 }
 
-ColumnPtr WildcardPartitionStrategy::computePartitionKey(const Chunk & chunk) const
+IPartitionStrategy::PartitionExpressionActionsAndColumnName WildcardPartitionStrategy::getPartitionKeyActions() const
 {
-    auto actions_with_column = getCachedOrBuildActions(
+    return getCachedOrBuildActions(
         cached_result,
         *this,
         [&] { return buildToStringPartitionAST(partition_key_description.definition_ast); });
-
-    Block block_with_partition_by_expr = sample_block.cloneWithoutColumns();
-    block_with_partition_by_expr.setColumns(chunk.getColumns());
-    actions_with_column.actions->execute(block_with_partition_by_expr);
-
-    return block_with_partition_by_expr.getByName(actions_with_column.column_name).column;
 }
 
 std::string WildcardPartitionStrategy::getPathForRead(
@@ -383,7 +387,7 @@ std::string HiveStylePartitionStrategy::getPathForRead(const std::string & prefi
     ///  - `none`: the files carry no compression layer, so a suffix after the format extension is
     ///    not a compression spelling to accept but foreign data (`.parquet.crc` sidecars and the
     ///    like), and only the bare extensions match.
-    Strings alternatives = extensions;
+    VectorWithMemoryTracking<String> alternatives = extensions;
 
     std::string compression_hint = compression_method;
     boost::algorithm::to_lower(compression_hint);
@@ -446,18 +450,12 @@ std::string HiveStylePartitionStrategy::getPathForWrite(
     return path;
 }
 
-ColumnPtr HiveStylePartitionStrategy::computePartitionKey(const Chunk & chunk) const
+IPartitionStrategy::PartitionExpressionActionsAndColumnName HiveStylePartitionStrategy::getPartitionKeyActions() const
 {
-    auto actions_with_column = getCachedOrBuildActions(
+    return getCachedOrBuildActions(
         cached_result,
         *this,
         [&] { return buildHivePartitionAST(partition_key_description.definition_ast, getPartitionColumns()); });
-
-    Block block_with_partition_by_expr = sample_block.cloneWithoutColumns();
-    block_with_partition_by_expr.setColumns(chunk.getColumns());
-    actions_with_column.actions->execute(block_with_partition_by_expr);
-
-    return block_with_partition_by_expr.getByName(actions_with_column.column_name).column;
 }
 
 ColumnRawPtrs HiveStylePartitionStrategy::getFormatChunkColumns(const Chunk & chunk)
