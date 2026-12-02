@@ -666,8 +666,6 @@ void ExpressionActions::linearizeActions(
             ExpressionActions::Argument argument;
             argument.needed_later = !cur_info.parents.empty();
             arguments.emplace_back(argument);
-
-            //required_columns.push_back({node->result_name, node->result_type});
         }
 
         node_to_action_pos[node] = actions.size();
