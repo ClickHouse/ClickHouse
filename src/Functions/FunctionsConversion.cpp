@@ -5276,7 +5276,6 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
 
             if constexpr (std::is_same_v<ToDataType, DataTypeFixedString>)
             {
-                /// Through String, so that a text longer than N follows the FixedString overflow rule.
                 ret = [to_string, n = typeid_cast<const DataTypeFixedString &>(*to_type).getN(), requested_result_is_nullable](
                     ColumnsWithTypeAndName & arguments, const DataTypePtr &, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
                 {
