@@ -1035,6 +1035,45 @@ std::string Path::buildVMS() const
 
 std::string Path::transcode(const std::string& path)
 {
+#if defined(POCO_OS_FAMILY_WINDOWS)
+	/// For a library that takes a narrow path and gives it to the narrow functions of the C runtime
+	/// (OpenSSL looks up the certificates of a hashed directory with `_stat`), which read it in the
+	/// active code page, not as UTF-8. A name the code page cannot represent is replaced by its short
+	/// (8.3) form, which is ASCII where such names are enabled; failing both, the path stays UTF-8,
+	/// which OpenSSL still opens a file by (`BIO_new_file` tries UTF-8 first).
+	std::wstring widePath;
+	UnicodeConverter::toUTF16(path, widePath);
+
+	auto toCodePage = [](const std::wstring & wide, std::string & result) -> bool
+	{
+		if (wide.empty())
+			return false;
+		BOOL usedDefaultChar = 0;
+		const int length = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, &usedDefaultChar);
+		if (length <= 0 || usedDefaultChar)
+			return false;
+		result.assign(length, '\0');
+		return WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), static_cast<int>(wide.size()), result.data(), length, nullptr, &usedDefaultChar) == length
+			&& !usedDefaultChar;
+	};
+
+	std::string result;
+	if (toCodePage(widePath, result))
+		return result;
+
+	const DWORD shortLength = GetShortPathNameW(widePath.c_str(), nullptr, 0);
+	if (shortLength > 0)
+	{
+		std::wstring shortPath(shortLength, L'\0');
+		const DWORD written = GetShortPathNameW(widePath.c_str(), shortPath.data(), shortLength);
+		if (written > 0 && written < shortLength)
+		{
+			shortPath.resize(written);
+			if (toCodePage(shortPath, result))
+				return result;
+		}
+	}
+#endif
 	return path;
 }
 
