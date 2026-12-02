@@ -1814,7 +1814,7 @@ def test_commit_rejected(started_cluster):
 
     bad_updates = [
         ({"action": "no-such-action"}, "BadRequestException"),
-        ({"action": "add-schema", "schema": DEFAULT_SCHEMA}, "UnsupportedOperationException"),
+        ({"action": "add-spec", "spec": {"fields": []}}, "UnsupportedOperationException"),
         # Snapshot id 100 is taken.
         ({"action": "add-snapshot", "snapshot": fake_snapshot(100, 2)}, "BadRequestException"),
         # Optional snapshot fields keep their spec types.
@@ -2028,6 +2028,13 @@ def test_pyiceberg_append(started_cluster):
     table.transaction().set_properties(owner="alice").commit_transaction()
     assert catalog.load_table(f"{ns}.events").properties["owner"] == "alice"
 
+    # Add a column, then a row that has it. The four rows from before read the new column as null.
+    with table.update_schema() as update:
+        update.add_column("age", LongType())
+    table.append(pa.Table.from_pylist([{"id": 3, "name": "c", "age": 30}], schema=table.schema().as_arrow()))
+    ages = table.scan().to_arrow().sort_by("id").column("age").to_pylist()
+    assert ages == [None, None, None, None, 30]
+
 
 def test_pyiceberg_transaction_history(started_cluster):
     ns = f"pyiceberg_txn_{uuid.uuid4().hex[:8]}"
@@ -2156,6 +2163,72 @@ def test_clickhouse_expire_snapshots(started_cluster):
         assert [s["snapshot-id"] for s in metadata["snapshots"]] == [snapshots[2]["snapshot-id"]]
         assert metadata["current-snapshot-id"] == snapshots[2]["snapshot-id"]
         assert node.query(f"SELECT count() FROM {table}") == "3\n"
+    finally:
+        node.query("DROP DATABASE IF EXISTS rest_tables_db")
+
+
+def test_commit_schema_evolution(started_cluster):
+    ns = f"commit_schema_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+
+    def add_schema(schema):
+        return {"action": "add-schema", "schema": schema}
+
+    def set_current_schema(schema_id):
+        return {"action": "set-current-schema", "schema-id": schema_id}
+
+    # Returns (current-schema-id, ids of all schemas, last-column-id).
+    def schema_state():
+        metadata = load_table(ns, "events")["metadata"]
+        schema_ids = [schema["schema-id"] for schema in metadata["schemas"]]
+        return metadata["current-schema-id"], schema_ids, metadata["last-column-id"]
+
+    # The table starts with schema 0. It has columns `id` and `name`, with field ids 1 and 2.
+    old_schema = load_table(ns, "events")["metadata"]["schemas"][0]
+    assert schema_state() == (0, [0], 2)
+
+    # Add a column. The catalog assigns schema id 1 and ignores the id from the client.
+    age = {"id": 3, "name": "age", "required": False, "type": "int"}
+    new_schema = old_schema | {"schema-id": 7, "fields": old_schema["fields"] + [age]}
+    commit_table(ns, "events", [], [add_schema(new_schema), set_current_schema(-1)])
+    assert schema_state() == (1, [0, 1], 3)
+
+    # Send the old schema again. The table already has it, so `-1` has no schema to refer to.
+    response = commit_table(ns, "events", [], [add_schema(old_schema), set_current_schema(-1)], expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+
+    # Select the old schema by its id. The catalog does not add it again, and `last-column-id` does not decrease.
+    commit_table(ns, "events", [], [add_schema(old_schema), set_current_schema(0)])
+    assert schema_state() == (0, [0, 1], 3)
+
+    # Invalid updates.
+    schema_with_duplicate_field_id = old_schema | {"fields": old_schema["fields"] + [age | {"id": 1}]}
+    bad_updates = [
+        [set_current_schema(-1)],  # no schema added in this commit
+        [set_current_schema(5)],  # schema 5 does not exist
+        [add_schema(schema_with_duplicate_field_id)],
+    ]
+    for updates in bad_updates:
+        response = commit_table(ns, "events", [], updates, expected_code=400)
+        assert_error_shape(response, "BadRequestException")
+
+
+def test_clickhouse_add_column(started_cluster):
+    ns = f"chalter_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+    table = f"rest_tables_db.`{ns}.events`"
+    settings = {"allow_insert_into_iceberg": 1}
+
+    node.query(create_database_query())
+    try:
+        node.query(f"INSERT INTO {table} VALUES (1, 'a')", settings=settings)
+        node.query(f"ALTER TABLE {table} ADD COLUMN age Nullable(Int32)", settings=settings)
+        node.query(f"INSERT INTO {table} VALUES (2, 'b', 20)", settings=settings)
+
+        # The row from before the alter reads the new column as NULL.
+        assert node.query(f"SELECT id, name, age FROM {table} ORDER BY id") == "1\ta\t\\N\n2\tb\t20\n"
     finally:
         node.query("DROP DATABASE IF EXISTS rest_tables_db")
 
@@ -2324,8 +2397,8 @@ def test_stage_create_conflicts(started_cluster):
         response = commit_table(ns, "t", ASSERT_CREATE, updates, expected_code=400)
         assert_error_shape(response, "UnsupportedOperationException")
 
-    # The structural updates still apply only to a create.
-    response = commit_table(ns, "existing", [], create_updates[2:4], expected_code=400)
+    # The partition spec and sort order updates still apply only to a create.
+    response = commit_table(ns, "existing", [], create_updates[4:6], expected_code=400)
     assert_error_shape(response, "UnsupportedOperationException")
 
     # Access.

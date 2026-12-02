@@ -97,23 +97,6 @@ void collectAndValidateNestedFields(const Poco::Dynamic::Var & type, std::set<In
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown nested type '{}' in schema", kind);
 }
 
-/// Validates the schema of a new table and marks it as schema 0.
-/// Returns its field ids.
-std::set<Int64> prepareInitialSchema(Poco::JSON::Object::Ptr schema)
-{
-    if (!schema)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'schema' must be an object");
-    if (schema->optValue<String>(f_type, f_struct) != f_struct)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'schema' must be a struct type");
-    std::set<Int64> ids;
-    collectAndValidateNestedFields(Poco::Dynamic::Var(schema), ids);
-    schema->set(f_type, f_struct);
-    schema->set(f_schema_id, 0);
-    if (auto violation = IcebergSchemaProcessor::findSchemaViolation(*schema, /*is_table_schema=*/ true))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid 'schema': {}", *violation);
-    return ids;
-}
-
 void validateTransform(const String & transform)
 {
     /// TODO: Validate the transform works with the source column type.
@@ -218,6 +201,20 @@ Int64 getLastPartitionId(const Poco::JSON::Object & spec)
 
 }
 
+std::set<Int64> validateSchema(Poco::JSON::Object::Ptr schema)
+{
+    if (!schema)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'schema' must be an object");
+    if (schema->optValue<String>(f_type, f_struct) != f_struct)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'schema' must be a struct type");
+    std::set<Int64> ids;
+    collectAndValidateNestedFields(Poco::Dynamic::Var(schema), ids);
+    schema->set(f_type, f_struct);
+    if (auto violation = IcebergSchemaProcessor::findSchemaViolation(*schema, /*is_table_schema=*/ true))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid 'schema': {}", *violation);
+    return ids;
+}
+
 /// Builds the metadata of a new table from the create-table request.
 Poco::JSON::Object::Ptr buildInitialTableMetadata(
     const String & uuid,
@@ -235,7 +232,8 @@ Poco::JSON::Object::Ptr buildInitialTableMetadata(
         properties.erase(it);
     }
 
-    const auto field_ids = prepareInitialSchema(schema);
+    const auto field_ids = validateSchema(schema);
+    schema->set(f_schema_id, 0);
     prepareInitialPartitionSpec(partition_spec, field_ids);
     prepareInitialSortOrder(write_order, field_ids);
 

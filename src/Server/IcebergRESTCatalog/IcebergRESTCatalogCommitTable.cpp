@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <expected>
 #include <functional>
+#include <optional>
 #include <set>
 #include <unordered_map>
 
@@ -157,7 +158,29 @@ std::expected<void, String> checkTableRequirements(const Poco::JSON::Object & me
 namespace
 {
 
-using UpdateAction = std::function<void(Poco::JSON::Object & metadata, const Poco::JSON::Object & update)>;
+/// Applies updates of one commit to table metadata, in place.
+class TableUpdater
+{
+public:
+    explicit TableUpdater(Poco::JSON::Object & metadata_) : metadata(metadata_) {}
+
+    void apply(const Poco::JSON::Array & updates);
+
+private:
+    void addSnapshot(const Poco::JSON::Object & update);
+    void setSnapshotRef(const Poco::JSON::Object & update);
+    void removeSnapshotRef(const Poco::JSON::Object & update);
+    void removeSnapshots(const Poco::JSON::Object & update);
+    void setProperties(const Poco::JSON::Object & update);
+    void removeProperties(const Poco::JSON::Object & update);
+    void addSchema(const Poco::JSON::Object & update);
+    void setCurrentSchema(const Poco::JSON::Object & update);
+
+    Poco::JSON::Object & metadata;
+
+    /// Id of schema that this commit added last. `set-current-schema` with `schema-id: -1` refers to it.
+    std::optional<Int64> last_added_schema_id;
+};
 
 Poco::JSON::Object::Ptr findSnapshot(const Poco::JSON::Object & metadata, Int64 snapshot_id)
 {
@@ -168,6 +191,15 @@ Poco::JSON::Object::Ptr findSnapshot(const Poco::JSON::Object & metadata, Int64 
             return snapshot_object;
     }
     return nullptr;
+}
+
+/// Text of a schema without its id. Catalog assigns schema ids, so two schemas are equal when their content is equal.
+/// Parsed JSON objects keep members sorted, so equal content gives equal text.
+String getSchemaContent(const Poco::JSON::Object & schema)
+{
+    Poco::JSON::Object schema_without_id(schema);
+    schema_without_id.remove(f_schema_id);
+    return toJSONString(schema_without_id);
 }
 
 void validateSnapshot(const Poco::JSON::Object & snapshot)
@@ -188,7 +220,7 @@ void validateSnapshot(const Poco::JSON::Object & snapshot)
     }
 }
 
-void addSnapshot(Poco::JSON::Object & metadata, const Poco::JSON::Object & update)
+void TableUpdater::addSnapshot(const Poco::JSON::Object & update)
 {
     const auto new_snapshot = getObject(update, f_snapshot);
     validateSnapshot(*new_snapshot);
@@ -211,7 +243,7 @@ void addSnapshot(Poco::JSON::Object & metadata, const Poco::JSON::Object & updat
     metadata.set(f_last_sequence_number, new_sequence_number);
 }
 
-void setSnapshotRef(Poco::JSON::Object & metadata, const Poco::JSON::Object & update)
+void TableUpdater::setSnapshotRef(const Poco::JSON::Object & update)
 {
     /// Get ref to update.
     const auto ref_name = getString(update, f_ref_name);
@@ -255,7 +287,7 @@ void setSnapshotRef(Poco::JSON::Object & metadata, const Poco::JSON::Object & up
         metadata.set(f_current_snapshot_id, snapshot_id);
 }
 
-void removeSnapshotRef(Poco::JSON::Object & metadata, const Poco::JSON::Object & update)
+void TableUpdater::removeSnapshotRef(const Poco::JSON::Object & update)
 {
     const auto ref_name = getString(update, f_ref_name);
     getObject(metadata, f_refs)->remove(ref_name);
@@ -263,7 +295,7 @@ void removeSnapshotRef(Poco::JSON::Object & metadata, const Poco::JSON::Object &
         metadata.set(f_current_snapshot_id, -1);
 }
 
-void removeSnapshots(Poco::JSON::Object & metadata, const Poco::JSON::Object & update)
+void TableUpdater::removeSnapshots(const Poco::JSON::Object & update)
 {
     /// Parse snapshots to remove.
     SetWithMemoryTracking<Int64> ids_to_remove;
@@ -319,7 +351,7 @@ void removeSnapshots(Poco::JSON::Object & metadata, const Poco::JSON::Object & u
     /// TODO: remove statistics files of removed snapshots, once `set-statistics` is supported.
 }
 
-void setProperties(Poco::JSON::Object & metadata, const Poco::JSON::Object & update)
+void TableUpdater::setProperties(const Poco::JSON::Object & update)
 {
     const auto updates = getObject(update, f_updates);
     auto properties = getObject(metadata, f_properties);
@@ -327,7 +359,7 @@ void setProperties(Poco::JSON::Object & metadata, const Poco::JSON::Object & upd
         properties->set(key, value.convert<String>());
 }
 
-void removeProperties(Poco::JSON::Object & metadata, const Poco::JSON::Object & update)
+void TableUpdater::removeProperties(const Poco::JSON::Object & update)
 {
     const auto removals = getArray(update, f_removals);
     auto properties = getObject(metadata, f_properties);
@@ -335,21 +367,81 @@ void removeProperties(Poco::JSON::Object & metadata, const Poco::JSON::Object & 
         properties->remove(key.convert<String>());
 }
 
-const std::unordered_map<String, UpdateAction> UPDATE_ACTIONS = {
-    {f_add_snapshot, addSnapshot},
-    {f_set_snapshot_ref, setSnapshotRef},
-    {f_remove_snapshot_ref, removeSnapshotRef},
-    {f_remove_snapshots, removeSnapshots},
-    {f_set_properties, setProperties},
-    {f_remove_properties, removeProperties},
-};
+void TableUpdater::addSchema(const Poco::JSON::Object & update)
+{
+    /// TODO: check new schema is a legal evolution of current schema.
+    /// For example, reject a change from `string` to `int`, a field id reused with another type, or a new required column.
+    /// TODO: check every source column of default partition spec and default sort order stays in schema.
+    /// ClickHouse checks this on client side in `findFieldWithoutSourceColumn`.
+
+    /// Validate new schema.
+    auto new_schema = getObject(update, f_schema);
+    const auto field_ids = validateSchema(new_schema);
+    const auto new_schema_content = getSchemaContent(*new_schema);
+
+    /// Look for a schema with same content, and for highest schema id.
+    auto schemas = getArray(metadata, f_schemas);
+    std::optional<Int64> equal_schema_id;
+    Int64 max_schema_id = -1;
+    for (const auto & schema : *schemas)
+    {
+        const auto & existing_schema = schema.extract<Poco::JSON::Object::Ptr>();
+        const auto existing_id = getInteger(*existing_schema, f_schema_id);
+        max_schema_id = std::max(max_schema_id, existing_id);
+        if (getSchemaContent(*existing_schema) == new_schema_content)
+            equal_schema_id = existing_id;
+    }
+
+    /// Table already has this schema, so there is nothing to add.
+    if (equal_schema_id)
+    {
+        /// If schema is from before this commit, a later `set-current-schema` with `-1` has no schema to refer to.
+        /// Iceberg Java does this too. A client selects an old schema by its id.
+        if (equal_schema_id != last_added_schema_id)
+            last_added_schema_id.reset();
+        return;
+    }
+
+    /// Add schema with next free id.
+    const Int64 new_schema_id = max_schema_id + 1;
+    new_schema->set(f_schema_id, new_schema_id);
+    schemas->add(new_schema);
+    last_added_schema_id = new_schema_id;
+
+    /// Field ids of dropped columns are never reused, so `last-column-id` never decreases.
+    const Int64 highest_field_id = field_ids.empty() ? 0 : *field_ids.rbegin();
+    metadata.set(f_last_column_id, std::max(getInteger(metadata, f_last_column_id), highest_field_id));
+}
+
+void TableUpdater::setCurrentSchema(const Poco::JSON::Object & update)
+{
+    /// `-1` means schema added earlier in this commit.
+    auto schema_id = getInteger(update, f_schema_id);
+    if (schema_id == -1)
+    {
+        if (!last_added_schema_id)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot set current schema to last added schema: commit adds no schema");
+        schema_id = *last_added_schema_id;
+    }
+
+    /// Check schema exists.
+    bool exists = false;
+    for (const auto & schema : *getArray(metadata, f_schemas))
+    {
+        if (getInteger(*schema.extract<Poco::JSON::Object::Ptr>(), f_schema_id) == schema_id)
+            exists = true;
+    }
+    if (!exists)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot set current schema: schema {} does not exist", schema_id);
+
+    metadata.set(f_current_schema_id, schema_id);
+}
 
 /// TODO: Support more updates.
 const std::set<String> UNSUPPORTED_UPDATE_ACTIONS = {
-    f_assign_uuid, f_upgrade_format_version, f_add_schema, f_set_current_schema, f_add_spec, f_set_default_spec,
-    f_add_sort_order, f_set_default_sort_order, f_set_location, f_set_statistics, f_remove_statistics,
-    f_set_partition_statistics, f_remove_partition_statistics, f_remove_partition_specs, f_remove_schemas,
-    f_add_encryption_key, f_remove_encryption_key,
+    f_assign_uuid, f_upgrade_format_version, f_add_spec, f_set_default_spec, f_add_sort_order, f_set_default_sort_order,
+    f_set_location, f_set_statistics, f_remove_statistics, f_set_partition_statistics, f_remove_partition_statistics,
+    f_remove_partition_specs, f_remove_schemas, f_add_encryption_key, f_remove_encryption_key,
 };
 
 /// Record the new current snapshot in snapshot-log.
@@ -396,24 +488,33 @@ Poco::JSON::Object::Ptr getUpdateObject(const Poco::Dynamic::Var & update)
     return update.extract<Poco::JSON::Object::Ptr>();
 }
 
-void applyUpdates(Poco::JSON::Object & metadata, const Poco::JSON::Array & updates)
+void TableUpdater::apply(const Poco::JSON::Array & updates)
 {
     for (const auto & update : updates)
     {
         const auto update_object = getUpdateObject(update);
-
-        /// Validate action is supported.
         const auto action = getString(*update_object, f_action);
-        const auto it = UPDATE_ACTIONS.find(action);
-        if (it == UPDATE_ACTIONS.end())
-        {
-            if (UNSUPPORTED_UPDATE_ACTIONS.contains(action))
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Update '{}' is not supported", action);
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown update action '{}'", action);
-        }
 
-        /// Apply update.
-        it->second(metadata, *update_object);
+        if (action == f_add_snapshot)
+            addSnapshot(*update_object);
+        else if (action == f_set_snapshot_ref)
+            setSnapshotRef(*update_object);
+        else if (action == f_remove_snapshot_ref)
+            removeSnapshotRef(*update_object);
+        else if (action == f_remove_snapshots)
+            removeSnapshots(*update_object);
+        else if (action == f_set_properties)
+            setProperties(*update_object);
+        else if (action == f_remove_properties)
+            removeProperties(*update_object);
+        else if (action == f_add_schema)
+            addSchema(*update_object);
+        else if (action == f_set_current_schema)
+            setCurrentSchema(*update_object);
+        else if (UNSUPPORTED_UPDATE_ACTIONS.contains(action))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Update '{}' is not supported", action);
+        else
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown update action '{}'", action);
     }
 }
 
@@ -442,7 +543,7 @@ void applyTableUpdatesToJSON(Poco::JSON::Object & metadata, const Poco::JSON::Ar
     /// The commit time. Never earlier than the previous commit, because clocks differ between catalog servers.
     metadata.set(f_last_updated_ms, std::max(nowMs(), previous_last_updated_ms + 1));
 
-    applyUpdates(metadata, updates);
+    TableUpdater(metadata).apply(updates);
 
     appendSnapshotLog(metadata, previous_current_snapshot_id);
     appendMetadataLog(metadata, current_metadata_location, previous_last_updated_ms);
@@ -502,7 +603,7 @@ Poco::JSON::Object::Ptr buildMetadataFromStagedCreateCommit(const Poco::JSON::Ar
 
     /// Partition field ids start at 1000 again, as in the staged response. So the client and the catalog agree on them.
     auto metadata = buildInitialTableMetadata(uuid, location, schema, partition_spec, write_order, /*properties*/ {});
-    applyUpdates(*metadata, other_updates);
+    TableUpdater(*metadata).apply(other_updates);
     /// The commit may also write data and move `main` to a new snapshot. Record that in `snapshot-log`.
     /// Before the commit, the table had no snapshot, so the previous snapshot id is `-1`.
     appendSnapshotLog(*metadata, -1);
