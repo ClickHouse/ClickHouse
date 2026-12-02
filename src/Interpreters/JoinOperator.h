@@ -169,6 +169,9 @@ struct JoinSettings
     /// `GraceHashJoin` declines, a merge algorithm, a CROSS join - they are hard caps on both sides.
     [[nodiscard]] bool spillBehaviorDiffersFromLegacy(const JoinOperator & join_operator) const;
 
+    /// Whether the first entry of `join_algorithms` other than `direct` is a full sorting merge algorithm that runs `join_operator`.
+    [[nodiscard]] bool runsFullSortingMerge(const JoinOperator & join_operator) const;
+
     /// Returns the effective threshold for converting a hash join into a grace hash join (spilling to disk),
     /// combining the absolute `max_bytes_before_external_join` and the ratio `max_bytes_ratio_before_external_join`
     /// (the smaller of the two applies). Returns 0 if neither is set, meaning no automatic spilling.

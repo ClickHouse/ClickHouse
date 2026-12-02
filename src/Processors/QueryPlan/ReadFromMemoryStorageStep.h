@@ -71,6 +71,8 @@ public:
     /// or std::nullopt if the cache cannot be used for it. See `updateQueryConditionCache`.
     [[nodiscard]] std::optional<UInt64> getFilterConditionHashForQueryConditionCache() const;
 
+    [[nodiscard]] bool sourceFilterKeepsAllRows() const;
+
     /// Lazy materialization (see `optimizeLazyMaterialization2`).
     [[nodiscard]] bool canUseLazyMaterialization() const;
     /// Removes the columns that are not in `required_names` and are not needed by the in-source filters

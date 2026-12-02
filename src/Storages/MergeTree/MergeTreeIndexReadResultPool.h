@@ -10,6 +10,7 @@
 #include <Storages/MergeTree/KeyCondition.h>
 
 #include <functional>
+#include <mutex>
 #include <roaring/roaring.hh>
 
 namespace DB
@@ -19,6 +20,27 @@ class IMergeTreeDataPart;
 using DataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 
 struct SkipIndexReadInput;
+
+/// Primary key pruning of a part by JOIN runtime filters that were not complete when its index read result was built
+/// (`full_sorting_merge` reads both sides at once). Decided at the first check of a granule after they complete.
+class DeferredRuntimeFilterPruning
+{
+public:
+    using IsReady = std::function<bool()>;
+    /// The selected granules of the part, or an empty vector if nothing is pruned. Called once, after `IsReady` is true.
+    using Compute = std::function<std::vector<bool>()>;
+
+    DeferredRuntimeFilterPruning(IsReady is_ready_, Compute compute_);
+
+    [[nodiscard]] bool isGranulePruned(size_t mark) const;
+
+private:
+    const IsReady is_ready;
+    const Compute compute;
+    mutable std::mutex mutex;
+    mutable std::atomic_bool resolved = false;
+    mutable std::vector<bool> granules_selected;
+};
 
 struct SkipIndexReadResult
 {
@@ -40,6 +62,9 @@ struct SkipIndexReadResult
     bool may_skip_granules_besides_top_k_primary_key = true;
     /// Pre-computed index granules for indexes created for the whole part.
     IndexGranulesMap index_granules;
+
+    /// Set if the JOIN runtime filters were not complete when the result was built.
+    std::shared_ptr<const DeferredRuntimeFilterPruning> deferred_runtime_filter_pruning;
 };
 
 using SkipIndexReadResultPtr = std::shared_ptr<SkipIndexReadResult>;
@@ -88,6 +113,9 @@ public:
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
 
+    /// Also prunes by the primary key with filters not complete when the result of a part is built, see `DeferredRuntimeFilterPruning`.
+    void setDeferredRuntimeFilterPruning(DeferredRuntimeFilterPruning::IsReady is_ready);
+
     void cancel() noexcept { is_cancelled = true; }
 
 private:
@@ -109,6 +137,7 @@ private:
     ExpressionActionsPtr global_row_index_key_expression;
     MergeTreeIndices dynamic_skip_indexes;
     DynamicSkipIndexFilter dynamic_skip_index_filter;
+    DeferredRuntimeFilterPruning::IsReady deferred_runtime_filter_readiness;
 
     std::optional<size_t> top_k_primary_key_column_position;
     TopKThresholdTrackerPtr top_k_threshold_tracker;

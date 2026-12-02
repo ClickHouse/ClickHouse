@@ -624,4 +624,6 @@ const ActionsDAG::Node * buildRuntimeRangePredicate(
     ActionsDAG & dag,
     const ContextPtr & context);
 
+bool areRuntimeFiltersReady(const IRuntimeFilterLookup & lookup, const RuntimeFilterIndexAnalysisDescriptors & descriptors);
+
 }
