@@ -5258,7 +5258,7 @@ bool expressionsReadSameColumns(const QueryTreeNodePtr & lhs, const QueryTreeNod
   */
 const QueryTreeNodePtr * tryGetOriginalOfNullableGroupByKey(
     const QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
 {
     /// A constant key is not restored: a constant has a value of its own type, whichever it is.
     auto node_type = node->getNodeType();
@@ -5281,7 +5281,7 @@ const QueryTreeNodePtr * tryGetOriginalOfNullableGroupByKey(
 /// Whether there is a GROUP BY key converted to Nullable inside the given expression.
 bool hasNullableGroupByKeys(
     const QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
 {
     /// A node can be used in several places of the expression.
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
@@ -5418,7 +5418,7 @@ void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & 
 
 bool restoreNullableGroupByKeysImpl(
     QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
     const ContextPtr & context,
     RestoreNullableGroupByKeysState & state);
 
@@ -5428,7 +5428,7 @@ bool restoreNullableGroupByKeysImpl(
   */
 bool restoreNullableGroupByKeys(
     QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
     const ContextPtr & context,
     RestoreNullableGroupByKeysState & state)
 {
@@ -5455,7 +5455,7 @@ bool restoreNullableGroupByKeys(
 
 bool restoreNullableGroupByKeysImpl(
     QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
     const ContextPtr & context,
     RestoreNullableGroupByKeysState & state)
 {
