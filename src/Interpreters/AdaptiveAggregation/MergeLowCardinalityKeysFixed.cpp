@@ -1,0 +1,8 @@
+#include <Interpreters/AdaptiveAggregation/MergeImpl.h>
+
+namespace DB
+{
+
+APPLY_FOR_AGGREGATOR_VARIANT_GROUP_NULLABLE_KEYS_FIXED_LOW_CARDINALITY(ADAPTIVE_MERGE_INSTANTIATE)
+
+}
