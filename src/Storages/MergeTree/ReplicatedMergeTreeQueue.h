@@ -173,7 +173,7 @@ private:
         String latest_fail_error_code_name;
 
         /// The number of rows affected by each command of the mutation in the parts mutated by this replica so far
-        /// (only `DELETE` and `UPDATE` commands are counted). Tracked in memory only: zero for the parts mutated before
+        /// (only delete and update commands are counted). Tracked in memory only: zero for the parts mutated before
         /// the queue state was loaded (e.g. before a server restart) and for the parts fetched from other replicas.
         VectorWithMemoryTracking<UInt64> affected_rows_by_command;
     };
@@ -497,7 +497,7 @@ public:
     MutationCommands getMutationCommands(const MergeTreeData::DataPartPtr & part, Int64 desired_mutation_version,
                                          Strings & mutation_ids) const;
 
-    /// Adds the number of rows affected by each `DELETE` and `UPDATE` command of mutations while mutating a part by this replica.
+    /// Adds the number of rows affected by each delete and update command of mutations while mutating a part by this replica.
     void addAffectedRowsToMutations(const AffectedRowsByMutationCommandsMap & affected_rows);
 
     struct MutationsSnapshot : public MergeTreeData::MutationsSnapshotBase

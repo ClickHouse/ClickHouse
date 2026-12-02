@@ -226,9 +226,10 @@ ASTPtr prepareQueryAffectedAST(const std::vector<MutationCommand> & commands, co
 namespace
 {
 
-/// Returns `sumMap([multiIf(NOT isZeroOrNull(condition_1), 1, NOT isZeroOrNull(condition_2), 2, ..., 0)], [_row_exists])`.
-/// It maps the 1-based index of a `DELETE` command to the number of rows it deletes. A row belongs to the first command that
-/// deletes it, as in `MutationsInterpreter`, and a row already deleted by a lightweight delete adds 0.
+/// Builds the expression that counts the rows deleted by each command: a map from the 1-based index of a command to the
+/// number of rows it deletes. A row is counted for the first command that deletes it, and a row already deleted by a
+/// lightweight delete is not counted. The expression is
+/// sumMap([multiIf(NOT isZeroOrNull(condition_1), 1, NOT isZeroOrNull(condition_2), 2, ..., 0)], [_row_exists])
 ASTPtr makeDeletedRowsByCommandsExpression(const std::vector<MutationCommand> & commands, const StoragePtr & storage, ContextPtr context)
 {
     /// A condition equal to an earlier one deletes no row first, so it gets no branch, and its count stays 0. Otherwise many
@@ -260,8 +261,8 @@ enum class QueryAffectedResult : uint8_t
     DeletedRowsByCommands,
 };
 
-/// Builds `SELECT count() FROM storage WHERE predicate1 OR predicate2 OR ...`. For `DeletedRowsByCommands` the query selects
-/// the expression of `makeDeletedRowsByCommandsExpression` instead of `count()`.
+/// Builds the query that reads the rows of the storage matched by any of the commands. It selects their number,
+/// or the rows deleted by each command if asked for.
 QueryTreeNodePtr prepareQueryAffectedQueryTree(
     const std::vector<MutationCommand> & commands,
     const StoragePtr & storage,
@@ -290,8 +291,8 @@ QueryTreeNodePtr prepareQueryAffectedQueryTree(
     return query_tree;
 }
 
-/// Executes a query built by `prepareQueryAffectedQueryTree` and returns its block of one row, or an empty block if the query
-/// returns no rows.
+/// Executes the query for the rows affected by the commands and returns its block of one row, or an empty block if the
+/// query returns no rows.
 Block executeQueryAffected(
     const QueryTreeNodePtr & select_query_tree,
     ContextPtr context,
@@ -487,9 +488,9 @@ IsStorageTouched isStorageTouchedByMutations(
     return result;
 }
 
-/// Returns the number of rows deleted by each `DELETE` command of a part of `rows_count` existing rows that the commands delete
-/// entirely, if it is known without reading the part: for one command, or when the conditions up to the first true one are
-/// literals. Returns `std::nullopt` otherwise. The conditions are not evaluated.
+/// Counts the rows deleted by each command without reading the part, for a part whose existing rows are all
+/// deleted. This is possible for one command, or when the conditions up to the first true one are literals. Returns nothing
+/// otherwise. The conditions are not evaluated.
 static std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsWithoutReadingPart(UInt64 rows_count, const std::vector<MutationCommand> & commands)
 {
     chassert(std::ranges::all_of(commands, [](const auto & command) { return command.type == MutationCommand::DELETE; }), "Only DELETE commands can be counted");
@@ -514,10 +515,8 @@ static std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsWithou
         if (!literal)
             return std::nullopt;
 
-        /// These are the types a literal condition of `DELETE` can have: an integer literal is `UInt64` (`Int64` if negative),
-        /// `true` and `false` are `Bool`, `NULL` is `Null`, and a fractional literal, `nan`, `inf` or an integer out of the 64-bit range is
-        /// `Float64`. A row is deleted where `isZeroOrNull` of the condition is 0, so `NULL` deletes no row and `nan` deletes all rows.
-        /// Any other type is not a valid condition, and the mutation fails before it gets here.
+        /// A literal condition is an integer, a boolean, NULL or a floating-point number: with any other type the mutation fails
+        /// before it gets here. A row is deleted unless the condition is zero or NULL, so NULL deletes no rows and NaN deletes all.
         const Field & value = literal->value;
         switch (value.getType())
         {
@@ -535,8 +534,8 @@ static std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsWithou
     return deleted_rows_by_command;
 }
 
-/// Returns the number of rows of the part deleted by each `DELETE` command, read with one more query. A row already deleted
-/// by a lightweight delete is not counted.
+/// Counts the rows deleted by each command by reading the part with one more query. Rows already deleted by a lightweight
+/// delete are not counted. Returns nothing if the rows cannot be counted.
 static std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsByReadingPart(
     MergeTreeData::DataPartPtr source_part,
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
@@ -607,7 +606,7 @@ std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsOfFullyDelete
     ContextPtr context,
     const std::function<void(const Progress & value)> & check_operation_is_not_cancelled)
 {
-    /// With a lightweight delete, `rows_count` includes the rows that are already deleted, so the part has to be read.
+    /// With a lightweight delete, the row count of the part includes the rows that are already deleted, so the part has to be read.
     const bool has_lightweight_delete = source_part->hasLightweightDelete() || alter_conversions.hasLightweightDelete();
     if (!has_lightweight_delete)
     {
@@ -1458,7 +1457,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                 ? nullptr
                 : getPartitionAndPredicateExpressionForMutationCommand(alter.get(), command.partition_ids);
 
-            /// The stage has no other `UPDATE` commands: a stage with updated columns is followed by a new stage.
+            /// The stage has no other update commands: a stage with updated columns is followed by a new stage.
             if (!settings.return_mutated_rows && command.command_identifier)
                 stages.back().affected_rows_counting.addUpdateCommand(*command.command_identifier, base_condition->clone());
 
@@ -2226,7 +2225,7 @@ void MutationsInterpreter::addStageIfNeeded(std::optional<UInt64> mutation_versi
 namespace
 {
 
-/// The index of a command in a stage needs values from 0 to `num_commands`, use the smallest type that fits.
+/// The index of a command in a stage needs values from 0 to the number of commands, use the smallest type that fits.
 DataTypePtr getCommandIndexType(size_t num_commands)
 {
     if (num_commands <= std::numeric_limits<UInt8>::max())
@@ -2351,7 +2350,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         for (const auto & kv : stage.column_to_updated)
             all_asts->children.push_back(kv.second);
 
-        /// The condition for the rows counted as updated by the `UPDATE` command of the stage.
+        /// The condition for the rows counted as updated by the update command of the stage.
         const ASTPtr counted_update_condition = getCountedUpdateCondition(stage);
 
         /// Add it, so that resolving the expression list keeps the columns it uses among the source columns.
@@ -2469,8 +2468,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             if (affected_rows_counting.needToCountDeletedRows())
             {
                 /// Keep the rows with `deleting_command_index = 0`. The index is 1-based to reserve 0 for the kept rows:
-                /// the filter is a comparison with a constant, and `CountAffectedRowsTransform` counts all rows
-                /// into `rows_by_command_index[index]` without a branch.
+                /// the filter is a comparison with a constant, and the rows are counted into an array by the index
+                /// without a branch.
                 const auto command_index_type = getCommandIndexType(affected_rows_counting.command_identifiers.size());
                 const auto zero = makeCommandIndexNode(0, command_index_type);
                 const auto & expression_nodes = expression->getChildren();
@@ -2581,8 +2580,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
             /// Reuse the resolved expressions whose sets were collected above. Resolving the ASTs
             /// again produces unaliased subqueries with different set keys, registering and building
-            /// a second copy of each set. The update expressions follow the filters in `expression`,
-            /// and the condition of the counted `UPDATE` command, if any, follows them as the last child.
+            /// a second copy of each set. The update expressions follow the filters in the expression list,
+            /// and the condition of the counted update command, if any, follows them as the last child.
             const auto & expression_nodes = expression->getChildren();
             auto updates_begin = expression_nodes.begin() + num_filters;
             auto update_tree = std::make_shared<ListNode>(QueryTreeNodes(
@@ -2594,12 +2593,12 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             auto [update_expression_nodes, update_correlated_subtrees] = update_visitor.visit(update_actions->dag, update_tree);
             update_correlated_subtrees.assertEmpty("in mutation update");
 
-            /// Retrieve the pointer to the node that contains the index of the `UPDATE` command for the rows it updates.
+            /// Retrieve the pointer to the node that contains the index of the update command for the rows it updates.
             const ActionsDAG::Node * updating_command_index_dag_node = nullptr;
             if (counted_update_condition)
             {
                 /// To count the updated rows, calculate `updating_command_index = if(condition, index, 0)`,
-                /// where `index` is the 1-based index of the `UPDATE` command in `command_identifiers`.
+                /// where `index` is the 1-based index of the update command among the counted commands.
                 /// The index is a constant of the same type as `deleting_command_index`, see the comment there.
                 const size_t num_commands = stage.affected_rows_counting.command_identifiers.size();
                 const auto command_index_type = getCommandIndexType(num_commands);

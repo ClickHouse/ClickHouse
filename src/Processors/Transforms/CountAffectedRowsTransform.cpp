@@ -47,7 +47,7 @@ CountAffectedRowsTransform::CountAffectedRowsTransform(
     , rows_by_command_index(counter_->get().size())  /// slot 0 is for the rows not affected by any command
     , counter(std::move(counter_))
 {
-    /// The type of the index depends on the number of commands, see `getCommandIndexType` in `MutationsInterpreter`.
+    /// The type of the index depends on the number of commands.
     const auto & type = header_->getByPosition(command_index_column_position).type;
     switch (type->getTypeId())
     {

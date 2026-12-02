@@ -395,7 +395,7 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
         }
         else
         {
-            /// The combined command keeps the `command_identifier` of the first command, so the rows affected by all
+            /// The combined command keeps the identifier of the first command, so the rows affected by all
             /// the coalesced commands are counted for the first one, and zero for the others.
             auto combined = commands[i];
             auto alter = combined.mutateAst();
@@ -3103,7 +3103,7 @@ struct MutationContext
     Block updated_header;
 
     std::unique_ptr<MutationsInterpreter> interpreter;
-    /// The rows deleted by each command, if the part is replaced by an empty one without `interpreter`.
+    /// The rows deleted by each command, if the part is replaced by an empty one without the interpreter.
     AffectedRowsByMutationCommandsMap affected_rows_of_empty_part;
     UInt64 watch_prev_elapsed = 0;
     std::unique_ptr<MergeStageProgress> stage_progress;

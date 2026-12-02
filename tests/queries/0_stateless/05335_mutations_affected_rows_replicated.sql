@@ -11,7 +11,7 @@
 -- `system.mutations` returns the rows of a table in the order of the mutations and of the commands in a mutation,
 -- so the queries need no `ORDER BY`.
 
--- 1. `DELETE`, both replicas mutate the part
+-- 1. A delete, both replicas mutate the part
 SELECT '-- delete';
 DROP TABLE IF EXISTS t_delete_r1 SYNC;
 DROP TABLE IF EXISTS t_delete_r2 SYNC;
@@ -25,7 +25,7 @@ SELECT 'r2', affected_rows FROM system.mutations WHERE database = currentDatabas
 DROP TABLE t_delete_r1 SYNC;
 DROP TABLE t_delete_r2 SYNC;
 
--- 2. `UPDATE`, both replicas mutate the part
+-- 2. An update, both replicas mutate the part
 SELECT '-- update';
 DROP TABLE IF EXISTS t_update_r1 SYNC;
 DROP TABLE IF EXISTS t_update_r2 SYNC;
@@ -39,7 +39,7 @@ SELECT 'r2', affected_rows FROM system.mutations WHERE database = currentDatabas
 DROP TABLE t_update_r1 SYNC;
 DROP TABLE t_update_r2 SYNC;
 
--- 3. `DELETE` and then `UPDATE` in one mutation, the update counts only the rows that are not deleted
+-- 3. A delete and then an update in one mutation, the update counts only the rows that are not deleted
 SELECT '-- delete then update';
 DROP TABLE IF EXISTS t_delete_update_r1 SYNC;
 DROP TABLE IF EXISTS t_delete_update_r2 SYNC;

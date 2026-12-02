@@ -26,7 +26,7 @@ private:
 
 using AffectedRowsCounterPtr = std::shared_ptr<AffectedRowsCounter>;
 
-/// Adds the rows of each chunk to `AffectedRowsCounter` by the value of the command index column.
+/// Adds the rows of each chunk to the counter by the value of the command index column.
 /// It does not change the chunks.
 class CountAffectedRowsTransform : public ISimpleTransform
 {

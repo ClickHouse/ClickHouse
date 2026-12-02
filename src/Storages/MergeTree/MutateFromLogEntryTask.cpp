@@ -376,7 +376,7 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
         throw;
     }
 
-    /// Register the number of affected rows by each `DELETE` and `UPDATE` command.
+    /// Register the number of affected rows by each delete and update command.
     storage.queue.addAffectedRowsToMutations(affected_rows);
 
     if (zero_copy_lock)

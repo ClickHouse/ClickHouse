@@ -134,7 +134,7 @@ struct MutationCommand
     bool read_for_patch = false;
 
     /// The mutation command this command is copied from, set only to count the rows it affects (see `affected_rows` in `system.mutations`).
-    /// `mutation_version` is not used for this: `MutationsInterpreter` starts a new stage for each `mutation_version`,
+    /// `mutation_version` is not used for this: a new stage is started for each version,
     /// so setting it would change how the mutations applied to a part together are executed.
     std::optional<MutationCommandIdentifier> command_identifier = {};
 
@@ -218,14 +218,14 @@ public:
 
 using MutationCommandsConstPtr = std::shared_ptr<MutationCommands>;
 
-/// The number of rows affected by each command in a mutated part: the key is `MutationCommandIdentifier::mutation_number`,
-/// and the value is indexed by `MutationCommandIdentifier::command_index`.
+/// The number of rows affected by each command in a mutated part: the key is the number of the mutation,
+/// and the value is indexed by the index of the command in it.
 using AffectedRowsByMutationCommandsMap = UnorderedMapWithMemoryTracking<UInt64, VectorWithMemoryTracking<UInt64>>;
 
-/// Adds `rows` to the rows affected by the command.
+/// Adds the given number to the rows affected by the command.
 void addAffectedRows(AffectedRowsByMutationCommandsMap & affected_rows, const MutationCommandIdentifier & command_identifier, UInt64 rows);
 
-/// Adds the rows affected by each command of the mutation `mutation_name` in a part to the totals of the mutation.
+/// Adds the rows affected by each command of the mutation in a part to the totals of the mutation.
 /// The part is already committed, so nothing is thrown: if the part has more commands than the mutation, a warning is logged.
 void addAffectedRowsToMutation(
     VectorWithMemoryTracking<UInt64> & total_rows_by_command,

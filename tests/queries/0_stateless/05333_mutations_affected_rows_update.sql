@@ -2,10 +2,10 @@
 -- Tag no-shared-merge-tree: the affected rows are counted only for `MergeTree` and `ReplicatedMergeTree`.
 
 -- Tests for `affected_rows` in `system.mutations` for `ALTER TABLE ... UPDATE` on `MergeTree`.
--- The affected rows of an `UPDATE` command are the rows that match its condition, even if the new value equals the old one.
--- Unlike `DELETE`, a row can be counted by several `UPDATE` commands.
+-- The affected rows of an update command are the rows that match its condition, even if the new value equals the old one.
+-- Unlike a delete, a row can be counted by several update commands.
 -- To apply several mutations together, all of them are queued with `SYSTEM STOP MERGES`, and then
--- a no-op mutation `UPDATE v = v WHERE 0` waits for them (it reports 0). It is an `UPDATE` and not a `DELETE`,
+-- a no-op mutation `UPDATE v = v WHERE 0` waits for them (it reports 0). It is an update and not a delete,
 -- so that the mutations are applied without rewriting all columns, as without it.
 -- The last query of the file checks for each case that applies mutations together in `system.part_log` that the part was never mutated to a version
 -- before the one of the last queued mutation, which is the last but one in `system.mutations` (`mutations batched together`).

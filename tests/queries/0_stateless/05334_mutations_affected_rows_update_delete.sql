@@ -2,18 +2,18 @@
 -- Tag no-shared-merge-tree: the affected rows are counted only for `MergeTree` and `ReplicatedMergeTree`.
 
 -- Tests for `affected_rows` in `system.mutations` for `ALTER TABLE ... UPDATE` and `DELETE` applied together on `MergeTree`.
--- The commands are applied in order: an `UPDATE` counts only the rows that are not deleted by the previous commands,
--- and a `DELETE` sees the values written by the previous commands. The counts must not depend on whether
+-- The commands are applied in order: an update counts only the rows that are not deleted by the previous commands,
+-- and a delete sees the values written by the previous commands. The counts must not depend on whether
 -- mutations are applied to a part together or one by one.
 -- To apply several mutations together, all of them are queued with `SYSTEM STOP MERGES`, and then
 -- a no-op mutation `DELETE WHERE 0` waits for them (it reports 0).
 -- The last query of the file checks for each such case in `system.part_log` that the part was never mutated to a version before the one of the last
 -- queued mutation, which is the last but one in `system.mutations` (`mutations batched together`).
--- A lightweight `DELETE` is executed as the mutation `UPDATE _row_exists = 0`, so it reports its affected rows too.
+-- A lightweight delete is executed as the mutation `UPDATE _row_exists = 0`, so it reports its affected rows too.
 -- `system.mutations` returns the rows of a table in the order of the mutations and of the commands in a mutation,
 -- so the queries need no `ORDER BY`.
 
--- 1. `DELETE` and then `UPDATE` in one mutation, the update counts only the rows that are not deleted
+-- 1. A delete and then an update in one mutation, the update counts only the rows that are not deleted
 SELECT '-- delete then update';
 DROP TABLE IF EXISTS t_delete_update;
 CREATE TABLE t_delete_update (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id;
@@ -22,7 +22,7 @@ ALTER TABLE t_delete_update DELETE WHERE id < 3, UPDATE v = 1 WHERE id < 5 SETTI
 SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_delete_update';
 DROP TABLE t_delete_update;
 
--- 2. `UPDATE` and then `DELETE` in one mutation, the delete sees the updated values
+-- 2. An update and then a delete in one mutation, the delete sees the updated values
 SELECT '-- update then delete';
 DROP TABLE IF EXISTS t_update_delete;
 CREATE TABLE t_update_delete (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id;
@@ -44,7 +44,7 @@ ALTER TABLE t_parts DELETE WHERE id % 3 = 0, UPDATE v = 1 WHERE id < 5 SETTINGS 
 SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_parts';
 DROP TABLE t_parts;
 
--- 4. `UPDATE`, `DELETE`, `UPDATE` in one mutation: the `DELETE` and the second `UPDATE` are applied in one stage
+-- 4. An update, a delete and an update in one mutation: the delete and the second update are applied in one stage
 SELECT '-- shared stage';
 DROP TABLE IF EXISTS t_shared_stage;
 CREATE TABLE t_shared_stage (id UInt64, v UInt64, w UInt64) ENGINE = MergeTree ORDER BY id;
@@ -87,7 +87,7 @@ SYSTEM START MERGES t_batch_update_delete;
 ALTER TABLE t_batch_update_delete DELETE WHERE 0 SETTINGS mutations_sync = 1;
 SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_update_delete';
 
--- 8. The same as 4, but the first `UPDATE` is in another mutation applied together
+-- 8. The same as 4, but the first update is in another mutation applied together
 SELECT '-- batch shared stage';
 DROP TABLE IF EXISTS t_batch_shared_stage;
 CREATE TABLE t_batch_shared_stage (id UInt64, v UInt64, w UInt64) ENGINE = MergeTree ORDER BY id;
@@ -99,7 +99,7 @@ SYSTEM START MERGES t_batch_shared_stage;
 ALTER TABLE t_batch_shared_stage DELETE WHERE 0 SETTINGS mutations_sync = 1;
 SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_shared_stage';
 
--- 9. The rows deleted by a lightweight delete before are not counted by an `UPDATE`
+-- 9. The rows deleted by a lightweight delete before are not counted by an update
 SELECT '-- lightweight then update';
 DROP TABLE IF EXISTS t_lightweight_update;
 CREATE TABLE t_lightweight_update (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id;
@@ -122,7 +122,7 @@ DROP TABLE t_lightweight_twice;
 -- 11. Consecutive lightweight deletes may be coalesced into one command, which counts all their rows for the first one. They are
 -- never coalesced in CI, where `tests/config/users.d/limits.yaml` sets `max_bytes_in_set`, so only the totals of the pairs that may
 -- be coalesced are checked, which are the same either way:
--- 'a' + 'b' = 5, the `UPDATE` = 4, 'c' + 'd' = 3, the no-op `DELETE WHERE 0` = 0.
+-- 'a' + 'b' = 5, the update = 4, 'c' + 'd' = 3, the no-op `DELETE WHERE 0` = 0.
 SELECT '-- maybe coalesced';
 DROP TABLE IF EXISTS t_maybe_coalesced_lightweight;
 CREATE TABLE t_maybe_coalesced_lightweight (p UInt64, k String, v UInt64) ENGINE = MergeTree ORDER BY (p, k)
@@ -168,7 +168,7 @@ ALTER TABLE t_batch_lightweight_alter_delete DELETE WHERE 0 SETTINGS mutations_s
 SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_lightweight_alter_delete';
 
 -- 14. A known limitation: a constant condition that deletes all rows also stops the counting of the commands before it,
--- because the pipeline stops before reading the part. The `UPDATE` reports 0 instead of 4, and the `DELETE` reports 0 instead of 10.
+-- because the pipeline stops before reading the part. The update reports 0 instead of 4, and the delete reports 0 instead of 10.
 SELECT '-- constant delete limitation';
 DROP TABLE IF EXISTS t_update_constant_delete;
 CREATE TABLE t_update_constant_delete (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id;
