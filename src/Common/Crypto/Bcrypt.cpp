@@ -275,7 +275,7 @@ void storeBigEndian(uint32_t value, uint8_t * dst)
 }
 
 /// The additions of the Blowfish round function are modulo 2^32 and wrap by design.
-NO_SANITIZE_UNDEFINED inline uint32_t feistel(const BlowfishState & state, uint32_t x)
+NO_SANITIZE_UNSIGNED_OVERFLOW inline uint32_t feistel(const BlowfishState & state, uint32_t x)
 {
     return ((state.s[0][x >> 24] + state.s[1][(x >> 16) & 0xFF]) ^ state.s[2][(x >> 8) & 0xFF]) + state.s[3][x & 0xFF];
 }
