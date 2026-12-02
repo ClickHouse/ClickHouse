@@ -433,10 +433,10 @@ StorageMaterializedView::StorageMaterializedView(
 
     if (!fixed_uuid)
     {
-        if (expectsExistingState(mode))
+        if (expectsExistingState(mode) && !isFreshDefinition(mode))
         {
             /// Old versions of ClickHouse (when refreshable MV was experimental) could add useless
-            /// UUIDs to attach queries.
+            /// UUIDs to attach queries. A definition written now is checked as for `CREATE`.
             to_table_id.uuid = UUIDHelpers::Nil;
             to_inner_uuid = UUIDHelpers::Nil;
         }

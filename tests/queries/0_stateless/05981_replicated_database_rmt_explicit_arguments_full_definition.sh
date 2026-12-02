@@ -19,7 +19,7 @@ ATTACH TABLE ${db}.attached UUID '$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUID
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/attached/{shard}', '{replica}') ORDER BY x" 2>&1 \
     | grep -o -m1 "It's not allowed to specify explicit zookeeper_path"
 
-${CLICKHOUSE_CLIENT} --database_replicated_allow_replicated_engine_arguments=1 -m -q "
+${CLICKHOUSE_CLIENT} --send_logs_level=error --database_replicated_allow_replicated_engine_arguments=1 -m -q "
 CREATE TABLE src (x UInt32) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src/{shard}', '{replica}') ORDER BY x;
 BACKUP TABLE src TO Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') FORMAT Null;
 DROP TABLE src SYNC;

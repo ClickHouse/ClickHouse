@@ -1318,9 +1318,12 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             copied_columns->set(copied_columns->columns, formatColumns(properties.columns));
             if (auto codec_declarations = formatCodecDeclarations(properties.columns); !codec_declarations->children.empty())
                 copied_columns->set(copied_columns->codec_declarations, codec_declarations);
-            /// The copy keeps the types of the source, so they are not made `Nullable` here either.
+            /// The validation evaluates the defaults, and an exception can show their values.
+            check_access_to_copied_definition(*copied_columns);
+            /// The copy keeps the columns of the source as they are, so they are neither made `Nullable` nor flattened here.
             auto validation_context = Context::createCopy(getContext());
             validation_context->setSetting("data_type_default_nullable", false);
+            validation_context->setSetting("flatten_nested", false);
             getColumnsDescription(*copied_columns, validation_context, mode, is_restore_from_backup, /*check_defaults_over_virtual_columns=*/ true);
         }
 
@@ -4647,7 +4650,7 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
     }
 }
 
-AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_)
+AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user)
 {
     AccessRightsElements required_access;
 
@@ -4675,7 +4678,8 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreat
         }
     }
 
-    if (*type == SQLSecurityType::NONE)
+    /// Without a user, `processSQLSecurityOption` resolves `CURRENT_USER` to `NONE` for a materialized view.
+    if (*type == SQLSecurityType::NONE || (created_without_user && definer_is_current_user && create.is_materialized_view))
         required_access.emplace_back(AccessType::ALLOW_SQL_SECURITY_NONE);
     if (!definer.empty() && !definer_is_current_user && definer != context_->getUserName())
         required_access.emplace_back(AccessType::SET_DEFINER, definer);

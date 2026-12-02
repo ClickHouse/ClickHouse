@@ -305,6 +305,14 @@ void BackupMetadataFinder::findTableInBackupImpl(
             "The definition of {} in the backup uses ATTACH ... FROM, which BACKUP never writes",
             tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, false));
 
+    /// Nor `AS SELECT` for a table that is not a view. A restore takes the data from the backup, and the hosts of
+    /// `ON CLUSTER` would analyze the query without the rights of the user.
+    if (const auto & create = create_table_query->as<const ASTCreateQuery &>(); create.select && !create.isView())
+        throw Exception(
+            ErrorCodes::CANNOT_RESTORE_TABLE,
+            "The definition of {} in the backup uses AS SELECT, which BACKUP never writes for a table",
+            tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, false));
+
     /// The rights of a restore are checked for the table of the backup entry, so its definition must be of that table.
     if (const auto & create = create_table_query->as<const ASTCreateQuery &>();
         create.getTable() != table_name_in_backup.table || create.isTemporary() != is_temporary_table

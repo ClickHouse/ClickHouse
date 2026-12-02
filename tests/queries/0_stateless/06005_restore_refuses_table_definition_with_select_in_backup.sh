@@ -5,8 +5,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 
-# `RESTORE` takes the data from the backup and never runs a `SELECT` written in a definition there, which reads
-# with the privileges of the restoring server. Such a definition is emulated by adding `AS SELECT` to the metadata.
+# `RESTORE` takes the data from the backup and refuses a table definition there with `AS SELECT`, which `BACKUP` never
+# writes. Such a definition is emulated by adding `AS SELECT` to the metadata.
 
 dir="${CLICKHOUSE_TMP:?}/${CLICKHOUSE_TEST_UNIQUE_NAME:?}"
 rm -rf "${dir:?}"
@@ -28,9 +28,8 @@ for keyword in 'CREATE' 'ATTACH'; do
             FROM file({orig:String}, 'RawBLOB')"
     grep -c "^$keyword TABLE .* AS SELECT 73" "${dir}/backup/metadata/default/t.sql"
 
-    # The created table differs from the definition in the backup, which has `AS SELECT`.
     $CLICKHOUSE_LOCAL -q "
-        RESTORE TABLE t AS restored_$keyword FROM File('${dir}/backup/') SETTINGS structure_only = 1 FORMAT Null; -- { serverError CANNOT_RESTORE_TABLE }
-        SELECT count() FROM restored_$keyword;
+        RESTORE TABLE t AS restored FROM File('${dir}/backup/') SETTINGS structure_only = 1 FORMAT Null; -- { serverError CANNOT_RESTORE_TABLE }
+        SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'restored';
         " "${local_args[@]}"
 done

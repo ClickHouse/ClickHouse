@@ -1919,6 +1919,18 @@ namespace
         setEngineSettings(*create_query.storage, "recent_samples_ttl_seconds", Field(ttl_to_pin));
     }
 
+    /// The rows of the same series and bucket are merged by `timeSeriesGroupArray`, which needs an aggregating engine:
+    /// `AggregatingMergeTree`, `ReplicatedAggregatingMergeTree` or `SharedAggregatingMergeTree`.
+    void checkSamplesInnerEngine(
+        const String & engine_name, ViewTarget::Kind inner_table_kind, const TimeSeriesSettings & settings, const StorageID & table_id)
+    {
+        if (settings.hasBucketedSamples() && !engine_name.ends_with("AggregatingMergeTree"))
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "{}: The inner {} table of a TimeSeries table of version {} requires an engine of the AggregatingMergeTree family "
+                "to merge the rows of the same time series and bucket, got {}",
+                table_id.getNameForLogs(), inner_table_kind, settings[TimeSeriesSetting::version].value, engine_name);
+    }
+
     /// Generates the engine of an inner table if it's not specified, and applies the TimeSeries settings to it,
     /// whether the engine was generated or specified by the user.
     /// The replication type of a generated engine (`MergeTree`, `ReplicatedMergeTree` or `SharedMergeTree`) is taken
@@ -2033,13 +2045,7 @@ namespace
                 /// partitioned and TTL'd below.
                 const bool bucketed = settings.hasBucketedSamples();
 
-                /// The rows of the same series and bucket are merged by `timeSeriesGroupArray`, which needs an aggregating engine:
-                /// `AggregatingMergeTree`, `ReplicatedAggregatingMergeTree` or `SharedAggregatingMergeTree`.
-                if (bucketed && !inner_engine.engine->name.ends_with("AggregatingMergeTree"))
-                    throw Exception(ErrorCodes::INCORRECT_QUERY,
-                        "{}: The inner {} table of a TimeSeries table of version {} requires an engine of the AggregatingMergeTree family "
-                        "to merge the rows of the same time series and bucket, got {}",
-                        table_id.getNameForLogs(), inner_table_kind, settings[TimeSeriesSetting::version].value, inner_engine.engine->name);
+                checkSamplesInnerEngine(inner_engine.engine->name, inner_table_kind, settings, table_id);
 
                 if (needs_sorting_key())
                 {
@@ -2883,6 +2889,20 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
                 tags_are_external ? &get_external_target_columns(ViewTarget::Tags) : nullptr,
                 table_id);
         }
+    }
+    else if (params.is_restore_from_backup && isFreshDefinition(params.mode))
+    {
+        /// A restored definition is in the normalized form already, and its inner engines are checked as for `CREATE`.
+        StorageID table_id{create_query.getDatabase(), create_query.getTable()};
+        TimeSeriesSettings settings;
+        if (create_query.storage)
+            settings.loadFromQuery(*create_query.storage);
+        for (auto kind : {ViewTarget::Samples, ViewTarget::RecentSamples})
+        {
+            if (const auto & inner_engine = create_query.getTargetInnerEngine(kind); inner_engine && inner_engine->engine)
+                checkSamplesInnerEngine(inner_engine->engine->name, kind, settings, table_id);
+        }
+        checkInnerEnginesReplicationTypesMatch(create_query, table_id);
     }
 
     /// Regenerate the columns of TimeSeries table from the resolved types.

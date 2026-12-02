@@ -483,7 +483,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
             {
                 required_access.append_range(StorageFactory::instance().getCreateAccess(create));
-                required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context));
+                required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, /*created_without_user=*/ mode == Mode::CHECK_ACCESS_ONLY));
             }
 
             /// A skipped database creates none of its tables, so their targets are never written to.
