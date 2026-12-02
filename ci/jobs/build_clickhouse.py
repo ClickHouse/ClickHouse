@@ -6,7 +6,7 @@ import shlex
 import shutil
 import subprocess
 
-from ci.defs.defs import BuildTypes, ToolSet
+from ci.defs.defs import ArtifactNames, BuildTypes, ToolSet
 from ci.jobs.scripts import clang_tidy_changed_files
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts import qemu_smoke
@@ -504,6 +504,13 @@ def main():
         official=official,
         is_private=is_private,
     )
+
+    # Only the jobs that publish the fuzzers keep their debug sections. Passed either
+    # way: a reused build directory would keep the cached value.
+    if build_type == BuildTypes.ARM_FUZZERS:
+        provides = (info.job_config or {}).get("provides")
+        strip = isinstance(provides, list) and ArtifactNames.ARM_FUZZERS not in provides
+        cmake_cmd += f" -DSTRIP_FUZZERS_DEBUG_INFO={int(strip)}"
 
     # PGO/BOLT profile integration for release builds.
     pgo_profile = "/opt/clickhouse-profiles/clickhouse-pgo.profdata"
