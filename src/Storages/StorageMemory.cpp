@@ -22,6 +22,7 @@
 #include <Storages/StorageMemory.h>
 #include <Storages/MemorySettings.h>
 #include <Storages/VirtualColumnsDescription.h>
+#include <Storages/VirtualColumnUtils.h>
 
 #include <IO/WriteHelpers.h>
 #include <QueryPipeline/Pipe.h>
@@ -518,7 +519,7 @@ private:
                 ColumnPtr column = (*column_it)->convertToFullColumnIfConst();
                 ++column_it;
                 num_read_bytes += column->byteSize();
-                block.insert({std::move(column), name_and_type.type, name_and_type.name});
+                block.insert({column, name_and_type.type, name_and_type.name});
             }
         }
 
@@ -595,7 +596,7 @@ private:
                 if (!mask.empty() && !read_filtered)
                     column = column->filter(mask, num_rows);
                 num_read_bytes += column->byteSize();
-                block.insert({std::move(column), name_and_type.type, name_and_type.name});
+                block.insert({column, name_and_type.type, name_and_type.name});
             }
         }
 
@@ -689,12 +690,30 @@ public:
 
     [[nodiscard]] String getName() const override { return "ReadFromMemoryStream"; }
 
+    /// The row-level filter and `PREWHERE` are evaluated inside the pipe of this step, so their sets of `IN (subquery)`
+    /// are built in place, for the same reason as in `ReadFromMemoryStorageStep::applyFilters`: the pipeline-level
+    /// `CreatingSetsStep` is not enough, and at the end of `QueryPlan::optimize` the subquery plans are taken out of the sets.
+    void applyFilters(ActionDAGNodes added_filter_nodes) override
+    {
+        SourceStepWithFilter::applyFilters(std::move(added_filter_nodes));
+        if (query_info.row_level_filter)
+            VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context);
+        if (query_info.prewhere_info)
+            VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context);
+        filters_applied = true;
+    }
+
     /// `optimizePrewhere` can move the conditions of `WHERE` to `PREWHERE`.
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override
     {
         query_info.prewhere_info = prewhere_info_value;
         output_header = std::make_shared<const Block>(makeOutputHeader(
             storage_snapshot->getSampleBlockForColumns(required_source_columns), query_info.row_level_filter, query_info.prewhere_info));
+
+        /// `optimizePrewhere` runs after `applyFilters`, so the moved condition needs its sets built in place too.
+        /// Sets of `GLOBAL IN` are excluded, as in `ReadFromMemoryStorageStep::updatePrewhereInfo`.
+        if (filters_applied && query_info.prewhere_info)
+            VirtualColumnUtils::buildSetsForDAGExcludingGlobalIn(query_info.prewhere_info->prewhere_actions, context);
     }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
@@ -747,6 +766,8 @@ public:
     }
 
 private:
+    bool filters_applied = false;
+
     /// The header after the transforms of `initializePipeline`.
     static Block makeOutputHeader(Block header, const FilterDAGInfoPtr & row_level_filter, const PrewhereInfoPtr & prewhere_info)
     {
