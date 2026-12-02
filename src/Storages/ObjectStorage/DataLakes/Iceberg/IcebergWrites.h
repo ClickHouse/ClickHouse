@@ -3,6 +3,7 @@
 #include <list>
 #include <mutex>
 #include <unordered_map>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
 #include <unordered_set>
 #include <Core/Range.h>
 #include <Core/SortDescription.h>
@@ -50,6 +51,8 @@
 namespace DB
 {
 
+struct ExternalStorageCache;
+
 String removeEscapedSlashes(const String & json_str);
 
 String stringifyJSON(const Poco::Dynamic::Var & json, unsigned indent = 0);
@@ -69,7 +72,8 @@ public:
         std::shared_ptr<DataLake::ICatalog> catalog_,
         const Iceberg::PersistentTableComponents & persistent_table_components_,
         const StorageID & table_id_,
-        std::optional<Int32> planned_schema_id_);
+        std::optional<Int32> planned_schema_id_,
+        std::shared_ptr<ExternalStorageCache> external_storages_);
 
     /// Removes the data files and manifests which were not committed.
     ~IcebergWriteSession() override;
@@ -171,6 +175,7 @@ private:
     const std::shared_ptr<const Iceberg::IcebergPathResolver> path_resolver;
     const DataLakeStorageSettingsPtr data_lake_settings;
     const String write_format;
+    std::shared_ptr<ExternalStorageCache> external_storages;
 };
 
 class IcebergStorageSink final : public SinkToStorage

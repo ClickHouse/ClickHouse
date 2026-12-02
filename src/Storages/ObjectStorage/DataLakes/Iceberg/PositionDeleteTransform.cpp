@@ -1,6 +1,8 @@
 #include <Storages/ObjectStorage/Utils.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <Common/logger_useful.h>
+#include <Common/maskSensitiveQueryParameters.h>
 #include "config.h"
 
 #if USE_AVRO
@@ -80,11 +82,13 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
     const IcebergPathResolver & path_resolver_,
     const std::optional<FormatSettings> & format_settings,
     FormatParserSharedResourcesPtr parser_shared_resources,
-    ContextPtr context_)
+    ContextPtr context_,
+    ExternalStorageCache & external_storages_)
     : iceberg_object_info(std::move(iceberg_object_info_))
     , object_storage(std::move(object_storage_))
     , path_resolver(path_resolver_)
     , context(std::move(context_))
+    , external_storages(external_storages_)
 {
     data_file_identity = path_resolver.tryStorageIdentity(iceberg_object_info->info.data_object_file_path_key);
 
@@ -116,11 +120,12 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
             continue;
         }
 
+        auto [delete_storage_to_use, resolved_key] = iceberg_object_info->resolveDeleteFileStorage(
+            path_resolver.getTableLocation(), position_deletes_object.file_path, object_storage, external_storages, context,
+            path_resolver);
 
-        auto object_path = position_deletes_object.file_path;
-        auto object_metadata = getObjectMetadataForRead(*object_storage, RelativePathWithMetadata(object_path), /*with_tags=*/ false);
-        auto object_info = RelativePathWithMetadata{object_path, object_metadata};
-
+        auto object_metadata = getObjectMetadataForRead(*delete_storage_to_use, RelativePathWithMetadata(resolved_key), /*with_tags=*/ false);
+        RelativePathWithMetadata object_info(resolved_key, object_metadata);
 
         String format = position_deletes_object.file_format;
         const String format_lower = boost::to_lower_copy(format);
@@ -135,7 +140,7 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
 
         Block initial_header;
         {
-            std::unique_ptr<ReadBuffer> read_buf_schema = createReadBuffer(object_info, object_storage, context, log, read_settings);
+            std::unique_ptr<ReadBuffer> read_buf_schema = createReadBuffer(object_info, delete_storage_to_use, context, log, read_settings);
             auto schema_reader = FormatFactory::instance().getSchemaReader(format, *read_buf_schema, context);
             auto columns_with_names = schema_reader->readSchema();
             ColumnsWithTypeAndName initial_header_data;
@@ -151,12 +156,12 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
                 throw Exception(
                     ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
                     "Position delete file {} has no column '{}'",
-                    position_deletes_object.file_path,
+                    maskCredentialsInURI(position_deletes_object.file_path),
                     column_name);
 
-        CompressionMethod compression_method = chooseCompressionMethod(object_path, "auto");
+        CompressionMethod compression_method = chooseCompressionMethod(resolved_key, "auto");
 
-        delete_read_buffers.push_back(createReadBuffer(object_info, object_storage, context, log, read_settings));
+        delete_read_buffers.push_back(createReadBuffer(object_info, delete_storage_to_use, context, log, read_settings));
 
         /// A delete file attached as `PositionDeleteScope::ThisFile` holds rows of this data file only.
         std::shared_ptr<const ActionsDAG> actions_dag_ptr;
@@ -206,11 +211,14 @@ std::unique_ptr<roaring::Roaring64Map> IcebergPositionDeletesReader::readDeletio
     const auto & deletion_vector_object = iceberg_object_info->info.deletion_vector;
     if (!deletion_vector_object)
         return nullptr;
+    auto [deletion_vector_storage, resolved_key] = iceberg_object_info->resolveDeleteFileStorage(
+        path_resolver.getTableLocation(), deletion_vector_object->file_path, object_storage, external_storages, context,
+        path_resolver);
     return readIcebergDeletionVector(
-        deletion_vector_object->file_path,
+        resolved_key,
         deletion_vector_object->content_offset,
         deletion_vector_object->content_size_in_bytes,
-        object_storage,
+        deletion_vector_storage,
         context,
         log);
 }
@@ -224,6 +232,8 @@ size_t IcebergPositionDeletesReader::filterChunkToCurrentDataFile(Chunk & chunk,
     const auto & filename_column = *chunk.getColumns()[filename_column_index];
     const auto iceberg_uri = iceberg_object_info->info.data_object_file_path_key.serialize();
     const auto storage_path = iceberg_object_info->getPath();
+    /// The key of a file in another storage can be equal to the key of a different file in the base storage.
+    const bool is_in_base_storage = iceberg_object_info->getResolvedStorage(object_storage) == object_storage;
 
     IColumn::Filter filter(num_rows, 0);
     size_t num_matched = 0;
@@ -231,7 +241,7 @@ size_t IcebergPositionDeletesReader::filterChunkToCurrentDataFile(Chunk & chunk,
     {
         const auto file_to_delete = filename_column.getDataAt(i);
         if (file_to_delete == iceberg_uri || file_to_delete == "/" + iceberg_uri
-            || file_to_delete == storage_path || file_to_delete == "/" + storage_path
+            || (is_in_base_storage && (file_to_delete == storage_path || file_to_delete == "/" + storage_path))
             || namesDataFileInAnotherSpelling(file_to_delete))
         {
             filter[i] = 1;
@@ -285,7 +295,8 @@ roaring::Roaring64Map readDeletedPositions(
     ObjectStoragePtr object_storage,
     const IcebergPathResolver & path_resolver,
     const std::optional<FormatSettings> & format_settings,
-    ContextPtr context)
+    ContextPtr context,
+    ExternalStorageCache & external_storages)
 {
     IcebergPositionDeletesReader reader(
         std::move(iceberg_object_info),
@@ -293,7 +304,8 @@ roaring::Roaring64Map readDeletedPositions(
         path_resolver,
         format_settings,
         FormatParserSharedResources::singleThreaded(context->getSettingsRef()),
-        context);
+        context,
+        external_storages);
     roaring::Roaring64Map positions;
     reader.forEachDeletedPosition([&](UInt64 position) { positions.add(position); });
     return positions;

@@ -11,10 +11,12 @@
 #include <Processors/Formats/Impl/AvroRowOutputFormat.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/AvroSchema.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <base/arithmeticOverflow.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/Exception.h>
+#include <Common/maskSensitiveQueryParameters.h>
 
 #include <Compiler.hh>
 #include <DataFile.hh>
@@ -85,7 +87,11 @@ void Snapshot::carryOverParentManifests(std::optional<std::unordered_set<String>
 }
 
 void Snapshot::writeManifestList(
-    WriteBuffer & buf, const ObjectStoragePtr & object_storage, const IcebergPathResolver & path_resolver, const ContextPtr & context)
+    WriteBuffer & buf,
+    const ObjectStoragePtr & object_storage,
+    ExternalStorageCache & external_storages,
+    const IcebergPathResolver & path_resolver,
+    const ContextPtr & context)
 {
     const bool manifest_rewrite = std::ranges::any_of(manifests, [](const auto & manifest) { return manifest.keepsLineage(); });
 
@@ -188,8 +194,9 @@ void Snapshot::writeManifestList(
                 auto manifest_list = Iceberg::IcebergPathFromMetadata::deserialize(
                     snapshots->getObject(static_cast<UInt32>(i))->getValue<String>(Iceberg::f_manifest_list));
 
-                auto resolved_manifest_list_path = path_resolver.resolve(manifest_list);
-                forEachAvroEntry(resolved_manifest_list_path, object_storage, context, "IcebergWrites",
+                auto [manifest_list_storage, resolved_manifest_list_path] = resolveObjectStorageForPath(
+                    path_resolver.getTableLocation(), manifest_list.serialize(), object_storage, external_storages, context, path_resolver);
+                forEachAvroEntry(resolved_manifest_list_path, manifest_list_storage, context, "IcebergWrites",
                     [&](const avro::GenericDatum & datum)
                     {
                         if (datum.type() != avro::AVRO_RECORD)
@@ -280,7 +287,7 @@ void Snapshot::writeManifestList(
                                         ErrorCodes::NOT_IMPLEMENTED,
                                         "Cannot carry manifest {} of manifest list {} over into a format-version {} manifest list: it has "
                                         "no '{}', and recomputing it from the manifest is not supported",
-                                        old_manifest_path.value<std::string>(),
+                                        maskCredentialsInURI(old_manifest_path.value<std::string>()),
                                         resolved_manifest_list_path,
                                         version,
                                         field);
@@ -445,7 +452,10 @@ void Snapshot::writeManifestList(
 }
 
 void Snapshot::writeManifestListToObjectStorage(
-    const ObjectStoragePtr & object_storage, const IcebergPathResolver & path_resolver, const ContextPtr & context)
+    const ObjectStoragePtr & object_storage,
+    ExternalStorageCache & external_storages,
+    const IcebergPathResolver & path_resolver,
+    const ContextPtr & context)
 {
     auto buffer = object_storage->writeObject(
         StoredObject(path_resolver.resolve(manifest_list_path)),
@@ -453,7 +463,7 @@ void Snapshot::writeManifestListToObjectStorage(
         std::nullopt,
         DBMS_DEFAULT_BUFFER_SIZE,
         context->getWriteSettings());
-    writeManifestList(*buffer, object_storage, path_resolver, context);
+    writeManifestList(*buffer, object_storage, external_storages, path_resolver, context);
     buffer->finalize();
 }
 
