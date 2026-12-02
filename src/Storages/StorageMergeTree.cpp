@@ -446,6 +446,7 @@ StorageMergeTree::StorageMergeTree(
             getContext(),
             heartbeat_ms,
             session_timeout_ms);
+        leader_election_state = std::make_unique<LeaderElectionState>();
 
         /// Tell the leader that this server reads the table before the parts are listed below: the leader removes
         /// an outdated part only after every registered server has refreshed its parts past the replacement of
@@ -637,8 +638,8 @@ void StorageMergeTree::startup()
                     /// Cancel pre-existing follower-state cancellations on merges and moves so the
                     /// background assignees can run. The cancellations are re-acquired below on
                     /// leadership loss.
-                    follower_merges_cancellation = {};
-                    follower_moves_cancellation = {};
+                    leader_election_state->follower_merges_cancellation = {};
+                    leader_election_state->follower_moves_cancellation = {};
 
                     /// Reconcile the rest of the shared write-order state created by the previous
                     /// leader while this node was a follower, before any writes or background jobs:
@@ -711,8 +712,8 @@ void StorageMergeTree::startup()
                     /// at the next cancellation check (e.g. `swapClonedPart`, merge-task loop).
                     /// Ordered fail-closed: the blockers are set first, so even if a later step
                     /// throws, no new destructive work can start.
-                    follower_merges_cancellation = merger_mutator.merges_blocker.cancel();
-                    follower_moves_cancellation = parts_mover.moves_blocker.cancel();
+                    leader_election_state->follower_merges_cancellation = merger_mutator.merges_blocker.cancel();
+                    leader_election_state->follower_moves_cancellation = parts_mover.moves_blocker.cancel();
 
                     /// The shared deduplication log must not carry its open writer across
                     /// leadership epochs. On the supported `S3`/`plain_rewritable` path every
@@ -2773,29 +2774,39 @@ void StorageMergeTree::loadDeduplicationLog()
                     new_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
         }
 
-        std::lock_guard lock(deduplication_log_mutex);
+        if (!leader_election_state)
+        {
+            /// The only load of the log: the constructor, before the table is visible to another thread.
+            deduplication_log = std::move(new_deduplication_log);
+            return;
+        }
+
+        std::lock_guard lock(leader_election_state->deduplication_log_mutex);
         deduplication_log = std::move(new_deduplication_log);
-        deduplication_log_epoch = load_epoch;
+        leader_election_state->deduplication_log_epoch = load_epoch;
     }
+}
+
+std::pair<std::shared_ptr<MergeTreeDeduplicationLog>, UInt64> StorageMergeTree::getDeduplicationLogAndEpoch() const
+{
+    /// Without `leader_election` the pointer does not change after the constructor.
+    if (!leader_election_state)
+        return {deduplication_log, 0};
+
+    std::lock_guard lock(leader_election_state->deduplication_log_mutex);
+    return {deduplication_log, leader_election_state->deduplication_log_epoch};
 }
 
 std::shared_ptr<MergeTreeDeduplicationLog> StorageMergeTree::getDeduplicationLog() const
 {
-    std::lock_guard lock(deduplication_log_mutex);
-    return deduplication_log;
+    return getDeduplicationLogAndEpoch().first;
 }
 
 void StorageMergeTree::dropDeduplicationLogParts(const DataPartsVector & parts, UInt64 admission_epoch)
 {
     /// Keep the log object captured for the whole operation, including the error recovery below:
     /// a leadership reacquisition can replace `deduplication_log` concurrently.
-    std::shared_ptr<MergeTreeDeduplicationLog> current_deduplication_log;
-    UInt64 current_deduplication_log_epoch = 0;
-    {
-        std::lock_guard lock(deduplication_log_mutex);
-        current_deduplication_log = deduplication_log;
-        current_deduplication_log_epoch = deduplication_log_epoch;
-    }
+    const auto [current_deduplication_log, current_deduplication_log_epoch] = getDeduplicationLogAndEpoch();
     if (!current_deduplication_log)
         return;
 
@@ -4820,35 +4831,64 @@ void StorageMergeTree::dropPartsNoWaitNoThrow(const Strings & part_names)
         clearOldPartsFromFilesystem();
 }
 
-size_t StorageMergeTree::dropPartsSelectedByCleanup(const Strings & part_names, UInt64 cleanup_epoch, bool only_empty)
+size_t StorageMergeTree::dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 cleanup_epoch, bool only_empty)
 {
     if (!leader_election_ptr)
-        return MergeTreeData::dropPartsSelectedByCleanup(part_names, cleanup_epoch, only_empty);
+        return MergeTreeData::dropPartsSelectedByCleanup(std::move(parts), cleanup_epoch, only_empty);
 
-    auto current_deduplication_log = getDeduplicationLog();
+    if (parts.empty())
+        return 0;
 
-    /// Each drop below persists removal metadata and a dedup-log `DROP` record before the
-    /// filesystem cleanup at the end re-checks the lease, so the freshness must be re-checked per
-    /// part: a lease that goes stale in the middle of the loop must leave the remaining parts to
-    /// the current leader instead of mutating shared metadata under the stale lease. `dropped`
-    /// gates the test hook so that the simulated staleness fires only after the first part was
-    /// actually dropped (the failpoint is global, but must only fire for the table under test).
-    size_t dropped = 0;
-    for (const auto & part_name : part_names)
+    /// Under `leader_election` a part is dropped only if all of this holds at the moment it is retired, under the
+    /// lock of the parts:
+    ///  - this server holds a fresh lease, in the leadership epoch the parts were selected in (`cleanup_epoch`);
+    ///  - its name still resolves to the selected part itself, and the part is still what the cleanup looks for.
+    /// A name is not enough: this runs after a partition DDL too, with none of its locks, so the cleanup can be
+    /// suspended across a loss and a reacquisition of the leadership. The leader in between may have removed the
+    /// empty part, restarted with an empty table, so that the block numbers start again, and written new data into
+    /// a part with the same name. This server loads that part on its next takeover, and a cleanup that resolved the
+    /// name again would retire the new data, for the removal of the outdated parts to delete it in the new epoch.
+    ///
+    /// The deduplication log is the one loaded in `cleanup_epoch` for the same reason: the block ids are dropped by
+    /// the part info, and in the log of another epoch they may belong to the new data. A log is published only after
+    /// the takeover scan of its epoch, so the parts checked below are the ones that scan reconciled with the storage.
+    const auto [current_deduplication_log, current_deduplication_log_epoch] = getDeduplicationLogAndEpoch();
+    if (!current_deduplication_log || current_deduplication_log_epoch != cleanup_epoch)
     {
+        LOG_INFO(log, "Not removing {} {} parts: the deduplication log of the leadership epoch they were selected in ({}) "
+            "is not the current one; the parts are left to a later cleanup (leader_election)",
+            parts.size(), only_empty ? "empty" : "unused patch", cleanup_epoch);
+        return 0;
+    }
+
+    enum class Verdict : uint8_t
+    {
+        Drop,
+        Skip,
+        Stop,
+    };
+
+    /// `simulate_stale_lease` gates the test hook so that the simulated staleness fires only after the first part
+    /// was actually dropped (the failpoint is global, but must only fire for the table under test).
+    auto check = [&](const DataPartPtr & part, bool simulate_stale_lease, DataPartsLock & parts_lock)
+    {
+        /// The lease first, the epoch second: an acquisition increments the epoch before it publishes the leadership,
+        /// so a lease that is fresh because of a later acquisition is always seen together with its own epoch.
         bool lease_went_stale = !canRunDestructiveCleanup() || currentLeadershipEpoch() != cleanup_epoch;
-        if (dropped > 0)
+        if (simulate_stale_lease)
             fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_mid_clear_empty_parts, { lease_went_stale = true; });
         if (lease_went_stale)
-        {
-            LOG_INFO(log, "Stopping the removal of {} parts after {} of {}: the leadership lease went stale, "
-                "or the leadership epoch changed since they were selected; the remaining parts are left to the current leader "
-                "(leader_election)", only_empty ? "empty" : "unused patch", dropped, part_names.size());
-            break;
-        }
+            return Verdict::Stop;
+
+        /// The part was removed in some different way, or replaced by another part with the same name.
+        if (getPartIfExistsUnlocked(part->name, {DataPartState::Active}, parts_lock) != part)
+            return Verdict::Skip;
 
         if (only_empty)
         {
+            if (part->rows_count != 0)
+                return Verdict::Skip;
+
             /// First remove all covered parts, then remove the covering empty part. Under
             /// `leader_election` the active empty covering part is the durable tombstone
             /// for the outdated parts it covers: if some covered part is still on the shared
@@ -4865,16 +4905,49 @@ size_t StorageMergeTree::dropPartsSelectedByCleanup(const Strings & part_names, 
             /// empty part is dropped right away, as before: keeping it active until the
             /// covered parts are gone would change the long-standing visible behavior of
             /// ordinary tables (an extra active part lingering after TRUNCATE or DETACH).
-            auto parts_lock = lockParts();
-            auto part = getPartIfExistsUnlocked(part_name, {DataPartState::Active}, parts_lock);
-            if (!part || part->rows_count != 0)
-                continue;
             if (hasCoveredRetiredParts(part, parts_lock))
             {
-                LOG_TRACE(log, "Not dropping empty part {}: it still covers outdated parts that were not removed yet", part_name);
-                continue;
+                LOG_TRACE(log, "Not dropping empty part {}: it still covers outdated parts that were not removed yet", part->name);
+                return Verdict::Skip;
             }
         }
+
+        return Verdict::Drop;
+    };
+
+    const size_t num_parts = parts.size();
+    size_t dropped = 0;
+
+    auto log_stop = [&]
+    {
+        LOG_INFO(log, "Stopping the removal of {} parts after {} of {}: the leadership lease went stale, "
+            "or the leadership epoch changed since they were selected; the remaining parts are left to the current leader "
+            "(leader_election)", only_empty ? "empty" : "unused patch", dropped, num_parts);
+    };
+
+    for (auto & selected_part : parts)
+    {
+        /// Released at the end of the iteration: the cleanup of the outdated parts below
+        /// does not remove a part that somebody else holds.
+        const DataPartPtr part = std::move(selected_part);
+
+        /// Each drop below persists removal metadata and a dedup-log `DROP` record before the
+        /// filesystem cleanup at the end re-checks the lease, so the freshness is re-checked per
+        /// part: a lease that goes stale in the middle of the loop must leave the remaining parts to
+        /// the current leader instead of mutating shared metadata under the stale lease.
+        Verdict verdict = Verdict::Skip;
+        {
+            auto parts_lock = lockParts();
+            verdict = check(part, /*simulate_stale_lease=*/ dropped > 0, parts_lock);
+        }
+
+        if (verdict == Verdict::Stop)
+        {
+            log_stop();
+            break;
+        }
+        if (verdict == Verdict::Skip)
+            continue;
 
         /// Update the shared deduplication log BEFORE retiring the part.
         /// This path drops only empty covering parts and unused patch parts, so the covered block
@@ -4885,31 +4958,50 @@ size_t StorageMergeTree::dropPartsSelectedByCleanup(const Strings & part_names, 
         /// reconciliation can no longer see that the surviving block ids belong to dropped data.
         /// Writing the records first fails closed instead: if the lease re-check inside `dropPart`
         /// throws, the part stays active and this cleanup is simply retried later.
-        if (current_deduplication_log)
+        ///
+        /// Durably: the part is the tombstone that lets the next leader reconcile `ADD` records whose `DROP` records were
+        /// lost, so it is removed only once the removal is known to be on storage. If some records of the log may be lost,
+        /// the tombstone stays until a later leadership epoch reloads and reconciles the log.
+        try
         {
-            auto part = getPartIfExists(part_name, {MergeTreeDataPartState::Active});
-            if (!part)
-                continue;
+            current_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format(
+                "Cannot update the deduplication log before dropping part {}; leaving the part to a later cleanup", part->name));
+            continue;
+        }
 
-            /// Durably: the part is the tombstone that lets the next leader reconcile `ADD` records whose `DROP` records were
-            /// lost, so it is removed only once the removal is known to be on storage. If some records of the log may be lost,
-            /// the tombstone stays until a later leadership epoch reloads and reconciles the log.
-            try
+        /// The retirement. The lock of the parts was released for the write above, so everything is checked again
+        /// under the lock that the part is retired under: the lease, the epoch, the identity of the part.
+        {
+            /// Wait merges selector
+            std::unique_lock lock(currently_processing_in_background_mutex);
+            auto parts_lock = lockParts();
+
+            verdict = check(part, /*simulate_stale_lease=*/ false, parts_lock);
+
+            /// Part will be "removed" by merge or mutation, it's OK in case of some
+            /// background cleanup processes like removing of empty parts.
+            if (verdict == Verdict::Drop && currently_merging_mutating_parts.contains(part))
+                verdict = Verdict::Skip;
+
+            if (verdict == Verdict::Drop)
             {
-                current_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
-            }
-            catch (...)
-            {
-                tryLogCurrentException(log, fmt::format(
-                    "Cannot update the deduplication log before dropping part {}; leaving the part to a later cleanup", part_name));
-                continue;
+                removePartsFromWorkingSet(NO_TRANSACTION_RAW, {part}, /*clear_without_timeout=*/ false, parts_lock);
+                ++dropped;
             }
         }
 
-        /// Counted like before the drops were batched: the part is handed to the drop, whether or not it was still there.
-        outdatePart(NO_TRANSACTION_RAW, part_name, /*force=*/ false, /*clear_without_timeout=*/ false);
-        ++dropped;
+        if (verdict == Verdict::Stop)
+        {
+            log_stop();
+            break;
+        }
     }
+
+    parts.clear();
 
     /// Once per batch: each call scans all outdated parts.
     if (dropped)

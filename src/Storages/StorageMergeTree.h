@@ -194,13 +194,11 @@ private:
     MergeTreeDataMergerMutator merger_mutator;
     MergeTreeCleanupThread cleanup_thread;
 
-    /// Protects the pointer itself, not the log object (it has its own synchronization).
-    mutable std::mutex deduplication_log_mutex;
-    std::shared_ptr<MergeTreeDeduplicationLog> deduplication_log TSA_GUARDED_BY(deduplication_log_mutex);
-    /// The leadership epoch (see `currentLeadershipEpoch`) sampled when `deduplication_log` was loaded.
-    /// Under `leader_election` every leadership acquisition loads a new log, so a foreground operation
-    /// admitted in an earlier epoch can tell that the current log belongs to another epoch.
-    UInt64 deduplication_log_epoch TSA_GUARDED_BY(deduplication_log_mutex) = 0;
+    /// Without `leader_election` the pointer is set once, by the constructor. Under `leader_election` every
+    /// leadership acquisition loads a new log, so the pointer is read and replaced only under
+    /// `LeaderElectionState::deduplication_log_mutex`. It is accessed only by `loadDeduplicationLog` and
+    /// `getDeduplicationLogAndEpoch`.
+    std::shared_ptr<MergeTreeDeduplicationLog> deduplication_log;
 
     /// For block numbers.
     SimpleIncrement increment;
@@ -277,12 +275,29 @@ private:
 
     std::unique_ptr<MergeTreeLeaderElection> leader_election_ptr;
 
-    /// Held while this instance is NOT the leader under `leader_election`. The cancellations
-    /// cause `MergeTreeDataMergerMutator::merges_blocker` and `MergeTreePartsMover::moves_blocker`
-    /// to report active — any in-flight merge or move task aborts at the next check, and no
-    /// new tasks can be scheduled. Released when leadership is acquired.
-    ActionLock follower_merges_cancellation;
-    ActionLock follower_moves_cancellation;
+    /// The state that only a table with `leader_election` has. It is allocated together with `leader_election_ptr`,
+    /// so a table without `leader_election` pays one pointer for it: there is a `StorageMergeTree` for every
+    /// `MergeTree` table of the server.
+    struct LeaderElectionState
+    {
+        /// Protects the pointer `deduplication_log` itself, not the log object (it has its own synchronization).
+        std::mutex deduplication_log_mutex;
+        /// The leadership epoch (see `currentLeadershipEpoch`) sampled when `deduplication_log` was loaded.
+        /// Every leadership acquisition loads a new log, so a foreground operation admitted in an earlier
+        /// epoch can tell that the current log belongs to another epoch.
+        UInt64 deduplication_log_epoch TSA_GUARDED_BY(deduplication_log_mutex) = 0;
+
+        /// Held while this instance is NOT the leader. The cancellations cause
+        /// `MergeTreeDataMergerMutator::merges_blocker` and `MergeTreePartsMover::moves_blocker`
+        /// to report active — any in-flight merge or move task aborts at the next check, and no
+        /// new tasks can be scheduled. Released when leadership is acquired.
+        ActionLock follower_merges_cancellation;
+        ActionLock follower_moves_cancellation;
+    };
+    std::unique_ptr<LeaderElectionState> leader_election_state;
+
+    /// The deduplication log and the leadership epoch it was loaded in (0 without `leader_election`), read together.
+    std::pair<std::shared_ptr<MergeTreeDeduplicationLog>, UInt64> getDeduplicationLogAndEpoch() const;
 
     void assertCanCommitTransaction() const override;
 
@@ -527,7 +542,7 @@ private:
 
     // Partition helpers
     void dropPartsNoWaitNoThrow(const Strings & part_names) override;
-    size_t dropPartsSelectedByCleanup(const Strings & part_names, UInt64 cleanup_epoch, bool only_empty) override;
+    size_t dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 cleanup_epoch, bool only_empty) override;
     void dropPart(const String & part_name, bool detach, ContextPtr context) override;
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) override;
     void dropPartsImpl(DataPartsVector && parts_to_remove, bool detach, ContextPtr context, UInt64 admission_epoch);

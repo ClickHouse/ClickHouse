@@ -426,17 +426,22 @@ void MergeTreeLeaderElection::run()
         chassert(!(became_leader && was_leader && !was_renewal_attempt));
 
         if (!became_leader)
+        {
             leadership_state.store(LeadershipState::Follower, std::memory_order_release);
+        }
         else if (!was_leader)
+        {
+            /// New leadership epoch. Incremented before the leadership is published (`isLeader` is true for
+            /// `LeaderSyncing` already) and before the takeover callback, so any write or cleanup admitted under
+            /// a previous lease observes a different epoch at commit time and is rejected (see `leadershipEpoch`).
+            /// The order matters for a check that reads `isLeader` and then the epoch: if the leadership were
+            /// published first, such a check could see the lease of this acquisition with the previous epoch.
+            leadership_epoch.fetch_add(1, std::memory_order_acq_rel);
             leadership_state.store(LeadershipState::LeaderSyncing, std::memory_order_release);
+        }
 
         if (became_leader && !was_leader)
         {
-            /// New leadership epoch. Incremented before publishing writability
-            /// and before the takeover callback, so any write admitted under a previous lease
-            /// observes a different epoch at commit time and is rejected (see `leadershipEpoch`).
-            leadership_epoch.fetch_add(1, std::memory_order_acq_rel);
-
             /// What this node published as a reader describes the set of parts it had as a follower. If the
             /// takeover fails, or when leadership is lost later, its reader file must keep everything until
             /// the next refresh as a follower publishes a new view.

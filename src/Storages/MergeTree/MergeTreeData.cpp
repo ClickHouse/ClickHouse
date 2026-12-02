@@ -6800,13 +6800,14 @@ size_t MergeTreeData::clearEmptyParts()
     if (!outdated_data_parts_loading_finished.load(std::memory_order_relaxed))
         return 0;
 
-    /// Sampled before the parts are selected: after a lose-and-reacquire cycle a saved name may resolve to a
-    /// non-empty part with the same name, written by the intermediate leader after it reused the block numbers.
+    /// Sampled before the parts are selected: after a lose-and-reacquire cycle the name of a selected part may
+    /// resolve to a non-empty part with the same name, written by the intermediate leader after it reused the
+    /// block numbers. The parts themselves are passed on, not their names, for the same reason.
     const UInt64 cleanup_epoch = currentLeadershipEpoch();
 
     const Int64 lifetime = (*settings)[MergeTreeSetting::empty_parts_lifetime].totalSeconds();
     const time_t now = time(nullptr);
-    std::vector<std::string> parts_names_to_drop;
+    DataPartsVector parts_to_drop;
 
     {
         /// Need to destroy parts vector before clearing them from filesystem.
@@ -6826,18 +6827,27 @@ size_t MergeTreeData::clearEmptyParts()
             if (isPinnedByDeleteBitmap(*part))
                 continue;
 
-            parts_names_to_drop.emplace_back(part->name);
+            parts_to_drop.emplace_back(part);
         }
     }
 
-    for (const auto & name : parts_names_to_drop)
-        LOG_TRACE(log, "Will drop empty part {}", name);
+    for (const auto & part : parts_to_drop)
+        LOG_TRACE(log, "Will drop empty part {}", part->name);
 
-    return dropPartsSelectedByCleanup(parts_names_to_drop, cleanup_epoch, /*only_empty=*/ true);
+    return dropPartsSelectedByCleanup(std::move(parts_to_drop), cleanup_epoch, /*only_empty=*/ true);
 }
 
-size_t MergeTreeData::dropPartsSelectedByCleanup(const Strings & part_names, UInt64 /*cleanup_epoch*/, bool /*only_empty*/)
+size_t MergeTreeData::dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 /*cleanup_epoch*/, bool /*only_empty*/)
 {
+    Strings part_names;
+    part_names.reserve(parts.size());
+    for (const auto & part : parts)
+        part_names.push_back(part->name);
+
+    /// The parts are dropped by name. They are released first: the cleanup of the outdated parts
+    /// does not remove a part that somebody else holds.
+    parts.clear();
+
     dropPartsNoWaitNoThrow(part_names);
     return part_names.size();
 }
@@ -6866,7 +6876,7 @@ size_t MergeTreeData::clearUnusedPatchParts()
             it->second = std::min(it->second, data_version);
     }
 
-    Names patch_names_to_drop;
+    DataPartsVector patches_to_drop;
 
     for (const auto & patch : patch_parts)
     {
@@ -6875,13 +6885,13 @@ size_t MergeTreeData::clearUnusedPatchParts()
 
         auto it = min_data_version_by_partition.find(partition_id);
         if (it == min_data_version_by_partition.end() || max_data_version <= it->second)
-            patch_names_to_drop.push_back(patch->name);
+            patches_to_drop.push_back(patch);
     }
 
-    for (const auto & name : patch_names_to_drop)
-        LOG_INFO(log, "Will drop unused patch part {}", name);
+    for (const auto & patch : patches_to_drop)
+        LOG_INFO(log, "Will drop unused patch part {}", patch->name);
 
-    return dropPartsSelectedByCleanup(patch_names_to_drop, cleanup_epoch, /*only_empty=*/ false);
+    return dropPartsSelectedByCleanup(std::move(patches_to_drop), cleanup_epoch, /*only_empty=*/ false);
 }
 
 void MergeTreeData::rename(const String & new_table_path, const StorageID & new_table_id)

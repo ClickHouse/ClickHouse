@@ -2560,11 +2560,14 @@ protected:
     /// Tries to drop parts in background without any waits or throwing exceptions in case of errors.
     virtual void dropPartsNoWaitNoThrow(const Strings & part_names) = 0;
 
-    /// Drops the parts that a cleanup selected by name: the empty parts (`only_empty`) or the unused patch parts.
-    /// Returns the number of the dropped parts. `cleanup_epoch` is the leadership epoch (see `currentLeadershipEpoch`)
-    /// sampled before the parts were selected. It matters only under `leader_election`, where a name identifies a part
-    /// only within one leadership epoch, see the override in `StorageMergeTree`; otherwise this is `dropPartsNoWaitNoThrow`.
-    virtual size_t dropPartsSelectedByCleanup(const Strings & part_names, UInt64 cleanup_epoch, bool only_empty);
+    /// Drops the parts that a cleanup selected: the empty parts (`only_empty`) or the unused patch parts.
+    /// Returns the number of the dropped parts. The parts are released before the outdated parts are cleaned up,
+    /// so the caller must not keep them either if they are to be removed right away.
+    /// `cleanup_epoch` is the leadership epoch (see `currentLeadershipEpoch`) sampled before the parts were selected.
+    /// The epoch and the identity of the parts matter only under `leader_election`, where a name identifies a part
+    /// only within one leadership epoch, see the override in `StorageMergeTree`; otherwise this is
+    /// `dropPartsNoWaitNoThrow` for the names of the parts.
+    virtual size_t dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 cleanup_epoch, bool only_empty);
 
     virtual void dropPart(const String & part_name, bool detach, ContextPtr context) = 0;
     virtual void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) = 0;
