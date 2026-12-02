@@ -82,6 +82,11 @@ public:
         is_restore_from_backup = is_restore_from_backup_;
     }
 
+    void setIsSystemLogTable(bool is_system_log_table_)
+    {
+        is_system_log_table = is_system_log_table_;
+    }
+
     static DataTypePtr getColumnType(const ASTColumnDeclaration & col_decl, bool make_columns_nullable, bool pin_current_state_version);
 
     /// Obtain information about columns, their types, default values and column comments,
@@ -240,6 +245,7 @@ private:
     bool need_ddl_guard = true;
     bool is_restore_from_backup = false;
     bool is_metadata_replay = false;
+    bool is_system_log_table = false;
 
     String as_database_saved;
     String as_table_saved;

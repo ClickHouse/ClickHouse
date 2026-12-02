@@ -1175,13 +1175,20 @@ void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & cre
     if (context->isDDLOrOnClusterInternal() || isSecondaryDDLReplay(context) || context->isRecoveryFromStoredMetadata() || is_restore_from_backup)
         return;
 
+    /// A system log replaces its table if the stored definition differs from the one it has built.
+    if (is_system_log_table)
+        return;
+
     if (!create.storage || !create.storage->engine || !endsWith(create.storage->engine->name, "MergeTree"))
         return;
 
-    /// The old syntax of the engine has no SETTINGS clause.
+    /// The old syntax of the engine has no SETTINGS clause. Indices and projections exist only in the new syntax.
     const auto & engine = *create.storage->engine;
     const bool has_engine_arguments = engine.arguments && !engine.arguments->children.empty();
-    if (has_engine_arguments && !create.storage->isExtendedStorageDefinition())
+    const bool has_indices_or_projections = create.columns_list
+        && ((create.columns_list->indices && !create.columns_list->indices->children.empty())
+            || (create.columns_list->projections && !create.columns_list->projections->children.empty()));
+    if (has_engine_arguments && !create.storage->isExtendedStorageDefinition() && !has_indices_or_projections)
         return;
 
     const bool replicated = startsWith(engine.name, "Replicated");
