@@ -33,7 +33,7 @@ restore_with_replaced() # pattern, replacement, expected error, replace function
     $CLICKHOUSE_LOCAL -q "
         SET allow_experimental_time_series_table = 1;
         RESTORE TABLE ts AS restored FROM File('${dir}/backup/') SETTINGS structure_only = 1 FORMAT Null; -- { serverError $3 }
-        -- \`ts\` and its 5 inner tables only.
+        -- \`ts\` and its 4 inner tables only.
         SELECT count() FROM system.tables WHERE database = currentDatabase();
         " "${local_args[@]}"
 }
