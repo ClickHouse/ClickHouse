@@ -148,7 +148,7 @@ terminal_route=$(echo "$content" | grep -qF "+ 'webterminal';" \
 # The origin alone is too coarse a gate: a path-routed reverse proxy serves unrelated backends under
 # one origin, so a login handed over for `https://proxy.example/b/` must not be remembered by a page
 # served from `https://proxy.example/a/play`. The whole endpoint identity is compared instead.
-credential_store=$(echo "$content" | grep -qF "password_elem.value && isOwnServerTarget(url_elem.value)" \
+credential_store=$(echo "$content" | grep -F "if (password_elem.value && " | grep -qF "&& isOwnServerTarget(url_elem.value)) {" \
     && echo "$content" | sed -n '/function isOwnServerTarget(value)/,/^}/p' \
         | grep -qF "sameServerAddress(value, defaultServerAddress())" \
     && echo endpoint || echo origin)
