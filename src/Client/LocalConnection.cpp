@@ -756,7 +756,7 @@ bool LocalConnection::checkConnected(const ConnectionTimeouts &)
             {
             }
         }
-        state.reset();
+        resetEndedQueryState();
         next_packet_type.reset();
         last_sent_snapshots.clear();
     }

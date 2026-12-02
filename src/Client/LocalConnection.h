@@ -145,7 +145,13 @@ public:
             state->client_output_created = true;
     }
 
-    void onQueryOutputReleased() override { finished_query_scope = {}; }
+    void onQueryOutputReleased() override
+    {
+        finished_query_scope = {};
+        /// A client that abandons a query releases its output before the query ends.
+        if (state)
+            state->client_output_created = false;
+    }
 
     void getServerVersion(const ConnectionTimeouts & timeouts,
                           String & name,
