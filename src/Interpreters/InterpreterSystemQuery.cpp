@@ -339,7 +339,9 @@ constexpr std::string_view table_is_not_replicated = "Table {} is not replicated
 /// do nothing and the background work would start once the table is first accessed.
 void loadActionLockProvider(StoragePtr table)
 {
-    for (size_t depth = 0; table && depth < max_storage_proxy_depth; ++depth)
+    /// A chain of aliases can be of any length, so only a cycle ends the walk, not a depth bound.
+    std::unordered_set<const IStorage *> visited;
+    while (table && visited.insert(table.get()).second)
     {
         table = resolveStorageProxyLoading(table);
         if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(table.get()))
