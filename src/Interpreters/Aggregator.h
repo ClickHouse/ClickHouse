@@ -181,8 +181,8 @@ public:
         /// plan optimization (never by users) when the plan proves this aggregation feeds
         /// `ORDER BY` with `LIMIT n` by the output of the aggregate `bucket_top_k_rank_index`: a lone `count`,
         /// `uniqExact` or `uniqExactIf`, or a `max` descending or `min` ascending (see `bucket_top_k_extremum`). Each
-        /// two-level bucket materializes only its n best cells by that rank. Exact, because a group outside its
-        /// own bucket's best n has at least n groups ahead of it globally. Zero disables. Kept
+        /// two-level bucket it selects materializes only its n best cells by that rank. Exact, because a group outside
+        /// its own bucket's best n has at least n groups ahead of it globally. Zero disables. Kept
         /// out of the constructor and off the wire deliberately: it is a property of the plan
         /// shape, and a deserialized plan re-runs without the optimization, which is the safe direction.
         size_t bucket_top_k = 0;
@@ -190,6 +190,7 @@ public:
         size_t bucket_top_k_rank_index = 0;
         /// The rank of `bucket_top_k` is a `max` descending or a `min` ascending, read as an order-preserving `UInt64` key of
         /// its value, inverted for `min` so that the top-K is descending either way (`bucket_top_k_ascending` is false).
+        /// Without the threshold of the adaptive merge, only the buckets where `valueSelectionPays` are selected.
         enum class BucketTopKExtremum : UInt8
         {
             None,
@@ -210,10 +211,16 @@ public:
         /// this many candidate rows per bucket the saved materialization no longer pays for the selection scan.
         static constexpr size_t max_bucket_top_k = 65536;
 
-        /// `result_bucket_top_k` selects in every bucket up to this n, and above it only in a bucket with at least
-        /// `result_bucket_top_k_min_groups_per_row` groups per selected row. A smaller bucket converts as usual.
+        /// A selection by a value finalized per group (`result_bucket_top_k`, a `max` or `min` rank) selects in every
+        /// bucket up to this n, and above it only in a bucket with at least `result_bucket_top_k_min_groups_per_row`
+        /// groups per selected row. A smaller bucket converts as usual.
         static constexpr size_t result_bucket_top_k_any_bucket_limit = 50;
         static constexpr size_t result_bucket_top_k_min_groups_per_row = 64;
+        [[nodiscard]] static bool valueSelectionPays(size_t groups, size_t n)
+        {
+            return groups > n
+                && (n <= result_bucket_top_k_any_bucket_limit || groups >= result_bucket_top_k_min_groups_per_row * n);
+        }
 
         /// Whether the adaptive aggregation prunes its merge by the top-K of `bucket_top_k` (see
         /// `AdaptiveTopKPruning`): the count bins bound the ranks from above, which serves a descending
@@ -1819,7 +1826,7 @@ private:
 
     /// The bucket-local Top-K conversion (see `Params::bucket_top_k`): materializes only the
     /// bucket's n best cells by their rank and destroys the rest, so the sorter
-    /// upstream receives at most 256 * n candidate rows instead of every group. It also drops the cells
+    /// upstream receives at most n candidate rows of the bucket instead of every group. It also drops the cells
     /// ranked worse than `top_k_threshold` (see `convertOneBucketToChunk`).
     template <typename Method>
     requires MapAggregationMethod<Method>

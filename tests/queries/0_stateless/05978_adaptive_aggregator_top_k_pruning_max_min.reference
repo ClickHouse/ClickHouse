@@ -31,6 +31,7 @@ classic, offset	1	1
 offset	1	1
 classic, IPv4	1	1
 classic, min IPv4	1	1
+classic, IPv4, limit above the bucket groups	1	1
 thaw	1	1
 sparse argument	1	1
 EXPLAIN max DESC	Bucket top-K: 10 descending
@@ -81,6 +82,7 @@ classic, offset	0	0	0	1	0	0
 offset	1	1	1	0	0	0
 classic, IPv4	0	0	1	0	0	0
 classic, min IPv4	0	0	1	0	0	0
+classic, IPv4, limit above the bucket groups	0	0	0	0	0	0
 thaw	1	1	1	0	0	1
 sparse argument	1	1	1	0	0	0
 spilled records	1	1

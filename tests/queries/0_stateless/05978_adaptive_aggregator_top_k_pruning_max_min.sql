@@ -4,7 +4,8 @@
 -- A head of keys with large values sits in a tail of unique keys with small ones. Each cell compares the top with the
 -- one of the same query with the feature off, as a multiset that ties cannot reorder, and checks every returned row
 -- against the full aggregation. The logs then say whether the merge skipped units and records, and whether a bucket
--- was converted by the bucket top-K selection or merged by the threshold merge.
+-- was converted by the bucket top-K selection or merged by the threshold merge. Without the adaptive aggregator, a
+-- bucket with fewer than 64 groups per row above a limit of 50 converts without the selection, as in 05909.
 
 SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size = 8192,
     compile_aggregate_expressions = 0, optimize_aggregation_in_order = 0,
@@ -214,6 +215,12 @@ SELECT 'classic, min IPv4',
         = (SELECT arraySort(groupArray(m)) FROM (SELECT k, min(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toIPv4(toUInt32(number + 1000)), toIPv4(toUInt32(4000000000 - number % 1000))) AS v, number FROM numbers_mt(100000)) GROUP BY k ORDER BY m ASC, k LIMIT 10 SETTINGS enable_adaptive_aggregator = 0)),
     (SELECT count() FROM (SELECT k, min(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toIPv4(toUInt32(number + 1000)), toIPv4(toUInt32(4000000000 - number % 1000))) AS v, number FROM numbers_mt(100000)) GROUP BY k ORDER BY m ASC LIMIT 10) WHERE (k, m) NOT IN (SELECT k, min(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toIPv4(toUInt32(number + 1000)), toIPv4(toUInt32(4000000000 - number % 1000))) AS v, number FROM numbers_mt(100000)) GROUP BY k SETTINGS query_plan_aggregation_bucket_top_k = 0)) = 0
 SETTINGS log_comment = '05978/classic, min IPv4', enable_adaptive_aggregator = 0;
+
+SELECT 'classic, IPv4, limit above the bucket groups',
+    (SELECT arraySort(groupArray(m)) FROM (SELECT k, max(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toIPv4(toUInt32(4000000000 - number)), toIPv4(toUInt32(number % 1000))) AS v, number FROM numbers_mt(100000)) GROUP BY k ORDER BY m DESC LIMIT 1000))
+        = (SELECT arraySort(groupArray(m)) FROM (SELECT k, max(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toIPv4(toUInt32(4000000000 - number)), toIPv4(toUInt32(number % 1000))) AS v, number FROM numbers_mt(100000)) GROUP BY k ORDER BY m DESC, k LIMIT 1000 SETTINGS enable_adaptive_aggregator = 0)),
+    (SELECT count() FROM (SELECT k, max(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toIPv4(toUInt32(4000000000 - number)), toIPv4(toUInt32(number % 1000))) AS v, number FROM numbers_mt(100000)) GROUP BY k ORDER BY m DESC LIMIT 1000) WHERE (k, m) NOT IN (SELECT k, max(v) AS m FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, if(number % 4 = 0, toIPv4(toUInt32(4000000000 - number)), toIPv4(toUInt32(number % 1000))) AS v, number FROM numbers_mt(100000)) GROUP BY k SETTINGS query_plan_aggregation_bucket_top_k = 0)) = 0
+SETTINGS log_comment = '05978/classic, IPv4, limit above the bucket groups', enable_adaptive_aggregator = 0;
 
 SELECT 'thaw',
     (SELECT arraySort(groupArray(m)) FROM (SELECT k, max(v) AS m FROM (SELECT toUInt64(number % 20000) AS k, if(k < 100, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers(800000)) GROUP BY k ORDER BY m DESC LIMIT 10))

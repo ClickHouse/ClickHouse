@@ -3183,18 +3183,20 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
         pools_for_output = &pools_with_bucket_arena;
     }
 
-    if (final && params.bucket_top_k && !method.data.impls[bucket].empty())
+    /// The threshold of the adaptive merge drops groups from a bucket of any size.
+    const size_t groups = method.data.impls[bucket].size();
+    if (final && params.bucket_top_k && !method.data.impls[bucket].empty()
+        && (bucket_top_k_rank != BucketTopKRank::Extremum || top_k_threshold
+            || Params::valueSelectionPays(groups, params.bucket_top_k)))
         return convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
 
     /// The dataflow statistics (`untruncated_keys`) describe the conversion of every group, so the bucket converts as usual.
     if constexpr (MapAggregationMethod<Method>)
     {
         const size_t result_top_k = params.result_bucket_top_k;
-        const size_t groups = method.data.impls[bucket].size();
         if (final && result_top_k && !untruncated_keys
-            && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled && groups > result_top_k
-            && (result_top_k <= Params::result_bucket_top_k_any_bucket_limit
-                || groups >= Params::result_bucket_top_k_min_groups_per_row * result_top_k))
+            && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled
+            && Params::valueSelectionPays(groups, result_top_k))
             return convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer);
     }
 
