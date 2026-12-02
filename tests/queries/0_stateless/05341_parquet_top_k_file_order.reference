@@ -4,6 +4,7 @@
 [[7999], [7998], [7997]] rows read <= 250: True
 [[4000], [4001], [4002]] rows read <= 250: True
 [[4000], [4001], [4002]] rows read <= 250: True
+[[2000], [2001], [2002]] rows read <= 250: True
 -- results identical with and without the optimization
 OK
 OK

@@ -477,9 +477,11 @@ ParquetV3BlockInputFormat::TopKSortColumnBound ParquetV3BlockInputFormat::getTop
     reader.prefilter_only_for_top_k_bound = true;
     reader.prefilterRowGroups(/*row_group_selection=*/ std::monostate{});
 
+    bool no_rows_to_read = true;
+    auto value = reader.getTopKSortColumnBound(no_rows_to_read);
     return {
-        .value = reader.getTopKSortColumnBound(),
-        .no_rows_to_read = reader.row_group_candidates.empty(),
+        .value = std::move(value),
+        .no_rows_to_read = no_rows_to_read,
         .metadata_bytes = cell->memory_bytes};
 }
 

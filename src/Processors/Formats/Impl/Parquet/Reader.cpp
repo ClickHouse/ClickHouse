@@ -828,21 +828,64 @@ bool Reader::topKShouldSkipRowGroup(const RowGroup & row_group) const
     return !tracker.isValueInsideThreshold(boundary);
 }
 
-std::optional<Field> Reader::getTopKSortColumnBound() const
+std::optional<Field> Reader::getTopKSortColumnBound(bool & no_rows_to_read) const
 {
+    /// `prefilterRowGroups` may leave the key condition to this function, which checks it only where it can change the bound.
+    auto kept_by_key_condition = [&](const RowGroupCandidate & row_group)
+    {
+        if (!top_k_bound_checks_key_condition)
+            return true;
+        Hyperrectangle hyperrectangle(extended_sample_block.columns(), Range::createWholeUniverse());
+        getHyperrectangleForRowGroup(row_group.row_group_idx, hyperrectangle);
+        return format_filter_info->key_condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_true;
+    };
+
+    no_rows_to_read = false;
     if (!top_k_primitive_idx.has_value())
+    {
+        no_rows_to_read = std::ranges::none_of(row_group_candidates, kept_by_key_condition);
         return std::nullopt;
+    }
+
     const bool ascending = format_filter_info->top_k_filter->threshold_tracker->getDirection() == 1;
-    std::optional<Field> bound;
+    auto value = [ascending](const RowGroupCandidate & row_group) -> const Field &
+    {
+        return ascending ? row_group.top_k_sort_column_range->left : row_group.top_k_sort_column_range->right;
+    };
+    auto better = [&](const RowGroupCandidate & a, const RowGroupCandidate & b)
+    {
+        return ascending ? accurateLess(value(a), value(b)) : accurateLess(value(b), value(a));
+    };
+
+    const RowGroupCandidate * best = nullptr;
     for (const auto & row_group : row_group_candidates)
     {
         if (!row_group.top_k_sort_column_range.has_value())
-            return std::nullopt;
-        const Field & value = ascending ? row_group.top_k_sort_column_range->left : row_group.top_k_sort_column_range->right;
-        if (!bound.has_value() || (ascending ? accurateLess(value, *bound) : accurateLess(*bound, value)))
-            bound = value;
+        {
+            /// A row group without a range leaves the bound unknown.
+            if (kept_by_key_condition(row_group))
+                return std::nullopt;
+        }
+        else if (!best || better(row_group, *best))
+            best = &row_group;
     }
-    return bound;
+
+    /// The bound is the best value of the row groups that the key condition keeps. Usually that is the best row group.
+    if (best && kept_by_key_condition(*best))
+        return value(*best);
+    if (best)
+    {
+        VectorWithMemoryTracking<const RowGroupCandidate *> others;
+        for (const auto & row_group : row_group_candidates)
+            if (row_group.top_k_sort_column_range.has_value() && &row_group != best)
+                others.push_back(&row_group);
+        std::ranges::sort(others, [&](const RowGroupCandidate * a, const RowGroupCandidate * b) { return better(*a, *b); });
+        for (const RowGroupCandidate * row_group : others)
+            if (kept_by_key_condition(*row_group))
+                return value(*row_group);
+    }
+    no_rows_to_read = true;
+    return std::nullopt;
 }
 
 bool Reader::topKRowGroupMayBeBoundedByDictionary(size_t row_group_idx, const std::optional<Range> & statistics_range) const
@@ -1550,8 +1593,14 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
                 key_condition_column_ranges.push_back({.idx = idx, .ranges = {}, .bytes = 0});
     size_t key_condition_column_ranges_bytes = 0;
     /// The bound of the file needs no ranges for a condition that is unknown or true in every row group: it prunes none.
-    const bool prune_by_key_condition = options.format.parquet.filter_push_down && format_filter_info->key_condition
+    bool prune_by_key_condition = options.format.parquet.filter_push_down && format_filter_info->key_condition
         && !(prefilter_only_for_top_k_bound && format_filter_info->key_condition->alwaysUnknownOrTrue());
+    /// Nor does it need the condition checked in every row group: `getTopKSortColumnBound` checks it only where it can
+    /// change the bound.
+    top_k_bound_checks_key_condition = prune_by_key_condition && prefilter_only_for_top_k_bound && !record_key_condition_ranges
+        && spatial_key_conditions.empty() && !join_runtime_filter_key_condition;
+    if (top_k_bound_checks_key_condition)
+        prune_by_key_condition = false;
     const bool prune_by_statistics = prune_by_key_condition || !spatial_key_conditions.empty() || join_runtime_filter_key_condition;
     for (size_t row_group_idx = 0; row_group_idx < file_metadata().row_groups.size(); ++row_group_idx)
     {

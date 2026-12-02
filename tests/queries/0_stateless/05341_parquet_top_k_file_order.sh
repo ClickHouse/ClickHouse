@@ -27,7 +27,7 @@ OFF=(--use_top_k_dynamic_filtering=0)
 
 # 8 files of 4 row groups of 250 rows with disjoint ranges of k, not in the order of the file names: the
 # smallest k are in f_1, the largest in f_6. Every row group has a NULL in m; f_3 has NULLs in n.
-mkdir -p "${DIR}/t" "${DIR}/bad" "${DIR}/mixed" "${DIR}/empty" "${DIR}/hive/p=1" "${DIR}/hive/p=2" "${DIR}/where"
+mkdir -p "${DIR}/t" "${DIR}/bad" "${DIR}/mixed" "${DIR}/empty" "${DIR}/hive/p=1" "${DIR}/hive/p=2" "${DIR}/where" "${DIR}/where2"
 inserts=""
 for j in $(seq 0 7); do
     inserts+="
@@ -38,15 +38,20 @@ for j in $(seq 0 7); do
         SETTINGS output_format_parquet_row_group_size = 250, engine_file_truncate_on_insert = 1;"
 done
 # where/a.parquet has the smallest k, but only in a row group that WHERE w = 1 prunes; where/b.parquet has the next ones.
+# where2/c.parquet has its smallest k in such a row group, and smaller k than b.parquet in another one.
 inserts+="
     INSERT INTO FUNCTION file('${DIR}/where/a.parquet', Parquet)
     SELECT if(number < 250, number, number + 4750) AS k, toUInt8(number >= 250) AS w FROM numbers(500)
     SETTINGS output_format_parquet_row_group_size = 250, engine_file_truncate_on_insert = 1;
     INSERT INTO FUNCTION file('${DIR}/where/b.parquet', Parquet)
     SELECT number + 4000 AS k, toUInt8(1) AS w FROM numbers(250)
+    SETTINGS output_format_parquet_row_group_size = 250, engine_file_truncate_on_insert = 1;
+    INSERT INTO FUNCTION file('${DIR}/where2/c.parquet', Parquet)
+    SELECT if(number < 250, number + 10, number + 1750) AS k, toUInt8(number >= 250) AS w FROM numbers(500)
     SETTINGS output_format_parquet_row_group_size = 250, engine_file_truncate_on_insert = 1;"
 "${LOCAL[@]}" --query "${inserts}
     SELECT count(), sum(num_row_groups) FROM file('${DIR}/t/f_*.parquet', ParquetMetadata)"
+cp "${DIR}/where/b.parquet" "${DIR}/where2/"
 
 GLOB="file('${DIR}/t/f_*.parquet')"
 
@@ -55,7 +60,8 @@ echo "-- the file with the smallest (largest) k is opened first and the row grou
     SELECT k FROM ${GLOB} ORDER BY k LIMIT 3;
     SELECT k FROM ${GLOB} ORDER BY k DESC LIMIT 3;
     SELECT k FROM ${GLOB} WHERE k >= 4000 ORDER BY k LIMIT 3;
-    SELECT k FROM file('${DIR}/where/*.parquet') WHERE w = 1 ORDER BY k LIMIT 3" | python3 -c "
+    SELECT k FROM file('${DIR}/where/*.parquet') WHERE w = 1 ORDER BY k LIMIT 3;
+    SELECT k FROM file('${DIR}/where2/*.parquet') WHERE w = 1 ORDER BY k LIMIT 3" | python3 -c "
 import sys, json
 text, decoder, pos = sys.stdin.read(), json.JSONDecoder(), 0
 while text[pos:].strip():

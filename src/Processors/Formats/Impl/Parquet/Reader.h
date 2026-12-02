@@ -696,6 +696,9 @@ struct Reader
     /// Set by `ParquetV3BlockInputFormat::getTopKSortColumnBound`: `prefilterRowGroups` only finds the candidate row
     /// groups and their sort column ranges, without keeping their statistics or ordering them for reading.
     bool prefilter_only_for_top_k_bound = false;
+    /// `prefilterRowGroups` left the key condition to `getTopKSortColumnBound`, which checks only the row groups
+    /// that can change the bound.
+    bool top_k_bound_checks_key_condition = false;
 
     /// Columns cache, see `ReadOptions::columns_cache` and `initColumnsCache`.
     /// The rows of a row group are cached in chunks of this many rows (the target rows of a stripe of the
@@ -835,8 +838,9 @@ struct Reader
     /// only ever tightens, so a `false` result is safely revisited by the row filter later.
     bool topKShouldSkipRowGroup(const RowGroup & row_group) const;
     /// The smallest minimum (ascending order) or the largest maximum (descending order) of the sort column
-    /// over `row_group_candidates`; nullopt if a row group has no usable statistics for it.
-    std::optional<Field> getTopKSortColumnBound() const;
+    /// over the `row_group_candidates` that the key condition keeps; nullopt if such a row group has no usable
+    /// statistics for it. Sets `no_rows_to_read` if the condition keeps none of them.
+    std::optional<Field> getTopKSortColumnBound(bool & no_rows_to_read) const;
     bool topKRowGroupMayBeBoundedByDictionary(size_t row_group_idx, const std::optional<Range> & statistics_range) const;
     void refineTopKRangeFromDictionary(RowGroup & row_group) const;
     /// Folds the sort column of a chunk delivered from the row group into RowGroup::top_k_best_value.
