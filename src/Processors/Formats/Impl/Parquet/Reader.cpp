@@ -725,6 +725,22 @@ static bool topKSortColumnTypeHasRanges(const DataTypePtr & output_block_type)
     return !WhichDataType(removeNullable(removeLowCardinality(output_block_type))).isUUID();
 }
 
+/// The type of a `Field` that `tryConvertFieldToType(value, type, nullptr, {}, /*strict=*/ true)` returns unchanged.
+static std::optional<Field::Types::Which> fieldTypeKeptByStrictConversion(const IDataType & type)
+{
+    switch (type.getTypeId())
+    {
+        case TypeIndex::UInt64: return Field::Types::UInt64;
+        case TypeIndex::Int64: return Field::Types::Int64;
+        case TypeIndex::String: return Field::Types::String;
+        /// `convertFieldToType` converts a non-null value to the nested type.
+        case TypeIndex::Nullable: return fieldTypeKeptByStrictConversion(*assert_cast<const DataTypeNullable &>(type).getNestedType());
+        case TypeIndex::LowCardinality:
+            return fieldTypeKeptByStrictConversion(*assert_cast<const DataTypeLowCardinality &>(type).getDictionaryType());
+        default: return std::nullopt;
+    }
+}
+
 std::optional<Range> Reader::getTopKSortColumnRange(size_t row_group_idx) const
 {
     if (!top_k_primitive_idx.has_value() || !top_k_sort_column_type_has_ranges)
@@ -774,12 +790,20 @@ std::optional<Range> Reader::getTopKSortColumnRange(size_t row_group_idx) const
         /// representable holds no value that the cast could move.
         /// Not a temporary per call: this runs for every row group, and `FormatSettings` holds many strings.
         static const FormatSettings default_format_settings;
-        Field left = tryConvertFieldToType(range.left, output_block_type, /*from_type_hint=*/ nullptr, default_format_settings, /*strict=*/ true);
-        Field right = tryConvertFieldToType(range.right, output_block_type, /*from_type_hint=*/ nullptr, default_format_settings, /*strict=*/ true);
-        if (left.isNull() || right.isNull())
+        const std::optional<Field::Types::Which> kept_field_type = fieldTypeKeptByStrictConversion(output_block_type);
+        auto representable = [&](Field & bound)
+        {
+            if (kept_field_type == bound.getType())
+                return true;
+            Field converted = tryConvertFieldToType(
+                bound, output_block_type, /*from_type_hint=*/ nullptr, default_format_settings, /*strict=*/ true);
+            if (converted.isNull())
+                return false;
+            bound = std::move(converted);
+            return true;
+        };
+        if (!representable(range.left) || !representable(range.right))
             return std::nullopt;
-        range.left = std::move(left);
-        range.right = std::move(right);
 
         /// Same validation as the static min/max pruning path: self-contradictory statistics
         /// (`min_value > max_value`) must fail closed rather than become pruning input. We get here
@@ -1580,6 +1604,7 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
     /// Populate row_groups. Skip row groups based on column chunk min/max statistics.
     auto & candidates = row_group_candidates;
     candidates.clear();
+    candidates.reserve(row_groups_to_read ? row_groups_to_read->size() : file_metadata().row_groups.size());
     bool some_top_k_range_to_read = false;
     size_t total_rows = 0;
     key_condition_column_ranges.clear();
