@@ -16,6 +16,9 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+#include <Storages/ObjectStorage/GCS/Configuration.h>
+#endif
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <Storages/ObjectStorage/StorageObjectStorageDefinitions.h>
@@ -820,6 +823,9 @@ ENGINE = S3('https://my-bucket.s3.amazonaws.com/data/*.csv', extra_credentials(r
     factory.registerStorage(name, [=](const StorageFactory::Arguments & args)
     {
         checkStorageSettingNames(args);
+        /// `use_native_gcs` is a session setting, whereas table metadata must describe a stable
+        /// backend across `ATTACH` and server restart. Keep the table engine on the established
+        /// S3-compatible implementation until native backend selection is persisted in metadata.
         auto configuration = std::make_shared<StorageS3Configuration>();
         return createStorageObjectStorage(args, configuration);
     },
@@ -1184,12 +1190,18 @@ void registerStorageIceberg(StorageFactory & factory)
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
 #if USE_AWS_S3
                     case ObjectStorageType::S3:
                         configuration = std::make_shared<StorageS3IcebergConfiguration>(storage_settings);
+                        break;
+#endif
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+                    case ObjectStorageType::GCS:
+                        configuration = std::make_shared<StorageGCSIcebergConfiguration>(storage_settings);
                         break;
 #endif
 #if USE_AZURE_BLOB_STORAGE
@@ -1236,7 +1248,7 @@ The Iceberg Table Engine is available but may have limitations. ClickHouse wasn'
 
 </Warning>
 
-This engine provides a *data* integration with Apache [Iceberg](https://iceberg.apache.org/) tables in Amazon S3, Azure, HDFS and locally stored tables.
+This engine provides a *data* integration with Apache [Iceberg](https://iceberg.apache.org/) tables in Amazon S3, Azure, Google Cloud Storage, HDFS and locally stored tables.
 
 ## Create table {#create-table}
 
@@ -1292,7 +1304,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## Aliases {#aliases}
 
-The `Iceberg` table engine auto-detects the storage backend from the `disk` setting and dispatches to `IcebergS3`, `IcebergAzure`, or `IcebergLocal` accordingly. When no `disk` is specified, it defaults to the `IcebergS3` implementation.
+The `Iceberg` table engine auto-detects the storage backend from the `disk` setting and dispatches to `IcebergS3`, `IcebergAzure`, or `IcebergLocal` accordingly. A native [Google Cloud Storage](/operations/storing-data#native-gcs-storage) disk is also supported, and is only reachable this way: there is no backend-named `IcebergGCS`, and `IcebergS3` uses the S3-compatible XML API instead. When no `disk` is specified, it defaults to the `IcebergS3` implementation.
 
 ## Data types {#data-types}
 
@@ -1409,7 +1421,7 @@ ClickHouse supports reading Iceberg tables that use the following deletion metho
 - [Equality deletes](https://iceberg.apache.org/spec/#equality-delete-files) (supported from version 25.8+)
 - [Deletion vectors](https://iceberg.apache.org/spec/#deletion-vectors) (introduced in v3)
 
-`ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` of an Iceberg format-version 3 table write deletion vectors, because format-version 3 forbids new position delete files. A snapshot holds at most one deletion vector per data file, so a mutation of a data file that already has deleted rows writes a new deletion vector with all of them, including the rows deleted by the position delete files of a table upgraded from format-version 2, and removes the previous deletion vector. The rows changed by `ALTER TABLE ... UPDATE` keep their `_row_id`. ClickHouse does not compact deletion vectors.
+`ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` require a `Parquet` write format and `Parquet` data files in the current snapshot. For format-version 2 tables, they write position delete files. For format-version 3 tables, they write deletion vectors, because format-version 3 forbids new position delete files. A snapshot holds at most one deletion vector per data file, so a mutation of a data file that already has deleted rows writes a new deletion vector with all of them, including the rows deleted by the position delete files of a table upgraded from format-version 2, and removes the previous deletion vector. The rows changed by `ALTER TABLE ... UPDATE` keep their `_row_id`. ClickHouse does not compact deletion vectors.
 
 ### Basic usage {#basic-usage}
 ```sql
@@ -1640,7 +1652,7 @@ The settings which are stored only in the table definition, and not in the Icebe
 - the lookup of the metadata file: `iceberg_use_version_hint`, `iceberg_recent_metadata_file_by_last_updated_ms_field` and `iceberg_metadata_async_prefetch_period_ms`;
 - the background compaction and the cleanup after it: `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction` (or its alias `allow_experimental_cleanup_old_data_files_compaction`), `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_compaction_commit_batch_size`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge` and `iceberg_compaction_max_rows_to_merge`.
 
-The new values take effect for subsequent queries and are stored in the table definition. The background jobs of the table are stopped while the settings are changed and started again with the new settings, so switching `allow_experimental_iceberg_compaction` off stops the background compaction of the table, and switching it on starts it. Other settings cannot be modified, and a settings change cannot be combined with other `ALTER` commands in one query. Tables of a `DataLakeCatalog` database do not support modifying settings: set them for the database instead, see [table settings](/engines/database-engines/datalakecatalog#table-settings).
+The new values take effect for subsequent queries and are stored in the table definition. The background jobs of the table are stopped while the settings are changed and started again with the new settings, so switching `allow_experimental_iceberg_compaction` off stops the background compaction of the table, and switching it on starts it. Other settings cannot be modified, and a settings change cannot be combined with other `ALTER` commands in one query. Tables of a `DataLakeCatalog` database do not have individual table definitions, so these table-only settings cannot be modified. Only settings that the database applies to every table can be changed with `ALTER DATABASE ... MODIFY SETTING`; see [table settings](/engines/database-engines/datalakecatalog#table-settings).
 
 ```sql
 ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;
@@ -1668,7 +1680,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                 case ObjectStorageType::S3:
@@ -1708,7 +1721,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                 case ObjectStorageType::Azure:
@@ -1769,7 +1783,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Local:
@@ -1825,7 +1840,8 @@ void registerStoragePaimon(StorageFactory & factory)
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
 #if USE_AWS_S3
@@ -2242,7 +2258,8 @@ Data types supported in Paimon partition keys:
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::S3:
@@ -2290,7 +2307,8 @@ Data types supported in Paimon partition keys:
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Azure:
@@ -2363,7 +2381,8 @@ Data types supported in Paimon partition keys:
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Local:
@@ -2416,7 +2435,8 @@ void registerStorageDeltaLake(StorageFactory & factory)
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::S3:
@@ -2631,7 +2651,8 @@ The `DeltaLake` table engine and table function support data caching, the same a
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                 case ObjectStorageType::S3:
@@ -2673,7 +2694,8 @@ The `DeltaLake` table engine and table function support data caching, the same a
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Azure:
@@ -2712,7 +2734,8 @@ The `DeltaLake` table engine and table function support data caching, the same a
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Local:
@@ -2789,7 +2812,8 @@ void registerStorageLance(StorageFactory & factory)
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 const auto object_storage_type = getLanceDiskObjectStorageType(disk, LanceS3Definition::storage_engine_name);
                 switch (object_storage_type)
                 {
@@ -2832,7 +2856,8 @@ void registerStorageLance(StorageFactory & factory)
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 const auto object_storage_type = getLanceDiskObjectStorageType(disk, LanceLocalDefinition::storage_engine_name);
                 switch (object_storage_type)
                 {
