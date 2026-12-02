@@ -247,25 +247,24 @@ void flattenDocument(
   * number, so `1` sent as an `int64` would look like an `int32` and the column would become an
   * `Int32`, too narrow for the larger `int64` values to come.
   */
-void collectInt64Fields(bson_iter_t & iter, const String & prefix, std::set<String> & int64_fields)
+void collectInt64Fields(const BSON::DocumentView & document, const String & prefix, std::set<String> & int64_fields)
 {
-    while (bson_iter_next(&iter))
+    for (const auto & element : document)
     {
-        String name = bson_iter_key(&iter);
+        String name(element.name());
         if (prefix.empty() && name == "_id")
             continue;
         String full_name = prefix.empty() ? name : prefix + "." + name;
 
-        bson_iter_t child;
-        if (BSON_ITER_HOLDS_INT64(&iter))
+        if (element.type() == BSONType::INT64)
             int64_fields.insert(full_name);
-        else if (BSON_ITER_HOLDS_DOCUMENT(&iter) && bson_iter_recurse(&iter, &child))
-            collectInt64Fields(child, full_name, int64_fields);
-        else if (BSON_ITER_HOLDS_ARRAY(&iter) && bson_iter_recurse(&iter, &child))
+        else if (element.type() == BSONType::DOCUMENT)
+            collectInt64Fields(element.getDocument(), full_name, int64_fields);
+        else if (element.type() == BSONType::ARRAY)
         {
-            while (bson_iter_next(&child))
+            for (const auto & array_element : element.getArray())
             {
-                if (BSON_ITER_HOLDS_INT64(&child))
+                if (array_element.type() == BSONType::INT64)
                 {
                     int64_fields.insert(full_name);
                     break;
@@ -278,9 +277,7 @@ void collectInt64Fields(bson_iter_t & iter, const String & prefix, std::set<Stri
 std::set<String> collectInt64Fields(const Document & document)
 {
     std::set<String> int64_fields;
-    bson_iter_t iter;
-    if (document.getBson() && bson_iter_init(&iter, document.getBson()))
-        collectInt64Fields(iter, "", int64_fields);
+    collectInt64Fields(document.view(), "", int64_fields);
     return int64_fields;
 }
 
@@ -1081,14 +1078,13 @@ std::vector<Document> InsertHandler::handle(const std::vector<OpMessageSection> 
             data.str()),
         insert_settings);
 
-    BsonPtr bson_doc_owner(bson_new());
-    bson_t * bson_doc = bson_doc_owner.get();
+    BSON::DocumentBuilder bson_doc;
 
-    BSON_APPEND_INT32(bson_doc, "n", static_cast<int32_t>(to_insert.size()));
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+    bson_doc.addInt32("n", static_cast<int32_t>(to_insert.size()));
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    result.emplace_back(std::move(bson_doc_owner));
+    result.emplace_back(bson_doc.build());
     return result;
 }
 

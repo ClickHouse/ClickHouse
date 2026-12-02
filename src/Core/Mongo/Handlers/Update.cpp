@@ -12,7 +12,6 @@
 #include <Interpreters/MongoUpdateAccess.h>
 #include <Common/Exception.h>
 
-#include <bson/bson.h>
 #include <fmt/format.h>
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
@@ -177,8 +176,7 @@ std::vector<Document> UpdateHandler::handle(const std::vector<OpMessageSection> 
         }
     }
 
-    BsonPtr bson_doc_owner(bson_new());
-    bson_t * bson_doc = bson_doc_owner.get();
+    BSON::DocumentBuilder bson_doc;
 
     /// `n` is the number of matched documents, which is known before the mutation is submitted.
     /// `nModified` - the number of documents whose values actually change - is not: a mutation is
@@ -186,13 +184,13 @@ std::vector<Document> UpdateHandler::handle(const std::vector<OpMessageSection> 
     /// one it already holds. It is therefore omitted rather than reported as a number that would
     /// not be true; a driver reads a missing `nModified` as "the server did not say".
     if (matched <= INT32_MAX)
-        BSON_APPEND_INT32(bson_doc, "n", static_cast<int32_t>(matched));
+        bson_doc.addInt32("n", static_cast<int32_t>(matched));
     else
-        BSON_APPEND_INT64(bson_doc, "n", matched);
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+        bson_doc.addInt64("n", matched);
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    result.emplace_back(std::move(bson_doc_owner));
+    result.emplace_back(bson_doc.build());
     return result;
 }
 

@@ -1,6 +1,6 @@
 #include <Server/MongoHandlerFactory.h>
 
-/// The Mongo wire protocol needs BSON (mongo-cxx-driver) and the Mongo dialect (rapidjson).
+/// The Mongo wire protocol needs the BSON of the MongoDB client (`USE_MONGODB`) and the Mongo dialect (rapidjson).
 #if USE_MONGODB && USE_RAPIDJSON
 
 #include <Server/MongoHandler.h>

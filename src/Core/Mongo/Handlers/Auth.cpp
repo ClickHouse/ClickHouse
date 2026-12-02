@@ -74,15 +74,14 @@ std::vector<Document> AuthHandler::handle(const std::vector<OpMessageSection> & 
 
     executor->authenticate(user, password);
 
-    BsonPtr bson_doc_owner(bson_new());
-    bson_t * bson_doc = bson_doc_owner.get();
+    BSON::DocumentBuilder bson_doc;
 
-    BSON_APPEND_BOOL(bson_doc, "done", true);
-    BSON_APPEND_INT32(bson_doc, "conversationId", 1);
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+    bson_doc.addBool("done", true);
+    bson_doc.addInt32("conversationId", 1);
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    result.emplace_back(std::move(bson_doc_owner));
+    result.emplace_back(bson_doc.build());
     return result;
 }
 

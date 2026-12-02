@@ -1,9 +1,9 @@
 #include <Core/Mongo/Document.h>
 
-#include <bson/bson.h>
-#include <base/unaligned.h>
 #include <Common/Exception.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Core/Mongo/MongoProtocol.h>
+#include <base/unaligned.h>
 
 namespace DB
 {
@@ -16,35 +16,13 @@ extern const int BAD_ARGUMENTS;
 namespace MongoProtocol
 {
 
-Document::Document(bson_t * bson_doc_) : bson_doc(bson_doc_)
+Document::Document(BSON::Document document_) : document(std::move(document_))
 {
-    if (!bson_doc_)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Trying to construct a Mongo document from a null bson");
-    doc_size = bson_doc_->len;
-    document = String(reinterpret_cast<const char *>(bson_get_data(bson_doc_)), doc_size);
-}
-
-Document::Document(BsonPtr bson_doc_)
-{
-    if (!bson_doc_)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Trying to construct a Mongo document from a null bson");
-    doc_size = bson_doc_->len;
-    document = String(reinterpret_cast<const char *>(bson_get_data(bson_doc_.get())), doc_size);
-    bson_doc = bson_doc_.release();
-}
-
-Document::Document(const String & json)
-{
-    bson_error_t error;
-    bson_doc = bson_new_from_json(reinterpret_cast<const uint8_t *>(json.c_str()), json.size(), &error);
-    if (!bson_doc)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Can not create bson from {}", json);
-    doc_size = bson_doc->len;
-    document = String(reinterpret_cast<const char *>(bson_get_data(bson_doc)), doc_size);
 }
 
 void Document::deserialize(ReadBuffer & in)
 {
+    UInt32 doc_size = 0;
     readBinaryLittleEndian(doc_size, in);
 
     /// The size is the first field of an unvalidated BSON document taken from the wire.
@@ -75,39 +53,27 @@ void Document::deserialize(ReadBuffer & in)
             doc_size,
             in.available() + sizeof(doc_size));
 
-    document.resize(doc_size);
-    unalignedStoreLittleEndian<UInt32>(document.data(), doc_size);
-    in.readStrict(document.data() + sizeof(doc_size), rest_of_document);
+    StringWithMemoryTracking data;
+    data.resize(doc_size);
+    unalignedStoreLittleEndian<UInt32>(data.data(), doc_size);
+    in.readStrict(data.data() + sizeof(doc_size), rest_of_document);
 
-    if (bson_doc)
-        bson_destroy(bson_doc);
-    bson_doc = bson_new_from_data(reinterpret_cast<const uint8_t *>(document.data()), document.size());
-    if (!bson_doc)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Malformed BSON document of size {}", doc_size);
+    /// Checks the length and the terminator. The elements are checked while they are read,
+    /// so a malformed element is reported by the handler that reads it.
+    document = BSON::Document(std::move(data));
 }
 
 void Document::serialize(WriteBuffer & out) const
 {
-    out.write(document.data(), document.size());
+    const auto data = document.data();
+    out.write(data.data(), data.size());
 }
 
 std::vector<String> Document::getDocumentKeys() const
 {
-    if (!bson_doc)
-    {
-        bson_doc = bson_new_from_data(reinterpret_cast<const uint8_t *>(document.data()), document.size());
-        if (!bson_doc)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect bson: can not parse the document");
-    }
-
     std::vector<String> result;
-    bson_iter_t iter;
-
-    if (!bson_iter_init(&iter, bson_doc))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect bson: can not iterate through keys");
-
-    while (bson_iter_next(&iter))
-        result.push_back(bson_iter_key(&iter));
+    for (const auto & element : document)
+        result.emplace_back(element.name());
     return result;
 }
 
@@ -124,22 +90,7 @@ rapidjson::Document Document::getRapidJSONRepresentation() const
 
 String Document::getJSON() const
 {
-    if (!bson_doc)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Trying to serialize an empty Mongo document");
-
-    char * json_str = bson_as_legacy_extended_json(bson_doc, nullptr);
-    if (!json_str)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect bson: can not convert the document to JSON");
-
-    String result(json_str);
-    bson_free(json_str);
-    return result;
-}
-
-Document::~Document()
-{
-    if (bson_doc)
-        bson_destroy(bson_doc);
+    return document.toJSON();
 }
 
 }

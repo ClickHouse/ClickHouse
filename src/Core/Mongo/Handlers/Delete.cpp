@@ -8,7 +8,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <Common/Exception.h>
 
-#include <bson/bson.h>
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
@@ -101,17 +100,16 @@ std::vector<Document> DeleteHandler::handle(const std::vector<OpMessageSection> 
         }
     }
 
-    BsonPtr bson_doc_owner(bson_new());
-    bson_t * bson_doc = bson_doc_owner.get();
+    BSON::DocumentBuilder bson_doc;
 
     if (deleted <= INT32_MAX)
-        BSON_APPEND_INT32(bson_doc, "n", static_cast<int32_t>(deleted));
+        bson_doc.addInt32("n", static_cast<int32_t>(deleted));
     else
-        BSON_APPEND_INT64(bson_doc, "n", deleted);
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+        bson_doc.addInt64("n", deleted);
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    result.emplace_back(std::move(bson_doc_owner));
+    result.emplace_back(bson_doc.build());
     return result;
 }
 

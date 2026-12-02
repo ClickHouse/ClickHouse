@@ -48,48 +48,29 @@ std::vector<Document> ServerCommandsHandler::handle(const std::vector<OpMessageS
 {
     auto command = commandName(documents[0].documents[0]);
 
-    BsonPtr bson_doc_owner(bson_new());
-    bson_t * bson_doc = bson_doc_owner.get();
+    BSON::DocumentBuilder bson_doc;
 
     if (command == "buildInfo" || command == "buildinfo")
     {
         /// A driver reads the version to decide which features it may use. ClickHouse is not a
         /// Mongo server, so the version it reports is its own, and `maxWireVersion` of `isMaster`
         /// is what actually gates the protocol features.
-        BSON_APPEND_UTF8(bson_doc, "version", VERSION_STRING);
-        BSON_APPEND_UTF8(bson_doc, "gitVersion", VERSION_GITHASH);
-        BSON_APPEND_BOOL(bson_doc, "debug", false);
-        BSON_APPEND_INT32(bson_doc, "maxBsonObjectSize", static_cast<int32_t>(MAX_BSON_OBJECT_SIZE));
+        bson_doc.addString("version", VERSION_STRING);
+        bson_doc.addString("gitVersion", VERSION_GITHASH);
+        bson_doc.addBool("debug", false);
+        bson_doc.addInt32("maxBsonObjectSize", static_cast<int32_t>(MAX_BSON_OBJECT_SIZE));
 
-        bson_t version_array;
-        bson_append_array_begin(bson_doc, "versionArray", -1, &version_array);
-        for (size_t i = 0; i < 4; ++i)
-        {
-            const Int32 version[] = {Int32(VERSION_MAJOR), Int32(VERSION_MINOR), Int32(VERSION_PATCH), 0};
-            auto key = std::to_string(i);
-            bson_append_int32(&version_array, key.c_str(), static_cast<int>(key.size()), version[i]);
-        }
-        bson_append_array_end(bson_doc, &version_array);
+        BSON::ArrayBuilder version_array;
+        for (Int32 part : {Int32(VERSION_MAJOR), Int32(VERSION_MINOR), Int32(VERSION_PATCH), Int32(0)})
+            version_array.addInt32(part);
+        bson_doc.addArray("versionArray", version_array.build());
     }
     else if (command == "killCursors")
     {
         /// The whole result of a `find` is returned in the first batch and the cursor is already
         /// exhausted, so every cursor a client asks about is one this server does not know.
-        bson_t killed;
-        bson_append_array_begin(bson_doc, "cursorsKilled", -1, &killed);
-        bson_append_array_end(bson_doc, &killed);
-
-        bson_t not_found;
-        bson_append_array_begin(bson_doc, "cursorsNotFound", -1, &not_found);
-        bson_append_array_end(bson_doc, &not_found);
-
-        bson_t alive;
-        bson_append_array_begin(bson_doc, "cursorsAlive", -1, &alive);
-        bson_append_array_end(bson_doc, &alive);
-
-        bson_t unknown;
-        bson_append_array_begin(bson_doc, "cursorsUnknown", -1, &unknown);
-        bson_append_array_end(bson_doc, &unknown);
+        for (const char * name : {"cursorsKilled", "cursorsNotFound", "cursorsAlive", "cursorsUnknown"})
+            bson_doc.addArray(name, BSON::DocumentView());
     }
     else if (command == "connectionStatus")
     {
@@ -103,50 +84,38 @@ std::vector<Document> ServerCommandsHandler::handle(const std::vector<OpMessageS
         if (!user.empty())
             roles = splitByNewline(executor->execute("SELECT arrayJoin(currentRoles())"));
 
-        bson_t authenticated_users;
-        bson_t authenticated_user_roles;
-        bson_t authentication_info;
-        bson_init(&authentication_info);
+        BSON::ArrayBuilder authenticated_users;
+        BSON::ArrayBuilder authenticated_user_roles;
+        BSON::DocumentBuilder authentication_info;
 
-        bson_append_array_begin(&authentication_info, "authenticatedUsers", -1, &authenticated_users);
         if (!user.empty())
         {
-            bson_t user_doc;
-            bson_init(&user_doc);
-            BSON_APPEND_UTF8(&user_doc, "user", user.c_str());
-            BSON_APPEND_UTF8(&user_doc, "db", "admin");
-            bson_append_document(&authenticated_users, "0", 1, &user_doc);
-            bson_destroy(&user_doc);
+            BSON::DocumentBuilder user_doc;
+            user_doc.addString("user", user);
+            user_doc.addString("db", "admin");
+            authenticated_users.addDocument(user_doc.build());
         }
-        bson_append_array_end(&authentication_info, &authenticated_users);
+        authentication_info.addArray("authenticatedUsers", authenticated_users.build());
 
-        bson_append_array_begin(&authentication_info, "authenticatedUserRoles", -1, &authenticated_user_roles);
-        size_t index = 0;
         for (const auto & role : roles)
         {
             if (role.empty())
                 continue;
 
-            bson_t role_doc;
-            bson_init(&role_doc);
-            BSON_APPEND_UTF8(&role_doc, "role", role.c_str());
-            BSON_APPEND_UTF8(&role_doc, "db", "admin");
-
-            auto key_str = std::to_string(index);
-            ++index;
-            bson_append_document(&authenticated_user_roles, key_str.c_str(), static_cast<int>(key_str.size()), &role_doc);
-            bson_destroy(&role_doc);
+            BSON::DocumentBuilder role_doc;
+            role_doc.addString("role", role);
+            role_doc.addString("db", "admin");
+            authenticated_user_roles.addDocument(role_doc.build());
         }
-        bson_append_array_end(&authentication_info, &authenticated_user_roles);
+        authentication_info.addArray("authenticatedUserRoles", authenticated_user_roles.build());
 
-        BSON_APPEND_DOCUMENT(bson_doc, "authInfo", &authentication_info);
-        bson_destroy(&authentication_info);
+        bson_doc.addDocument("authInfo", authentication_info.build());
     }
 
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    result.emplace_back(std::move(bson_doc_owner));
+    result.emplace_back(bson_doc.build());
     return result;
 }
 
@@ -162,13 +131,12 @@ std::vector<Document> DropDatabaseHandler::handle(const std::vector<OpMessageSec
     /// has to tolerate it rather than report an error the client does not expect.
     executor->execute(fmt::format("DROP DATABASE IF EXISTS {}", backQuoteIfNeed(database)));
 
-    BsonPtr bson_doc_owner(bson_new());
-    bson_t * bson_doc = bson_doc_owner.get();
-    BSON_APPEND_UTF8(bson_doc, "dropped", database.c_str());
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+    BSON::DocumentBuilder bson_doc;
+    bson_doc.addString("dropped", database);
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    result.emplace_back(std::move(bson_doc_owner));
+    result.emplace_back(bson_doc.build());
     return result;
 }
 

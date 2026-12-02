@@ -11,7 +11,6 @@
 
 #include <algorithm>
 
-#include <bson/bson.h>
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>

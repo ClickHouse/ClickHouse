@@ -16,29 +16,28 @@ std::vector<Document> DropHandler::handle(const std::vector<OpMessageSection> & 
     /// could not be honoured: a request with one must not wait for a lock past it and then drop.
     rejectMaxTime(documents[0].documents[0].getRapidJSONRepresentation(), "drop");
 
-    BsonPtr bson_doc_owner(bson_new());
-    bson_t * bson_doc = bson_doc_owner.get();
+    BSON::DocumentBuilder bson_doc;
 
     if (objectExists(executor, "TABLE", collection.getQualifiedName()))
     {
         executor->execute(fmt::format("DROP TABLE {}", collection.getQualifiedName()));
 
-        BSON_APPEND_INT32(bson_doc, "nIndexesWas", 1);
-        BSON_APPEND_UTF8(bson_doc, "ns", namespace_name.c_str());
-        BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+        bson_doc.addInt32("nIndexesWas", 1);
+        bson_doc.addString("ns", namespace_name);
+        bson_doc.addDouble("ok", 1.0);
     }
     else
     {
         /// This is what a Mongo server answers when the namespace does not exist. Clients
         /// treat it as success, so reporting it faithfully keeps `drop` idempotent for them.
-        BSON_APPEND_UTF8(bson_doc, "errmsg", "ns not found");
-        BSON_APPEND_INT32(bson_doc, "code", 26);
-        BSON_APPEND_UTF8(bson_doc, "codeName", "NamespaceNotFound");
-        BSON_APPEND_DOUBLE(bson_doc, "ok", 0.0);
+        bson_doc.addString("errmsg", "ns not found");
+        bson_doc.addInt32("code", 26);
+        bson_doc.addString("codeName", "NamespaceNotFound");
+        bson_doc.addDouble("ok", 0.0);
     }
 
     std::vector<Document> result;
-    result.emplace_back(std::move(bson_doc_owner));
+    result.emplace_back(bson_doc.build());
     return result;
 }
 

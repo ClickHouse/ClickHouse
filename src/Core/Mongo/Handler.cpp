@@ -25,7 +25,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <bson/bson.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
@@ -232,15 +231,13 @@ std::optional<String> significantDecimalDigits(std::string_view text)
   * type a Mongo client spells as `$numberDecimal` - which holds 34 significant digits and
   * therefore every `UInt64` exactly.
   */
-void appendLargeUInt64(bson_t * document, const String & key, UInt64 value)
+void appendLargeUInt64(BSON::DocumentBuilder & document, const String & key, UInt64 value)
 {
-    const int key_length = static_cast<int>(key.size());
     auto text = std::to_string(value);
-    bson_decimal128_t decimal;
-    if (bson_decimal128_from_string(text.c_str(), &decimal))
-        bson_append_decimal128(document, key.data(), key_length, &decimal);
+    if (auto decimal = BSON::Decimal128::tryParse(text))
+        document.addDecimal128(key, *decimal);
     else
-        bson_append_utf8(document, key.data(), key_length, text.data(), static_cast<int>(text.size()));
+        document.addString(key, std::string_view(text.data(), text.size()));
 }
 
 /** The text of an integer of the result that does not fit a 64-bit integer, which `parseQueryResult`
@@ -267,42 +264,39 @@ std::optional<std::string_view> getWideIntegerText(const rapidjson::Value & valu
   * exactly; a larger one stays a string with all of its digits, as a decimal that decimal128 cannot
   * hold does (see `appendTypedValue`), rather than a double that loses its low digits.
   */
-void appendWideInteger(bson_t * document, const String & key, std::string_view text)
+void appendWideInteger(BSON::DocumentBuilder & document, const String & key, std::string_view text)
 {
-    const int key_length = static_cast<int>(key.size());
     if (auto significant = significantDecimalDigits(text))
     {
-        bson_decimal128_t decimal;
-        if (bson_decimal128_from_string(significant->c_str(), &decimal))
+        if (auto decimal = BSON::Decimal128::tryParse(*significant))
         {
-            bson_append_decimal128(document, key.data(), key_length, &decimal);
+            document.addDecimal128(key, *decimal);
             return;
         }
     }
-    bson_append_utf8(document, key.data(), key_length, text.data(), static_cast<int>(text.size()));
+    document.addString(key, std::string_view(text.data(), text.size()));
 }
 
 /// Appends a JSON value whose column type says no more than the JSON itself: the shape of the
 /// value is kept, and a number becomes the narrowest of `int32`/`int64`/`double` that holds it.
-void appendUntypedValue(bson_t * document, const String & key, const rapidjson::Value & value)
+void appendUntypedValue(BSON::DocumentBuilder & document, const String & key, const rapidjson::Value & value)
 {
-    const int key_length = static_cast<int>(key.size());
 
     if (value.IsNull())
     {
-        bson_append_null(document, key.data(), key_length);
+        document.addNull(key);
     }
     else if (value.IsBool())
     {
-        bson_append_bool(document, key.data(), key_length, value.GetBool());
+        document.addBool(key, value.GetBool());
     }
     else if (value.IsInt())
     {
-        bson_append_int32(document, key.data(), key_length, value.GetInt());
+        document.addInt32(key, value.GetInt());
     }
     else if (value.IsInt64())
     {
-        bson_append_int64(document, key.data(), key_length, value.GetInt64());
+        document.addInt64(key, value.GetInt64());
     }
     else if (value.IsUint64())
     {
@@ -310,13 +304,13 @@ void appendUntypedValue(bson_t * document, const String & key, const rapidjson::
         /// decimal128, which holds it exactly.
         UInt64 unsigned_value = value.GetUint64();
         if (unsigned_value <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-            bson_append_int64(document, key.data(), key_length, static_cast<Int64>(unsigned_value));
+            document.addInt64(key, static_cast<Int64>(unsigned_value));
         else
             appendLargeUInt64(document, key, unsigned_value);
     }
     else if (value.IsNumber())
     {
-        bson_append_double(document, key.data(), key_length, value.GetDouble());
+        document.addDouble(key, value.GetDouble());
     }
     else if (auto wide_integer = getWideIntegerText(value))
     {
@@ -327,30 +321,28 @@ void appendUntypedValue(bson_t * document, const String & key, const rapidjson::
           */
         auto significant = significantDecimalDigits(*wide_integer);
         if (significant && significant->find('E') <= 17 + significant->starts_with('-'))
-            bson_append_double(document, key.data(), key_length, parseFromString<Float64>(*wide_integer));
+            document.addDouble(key, parseFromString<Float64>(*wide_integer));
         else
             appendWideInteger(document, key, *wide_integer);
     }
     else if (value.IsString())
     {
-        bson_append_utf8(document, key.data(), key_length, value.GetString(), static_cast<int>(value.GetStringLength()));
+        document.addString(key, std::string_view(value.GetString(), value.GetStringLength()));
     }
     else if (value.IsObject())
     {
-        bson_t child;
-        bson_append_document_begin(document, key.data(), key_length, &child);
+        BSON::DocumentBuilder child;
         for (auto it = value.MemberBegin(); it != value.MemberEnd(); ++it)
-            appendUntypedValue(&child, it->name.GetString(), it->value);
-        bson_append_document_end(document, &child);
+            appendUntypedValue(child, it->name.GetString(), it->value);
+        document.addDocument(key, child.build());
     }
     else if (value.IsArray())
     {
-        bson_t child;
-        bson_append_array_begin(document, key.data(), key_length, &child);
+        BSON::DocumentBuilder child;
         size_t index = 0;
         for (const auto & element : value.GetArray())
-            appendUntypedValue(&child, std::to_string(index++), element);
-        bson_append_array_end(document, &child);
+            appendUntypedValue(child, std::to_string(index++), element);
+        document.addArray(key, child.build());
     }
 }
 
@@ -364,21 +356,20 @@ Int64 dateTime64ToMilliseconds(DateTime64 value, UInt32 scale)
 
 }
 
-void appendTypedValue(bson_t * document, const String & key, const rapidjson::Value & value, const DataTypePtr & type)
+void appendTypedValue(BSON::DocumentBuilder & document, const String & key, const rapidjson::Value & value, const DataTypePtr & type)
 {
-    const int key_length = static_cast<int>(key.size());
 
     /// `Nullable` of anything.
     if (value.IsNull())
     {
-        bson_append_null(document, key.data(), key_length);
+        document.addNull(key);
         return;
     }
 
     /// `Bool` is a numeric type dressed up, so it is told by the value.
     if (value.IsBool())
     {
-        bson_append_bool(document, key.data(), key_length, value.GetBool());
+        document.addBool(key, value.GetBool());
         return;
     }
 
@@ -398,7 +389,7 @@ void appendTypedValue(bson_t * document, const String & key, const rapidjson::Va
         readDateTime64Text(datetime, datetime_type.getScale(), in, DateLUT::instance("UTC"));
         assertChar('Z', in);
         assertEOF(in);
-        bson_append_date_time(document, key.data(), key_length, dateTime64ToMilliseconds(datetime, datetime_type.getScale()));
+        document.addDateTime(key, dateTime64ToMilliseconds(datetime, datetime_type.getScale()));
         return;
     }
     if (which.isDateTime() && value.IsString())
@@ -408,7 +399,7 @@ void appendTypedValue(bson_t * document, const String & key, const rapidjson::Va
         readDateTimeText(datetime, in, DateLUT::instance("UTC"));
         assertChar('Z', in);
         assertEOF(in);
-        bson_append_date_time(document, key.data(), key_length, static_cast<Int64>(datetime) * 1000);
+        document.addDateTime(key, static_cast<Int64>(datetime) * 1000);
         return;
     }
     if (which.isDateOrDate32() && value.IsString())
@@ -418,17 +409,17 @@ void appendTypedValue(bson_t * document, const String & key, const rapidjson::Va
         ExtendedDayNum day;
         ReadBufferFromString in(std::string_view(value.GetString(), value.GetStringLength()));
         readDateText(day, in, DateLUT::instance("UTC"));
-        bson_append_date_time(document, key.data(), key_length, static_cast<Int64>(day.toUnderType()) * 86400000);
+        document.addDateTime(key, static_cast<Int64>(day.toUnderType()) * 86400000);
         return;
     }
     if ((which.isInt8() || which.isInt16() || which.isInt32() || which.isUInt8() || which.isUInt16()) && value.IsInt())
     {
-        bson_append_int32(document, key.data(), key_length, value.GetInt());
+        document.addInt32(key, value.GetInt());
         return;
     }
     if ((which.isInt64() || which.isUInt32()) && value.IsInt64())
     {
-        bson_append_int64(document, key.data(), key_length, value.GetInt64());
+        document.addInt64(key, value.GetInt64());
         return;
     }
     if (which.isUInt64() && value.IsUint64())
@@ -439,7 +430,7 @@ void appendTypedValue(bson_t * document, const String & key, const rapidjson::Va
         /// would lose their low digits as a double, so they go as a decimal128.
         UInt64 unsigned_value = value.GetUint64();
         if (unsigned_value <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-            bson_append_int64(document, key.data(), key_length, static_cast<Int64>(unsigned_value));
+            document.addInt64(key, static_cast<Int64>(unsigned_value));
         else
             appendLargeUInt64(document, key, unsigned_value);
         return;
@@ -449,7 +440,7 @@ void appendTypedValue(bson_t * document, const String & key, const rapidjson::Va
         /// An integer out of the range of a 64-bit one, see `parseQueryResult`: a float written
         /// without an exponent, such as `100000000000000000000`, or the value of a wide integer.
         if (which.isFloat())
-            bson_append_double(document, key.data(), key_length, parseFromString<Float64>(*wide_integer));
+            document.addDouble(key, parseFromString<Float64>(*wide_integer));
         else
             appendWideInteger(document, key, *wide_integer);
         return;
@@ -471,7 +462,7 @@ void appendTypedValue(bson_t * document, const String & key, const rapidjson::Va
             denormal = -std::numeric_limits<double>::infinity();
         if (denormal)
         {
-            bson_append_double(document, key.data(), key_length, *denormal);
+            document.addDouble(key, *denormal);
             return;
         }
     }
@@ -480,7 +471,7 @@ void appendTypedValue(bson_t * document, const String & key, const rapidjson::Va
         /// A finite float arrives as the shortest JSON number that reads back as the same double,
         /// which may have no fraction, e.g. `1` or `1000000000000000100`. It stays a BSON double:
         /// it must neither turn into an integer nor be rounded to the digits of that text.
-        bson_append_double(document, key.data(), key_length, value.GetDouble());
+        document.addDouble(key, value.GetDouble());
         return;
     }
     if (which.isDecimal() && value.IsString())
@@ -489,7 +480,7 @@ void appendTypedValue(bson_t * document, const String & key, const rapidjson::Va
         /// decimal arrives as a string with all of its digits and becomes a BSON decimal128, the
         /// type a Mongo client sends as `$numberDecimal`. A value decimal128 cannot hold exactly -
         /// a wide enough `Decimal128` or `Decimal256` - stays a string, because
-        /// `bson_decimal128_from_string` would silently round it to 34 significant digits.
+        /// a decimal128 holds at most 34 significant digits.
         std::string_view text(value.GetString(), value.GetStringLength());
         size_t digits = 0;
         bool seen_nonzero = false;
@@ -500,31 +491,31 @@ void appendTypedValue(bson_t * document, const String & key, const rapidjson::Va
             seen_nonzero |= c != '0';
             digits += seen_nonzero;
         }
-        bson_decimal128_t decimal;
-        if (digits <= 34 && bson_decimal128_from_string(value.GetString(), &decimal))
+        if (auto decimal = digits <= 34 ? BSON::Decimal128::tryParse(text) : std::nullopt)
         {
-            bson_append_decimal128(document, key.data(), key_length, &decimal);
+            document.addDecimal128(key, *decimal);
             return;
         }
         /// The trailing zeros of a value - of a sum of `Decimal256`, or the scale an average is
         /// computed with (see `parseMongoAccumulator`) - are not significant digits: such a value
         /// is held exactly as its significant digits and an exponent.
-        if (auto significant = significantDecimalDigits(text);
-            significant && bson_decimal128_from_string(significant->c_str(), &decimal))
+        if (auto significant = significantDecimalDigits(text))
         {
-            bson_append_decimal128(document, key.data(), key_length, &decimal);
-            return;
+            if (auto decimal = BSON::Decimal128::tryParse(*significant))
+            {
+                document.addDecimal128(key, *decimal);
+                return;
+            }
         }
     }
     if (which.isArray() && value.IsArray())
     {
         const auto & element_type = assert_cast<const DataTypeArray &>(*unwrapped).getNestedType();
-        bson_t child;
-        bson_append_array_begin(document, key.data(), key_length, &child);
+        BSON::DocumentBuilder child;
         size_t index = 0;
         for (const auto & element : value.GetArray())
-            appendTypedValue(&child, std::to_string(index++), element, element_type);
-        bson_append_array_end(document, &child);
+            appendTypedValue(child, std::to_string(index++), element, element_type);
+        document.addArray(key, child.build());
         return;
     }
     if (which.isTuple())
@@ -534,36 +525,33 @@ void appendTypedValue(bson_t * document, const String & key, const rapidjson::Va
         {
             const auto & names = tuple_type.getElementNames();
             const auto & types = tuple_type.getElements();
-            bson_t child;
-            bson_append_document_begin(document, key.data(), key_length, &child);
+            BSON::DocumentBuilder child;
             for (size_t i = 0; i < names.size(); ++i)
             {
                 auto it = value.FindMember(names[i].c_str());
                 if (it != value.MemberEnd())
-                    appendTypedValue(&child, names[i], it->value, types[i]);
+                    appendTypedValue(child, names[i], it->value, types[i]);
             }
-            bson_append_document_end(document, &child);
+            document.addDocument(key, child.build());
             return;
         }
         if (!tuple_type.hasExplicitNames() && value.IsArray() && value.Size() == tuple_type.getElements().size())
         {
             const auto & types = tuple_type.getElements();
-            bson_t child;
-            bson_append_array_begin(document, key.data(), key_length, &child);
+            BSON::DocumentBuilder child;
             for (size_t i = 0; i < types.size(); ++i)
-                appendTypedValue(&child, std::to_string(i), value[static_cast<rapidjson::SizeType>(i)], types[i]);
-            bson_append_array_end(document, &child);
+                appendTypedValue(child, std::to_string(i), value[static_cast<rapidjson::SizeType>(i)], types[i]);
+            document.addArray(key, child.build());
             return;
         }
     }
     if (which.isMap() && value.IsObject())
     {
         const auto & value_type = assert_cast<const DataTypeMap &>(*unwrapped).getValueType();
-        bson_t child;
-        bson_append_document_begin(document, key.data(), key_length, &child);
+        BSON::DocumentBuilder child;
         for (auto it = value.MemberBegin(); it != value.MemberEnd(); ++it)
-            appendTypedValue(&child, it->name.GetString(), it->value, value_type);
-        bson_append_document_end(document, &child);
+            appendTypedValue(child, it->name.GetString(), it->value, value_type);
+        document.addDocument(key, child.build());
         return;
     }
 
@@ -630,7 +618,7 @@ bool insertColumnPath(FieldTree & tree, std::string_view remaining_path, size_t 
 }
 
 void appendFieldTree(
-    bson_t * document,
+    BSON::DocumentBuilder & document,
     const FieldTree & tree,
     const rapidjson::Value & row,
     const std::vector<std::pair<String, DataTypePtr>> & columns)
@@ -646,10 +634,9 @@ void appendFieldTree(
         }
         else
         {
-            bson_t child;
-            bson_append_document_begin(document, entry.name.data(), static_cast<int>(entry.name.size()), &child);
-            appendFieldTree(&child, *entry.subtree, row, columns);
-            bson_append_document_end(document, &child);
+            BSON::DocumentBuilder child;
+            appendFieldTree(child, *entry.subtree, row, columns);
+            document.addDocument(entry.name, child.build());
         }
     }
 }
@@ -684,31 +671,19 @@ namespace
 /// document that is actually sent on the wire.
 Document buildCursorReply(const std::vector<Document> & selected, const CollectionRef & collection)
 {
-    /// `bson_append_array_begin` turns `first_batch` into a writer into `cursor` and
-    /// `bson_append_array_end` finishes it, so it must not be allocated separately.
-    bson_t cursor;
-    bson_init(&cursor);
+    BSON::ArrayBuilder first_batch;
+    for (const auto & document : selected)
+        first_batch.addDocument(document.view());
 
-    {
-        static constexpr std::string_view key_identifier = "firstBatch";
-        bson_t first_batch;
-        bson_append_array_begin(&cursor, key_identifier.data(), static_cast<int>(key_identifier.size()), &first_batch);
-        for (size_t i = 0; i < selected.size(); ++i)
-        {
-            auto key_str = std::to_string(i);
-            bson_append_document(&first_batch, key_str.c_str(), static_cast<int>(key_str.size()), selected[i].getBson());
-        }
-        bson_append_array_end(&cursor, &first_batch);
-    }
-    BSON_APPEND_INT64(&cursor, "id", 0);
-    String namespace_name = collection.database + "." + collection.collection;
-    BSON_APPEND_UTF8(&cursor, "ns", namespace_name.c_str());
+    BSON::DocumentBuilder cursor;
+    cursor.addArray("firstBatch", first_batch.build());
+    cursor.addInt64("id", 0);
+    cursor.addString("ns", collection.database + "." + collection.collection);
 
-    bson_t * result_doc = bson_new();
-    BSON_APPEND_DOCUMENT(result_doc, "cursor", &cursor);
-    BSON_APPEND_DOUBLE(result_doc, "ok", 1.0);
-    bson_destroy(&cursor);
-    return Document(result_doc);
+    BSON::DocumentBuilder result_doc;
+    result_doc.addDocument("cursor", cursor.build());
+    result_doc.addDouble("ok", 1.0);
+    return Document(result_doc.build());
 }
 
 }
@@ -803,7 +778,7 @@ std::vector<Document> executeSelectIntoCursor(
     /// bound is checked while the rows are collected, so an oversized result is dropped before
     /// its reply is held whole in memory; the text output of the query itself is bounded while
     /// the query runs (see `MAX_QUERY_OUTPUT_SIZE`).
-    size_t reply_size = buildCursorReply({}, collection).getBson()->len;
+    size_t reply_size = buildCursorReply({}, collection).getDoc().size();
 
     std::vector<Document> selected;
     {
@@ -868,12 +843,11 @@ std::vector<Document> executeSelectIntoCursor(
             if (!json_data.IsObject())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "A row of the result is not a document");
 
-            BsonPtr row_document_owner(bson_new());
-            bson_t * row_document = row_document_owner.get();
+            BSON::DocumentBuilder row_document;
             appendFieldTree(row_document, tree, json_data, columns);
-            selected.emplace_back(std::move(row_document_owner));
+            selected.emplace_back(row_document.build());
 
-            reply_size += 2 + std::to_string(selected.size() - 1).size() + selected.back().getBson()->len;
+            reply_size += 2 + std::to_string(selected.size() - 1).size() + selected.back().getDoc().size();
             if (reply_size > MAX_BSON_OBJECT_SIZE)
                 throw Exception(
                     ErrorCodes::LIMIT_EXCEEDED,
@@ -884,7 +858,7 @@ std::vector<Document> executeSelectIntoCursor(
     }
 
     auto reply = buildCursorReply(selected, collection);
-    chassert(reply.getBson()->len == reply_size);
+    chassert(reply.getDoc().size() == reply_size);
 
     std::vector<Document> result;
     result.emplace_back(std::move(reply));
@@ -1043,15 +1017,11 @@ getWriteBatch(const std::vector<OpMessageSection> & sections, const char * field
     /// Otherwise the batch is an array of the command body. Its elements are taken from the BSON
     /// directly, so that the types of their values survive: a conversion to JSON and back would
     /// lose, for instance, the width of an integer.
-    bson_iter_t iter;
-    if (!bson_iter_init_find(&iter, sections[0].documents[0].getBson(), field_name) || !BSON_ITER_HOLDS_ARRAY(&iter))
+    const auto array = sections[0].documents[0].view().find(field_name);
+    if (!array || array->type() != BSONType::ARRAY)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The '{}' command does not contain the '{}' array", command, field_name);
 
-    bson_iter_t element;
-    if (!bson_iter_recurse(&iter, &element))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The '{}' command of a malformed '{}' array", command, field_name);
-
-    while (bson_iter_next(&element))
+    for (const auto & element : array->getArray())
     {
         /// The command body may be sent before the connection is authenticated, and every element
         /// is a separate allocation outside of any query, so the bound is checked before an excess
@@ -1065,19 +1035,12 @@ getWriteBatch(const std::vector<OpMessageSection> & sections, const char * field
                 MAX_WRITE_BATCH_SIZE,
                 MAX_WRITE_BATCH_SIZE);
 
-        if (!BSON_ITER_HOLDS_DOCUMENT(&element))
+        if (element.type() != BSONType::DOCUMENT)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS, "Every element of the '{}' array of a '{}' command must be a document", field_name, command);
 
-        const uint8_t * data = nullptr;
-        uint32_t length = 0;
-        bson_iter_document(&element, &length, &data);
-
-        bson_t * document = bson_new_from_data(data, length);
-        if (!document)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS, "A malformed document in the '{}' array of a '{}' command", field_name, command);
-        batch.emplace_back(document);
+        const auto data = element.getDocument().data();
+        batch.emplace_back(BSON::Document(StringWithMemoryTracking(data.data(), data.size())));
     }
 
     if (batch.empty())
@@ -1547,14 +1510,13 @@ namespace
 /// Turns the current exception into the `{"errmsg": ..., "ok": 0}` document Mongo clients expect.
 std::vector<Document> makeErrorResponse()
 {
-    BsonPtr bson_doc_owner(bson_new());
-    bson_t * bson_doc = bson_doc_owner.get();
+    BSON::DocumentBuilder bson_doc;
 
-    BSON_APPEND_UTF8(bson_doc, "errmsg", getCurrentExceptionMessage(false).c_str());
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 0.0);
+    bson_doc.addString("errmsg", getCurrentExceptionMessage(false));
+    bson_doc.addDouble("ok", 0.0);
 
     std::vector<Document> result;
-    result.emplace_back(std::move(bson_doc_owner));
+    result.emplace_back(bson_doc.build());
     return result;
 }
 

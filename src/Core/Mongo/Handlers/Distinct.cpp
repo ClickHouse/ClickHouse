@@ -101,17 +101,15 @@ std::vector<Document> DistinctHandler::handle(const std::vector<OpMessageSection
     /// is still an error.
     if (!collectionHasSchema(collection, executor))
     {
-        BsonPtr empty_reply_owner(bson_new());
-        bson_t * empty_reply = empty_reply_owner.get();
+        BSON::DocumentBuilder empty_reply;
 
-        bson_t values;
+        BSON::DocumentBuilder values;
         static constexpr std::string_view key_identifier = "values";
-        bson_append_array_begin(empty_reply, key_identifier.data(), static_cast<int>(key_identifier.size()), &values);
-        bson_append_array_end(empty_reply, &values);
-        BSON_APPEND_DOUBLE(empty_reply, "ok", 1.0);
+        empty_reply.addArray(key_identifier, values.build());
+        empty_reply.addDouble("ok", 1.0);
 
         std::vector<Document> result;
-        result.emplace_back(std::move(empty_reply_owner));
+        result.emplace_back(empty_reply.build());
         return result;
     }
 
@@ -130,48 +128,41 @@ std::vector<Document> DistinctHandler::handle(const std::vector<OpMessageSection
 
     /// The reply is `{"values": [...], "ok": 1}`, and the values keep the types of the column
     /// (see `appendTypedValue`).
-    bson_t * reply = bson_new();
-    try
+    BSON::DocumentBuilder reply;
     {
         static constexpr std::string_view key_identifier = "values";
-        bson_t values;
-        bson_append_array_begin(reply, key_identifier.data(), static_cast<int>(key_identifier.size()), &values);
+        BSON::DocumentBuilder values;
         size_t index = 0;
         for (const auto & row : data_it->value.GetArray())
         {
             /// `meta` promises the column, so every row has it.
             auto value_it = row.FindMember("_id");
             if (value_it != row.MemberEnd())
-                appendTypedValue(&values, std::to_string(index++), value_it->value, columns[0].second);
+                appendTypedValue(values, std::to_string(index++), value_it->value, columns[0].second);
 
-            /// The `values` array grows in place inside `reply`, so its running size is exact;
-            /// an oversized result is rejected before the whole reply is built.
-            if (values.len > MAX_BSON_OBJECT_SIZE)
+            /// The running size of the `values` array is exact, so an oversized result is rejected
+            /// before the whole reply is built.
+            if (values.byteSize() > MAX_BSON_OBJECT_SIZE)
                 throw Exception(
                     ErrorCodes::LIMIT_EXCEEDED,
                     "The result is larger than the largest reply that can be sent ({} bytes). "
                     "Ask for less at a time, with a filter in 'query'",
                     MAX_BSON_OBJECT_SIZE);
         }
-        bson_append_array_end(reply, &values);
-        BSON_APPEND_DOUBLE(reply, "ok", 1.0);
+        reply.addArray(key_identifier, values.build());
+        reply.addDouble("ok", 1.0);
 
         /// The bound holds for the reply document sent on the wire, envelope included.
-        if (reply->len > MAX_BSON_OBJECT_SIZE)
+        if (reply.byteSize() > MAX_BSON_OBJECT_SIZE)
             throw Exception(
                 ErrorCodes::LIMIT_EXCEEDED,
                 "The result is larger than the largest reply that can be sent ({} bytes). "
                 "Ask for less at a time, with a filter in 'query'",
                 MAX_BSON_OBJECT_SIZE);
     }
-    catch (...)
-    {
-        bson_destroy(reply);
-        throw;
-    }
 
     std::vector<Document> result;
-    result.emplace_back(reply);
+    result.emplace_back(reply.build());
     return result;
 }
 

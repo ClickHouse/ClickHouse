@@ -131,7 +131,7 @@ CollectionRef getCollectionRef(const Document & command, const String & command_
   * recurses element by element. A value whose column type carries no more information than
   * the JSON itself (`JSON`, `Dynamic`) is converted structurally.
   */
-void appendTypedValue(bson_t * document, const String & key, const rapidjson::Value & value, const DataTypePtr & type);
+void appendTypedValue(BSON::DocumentBuilder & document, const String & key, const rapidjson::Value & value, const DataTypePtr & type);
 
 /** The prefix of the string `parseQueryResult` keeps an integer as when it does not fit a 64-bit
   * integer. The byte `0xFF` is never a part of valid UTF-8, and the `JSON` output format always
