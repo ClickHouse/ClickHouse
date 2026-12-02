@@ -108,12 +108,6 @@ std::optional<HashTablesCacheStatistics> getHashTablesCacheStatistics()
         res.hits += hash_join_stats->hits;
         res.misses += hash_join_stats->misses;
     }
-    if (auto hash_join_last_run_size_stats = getHashTablesStatistics<HashJoinLastRunSizeEntry>().getCacheStats())
-    {
-        res.entries += hash_join_last_run_size_stats->entries;
-        res.hits += hash_join_last_run_size_stats->hits;
-        res.misses += hash_join_last_run_size_stats->misses;
-    }
     if (auto hash_join_match_stats = getHashTablesStatistics<HashJoinMatchEntry>().getCacheStats())
     {
         res.entries += hash_join_match_stats->entries;
