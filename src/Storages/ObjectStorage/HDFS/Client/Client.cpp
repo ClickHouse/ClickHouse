@@ -193,7 +193,11 @@ void Client::runBackgroundTasks()
 
 String Client::normalizePath(const String & path) const
 {
-    String absolute = path.starts_with('/') ? path : fmt::format("/user/{}/{}", credentials.user, path);
+    /// The home directory has the first component of a principal, the same as `KerberosName.getName` in libhdfs3.
+    std::string_view home_user = credentials.user;
+    if (home_user.contains('@'))
+        home_user = home_user.substr(0, home_user.find_first_of("/@"));
+    String absolute = path.starts_with('/') ? path : fmt::format("/user/{}/{}", home_user, path);
 
     VectorWithMemoryTracking<String> parts;
     VectorWithMemoryTracking<String> components;
@@ -276,14 +280,15 @@ std::unique_ptr<OutputStream> Client::create(const String & path, bool overwrite
     }
     catch (...)
     {
-        /// Ok: the file is removed, which also releases its lease, and the exception is rethrown.
+        /// Ok: the empty file is completed, which releases its lease, and the exception is rethrown. It is not removed by its path,
+        /// as another writer may have replaced it: `complete` refers to this file by its id.
         try
         {
-            namenode.remove(file, /* recursive= */ false);
+            namenode.complete(file, client_name, /* last= */ std::nullopt, status.file_id);
         }
         catch (...)
         {
-            tryLogCurrentException(log, fmt::format("Cannot remove the HDFS file {} after its stream failed to open", file));
+            tryLogCurrentException(log, fmt::format("Cannot close the HDFS file {} after its stream failed to open", file));
         }
         throw;
     }
@@ -477,14 +482,14 @@ void InputStream::setBlocks(LocatedBlocks located) const
 LocatedBlock InputStream::findBlock(UInt64 offset, bool refresh) const
 {
     std::lock_guard lock(mutex);
+    /// The blocks are sorted by their offsets.
     auto find = [&]() -> const LocatedBlock *
     {
-        for (const auto & block : blocks)
-        {
-            if (block.offset <= offset && offset < block.offset + block.block.num_bytes)
-                return &block;
-        }
-        return nullptr;
+        auto it = std::upper_bound(blocks.begin(), blocks.end(), offset, [](UInt64 value, const LocatedBlock & block) { return value < block.offset; });
+        if (it == blocks.begin())
+            return nullptr;
+        --it;
+        return offset < it->offset + it->block.num_bytes ? &*it : nullptr;
     };
 
     const LocatedBlock * block = refresh ? nullptr : find();

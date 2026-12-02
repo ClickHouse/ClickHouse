@@ -382,16 +382,15 @@ private:
         /// A heartbeat.
         if (ack.seqno == -1) /// `DFSPacket.HEART_BEAT_SEQNO`
             return;
-        if (ack.statuses.size() != nodes.size())
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Acknowledgement of the packet {} of the {} with {} statuses, expected one for each of the {} datanodes",
-                ack.seqno, describe(), ack.statuses.size(), nodes.size());
-
-        /// The status of every datanode of the pipeline, in their order.
+        /// The statuses of the datanodes, in their order. The same as `DataStreamer.ResponseProcessor` in Hadoop: there can be fewer
+        /// than the datanodes, as a datanode that lost its downstream connection replies with its status and an error for the next one.
+        if (ack.statuses.empty())
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Acknowledgement of the packet {} of the {} without statuses", ack.seqno, describe());
         for (size_t i = ack.statuses.size(); i > 0; --i)
         {
             if (ack.statuses[i - 1] != DataTransferStatus::Success)
             {
-                bad_index = i - 1;
+                bad_index = std::min(i - 1, nodes.size() - 1);
                 throw Exception(ErrorCodes::HDFS_ERROR, "HDFS datanode {} returned {} for the packet {} of the {}",
                     nodes[*bad_index].toString(), toString(ack.statuses[i - 1]), ack.seqno, describe());
             }

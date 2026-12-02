@@ -7,6 +7,7 @@
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <IO/parseURI.h>
+#include <Interpreters/Context.h>
 #include <Common/logger_useful.h>
 
 #include <filesystem>
@@ -155,13 +156,16 @@ HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::Abstr
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Illegal HDFS URI: {}", uri.toString());
 
     HDFS::Configuration configuration;
-    /// A relative path is relative to the working directory, or, if there is no such file, to the directory
-    /// of the main configuration file.
-    if (String file = config.getString("hdfs.libhdfs3_conf", ""); !file.empty())
+    /// `libhdfs3_conf` is a setting of the server, also for the disks defined in SQL, whose configuration has only their arguments:
+    /// the server exported it to libhdfs3 for all clients. A relative path is relative to the working directory, or, if there is
+    /// no such file, to the directory of the main configuration file.
+    const auto global_context = Context::getGlobalContextInstance();
+    const Poco::Util::AbstractConfiguration & server_config = global_context ? global_context->getConfigRef() : config;
+    if (String file = server_config.getString("hdfs.libhdfs3_conf", ""); !file.empty())
     {
         if (fs::path(file).is_relative() && !fs::exists(file))
         {
-            const auto next_to_config = fs::path(config.getString("config-file", "config.xml")).parent_path() / file;
+            const auto next_to_config = fs::path(server_config.getString("config-file", "config.xml")).parent_path() / file;
             if (fs::exists(next_to_config))
                 file = fs::absolute(next_to_config);
         }
@@ -221,7 +225,11 @@ HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::Abstr
     }
     else
     {
-        credentials.user = user.empty() ? getProcessUserName() : user;
+        /// The same as libhdfs3 (`FileSystemKey`): the configured principal is the user also without Kerberos, then the user of the URI.
+        if (!kerberos.principal.empty())
+            credentials.user = kerberos.principal;
+        else
+            credentials.user = user.empty() ? getProcessUserName() : user;
     }
 
     return HDFS::Client::create(uri.getHost(), uri.getPort(), std::move(credentials), configuration);
