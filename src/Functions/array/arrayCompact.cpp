@@ -102,11 +102,12 @@ struct ArrayCompactImpl
     template <size_t width>
     static void executeNullableFixedWidth(const ColumnNullable & check_nullable_column, const ColumnArray & array, ColumnPtr & res_ptr)
     {
-        const auto & null_map = check_nullable_column.getNullMapData();
+        /// Zeros if the column has no null map.
+        const UInt8 * null_map = check_nullable_column.getNullMapRawDataOrZeros();
         const char * check_values = check_nullable_column.getNestedColumn().getRawData().data();
         const IColumn::Offsets & src_offsets = array.getOffsets();
 
-        IColumn::Filter keep(null_map.size());
+        IColumn::Filter keep(check_nullable_column.size());
 
         size_t src_offsets_size = src_offsets.size();
         auto res_offsets_column = ColumnArray::ColumnOffsets::create(src_offsets_size);
