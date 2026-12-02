@@ -22,7 +22,7 @@ $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT transaction_force_unknown_state_a
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT transaction_hold_unknown_state"
 
 tx 1 "BEGIN TRANSACTION"
-tx 1 "INSERT INTO t_commit_kill VALUES (1)"
+tx 1 "INSERT INTO t_commit_kill SETTINGS async_insert = 0 VALUES (1)"
 
 commit_output="${CLICKHOUSE_TMP}/commit_${CLICKHOUSE_TEST_UNIQUE_NAME}.out"
 tx_async 1 "COMMIT" > "$commit_output" 2>&1

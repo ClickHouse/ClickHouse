@@ -15,3 +15,4 @@ next_refused 1
 killed	0	a
 killed	1	c
 killed	2	a
+killed_dedup	1	new
