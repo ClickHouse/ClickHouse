@@ -255,7 +255,6 @@ struct PatternInfo
         regexps.reserve(patterns.size());
         for (const auto & p : patterns)
             regexps.emplace_back(p.regexp);
-        /// The same cache entry as `multiMatchAny`, so its execution does not compile the regexps again.
         return MultiRegexps::getOrSet</*save_indices*/ false, /*with_edit_distance*/ false>(regexps, std::nullopt)->tryGet() != nullptr;
 #else
         return false;
