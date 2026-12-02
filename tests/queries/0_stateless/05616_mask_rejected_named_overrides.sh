@@ -95,6 +95,11 @@ format "S3 database engine, explicit url" \
 # S3 key that this form does not read hides its value.
 format "s3 explicit url, unknown and unread keys" \
     "SELECT * FROM s3('http://127.0.0.1:1/x', 'CSV', secret_acces_key = '${SECRET}', filename = '${SECRET}', structure = 'x Int32')"
+# The explicit-url form reads the checksum request settings, and ignores `path`, which only a data lake on a `disk` reads.
+format "s3 explicit url, checksum settings and path" \
+    "SELECT * FROM s3('http://127.0.0.1:1/x', 'CSV', upload_checksum_algorithm = 'CRC32', delete_checksum_algorithm = 'SHA256', path = '${SECRET}')"
+format "S3 engine, explicit url, checksum settings and path" \
+    "CREATE TABLE t (x UInt8) ENGINE = S3('http://127.0.0.1:1/x', 'CSV', upload_checksum_algorithm = 'CRC32', delete_checksum_algorithm = 'SHA256', path = '${SECRET}')"
 # The parser strips only the first extra_credentials(...): with two, every argument is hidden.
 format "s3 explicit url, two extra_credentials" \
     "SELECT * FROM s3('http://127.0.0.1:1/x', extra_credentials(role_arn = 'a'), extra_credentials(role_arn = 'b'), 'ak', '${SECRET}')"

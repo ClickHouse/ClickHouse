@@ -1,10 +1,15 @@
 #pragma once
 
+#include <array>
 #include <string_view>
 #include <unordered_set>
 
 namespace DB
 {
+
+/// Request settings which the storage definition (arguments or named collection) takes over the `<s3>` config,
+/// see `StorageS3Configuration::getExplicitRequestSettings`. Both forms of the arguments read them.
+inline constexpr std::array s3_explicit_request_setting_names = {"upload_checksum_algorithm", "delete_checksum_algorithm"};
 
 /// The keys of an S3 named collection, with its overrides, that `S3StorageParsedArguments::fromNamedCollection` accepts.
 /// The masking of query arguments (`S3SecretArguments.cpp`) hides an override with any other key whole, so both

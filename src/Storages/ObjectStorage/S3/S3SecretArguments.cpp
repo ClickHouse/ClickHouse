@@ -22,15 +22,16 @@ constexpr std::string_view s3_secret_keys[]
        "external_id", "role_session_name"};
 
 /// The `key = value` arguments the explicit-url form of the S3 table function and engine reads
-/// (`S3StorageParsedArguments::fromAST`), and `path`, which the form of a data lake on a `disk` reads (`parseFromDisk`).
-/// The parsers ignore any other.
+/// (`S3StorageParsedArguments::fromAST`), with `s3_explicit_request_setting_names`. The parser ignores any other.
+/// The form of a data lake on a `disk` also reads `path` (`parseFromDisk`), which is not listed: the masking cannot tell
+/// that form from the explicit-url one, which ignores `path`, so a `path = ...` argument is hidden whole.
 constexpr std::string_view s3_explicit_form_keys[]
     = {"access_key_id", "compression_method", "format", "no_sign", "partition_columns_in_data_file", "partition_strategy",
-       "path", "secret_access_key", "session_token", "storage_class", "storage_class_name", "structure"};
+       "secret_access_key", "session_token", "storage_class", "storage_class_name", "structure"};
 
 bool isS3ExplicitFormKey(std::string_view key)
 {
-    return std::ranges::contains(s3_explicit_form_keys, key);
+    return std::ranges::contains(s3_explicit_form_keys, key) || std::ranges::contains(s3_explicit_request_setting_names, key);
 }
 
 /// Which keys of `key = value` arguments a form accepts, the same as for the Azure engines:
