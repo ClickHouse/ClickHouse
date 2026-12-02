@@ -1,9 +1,9 @@
 #include <Storages/MergeTree/WhatIf/WhatIfEstimator.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/Utils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -97,17 +97,27 @@ void optimizeSharingSets(QueryPlan & plan, const ContextPtr & context, const Bui
             built_sets->sets.emplace(hash, set_and_key);
 }
 
-/// the table of a query that reads one table
-StoragePtr tryResolveSingleTable(const QueryTreeNodePtr & query_tree)
+/// the one `MergeTree` table in the `FROM` clauses of the query, as the plan has one read step
+std::shared_ptr<MergeTreeData> tryResolveSingleMergeTree(const QueryTreeNodePtr & query_tree)
 {
-    const auto * query_node = query_tree->as<QueryNode>();
-    if (!query_node)
-        return nullptr;
-    if (const auto * table = query_node->getJoinTree().as<TableNode>())
-        return table->getStorage();
-    if (const auto * table_function = query_node->getJoinTree().as<TableFunctionNode>())
-        return table_function->getStorage();
-    return nullptr;
+    std::shared_ptr<MergeTreeData> result;
+    const auto root = std::static_pointer_cast<ITableExpressionNode>(query_tree);
+    for (const auto & node : extractTableExpressions(root, /* add_array_join = */ false, /* recursive = */ true))
+    {
+        StoragePtr storage;
+        if (const auto * table = node->as<TableNode>())
+            storage = table->getStorage();
+        else if (const auto * table_function = node->as<TableFunctionNode>())
+            storage = table_function->getStorage();
+
+        auto data = castStorage<MergeTreeData>(storage, DeferredTable::Load);
+        if (!data)
+            continue;
+        if (result)
+            return nullptr;
+        result = std::move(data);
+    }
+    return result;
 }
 
 /// only when the store held nothing for this table
@@ -376,9 +386,8 @@ WhatIfResult estimateHypotheticalObjects(
 
     if (read_steps.empty())
     {
-        auto storage = tryResolveSingleTable(analyzed_query);
         const auto & store = local_context->getHypotheticalObjectStore();
-        if (const auto * mt = castStorage<MergeTreeData>(storage, DeferredTable::Load).get())
+        if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
         {
             /// Empty table -> ReadNothing, report a zero baseline
             if (mt->getActivePartsCount() == 0)
