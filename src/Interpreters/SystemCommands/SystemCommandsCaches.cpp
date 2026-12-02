@@ -19,6 +19,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
+#include <Storages/ObjectStorage/GCS/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
@@ -49,6 +50,10 @@
 
 #if USE_AWS_S3
 #include <IO/S3/Client.h>
+#endif
+
+#if USE_GOOGLE_CLOUD
+#include <poco_rest_options.h>
 #endif
 
 #if ENABLE_DISTRIBUTED_CACHE
@@ -177,6 +182,10 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerSimpleCommand(Type::CLEAR_CONNECTIONS_CACHE, AccessType::SYSTEM_DROP_CONNECTIONS_CACHE, [](ASTSystemQuery &, SystemCommandContext &)
     {
         HTTPConnectionPools::instance().dropCache();
+#if USE_GOOGLE_CLOUD
+        /// The native GCS transport keeps its idle sessions in a pool of its own.
+        ClickHouse::dropPocoRestIdleSessions();
+#endif
     });
 
     factory.registerCommand(
@@ -288,10 +297,24 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         context.system_context->clearIndexUncompressedCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE, AccessType::SYSTEM_DROP_VECTOR_SIMILARITY_INDEX_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
-    {
-        context.system_context->clearVectorSimilarityIndexCache();
-    });
+    factory.registerCommand(
+        Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE,
+        tableOrGlobalAccessOnCluster(AccessType::SYSTEM_DROP_VECTOR_SIMILARITY_INDEX_CACHE),
+        [](ASTSystemQuery &, SystemCommandContext & context)
+        {
+            if (context.table_id.empty())
+            {
+                /// Clearing the whole cache evicts the entries of every table, so it requires the privilege on all tables.
+                context.getContext()->checkAccess(AccessType::SYSTEM_DROP_VECTOR_SIMILARITY_INDEX_CACHE);
+                context.system_context->clearVectorSimilarityIndexCache();
+            }
+            else
+            {
+                context.getContext()->checkAccess(AccessType::SYSTEM_DROP_VECTOR_SIMILARITY_INDEX_CACHE, context.table_id);
+                context.getContext()->clearVectorSimilarityIndexCache(context.table_id);
+            }
+            return BlockIO{};
+        });
 
     factory.registerSimpleCommand(Type::CLEAR_TEXT_INDEX_TOKENS_CACHE, AccessType::SYSTEM_DROP_TEXT_INDEX_TOKENS_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
     {
@@ -340,8 +363,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     {
         if (auto * cache = CompiledExpressionCacheFactory::instance().tryGetCache())
             cache->clear();
-        /// Drop the static CHJIT slots so persistent LLVM state (`TargetMachine`, `Subtarget`,
-        /// `LLVMContext`-interned types/constants accumulated across compiles) is reclaimed too.
+        /// Drop the static CHJIT slots so persistent LLVM state (`TargetMachine`, `Subtarget`) is reclaimed too.
         /// Each in-flight compile and each cache holder retains its own `shared_ptr<CHJIT>`, so
         /// concurrent operations are not affected: the actual CHJIT survives until every user
         /// has released its handle. After the cache->clear() above, the only remaining
@@ -512,7 +534,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     {
         std::unordered_set<String> caches_to_drop;
         if (query.schema_cache_storage.empty())
-            caches_to_drop = {"FILE", "S3", "HDFS", "URL", "AZURE"};
+            caches_to_drop = {"FILE", "S3", "HDFS", "URL", "AZURE", "GCS"};
         else
             caches_to_drop = {query.schema_cache_storage};
 
@@ -531,6 +553,10 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
 #if USE_AZURE_BLOB_STORAGE
         if (caches_to_drop.contains("AZURE"))
             StorageObjectStorage::getSchemaCache(context.getContext(), StorageAzureConfiguration::type_name).clear();
+#endif
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+        if (caches_to_drop.contains("GCS"))
+            StorageObjectStorage::getSchemaCache(context.getContext(), StorageGCSConfiguration::type_name).clear();
 #endif
     });
 

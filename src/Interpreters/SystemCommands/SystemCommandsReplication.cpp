@@ -5,6 +5,7 @@
 #include <Core/Settings.h>
 #include <Databases/DatabaseReplicated.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/ProcessList.h>
@@ -16,16 +17,22 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageQueryRunner.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <base/defines.h>
 #include <base/scope_guard.h>
 #include <base/sleep.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
 #include <Common/ThreadPool.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
+
+#include <map>
+#include <mutex>
+#include <set>
 
 
 namespace CurrentMetrics
@@ -86,6 +93,8 @@ public:
     void syncTransactionLog();
     void restoreReplica();
     void restoreDatabaseReplica(ASTSystemQuery & query);
+    void stopReplicatedDDLQueries();
+    void startReplicatedDDLQueries();
 };
 
 void ReplicationCommands::restoreReplica()
@@ -132,6 +141,7 @@ void ReplicationCommands::restoreDatabaseReplica(ASTSystemQuery & query)
 
 StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool throw_on_error)
 {
+    auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::doRestartReplica");
     LOG_TRACE(log, "Restarting replica {}", replica);
     auto table_ddl_guard = DatabaseCatalog::instance().getDDLGuard(replica.getDatabaseName(), replica.getTableName(), nullptr);
 
@@ -142,7 +152,6 @@ StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool
 
     std::optional<Exception> exception;
     auto [database, table] = DatabaseCatalog::instance().getTableImpl(replica, getContext(), &exception);
-    ASTPtr create_ast;
 
     if (!table)
     {
@@ -179,6 +188,24 @@ StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool
         return nullptr;
     }
 
+    /// Analyze the stored definition while the table is still attached and working, so that a failure
+    /// (e.g. a constraint's subquery reads a missing table) aborts the restart instead of losing the table.
+    /// Not under the exclusive lock below: such a subquery may need to lock a table that is being restarted.
+    /// The DDL guard held above keeps the definition from changing until the detach.
+    ASTPtr create_ast = database->getCreateTableQuery(replica_table_id.table_name, getContext());
+
+    /// getCreateTableQuery must return canonical CREATE query representation, there are no need for AST postprocessing
+    auto & create = create_ast->as<ASTCreateQuery &>();
+    create.attach = true;
+    /// The definition comes from metadata stored on this server, not from a user, so it must load the
+    /// same way a short `ATTACH TABLE t` does: storage creators read this flag to skip the validation
+    /// that only a freshly introduced definition needs.
+    create.attach_short_syntax = true;
+
+    auto columns = InterpreterCreateQuery::getColumnsDescription(*create.columns_list, system_context, LoadingStrictnessLevel::ATTACH);
+    auto constraints = InterpreterCreateQuery::getConstraintsDescription(create.columns_list->constraints, columns, system_context);
+    auto data_path = database->getTableDataPath(create);
+
     SCOPE_EXIT({
         if (table)
             table->is_being_restarted = false;
@@ -202,32 +229,9 @@ StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool
     {
         /// If table was already dropped by anyone, an exception will be thrown
         auto table_lock = table->lockExclusively(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
-        create_ast = database->getCreateTableQuery(replica_table_id.table_name, getContext());
-
         database->detachTable(system_context, replica_table_id.table_name);
     }
     table.reset();
-    {
-        QueryStatusPtr query_status = getContext()->getProcessListElementSafe();
-        database->waitDetachedTableNotInUse(replica_table_id.uuid, [&]()
-        {
-            if (query_status)
-                query_status->throwIfKilled();
-        });
-    }
-
-    /// Attach actions
-    /// getCreateTableQuery must return canonical CREATE query representation, there are no need for AST postprocessing
-    auto & create = create_ast->as<ASTCreateQuery &>();
-    create.attach = true;
-    /// The definition comes from metadata stored on this server, not from a user, so it must load the
-    /// same way a short `ATTACH TABLE t` does: storage creators read this flag to skip the validation
-    /// that only a freshly introduced definition needs.
-    create.attach_short_syntax = true;
-
-    auto columns = InterpreterCreateQuery::getColumnsDescription(*create.columns_list, system_context, LoadingStrictnessLevel::ATTACH);
-    auto constraints = InterpreterCreateQuery::getConstraintsDescription(create.columns_list->constraints, columns, system_context);
-    auto data_path = database->getTableDataPath(create);
 
     /// After the table is detached, we must re-create and re-attach it.
     /// If table creation fails (e.g. due to memory allocation failure from fault injection),
@@ -241,6 +245,15 @@ StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool
     StoragePtr new_table;
     try
     {
+        {
+            QueryStatusPtr query_status = getContext()->getProcessListElementSafe();
+            database->waitDetachedTableNotInUse(replica_table_id.uuid, [&]()
+            {
+                if (query_status)
+                    query_status->throwIfKilled();
+            });
+        }
+
         size_t non_zk_retries = 0;
         constexpr size_t max_non_zk_retries = 10;
         while (true)
@@ -439,6 +452,7 @@ void ReplicationCommands::waitQueryRunner()
 void ReplicationCommands::syncReplicatedDatabase(ASTSystemQuery & query)
 {
     const auto database_name = query.getDatabase();
+    getContext()->checkAccess(AccessType::SYSTEM_SYNC_DATABASE_REPLICA, database_name);
     auto guard = DatabaseCatalog::instance().getDDLGuard(database_name, "", nullptr);
     auto database = DatabaseCatalog::instance().getDatabase(database_name);
 
@@ -469,6 +483,97 @@ void ReplicationCommands::syncTransactionLog()
     TransactionManager::instance().sync();
 }
 
+/// Serializes `SYSTEM STOP/START REPLICATED DDL QUERIES`, so the in-memory flag and the flags in Keeper
+/// always correspond to the last completed command.
+std::mutex replicated_ddl_queries_mutex;
+
+/// Keeper name and path of the flag in Keeper, see `DatabaseReplicatedTask::getStopReplicatedDDLQueriesFlagPath`.
+using StopReplicatedDDLQueriesFlag = std::pair<String, String>;
+
+/// Flags that `SYSTEM STOP REPLICATED DDL QUERIES` has created, with the Keeper sessions that created them.
+/// `START` removes all of them, even if their `Replicated` databases were detached or dropped in the meantime.
+/// If the Keeper is still configured, `START` removes the flag through the current session: the expiration of the
+/// creating session on the client does not prove that Keeper has already removed its ephemeral nodes (e.g. after
+/// a broken connection they remain until the session timeout on the server), and the remaining flag would make
+/// the DDL queries fail after the database is attached again. The session is referenced weakly only for the Keepers
+/// that were removed from the configuration: their names cannot be resolved anymore, no database can be attached
+/// to them, and the flag is removed with the creating session if it is still alive.
+std::map<StopReplicatedDDLQueriesFlag, std::weak_ptr<zkutil::ZooKeeper>> created_stop_flags TSA_GUARDED_BY(replicated_ddl_queries_mutex);
+
+/// Flags for all `Replicated` databases: their initial DDL entries check the flag in their replica path.
+std::set<StopReplicatedDDLQueriesFlag> getStopFlagsOfReplicatedDatabases()
+{
+    std::set<StopReplicatedDDLQueriesFlag> flags;
+    for (const auto & [_, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false, .with_remote_databases = false}))
+        if (const auto * replicated = dynamic_cast<const DatabaseReplicated *>(database.get()))
+            flags.emplace(replicated->getZooKeeperName(), DatabaseReplicatedTask::getStopReplicatedDDLQueriesFlagPath(*replicated));
+    return flags;
+}
+
+void ReplicationCommands::stopReplicatedDDLQueries()
+{
+    auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::stopReplicatedDDLQueries");
+    getContext()->checkAccess(AccessType::SYSTEM_REPLICATION_QUEUES);
+
+    std::lock_guard lock(replicated_ddl_queries_mutex);
+
+    /// Reject new DDL queries first, then fence the already queued entries that have passed the in-memory check
+    /// (see `DatabaseReplicatedTask::makeQueryContext`). The flag in Keeper is ephemeral, because the in-memory
+    /// flag does not survive a restart of the server either.
+    DatabaseCatalog::instance().stopReplicatedDDLQueries();
+
+    for (const auto & flag : getStopFlagsOfReplicatedDatabases())
+    {
+        const auto & [zookeeper_name, path] = flag;
+        auto zookeeper = getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_name);
+        /// Remember the flag before creating it, so `START` removes it even if this command fails midway.
+        created_stop_flags[flag] = zookeeper;
+        auto code = zookeeper->tryCreate(path, "", zkutil::CreateMode::Ephemeral);
+        /// `ZNONODE` means that the replica was dropped from Keeper, so its DDL entries cannot be committed anyway.
+        if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNODEEXISTS && code != Coordination::Error::ZNONODE)
+            throw zkutil::KeeperException::fromPath(code, path);
+    }
+}
+
+void ReplicationCommands::startReplicatedDDLQueries()
+{
+    auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::startReplicatedDDLQueries");
+    getContext()->checkAccess(AccessType::SYSTEM_REPLICATION_QUEUES);
+
+    std::lock_guard lock(replicated_ddl_queries_mutex);
+
+    auto remove_flag = [](zkutil::ZooKeeper & zookeeper, const String & path)
+    {
+        auto code = zookeeper.tryRemove(path, -1);
+        if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNONODE)
+            throw zkutil::KeeperException::fromPath(code, path);
+    };
+
+    /// The Keepers of the attached `Replicated` databases are configured, so remove their flags with the current sessions.
+    for (const auto & flag : getStopFlagsOfReplicatedDatabases())
+    {
+        const auto & [zookeeper_name, path] = flag;
+        remove_flag(*getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_name), path);
+        created_stop_flags.erase(flag);
+    }
+
+    /// The flags of the detached or dropped databases.
+    for (auto it = created_stop_flags.begin(); it != created_stop_flags.end();)
+    {
+        const auto & [zookeeper_name, path] = it->first;
+        bool is_keeper_configured = zookeeper_name == zkutil::DEFAULT_ZOOKEEPER_NAME
+            ? getContext()->hasZooKeeper()
+            : getContext()->hasAuxiliaryZooKeeper(zookeeper_name);
+        if (is_keeper_configured)
+            remove_flag(*getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_name), path);
+        else if (auto zookeeper = it->second.lock(); zookeeper && !zookeeper->expired())
+            remove_flag(*zookeeper, path);
+        it = created_stop_flags.erase(it);
+    }
+
+    DatabaseCatalog::instance().startReplicatedDDLQueries();
+}
+
 }
 
 bool trySyncReplica(StoragePtr table, SyncReplicaMode sync_replica_mode, const std::unordered_set<String> & src_replicas, ContextPtr context_)
@@ -487,10 +592,9 @@ bool trySyncReplica(StoragePtr table, SyncReplicaMode sync_replica_mode, const s
             break;
     }
 
-
+    auto log = getLogger("InterpreterSystemQuery");
     if (auto * storage_replicated = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load).get())
     {
-        auto log = getLogger("InterpreterSystemQuery");
         LOG_TRACE(log, "Synchronizing entries in replica's queue with table's log and waiting for current last entry to be processed");
         auto sync_timeout = context_->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
         context_->onQueryExecutionStarted();
@@ -533,10 +637,19 @@ void registerSystemCommandsReplication(SystemCommandFactory & factory)
         commands.syncReplica(query);
     });
 
-    /// TODO: `ON CLUSTER` requires `SYSTEM_SYNC_DATABASE_REPLICA`, but the local execution checks no privileges.
     register_command(Type::SYNC_DATABASE_REPLICA, databaseAccessOnCluster(AccessType::SYSTEM_SYNC_DATABASE_REPLICA), [](ASTSystemQuery & query, ReplicationCommands & commands)
     {
         commands.syncReplicatedDatabase(query);
+    });
+
+    register_command(Type::STOP_REPLICATED_DDL_QUERIES, globalAccessOnCluster(AccessType::SYSTEM_REPLICATION_QUEUES), [](ASTSystemQuery &, ReplicationCommands & commands)
+    {
+        commands.stopReplicatedDDLQueries();
+    });
+
+    register_command(Type::START_REPLICATED_DDL_QUERIES, globalAccessOnCluster(AccessType::SYSTEM_REPLICATION_QUEUES), [](ASTSystemQuery &, ReplicationCommands & commands)
+    {
+        commands.startReplicatedDDLQueries();
     });
 
     register_command(Type::SYNC_TRANSACTION_LOG, globalAccessOnCluster(AccessType::SYSTEM_SYNC_TRANSACTION_LOG), [](ASTSystemQuery &, ReplicationCommands & commands)

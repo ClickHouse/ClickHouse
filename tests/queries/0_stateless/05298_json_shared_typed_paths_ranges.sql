@@ -1,10 +1,15 @@
--- Tags: long
+-- Tags: long, no-msan
 -- long: many statements; over the time limit of the flaky check under the thread fuzzer.
+-- no-msan: a median of 442 s under MSan against 7 s in a debug build, and it hits the 600 s per-test timeout;
+-- the test still runs under ASan, UBSan and TSan.
 
 -- Key ranges and the read patterns of a query: ranges starting and ending inside the part, two ranges in one task, a skip
 -- index on a sibling column and on the SHARED paths, PREWHERE, reading in order and in reverse, lazy materialization,
 -- several threads, sorting and partition keys from SHARED paths, parallel replicas. Compared with a Memory table of the
 -- type without SHARED; each line prints the equality flags of the three part variants.
+
+-- Disable force_primary_key_reverse_order: the test checks the physical row order and the granules a key range selects
+SET force_primary_key_reverse_order = 0;
 
 SELECT '-- ranges starting and ending inside the part, to the end, two ranges in one task, scattered rows';
 DROP TABLE IF EXISTS r_w; CREATE TABLE r_w (x UInt64, y UInt8, json JSON(SHARED a UInt64, SHARED b String, SHARED c Array(UInt8)), INDEX y_idx y TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 4, min_compress_block_size = 1; INSERT INTO r_w SELECT number, intDiv(number, 4) % 2, concat('{"a":', toString(number * 10), ',"b":"', repeat('x', number % 7), '","c":', toString(range(number % 4)), if(number % 2 = 0, concat(',"d":', toString(number)), ''), '}') FROM numbers(60);

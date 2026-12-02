@@ -1,6 +1,7 @@
 #include <Interpreters/SystemCommands/SystemCommandHelpers.h>
 
 #include <Core/Settings.h>
+#include <Databases/IDatabase.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
 #include <Interpreters/Context.h>
@@ -21,6 +22,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/DynamicDelay.h>
 #include <Common/ThreadStatus.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
 
 #include <chrono>
@@ -94,6 +96,7 @@ public:
 
 void StorageCommands::restartDisk(const String & disk_name)
 {
+    auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::restartDisk");
     getContext()->checkAccess(AccessType::SYSTEM_RESTART_DISK);
 
     auto disk = getContext()->getDisk(disk_name);

@@ -25,22 +25,20 @@ void registerSystemCommandsUnsupported(SystemCommandFactory & factory)
     };
 
     register_unknown(Type::DROP_CATALOG_REPLICA, globalAccessOnCluster(AccessType::SYSTEM_DROP_REPLICA));
-    register_unknown(Type::STOP_REPLICATED_DDL_QUERIES, globalAccessOnCluster(AccessType::SYSTEM_REPLICATION_QUEUES));
-    register_unknown(Type::START_REPLICATED_DDL_QUERIES, globalAccessOnCluster(AccessType::SYSTEM_REPLICATION_QUEUES));
-    register_unknown(Type::STOP_VIRTUAL_PARTS_UPDATE, tableOrGlobalAccessOnCluster(AccessType::SYSTEM_VIRTUAL_PARTS_UPDATE));
-    register_unknown(Type::START_VIRTUAL_PARTS_UPDATE, tableOrGlobalAccessOnCluster(AccessType::SYSTEM_VIRTUAL_PARTS_UPDATE));
-    register_unknown(Type::STOP_REDUCE_BLOCKING_PARTS, tableOrGlobalAccessOnCluster(AccessType::SYSTEM_REDUCE_BLOCKING_PARTS));
-    register_unknown(Type::START_REDUCE_BLOCKING_PARTS, tableOrGlobalAccessOnCluster(AccessType::SYSTEM_REDUCE_BLOCKING_PARTS));
     register_unknown(Type::UNLOCK_SNAPSHOT, globalAccessOnCluster(AccessType::BACKUP));
+
+    /// The parser cases of the Amber statements never read an `ON CLUSTER` clause, so those cluster spellings
+    /// do not parse and reach no host.
+    register_unknown(Type::DROP_AMBER_NODE, noAccessOnCluster());
+    register_unknown(Type::ALLOCATE_AMBER_VOLUME, noAccessOnCluster());
+    register_unknown(Type::CREATE_AMBER_VOLUME, noAccessOnCluster());
+    register_unknown(Type::DROP_AMBER_VOLUME, noAccessOnCluster());
 
     for (const auto type : {Type::REPLICA_READY, Type::REPLICA_UNREADY})
     {
         factory.registerCommand(
             type,
-            [](const ASTSystemQuery &) -> AccessRightsElements
-            {
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Not implemented");
-            },
+            globalAccessOnCluster(AccessType::SYSTEM_REPLICA_READINESS),
             [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
             {
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Not implemented");

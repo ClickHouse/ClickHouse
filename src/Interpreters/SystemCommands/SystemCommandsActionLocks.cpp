@@ -32,6 +32,8 @@ namespace ActionLocks
     extern const StorageActionBlockType ViewRefresh;
     extern const StorageActionBlockType ViewRefreshPause;
     extern const StorageActionBlockType StreamConsume;
+    extern const StorageActionBlockType VirtualPartsUpdate;
+    extern const StorageActionBlockType ReduceBlockingParts;
 }
 
 namespace
@@ -63,6 +65,10 @@ AccessType getRequiredAccessType(StorageActionBlockType action_type)
         return AccessType::SYSTEM_VIEWS;
     if (action_type == ActionLocks::StreamConsume)
         return AccessType::SYSTEM_STREAMING_ENGINES;
+    if (action_type == ActionLocks::VirtualPartsUpdate)
+        return AccessType::SYSTEM_VIRTUAL_PARTS_UPDATE;
+    if (action_type == ActionLocks::ReduceBlockingParts)
+        return AccessType::SYSTEM_REDUCE_BLOCKING_PARTS;
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown action type: {}", std::to_string(action_type));
 }
 
@@ -164,6 +170,8 @@ void registerSystemCommandsActionLocks(SystemCommandFactory & factory)
     register_start_stop(Type::STOP_DISTRIBUTED_SENDS, Type::START_DISTRIBUTED_SENDS, ActionLocks::DistributedSend);
     register_start_stop(Type::STOP_PULLING_REPLICATION_LOG, Type::START_PULLING_REPLICATION_LOG, ActionLocks::PullReplicationLog);
     register_start_stop(Type::STOP_CLEANUP, Type::START_CLEANUP, ActionLocks::Cleanup);
+    register_start_stop(Type::STOP_VIRTUAL_PARTS_UPDATE, Type::START_VIRTUAL_PARTS_UPDATE, ActionLocks::VirtualPartsUpdate);
+    register_start_stop(Type::STOP_REDUCE_BLOCKING_PARTS, Type::START_REDUCE_BLOCKING_PARTS, ActionLocks::ReduceBlockingParts);
 }
 
 }
