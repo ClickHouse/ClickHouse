@@ -5,7 +5,8 @@
 #include <Parsers/ASTOptimizeQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionListParsers.h>
-#include <Parsers/parseDatabaseAndTableName.h>
+#include <Parsers/StatementFactory.h>
+#include <Parsers/registerStatements.h>
 
 
 namespace DB
@@ -36,6 +37,8 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     ParserKeyword s_cleanup(Keyword::CLEANUP);
     ParserKeyword s_manifest(Keyword::MANIFEST);
     ParserKeyword s_by(Keyword::BY);
+    ParserToken s_dot(TokenType::Dot);
+    ParserIdentifier name_p(true);
     ParserPartition partition_p;
 
     ASTPtr database;
@@ -52,8 +55,15 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     if (!s_optimize_table.ignore(pos, expected))
         return false;
 
-    if (!parseDatabaseAndTableAsAST(pos, expected, database, table))
+    if (!name_p.parse(pos, table, expected))
         return false;
+
+    if (s_dot.ignore(pos, expected))
+    {
+        database = table;
+        if (!name_p.parse(pos, table, expected))
+            return false;
+    }
 
     if (ParserKeyword{Keyword::ON}.ignore(pos, expected) && !ASTQueryWithOnCluster::parse(pos, cluster_str, expected))
         return false;
@@ -99,11 +109,9 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     node = query;
 
     query->cluster = cluster_str;
-    query->partition = partition;
-    if (partition)
+    if ((query->partition = partition))
         query->children.push_back(partition);
-    query->parts_list = parts_list;
-    if (parts_list)
+    if ((query->parts_list = parts_list))
         query->children.push_back(parts_list);
     query->dry_run = dry_run;
     query->final = final;
@@ -123,11 +131,15 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     return true;
 }
 
-std::map<String, Documentation> ParserOptimizeQuery::getDocumentation() const
-{
-    std::map<String, Documentation> documentation;
 
-    documentation["OPTIMIZE"] =
+}
+
+namespace DB
+{
+
+void registerStatementOptimize(StatementFactory & factory)
+{
+    factory.registerStatement("OPTIMIZE",
     {
         .description = R"DOCS_MD(
 This query tries to initialize an unscheduled merge of data parts for tables. Note that we generally recommend against using `OPTIMIZE TABLE ... FINAL` (see these [docs](/concepts/best-practices/avoid-optimize-final)) as its use case is meant for administration, not for daily operations.
@@ -148,7 +160,7 @@ OPTIMIZE TABLE [db.]name DRY RUN PARTS 'part_name1', 'part_name2' [, ...] [DEDUP
 
 The `OPTIMIZE` query is supported for [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family (including [materialized views](/reference/statements/create/view#materialized-view)) and the [Buffer](/reference/engines/table-engines/special/buffer) engines. Other table engines aren't supported.
 
-When `OPTIMIZE` is used with the [ReplicatedMergeTree](/reference/engines/table-engines/mergetree-family/replication) family of table engines, ClickHouse creates a task for merging and waits for execution on all replicas (if the [alter_sync](/reference/settings/session-settings/alter#alter_sync) setting is set to `2`), on the active replicas (if it is set to `3`) or on current replica (if it is set to `1`).
+When `OPTIMIZE` is used with the [ReplicatedMergeTree](/reference/engines/table-engines/mergetree-family/replication) family of table engines, ClickHouse creates a task for merging and waits for execution on all replicas (if the [alter_sync](/reference/settings/session-settings/alter#alter_sync) setting is set to `2`, or to `3` on `ReplicatedMergeTree`) or on current replica (if the [alter_sync](/reference/settings/session-settings/alter#alter_sync) setting is set to `1`).
 
 - If `OPTIMIZE` does not perform a merge for any reason, it does not notify the client. To enable notifications, use the [optimize_throw_if_noop](/reference/settings/session-settings/optimize#optimize_throw_if_noop) setting.
 - If you specify a `PARTITION`, only the specified partition is optimized. [How to set partition expression](/reference/statements/alter/partition#how-to-set-partition-expression).
@@ -158,7 +170,7 @@ When `OPTIMIZE` is used with the [ReplicatedMergeTree](/reference/engines/table-
 You can specify how long (in seconds) to wait for inactive replicas to execute `OPTIMIZE` queries by the [replication_wait_for_inactive_replica_timeout](/reference/settings/session-settings/other#replication_wait_for_inactive_replica_timeout) setting.
 
 <Note>
-If the `alter_sync` is set to `2` and some replicas are not active for more than the time, specified by the `replication_wait_for_inactive_replica_timeout` setting, then an exception `UNFINISHED` is thrown. With `alter_sync = 3` the inactive replicas are not waited for, so no exception is thrown.
+If the `alter_sync` is set to `2`, or to `3` on `ReplicatedMergeTree`, and some replicas are not active for more than the time, specified by the `replication_wait_for_inactive_replica_timeout` setting, then an exception `UNFINISHED` is thrown.
 </Note>
 
 ## DRY RUN {#dry-run}
@@ -212,8 +224,6 @@ ORDER BY name;
 ## BY expression {#by-expression}
 
 If you want to perform deduplication on custom set of columns rather than on all, you can specify list of columns explicitly or use any combination of [`*`](/reference/statements/select/index#asterisk), [`COLUMNS`](/reference/statements/select/index#select-clause) or [`EXCEPT`](/reference/statements/select/except_modifier) expressions. The explicitly written or implicitly expanded list of columns must include all columns specified in row ordering expression (both primary and sorting keys) and partitioning expression (partitioning key).
-
-`DEDUPLICATE` requires the `SELECT` privilege on the columns it compares: all columns without `BY`, otherwise the listed columns after `*` and `COLUMNS` are expanded. With `ON CLUSTER`, it requires `SELECT` on the whole table, unless the hosts run the query as the user. They do when the server setting `distributed_ddl_use_initial_user_and_roles` is enabled on every host and `distributed_ddl_entry_format_version` is at least 8.
 
 <Note>
 Notice that `*` behaves just like in `SELECT`: [MATERIALIZED](/reference/statements/create/view#materialized-view) and [ALIAS](/reference/statements/create/table#alias) columns are not used for expansion.
@@ -403,9 +413,7 @@ OPTIMIZE TABLE [db.]name [ON CLUSTER cluster] [PARTITION partition | PARTITION I
 OPTIMIZE TABLE [db.]name DRY RUN PARTS 'part_name1', 'part_name2' [, ...] [DEDUPLICATE [BY expression]] [CLEANUP]
 )",
         .related = {"SYSTEM", "ALTER TABLE ... PARTITION", "CHECK TABLE"},
-    };
-
-    return documentation;
+    });
 }
 
 }
