@@ -260,7 +260,7 @@ struct AdaptiveAggregationSession
     size_t finished_producers = 0;
 
     /// The producers whose tables froze at least once, counted at their first freeze, and those of them that thawed,
-    /// published under the same mutex. They make the verdict of the run (see `Aggregator::adaptiveStagingVerdict`).
+    /// counted under the same mutex at their finish. They make the verdict of the run (see `Aggregator::adaptiveStagingVerdict`).
     std::atomic<size_t> frozen_producers = 0;
     size_t thawed_producers = 0;
 
@@ -637,9 +637,9 @@ struct AdaptiveAggregationProducer
         std::unique_ptr<HyperLogLogCounter<12, UInt64, TrivialHash, UInt64>> distinct_sampled_inputs;
     };
 
-    /// Terminal: the thread aggregates exactly as with the feature off. It stands down at its
-    /// thaw, once its own staged stream proves to repeat its misses (see
-    /// `Aggregator::adaptiveStagingRepeats`).
+    /// Terminal: the thread aggregates exactly as with the feature off.
+    /// It stands down at its thaw: once its own staged stream proves to repeat its misses (see
+    /// `Aggregator::adaptiveStagingRepeats`), or once half of the frozen threads did (see `Aggregator::advanceAdaptiveProducer`).
     struct BaselineState
     {
     };
