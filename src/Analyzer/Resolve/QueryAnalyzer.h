@@ -300,9 +300,6 @@ private:
 
     static void convertGroupByKeyToNullableAfterAggregation(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
 
-    bool tryResolveFunctionAsGroupByKeyBeforeAggregation(
-        QueryTreeNodePtr & node, IdentifierResolveScope & scope, bool allow_niladic_functions, ProjectionNames & projection_names);
-
     void resolveColumnExpression(ColumnNode & column_node, IdentifierResolveScope & scope);
 
     /// `resolve_argument_before_aggregation` is for the arguments that are already resolved, as they are after the aggregation.

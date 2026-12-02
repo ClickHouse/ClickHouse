@@ -43,8 +43,6 @@
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Settings.h>
@@ -4450,62 +4448,6 @@ void QueryAnalyzer::convertGroupByKeyToNullableAfterAggregation(QueryTreeNodePtr
     node->convertToNullable();
 }
 
-/** With `group_by_use_nulls`, an expression that is calculated after the aggregation is found among the GROUP BY keys
-  * by the form that the key has after the aggregation, see `registerNullableGroupByKeys`. The constants of this form are
-  * the ones that the key has before the aggregation. It is not what an expression equal to the key has, if a constant
-  * of the key is calculated from another key: `x + isNull(x)` is `x + 0` before the aggregation, and after it `x` is Nullable
-  * and `isNull(x)` is not a constant, while `toTypeName(x)` is another constant.
-  *
-  * So, if there is such a key, a function is first resolved as it is before the aggregation, where its constants
-  * are the ones that the key has, and it is compared with the keys as they are:
-  *
-  * SELECT x + isNull(x) AS k, count() FROM table GROUP BY ROLLUP(k, x) SETTINGS group_by_use_nulls = 1;
-  *
-  * A copy is resolved: if the function is not a key, it is resolved from what it was, as it is after the aggregation.
-  * The copy of a key is not made with the functions instead of the constants, to be resolved after the aggregation:
-  * the functions that constants are calculated from share their arguments (see `hasConstantCalculatedFromGroupByKey`),
-  * and an expression with the value that the constant has after the aggregation would be equal to it.
-  */
-bool QueryAnalyzer::tryResolveFunctionAsGroupByKeyBeforeAggregation(
-    QueryTreeNodePtr & node, IdentifierResolveScope & scope, bool allow_niladic_functions, ProjectionNames & projection_names)
-{
-    if (!scope.canHaveOtherTypesBeforeAggregation())
-        return false;
-
-    const auto & query_scope = *scope.getNearestQueryScope();
-    if (!query_scope.has_group_by_key_with_constant_of_another_key)
-        return false;
-
-    /// A copy that is not a key must not consume `_subquery_N` projection names.
-    auto saved_subquery_counter = subquery_counter;
-
-    auto function_before_aggregation = node->clone();
-    ProjectionNames projection_names_before_aggregation;
-    {
-        BeforeAggregationGuard guard(scope);
-        projection_names_before_aggregation = resolveFunction(function_before_aggregation, scope, allow_niladic_functions);
-    }
-
-    /// The function can be a constant before the aggregation and not a constant after it,
-    /// so it is not compared with the keys that are constants.
-    auto key_it = function_before_aggregation->getNodeType() == QueryTreeNodeType::FUNCTION
-        ? query_scope.nullable_group_by_keys.find(function_before_aggregation)
-        : query_scope.nullable_group_by_keys.end();
-
-    if (key_it == query_scope.nullable_group_by_keys.end())
-    {
-        subquery_counter = saved_subquery_counter;
-        return false;
-    }
-
-    node = key_it->second->clone();
-    node->convertToNullable();
-
-    /// The name of an expression does not depend on where it is calculated.
-    projection_names = std::move(projection_names_before_aggregation);
-    return true;
-}
-
 /** Resolve expression node.
   * Argument node can be replaced with different node, or even with list node in case of matcher resolution.
   * Example: SELECT * FROM test_table;
@@ -4928,9 +4870,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
         }
         case QueryTreeNodeType::FUNCTION:
         {
-            ProjectionNames function_projection_names;
-            if (!tryResolveFunctionAsGroupByKeyBeforeAggregation(node, scope, allow_niladic_functions, function_projection_names))
-                function_projection_names = resolveFunction(node, scope, allow_niladic_functions);
+            auto function_projection_names = resolveFunction(node, scope, allow_niladic_functions);
 
             if (result_projection_names.empty() || node->getNodeType() == QueryTreeNodeType::LIST)
                 result_projection_names = std::move(function_projection_names);
@@ -5313,62 +5253,6 @@ size_t getTreeSize(const QueryTreeNodePtr & root)
     return size;
 }
 
-/** Whether a constant in the GROUP BY key is calculated from a function of another key, or of an argument of a lambda:
-  * `isNull(x)` and `toTypeName(x)`, where `x` is a key that is not Nullable, or an argument of a lambda that gets such a key.
-  * After the aggregation such a function is not a constant, or it is a constant with another value.
-  */
-bool hasConstantCalculatedFromGroupByKey(const QueryTreeNodePtr & key, const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & keys)
-{
-    /// A node, and whether it is inside of a function that a constant is calculated from.
-    VectorWithMemoryTracking<std::pair<const QueryTreeNodePtr *, bool>> nodes_to_visit;
-    nodes_to_visit.emplace_back(&key, false);
-
-    /** The function that a constant is calculated from is not a child of the constant, and such functions
-      * share their arguments: `WITH isNull(y) AS a, a + a AS b, b + b AS c`. So every function is visited once.
-      */
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_functions_of_constants;
-
-    while (!nodes_to_visit.empty())
-    {
-        auto [node_ptr, is_inside_of_constant] = nodes_to_visit.back();
-        nodes_to_visit.pop_back();
-        const auto & node = *node_ptr;
-
-        if (is_inside_of_constant)
-        {
-            if (keys.contains(node))
-                return true;
-
-            if (const auto * column_node = node->as<ColumnNode>())
-            {
-                auto column_source = column_node->getColumnSourceOrNull();
-                if (column_source && column_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
-                    return true;
-            }
-        }
-
-        if (const auto * constant_node = node->as<ConstantNode>())
-        {
-            if (constant_node->hasSourceExpression()
-                && constant_node->getSourceExpression()->getNodeType() == QueryTreeNodeType::FUNCTION
-                && visited_functions_of_constants.insert(constant_node->getSourceExpression().get()).second)
-                nodes_to_visit.emplace_back(&constant_node->getSourceExpression(), true);
-
-            continue;
-        }
-
-        auto node_type = node->getNodeType();
-        if (node_type != QueryTreeNodeType::FUNCTION && node_type != QueryTreeNodeType::LIST && node_type != QueryTreeNodeType::LAMBDA)
-            continue;
-
-        for (const auto & child : node->getChildren())
-            if (child)
-                nodes_to_visit.emplace_back(&child, is_inside_of_constant);
-    }
-
-    return false;
-}
-
 /// The columns `IfConstantConditionPass` may collapse `node` to: the branches of nested `if`/`multiIf`, whatever their conditions.
 void registerConstantConditionBranchColumns(const QueryTreeNodePtr & node, IdentifierResolveScope & scope)
 {
@@ -5408,8 +5292,9 @@ void registerCollapsedGroupByKeyColumns(const QueryTreeNodes & group_by_keys, Id
   * All forms are mapped to the original key node.
   *
   * The constants of the last form are the ones that the key has before the aggregation. A constant that is calculated
-  * from another key can be something else after it, so an expression equal to a key with such a constant is not found
-  * by this form. See `tryResolveFunctionAsGroupByKeyBeforeAggregation`.
+  * from another key can be something else after it: `x + isNull(x)` is `x + 0` before the aggregation, where the key `x`
+  * is not Nullable. An expression equal to a key with such a constant is not found by this form,
+  * and it is calculated from the keys as they are after the aggregation.
   */
 void QueryAnalyzer::registerNullableGroupByKeys(const QueryTreeNodes & group_by_keys, IdentifierResolveScope & scope)
 {
@@ -5440,22 +5325,13 @@ void QueryAnalyzer::registerNullableGroupByKeys(const QueryTreeNodes & group_by_
     auto saved_subquery_counter = subquery_counter;
     SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
 
-    bool has_key_with_constant_of_another_key = false;
-
     for (const auto & [_, key] : function_keys)
     {
-        has_key_with_constant_of_another_key = has_key_with_constant_of_another_key
-            || hasConstantCalculatedFromGroupByKey(key, scope.nullable_group_by_keys);
-
         /// The same code resolves an expression equal to the key later, so the two are equal whatever the key is.
         auto key_after_aggregation = key->clone();
         resolveExpressionNode(key_after_aggregation, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
         scope.nullable_group_by_keys.emplace(std::move(key_after_aggregation), key);
     }
-
-    /// It is set after the forms of the keys are calculated: a copy of a key is resolved above into the form of the key,
-    /// and not into the key.
-    scope.has_group_by_key_with_constant_of_another_key = has_key_with_constant_of_another_key;
 }
 
 /** Resolve GROUP BY clause.

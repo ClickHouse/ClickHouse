@@ -1,69 +1,34 @@
-ROLLUP
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-\N	1	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-\N	1	1
-CUBE
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-\N	1	1
-\N	1	1
-\N	1	1
-\N	1	1
-\N	1	1
-\N	1	1
-\N	1	1
-\N	1	1
-GROUPING SETS
-10	0	1
-\N	1	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-\N	1	1
-GROUP BY ALL
-10	0	0	10	1
-10	0	0	\N	1
-10	0	\N	\N	1
-10	\N	\N	\N	1
-\N	\N	\N	\N	1
-the key inside is larger, in both orders
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-\N	1	1
-10	0	1
-10	0	1
-10	0	1
-\N	1	1
-\N	1	1
-a key inside of a constant of a key inside of a constant of a key, in both orders
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-\N	1	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-\N	1	1
+a key inside of a key inside of a key, in every order
+1	2	12	0	1
+1	2	12	0	1
+1	2	12	0	1
+\N	2	12	4	1
+\N	\N	12	6	1
+\N	\N	\N	7	1
+1	2	12	0	1
+1	2	12	0	1
+1	2	12	0	1
+1	2	\N	1	1
+1	\N	\N	3	1
+\N	\N	\N	7	1
+1	2	12	0	1
+1	2	12	0	1
+\N	2	12	4	1
+\N	2	12	4	1
+\N	2	\N	5	1
+\N	\N	\N	7	1
+1	2	12	0	1
+1	2	\N	1	1
+1	\N	12	2	1
+1	\N	\N	3	1
+\N	2	12	4	1
+\N	2	\N	5	1
+\N	\N	12	6	1
+\N	\N	\N	7	1
+1	\N	\N	3	1
+\N	2	12	4	1
+\N	2	\N	5	1
+\N	\N	\N	7	1
 the key inside is written in another way
 20	0	1
 20	0	1
@@ -95,67 +60,47 @@ a key inside of a key inside of a key, each of them is written in another way
 \N	6	\N	5	1
 \N	\N	16	6	1
 \N	\N	\N	7	1
-the key inside of a constant is written in another way
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-\N	1	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-\N	1	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-\N	1	1
-a constant with another value after the aggregation
-UInt64 10	0	1
-UInt64 10	0	1
-UInt64 10	0	1
-UInt64 10	0	1
-\N	1	1
-[]	1	1
-['10','0','UInt64']	0	1
-['10','0','UInt64']	0	1
-['10','0','UInt64']	0	1
-['10','0','UInt64']	0	1
-the constant is in a lambda
-[]	1	1
-[(10,0,'UInt64')]	0	1
-[(10,0,'UInt64')]	0	1
-[(10,0,'UInt64')]	0	1
-[(10,0,'UInt64')]	0	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
-\N	1	1
-the values and the types of both keys
-0	10	Nullable(UInt64)	Nullable(UInt64)	0	1
-0	10	Nullable(UInt64)	Nullable(UInt64)	0	1
-0	10	Nullable(UInt64)	Nullable(UInt64)	0	1
-1	11	Nullable(UInt64)	Nullable(UInt64)	0	1
-1	11	Nullable(UInt64)	Nullable(UInt64)	0	1
-1	11	Nullable(UInt64)	Nullable(UInt64)	0	1
-\N	10	Nullable(UInt64)	Nullable(UInt64)	2	1
-\N	11	Nullable(UInt64)	Nullable(UInt64)	2	1
-\N	\N	Nullable(UInt64)	Nullable(UInt64)	3	2
-the key is used in an aggregate function and in HAVING
-10	0	10	1
-10	0	10	1
-10	0	10	1
-10	0	10	1
-11	0	11	1
-11	0	11	1
-11	0	11	1
-11	0	11	1
-\N	1	21	2
+a constant inside of a key
+0	2	Nullable(UInt32)	2
+1	3	Nullable(UInt32)	2
+2	4	Nullable(UInt32)	2
+\N	2	Nullable(UInt32)	2
+\N	3	Nullable(UInt32)	2
+\N	4	Nullable(UInt32)	2
+\N	\N	Nullable(UInt32)	6
+0	2	Nullable(UInt32)	2
+1	3	Nullable(UInt32)	2
+2	4	Nullable(UInt32)	2
+\N	2	Nullable(UInt32)	2
+\N	3	Nullable(UInt32)	2
+\N	4	Nullable(UInt32)	2
+\N	\N	Nullable(UInt32)	6
+0	1	Nullable(UInt16)	2
+1	2	Nullable(UInt16)	2
+2	3	Nullable(UInt16)	2
+\N	1	Nullable(UInt16)	2
+\N	2	Nullable(UInt16)	2
+\N	3	Nullable(UInt16)	2
+\N	\N	Nullable(UInt16)	6
+0	0	Nullable(UInt16)	2
+1	1	Nullable(UInt16)	2
+2	2	Nullable(UInt16)	2
+\N	0	Nullable(UInt16)	2
+\N	1	Nullable(UInt16)	2
+\N	2	Nullable(UInt16)	2
+\N	\N	Nullable(UInt16)	6
+a Nullable key inside of a key
+1	1	2
+2	2	2
+\N	1	2
+\N	2	2
+\N	n/a	2
+\N	n/a	2
+\N	\N	6
 without the setting
-0	1	1
-10	0	1
-10	0	1
-10	0	1
-10	0	1
+0	0	0	7	1
+0	0	12	6	1
+0	2	12	4	1
+1	2	12	0	1
+1	2	12	0	1
+1	2	12	0	1
