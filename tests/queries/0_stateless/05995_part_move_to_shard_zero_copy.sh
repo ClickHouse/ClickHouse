@@ -38,11 +38,13 @@ PART=$($CLICKHOUSE_CLIENT -q "SELECT name FROM system.parts WHERE database = cur
 $CLICKHOUSE_CLIENT -q "ALTER TABLE src MOVE PART '$PART' TO SHARD '/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst'"
 wait_for "$MOVE_STATE" DONE
 
+# Blobs of a dropped part may be removed in the background: wait for that before reading the destination.
 $CLICKHOUSE_CLIENT -q "
 $MOVE_STATE;
 SELECT count() FROM system.replication_queue WHERE database = currentDatabase() AND table = 'dst';
 SELECT count() FROM src;
 DROP TABLE src SYNC;
+SYSTEM WAIT BLOBS CLEANUP 's3_no_cache';
 SELECT id FROM dst;
 DROP TABLE dst SYNC;
 "
@@ -71,6 +73,7 @@ $CLICKHOUSE_CLIENT -q "
 SELECT state FROM system.part_moves_between_shards WHERE database = currentDatabase() AND table = 'src_same_id';
 SELECT count() FROM src_same_id;
 DROP TABLE src_same_id SYNC;
+SYSTEM WAIT BLOBS CLEANUP 's3_no_cache';
 SELECT id FROM dst_same_id;
 DROP TABLE dst_same_id SYNC;
 "
