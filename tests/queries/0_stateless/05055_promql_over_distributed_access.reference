@@ -18,6 +18,16 @@ describe local: OK
 describe range local: OK
 describe selector: OK
 select selector: ACCESS_DENIED
+--- SELECT on all tables without READ ON REMOTE
+describe: ACCESS_DENIED
+describe range: ACCESS_DENIED
+create as: ACCESS_DENIED
+select: ACCESS_DENIED
+other engine: MergeTree UNEXPECTED_TABLE_ENGINE
+describe local: OK
+describe range local: OK
+describe selector: OK
+select selector: OK
 --- with grants
 describe: OK
 describe range: OK
