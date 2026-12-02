@@ -762,7 +762,13 @@ void executeQuery(
     /// An incremental refresh of a materialized view: every shard reports the cursor of its bounded streaming read.
     const bool report_streaming_cursor = query_info.isStream() && context->getStreamingCursor();
     if (report_streaming_cursor)
+    {
         new_context->setSetting("report_streaming_cursor", true);
+        /// A skipped shard would not report its cursor, and the refresh would commit a result without the rows of this shard.
+        /// Fail the refresh instead (it is retried), whatever path skips the shard: no replicas to connect to, lost
+        /// connections, an exception before processing (`skip_unavailable_shards_mode`) or a missing local table.
+        new_context->setSetting("skip_unavailable_shards", false);
+    }
 
     /// A serialized query plan (`ReadFromTableStep`, `ReadFromTableFunctionStep`) does not keep the settings of STREAM,
     /// so the shard would make an ordinary snapshot read. Send the query text to the shards instead.
