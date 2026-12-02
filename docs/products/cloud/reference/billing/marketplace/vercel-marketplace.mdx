@@ -130,7 +130,7 @@ npm install pg
 npm install -D @types/pg
 ```
 
-Use it in a Server Component or a route handler. The injected `DATABASE_URL` has `sslmode=require`, which `pg` treats as `verify-full`, and that fails against the private certificate authority of the database. Setting `uselibpqcompat=true` makes `pg` follow the `libpq` meaning of `sslmode=require`:
+Use it in a Server Component or a route handler. The injected `DATABASE_URL` has `sslmode=require`, which `pg` treats as `verify-full`, and that fails against the private certificate authority of the database. Setting `uselibpqcompat=true` makes `pg` follow the `libpq` meaning of `sslmode=require`. The connection is encrypted, but the server certificate and hostname aren't verified. For production, use [verified TLS](/products/managed-postgres/connection#verified-tls) with the CA certificate of your instance.
 
 ```tsx
 import { Pool } from 'pg';
@@ -140,6 +140,12 @@ url.searchParams.set('uselibpqcompat', 'true');
 
 const pool = new Pool({
   connectionString: url.toString(),
+});
+
+// An idle client can be disconnected by the server, for example during a failover.
+// Without this handler, the error would crash the process.
+pool.on('error', (err) => {
+  console.error('Idle client error:', err.message);
 });
 
 export const dynamic = 'force-dynamic';
