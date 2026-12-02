@@ -51,7 +51,7 @@ struct ReplicatedMergeTreeTableMetadata
     void setKeys(const StorageInMemoryMetadata & metadata);
 
     /// The version of the sorting key of the table: the number of its previous sorting keys.
-    UInt32 getSortingKeyVersion() const;
+    [[nodiscard]] UInt32 getSortingKeyVersion() const;
 
     void read(ReadBuffer & in);
     /// Pure deserialization without any backward-compatibility normalization.
