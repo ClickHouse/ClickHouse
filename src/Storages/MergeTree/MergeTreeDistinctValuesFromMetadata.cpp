@@ -81,7 +81,9 @@ bool hasOnlyGeneralPurposeCodecs(const ASTPtr & codec, bool & uses_default)
 /// of the marks of all parts to the sum of the distinct values of the marks of each part.
 ///
 /// A part of a single granule has no next mark to compare with, so it adds nothing to the estimate, and a table
-/// whose parts all have a single granule gets no estimate.
+/// whose parts all have a single granule gets no estimate. Such a part can still have a distinct value in each of
+/// its rows, while the estimate is taken for all rows of the table: when the rows of these parts outnumber the
+/// estimate of the other parts, they could more than double it, and there is no estimate.
 ///
 /// The final mark holds the last row of the part rather than the start of a granule: it equals the start of the last
 /// granule when that one has a single row, so it is not used.
@@ -139,6 +141,8 @@ std::optional<UInt64> estimateDistinctValuesOfFirstKeyColumnFromPrimaryIndex(con
 
     /// First the changes, which tell whether there is an estimate, without hashing the values.
     Float64 sum_part_distinct_values = 0;
+    /// The rows of the parts left out of the estimate, which have at most as many distinct values.
+    UInt64 rows_without_estimate = 0;
     for (size_t part_index = 0; part_index < parts.size(); ++part_index)
     {
         const auto & data_part = parts[part_index].data_part;
@@ -164,7 +168,10 @@ std::optional<UInt64> estimateDistinctValuesOfFirstKeyColumnFromPrimaryIndex(con
 
         /// A part of a single granule has one mark, which tells nothing about the values of its rows: it is left out.
         if (pairs == 0)
+        {
+            rows_without_estimate += data_part->rows_count;
             continue;
+        }
 
         if (changes == pairs)
             return std::nullopt;
@@ -203,7 +210,14 @@ std::optional<UInt64> estimateDistinctValuesOfFirstKeyColumnFromPrimaryIndex(con
         overlap = static_cast<Float64>(all_hashes.size()) / static_cast<Float64>(sum_part_mark_distinct_values);
     }
 
-    return std::clamp<UInt64>(static_cast<UInt64>(std::llround(sum_part_distinct_values * overlap)), 1, total_rows);
+    const UInt64 distinct_values = std::clamp<UInt64>(static_cast<UInt64>(std::llround(sum_part_distinct_values * overlap)), 1, total_rows);
+
+    /// The parts left out could add a distinct value for each of their rows, e.g. one part of 128 rows with a single
+    /// value and 128 parts of 64 rows with unique values: the estimate of 1 would describe the 8320 rows of the table.
+    if (rows_without_estimate > distinct_values)
+        return std::nullopt;
+
+    return distinct_values;
 }
 
 /// Whether the default codec of the part, that compresses the columns without a codec or with `CODEC(Default)`,
