@@ -1361,7 +1361,14 @@ void dumpDatabaseSchema(
         /// Every server is born with `default`, so its CREATE must tolerate the existing one:
         /// a bare replay would otherwise stop on DATABASE_ALREADY_EXISTS before any user object.
         if (db == "default" && query.starts_with("CREATE DATABASE "))
+        {
             query = "CREATE DATABASE IF NOT EXISTS " + query.substr(std::string_view("CREATE DATABASE ").size());
+            /// The replay keeps the target's own `default`, so another engine of it is not recreated.
+            /// `Overlay` is how clickhouse-local shows its own `default`.
+            if (const auto & engine = database_info.at(db).engine; engine != "Atomic" && engine != "Ordinary" && engine != "Overlay")
+                err << "Warning: database `default` has engine " << engine << ", but the dump creates it with IF NOT EXISTS, "
+                    << "so a replay keeps the existing `default` of the target with its own engine.\n";
+        }
         database_asts.emplace(db, parseCreate(query, "database " + backQuoteIfNeed(db)));
         database_queries.emplace(db, std::move(query));
         /// The tables of an external database live in another service, which the dump does not contact.
