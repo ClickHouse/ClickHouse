@@ -298,6 +298,12 @@ bool TextIndexAnalyzer::addTokenInfo(std::string_view token, TokenPostingsInfoPt
     {
         auto clipped_range = readable_rows->clipRowsRange(token_rows_range);
 
+        /// The span of a token with several posting blocks can cross the readable rows only through the gaps
+        /// between its blocks; such a token has no readable postings, so it cannot match there either.
+        if (clipped_range && token_info->ranges.size() > 1
+            && readable_rows->countReachableRows(*token_info, /*stop_at_first_block=*/ true) == 0)
+            clipped_range.reset();
+
         if (!clipped_range)
         {
             processTokenOperation(token, [&](QueryBuilder & query_builder)

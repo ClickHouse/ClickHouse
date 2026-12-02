@@ -147,6 +147,12 @@ WHERE id >= 26500 AND id < 30000 AND message LIKE '%sparse%'
              use_text_index_postings_cache = 0, use_text_index_dictionary_cache = 0,
              text_index_like_rows_max_selectivity = 0.002;
 
+-- Q15: only `gapfar` matches, and none of its posting blocks lies in the window, so the index prunes the window.
+SELECT count() FROM t_text_index_like_gap
+WHERE id >= 70000 AND id < 71000 AND message LIKE '%far%'
+    SETTINGS log_comment = 'like_direct_q15', text_index_like_min_pattern_length = 3,
+             use_text_index_postings_cache = 0, use_text_index_dictionary_cache = 0;
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT 'q1',
@@ -237,6 +243,12 @@ SELECT 'q14',
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
     AND log_comment = 'like_direct_q14';
+
+SELECT 'q15',
+    read_rows = 0 AS window_pruned
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
+    AND log_comment = 'like_direct_q15';
 
 DROP TABLE t_text_index_like_gap;
 DROP TABLE t_text_index_like_direct;
