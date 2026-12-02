@@ -10,6 +10,7 @@
 #include <base/types.h>
 #include <Parsers/ASTFunction.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -60,7 +61,7 @@ struct SecretArgumentsResult
     bool are_named = false; /// Arguments like `password = 'password'` are considered as named arguments.
     /// Nested maps whose values are hidden with their keys kept, e.g. "headers" in
     /// `url('..', headers('foo' = '[HIDDEN]'))`, each with the keys whose value stays visible.
-    MapWithMemoryTracking<std::string, std::vector<std::string>> nested_maps; /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- filled by moving from `FunctionSecretArgumentsFinder::maskNestedSecretMap`
+    MapWithMemoryTracking<std::string, VectorWithMemoryTracking<std::string>> nested_maps;
     /// Full replacement of an argument. Only supported when count is 1, otherwise all arguments will be replaced with this string.
     /// It's needed in cases when we don't want to hide the entire parameter, but some part of it, e.g. "connection_string" in
     /// `azureBlobStorage('DefaultEndpointsProtocol=https;AccountKey=secretkey;...', ...)` should be replaced with

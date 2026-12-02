@@ -3,7 +3,7 @@
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Common/SettingsChanges.h>
-#include <unordered_map>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -17,7 +17,7 @@ public:
     SettingsChanges changes;
     VectorWithMemoryTracking<std::string> delete_keys;
     bool if_exists = false;
-    std::unordered_map<String, bool> overridability; /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `NamedCollectionConfiguration::createConfiguration`
+    UnorderedMapWithMemoryTracking<String, bool> overridability;
 
     String getID(char) const override { return "AlterNamedCollectionQuery"; }
 

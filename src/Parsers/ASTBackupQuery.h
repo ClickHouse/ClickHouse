@@ -3,7 +3,7 @@
 #include <Core/Types_fwd.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
-#include <set>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
@@ -11,8 +11,8 @@ namespace Poco::JSON { class Object; }
 namespace DB
 {
 using DatabaseAndTableName = std::pair<String, String>;
-using ExceptTableNames = std::set<DatabaseAndTableName>; /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `BackupEntriesCollector` and `RestorerFromBackup`
-using ExceptDatabaseNames = std::set<String>; /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `BackupEntriesCollector` and `RestorerFromBackup`
+using ExceptTableNames = SetWithMemoryTracking<DatabaseAndTableName>;
+using ExceptDatabaseNames = SetWithMemoryTracking<String>;
 class ASTFunction;
 class ASTSnapshotQuery;
 

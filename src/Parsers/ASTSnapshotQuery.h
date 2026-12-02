@@ -1,14 +1,14 @@
 #pragma once
 
 #include <Parsers/ASTQueryWithOutput.h>
-#include <set>
+#include <Common/SetWithMemoryTracking.h>
 
 namespace DB
 {
 class ASTFunction;
 using DatabaseAndTableName = std::pair<String, String>;
-using ExceptTableNames = std::set<DatabaseAndTableName>; /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `BackupEntriesCollector` and `RestorerFromBackup`
-using ExceptDatabaseNames = std::set<String>; /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `BackupEntriesCollector` and `RestorerFromBackup`
+using ExceptTableNames = SetWithMemoryTracking<DatabaseAndTableName>;
+using ExceptDatabaseNames = SetWithMemoryTracking<String>;
 
 class ASTSnapshotQuery : public ASTQueryWithOutput
 {

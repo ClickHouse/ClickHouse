@@ -465,7 +465,7 @@ ASTSelectWithUnionQuery * ASTFunction::tryGetQueryArgument() const
 
 /// Whether a nested secret map child is a `key = value` argument whose value stays visible when the
 /// map is masked: its key is one of `visible_keys`.
-static bool isNonSecretMapChild(const std::vector<std::string> & visible_keys, const IAST * arg) /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- the value type of `SecretArgumentsResult::nested_maps`
+static bool isNonSecretMapChild(const VectorWithMemoryTracking<std::string> & visible_keys, const IAST * arg)
 {
     const auto * equals_func = arg->as<ASTFunction>();
     if (!equals_func || equals_func->name != "equals" || !equals_func->arguments || equals_func->arguments->children.size() != 2)

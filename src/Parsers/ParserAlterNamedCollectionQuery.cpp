@@ -51,7 +51,7 @@ bool ParserAlterNamedCollectionQuery::parseImpl(IParser::Pos & pos, ASTPtr & nod
     }
 
     SettingsChanges changes;
-    std::unordered_map<String, bool> overridability; /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `NamedCollectionConfiguration::createConfiguration`
+    UnorderedMapWithMemoryTracking<String, bool> overridability;
     if (s_set.ignore(pos, expected))
     {
         while (true)

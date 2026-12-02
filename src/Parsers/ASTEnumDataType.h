@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Parsers/ASTDataType.h>
-#include <vector>
 #include <utility>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -17,7 +16,7 @@ class ASTEnumDataType : public ASTDataType
 public:
     /// Direct storage of enum values: (name, value) pairs
     /// No ASTFunction/ASTLiteral children needed
-    using Values = std::vector<std::pair<String, Int64>>; /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `createEnumFromValues`
+    using Values = VectorWithMemoryTracking<std::pair<String, Int64>>;
     Values values;
 
     String getID(char delim) const override;
