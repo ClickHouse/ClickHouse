@@ -603,7 +603,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
             {
                 for (size_t i = 0; i != 4; ++i)
                 {
-                    if (buf.eof() || *buf.position() == '"')
+                    if (buf.eof() || !isHexDigit(*buf.position()))
                     {
                         /// Save initial data without parsing of escape sequence.
                         s.push_back('\\');
@@ -619,10 +619,10 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
             }
             else
             {
-                if (4 != buf.read(hex_code, 4))
+                if (4 != buf.read(hex_code, 4) || !std::all_of(hex_code, hex_code + 4, isHexDigit))
                     return error(
-                        "Cannot parse escape sequence: less than four bytes after \\u. In JSON input formats you can disable setting "
-                        "input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is",
+                        "Cannot parse escape sequence: less than four hexadecimal digits after \\u. In JSON input formats you can "
+                        "disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is",
                         ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE);
             }
 
@@ -646,17 +646,17 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
             }
             else
             {
+                auto restore_first_unicode = [&]()
+                {
+                    s.push_back('\\');
+                    s.push_back('u');
+                    for (char & c : hex_code)
+                        s.push_back(c);
+                };
+
                 /// Surrogate pair.
                 if (code_point >= 0xD800 && code_point <= 0xDBFF)
                 {
-                    auto restore_first_unicode = [&]()
-                    {
-                        s.push_back('\\');
-                        s.push_back('u');
-                        for (char & c : hex_code)
-                            s.push_back(c);
-                    };
-
                     if (keep_bad_sequences)
                     {
                         if (buf.eof() || *buf.position() != '\\')
@@ -689,7 +689,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
                     {
                         for (size_t i = 0; i != 4; ++i)
                         {
-                            if (buf.eof() || *buf.position() == '"')
+                            if (buf.eof() || !isHexDigit(*buf.position()))
                             {
                                 /// Save initial data without parsing of escape sequence.
                                 restore_first_unicode();
@@ -706,11 +706,11 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
                     }
                     else
                     {
-                        if (4 != buf.read(second_hex_code, 4))
+                        if (4 != buf.read(second_hex_code, 4) || !std::all_of(second_hex_code, second_hex_code + 4, isHexDigit))
                             return error(
-                                "Cannot parse escape sequence: less than four bytes after \\u of second part of surrogate pair. In JSON "
-                                "input formats you can disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape "
-                                "sequences as is",
+                                "Cannot parse escape sequence: less than four hexadecimal digits after \\u of second part of surrogate "
+                                "pair. In JSON input formats you can disable setting input_format_json_throw_on_bad_escape_sequence to "
+                                "save bad escape sequences as is",
                                 ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE);
                     }
 
@@ -741,6 +741,17 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
                             s.push_back(c);
                         return ReturnType(true);
                     }
+                }
+                else if (code_point >= 0xDC00 && code_point <= 0xDFFF)
+                {
+                    if (!keep_bad_sequences)
+                        return error(
+                            "Cannot parse escape sequence: missing first part of surrogate pair. In JSON input formats you can "
+                            "disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is",
+                            ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE);
+
+                    /// Save initial data without parsing of escape sequence.
+                    restore_first_unicode();
                 }
                 else
                 {
