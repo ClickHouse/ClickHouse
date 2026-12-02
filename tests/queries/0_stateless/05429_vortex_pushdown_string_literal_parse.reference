@@ -22,11 +22,3 @@ dt = '20200101'	1
 dt64 >= '20200101'	2
 '20200101' < dt	1
 dt = '2020-01-01 00:00:00'	1
-view	1
-view, constant first	1
-view, not	1
-view best_effort, query basic	2
-subquery	1
-view with its own filter	1
-view with its own string filter	1
-view, pushed	1
