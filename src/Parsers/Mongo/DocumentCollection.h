@@ -48,8 +48,12 @@ inline constexpr std::string_view RETURNED_TYPES_ALIAS = "__mongo_types";
   * Only the selects that read the collection itself are rewritten. The outer selects of a
   * translated aggregation pipeline read the documents that the stages below them build, whose
   * fields are the aliases of those stages rather than paths of a stored document.
+  *
+  * `sort_reads_input` says that the query is a `find`, whose sort orders the stored documents: every
+  * key of its `ORDER BY` is then a field of the input, even one named like a field its projection
+  * computes. A `$sort` of a pipeline folded into the same select orders the documents of the stage.
   */
-void rewriteFieldsAsDocumentPaths(const ASTPtr & query);
+void rewriteFieldsAsDocumentPaths(const ASTPtr & query, bool sort_reads_input = false);
 
 /** Replaces the select list of a read that asks for every field of the documents of a collection by
   * the stored document itself, with the object id and the types of its paths next to it. A query

@@ -3730,6 +3730,15 @@ def test_the_filter_of_a_find_reads_the_input(started_cluster):
     assert list(collection.find({"a": 1}, {"_id": 0, "a": {"$literal": 99}})) == [{"a": 99}]
     node.query("DROP TABLE db.find_scope", password="123")
 
+    # The sort of a `find` orders the stored documents of a collection created by the endpoint, even
+    # by a key named like a field the projection computes.
+    documents = make_client()["db"]["find_sort_scope"]
+    documents.drop()
+    documents.insert_many([{"_id": "x", "a": 1, "b": 2}, {"_id": "y", "a": 2, "b": 1}])
+    assert list(documents.find({}, {"_id": 0, "a": "$b"}).sort("a", 1).limit(1)) == [{"a": 2}]
+    assert list(documents.find({}, {"_id": 0, "a": "$b"}).sort("a", -1).limit(1)) == [{"a": 1}]
+    documents.drop()
+
 
 def encode_op_query(full_collection_name, query, request_id=1):
     """Encodes a legacy OP_QUERY frame."""

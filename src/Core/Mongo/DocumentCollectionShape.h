@@ -39,11 +39,15 @@ CollectionShape getCollectionShape(const CollectionRef & collection, std::shared
   * `reads_whole_documents` says that the reply is the documents of the collection - which is what a
   * `find` with no projection asks for - so that they are selected as they are stored, with their
   * object ids and the types of their paths.
+  *
+  * `sort_reads_input` says that the query is a `find`, whose sort orders the stored documents rather
+  * than the documents its projection builds (see `Mongo::rewriteFieldsAsDocumentPaths`).
   */
 bool adaptQueryToCollectionShape(
     const ASTPtr & query,
     const CollectionRef & collection,
     std::shared_ptr<QueryExecutor> executor,
-    bool reads_whole_documents = false);
+    bool reads_whole_documents = false,
+    bool sort_reads_input = false);
 
 }

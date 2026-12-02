@@ -527,7 +527,7 @@ String aliasInputTable(ASTSelectQuery & select)
     return with_alias->alias;
 }
 
-void rewriteSelect(ASTSelectQuery & select)
+void rewriteSelect(ASTSelectQuery & select, bool sort_reads_input)
 {
     /** The expressions of a stage are computed from the document the stage receives, never from the
       * fields it produces itself: `{$project: {value: {$toString: "$value"}}}` reads the stored
@@ -641,12 +641,17 @@ void rewriteSelect(ASTSelectQuery & select)
       * orders the stored documents, and `find({}, {json: 1}).sort({a: 1})` must not order them by the
       * `a` of the projected `json`.
       */
+    /** The sort of a `find` is applied to the stored documents rather than to the documents its
+      * projection builds, so every key of it is a field of the input - even one that has the name of
+      * a field the projection computes: `find({}, {a: "$b"}).sort({a: 1})` orders by the stored `a`.
+      */
+    const auto & sort_scope = sort_reads_input ? input_scope : aliases;
     for (const auto & list : {select.orderBy(), select.limitBy()})
     {
         if (!list)
             continue;
         for (auto & child : list->children)
-            rewriteField(child, aliases, /* keep_name_as_alias = */ false, input_table);
+            rewriteField(child, sort_scope, /* keep_name_as_alias = */ false, input_table);
     }
 
     /// An `ARRAY JOIN` of a `$unwind` names the array it walks, which is a field as well.
@@ -709,7 +714,7 @@ void preferAliasesToColumns(ASTSelectQuery & select)
 }
 
 /// Walks every select of a query, rewriting the ones that read the collection.
-void rewriteSelects(const ASTPtr & node)
+void rewriteSelects(const ASTPtr & node, bool sort_reads_input)
 {
     if (!node)
         return;
@@ -718,7 +723,7 @@ void rewriteSelects(const ASTPtr & node)
     {
         preferAliasesToColumns(*select);
         if (readsDocuments(*select))
-            rewriteSelect(*select);
+            rewriteSelect(*select, sort_reads_input);
     }
 
     if (auto * alter = node->as<ASTAlterQuery>())
@@ -728,8 +733,11 @@ void rewriteSelects(const ASTPtr & node)
     if (auto * delete_query = node->as<ASTDeleteQuery>(); delete_query && delete_query->predicate)
         rewriteField(delete_query->predicate, {});
 
+    /// Only the select of the `find` itself has the sort of the `find`: the flag is passed down to the
+    /// select through the union that wraps it, but not into the subqueries of a select.
+    const bool children_sort_reads_input = sort_reads_input && !node->as<ASTSelectQuery>();
     for (const auto & child : node->children)
-        rewriteSelects(child);
+        rewriteSelects(child, children_sort_reads_input);
 }
 
 /// The outermost select of a query, which produces the rows a read returns.
@@ -747,9 +755,9 @@ ASTSelectQuery * outermostSelect(const ASTPtr & query)
 
 }
 
-void rewriteFieldsAsDocumentPaths(const ASTPtr & query)
+void rewriteFieldsAsDocumentPaths(const ASTPtr & query, bool sort_reads_input)
 {
-    rewriteSelects(query);
+    rewriteSelects(query, sort_reads_input);
 }
 
 bool selectDocumentsOfCollection(const ASTPtr & query)

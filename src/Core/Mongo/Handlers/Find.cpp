@@ -128,7 +128,8 @@ std::vector<Document> FindHandler::handle(const std::vector<OpMessageSection> & 
 
     /// A collection of documents addresses its fields as the paths of the document column, and a
     /// read of every field of them answers with the documents as they are stored.
-    const bool holds_documents = adaptQueryToCollectionShape(ast, collection, executor, /* reads_whole_documents = */ true);
+    const bool holds_documents = adaptQueryToCollectionShape(
+        ast, collection, executor, /* reads_whole_documents = */ true, /* sort_reads_input = */ true);
 
     String sql_query;
     {

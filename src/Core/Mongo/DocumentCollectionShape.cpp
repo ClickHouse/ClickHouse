@@ -61,13 +61,17 @@ CollectionShape getCollectionShape(const CollectionRef & collection, std::shared
 }
 
 bool adaptQueryToCollectionShape(
-    const ASTPtr & query, const CollectionRef & collection, std::shared_ptr<QueryExecutor> executor, bool reads_whole_documents)
+    const ASTPtr & query,
+    const CollectionRef & collection,
+    std::shared_ptr<QueryExecutor> executor,
+    bool reads_whole_documents,
+    bool sort_reads_input)
 {
     const auto shape = getCollectionShape(collection, executor);
     if (!shape.stores_documents)
         return false;
 
-    Mongo::rewriteFieldsAsDocumentPaths(query);
+    Mongo::rewriteFieldsAsDocumentPaths(query, sort_reads_input);
     return reads_whole_documents && Mongo::selectDocumentsOfCollection(query);
 }
 
