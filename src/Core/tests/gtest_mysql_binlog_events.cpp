@@ -180,6 +180,16 @@ TEST(MySQLBinaryJSON, EmptyAndNotFinite)
     /// The literal `null`.
     EXPECT_EQ(convert(std::string_view("\x04\x00", 2)), "null");
 
+    /// Bytes after a value: the document is one value.
+    EXPECT_THROW(convert(std::string_view("\x04\x00\xff", 3)), Exception);
+    EXPECT_THROW(convert(std::string_view("\x05\x01\x00\x00", 4)), Exception);
+    EXPECT_THROW(convert(std::string_view("\x0c\x01\x61\x62", 4)), Exception);
+    EXPECT_EQ(convert(std::string_view("\x0c\x02\x61\x62", 4)), "\"ab\"");
+    /// An empty object and an empty array, with the right size and with one byte more.
+    EXPECT_EQ(convert(std::string_view("\x00\x00\x00\x04\x00", 5)), "{}");
+    EXPECT_EQ(convert(std::string_view("\x02\x00\x00\x04\x00", 5)), "[]");
+    EXPECT_THROW(convert(std::string_view("\x00\x00\x00\x04\x00\x00", 6)), Exception);
+
     /// A number: 1.5, and the ones which JSON does not have.
     EXPECT_EQ(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf8\x3f", 9)), "1.5");
     EXPECT_THROW(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf8\x7f", 9)), Exception);

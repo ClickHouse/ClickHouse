@@ -2299,10 +2299,13 @@ AlterResult applyAlterActions(TableSchema & schema, const VectorWithMemoryTracki
                 add_resync_reason(fmt::format("the column {} of the key of the table is renamed", column.name));
         }
 
-        if (!convert_charset.empty() && definition.type.isCharacter())
+        /// MySQL leaves the columns with the binary character set as they are (an `ENUM` or a `SET` with it
+        /// keeps its character set and its values, with the spaces at their ends).
+        if (!convert_charset.empty() && definition.type.isCharacter() && definition.charset != "binary")
         {
             definition.charset = convert_charset;
             makeBinaryIfCharsetIsBinary(definition);
+            removeTrailingSpacesOfValues(definition);
         }
 
         new_columns.push_back(std::move(definition));

@@ -414,6 +414,52 @@ void writeValue(JSONType type, Fragment fragment, WriteBuffer & out, size_t dept
 
 }
 
+namespace
+{
+
+/// The number of the bytes which a value takes: the document which is given by the binary log is one value,
+/// so there is nothing after it. (Inside of an object or of an array there can be bytes which belong to no value:
+/// MySQL leaves them when it changes a part of a document in its place.)
+size_t getSizeOfValue(JSONType type, const Fragment & fragment)
+{
+    switch (type)
+    {
+        case JSONType::SmallObject:
+        case JSONType::SmallArray:
+            return fragment.readUInt(2, 2);
+        case JSONType::LargeObject:
+        case JSONType::LargeArray:
+            return fragment.readUInt(4, 4);
+        case JSONType::Literal:
+            return 1;
+        case JSONType::Int16:
+        case JSONType::UInt16:
+            return 2;
+        case JSONType::Int32:
+        case JSONType::UInt32:
+            return 4;
+        case JSONType::Int64:
+        case JSONType::UInt64:
+        case JSONType::Double:
+            return 8;
+        case JSONType::String:
+        {
+            size_t offset = 0;
+            const UInt64 length = fragment.readVariableLength(offset);
+            return offset + length;
+        }
+        case JSONType::Opaque:
+        {
+            size_t offset = 1;
+            const UInt64 length = fragment.readVariableLength(offset);
+            return offset + length;
+        }
+    }
+    throwInvalid("an unknown type of a value");
+}
+
+}
+
 void convertBinaryJSONToText(std::string_view data, WriteBuffer & out, bool whole_doubles_with_fraction)
 {
     /// An empty value is the `null` of JSON, and it is not a damaged one. MySQL stores an empty string in a `JSON` column
@@ -426,7 +472,10 @@ void convertBinaryJSONToText(std::string_view data, WriteBuffer & out, bool whol
     }
 
     const auto type = static_cast<JSONType>(data[0]);
-    writeValue(type, Fragment{data.substr(1)}, out, 1, whole_doubles_with_fraction);
+    const Fragment fragment{data.substr(1)};
+    if (getSizeOfValue(type, fragment) != fragment.data.size())
+        throwInvalid("the size of the value is not the size of the document");
+    writeValue(type, fragment, out, 1, whole_doubles_with_fraction);
 }
 
 void writeDoubleAsMySQL(Float64 value, WriteBuffer & out)

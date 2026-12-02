@@ -486,6 +486,10 @@ void MySQLReplicationHandler::rollbackToSavepoint(const String & savepoint)
         return;
     }
 
+    /// The savepoint is known, so nothing was written to the tables since it was set: every time a part
+    /// of a transaction is written, all the savepoints are forgotten (see `flush`). What was written of the transaction
+    /// before that is before the savepoint as well, and it stays. Only the rows which are in the buffers
+    /// and were added after the savepoint are rolled back.
     for (auto & [table, buffer] : buffers)
     {
         auto saved = it->second.find(table);

@@ -139,10 +139,13 @@ void insertYear(IColumn & column, UInt32 year)
     assert_cast<ColumnUInt16 &>(column).insertValue(static_cast<UInt16>(year));
 }
 
-void insertVector(IColumn & column, std::string_view bytes)
+/// `max_elements` is the number of the type: a vector of MySQL has up to that many elements (`VECTOR(3)` holds
+/// a vector of two elements and does not hold one of four), and a vector of MariaDB has exactly that many.
+void insertVector(IColumn & column, std::string_view bytes, size_t max_elements)
 {
-    if (bytes.size() % sizeof(Float32) != 0)
-        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Invalid size {} of a value of the VECTOR type", bytes.size());
+    if (bytes.size() % sizeof(Float32) != 0 || (max_elements && bytes.size() / sizeof(Float32) > max_elements))
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "Invalid size {} of a value of the VECTOR({}) type", bytes.size(), max_elements);
 
     auto & array = assert_cast<ColumnArray &>(column);
     auto & data = assert_cast<ColumnFloat32 &>(array.getData()).getData();
@@ -571,7 +574,7 @@ void ValueConverter::insertFromText(IColumn & column, std::string_view text)
             return;
 
         case Kind::Vector:
-            insertVector(*nested, text);
+            insertVector(*nested, text, definition.type.length);
             return;
 
         case Kind::Binary:
@@ -934,7 +937,7 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
         case Kind::Vector:
         {
             const size_t length = read_length(binlog_type == ColumnType::Vector ? metadata : (metadata > 255 ? 2 : 1));
-            insertVector(*nested, in.readBytes(length));
+            insertVector(*nested, in.readBytes(length), data_type.length);
             return;
         }
         case Kind::Bit:

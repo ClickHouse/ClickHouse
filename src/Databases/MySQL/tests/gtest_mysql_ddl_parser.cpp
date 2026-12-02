@@ -290,6 +290,12 @@ TEST(MySQLDDLParser, ValuesOfEnumAndSet)
         EXPECT_EQ(describe(schema),
             "e enum('x','y','  z','') CHARSET utf8mb4, s set('a','b') CHARSET utf8mb4, eb enum('p ','q') CHARSET binary");
     }
+    /// `CONVERT TO CHARACTER SET` does not change the columns with the binary character set.
+    {
+        auto schema = create("CREATE TABLE t (e ENUM('x ', 'y') CHARACTER SET binary, s VARCHAR(10) CHARACTER SET latin1, b BINARY(4))");
+        alter(schema, "ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4");
+        EXPECT_EQ(describe(schema), "e enum('x ','y') CHARSET binary, s varchar(10) CHARSET utf8mb4, b binary(4)");
+    }
     {
         auto schema = create("CREATE TABLE t (e ENUM('x ')) DEFAULT CHARSET = binary");
         EXPECT_EQ(describe(schema), "e enum('x ') CHARSET binary");

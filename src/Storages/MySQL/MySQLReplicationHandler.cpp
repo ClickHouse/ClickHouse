@@ -569,6 +569,15 @@ void MySQLReplicationHandler::createNestedTable(const String & nested_name, cons
                 if (declaration && (declaration->name == version_column_name || declaration->name == is_deleted_column_name))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "The columns {} and {} cannot be overridden", version_column_name, is_deleted_column_name);
+
+                /// A row is identified by the values of the key. With another type different values of MySQL
+                /// could be one value (a `DATETIME(6)` as a `DateTime`), and their rows would be one row.
+                if (declaration && schema.isKeyColumn(declaration->name))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The table override of the table {} changes the column {} of the key of the table of MySQL ({}): "
+                        "different values of the key could become the same value, and the rows of MySQL with them would be "
+                        "one row in ClickHouse. The columns of the key cannot be overridden",
+                        table, declaration->name, fmt::join(schema.key_columns, ", "));
             }
         }
         applyTableOverrideToCreateQuery(*table_override, create.get());

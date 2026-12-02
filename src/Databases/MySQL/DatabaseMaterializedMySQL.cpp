@@ -774,7 +774,7 @@ Use the compression of the MySQL protocol in the connections to MySQL. Default v
 
 A table override changes how a table is kept in ClickHouse. It can specify:
 
-- the types of some columns, and `ALIAS` columns in addition to the columns of the table;
+- the types of some columns which are not of the key of the MySQL table, and `ALIAS` columns in addition to the columns of the table;
 - data skipping indexes, projections and constraints;
 - `PARTITION BY`, `ORDER BY`, `PRIMARY KEY`, `SAMPLE BY`, `TTL` and `SETTINGS`.
 
@@ -789,7 +789,7 @@ TABLE OVERRIDE events (
 );
 ```
 
-`ORDER BY` of an override must have all the columns of the key of the MySQL table among its elements (it can have other columns and expressions too): a table keeps one row for a value of its sorting key, so without the key different rows of MySQL would be one row. A table whose override does not have them is not replicated. If `ORDER BY` or `PARTITION BY` of an override depends on the columns which are not in the primary key of the MySQL table, an `UPDATE` which changes such a column writes the old row as deleted, as for a change of the primary key.
+`ORDER BY` of an override must have all the columns of the key of the MySQL table among its elements (it can have other columns and expressions too): a table keeps one row for a value of its sorting key, so without the key different rows of MySQL would be one row. A table whose override does not have them, or changes a column of the key, is not replicated. If `ORDER BY` or `PARTITION BY` of an override depends on the columns which are not in the primary key of the MySQL table, an `UPDATE` which changes such a column writes the old row as deleted, as for a change of the primary key.
 
 `TTL` (of an override, or set later with `ALTER TABLE ... MODIFY TTL`) is a rule of ClickHouse about how long the rows are kept here. A `TTL` which deletes rows makes the table have less rows than the table of MySQL has: this is what such a rule is for (to keep only the recent rows in ClickHouse), and it is the only case in which a table which is replicated does not have a row which MySQL has.
 

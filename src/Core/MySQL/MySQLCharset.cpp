@@ -206,6 +206,15 @@ void CharsetConverter::convert(std::string_view from, String & to)
 
     const auto * data = reinterpret_cast<const UInt8 *>(from.data());
 
+    /// A server writes whole units: a part of a unit at the end is a damaged value, and it is not dropped silently.
+    auto check_units = [&](size_t unit_size)
+    {
+        if (from.size() % unit_size != 0)
+            throw Exception(ErrorCodes::CANNOT_CONVERT_CHARSET,
+                "Cannot convert a string from the character set {} of MySQL to UTF-8: its size {} is not a multiple of {}",
+                charset, from.size(), unit_size);
+    };
+
     switch (method)
     {
         case Method::Latin1:
@@ -224,16 +233,19 @@ void CharsetConverter::convert(std::string_view from, String & to)
         }
         case Method::UTF16BigEndian:
         {
+            check_units(2);
             convertUTF16(from.size() / 2, [&](size_t i) -> UInt32 { return (static_cast<UInt32>(data[2 * i]) << 8) | data[2 * i + 1]; }, to);
             return;
         }
         case Method::UTF16LittleEndian:
         {
+            check_units(2);
             convertUTF16(from.size() / 2, [&](size_t i) -> UInt32 { return (static_cast<UInt32>(data[2 * i + 1]) << 8) | data[2 * i]; }, to);
             return;
         }
         case Method::UTF32BigEndian:
         {
+            check_units(4);
             for (size_t i = 0; i + 4 <= from.size(); i += 4)
                 appendCodePoint(
                     (static_cast<UInt32>(data[i]) << 24) | (static_cast<UInt32>(data[i + 1]) << 16)
