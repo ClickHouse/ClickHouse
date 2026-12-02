@@ -271,57 +271,6 @@
                 "resources/support-center/knowledge-base/setup-installation/production",
                 "resources/support-center/knowledge-base/general-faqs/separate-storage"
               ]
-            },
-            {
-              "group": "General",
-              "pages": [
-                "resources/support-center/knowledge-base/general-faqs/index",
-                "resources/support-center/knowledge-base/general-faqs/columnar-database",
-                "resources/support-center/knowledge-base/general-faqs/concurrency",
-                "resources/support-center/knowledge-base/general-faqs/cost-based",
-                "resources/support-center/knowledge-base/general-faqs/datalake",
-                "resources/support-center/knowledge-base/general-faqs/dbms-naming",
-                "resources/support-center/knowledge-base/general-faqs/dependencies",
-                "resources/support-center/knowledge-base/general-faqs/distributed-consensus",
-                "resources/support-center/knowledge-base/general-faqs/distributed-join",
-                "resources/support-center/knowledge-base/general-faqs/federated",
-                "resources/support-center/knowledge-base/general-faqs/how-do-i-contribute-code-to-clickhouse",
-                "resources/support-center/knowledge-base/general-faqs/mapreduce",
-                "resources/support-center/knowledge-base/general-faqs/ne-tormozit",
-                "resources/support-center/knowledge-base/general-faqs/olap",
-                "resources/support-center/knowledge-base/general-faqs/sql",
-                "resources/support-center/knowledge-base/general-faqs/updates",
-                "resources/support-center/knowledge-base/general-faqs/who-is-using-clickhouse",
-                "resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper"
-              ]
-            },
-            {
-              "group": "Use cases",
-              "pages": [
-                "resources/support-center/knowledge-base/general-faqs/use-cases-index",
-                "resources/support-center/knowledge-base/general-faqs/key-value",
-                "resources/support-center/knowledge-base/general-faqs/time-series",
-                "resources/support-center/knowledge-base/general-faqs/use-clickhouse-for-log-analytics",
-                "resources/support-center/knowledge-base/general-faqs/vector-search"
-              ]
-            },
-            {
-              "group": "Integration",
-              "pages": [
-                "resources/support-center/knowledge-base/integrations/index",
-                "resources/support-center/knowledge-base/data-import-export/json-import",
-                "resources/support-center/knowledge-base/integrations/oracle-odbc"
-              ]
-            },
-            {
-              "group": "Operations",
-              "pages": [
-                "resources/support-center/knowledge-base/general-faqs/operations-index",
-                "resources/support-center/knowledge-base/tables-schema/delete-old-data",
-                "resources/support-center/knowledge-base/cloud-services/multi-region-replication",
-                "resources/support-center/knowledge-base/setup-installation/production",
-                "resources/support-center/knowledge-base/general-faqs/separate-storage"
-              ]
             }
           ]
         },
