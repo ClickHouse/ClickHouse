@@ -13,8 +13,6 @@
 #include <Parsers/Access/ASTSettingsProfileElement.h>
 #include <Parsers/Access/ASTRowPolicyName.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ExpressionListParsers.h>
-#include <Parsers/parseQuery.h>
 #include <Access/AccessControl.h>
 #include <Access/EnabledQuota.h>
 #include <Access/Quota.h>
@@ -26,7 +24,6 @@
 #include <Access/MaskingPolicy.h>
 #include <Columns/ColumnString.h>
 #include <Common/StringUtils.h>
-#include <Core/Defines.h>
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
@@ -104,7 +101,7 @@ namespace
     ASTPtr getCreateQueryImpl(const Role & role, const AccessControl * access_control, bool attach_mode)
     {
         auto query = make_intrusive<ASTCreateRoleQuery>();
-        query->names.emplace_back(role.getName());
+        query->names = make_intrusive<ASTUserNamesWithHost>(role.getName());
         query->attach = attach_mode;
 
         if (!role.settings.empty())
@@ -184,6 +181,7 @@ namespace
                 auto quota_type_i = static_cast<size_t>(quota_type);
                 create_query_limits.max[quota_type_i] = limits.max[quota_type_i];
             }
+            create_query_limits.profile_events_max = limits.profile_events_max;
             query->all_limits.push_back(create_query_limits);
         }
 
@@ -217,8 +215,7 @@ namespace
             const auto & filter = policy.filters[static_cast<size_t>(type)];
             if (!filter.empty())
             {
-                ParserExpression parser;
-                ASTPtr expr = parseQuery(parser, filter, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+                ASTPtr expr = parseRowPolicyFilter(policy.getName(), type, filter);
                 query->filters.emplace_back(type, std::move(expr));
             }
         }

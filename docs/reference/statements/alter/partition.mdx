@@ -135,6 +135,7 @@ For the query to run successfully, the following conditions must be met:
 - Both tables must have the same structure.
 - Both tables must have the same partition key, the same order by key and the same primary key.
 - Both tables must have the same storage policy.
+- If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
 - The destination table must include all indices and projections from the source table. If the `enforce_index_structure_match_on_partition_manipulation` setting is enabled in destination table, the indices and projections must be identical. Otherwise, the destination table can have a superset of the source table's indices and projections.
 
 ## REPLACE PARTITION {#replace-partition}
@@ -155,6 +156,7 @@ For the query to run successfully, the following conditions must be met:
 - Both tables must have the same structure.
 - Both tables must have the same partition key, the same order by key and the same primary key.
 - Both tables must have the same storage policy.
+- If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
 - The destination table must include all indices and projections from the source table. If the `enforce_index_structure_match_on_partition_manipulation` setting is enabled in destination table, the indices and projections must be identical. Otherwise, the destination table can have a superset of the source table's indices and projections.
 
 ## MOVE PARTITION TO TABLE {#move-partition-to-table}
@@ -171,6 +173,7 @@ For the query to run successfully, the following conditions must be met:
 - Both tables must have the same partition key, the same order by key and the same primary key.
 - Both tables must have the same storage policy.
 - Both tables must be the same engine family (replicated or non-replicated).
+- If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
 - The destination table must include all indices and projections from the source table. If the `enforce_index_structure_match_on_partition_manipulation` setting is enabled in destination table, the indices and projections must be identical. Otherwise, the destination table can have a superset of the source table's indices and projections.
 
 ## CLEAR COLUMN IN PARTITION {#clear-column-in-partition}
@@ -350,6 +353,8 @@ ALTER TABLE mt DELETE IN PARTITION ID '2' WHERE p = 2;
 ## REWRITE PARTS {#rewrite-parts}
 
 This will rewrite the parts from scratch, using all new settings. This makes sense because table-level settings like `use_const_adaptive_granularity` are applied only for newly written parts by default.
+
+The serialization kind of each column (`Sparse` or `Default`) is chosen again from the counts of default values stored in the part, as merges do. If the same mutation also changes the data or materializes an index, statistics or a projection, for example an `UPDATE`, a `MATERIALIZE INDEX` or a pending lightweight update, the part keeps its serialization kinds. A part without such counts, for example one written with `ratio_of_defaults_for_sparse_serialization = 1`, gets them from the first rewrite. A second rewrite then chooses its serialization kinds.
 
 ### Example {#example-rewrite-parts}
 

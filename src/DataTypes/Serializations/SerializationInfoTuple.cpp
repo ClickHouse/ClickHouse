@@ -161,11 +161,22 @@ void SerializationInfoTuple::serialializeKindStackBinary(WriteBuffer & out) cons
         elem->serialializeKindStackBinary(out);
 }
 
-void SerializationInfoTuple::deserializeFromKindsBinary(ReadBuffer & in)
+void SerializationInfoTuple::readKindStacksBinary(ReadBuffer & in)
 {
-    SerializationInfo::deserializeFromKindsBinary(in);
+    SerializationInfo::readKindStacksBinary(in);
     for (const auto & elem : elems)
-        elem->deserializeFromKindsBinary(in);
+        elem->readKindStacksBinary(in);
+}
+
+void SerializationInfoTuple::checkKindStacks(ISerialization::KindSet allowed_kinds) const
+{
+    SerializationInfo::checkKindStacks(allowed_kinds);
+
+    /// `Detached` and `Replicated` always wrap a whole column, never a single tuple element:
+    /// no writer builds such an element, and both are unwrapped only at the top level of a column.
+    auto elements_allowed_kinds = allowed_kinds.without(ISerialization::Kind::DETACHED).without(ISerialization::Kind::REPLICATED);
+    for (const auto & elem : elems)
+        elem->checkKindStacks(elements_allowed_kinds);
 }
 
 void SerializationInfoTuple::writeJSONFields(WriteBuffer & out, const String * name) const
@@ -210,7 +221,7 @@ void SerializationInfoTuple::fromJSON(const Poco::JSON::Object & object)
     auto subcolumns = object.getArray("subcolumns");
     if (elems.size() != subcolumns->size())
         throw Exception(ErrorCodes::THERE_IS_NO_COLUMN,
-            "Mismatched number of subcolumns between JSON and SerializationInfoTuple."
+            "Mismatched number of subcolumns between JSON and SerializationInfoTuple. "
             "Expected: {}, got: {}", elems.size(), subcolumns->size());
 
     for (size_t i = 0; i < elems.size(); ++i)

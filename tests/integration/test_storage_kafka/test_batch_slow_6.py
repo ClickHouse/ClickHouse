@@ -5,7 +5,6 @@ import logging
 import threading
 import time
 
-from kafka import KafkaAdminClient
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -93,7 +92,6 @@ def test_kafka_handling_commit_failure(kafka_cluster):
     with kafka_cluster.pause_container("kafka1"):
         instance.wait_for_log_line("timeout", timeout=60)
 
-    # kafka_cluster.open_bash_shell('instance')
     instance.wait_for_log_line(f"{kafka_table}.*Committed offset 22")
 
     uniq_and_max = instance.query(f"SELECT uniqExact(key), max(key) FROM test.{kafka_table}_view")
@@ -208,9 +206,7 @@ def test_kafka_rebalance(kafka_cluster, create_query_generator, log_line):
         ORDER BY key;
     """)
 
-    admin_client = KafkaAdminClient(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
-    )
+    admin_client = k.get_admin_client(kafka_cluster)
     topic_name = "topic_with_multiple_partitions" + k.get_topic_postfix(
         create_query_generator
     )
