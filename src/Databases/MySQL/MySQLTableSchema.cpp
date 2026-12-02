@@ -268,7 +268,8 @@ DataTypePtr getClickHouseType(const ColumnDataType & type, bool nullable)
                 return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
             return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
         case Kind::Vector:
-            /// An array cannot be nullable: `NULL` is an empty array.
+            /// An array cannot be nullable: `NULL` is an empty array. Nothing else is an empty array: neither MySQL
+            /// nor MariaDB stores a vector without elements (MySQL 9.7 and MariaDB 13.0 refuse it).
             return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>());
         case Kind::UUID:
             res = std::make_shared<DataTypeUUID>();

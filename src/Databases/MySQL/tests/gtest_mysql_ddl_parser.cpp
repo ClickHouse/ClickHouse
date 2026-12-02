@@ -131,6 +131,10 @@ TEST(MySQLDDLParser, ChangedTable)
         "UPDATE db.t SET a = 1 WHERE b IN (SELECT b FROM other)",
         "UPDATE IGNORE db.t AS x SET x.a = 1",
         "UPDATE db.t x SET x.a = 1",
+        "UPDATE db.t PARTITION (p0) SET a = 1",
+        "UPDATE LOW_PRIORITY db.t PARTITION (p0, p1) AS x SET x.a = 1",
+        "UPDATE db.t x USE INDEX (i) SET x.a = 1",
+        "UPDATE db.t IGNORE INDEX FOR ORDER BY (i, j) FORCE KEY (k) SET a = 1 ORDER BY a LIMIT 1",
         "DELETE FROM db.t",
         "DELETE QUICK FROM db.t WHERE a = 1 ORDER BY a LIMIT 5",
         "DELETE FROM db.t AS x WHERE x.a = 1",
@@ -148,6 +152,8 @@ TEST(MySQLDDLParser, ChangedTable)
         "UPDATE t1, t2 SET t1.a = t2.a WHERE t1.id = t2.id",
         "UPDATE t1 JOIN t2 ON t1.id = t2.id SET t1.a = t2.a",
         "UPDATE t1 x INNER JOIN t2 y USING (id) SET x.a = y.a",
+        "UPDATE t1 PARTITION (p0), t2 SET t1.a = t2.a",
+        "UPDATE t1 USE INDEX (i) JOIN t2 ON t1.id = t2.id SET t1.a = t2.a",
         "DELETE t1 FROM t1 JOIN t2 ON t1.id = t2.id",
         "DELETE FROM t1, t2 USING t1 JOIN t2 ON t1.id = t2.id",
         "DELETE FROM t1 USING t1 JOIN t2 ON t1.id = t2.id",
@@ -157,6 +163,49 @@ TEST(MySQLDDLParser, ChangedTable)
         EXPECT_EQ(statement.kind, Kind::ChangeData) << query;
         EXPECT_TRUE(statement.tables.empty()) << query;
     }
+}
+
+TEST(MySQLDDLParser, ExecutableComments)
+{
+    const StatementSource mysql80{.is_mariadb = false, .version = 80046};
+    const StatementSource mysql84{.is_mariadb = false, .version = 80413};
+    const StatementSource mariadb{.is_mariadb = true, .version = 100434};
+
+    auto columns = [](const char * query, const StatementSource & source)
+    {
+        const Statement statement = parseStatement(query, 0, source);
+        EXPECT_EQ(statement.parse_error, "") << query;
+        String res;
+        for (const auto & column : statement.columns)
+            res += (res.empty() ? "" : ", ") + column.name + " " + column.type.toString();
+        return res;
+    };
+
+    for (const auto & source : {mysql80, mysql84, mariadb})
+    {
+        /// The content is executed, with a version or without it.
+        EXPECT_EQ(columns("CREATE TABLE t (a INT /*!, b INT */)", source), "a int, b int");
+        EXPECT_EQ(columns("CREATE TABLE t (a INT /*!50000, b INT */)", source), "a int, b int");
+        EXPECT_EQ(columns("CREATE TABLE t (a INT /*!50000, b INT /* a comment inside */, c INT */)", source), "a int, b int, c int");
+        /// A server which does not execute the content writes the statement to the binary log without `!`.
+        EXPECT_EQ(columns("CREATE TABLE t (a INT /* 999999, b INT */)", source), "a int");
+        EXPECT_EQ(columns("CREATE TABLE t (a INT /*M 999999, b INT */)", source), "a int");
+    }
+
+    /// The comments of MariaDB are comments for MySQL.
+    for (const char * query : {"CREATE TABLE t (a INT /*M!, b INT */)", "CREATE TABLE t (a INT /*M!100000, b INT */)"})
+    {
+        EXPECT_EQ(columns(query, mysql80), "a int") << query;
+        EXPECT_EQ(columns(query, mysql84), "a int") << query;
+        EXPECT_EQ(columns(query, mariadb), "a int, b int") << query;
+    }
+
+    /// A version has five digits, or six in MariaDB and in the newer MySQL. MySQL 8.0 takes five of them.
+    EXPECT_EQ(columns("CREATE TABLE t (a VARCHAR(/*!8004610 */))", mysql80), "a varchar(10)");
+    EXPECT_EQ(columns("CREATE TABLE t (a VARCHAR(/*!0804131 */))", mysql84), "a varchar(1)");
+    EXPECT_EQ(columns("CREATE TABLE t (a VARCHAR(/*!1004341 */))", mariadb), "a varchar(1)");
+    /// Less than five digits are not a version.
+    EXPECT_EQ(columns("CREATE TABLE t (a VARCHAR(/*!5000 */))", mysql80), "a varchar(5000)");
 }
 
 TEST(MySQLDDLParser, CreateTable)
@@ -213,6 +262,18 @@ TEST(MySQLDDLParser, CreateTable)
     {
         const auto schema = create("CREATE TABLE t (a INT NOT NULL, b INT, UNIQUE KEY nullable_key (a, b), KEY k (a))");
         EXPECT_TRUE(schema.key_columns.empty());
+    }
+
+    /// The binary character set of the table or of the database makes the columns binary, as the one of a column does.
+    {
+        const auto schema = create("CREATE TABLE t (a CHAR(4), b VARCHAR(10), c TEXT, d CHAR(4) CHARACTER SET latin1, e ENUM('x'))", "binary");
+        EXPECT_EQ(describe(schema), "a binary(4), b varbinary(10), c blob, d char(4) CHARSET latin1, e enum('x') CHARSET binary");
+    }
+    {
+        auto schema = create("CREATE TABLE t (a CHAR(4)) DEFAULT CHARSET = binary");
+        EXPECT_EQ(describe(schema), "a binary(4)");
+        alter(schema, "ALTER TABLE t ADD COLUMN b CHAR(8), ADD COLUMN c VARCHAR(3) CHARACTER SET utf8mb4, MODIFY a CHAR(5)");
+        EXPECT_EQ(describe(schema), "a binary(5), b binary(8), c varchar(3) CHARSET utf8mb4");
     }
 
     /// The names.

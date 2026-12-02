@@ -46,6 +46,8 @@ struct ServerInfo
 {
     bool is_mariadb = false;
     String version;
+    /// The version as one number: 80046 is 8.0.46 and 100434 is 10.4.34.
+    UInt32 version_number = 0;
     /// What identifies the server among the other servers of a replication topology.
     String identity;
     /// The server identifies the transactions globally: the position in its binary log is a set of GTIDs.

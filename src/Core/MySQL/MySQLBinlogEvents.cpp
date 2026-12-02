@@ -4,6 +4,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Exception.h>
 #include <Common/Hex.h>
+#include <base/scope_guard.h>
 #include <Common/StringUtils.h>
 
 #include <zlib.h>
@@ -57,7 +58,10 @@ VectorWithMemoryTracking<bool> readBitmapMostSignificantFirst(std::string_view b
 
 /// Decompresses a buffer which was compressed by MariaDB (`log_bin_compress`): a byte with the size of the length,
 /// the length of the data in big endian, the data compressed by zlib.
-std::shared_ptr<const String> decompressMariaDB(std::string_view data)
+///
+/// The length is what the event tells about itself, and it can be anything up to 4 GiB in an event of a few bytes,
+/// so the memory is not allocated by it: the buffer grows as the data is decompressed.
+std::shared_ptr<const StringWithMemoryTracking> decompressMariaDB(std::string_view data)
 {
     PayloadReader in(data);
     const UInt8 header = in.readUInt8();
@@ -71,13 +75,40 @@ std::shared_ptr<const String> decompressMariaDB(std::string_view data)
     const UInt64 uncompressed_size = in.readUIntBigEndian(length_size);
     std::string_view compressed = in.readRest();
 
-    auto res = std::make_shared<String>();
-    res->resize(uncompressed_size);
-    uLongf result_size = uncompressed_size;
-    const int code = uncompress(
-        reinterpret_cast<Bytef *>(res->data()), &result_size, reinterpret_cast<const Bytef *>(compressed.data()), compressed.size());
-    if (code != Z_OK || result_size != uncompressed_size)
-        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Cannot decompress an event of MariaDB: zlib error {}", code);
+    z_stream stream{};
+    if (inflateInit(&stream) != Z_OK)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Cannot create a decompressor for an event of MariaDB");
+    SCOPE_EXIT({ inflateEnd(&stream); });
+
+    stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(compressed.data()));
+    stream.avail_in = static_cast<uInt>(compressed.size());
+
+    auto res = std::make_shared<StringWithMemoryTracking>();
+    static constexpr size_t min_chunk_size = 65536;
+
+    while (true)
+    {
+        /// A byte more than the length, to see if the data is longer than the event tells.
+        const size_t old_size = res->size();
+        const size_t chunk = std::min<UInt64>(uncompressed_size + 1 - old_size, std::max(old_size, min_chunk_size));
+        res->resize(old_size + chunk);
+
+        stream.next_out = reinterpret_cast<Bytef *>(res->data() + old_size);
+        stream.avail_out = static_cast<uInt>(chunk);
+        const int code = inflate(&stream, Z_NO_FLUSH);
+        const size_t produced = chunk - stream.avail_out;
+        res->resize(old_size + produced);
+
+        if (code == Z_STREAM_END)
+            break;
+        if (code != Z_OK || produced == 0 || res->size() > uncompressed_size)
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                "Cannot decompress an event of MariaDB: zlib error {} after {} bytes of {}", code, res->size(), uncompressed_size);
+    }
+
+    if (res->size() != uncompressed_size)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "A compressed event of MariaDB has {} bytes of data instead of {}", res->size(), uncompressed_size);
     return res;
 }
 
@@ -1067,10 +1098,12 @@ bool TransactionPayloadReader::fill(size_t size)
     buffer.erase(0, buffer_pos);
     buffer_pos = 0;
 
+    /// `size` is what an event of the payload tells about itself, and it can be anything up to 4 GiB,
+    /// so the memory is not allocated by it: the buffer grows as the data is decompressed.
+    const size_t chunk = ZSTD_DStreamOutSize();
     while (buffer.size() < size && !decompressor->finished)
     {
         const size_t old_size = buffer.size();
-        const size_t chunk = std::max<size_t>(size - old_size, ZSTD_DStreamOutSize());
         buffer.resize(old_size + chunk);
 
         ZSTD_outBuffer output{.dst = buffer.data() + old_size, .size = chunk, .pos = 0};

@@ -192,8 +192,16 @@ struct Statement
 constexpr UInt64 sql_mode_ansi_quotes = 0x4;
 constexpr UInt64 sql_mode_no_backslash_escapes = 0x200;
 
+/// The server which has executed a statement: the syntax differs in a few places.
+struct StatementSource
+{
+    bool is_mariadb = false;
+    /// The version as one number: 80046 is 8.0.46 and 100434 is 10.4.34. Zero if it is not known.
+    UInt32 version = 0;
+};
+
 /// `sql_mode` is the mode of the session which has executed the statement: it is in the event of the binary log.
-Statement parseStatement(std::string_view query, UInt64 sql_mode = 0);
+Statement parseStatement(std::string_view query, UInt64 sql_mode = 0, const StatementSource & source = {});
 
 /// Parses the type of a column as MySQL shows it in `information_schema.COLUMNS.COLUMN_TYPE`
 /// (and in any form which is allowed in a definition of a column).

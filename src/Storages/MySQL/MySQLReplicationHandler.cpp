@@ -367,7 +367,8 @@ void MySQLReplicationHandler::runAttempt()
     {
         std::lock_guard lock(info_mutex);
         synchronized_position = state.position;
-        info.last_synchronized_time = time(nullptr);
+        if (!hasBrokenTables())
+            info.last_synchronized_time = time(nullptr);
         info_condition.notify_all();
     }
 
@@ -674,9 +675,24 @@ String MySQLReplicationHandler::normalizeTableName(const String & name) const
 
 bool MySQLReplicationHandler::isTableWanted(const String & table) const
 {
-    if (exclude_tables.contains(table))
+    /// `table` is a name as `normalizeTableName` gives it. The names of the lists are as they are written in the settings:
+    /// they are compared as the server compares the names of the tables.
+    auto contains = [&](const NameSet & list)
+    {
+        if (list.contains(table))
+            return true;
+        return server_info.lower_case_table_names
+            && std::ranges::any_of(list, [&](const String & name) { return normalizeTableName(name) == table; });
+    };
+
+    if (contains(exclude_tables))
         return false;
-    return include_tables.empty() || include_tables.contains(table);
+    return include_tables.empty() || contains(include_tables);
+}
+
+bool MySQLReplicationHandler::hasBrokenTables() const
+{
+    return std::ranges::any_of(state.tables, [](const auto & table) { return table.second.status == TableState::Status::Broken; });
 }
 
 MySQLReplicationHandler::TableBuffer & MySQLReplicationHandler::getBuffer(const String & table)
@@ -890,43 +906,74 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
             /// Not to wait for a long transaction forever, with the other writers waiting behind.
             lock_connection.execute("SET SESSION lock_wait_timeout = 30");
 
-            Names existing;
-            for (const auto & [name, _] : lock_connection.getTableSchemas(tables))
-                existing.push_back(name);
+            /// A table can be dropped or created while the tables are being locked. A table which exists and
+            /// is not locked could be written to between the snapshot and the position, and a table which is taken
+            /// for a dropped one could have been created before the position: the statement which has created it
+            /// would not be read. So the tables are listed again under the locks, and if a table which is not
+            /// locked is there, everything is repeated.
+            static constexpr size_t max_attempts = 10;
+            static constexpr int error_no_such_table = 1146;
 
-            if (!existing.empty())
+            for (size_t attempt = 1;; ++attempt)
             {
-                String lock_query = "LOCK TABLES ";
-                for (size_t i = 0; i < existing.size(); ++i)
+                throwIfStopped();
+
+                Names existing;
+                for (const auto & [name, _] : lock_connection.getTableSchemas(tables))
+                    existing.push_back(name);
+
+                if (!existing.empty())
                 {
-                    if (i)
-                        lock_query += ", ";
-                    lock_query += mysql_database + "." + backQuoteMySQL(existing[i]) + " READ";
+                    String lock_query = "LOCK TABLES ";
+                    for (size_t i = 0; i < existing.size(); ++i)
+                    {
+                        if (i)
+                            lock_query += ", ";
+                        lock_query += mysql_database + "." + backQuoteMySQL(existing[i]) + " READ";
+                    }
+
+                    try
+                    {
+                        lock_connection.execute(lock_query);
+                    }
+                    catch (const mysqlxx::BadQuery & e)
+                    {
+                        /// A table was dropped after the tables were listed.
+                        if (e.errnum() == error_no_such_table && attempt < max_attempts)
+                            continue;
+
+                        /// The reason is in the message of MySQL; what can be done about it is not.
+                        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                            "Cannot lock the tables of the database {} of MySQL for writes: {}. "
+                            "Without GTIDs, MySQL tells which position of the binary log a snapshot corresponds to "
+                            "only while the tables are not written to. Grant the `LOCK TABLES` privilege on the database "
+                            "to the user {}, or enable GTIDs in MySQL (`gtid_mode = ON`): then nothing is locked",
+                            connection_parameters.database, e.displayText(), connection_parameters.user);
+                    }
                 }
 
-                try
+                connection.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+                begin = lock_connection.getPosition(server_info);
+                end = begin;
+                schemas = connection.getTableSchemas(tables);
+
+                if (!existing.empty())
+                    lock_connection.execute("UNLOCK TABLES");
+
+                const bool all_tables_were_locked = std::ranges::all_of(schemas, [&](const auto & schema)
                 {
-                    lock_connection.execute(lock_query);
-                }
-                catch (const mysqlxx::BadQuery & e)
-                {
-                    /// The reason is in the message of MySQL; what can be done about it is not.
+                    return std::ranges::find(existing, schema.first) != existing.end();
+                });
+                if (all_tables_were_locked)
+                    break;
+
+                connection.execute("ROLLBACK");
+                if (attempt >= max_attempts)
                     throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
-                        "Cannot lock the tables of the database {} of MySQL for writes: {}. "
-                        "Without GTIDs, MySQL tells which position of the binary log a snapshot corresponds to "
-                        "only while the tables are not written to. Grant the `LOCK TABLES` privilege on the database "
-                        "to the user {}, or enable GTIDs in MySQL (`gtid_mode = ON`): then nothing is locked",
-                        connection_parameters.database, e.displayText(), connection_parameters.user);
-                }
+                        "Cannot lock the tables of the database {} of MySQL to read them: "
+                        "the tables are created while the other ones are being locked, {} times in a row",
+                        connection_parameters.database, max_attempts);
             }
-
-            connection.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
-            begin = lock_connection.getPosition(server_info);
-            end = begin;
-            schemas = connection.getTableSchemas(existing);
-
-            if (!existing.empty())
-                lock_connection.execute("UNLOCK TABLES");
         }
     }
 
@@ -1683,7 +1730,9 @@ void MySQLReplicationHandler::flush()
             if (transaction.gtid)
                 synchronized_position.gtid_set.add(*transaction.gtid);
         info.last_event_time = last_event_time;
-        info.last_synchronized_time = time(nullptr);
+        /// Not everything which was read is in the tables while the replication of a table is stopped.
+        if (!hasBrokenTables())
+            info.last_synchronized_time = time(nullptr);
     }
     updateInfo();
 }

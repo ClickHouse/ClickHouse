@@ -5,6 +5,7 @@
 #include <string_view>
 #include <variant>
 
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/MySQL/MySQLGTIDSet.h>
 #include <Core/Types.h>
@@ -143,7 +144,7 @@ struct QueryEvent
     std::optional<UInt32> microseconds;
 
     /// Set if `query` does not refer to the buffer of the event (the compressed events of MariaDB).
-    std::shared_ptr<const String> query_holder;
+    std::shared_ptr<const StringWithMemoryTracking> query_holder;
 };
 
 struct XidEvent
@@ -230,7 +231,7 @@ struct RowsEvent
 
     /// The images of the rows, to be decoded with the table map.
     std::string_view rows;
-    std::shared_ptr<const String> rows_holder;
+    std::shared_ptr<const StringWithMemoryTracking> rows_holder;
 };
 
 /// The first phase of the commit of an XA transaction (or the whole commit, if it was done in one phase).
@@ -368,7 +369,7 @@ private:
     std::unique_ptr<Decompressor> decompressor;
 
     std::string_view input;
-    String buffer;
+    StringWithMemoryTracking buffer;
     size_t buffer_pos = 0;
 };
 

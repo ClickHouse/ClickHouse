@@ -228,6 +228,7 @@ private:
     /// --- The tables of MySQL.
     String normalizeTableName(const String & name) const;
     bool isTableWanted(const String & table) const;
+    bool hasBrokenTables() const;
     /// Why a table with this name and this structure cannot be kept in ClickHouse, or an empty string if it can:
     /// its name or a name of its column is one which the engine uses itself.
     String getUnsupportedReason(const String & table, const MySQLReplication::TableSchema & schema) const;

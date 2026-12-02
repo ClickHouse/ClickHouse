@@ -167,6 +167,7 @@ ServerInfo Connection::getServerInfo()
 
     info.version = getValueOrEmpty(queryValue("SELECT VERSION()"));
     info.is_mariadb = info.version.contains("MariaDB");
+    info.version_number = parseVersion(info.version);
 
     for (const auto & row : query(
         "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('server_uuid', 'server_id', 'gtid_mode', 'lower_case_table_names', "

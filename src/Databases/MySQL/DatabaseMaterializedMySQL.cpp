@@ -581,7 +581,7 @@ The tables cannot be written to and cannot be created, dropped, truncated or ren
 | `GEOMETRY` and the other spatial types | `String` (the internal format of MySQL: SRID and WKB) |
 | `VECTOR` | `Array(Float32)` |
 
-A column which can be `NULL` in MySQL is [`Nullable`](/reference/data-types/nullable).
+A column which can be `NULL` in MySQL is [`Nullable`](/reference/data-types/nullable). `VECTOR` is the exception: an array cannot be `Nullable` in ClickHouse, so `NULL` of a `VECTOR` column is an empty array. A vector of MySQL and of MariaDB has at least one element, so an empty array is `NULL` and nothing else: `empty(v)` in ClickHouse is `v IS NULL` in MySQL.
 
 - The strings are converted from the character set of the column to UTF-8.
 - A value of `DATETIME` is a date and a time of day without a time zone. It is kept as it is: the `UTC` time zone of the type means that the text of the value is the same as in MySQL whatever the time zone of the ClickHouse server is. A value of `TIMESTAMP` is a point in time and is shown in the time zone of the ClickHouse server or session.
@@ -633,6 +633,8 @@ A comma-separated list of the tables of the MySQL database which are replicated.
 ### `materialized_mysql_exclude_tables_list` {#materialized-mysql-exclude-tables-list}
 
 A comma-separated list of the tables of the MySQL database which are not replicated.
+
+The names of both lists are compared as the MySQL server compares the names of the tables: without the case of the letters if the server is configured so (`lower_case_table_names`).
 
 Both lists can be changed for an existing database. The tables which are not in the lists anymore are removed, and the tables which are added are read from MySQL:
 
@@ -709,7 +711,7 @@ TLS is used if the MySQL server offers it. The certificates and the key can be s
 
 ## Monitoring {#monitoring}
 
-- The `system.materialized_mysql_databases` table shows the status of the replication of every database: the position, the time of the last change which is applied, the counters and the last error.
+- The `system.materialized_mysql_databases` table shows the status of the replication of every database: the position, the time of the last change which is applied, the counters and the last error. The tables whose replication has stopped are in the `broken_tables` column: they do not have the changes up to the position, and `last_synchronized_time` does not change while there are such tables.
 - The `system.materialized_mysql_tables` table shows the status of every table, and how many rows are read while a table is read from MySQL as a whole.
 - `SYSTEM SYNC DATABASE REPLICA db` waits until everything which is committed in MySQL at the moment of the query is in the tables. It throws an exception if the replication of some tables has stopped: these tables do not have what MySQL has.
 

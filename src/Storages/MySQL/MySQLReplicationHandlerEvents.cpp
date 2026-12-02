@@ -541,7 +541,8 @@ void MySQLReplicationHandler::processQuery(const QueryEvent & event, const Event
     Statement statement;
     try
     {
-        statement = parseStatement(query, event.sql_mode);
+        statement = parseStatement(
+            query, event.sql_mode, StatementSource{.is_mariadb = server_info.is_mariadb, .version = server_info.version_number});
     }
     catch (const Exception & e)
     {

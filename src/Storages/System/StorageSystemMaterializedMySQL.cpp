@@ -4,6 +4,8 @@
 #if USE_MYSQL
 
 #include <Access/ContextAccess.h>
+#include <Core/Field.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -53,11 +55,16 @@ ColumnsDescription StorageSystemMaterializedMySQLDatabases::getColumnsDescriptio
         {"mysql_version", std::make_shared<DataTypeString>(), "The version of the MySQL server."},
         {"use_gtid", std::make_shared<DataTypeUInt8>(),
             "Whether the position of the replication is a set of global transaction identifiers (otherwise it is a position in the files of the binary log)."},
-        {"position", std::make_shared<DataTypeString>(), "The position of the binary log of MySQL up to which the changes are in the tables."},
+        {"position", std::make_shared<DataTypeString>(),
+            "The position of the binary log of MySQL up to which the changes are in the tables, except the tables of `broken_tables`."},
         {"last_event_time", std::make_shared<DataTypeDateTime>(),
             "The time, by the clock of the MySQL server, of the last change from the binary log which is in the tables."},
         {"last_synchronized_time", std::make_shared<DataTypeDateTime>(),
-            "The last time when everything which was read from the binary log was in the tables."},
+            "The last time when everything which was read from the binary log was in the tables. "
+            "It does not change while `broken_tables` is not empty."},
+        {"broken_tables", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+            "The tables whose replication has stopped (the tables with the `broken` status in `system.materialized_mysql_tables`): "
+            "they do not have the changes up to `position`."},
         {"events_read", std::make_shared<DataTypeUInt64>(), "The number of the events which were read from the binary log since the start of the server."},
         {"bytes_read", std::make_shared<DataTypeUInt64>(), "The size of the events which were read from the binary log since the start of the server."},
         {"transactions", std::make_shared<DataTypeUInt64>(), "The number of the transactions which were read from the binary log since the start of the server."},
@@ -86,6 +93,13 @@ void StorageSystemMaterializedMySQLDatabases::fillData(
         res_columns[index++]->insert(info.position);
         res_columns[index++]->insert(static_cast<UInt64>(info.last_event_time));
         res_columns[index++]->insert(static_cast<UInt64>(info.last_synchronized_time));
+
+        Array broken_tables;
+        for (const auto & table : info.tables)
+            if (table.status == "broken")
+                broken_tables.push_back(table.name);
+        res_columns[index++]->insert(broken_tables);
+
         res_columns[index++]->insert(info.events_read);
         res_columns[index++]->insert(info.bytes_read);
         res_columns[index++]->insert(info.transactions);

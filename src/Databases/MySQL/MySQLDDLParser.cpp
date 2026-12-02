@@ -91,15 +91,25 @@ String readQuoted(const char *& pos, const char * end, char quote, bool backslas
     throw Exception(ErrorCodes::MYSQL_SYNTAX_ERROR, "Unterminated quoted string in a statement of MySQL");
 }
 
-VectorWithMemoryTracking<Token> tokenize(std::string_view query, UInt64 sql_mode)
+VectorWithMemoryTracking<Token> tokenize(std::string_view query, UInt64 sql_mode, const StatementSource & source)
 {
     const bool ansi_quotes = sql_mode & sql_mode_ansi_quotes;
     const bool backslash_escapes = !(sql_mode & sql_mode_no_backslash_escapes);
+    /// The version of a comment whose content is executed has five digits, or six in MariaDB and in MySQL since 8.1
+    /// (8.0 takes five digits and leaves the sixth one to the content).
+    const bool version_of_six_digits = source.is_mariadb || source.version == 0 || source.version >= 80100;
 
     VectorWithMemoryTracking<Token> tokens;
     const char * pos = query.data();
     const char * end = pos + query.size();
-    /// Inside of a comment whose content is executed: `/*! ... */` and `/*!50100 ... */`, and `/*M! ... */` of MariaDB.
+    /// Inside of a comment whose content is executed: `/*! ... */`, `/*!50100 ... */` (with the version of the server
+    /// since which it is executed), and `/*M! ... */` and `/*M!100100 ... */`, which is a comment for MySQL and
+    /// is executed by MariaDB.
+    ///
+    /// The version is not compared with the one of the server. A server which does not execute the content replaces
+    /// `!` with a space in the statement and writes the statement to the binary log so: `/*!999999 ... */` is there as
+    /// `/* 999999 ... */`, and `/*M!999999 ... */` as `/*M 999999 ... */`. So what has `!` in the binary log
+    /// has been executed (MySQL 5.7, 8.0, 8.4 and 9.7 and MariaDB 10.4 and 13.0 do so).
     bool in_executable_comment = false;
 
     while (pos < end)
@@ -129,13 +139,19 @@ VectorWithMemoryTracking<Token> tokenize(std::string_view query, UInt64 sql_mode
         if (c == '/' && pos + 1 < end && pos[1] == '*')
         {
             const char * content = pos + 2;
-            if (content < end && *content == 'M')
+            if (source.is_mariadb && content < end && *content == 'M')
                 ++content;
             if (content < end && *content == '!')
             {
                 ++content;
-                while (content < end && isNumericASCII(*content))
-                    ++content;
+                size_t digits = 0;
+                while (digits < 6 && content + digits < end && isNumericASCII(content[digits]))
+                    ++digits;
+                if (digits == 6 && !version_of_six_digits)
+                    digits = 5;
+                /// Less than five digits are not a version: they belong to the content.
+                if (digits >= 5)
+                    content += digits;
                 pos = content;
                 in_executable_comment = true;
                 continue;
@@ -1740,7 +1756,52 @@ void parseChangedTable(TokenStream & tokens, Statement & statement)
     {
         skip_modifiers({"LOW_PRIORITY", "IGNORE"});
         TableName table = tokens.parseTableName();
-        if (skip_alias_before({"SET"}) && tokens.isWord("SET"))
+
+        /// `UPDATE t PARTITION (p0, p1) AS alias USE INDEX (i) SET ...`: the partitions are before the alias,
+        /// the hints of the indices are after it.
+        auto skip_list_in_parentheses = [&]
+        {
+            if (!tokens.acceptSymbol('('))
+                return false;
+            size_t depth = 1;
+            while (depth && !tokens.eof())
+            {
+                if (tokens.acceptSymbol('('))
+                    ++depth;
+                else if (tokens.acceptSymbol(')'))
+                    --depth;
+                else
+                    tokens.next();
+            }
+            return depth == 0;
+        };
+
+        if (tokens.accept("PARTITION") && !skip_list_in_parentheses())
+            return;
+
+        static constexpr std::string_view hint_words[] = {"USE", "IGNORE", "FORCE"};
+        auto is_hint = [&] { return std::ranges::any_of(hint_words, [&](std::string_view word) { return tokens.isWord(word); }); };
+
+        if (!is_hint() && !skip_alias_before({"SET", "USE", "IGNORE", "FORCE"}))
+            return;
+
+        while (is_hint())
+        {
+            tokens.next();
+            if (!tokens.accept("INDEX") && !tokens.accept("KEY"))
+                return;
+            if (tokens.accept("FOR"))
+            {
+                /// `FOR JOIN`, `FOR ORDER BY`, `FOR GROUP BY`.
+                while (!tokens.eof() && !tokens.isSymbol('('))
+                    tokens.next();
+            }
+            if (!skip_list_in_parentheses())
+                return;
+            tokens.acceptSymbol(',');
+        }
+
+        if (tokens.isWord("SET"))
             statement.tables.push_back(std::move(table));
     }
     else if (tokens.accept("DELETE"))
@@ -1806,16 +1867,16 @@ String getCharsetOfCollation(std::string_view collation)
 
 ColumnDataType parseColumnDataType(std::string_view text)
 {
-    TokenStream tokens(tokenize(text, 0));
+    TokenStream tokens(tokenize(text, 0, {}));
     ColumnDefinition column;
     bool serial = false;
     parseDataType(tokens, column, serial);
     return column.type;
 }
 
-Statement parseStatement(std::string_view query, UInt64 sql_mode)
+Statement parseStatement(std::string_view query, UInt64 sql_mode, const StatementSource & source)
 {
-    TokenStream tokens(tokenize(query, sql_mode));
+    TokenStream tokens(tokenize(query, sql_mode, source));
     Statement res;
 
     if (tokens.eof())
@@ -2068,7 +2129,11 @@ AlterResult applyAlterActions(TableSchema & schema, const VectorWithMemoryTracki
     auto resolve_definition = [&](ColumnDefinition definition)
     {
         if (definition.type.isCharacter() && definition.charset.empty())
+        {
             definition.charset = default_charset;
+            /// `CHAR` with the binary character set is `BINARY`, also when the character set is the one of the table.
+            makeBinaryIfCharsetIsBinary(definition);
+        }
         if (!definition.type.isCharacter())
             definition.charset.clear();
         return definition;
@@ -2227,7 +2292,12 @@ TableSchema createTableSchema(const Statement & statement, const String & databa
 
         ColumnDefinition definition = column;
         if (definition.type.isCharacter() && definition.charset.empty())
+        {
             definition.charset = schema.default_charset;
+            /// `CHAR` with the binary character set is `BINARY`, also when the character set is the one of the table
+            /// or of the database.
+            makeBinaryIfCharsetIsBinary(definition);
+        }
         if (!definition.type.isCharacter())
             definition.charset.clear();
         schema.columns.push_back(std::move(definition));

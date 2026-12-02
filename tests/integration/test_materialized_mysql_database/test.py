@@ -190,6 +190,16 @@ def test_schema_changes(started_cluster, mysql):
     assert node.query(f"SELECT * FROM {db}.renamed ORDER BY id") == "1\t7\ton\n2\t42\ttw\n3\t42\tth\n4\t1\tfo\n"
     assert node.query(f"SELECT sorting_key FROM system.tables WHERE database = '{db}' AND name = 'renamed'") == "id, n\n"
     assert node.query(f"SELECT * FROM {db}.to_truncate") == "3\n"
+
+    # The comments whose content MySQL executes (or does not: then it writes them to the binary log as usual comments),
+    # and a column which gets the binary character set of the table: `CHAR` is `BINARY` then.
+    mysql.query(
+        f"CREATE TABLE {db}.comments (id INT PRIMARY KEY /*!999999 , ghost INT */ /*M! , maria INT */ /*!50000 , b CHAR(4) */) DEFAULT CHARSET = binary",
+        f"INSERT INTO {db}.comments VALUES (1, 'a')",
+    )
+    sync(db)
+    assert node.query(f"SELECT id, hex(b) FROM {db}.comments") == "1\t61000000\n"
+
     assert (
         node.query(f"SELECT DISTINCT status FROM system.materialized_mysql_tables WHERE database = '{db}'")
         == "replicating\n"
@@ -318,9 +328,11 @@ def test_restarts_and_commands(started_cluster, mysql):
         )
         == "broken\t1\n"
     )
+    assert node.query(f"SELECT broken_tables FROM system.materialized_mysql_databases WHERE database = '{db}'") == "['t']\n"
     node.query(f"SYSTEM RESTART REPLICA {db}.t")
     sync(db)
     assert node.query(f"SELECT * FROM {db}.t ORDER BY id") == "1\t100\n3\t3\n"
+    assert node.query(f"SELECT broken_tables FROM system.materialized_mysql_databases WHERE database = '{db}'") == "[]\n"
 
     # A table which is detached permanently is not replicated anymore.
     node.query(f"DETACH TABLE {db}.other PERMANENTLY")
