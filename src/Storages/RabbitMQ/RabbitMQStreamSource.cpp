@@ -216,7 +216,8 @@ Chunk RabbitMQStreamSource::generate()
                 for (size_t i = 0; i < result_columns.size(); ++i)
                 {
                     result_columns[i]->rollback(*checkpoints[i]);
-                    result_columns[i]->insertDefault();
+                    /// The default of the type, not of the column: e.g. zero is not a value of an `Enum` without it.
+                    non_virtual_header.getByPosition(i).type->insertDefaultInto(*result_columns[i]);
                 }
                 return 1;
             }

@@ -4474,6 +4474,26 @@ def test_rabbitmq_stream_cursor(rabbitmq_cluster, db, unique):
         f"SELECT count() > 0 FROM system.dead_letter_queue WHERE rabbitmq_exchange_name = '{unique}_stream_dlq' AND raw_message = 'not a json'"
     )) == 1
 
+    # With `rabbitmq_handle_error_mode = 'stream'`, the row of a malformed message gets the default of the type:
+    # the smallest element of an `Enum` without 0.
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq_enum (key UInt64, e Enum8('a' = 1, 'b' = 2))
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_exchange_name = '{unique}_stream_enum',
+                     rabbitmq_queue_base = '{unique}_stream_enum',
+                     rabbitmq_queue_settings_list = 'x-queue-type=stream',
+                     rabbitmq_handle_error_mode = 'stream',
+                     rabbitmq_format = 'JSONEachRow';
+        """
+    )
+    publish([json.dumps({"key": 1, "e": "b"}), "not json"], exchange=f"{unique}_stream_enum")
+    assert_eq_with_retry(
+        instance, f"SELECT key, e, isNotNull(_error) FROM {db}.rabbitmq_enum STREAM BOUNDED ORDER BY ALL", "0\ta\t1\n1\tb\t0\n",
+        settings={"enable_streaming_queries": 1, "stream_poll_timeout_ms": 1000},
+    )
+
     # A classic queue has nothing to stream from.
     instance.query(
         f"""
