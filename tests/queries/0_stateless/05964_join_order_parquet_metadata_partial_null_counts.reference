@@ -1,0 +1,8 @@
+The rows and NULLs of the files
+with_null_counts.parquet	20000	0
+without_null_counts.parquet	20000	20
+The NULL counts of d in the files
+with_null_counts.parquet	[0]
+without_null_counts.parquet	[]
+The rows of d IS NULL are not estimated as none
+1

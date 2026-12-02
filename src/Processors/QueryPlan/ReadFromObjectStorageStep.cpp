@@ -233,6 +233,8 @@ std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParq
         bool fully_dictionary_encoded = true;
         std::optional<UInt64> max_dictionary_values = {};
         bool has_statistics = false;
+        /// The rows of the files that give no NULL count of the column: without the column, or without the count.
+        UInt64 rows_without_null_count = 0;
     };
     VectorWithMemoryTracking<Target> targets;
     Names target_names;
@@ -285,6 +287,7 @@ std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParq
             if (it == summary.columns.end())
             {
                 target.fully_dictionary_encoded = false;
+                target.rows_without_null_count += summary.rows;
                 continue;
             }
             const auto & column = it->second;
@@ -300,6 +303,8 @@ std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParq
                     target.name, ColumnStatistics::createBasicFromSummary(target.type, column.rows, Field(), Field(), *column.nulls));
                 target.has_statistics = true;
             }
+            else
+                target.rows_without_null_count += column.rows;
         }
     }
 
@@ -322,6 +327,14 @@ std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParq
             statistics_builder.addStatistics(
                 target.name, ColumnStatistics::createBasicFromSummary(target.type, target.rows, Field(), Field(), std::nullopt));
             target.has_statistics = true;
+        }
+        /// When only some of the files give the NULL count, the others add a summary with an unknown NULL count, so
+        /// that the merged statistics do not take the NULLs of the covered rows for the NULLs of the whole read.
+        else if (target.has_statistics && target.rows_without_null_count)
+        {
+            statistics_builder.addStatistics(
+                target.name,
+                ColumnStatistics::createBasicFromSummary(target.type, target.rows_without_null_count, Field(), Field(), std::nullopt));
         }
     }
 
