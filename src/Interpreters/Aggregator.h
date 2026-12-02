@@ -1081,7 +1081,7 @@ private:
     /// The batch loops of `Method` for one combination of `prefetch` and `top_k`, over the hashing state that
     /// `executeImpl` builds for `for_sub_range` and `use_cache`. `executeImpl` calls `executeImplBatch` through it, so
     /// that the batch loops are instantiated explicitly in a translation unit per combination of the flags (see
-    /// `AggregatorExecuteImpl.h`), although several of these states can be the same type.
+    /// `Aggregator/ExecuteImpl.h`), although several of these states can be the same type.
     template <bool prefetch, bool top_k, typename Method, bool for_sub_range, bool use_cache>
     struct BatchLoops;
 
@@ -1937,7 +1937,7 @@ private:
     /// for the pruning to pay for the setup, or a value distribution the threshold cannot cut;
     /// the latter verdict is shared across the buckets through `threshold_top_k_verdict`), and
     /// the caller falls back to the ordinary merge. `merged_group_count`, when non-null, receives
-    /// the number of groups it merged. Defined in AggregatorThresholdTopK.cpp.
+    /// the number of groups it merged. Defined in Aggregator/ThresholdTopK.cpp.
     std::optional<AggregatedChunk> tryMergeAndConvertOneBucketToChunkThresholdTopK(
         ManyAggregatedDataVariants & variants,
         Arena * arena,
