@@ -178,7 +178,7 @@ static String getOneTimePassword(const OneTimePasswordKey & key, UInt64 counter,
     /// which is valid, so a pointer that is not null is passed for it.
     static constexpr UInt8 empty_key = 0;
     const UInt8 * key_data = key.empty() ? &empty_key : key.data();
-    if (!EVP_MAC_init(ctx.get(), key_data, key.size(), mac_params))
+    if (!EVP_MAC_init(ctx.get(), reinterpret_cast<const unsigned char *>(key_data), key.size(), mac_params))
         throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_MAC_init failed: {}", getOpenSSLErrors());
 
     /// The counter is hashed as 8 bytes in big-endian order (RFC 4226, Section 5.2).
@@ -186,13 +186,13 @@ static String getOneTimePassword(const OneTimePasswordKey & key, UInt64 counter,
     for (size_t i = 0; i < message.size(); ++i)
         message[i] = static_cast<UInt8>(counter >> (56 - 8 * i));
 
-    if (!EVP_MAC_update(ctx.get(), message.data(), message.size()))
+    if (!EVP_MAC_update(ctx.get(), reinterpret_cast<const unsigned char *>(message.data()), message.size()))
         throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_MAC_update failed: {}", getOpenSSLErrors());
 
     std::array<UInt8, EVP_MAX_MD_SIZE> digest{};
     SCOPE_EXIT(OPENSSL_cleanse(digest.data(), digest.size()));
     size_t digest_size = 0;
-    if (!EVP_MAC_final(ctx.get(), digest.data(), &digest_size, digest.size()))
+    if (!EVP_MAC_final(ctx.get(), reinterpret_cast<unsigned char *>(digest.data()), &digest_size, digest.size()))
         throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_MAC_final failed: {}", getOpenSSLErrors());
 
     /// Dynamic truncation (RFC 4226, Section 5.3). The smallest digest, of SHA1, has 20 bytes, so the 4 bytes at the offset always fit.
