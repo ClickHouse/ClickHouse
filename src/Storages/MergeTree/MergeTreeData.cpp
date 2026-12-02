@@ -6013,18 +6013,16 @@ size_t MergeTreeData::clearEmptyParts()
         }
     }
 
-    for (auto & name : parts_names_to_drop)
-    {
+    for (const auto & name : parts_names_to_drop)
         LOG_TRACE(log, "Will drop empty part {}", name);
-        dropPartNoWaitNoThrow(name);
-    }
+    dropPartsNoWaitNoThrow(parts_names_to_drop);
 
     return parts_names_to_drop.size();
 }
 
 size_t MergeTreeData::clearUnusedPatchParts()
 {
-    if (!supportsLightweightUpdate() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
+    if (!supportsPatchParts() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
         return 0;
 
     auto patch_parts = getPatchPartsVectorForInternalUsage();
@@ -6056,10 +6054,8 @@ size_t MergeTreeData::clearUnusedPatchParts()
     }
 
     for (const auto & name : patch_names_to_drop)
-    {
         LOG_INFO(log, "Will drop unused patch part {}", name);
-        dropPartNoWaitNoThrow(name);
-    }
+    dropPartsNoWaitNoThrow(patch_names_to_drop);
 
     return patch_names_to_drop.size();
 }
@@ -7747,6 +7743,46 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     }
 
     const bool is_secondary_replay = isSecondaryDDLReplay(local_context);
+
+    /// Lightweight updates identify rows by (`_block_number`, `_block_offset`), and the existing parts keep the columns
+    /// they were written with, whatever the settings become later. For example, parts merged with only
+    /// `enable_block_offset_column` enabled store `_block_offset` without `_block_number`, so the pair is not unique
+    /// in them. So the two settings are fixed when the table is created and cannot be changed afterwards.
+    /// The only exception is disabling both of them at once on a table that has both: it cannot be undone,
+    /// and without the settings there are no lightweight updates.
+    if (!is_secondary_replay)
+    {
+        const bool disables_both
+            = (*settings_from_storage)[MergeTreeSetting::enable_block_number_column]
+            && (*settings_from_storage)[MergeTreeSetting::enable_block_offset_column]
+            && !(*alter_effective_settings)[MergeTreeSetting::enable_block_number_column]
+            && !(*alter_effective_settings)[MergeTreeSetting::enable_block_offset_column];
+
+        auto is_block_column_setting = [](std::string_view name)
+        {
+            const auto resolved_name = MergeTreeSettings::resolveName(name);
+            return resolved_name == "enable_block_number_column" || resolved_name == "enable_block_offset_column";
+        };
+
+        for (const auto & command : commands)
+        {
+            if (command.type != AlterCommand::MODIFY_SETTING && command.type != AlterCommand::RESET_SETTING)
+                continue;
+
+            const bool is_changed = std::ranges::any_of(command.settings_changes, [&](const auto & change) { return is_block_column_setting(change.name); })
+                || std::ranges::any_of(command.settings_resets, is_block_column_setting);
+
+            if (is_changed && !disables_both)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot change `enable_block_number_column` and `enable_block_offset_column` for table {}: "
+                    "these settings can be set only when the table is created, and the only allowed change is to disable both of them at once. "
+                    "Otherwise existing rows may share the same (`_block_number`, `_block_offset`), "
+                    "so lightweight updates and deletes would affect more rows than intended. This leads to data loss. "
+                    "Create a new table with the required settings and copy the data into it",
+                    getStorageID().getNameForLogs());
+        }
+    }
 
     /// A declaration that could not be analyzed is not in the analyzed set the checks below iterate, so an ALTER
     /// that invalidates it (dropping or retyping a column it uses) would be accepted and then persisted next to a
@@ -11677,7 +11713,7 @@ static Field convertPartitionFieldToType(const Field & value, const DataTypePtr 
     auto column = nested_type->createColumn();
     column->insert(converted);
     WriteBufferFromOwnString parsed_text;
-    nested_type->getDefaultSerialization()->serializeText(*column, 0, parsed_text, {});
+    nested_type->getDefaultSerialization()->serializeText(*column, 0, parsed_text, getDefaultFormatSettings());
 
     bool spells_parsed_value = true;
     if (which.isDateOrDate32())
@@ -13346,6 +13382,108 @@ bool MergeTreeData::assertNoPatchesForParts(const DataPartsVector & parts, const
     }
 
     return true;
+}
+
+void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
+    const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot, std::string_view command) const
+{
+    if (parts.empty())
+        return;
+
+    auto parts_info = getPartsSnapshotInfo(parts);
+
+    IMutationsSnapshot::Params params
+    {
+        .metadata_version = metadata_snapshot->getMetadataVersion(),
+        .min_part_metadata_version = parts_info.min_metadata_version,
+        .min_part_data_versions = std::move(parts_info.min_data_versions),
+        .max_mutation_versions = nullptr,
+        .need_data_mutations = false,
+        .need_alter_mutations = false,
+        .need_patch_parts = false,
+        .has_lightweight_delete_parts = parts_info.has_lightweight_delete_parts,
+    };
+
+    std::vector<MutationsSnapshotPtr> mutations_snapshots{getMutationsSnapshot(params)};
+
+    /// Under a concurrent `ALTER` neither view of the schema is authoritative: the caller's snapshot can
+    /// predate a rename this mutation list already has, and the live one can already have dropped its
+    /// target. A name in either view is one some reader still resolves, so ask about their union.
+    auto live_metadata = getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ true);
+
+    /// A replicated source reports conversions only up to this bound, so the version its readers are at
+    /// gives a second list. Dropping a rename's target erases that rename, so neither list dominates.
+    if (live_metadata->getMetadataVersion() > params.metadata_version)
+    {
+        params.metadata_version = live_metadata->getMetadataVersion();
+        mutations_snapshots.push_back(getMutationsSnapshot(params));
+    }
+
+    if (std::ranges::none_of(mutations_snapshots, [](const auto & snapshot) { return snapshot->hasMetadataMutations(); }))
+        return;
+
+    auto table_columns = metadata_snapshot->getColumns().getAllPhysical().getNameSet();
+    for (const auto & column : live_metadata->getColumns().getAllPhysical())
+        table_columns.insert(column.name);
+
+    for (const auto & part : parts)
+    {
+        for (const auto & mutations_snapshot : mutations_snapshots)
+        {
+            auto commands = mutations_snapshot->getOnFlyMutationCommandsForPart(part);
+            if (commands.empty())
+                continue;
+
+            /// A lost conversion matters only where it changes which column of the part a column of the table
+            /// reads, so these are a reader's own lookups: the `Nested` sharing that decides whether dropping
+            /// `n` also drops the part's `n.a`, and the marker that stands in for a column skipped on insert.
+            AlterConversions conversions(commands, PatchPartsForReader{}, getContext());
+            bool share_nested = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+            auto part_columns = part->getColumns().getNameSet();
+            const auto & serialization_infos = part->getSerializationInfos();
+
+            bool reads_differently = std::ranges::any_of(table_columns, [&](const auto & column_name)
+            {
+                auto name_in_part = conversions.isColumnRenamed(column_name)
+                    ? conversions.getColumnOldName(column_name)
+                    : column_name;
+
+                bool dropped_in_part = conversions.isColumnDropped(name_in_part, share_nested);
+                /// A marker is invalidated by a drop of the name the table has now as well.
+                bool marker_dropped = dropped_in_part || conversions.isColumnDropped(column_name, share_nested);
+
+                bool read_in_source = (part_columns.contains(name_in_part) && !dropped_in_part)
+                    || (serialization_infos.isMissingColumn(name_in_part) && !marker_dropped);
+                bool read_in_clone = part_columns.contains(column_name) || serialization_infos.isMissingColumn(column_name);
+
+                return read_in_source != read_in_clone || (read_in_source && name_in_part != column_name);
+            });
+
+            if (!reads_differently)
+                continue;
+
+            const auto & partition_id = part->info.getPartitionId();
+            auto table_name = getStorageID().getFullTableName();
+
+            /// A merge does replace a cleared column's values with defaults, but leaves the command pending,
+            /// so only the mutation itself discharges a `CLEAR COLUMN`.
+            bool any_clear = std::ranges::any_of(commands, [](const auto & mutation_command) { return mutation_command.clear; });
+            auto materialize_step = any_clear
+                ? fmt::format("1. Wait for the pending CLEAR COLUMN mutation of table {} to complete.", table_name)
+                : fmt::format("1. Run query \"OPTIMIZE TABLE {} PARTITION ID '{}' FINAL\" to materialize them into the parts.",
+                    table_name, partition_id);
+
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Cannot execute command \"{}\" because part {} of table {} has {} unapplied metadata mutation command(s). "
+                "They are applied while reading from {}, but a part cloned into another table records that table's "
+                "metadata version, whose mutation history does not contain them, so the affected columns would read "
+                "as default (or as stale pre-drop data) with no error.\n"
+                "To execute it you need to:\n"
+                "{}\n"
+                "2. Retry command \"{}\"",
+                command, part->name, table_name, commands.size(), table_name, materialize_step, command);
+        }
+    }
 }
 
 namespace
@@ -15676,7 +15814,7 @@ MergeTreeData::MergingParams MergeTreeData::getMergingParamsForPatchParts()
     return params;
 }
 
-std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() const
 {
     /// TODO(unique-key): support lightweight updates.
     if (auto uk_metadata = getInMemoryMetadataPtr(getContext(), false); uk_metadata->hasUniqueKey())
@@ -15695,12 +15833,50 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
     if (!(*data_settings)[MergeTreeSetting::enable_block_number_column])
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with materialized _block_number column. "
-            "Run 'MODIFY SETTING enable_block_number_column = 1' command to enable it"));
+            "Create a new table with both `enable_block_number_column` and `enable_block_offset_column` enabled and copy the data into it"));
 
     if (!(*data_settings)[MergeTreeSetting::enable_block_offset_column])
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with materialized _block_offset column. "
-            "Run 'MODIFY SETTING enable_block_offset_column = 1' command to enable it"));
+            "Create a new table with both `enable_block_number_column` and `enable_block_offset_column` enabled and copy the data into it"));
+
+    return {};
+}
+
+bool MergeTreeData::isSettingEnabledInDefinition(const StorageInMemoryMetadata & metadata, std::string_view setting_name)
+{
+    if (!metadata.hasSettingsChanges())
+        return false;
+
+    /// A definition can state the setting more than once, under different names. The last one is in effect.
+    bool enabled = false;
+    for (const auto & change : metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes)
+    {
+        if (MergeTreeSettings::resolveName(change.name) == setting_name)
+            enabled = SettingFieldBool(change.value).value;
+    }
+
+    return enabled;
+}
+
+std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+{
+    if (auto supports = supportsPatchParts(); !supports)
+        return supports;
+
+    /// A setting enabled only by the server configuration could have been disabled when the existing parts
+    /// were written, and then (`_block_number`, `_block_offset`) does not identify a row in them.
+    /// `CREATE TABLE` writes these settings to the definition if they are enabled by the server configuration.
+    const auto metadata = getInMemoryMetadataPtr(getContext(), false);
+    for (const auto * setting_name : {"enable_block_number_column", "enable_block_offset_column"})
+    {
+        if (!isSettingEnabledInDefinition(*metadata, setting_name))
+            return std::unexpected(PreformattedMessage::create(
+                "Lightweight updates are supported only for tables with the setting `{}` enabled in the table definition, "
+                "but for this table it is enabled only by the server configuration. "
+                "Create a new table with both `enable_block_number_column` and `enable_block_offset_column` enabled and copy the data into it",
+                setting_name));
+    }
 
     return {};
 }
