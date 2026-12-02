@@ -132,7 +132,7 @@ private:
     SnapshotStats getSnapshotStats() const TSA_REQUIRES(mutex);
     SnapshotStats getSnapshotStatsImpl() const TSA_REQUIRES(mutex);
 
-    /// One-shot recovery from `DELTA_KERNEL_ERROR` with `ExpiredToken`/`InvalidToken`:
+    /// One-shot recovery from a stale-credentials `DELTA_KERNEL_ERROR` (see `KernelUtils::isStaleCredentialsError`):
     /// invokes the catalog refresh callback and compares pre/post credentials fingerprint
     /// to also catch SDK-side rotation of assume-role/web-identity/IMDS providers.
     /// Returns true when fresh credentials were produced; the caller should then rebuild
