@@ -180,7 +180,8 @@ public:
     static bool isSupportedFunction(const String & function_name);
     /// `hasAnyTokenLike` and `hasAllTokenLike`.
     static bool isPerTokenPatternFunction(const String & function_name);
-    /// Whether these functions without a tokenizer argument apply the preprocessor to their input and patterns.
+    /// Whether these functions without a tokenizer argument apply the preprocessor to their input and patterns:
+    /// only a case-mapping preprocessor of an index without a postprocessor.
     [[nodiscard]] bool appliesPreprocessorToTokenPatterns() const;
     [[nodiscard]] TextIndexDirectReadMode getDirectReadMode(const String & function_name) const;
 

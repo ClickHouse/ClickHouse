@@ -187,3 +187,32 @@ SELECT 'hasAnyTokenLike(msg, charg%)',
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE hasAnyTokenLike(msg, '12%')) WHERE explain LIKE '%Granules:%';
 
 DROP TABLE tab;
+
+SELECT '-- a case mapping with a postprocessor: the raw values, the index is not used';
+
+CREATE TABLE tab
+(
+    id UInt32,
+    msg String,
+    INDEX idx(msg) TYPE text(tokenizer = array, preprocessor = lower(msg), postprocessor = lower(msg)) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi';
+
+INSERT INTO tab SELECT number, if(number < 8, 'Charged', 'other') FROM numbers(64);
+
+SELECT 'hasAnyTokenLike(msg, charg%)',
+    (SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'charg%')),
+    (SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'charg%') SETTINGS use_skip_indexes = 0),
+    (SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'charg%', 'array')),
+    (SELECT countIf(hasAnyTokenLike(msg, 'charg%')) FROM tab);
+SELECT 'hasAnyTokenLike(msg, Charg%)',
+    (SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'Charg%')),
+    (SELECT count() FROM tab WHERE hasAnyTokenLike(msg, 'Charg%') SETTINGS use_skip_indexes = 0),
+    (SELECT countIf(hasAnyTokenLike(msg, 'Charg%')) FROM tab);
+SELECT 'hasAllTokenLike(msg, [charg%])',
+    (SELECT count() FROM tab WHERE hasAllTokenLike(msg, ['charg%'])),
+    (SELECT count() FROM tab WHERE hasAllTokenLike(msg, ['charg%']) SETTINGS use_skip_indexes = 0);
+
+DROP TABLE tab;
