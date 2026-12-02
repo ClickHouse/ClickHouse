@@ -229,6 +229,9 @@
     M(ObjectStorageAzureThreads, "Number of threads in the AzureObjectStorage thread pool.") \
     M(ObjectStorageAzureThreadsActive, "Number of threads in the AzureObjectStorage thread pool running a task.") \
     M(ObjectStorageAzureThreadsScheduled, "Number of queued or active jobs in the AzureObjectStorage thread pool.") \
+    M(ObjectStorageGCSThreads, "Number of threads in the GCSObjectStorage thread pool.") \
+    M(ObjectStorageGCSThreadsActive, "Number of threads in the GCSObjectStorage thread pool running a task.") \
+    M(ObjectStorageGCSThreadsScheduled, "Number of queued or active jobs in the GCSObjectStorage thread pool.") \
     M(BuildVectorSimilarityIndexThreads, "Number of threads in the build vector similarity index thread pool.") \
     M(BuildVectorSimilarityIndexThreadsActive, "Number of threads in the build vector similarity index thread pool running a task.") \
     M(BuildVectorSimilarityIndexThreadsScheduled, "Number of queued or active jobs in the build vector similarity index thread pool.") \
@@ -659,6 +662,7 @@
 
 namespace CurrentMetrics
 {
+    /// Compiled without LTO in ThinLTO builds (see src/CMakeLists.txt): keep this file to the list of metrics and its data.
     #define M(NAME, DOCUMENTATION) extern const Metric NAME = Metric(__COUNTER__);
         APPLY_FOR_METRICS(M)
     #undef M
@@ -691,7 +695,7 @@ namespace CurrentMetrics
         return docs[event];
     }
 
-    Metric end() { return END; }
+    extern const Metric num_metrics = END;
 }
 
 #undef APPLY_FOR_METRICS

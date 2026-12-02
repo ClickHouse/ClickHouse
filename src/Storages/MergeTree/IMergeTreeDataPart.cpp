@@ -203,8 +203,8 @@ void MergeTreePartMinMaxIndex::load(const IMergeTreeDataPart & part)
 void MergeTreePartMinMaxIndex::writeRange(const Range & range, const IDataType & type, WriteBuffer & out)
 {
     auto serialization = type.getDefaultSerialization();
-    serialization->serializeBinary(range.left, out, {});
-    serialization->serializeBinary(range.right, out, {});
+    serialization->serializeBinary(range.left, out, getDefaultFormatSettings());
+    serialization->serializeBinary(range.right, out, getDefaultFormatSettings());
 }
 
 Range MergeTreePartMinMaxIndex::readRange(const IDataType & type, ReadBuffer & in)
@@ -213,7 +213,7 @@ Range MergeTreePartMinMaxIndex::readRange(const IDataType & type, ReadBuffer & i
     auto read_bound = [&]
     {
         Field bound;
-        serialization->deserializeBinary(bound, in, {});
+        serialization->deserializeBinary(bound, in, getDefaultFormatSettings());
         normalizeBoolFields(bound);
         // NULL_LAST
         if (bound.isNull())
@@ -1402,12 +1402,13 @@ String IMergeTreeDataPart::getColumnNameWithMinimumCompressedSize(const NamesAnd
     return *minimum_size_column;
 }
 
-std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::readStatistics() const
+std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::readStatistics(bool server_owned) const
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedStatisticsMicroseconds);
     auto read_settings = storage.getContext()->getReadSettings();
     const auto & all_columns = getColumnsDescription();
-    auto cell = std::make_shared<StatisticsCacheCell>();
+    /// A cached cell is freed wherever its last reference goes, so it is destroyed as the server's.
+    auto cell = server_owned ? makeServerOwned<StatisticsCacheCell>() : std::make_shared<StatisticsCacheCell>();
 
     /// `packed_file` is empty if the part stores every statistics file separately instead of in the packed archive.
     auto deserialize = [&](ReadBuffer & in, const String & filename, const String & packed_file)
@@ -1493,7 +1494,7 @@ std::shared_ptr<const StatisticsCacheCell> IMergeTreeDataPart::getStatistics(Sta
     /// `clearCaches` is one-shot: once it has run, nothing evicts the entry of this part again,
     /// so a part whose caches are cleared must not fill the cache any more.
     if (!cache || cleared_data_in_caches)
-        return readStatistics();
+        return readStatistics(/* server_owned = */ false);
 
     /// The statistics cache is filled on demand by queries, not only by the prewarm, so remember that
     /// this part may own an entry there: `mayStoreDataInCaches` reports it then, and the entry of an
@@ -1505,7 +1506,7 @@ std::shared_ptr<const StatisticsCacheCell> IMergeTreeDataPart::getStatistics(Sta
     /// in their caches. The merged statistics of the query are built by the caller and still charged.
     ServerOwnedMemoryScope not_charged_to_the_query;
     const auto key = StatisticsCache::hash(getPathForCacheKey());
-    auto cell = cache->getOrLoad(key, [&] { return readStatistics(); });
+    auto cell = cache->getOrLoad(key, [&] { return readStatistics(/* server_owned = */ true); });
     /// `clearCaches` sets the flag before it removes the entry, so if it ran concurrently
     /// with the insertion above, either its removal comes after the insertion or the flag is
     /// already visible here.
@@ -1516,7 +1517,7 @@ std::shared_ptr<const StatisticsCacheCell> IMergeTreeDataPart::getStatistics(Sta
 
 ColumnsStatistics IMergeTreeDataPart::loadStatistics(const NameSet & required_columns, StatisticsCache * cache) const
 {
-    return filterStatistics(*getStatistics(cache), required_columns);
+    return filterStatistics(getStatistics(cache), required_columns);
 }
 
 std::optional<ColumnsStatistics> IMergeTreeDataPart::tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const
@@ -1524,7 +1525,7 @@ std::optional<ColumnsStatistics> IMergeTreeDataPart::tryLoadStatisticsFromCache(
     auto cell = tryGetStatisticsFromCache(cache);
     if (!cell)
         return std::nullopt;
-    return filterStatistics(*cell, required_columns);
+    return filterStatistics(cell, required_columns);
 }
 
 std::shared_ptr<const StatisticsCacheCell> IMergeTreeDataPart::tryGetStatisticsFromCache(StatisticsCache * cache) const
@@ -1534,25 +1535,32 @@ std::shared_ptr<const StatisticsCacheCell> IMergeTreeDataPart::tryGetStatisticsF
     return cache->get(StatisticsCache::hash(getPathForCacheKey()));
 }
 
-ColumnsStatistics IMergeTreeDataPart::filterStatistics(const StatisticsCacheCell & cell, const NameSet & required_columns)
+ColumnsStatistics IMergeTreeDataPart::filterStatistics(const std::shared_ptr<const StatisticsCacheCell> & cell, const NameSet & required_columns)
 {
+    /// Owns the cell, so the last reference destroys it as the server's when it was cached.
+    auto shared_statistics = [&](const ColumnStatisticsPtr & stats) { return ColumnStatisticsPtr(cell, stats.get()); };
+
+    ColumnsStatistics result;
     if (required_columns.empty())
-        return cell.stats;
+    {
+        for (const auto & [column_name, stats] : cell->stats)
+            result.emplace(column_name, shared_statistics(stats));
+        return result;
+    }
 
     /// Probe the required columns rather than scan all columns of the part: it is done for every part on every query.
-    ColumnsStatistics result;
     for (const auto & required_column : required_columns)
     {
         /// `<col>.null` subcolumn may appear in required_columns when
         /// `optimize_functions_to_subcolumns=1`, keep stats for the parent column in that case.
         static constexpr std::string_view null_suffix = ".null";
-        if (auto it = cell.stats.find(required_column); it != cell.stats.end())
-            result.emplace(it->first, it->second);
+        if (auto it = cell->stats.find(required_column); it != cell->stats.end())
+            result.emplace(it->first, shared_statistics(it->second));
         else if (required_column.ends_with(null_suffix))
         {
             String parent_column = required_column.substr(0, required_column.size() - null_suffix.size());
-            if (auto parent_it = cell.stats.find(parent_column); parent_it != cell.stats.end())
-                result.emplace(parent_it->first, parent_it->second);
+            if (auto parent_it = cell->stats.find(parent_column); parent_it != cell->stats.end())
+                result.emplace(parent_it->first, shared_statistics(parent_it->second));
         }
     }
     return result;
@@ -2744,23 +2752,19 @@ void IMergeTreeDataPart::loadExistingRowsCount()
     if (existing_rows_count.has_value())
         return;
 
-    /// Patch rows update other parts; their `_row_exists` values are not a visibility mask for the patch itself.
-    if (info.isPatch())
-        return;
-
-    if (!rows_count || !hasLightweightDelete())
+    if (!rows_count || !supportLightweightDeleteMutate() || !hasLightweightDelete()
+        || !(*storage.getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge]
+        || !(*storage.getSettings())[MergeTreeSetting::load_existing_rows_count_for_old_parts])
         existing_rows_count = rows_count;
-    else if (supportLightweightDeleteMutate()
-        && (*storage.getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge]
-        && (*storage.getSettings())[MergeTreeSetting::load_existing_rows_count_for_old_parts])
+    else
         existing_rows_count = readExistingRowsCount();
 }
 
 UInt64 IMergeTreeDataPart::readExistingRowsCount()
 {
     const size_t total_mark = getMarksCount();
-    if (!total_mark && rows_count)
-        throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot count existing rows in part {} without marks", name);
+    if (!total_mark)
+        return rows_count;
 
     NamesAndTypesList cols;
     cols.emplace_back(RowExistsColumn::name, RowExistsColumn::type);
@@ -2800,16 +2804,21 @@ UInt64 IMergeTreeDataPart::readExistingRowsCount()
         Columns shared_result(1);
 
         size_t rows_read = reader->readRows(current_mark, total_mark, continue_reading, rows_to_read, result, shared_result);
-        const IColumn * row_exists_column = result[0] ? result[0].get() : shared_result[0].get();
-        if (!rows_read || !row_exists_column)
-            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read _row_exists column to count existing rows in part {}", name);
+        if (!rows_read)
+        {
+            LOG_WARNING(storage.log, "Part {} has lightweight delete, but _row_exists column not found", name);
+            return rows_count;
+        }
 
         current_row += rows_read;
         current_mark += (rows_to_read == rows_read);
 
-        const ColumnUInt8 * row_exists_col = typeid_cast<const ColumnUInt8 *>(row_exists_column);
+        const ColumnUInt8 * row_exists_col = typeid_cast<const ColumnUInt8 *>(result[0].get());
         if (!row_exists_col)
-            throw Exception(ErrorCodes::CORRUPTED_DATA, "Part {} _row_exists column is not a plain ColumnUInt8", name);
+        {
+            LOG_WARNING(storage.log, "Part {} _row_exists column type is not UInt8", name);
+            return rows_count;
+        }
 
         for (UInt8 row_exists : row_exists_col->getData())
             if (row_exists)
@@ -2974,7 +2983,17 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
 
     SerializationInfoByName infos({});
     if (auto serialization_file = readFileIfExists(SERIALIZATION_FILE_NAME))
-        infos = SerializationInfoByName::readJSON(loaded_columns, *serialization_file);
+    {
+        try
+        {
+            infos = SerializationInfoByName::readJSON(loaded_columns, *serialization_file);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("While reading {} of part {}", SERIALIZATION_FILE_NAME, name);
+            throw;
+        }
+    }
 
     if (auto index_types_file = readFileIfExists(SECONDARY_INDEX_COLUMN_TYPES_FILE_NAME))
         secondary_index_column_types = SecondaryIndexColumnTypes::readJSON(*index_types_file);

@@ -1,7 +1,9 @@
 #include <Storages/Statistics/StatisticsBasic.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
@@ -55,18 +57,41 @@ const NullMap * tryGetNullMap(const IColumn & column)
     return nullptr;
 }
 
-/// Sum byte lengths of *non-NULL* values in `column`. `LowCardinality` is expanded before
-/// reading the null map so that `LowCardinality(Nullable(...))` rows are excluded correctly
-/// (the null map lives on the inner `Nullable`, not the outer LC).
+/// Sum byte lengths of *non-NULL* values in `column`. `Const`, `Sparse` and `LowCardinality` columns are not
+/// expanded: a block may repeat large values many times.
 UInt64 sumNonNullStringBytes(const ColumnPtr & column)
 {
-    auto full = column
-        ->convertToFullColumnIfConst()
-        ->convertToFullColumnIfSparse()
-        ->convertToFullColumnIfLowCardinality();
-    const NullMap * null_map = tryGetNullMap(*full);
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
+        return sumNonNullStringBytes(column_const->getDataColumnPtr()) * column_const->size();
 
-    ColumnPtr values = full;
+    if (const auto * sparse = typeid_cast<const ColumnSparse *>(column.get()))
+    {
+        /// The values start with the default, which stands for every default row.
+        const auto & sparse_values = sparse->getValuesPtr();
+        const UInt64 default_bytes = sumNonNullStringBytes(sparse_values->cut(0, 1));
+        return sumNonNullStringBytes(sparse_values) - default_bytes + default_bytes * sparse->getNumberOfDefaultRows();
+    }
+
+    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get()))
+    {
+        /// NULL rows of `LowCardinality(Nullable(...))` point to the NULL position of the dictionary.
+        const auto & dictionary = low_cardinality->getDictionary();
+        const auto & dictionary_values = *dictionary.getNestedNotNullableColumn();
+        const std::optional<size_t> null_index
+            = dictionary.nestedColumnIsNullable() ? std::optional<size_t>(dictionary.getNullValueIndex()) : std::nullopt;
+        UInt64 bytes = 0;
+        for (size_t i = 0; i < low_cardinality->size(); ++i)
+        {
+            const size_t index = low_cardinality->getIndexAt(i);
+            if (index != null_index)
+                bytes += dictionary_values.byteSizeAt(index);
+        }
+        return bytes;
+    }
+
+    const NullMap * null_map = tryGetNullMap(*column);
+
+    ColumnPtr values = column;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(values.get()))
         values = nullable->getNestedColumnPtr();
 

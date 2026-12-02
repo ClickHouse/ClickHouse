@@ -368,7 +368,7 @@ public:
 
     size_t rows_count = 0;
 
-    /// Exact number of rows excluding lightweight deleted rows, or `std::nullopt` if not calculated.
+    /// Existing rows count (excluding lightweight deleted rows)
     std::optional<size_t> existing_rows_count;
 
     time_t modification_time = 0;
@@ -1022,14 +1022,15 @@ private:
     void loadDefaultCompressionCodec();
     void loadPatchPartIndex();
 
-    /// Reads the statistics of all columns of the part from disk.
-    std::shared_ptr<StatisticsCacheCell> readStatistics() const;
+    /// Reads the statistics of all columns of the part from disk. A cell for the cache is `server_owned`.
+    std::shared_ptr<StatisticsCacheCell> readStatistics(bool server_owned) const;
     /// The statistics of all columns of the part, from the cache if it is not nullptr.
     std::shared_ptr<const StatisticsCacheCell> getStatistics(StatisticsCache * cache) const;
     /// The statistics of all columns of the part if they are in the cache, otherwise nullptr. It never reads from disk.
     std::shared_ptr<const StatisticsCacheCell> tryGetStatisticsFromCache(StatisticsCache * cache) const;
     /// The statistics of `required_columns` in `cell`; an empty `required_columns` means all columns.
-    static ColumnsStatistics filterStatistics(const StatisticsCacheCell & cell, const NameSet & required_columns);
+    /// The result shares the ownership of `cell`, so the last reference destroys it as the server's when it was cached.
+    static ColumnsStatistics filterStatistics(const std::shared_ptr<const StatisticsCacheCell> & cell, const NameSet & required_columns);
 
     /// `getEstimates`, or `tryGetEstimatesFromMemory` if `only_from_memory`.
     EstimatesPtr getEstimatesImpl(bool only_from_memory) const;
