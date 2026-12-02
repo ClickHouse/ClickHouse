@@ -255,3 +255,40 @@ DROP TABLE t_fs_bloom;
 SELECT '-- Base58 is limited to a size where the quadratic conversion is cheap';
 SELECT toString(CAST(base58Encode(repeat('a', 1000)) AS FixedString(1000, 'Base58'))) = base58Encode(repeat('a', 1000)) SETTINGS allow_suspicious_fixed_string_types = 1;
 SELECT CAST('a', 'FixedString(1025, \'Base58\')') SETTINGS allow_suspicious_fixed_string_types = 1; -- { serverError ARGUMENT_OUT_OF_BOUND }
+
+SELECT '-- A typed partition value is not parsed again';
+DROP TABLE IF EXISTS t_fs_partition;
+CREATE TABLE t_fs_partition (id FixedString(2, 'Base58'), label String) ENGINE = MergeTree ORDER BY id PARTITION BY id;
+INSERT INTO t_fs_partition VALUES ('AKb', 'target'), ('zz', 'other');
+ALTER TABLE t_fs_partition DROP PARTITION CAST('AKb' AS FixedString(2, 'Base58'));
+SELECT toString(id), label FROM t_fs_partition;
+DROP TABLE t_fs_partition;
+
+SELECT '-- An invalid key of a Map is an error, also when the lookup column is Nullable';
+WITH map(CAST('0000' AS FixedString(2, 'Hex')), 7) AS m SELECT m[arrayJoin(['0000', 'zz', NULL])]; -- { serverError INCORRECT_DATA }
+WITH map(CAST('0000' AS FixedString(2, 'Hex')), 7) AS m SELECT m[arrayJoin(['0000', NULL])];
+
+SELECT '-- LowCardinality, null-safe comparison and other spellings of the same bytes';
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT x = toLowCardinality(arrayJoin(['6162', '6364']));
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT x = toLowCardinality(arrayJoin(['6162', NULL]));
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT isNotDistinctFrom(x, arrayJoin(['6162', NULL]));
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x, CAST('6364' AS FixedString(2, 'Hex')) AS y
+SELECT 'ABCD' = x, 'ABCD' IN (x, y), 'ABCD' IN (SELECT x UNION ALL SELECT y);
+WITH [CAST('6162' AS FixedString(2, 'Hex'))] AS x, [CAST('6364' AS FixedString(2, 'Hex'))] AS y
+SELECT ['6162'] = x, ['6162'] IN (x, y), ['6162'] IN (SELECT x UNION ALL SELECT y);
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x
+SELECT has([toLowCardinality('ABCD')], x), has(['ABCD'], x), countEqual([toLowCardinality('ABCD'), toLowCardinality('abcd')], x), countEqual(['ABCD', 'abcd'], x);
+WITH [CAST('6162' AS FixedString(2, 'Hex'))] AS x SELECT has([x], ['6162']), has(materialize([x]), ['6162']);
+
+SELECT '-- A bloom filter index with a set of decoded values';
+DROP TABLE IF EXISTS t_fs_bloom_in;
+CREATE TABLE t_fs_bloom_in (s String, v UInt64, INDEX idx s TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 1;
+INSERT INTO t_fs_bloom_in VALUES ('abcd', 1), ('6364', 2), ('ABCD', 3);
+SELECT v FROM t_fs_bloom_in WHERE s IN (SELECT CAST('abcd' AS FixedString(2, 'Hex'))) ORDER BY v SETTINGS use_skip_indexes = 1;
+SELECT v FROM t_fs_bloom_in WHERE s IN (SELECT CAST('abcd' AS FixedString(2, 'Hex'))) ORDER BY v SETTINGS use_skip_indexes = 0;
+DROP TABLE t_fs_bloom_in;
+
+SELECT '-- JSON';
+SELECT hex(j.id) FROM format(JSONEachRow, 'j JSON(id FixedString(2, \'Hex\'))', '{"j":{"id":"6162"}}');
+SELECT hex(j.id) FROM format(JSONEachRow, 'j JSON(id FixedString(2, \'Hex\'))', '{"j":{"id":"ab"}}'); -- { serverError INCORRECT_DATA }
+SELECT hex(JSONExtract('"6162"', 'FixedString(2, \'Hex\')')), hex(JSONExtract('{"a":"6162"}', 'a', 'LowCardinality(FixedString(2, \'Hex\'))'));

@@ -33,6 +33,7 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnDynamic.h>
 #include <DataTypes/DataTypeObject.h>
@@ -709,8 +710,11 @@ public:
         if (auto res = executeObject(arguments, result_type))
             return res;
 
-        if (auto res = executeArrayLowCardinality(arguments))
-            return res;
+        /// The dictionary of LowCardinality holds the text of a value, and several texts decode to the same bytes of a
+        /// FixedString(N, 'representation'), so the elements are cast to the common type below instead.
+        if (!hasFixedStringWithTextRepresentation(*arguments[0].type) && !hasFixedStringWithTextRepresentation(*arguments[1].type))
+            if (auto res = executeArrayLowCardinality(arguments))
+                return res;
 
         auto new_arguments = arguments;
 
@@ -746,13 +750,8 @@ private:
         if (element_type->equals(*value_type))
             return;
 
-        auto has_text_representation = [](const DataTypePtr & type)
-        {
-            const auto * fixed_string = checkAndGetDataType<DataTypeFixedString>(removeNullable(type).get());
-            return fixed_string && fixed_string->hasCustomTextRepresentation();
-        };
-
-        if (!has_text_representation(element_type) && !has_text_representation(value_type))
+        /// Also a value nested in an Array or a Tuple: `has([[fixed_string]], [['text']])`.
+        if (!hasFixedStringWithTextRepresentation(*element_type) && !hasFixedStringWithTextRepresentation(*value_type))
             return;
 
         DataTypePtr common_type = getLeastSupertype(DataTypes{element_type, value_type});

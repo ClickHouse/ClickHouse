@@ -1003,6 +1003,12 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
         size_t position = *key_position;
         const DataTypePtr & index_type = header.getByPosition(position).type;
 
+        /// The values of the set are compared by the bytes of a `FixedString(N, 'representation')`, and the String values of the index
+        /// are parsed as its text representation: the hash of one text of a set value cannot match all the spellings of it.
+        if (hasFixedStringWithTextRepresentation(*type) && !hasFixedStringWithTextRepresentation(*index_type)
+            && !WhichDataType(removeLowCardinalityAndNullable(index_type)).isFixedString())
+            return false;
+
         /// A NULL of a set built for `toNullable(key)` does not cast to the key type and matches no stored value.
         const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
         if (nullable_column && !index_type->isNullable() && std::ranges::any_of(nullable_column->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))

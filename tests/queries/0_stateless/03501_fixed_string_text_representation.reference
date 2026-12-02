@@ -194,3 +194,27 @@ ff
 3
 -- Base58 is limited to a size where the quadratic conversion is cheap
 1
+-- A typed partition value is not parsed again
+zz	other
+-- An invalid key of a Map is an error, also when the lookup column is Nullable
+7
+\N
+-- LowCardinality, null-safe comparison and other spellings of the same bytes
+1
+0
+1
+\N
+1
+0
+1	1	1
+1	1	1
+1	1	2	2
+1	1
+-- A bloom filter index with a set of decoded values
+1
+3
+1
+3
+-- JSON
+6162
+6162	6162

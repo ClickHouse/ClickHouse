@@ -11657,7 +11657,9 @@ static Field convertPartitionFieldToType(const Field & value, const DataTypePtr 
     const WhichDataType which(nested_type);
     if (value.getType() != Field::Types::String || !which.isDateOrDate32OrDateTimeOrDateTime64())
     {
-        Field converted = convertFieldToTypeOrThrow(value, *type);
+        /// A constant of FixedString(N, 'representation') holds bytes: without its type it would be parsed as text again,
+        /// and name another partition.
+        Field converted = convertFieldToTypeOrThrow(value, *type, hasFixedStringWithTextRepresentation(*type) ? value_type.get() : nullptr);
 
         /// A `Decimal`, `DateTime64` or `Time64` value is truncated to the scale of the key, so `.5009` of a
         /// `DateTime64(4)` value would name the `.500` partition of a `DateTime64(3)` key. The fields are checked,

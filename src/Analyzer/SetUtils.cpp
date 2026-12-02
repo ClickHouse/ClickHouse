@@ -9,6 +9,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -607,6 +608,48 @@ std::optional<ColumnsWithTypeAndName> tryBuildFromNativeArray(
     }
 }
 
+/// The type of the values of a literal collection: the nested type of an `Array`, or the first element type of a `Tuple`.
+DataTypePtr getCollectionElementType(const DataTypePtr & rhs_type)
+{
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(rhs_type.get()))
+        return array_type->getNestedType();
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(rhs_type.get()))
+        if (!tuple_type->getElements().empty())
+            return tuple_type->getElements().front();
+    return rhs_type;
+}
+
+/// A `String` compared with a `FixedString(N, 'representation')` is parsed as the text representation, so the members
+/// of the set must keep the bytes of the `FixedString`, and the left side is cast to it on lookup. Otherwise
+/// a member is converted to its canonical text, which does not match the other spellings of the same bytes
+/// (`'ABCD'` and `'abcd'` in Hex). Returns `lhs` if no `String` of it faces such a `FixedString` in `member`.
+DataTypePtr adaptStringToRepresentedFixedString(const DataTypePtr & lhs, const DataTypePtr & member)
+{
+    if (!lhs || !member)
+        return lhs;
+
+    const DataTypePtr lhs_nested = removeLowCardinalityAndNullable(lhs);
+    const DataTypePtr member_nested = removeLowCardinalityAndNullable(member);
+
+    if (WhichDataType(lhs_nested).isString())
+    {
+        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(member_nested.get());
+        if (!fixed_string || !fixed_string->hasCustomTextRepresentation())
+            return lhs;
+        return lhs->isNullable() ? makeNullable(member_nested) : member_nested;
+    }
+
+    const auto * lhs_array = typeid_cast<const DataTypeArray *>(lhs_nested.get());
+    const auto * member_array = typeid_cast<const DataTypeArray *>(member_nested.get());
+    if (lhs_array && member_array)
+    {
+        DataTypePtr adapted = adaptStringToRepresentedFixedString(lhs_array->getNestedType(), member_array->getNestedType());
+        return adapted == lhs_array->getNestedType() ? lhs : std::make_shared<DataTypeArray>(adapted);
+    }
+
+    return lhs;
+}
+
 /// Build set members from a `Tuple` collection column (size-1, holds one tuple): the members are the
 /// tuple's elements (each a size-1 column), with the tuple element types.
 SetMembers membersFromTuple(const ColumnPtr & rhs_column, const DataTypePtr & tuple_type)
@@ -722,6 +765,9 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
         if (const auto * set_element_low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(lhs_element_type.get()))
             lhs_element_type = set_element_low_cardinality_type->getDictionaryType();
     }
+
+    if (lhs_unpacked_types.size() == 1 && !lhs_is_tuple)
+        lhs_unpacked_types[0] = adaptStringToRepresentedFixedString(lhs_unpacked_types[0], getCollectionElementType(rhs_type));
 
     /// If we didn't unpack `Nullable(Tuple(...))`, we still need to remove `LowCardinality` from tuple elements
     /// to match the behavior of the unpacked path.
