@@ -7,16 +7,17 @@ SET max_block_size = 10, max_rows_in_distinct = 25, distinct_overflow_mode = 'th
 SET max_rows_to_read = 1000, read_overflow_mode = 'throw';
 
 SELECT count() FROM (SELECT DISTINCT number FROM system.numbers) SETTINGS max_threads = 1; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
-SELECT count() BETWEEN 25 AND 100 FROM (SELECT DISTINCT number FROM system.numbers) SETTINGS max_threads = 1, distinct_overflow_mode = 'break';
+SELECT count() BETWEEN 25 AND 30 FROM (SELECT DISTINCT number FROM system.numbers) SETTINGS max_threads = 1, distinct_overflow_mode = 'break';
 SELECT count() FROM (SELECT DISTINCT [number] FROM system.numbers) SETTINGS max_threads = 1; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 -- 'break' stops once the limit is reached, like the in-memory path, also under a smaller `LIMIT`.
 SELECT count() FROM (SELECT DISTINCT materialize(toUInt64(7)) FROM system.numbers) SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break';
 SELECT count() FROM (SELECT DISTINCT number FROM system.numbers LIMIT 20) SETTINGS max_threads = 1, distinct_overflow_mode = 'break';
 
--- Parallel partitions add up their counts.
+-- Parallel partitions add up their counts: the shared count throws near 400 distinct rows, while a count per
+-- partition would read about 4 x 400 rows first and hit `max_rows_to_read`.
 SELECT countIf(explain LIKE '%ScatterByPartitionTransform%') > 0, countIf(explain LIKE '%DistinctLimitsCheckingTransform%') > 0
 FROM (EXPLAIN PIPELINE SELECT DISTINCT number FROM system.numbers_mt SETTINGS max_threads = 4);
-SELECT count() FROM (SELECT DISTINCT number FROM system.numbers_mt) SETTINGS max_threads = 4; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT count() FROM (SELECT DISTINCT number FROM system.numbers_mt) SETTINGS max_threads = 4, max_rows_in_distinct = 400; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 -- Reaching the limit exactly is permitted: repeated keys, `-0.` and `0.`, and `NULL`s count once.
 SELECT count() FROM (SELECT DISTINCT number % 25 FROM numbers(1000)) SETTINGS max_threads = 1;
