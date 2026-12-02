@@ -63,7 +63,11 @@ public:
     /// Push the block to every subscriber.
     void push(const Block & block);
 
-    bool hasSubscribers() const { return num_subscribers.load(std::memory_order_relaxed) > 0; }
+    /// A hint that lets an insert skip the mutex when nobody subscribes. It does not lose blocks: an insert that
+    /// happens after `subscribe` returned (in the sense of happens-before, e.g. the client issues it after the
+    /// streaming query has started) sees the new value, because it is stored under the mutex with release semantics.
+    /// An insert concurrent with `subscribe` may or may not be received, as it is not ordered with the subscription.
+    bool hasSubscribers() const { return num_subscribers.load(std::memory_order_acquire) > 0; }
 
 private:
     std::mutex mutex;

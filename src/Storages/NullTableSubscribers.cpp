@@ -87,7 +87,7 @@ NullTableSubscriptionPtr NullTableSubscribers::subscribe(size_t max_queued_block
     /// of a table without inserts would grow the list without a bound.
     std::erase_if(subscriptions, [](const auto & weak) { return weak.expired(); });
     subscriptions.push_back(subscription);
-    num_subscribers.store(subscriptions.size(), std::memory_order_relaxed);
+    num_subscribers.store(subscriptions.size(), std::memory_order_release);
     return subscription;
 }
 
@@ -104,7 +104,7 @@ void NullTableSubscribers::push(const Block & block)
         else
             it = subscriptions.erase(it);
     }
-    num_subscribers.store(subscriptions.size(), std::memory_order_relaxed);
+    num_subscribers.store(subscriptions.size(), std::memory_order_release);
 }
 
 }
