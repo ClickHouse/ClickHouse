@@ -149,6 +149,12 @@ process_library() {
     then
         echo -e "$LIB_NAME\tThird-party notices\t$(to_relative_path "${LIB}/THIRD_PARTY_NOTICES")"
     fi
+
+    # The archive of nvcomp keeps them in `NOTICE` instead, along with the attribution requirements for redistributing them.
+    if [ "${LICENSE_TYPE:-}" == "NVIDIA SDK" ] && [ -f "${LIB}/NOTICE" ]
+    then
+        echo -e "$LIB_NAME\tThird-party notices\t$(to_relative_path "${LIB}/NOTICE")"
+    fi
 }
 
 # Function to process a single Rust crate

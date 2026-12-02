@@ -41,8 +41,11 @@ if (ENABLE_GPU)
     # compile for another one, and machine code only runs on the GPUs of the same major
     # architecture. So the default serves Turing (a Tesla T4) and nothing newer: on an Ampere,
     # Ada or Blackwell GPU every kernel launch fails with "no kernel image is available for
-    # execution on the device". Build for such a GPU with its own architecture, for example
-    # -DCMAKE_CUDA_ARCHITECTURES=120-real for Blackwell, or with a list of them.
+    # execution on the device". Build for such a GPU with its own compute capability, which
+    # differs between GPUs of one generation: for Blackwell it is 10.0 for a B200
+    # (-DCMAKE_CUDA_ARCHITECTURES=100-real) and 12.0 for a GeForce RTX 50 series
+    # (-DCMAKE_CUDA_ARCHITECTURES=120-real). A list of them, such as "100-real;120-real",
+    # serves several.
     if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
         set (CMAKE_CUDA_ARCHITECTURES "75-real" CACHE STRING "CUDA architectures to generate code for")
     endif ()
