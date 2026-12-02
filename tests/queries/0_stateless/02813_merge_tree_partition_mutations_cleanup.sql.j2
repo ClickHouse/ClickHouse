@@ -3,10 +3,10 @@ select '{{ text }} for table {{ table }}';
 
 {% set q = 'system.mutations where database = currentDatabase()' %}
 
--- just a sleep
---  cleanup is not well determined, wait for expected number of rows
-{% for iter in range(1,5) %}
-select if({{expected_num_of_rows}} = 0 OR (select count(1) from {{q}} and table ='{{table}}') <={{expected_num_of_rows}} , sleep(0), sleep({{iter}})) settings function_sleep_max_microseconds_per_block=10e12 format Null;
+-- cleanup is not well determined, wait for expected number of rows
+-- (with finished_mutations_to_keep = 0 all finished entries are removed)
+{% for iter in range(1,8) %}
+select if((select count(1) from {{q}} and table ='{{table}}') <={{expected_num_of_rows}} , sleep(0), sleep({{iter}})) settings function_sleep_max_microseconds_per_block=10e12 format Null;
 {% endfor %}
 
 select  mutation_id from {{q}} and table ='{{table}}' order by mutation_id;
