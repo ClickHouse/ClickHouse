@@ -59,20 +59,15 @@ public:
     /// With `may_move_to_array = false` buckets in the map stay there, as merges in any order would move them back and forth.
     ALWAYS_INLINE Bucket & get(size_t index, size_t limit, bool may_move_to_array = true)
     {
-        /// An index inside the array, or right after it within the reserved capacity, takes no call.
-        if (!map && index >= first)
-        {
-            const size_t slot = index - first;
-            if (slot < slots.size())
-                return addToArray(slot);
-            if (slot == slots.size() && slot < slots.capacity() && slot < 2 * (count + 1))
-            {
-                present.push_back(0);
-                slots.emplace_back();
-                return addToArray(slot);
-            }
-        }
-        return getSlow(index, limit, may_move_to_array);
+        /// Consecutive samples of a series mostly fall into one bucket, which then takes no lookup, also when
+        /// the rows of several series alternate and each sample of a state is added on its own.
+        if (index == last_index)
+            return *last_bucket;
+        Bucket & bucket = getUncached(index, limit, may_move_to_array);
+        /// Only a lookup of another index moves the buckets, and it replaces the cached one.
+        last_index = index;
+        last_bucket = &bucket;
+        return bucket;
     }
 
     [[nodiscard]] const Bucket * find(size_t index) const
@@ -107,6 +102,24 @@ public:
 
 private:
     using Map = TimeSeriesBucketsMap<Bucket>;
+
+    ALWAYS_INLINE Bucket & getUncached(size_t index, size_t limit, bool may_move_to_array)
+    {
+        /// An index inside the array, or right after it within the reserved capacity, takes no call.
+        if (!map && index >= first)
+        {
+            const size_t slot = index - first;
+            if (slot < slots.size())
+                return addToArray(slot);
+            if (slot == slots.size() && slot < slots.capacity() && slot < 2 * (count + 1))
+            {
+                present.push_back(0);
+                slots.emplace_back();
+                return addToArray(slot);
+            }
+        }
+        return getSlow(index, limit, may_move_to_array);
+    }
 
     ALWAYS_INLINE Bucket & addToArray(size_t slot)
     {
@@ -225,6 +238,10 @@ private:
     size_t first = 0;
     size_t count = 0;                         /// The number of added slots.
     UInt8 moves_below = 0;                    /// How many times an index below the array moved the buckets to the map.
+
+    /// The bucket `get` returned last.
+    size_t last_index = std::numeric_limits<size_t>::max();
+    Bucket * last_bucket = nullptr;
 };
 
 }
