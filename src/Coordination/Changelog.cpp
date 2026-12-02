@@ -3802,6 +3802,7 @@ struct ChangelogRecoveryCandidate
     size_t precedence = 0;
     std::optional<ChangelogRecoveryMarker> marker;
     bool has_unknown_marker_version = false;
+    size_t file_size = 0;
 };
 
 /// Rank old/current/latest changelog disks by precedence and list changelog files and move markers on
@@ -3920,14 +3921,20 @@ std::pair<std::map<uint64_t, std::vector<ChangelogRecoveryCandidate>>, std::vect
 ChangelogFileDescriptionPtr selectRecoveryCandidate(
     const LoggerPtr & log, std::vector<ChangelogRecoveryCandidate> & candidates, std::vector<ChangelogFileDescriptionPtr> & duplicates)
 {
-    /// Disk precedence decides. Copies on one disk are ordered by the end index, then by the path, so the choice
-    /// does not depend on the directory order. Limit: if an older version already selected the partial copy and then
-    /// rewrote inside the range, the longer copy can be stale, and nothing in the file names can detect that.
+    /// Disk precedence decides. Copies on one disk are ordered by the file size, then by the end index and the path, so
+    /// the choice does not depend on the directory order. Keeper only appends to an existing changelog file and never
+    /// truncates it, also in `writeAt`: a torn copy is smaller than its source, and a copy that an older version
+    /// appended to is larger. Limit: an older version can rewrite a torn changelog in place at its first index (it
+    /// reopens it with `WriteMode::Rewrite`), and then nothing on disk tells the copies apart.
     const auto selection_key = [](const ChangelogRecoveryCandidate & candidate)
-    { return std::tuple{candidate.precedence, candidate.description->to_log_index, candidate.description->path}; };
+    {
+        return std::tuple{
+            candidate.precedence, candidate.file_size, candidate.description->to_log_index, candidate.description->path};
+    };
 
     for (auto it = candidates.begin(); it != candidates.end();)
     {
+        it->file_size = it->description->disk->getFileSize(it->description->path);
         if (!it->marker)
         {
             ++it;
@@ -3953,7 +3960,7 @@ ChangelogFileDescriptionPtr selectRecoveryCandidate(
                     break; /// handled as a mismatch below
             }
         }
-        else if (it->description->disk->getFileSize(it->description->path) == marker->size
+        else if (it->file_size == marker->size
             && computeKeeperFileDigest(it->description->disk, it->description->path) == *marker)
         {
             LOG_TRACE(
@@ -4748,41 +4755,12 @@ DiskPtr Changelog::getLatestLogDisk() const
 
 void Changelog::removeExistingLogs(ChangelogIter begin, ChangelogIter end, bool remove_recovery_copies)
 {
-    auto disk = getDisk();
-
-    const auto timestamp_folder = (fs::path(changelogs_detached_dir) / getCurrentTimestampFolder()).generic_string();
-
     for (auto itr = begin; itr != end;)
     {
         const uint64_t from_log_index = itr->first;
         auto & changelog_description = itr->second;
 
-        if (!disk->existsDirectory(timestamp_folder))
-        {
-            LOG_WARNING(log, "Moving broken logs to {}", timestamp_folder);
-            disk->createDirectories(timestamp_folder);
-        }
-
-        LOG_WARNING(log, "Removing changelog {}", changelog_description->path);
-        const std::filesystem::path & path = changelog_description->path;
-        const auto new_path = timestamp_folder / path.filename();
-
-        auto changelog_disk = changelog_description->disk;
-        if (changelog_disk == disk)
-        {
-            try
-            {
-                disk->moveFile(path.generic_string(), new_path.generic_string());
-            }
-            catch (const DB::Exception & e)
-            {
-                if (e.code() == DB::ErrorCodes::NOT_IMPLEMENTED)
-                    std::ignore = moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
-            }
-        }
-        else
-            std::ignore = moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
-
+        detachChangelogFile(*changelog_description);
         if (remove_recovery_copies)
             removeRetainedChangelogCopies(from_log_index, *changelog_description);
         itr = existing_changelogs.erase(itr);
@@ -5643,12 +5621,12 @@ void Changelog::retireRetainedChangelogCopy(ChangelogFileDescription & copy, Cha
     if (copy.may_be_absent)
         removeKeeperFileIfExists(copy.disk, copy.path);
     else
-        detachRetainedChangelogCopy(copy);
+        detachChangelogFile(copy);
     if (copy.recovery_marker_path)
         removeKeeperFileIfExists(copy.disk, *copy.recovery_marker_path);
 }
 
-void Changelog::detachRetainedChangelogCopy(ChangelogFileDescription & copy)
+void Changelog::detachChangelogFile(ChangelogFileDescription & copy)
 {
     const auto & disk = copy.disk;
 
@@ -5675,8 +5653,7 @@ void Changelog::detachRetainedChangelogCopy(ChangelogFileDescription & copy)
     for (size_t suffix = 1; disk->existsFile(detached_path); ++suffix)
         detached_path = (detached_folder / fmt::format("{}.{}", file_name, suffix)).generic_string();
 
-    LOG_WARNING(
-        log, "Detaching retained recovery copy {} on disk {} to {} instead of removing it", copy.path, disk->getName(), detached_path);
+    LOG_WARNING(log, "Detaching changelog {} on disk {} to {}", copy.path, disk->getName(), detached_path);
 
     try
     {
@@ -5694,7 +5671,7 @@ void Changelog::detachRetainedChangelogCopy(ChangelogFileDescription & copy)
         if (!move_result)
             throw Exception(
                 ErrorCodes::SYSTEM_ERROR,
-                "Cannot detach retained recovery copy {} on disk {} to {}: the move stopped at stage {}",
+                "Cannot detach changelog {} on disk {} to {}: the move stopped at stage {}",
                 copy.path,
                 disk->getName(),
                 detached_path,
@@ -5741,7 +5718,7 @@ void Changelog::detachRetainedChangelogCopyAt(uint64_t from_log_index, const Dis
         }
 
         /// If this throws, the copy stays registered, and its location is not written to.
-        detachRetainedChangelogCopy(copy);
+        detachChangelogFile(copy);
         if (copy.recovery_marker_path)
             removeKeeperFileIfExists(copy.disk, *copy.recovery_marker_path);
         copy_it = copies.erase(copy_it);

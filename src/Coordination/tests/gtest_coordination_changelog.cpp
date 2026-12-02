@@ -13,6 +13,7 @@
 #include <Common/scope_guard_safe.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/FailPoint.h>
+#include <Common/ErrnoException.h>
 #include <Common/ProfileEvents.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Disks/registerDisks.h>
@@ -53,6 +54,7 @@ namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
+    extern const int SYSTEM_ERROR;
 }
 
 namespace CoordinationSetting
@@ -378,9 +380,9 @@ private:
         }
 
         void next() override { ++position; }
-        bool isValid() const override { return position < entries.size(); }
-        std::string path() const override { return entries[position].second; }
-        std::string name() const override { return entries[position].first; }
+        [[nodiscard]] bool isValid() const override { return position < entries.size(); }
+        [[nodiscard]] std::string path() const override { return entries[position].second; }
+        [[nodiscard]] std::string name() const override { return entries[position].first; }
 
     private:
         std::vector<std::pair<std::string, std::string>> entries;
@@ -1739,6 +1741,79 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate3)
 
     EXPECT_EQ(changelog_reader.size(), 20);
     EXPECT_EQ(changelog_reader.last_entry()->get_term(), 7777);
+}
+
+namespace
+{
+/// Fails the first rename of `changelog_21_40.bin` with an I/O error.
+class ChangelogRenameFailingDisk final : public DB::DiskLocal
+{
+public:
+    using DB::DiskLocal::DiskLocal;
+
+    void moveFile(const String & from_path, const String & to_path) override
+    {
+        if (fs::path(from_path).filename() == "changelog_21_40.bin" && !failed.exchange(true))
+            DB::ErrnoException::throwWithErrno(
+                DB::ErrorCodes::SYSTEM_ERROR, EIO, "Injected failure to rename {} to {}", from_path, to_path);
+        DB::DiskLocal::moveFile(from_path, to_path);
+    }
+
+private:
+    std::atomic<bool> failed{false};
+};
+}
+
+/// Startup retires the changelogs after a broken one, and the writer then writes their indexes again. A changelog
+/// that stayed at its path would bring back its stale entries in the middle of the log on the next restart.
+TEST_P(CoordinationTestWithCompression, ChangelogTestFailedDetachAfterBrokenTruncate)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const DB::LogFileSettings log_file_settings{.force_sync = true, .compress_logs = false, .rotate_interval = 20};
+
+    {
+        DB::KeeperLogStore changelog(log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        for (size_t i = 0; i < 35; ++i)
+        {
+            auto entry = getLogEntry(std::to_string(i) + "_hello_world", 1);
+            changelog.append(entry);
+        }
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+    }
+
+    DB::WriteBufferFromFile plain_buf("./logs/changelog_1_20.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
+    plain_buf.truncate(plain_buf.size() - 30);
+    plain_buf.finalize();
+
+    this->keeper_context->setLogDisk(std::make_shared<ChangelogRenameFailingDisk>("LogDisk", "./logs"));
+    {
+        DB::KeeperLogStore changelog(log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        EXPECT_THROW(changelog.init(0, 0), DB::ErrnoException);
+    }
+    EXPECT_TRUE(fs::exists("./logs/changelog_21_40.bin"));
+
+    {
+        DB::KeeperLogStore changelog(log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        EXPECT_EQ(changelog.size(), 19);
+        assertBrokenFileRemoved("./logs", "changelog_21_40.bin");
+        for (size_t i = 20; i <= 45; ++i)
+        {
+            auto entry = getLogEntry(std::to_string(i) + "_rewritten", 2);
+            changelog.append(entry);
+        }
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+    }
+
+    DB::KeeperLogStore changelog_reader(log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog_reader.init(0, 0);
+    EXPECT_EQ(changelog_reader.size(), 45);
+    for (uint64_t index = 20; index <= 45; ++index)
+        EXPECT_EQ(changelog_reader.entry_at(index)->get_term(), 2) << "index " << index;
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestMixedLogTypes)
@@ -7520,4 +7595,16 @@ TEST(KeeperContextDisks, RejectsTwoDisksOnOneDirectory)
     }
 
     EXPECT_NO_THROW(initialize(root.path, root.path + "/old_logs/"));
+
+    /// Without `storage_path`, the state file directory is the parent of `snapshot_storage_path`, which is the
+    /// snapshot directory itself because of the trailing slash. No scan reads the state files, so this is fine.
+    fs::create_directories(fs::path(root.path) / "snapshots");
+    EXPECT_NO_THROW({
+        Poco::AutoPtr<Poco::Util::MapConfiguration> config(new Poco::Util::MapConfiguration);
+        config->setString("keeper_server.log_storage_path", root.path + "/logs/");
+        config->setString("keeper_server.snapshot_storage_path", root.path + "/snapshots/");
+        DB::PlacementInfo::PlacementInfo::instance().initialize(*config);
+        DB::KeeperContext keeper_context(true, std::make_shared<DB::CoordinationSettings>());
+        keeper_context.initialize(*config, nullptr);
+    });
 }

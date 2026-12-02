@@ -227,9 +227,11 @@ void KeeperContext::initializeDisks(const Poco::Util::AbstractConfiguration & co
 
     /// Keeper knows a disk only by its object, so two disk objects on one directory are two disks for it, but
     /// one set of files: startup would find every changelog and snapshot twice and retire one of them, which
-    /// is the file in use. The same disk used for several roles is one object and is fine.
+    /// is the file in use. The same disk used for several roles is one object and is fine. The state file disk is
+    /// not checked: no scan reads its fixed-name files, and it is the snapshot directory itself when
+    /// `snapshot_storage_path` ends with `/`.
     std::vector<DiskPtr> disks = getOldLogDisks();
-    disks.insert(disks.end(), {getLogDisk(), getLatestLogDisk(), getSnapshotDisk(), getLatestSnapshotDisk(), getStateFileDisk()});
+    disks.insert(disks.end(), {getLogDisk(), getLatestLogDisk(), getSnapshotDisk(), getLatestSnapshotDisk()});
     const auto old_snapshot_disks = getOldSnapshotDisks();
     disks.insert(disks.end(), old_snapshot_disks.begin(), old_snapshot_disks.end());
 

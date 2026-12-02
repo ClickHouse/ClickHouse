@@ -730,6 +730,8 @@ private:
 
     using ChangelogIter = decltype(existing_changelogs)::iterator;
 
+    /// Detaches the changelogs in [begin, end) and forgets them. Throws if one cannot be detached: a
+    /// changelog that stays at its path while forgotten is found again on restart.
     void removeExistingLogs(ChangelogIter begin, ChangelogIter end, bool remove_recovery_copies);
 
     /// Remove all changelogs from disk with start_index bigger than remove_after_log_start_index
@@ -795,19 +797,20 @@ private:
     /// rewrites the registered changelog of the range, and before the write thread appends to it. A rewritten changelog can be renamed by a later
     /// rotation, and a stale copy under the old name would compete with it on restart.
     /// The leftover source of a move is removed. A copy that startup inventoried is detached instead,
-    /// see `detachRetainedChangelogCopy`.
+    /// see `detachChangelogFile`.
     void removeRetainedChangelogCopies(uint64_t from_log_index, ChangelogFileDescription & registered);
     /// Retires one recovery copy of the range of `registered`, whoever retires it (synchronously or in
     /// the background removal of a superseded or compacted range). The copy is skipped if it is the
     /// registered file itself. A file that Keeper wrote for the range, a leftover move source, is removed.
     /// A copy that startup inventoried is detached.
     void retireRetainedChangelogCopy(ChangelogFileDescription & copy, ChangelogFileDescription & registered);
-    /// Moves a recovery copy that startup inventoried into the detached directory of its disk, where
-    /// restart does not look for changelogs. Its contents were never compared with the selected
-    /// changelog, so it can hold entries that the selected one lacks, and is kept for manual recovery.
-    /// If the rename succeeds but its synchronization fails, the copy remembers it, and the next call
-    /// only retries the synchronization.
-    void detachRetainedChangelogCopy(ChangelogFileDescription & copy);
+    /// Moves a changelog file into the detached directory of its disk, where restart does not look for
+    /// changelogs: a changelog that startup cleanup retires, or a recovery copy that startup inventoried.
+    /// The contents of such a copy were never compared with the selected changelog, so it can hold
+    /// entries that the selected one lacks, and is kept for manual recovery. Throws if the file stays
+    /// at its path. If the rename succeeds but its synchronization fails, the description remembers it,
+    /// and the next call only retries the synchronization.
+    void detachChangelogFile(ChangelogFileDescription & copy);
     /// Makes the rename of a detached recovery copy durable and forgets that it was pending.
     static void synchronizeDetachedChangelogCopy(ChangelogFileDescription & copy);
     /// Detaches the recovery copy of the range that startup retained at `path` on `disk`, if any, and
