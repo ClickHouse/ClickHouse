@@ -169,11 +169,13 @@ std::optional<Response> runRequest(const AIRequestPolicy & policy, AIQuotaTracke
 
             if (attempt < policy.max_retries && isRetriableProviderError(std::current_exception()))
             {
-                ProfileEvents::increment(ProfileEvents::AIAPICallsRetried);
                 static const LoggerPtr log = getLogger("AIRequestExecutor");
                 LOG_WARNING(LogFrequencyLimiter(log, 10), "Retrying AI provider request (attempt {}/{}) after: {}",
                     attempt + 1, policy.max_retries, getCurrentExceptionMessage(false));
+
+                ProfileEvents::increment(ProfileEvents::AIAPICallsRetried);
                 ProfileEventTimeIncrement<Microseconds> backoff_time(ProfileEvents::AIRetryBackoffMicroseconds);
+
                 /// Exponential backoff. `makeRequestPolicy` bounds both settings, so the longest sleep is 160 seconds.
                 /// Sleep in short steps, so the retry of a cancelled query does not hold the worker.
                 using Clock = std::chrono::steady_clock;
