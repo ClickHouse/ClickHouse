@@ -204,8 +204,8 @@ void MergeTreePartMinMaxIndex::load(const IMergeTreeDataPart & part)
 void MergeTreePartMinMaxIndex::writeRange(const Range & range, const IDataType & type, WriteBuffer & out)
 {
     auto serialization = type.getDefaultSerialization();
-    serialization->serializeBinary(range.left, out, {});
-    serialization->serializeBinary(range.right, out, {});
+    serialization->serializeBinary(range.left, out, getDefaultFormatSettings());
+    serialization->serializeBinary(range.right, out, getDefaultFormatSettings());
 }
 
 Range MergeTreePartMinMaxIndex::readRange(const IDataType & type, ReadBuffer & in)
@@ -214,7 +214,7 @@ Range MergeTreePartMinMaxIndex::readRange(const IDataType & type, ReadBuffer & i
     auto read_bound = [&]
     {
         Field bound;
-        serialization->deserializeBinary(bound, in, {});
+        serialization->deserializeBinary(bound, in, getDefaultFormatSettings());
         normalizeBoolFields(bound);
         // NULL_LAST
         if (bound.isNull())

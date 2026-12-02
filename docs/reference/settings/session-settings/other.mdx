@@ -1362,6 +1362,14 @@ a   Tuple(
 
 Priority of the query. 1 - the highest, higher value - lower priority; 0 - do not use priorities.
 
+## pulsar_max_wait_ms {#pulsar_max_wait_ms}
+
+<SettingsInfoBlock type="Milliseconds" default_value="5000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "5000"},{"label": "New setting for the Pulsar storage engine: the wait time for reading from Pulsar before retry."}]}]}/>
+
+The wait time for reading from Pulsar before retry.
+
 ## push_external_roles_in_interserver_queries {#push_external_roles_in_interserver_queries}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
