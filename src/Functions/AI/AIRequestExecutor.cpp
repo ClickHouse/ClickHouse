@@ -170,7 +170,6 @@ std::optional<Response> runRequest(const AIRequestPolicy & policy, AIQuotaTracke
             if (attempt < policy.max_retries && isRetriableProviderError(std::current_exception()))
             {
                 ProfileEvents::increment(ProfileEvents::AIAPICallsRetried);
-                /// The limit is per format string, so a burst of retries logs one sample per interval.
                 static const LoggerPtr log = getLogger("AIRequestExecutor");
                 LOG_WARNING(LogFrequencyLimiter(log, 10), "Retrying AI provider request (attempt {}/{}) after: {}",
                     attempt + 1, policy.max_retries, getCurrentExceptionMessage(false));
