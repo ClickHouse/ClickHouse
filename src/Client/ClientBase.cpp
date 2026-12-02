@@ -4958,6 +4958,10 @@ bool ClientBase::processAIChat(const String & text_)
     /// conversation, and it must work in exactly such a session too.
     const bool is_local_command = text.empty() || text == "clear" || text == "reset";
 
+    /// After Ctrl+B the connection belongs to the background job, so connect again like a query does.
+    if (!connection)
+        connect();
+
     /// A turn of the agent is bound to the session it starts on (see `ai_turn_session_generation`),
     /// so a reconnect that is already due is made before the turn rather than in the middle of it,
     /// where it would end the turn: the client connects again when the connection was closed (e.g.
