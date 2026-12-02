@@ -1,0 +1,12 @@
+SYSTEM query
+amber node: a different node is not over-matched
+SYSTEM query
+amber allocate: a different cluster is not over-matched
+SYSTEM query
+SYSTEM query
+SYSTEM query
+SYSTEM query
+amber create: a different volume, cluster, shard count or segment count is not over-matched
+SYSTEM query
+SYSTEM query
+amber drop: a different volume or cluster is not over-matched

@@ -143,7 +143,12 @@ void ASTCreateMaskingPolicyQuery::updateTreeHashImpl(SipHash & hash_state, bool 
     if (emits_roles)
         roles->updateTreeHash(hash_state, ignore_aliases);
 
-    hash_state.update(priority);
+    /// `priority` is an `std::optional`: fold its presence and value, not its raw bytes (the
+    /// storage of an empty optional is unspecified, and an omitted `PRIORITY` clause must differ
+    /// from an explicit `PRIORITY 0`).
+    hash_state.update(priority.has_value());
+    if (priority)
+        hash_state.update(*priority);
 }
 
 

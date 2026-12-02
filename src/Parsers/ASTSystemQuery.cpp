@@ -171,6 +171,17 @@ void ASTSystemQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliase
     if (fake_time_for_view)
         fold(*fake_time_for_view);
 
+    /// Targets of the Amber node and volume commands (SYSTEM DROP AMBER NODE, ... AMBER VOLUME).
+    fold(static_cast<bool>(amber_params));
+    if (amber_params)
+    {
+        fold(amber_params->node_name);
+        fold(amber_params->cluster_id);
+        fold(amber_params->volume_id);
+        fold(amber_params->shard_count);
+        fold(amber_params->segment_count);
+    }
+
     /// The `ON CLUSTER` name (inherited from `ASTQueryWithOnCluster`) is a plain member too.
     fold(cluster);
 }
