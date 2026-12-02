@@ -33,8 +33,8 @@ public:
 
     ValueConverter(ValueConverter &&) noexcept;
 
-    const ColumnDefinition & getDefinition() const { return definition; }
-    const DataTypePtr & getType() const { return type; }
+    [[nodiscard]] const ColumnDefinition & getDefinition() const { return definition; }
+    [[nodiscard]] const DataTypePtr & getType() const { return type; }
 
     void insertNull(IColumn & column) const;
     void insertFromText(IColumn & column, std::string_view text);
@@ -52,7 +52,7 @@ public:
     void setJSONWholeDoublesWithFraction(bool value) { json_whole_doubles_with_fraction = value; }
 
     /// The expression which returns the value of the column in a query without a loss of precision.
-    String getSelectExpression() const;
+    [[nodiscard]] String getSelectExpression() const;
 
 private:
     void insertString(IColumn & column, std::string_view value, bool convert_charset);
@@ -85,7 +85,7 @@ public:
         bool json_whole_doubles_with_fraction);
 
     /// Whether the table map event describes the columns in the same way as the one which this decoder was created from.
-    bool matches(const TableMapEvent & other) const;
+    [[nodiscard]] bool matches(const TableMapEvent & other) const;
 
     /// Reads one image of a row and appends its values to the first columns, which correspond to the columns of the table.
     /// All the columns of the table must be in the image. The image of a deleted row is an exception: only the columns
@@ -100,7 +100,7 @@ public:
     /// string if these columns have the same values in them.
     void skipRow(PayloadReader & in, const VectorWithMemoryTracking<bool> & columns_present, const VectorWithMemoryTracking<size_t> & positions, String & identity) const;
 
-    size_t getColumnCount() const { return converters.size(); }
+    [[nodiscard]] size_t getColumnCount() const { return converters.size(); }
 
 private:
     VectorWithMemoryTracking<ColumnType> column_types;

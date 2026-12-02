@@ -30,9 +30,9 @@ public:
     PayloadReader() = default;
     explicit PayloadReader(std::string_view data) : pos(data.data()), end(data.data() + data.size()) {}
 
-    size_t available() const { return end - pos; }
-    bool eof() const { return pos == end; }
-    const char * position() const { return pos; }
+    [[nodiscard]] size_t available() const { return end - pos; }
+    [[nodiscard]] bool eof() const { return pos == end; }
+    [[nodiscard]] const char * position() const { return pos; }
 
     void skip(size_t size)
     {
@@ -55,7 +55,7 @@ public:
         return res;
     }
 
-    std::string_view peekRest() const { return {pos, static_cast<size_t>(end - pos)}; }
+    [[nodiscard]] std::string_view peekRest() const { return {pos, static_cast<size_t>(end - pos)}; }
 
     UInt8 readUInt8()
     {

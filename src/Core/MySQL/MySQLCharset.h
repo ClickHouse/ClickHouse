@@ -33,7 +33,7 @@ public:
     /// Appends the string to `to`. The bytes which are not valid in the character set are replaced.
     void convert(std::string_view from, String & to);
 
-    const String & getCharset() const { return charset; }
+    [[nodiscard]] const String & getCharset() const { return charset; }
 
 private:
     enum class Method : UInt8

@@ -65,7 +65,7 @@ struct Fragment
             throwInvalid("an offset is out of bounds");
     }
 
-    UInt64 readUInt(size_t offset, size_t size) const
+    [[nodiscard]] UInt64 readUInt(size_t offset, size_t size) const
     {
         check(offset, size);
         UInt64 res = 0;
@@ -74,13 +74,13 @@ struct Fragment
         return res;
     }
 
-    std::string_view readBytes(size_t offset, size_t size) const
+    [[nodiscard]] std::string_view readBytes(size_t offset, size_t size) const
     {
         check(offset, size);
         return data.substr(offset, size);
     }
 
-    Fragment sub(size_t offset) const
+    [[nodiscard]] Fragment sub(size_t offset) const
     {
         check(offset, 0);
         return Fragment{data.substr(offset)};
@@ -283,7 +283,7 @@ void writeScalar(JSONType type, Fragment fragment, WriteBuffer & out, bool whole
         case JSONType::Double:
         {
             const UInt64 bits = fragment.readUInt(0, 8);
-            Float64 value;
+            Float64 value = 0;
             memcpy(&value, &bits, sizeof(value));
 
             /// The text of the number tells that it is not an integer, if the server writes it so.

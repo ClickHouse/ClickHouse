@@ -63,13 +63,13 @@ struct ColumnDataType
 
     bool operator==(const ColumnDataType &) const = default;
 
-    bool isCharacter() const
+    [[nodiscard]] bool isCharacter() const
     {
         return kind == Kind::Char || kind == Kind::VarChar || kind == Kind::Text || kind == Kind::Enum || kind == Kind::Set;
     }
 
     /// In the form which `parseColumnDataType` reads back.
-    String toString() const;
+    [[nodiscard]] String toString() const;
 };
 
 struct ColumnDefinition
@@ -108,11 +108,11 @@ struct TableSchema
     bool operator==(const TableSchema &) const = default;
 
     /// The names of the columns of MySQL are case insensitive.
-    const ColumnDefinition * tryGetColumn(std::string_view name) const;
-    std::optional<size_t> tryGetColumnPosition(std::string_view name) const;
-    bool isKeyColumn(std::string_view name) const;
+    [[nodiscard]] const ColumnDefinition * tryGetColumn(std::string_view name) const;
+    [[nodiscard]] std::optional<size_t> tryGetColumnPosition(std::string_view name) const;
+    [[nodiscard]] bool isKeyColumn(std::string_view name) const;
 
-    String toJSON() const;
+    [[nodiscard]] String toJSON() const;
     static TableSchema fromJSON(const String & json);
 };
 

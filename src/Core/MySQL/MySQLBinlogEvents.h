@@ -105,7 +105,7 @@ struct EventHeader
     UInt16 flags = 0;
 
     /// The event was generated for this connection and is not in the binary log file (`LOG_EVENT_ARTIFICIAL_F`).
-    bool isArtificial() const { return flags & 0x20; }
+    [[nodiscard]] bool isArtificial() const { return flags & 0x20; }
 };
 
 struct FormatDescriptionEvent
@@ -318,18 +318,18 @@ public:
 private:
     Event parseImpl(std::string_view data, bool has_checksum);
 
-    size_t getPostHeaderLength(UInt8 type) const;
+    [[nodiscard]] size_t getPostHeaderLength(UInt8 type) const;
 
     FormatDescriptionEvent parseFormatDescription(std::string_view event_data);
-    RotateEvent parseRotate(std::string_view body) const;
-    QueryEvent parseQuery(std::string_view body, bool compressed) const;
-    GTIDEvent parseGTID(std::string_view body, bool anonymous) const;
-    GTIDEvent parseGTIDTagged(std::string_view body) const;
-    GTIDEvent parseMariaDBGTID(std::string_view body) const;
-    TableMapEvent parseTableMap(std::string_view body) const;
-    RowsEvent parseRows(std::string_view body, UInt8 type) const;
-    XAPrepareEvent parseXAPrepare(std::string_view body) const;
-    TransactionPayloadEvent parseTransactionPayload(std::string_view body) const;
+    [[nodiscard]] RotateEvent parseRotate(std::string_view body) const;
+    [[nodiscard]] QueryEvent parseQuery(std::string_view body, bool compressed) const;
+    [[nodiscard]] GTIDEvent parseGTID(std::string_view body, bool anonymous) const;
+    [[nodiscard]] GTIDEvent parseGTIDTagged(std::string_view body) const;
+    [[nodiscard]] GTIDEvent parseMariaDBGTID(std::string_view body) const;
+    [[nodiscard]] TableMapEvent parseTableMap(std::string_view body) const;
+    [[nodiscard]] RowsEvent parseRows(std::string_view body, UInt8 type) const;
+    [[nodiscard]] XAPrepareEvent parseXAPrepare(std::string_view body) const;
+    [[nodiscard]] TransactionPayloadEvent parseTransactionPayload(std::string_view body) const;
 
     ChecksumAlgorithm checksum_algorithm = ChecksumAlgorithm::None;
     VectorWithMemoryTracking<UInt8> post_header_lengths;

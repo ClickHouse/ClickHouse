@@ -25,7 +25,7 @@ struct Position
 
     bool operator==(const Position &) const = default;
 
-    String toString(bool use_gtid) const;
+    [[nodiscard]] String toString(bool use_gtid) const;
 };
 
 /// Compares two positions in the files of the binary log of one server: the files are numbered.
@@ -89,7 +89,7 @@ struct ReplicationState
 
     MapWithMemoryTracking<String, TableState> tables;
 
-    String toJSON() const;
+    [[nodiscard]] String toJSON() const;
     static ReplicationState fromJSON(const String & json);
 };
 

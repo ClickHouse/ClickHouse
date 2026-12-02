@@ -157,7 +157,7 @@ private:
         /// Some rows of that transaction are written to the table already.
         bool transaction_is_partially_written = false;
 
-        size_t rows() const { return columns.empty() ? 0 : columns.front()->size(); }
+        [[nodiscard]] size_t rows() const { return columns.empty() ? 0 : columns.front()->size(); }
     };
 
     /// The rows of an XA transaction which is prepared and is neither committed nor rolled back yet.

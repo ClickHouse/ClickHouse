@@ -44,7 +44,7 @@ TEST(MySQLGTIDSet, ParseAndFormat)
     EXPECT_FALSE(tagged.contains(makeGTID(uuid1, 7)));
 
     EXPECT_THROW(GTIDSet::parse("not a set"), Exception);
-    EXPECT_THROW(GTIDSet::parse(String(uuid1)), Exception);
+    EXPECT_THROW(GTIDSet::parse(uuid1), Exception);
     EXPECT_THROW(GTIDSet::parse(String(uuid1) + ":0"), Exception);
     EXPECT_THROW(GTIDSet::parse(String(uuid1) + ":1-x"), Exception);
 }

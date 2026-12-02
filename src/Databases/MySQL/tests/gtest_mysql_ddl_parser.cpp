@@ -188,7 +188,7 @@ TEST(MySQLDDLParser, CreateTable)
         EXPECT_EQ(statement.columns.at(2).name, "a`b");
     }
     {
-        const auto statement = parseStatement("CREATE TABLE \"t\" (\"a\" INT PRIMARY KEY, b VARCHAR(10) DEFAULT 'x\\'y')", sql_mode_ansi_quotes);
+        const auto statement = parseStatement(R"(CREATE TABLE "t" ("a" INT PRIMARY KEY, b VARCHAR(10) DEFAULT 'x\'y'))", sql_mode_ansi_quotes);
         EXPECT_EQ(statement.table.table, "t");
         EXPECT_EQ(statement.columns.at(0).name, "a");
     }

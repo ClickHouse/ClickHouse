@@ -21,7 +21,7 @@ struct GTIDSource
 
     auto operator<=>(const GTIDSource &) const = default;
 
-    String toString() const;
+    [[nodiscard]] String toString() const;
 };
 
 /// Global transaction identifier of MySQL.
@@ -32,7 +32,7 @@ struct GTID
 
     bool operator==(const GTID &) const = default;
 
-    String toString() const;
+    [[nodiscard]] String toString() const;
 };
 
 /** A set of global transaction identifiers of MySQL, such as the value of `@@global.gtid_executed`:
@@ -59,17 +59,17 @@ public:
     /// Parses the textual form: `uuid:1-5:7,uuid:tag:1-3`. Whitespace around the separators is allowed
     /// (MySQL puts a line feed after every comma). Throws an exception if the text is not a set.
     static GTIDSet parse(std::string_view text);
-    String toString() const;
+    [[nodiscard]] String toString() const;
 
     /// The binary form which is used in the `COM_BINLOG_DUMP_GTID` command and in the `PREVIOUS_GTIDS` event.
-    String encode() const;
+    [[nodiscard]] String encode() const;
     static GTIDSet decode(std::string_view data);
 
-    bool empty() const { return intervals_by_source.empty(); }
+    [[nodiscard]] bool empty() const { return intervals_by_source.empty(); }
 
-    bool contains(const GTID & gtid) const;
+    [[nodiscard]] bool contains(const GTID & gtid) const;
     /// Whether `other` is a subset of this set.
-    bool contains(const GTIDSet & other) const;
+    [[nodiscard]] bool contains(const GTIDSet & other) const;
 
     void add(const GTID & gtid);
     void addInterval(const GTIDSource & source, UInt64 begin, UInt64 end);
@@ -79,9 +79,9 @@ public:
     void subtract(const GTIDSet & other);
 
     /// The number of transactions in the set.
-    UInt64 size() const;
+    [[nodiscard]] UInt64 size() const;
 
-    const MapWithMemoryTracking<GTIDSource, Intervals> & getIntervals() const { return intervals_by_source; }
+    [[nodiscard]] const MapWithMemoryTracking<GTIDSource, Intervals> & getIntervals() const { return intervals_by_source; }
 
     bool operator==(const GTIDSet &) const = default;
 

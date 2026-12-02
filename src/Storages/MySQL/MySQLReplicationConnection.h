@@ -85,7 +85,7 @@ public:
     explicit Connection(const ConnectionParameters & parameters_, UInt64 read_write_timeout = 0);
     ~Connection();
 
-    const ConnectionParameters & getParameters() const { return parameters; }
+    [[nodiscard]] const ConnectionParameters & getParameters() const { return parameters; }
 
     void execute(const String & query);
     Rows query(const String & query);

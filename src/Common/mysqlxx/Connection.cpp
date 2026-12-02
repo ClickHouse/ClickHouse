@@ -325,7 +325,7 @@ std::string_view Connection::readPacket()
 
     ScopedCancellationAwareIoWait io_wait_guard(driver.get(), is_interruptible);
 
-    const unsigned long length = ma_net_safe_read(driver.get());
+    const size_t length = ma_net_safe_read(driver.get());
     if (length == packet_error)
     {
         const unsigned error_number = mysql_errno(driver.get());

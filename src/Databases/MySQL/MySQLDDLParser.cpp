@@ -274,9 +274,9 @@ class TokenStream
 public:
     explicit TokenStream(VectorWithMemoryTracking<Token> tokens_) : tokens(std::move(tokens_)) {}
 
-    bool eof() const { return pos >= tokens.size(); }
+    [[nodiscard]] bool eof() const { return pos >= tokens.size(); }
 
-    const Token & peek(size_t offset = 0) const
+    [[nodiscard]] const Token & peek(size_t offset = 0) const
     {
         static const Token end_token;
         return pos + offset < tokens.size() ? tokens[pos + offset] : end_token;
@@ -290,13 +290,13 @@ public:
         return res;
     }
 
-    bool isWord(std::string_view keyword, size_t offset = 0) const
+    [[nodiscard]] bool isWord(std::string_view keyword, size_t offset = 0) const
     {
         const Token & token = peek(offset);
         return token.type == Token::Type::Word && equalsCaseInsensitive(token.value, keyword);
     }
 
-    bool isSymbol(char symbol, size_t offset = 0) const
+    [[nodiscard]] bool isSymbol(char symbol, size_t offset = 0) const
     {
         const Token & token = peek(offset);
         return token.type == Token::Type::Symbol && token.value[0] == symbol;
@@ -392,7 +392,7 @@ public:
         }
     }
 
-    String describeCurrent() const
+    [[nodiscard]] String describeCurrent() const
     {
         const Token & token = peek();
         if (token.type == Token::Type::End)

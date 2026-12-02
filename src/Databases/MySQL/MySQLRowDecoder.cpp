@@ -147,7 +147,7 @@ void insertVector(IColumn & column, std::string_view bytes)
         UInt32 bits = 0;
         for (size_t j = 0; j < sizeof(Float32); ++j)
             bits |= static_cast<UInt32>(static_cast<UInt8>(bytes[i * sizeof(Float32) + j])) << (8 * j);
-        Float32 value;
+        Float32 value = 0;
         memcpy(&value, &bits, sizeof(value));
         data.push_back(value);
     }
@@ -394,7 +394,7 @@ void ValueConverter::setBinlogCharset(const String & charset)
 
 String ValueConverter::getSelectExpression() const
 {
-    const String name = backQuoteMySQL(definition.name);
+    String name = backQuoteMySQL(definition.name);
 
     /// A floating point number is shown by MySQL with a limited number of digits, unless it is a result
     /// of an expression of the double precision.
@@ -719,7 +719,7 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
         case Kind::Float:
         {
             const UInt32 bits = in.readUInt32();
-            Float32 value;
+            Float32 value = 0;
             memcpy(&value, &bits, sizeof(value));
             assert_cast<ColumnFloat32 &>(*nested).insertValue(value);
             return;
@@ -727,7 +727,7 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
         case Kind::Double:
         {
             const UInt64 bits = in.readUInt64();
-            Float64 value;
+            Float64 value = 0;
             memcpy(&value, &bits, sizeof(value));
             assert_cast<ColumnFloat64 &>(*nested).insertValue(value);
             return;
