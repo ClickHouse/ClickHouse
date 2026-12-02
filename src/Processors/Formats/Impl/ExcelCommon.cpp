@@ -761,9 +761,34 @@ bool parseISO8601Cell(std::string_view text, bool date1904, Cell & cell)
         throw malformed();
 
     if (pos < text.size() && (text[pos] == 'Z' || text[pos] == '+' || text[pos] == '-') && has_time)
+    {
+        /// The time zone designator must be well-formed: `Z`, `+hh`, `+hhmm` or `+hh:mm` (or the same with `-`).
+        if (text[pos] == 'Z')
+        {
+            ++pos;
+        }
+        else
+        {
+            ++pos;
+            UInt32 offset_hours = 0;
+            UInt32 offset_minutes = 0;
+            if (!readDigits(text, pos, 2, offset_hours))
+                throw malformed();
+            if (pos < text.size())
+            {
+                skip_char(':');
+                if (!readDigits(text, pos, 2, offset_minutes))
+                    throw malformed();
+            }
+            if (offset_hours > 23 || offset_minutes > 59)
+                throw malformed();
+        }
+        if (pos != text.size())
+            throw malformed();
         /// Excel dates do not have a time zone, and there is no way to convert a time in UTC or with an offset to a local
         /// time without knowing the time zone of the reader. Keep such values as strings, so the time zone is not lost.
         return false;
+    }
     if (pos < text.size() && text[pos] == 'Z')
         ++pos;
     if (pos != text.size())

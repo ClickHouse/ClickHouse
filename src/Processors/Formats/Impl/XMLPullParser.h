@@ -78,6 +78,9 @@ private:
     size_t num_attributes = 0;
     String text_data;
 
+    /// Qualified names of the currently open elements; only the first `current_depth` are valid.
+    VectorWithMemoryTracking<String> open_elements;
+
     bool pending_end_element = false;
     size_t current_depth = 0;
 };

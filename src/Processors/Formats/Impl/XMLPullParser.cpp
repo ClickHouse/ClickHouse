@@ -311,11 +311,15 @@ XMLPullParser::Event XMLPullParser::next()
         {
             ++in.position();
             readName(element_name);
-            element_name = localName(element_name);
             skipWhitespace();
             expectChar('>');
             if (current_depth == 0)
                 throwUnexpected(fmt::format("unexpected closing tag '{}'", element_name));
+            /// The closing tag must match the element that is currently open, otherwise the boundaries
+            /// of the elements would be silently misinterpreted.
+            if (element_name != open_elements[current_depth - 1])
+                throwUnexpected(fmt::format("closing tag '{}' does not match the opening tag '{}'", element_name, open_elements[current_depth - 1]));
+            element_name = localName(element_name);
             --current_depth;
             return Event::EndElement;
         }
@@ -346,6 +350,11 @@ XMLPullParser::Event XMLPullParser::next()
         }
 
         readName(element_name);
+        /// Remember the qualified name of the element to check its closing tag.
+        /// The strings are reused between elements to avoid allocations.
+        if (current_depth == open_elements.size())
+            open_elements.emplace_back();
+        open_elements[current_depth] = element_name;
         element_name = localName(element_name);
         num_attributes = 0;
         while (true)
