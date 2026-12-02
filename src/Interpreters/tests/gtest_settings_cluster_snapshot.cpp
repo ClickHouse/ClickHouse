@@ -23,7 +23,7 @@ void rebuildClustersWithConcurrentProfile()
             << "<shard><replica><host>127.0.0.1</host><port>" << port
             << "</port></replica></shard></snapshot></remote_servers></clickhouse>";
         std::istringstream input(xml.str());
-        return ConfigurationPtr(new Poco::Util::XMLConfiguration(input));
+        return Context::ConfigurationPtr(new Poco::Util::XMLConfiguration(input));
     };
     auto first = make_config(9001);
     auto second = make_config(9002);
@@ -31,7 +31,7 @@ void rebuildClustersWithConcurrentProfile()
 
     SettingsProfilesInfo profile(context->getAccessControl());
     profile.settings.emplace_back("log_comment", String("cluster snapshot regression"));
-    std::barrier start(2);
+    std::barrier<> start(2);
     std::jthread writer([&](std::stop_token stop)
     {
         start.arrive_and_wait();
