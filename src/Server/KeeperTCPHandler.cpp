@@ -1,4 +1,5 @@
 #include <Server/KeeperTCPHandler.h>
+#include <Common/ErrnoException.h>
 #include <Common/saturatedWaitDuration.h>
 
 #if USE_NURAFT
@@ -11,6 +12,7 @@
 #    include <IO/ReadBufferFromPocoSocket.h>
 #    include <IO/WriteBufferFromPocoSocket.h>
 #    include <IO/LimitReadBuffer.h>
+#    include <base/defines.h>
 #    include <Common/Hex.h>
 #    include <Poco/Util/AbstractConfiguration.h>
 #    include <Common/PipeFDs.h>

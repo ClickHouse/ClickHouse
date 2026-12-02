@@ -19,6 +19,7 @@
 #if defined(__aarch64__) && defined(__clang__) && (defined(__linux__) || defined(__FreeBSD__))
     #define FIND_SYMBOLS_USE_SVE2 1
     #include <arm_sve.h>
+    #include <array>
 #else
     #define FIND_SYMBOLS_USE_SVE2 0
 #endif

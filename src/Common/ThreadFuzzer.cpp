@@ -20,6 +20,7 @@
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/thread_local_rng.h>
+#include "config.h" // USE_JEMALLOC
 
 
 /// We will also wrap some thread synchronization functions to inject sleep/migration before or after.

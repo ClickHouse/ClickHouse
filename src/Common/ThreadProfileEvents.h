@@ -18,6 +18,7 @@ struct taskstats {};
 #endif
 
 #if defined(OS_DARWIN)
+#include <pthread.h>
 #include <mach/mach.h>
 #include <mach/thread_act.h>
 #endif

@@ -8,6 +8,7 @@
 
 #include "config.h"
 #include "config_tools.h"
+#include <Common/EnvironmentChecks.h>
 
 #include <Common/Exception.h>
 

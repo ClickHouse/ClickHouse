@@ -14,6 +14,7 @@
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
 #include <IO/ReadBufferFromString.h>
+#include <IO/WriteBufferFromVector.h>
 #include <IO/WriteHelpers.h>
 #include <IO/VarInt.h>
 #include <Disks/DiskLocal.h>

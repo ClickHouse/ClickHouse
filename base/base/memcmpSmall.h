@@ -8,6 +8,10 @@
 #include <base/MemorySanitizer.h>
 #include <base/unaligned.h>
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#    include <base/simd.h>
+#endif
+
 namespace detail
 {
 

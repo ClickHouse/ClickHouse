@@ -1,6 +1,7 @@
 #pragma once
 #include <csignal>
 #include <exception>
+#include <base/defines.h>
 
 #include <Common/Logger_fwd.h>
 #include <Common/PipeFDs.h>

@@ -17,6 +17,8 @@
 #include <utility>
 #include <boost/algorithm/string/replace.hpp>
 
+#include <base/simd.h>
+
 #ifdef __SSE2__
     #include <emmintrin.h>
 #endif

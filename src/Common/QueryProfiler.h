@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <base/types.h>
+#include <base/sanitizer_defs.h> // IWYU pragma: keep /// THREAD_SANITIZER, used by QUERY_PROFILER_SUPPORTED below
 #include <signal.h>
 
 #include <Common/Logger.h>

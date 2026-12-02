@@ -10,6 +10,7 @@
 #include <memory>
 #include <Columns/IColumn.h>
 #include <mutex>
+#include <IO/EmptyReadBuffer.h>
 
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -23,6 +24,7 @@
 #include <Disks/IDisk.h>
 
 #include <Formats/NativeWriter.h>
+#include <IO/ConnectionTimeouts.h>
 
 #include <IO/ReadBufferFromEmptyFile.h>
 #include <IO/ReadBufferFromFile.h>

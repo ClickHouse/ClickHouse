@@ -1,6 +1,7 @@
 #include <base/phdr_cache.h>
 #include <fcntl.h>
 #include <base/scope_guard.h>
+#include <Common/EnvironmentChecks.h>
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>

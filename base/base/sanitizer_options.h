@@ -5,6 +5,7 @@
 /// The sanitizer runtime resolves the `__{asan,lsan,msan,tsan,ubsan}_default_*` hooks by symbol
 /// name, so they must be defined with external "C" linkage exactly once per binary. Include this
 /// header in a single translation unit of each executable (typically the one defining `main`).
+#include <base/sanitizer_defs.h> // IWYU pragma: keep
 
 #if defined(SANITIZER) || defined(CFI_DIAGNOSTICS)
 #pragma clang diagnostic push

@@ -8,6 +8,10 @@
 
 #include "config.h"
 
+#if !USE_SSH
+#include <exception>
+#endif
+
 #if USE_SSH
 using ssh_key = struct ssh_key_struct *;
 

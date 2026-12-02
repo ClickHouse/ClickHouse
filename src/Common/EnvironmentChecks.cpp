@@ -1,4 +1,5 @@
 #include <Common/EnvironmentChecks.h>
+#include "config.h"
 #include <fmt/ranges.h>
 #include <vector>
 #include <string_view>

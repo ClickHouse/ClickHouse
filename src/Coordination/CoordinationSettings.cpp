@@ -6,6 +6,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/WriteIntText.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
+#include <base/sanitizer_defs.h>
 #include <base/unit.h>
 
 #include <Poco/Util/AbstractConfiguration.h>

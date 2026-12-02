@@ -4,6 +4,12 @@
 #include <Core/UUID.h>
 #include <Formats/FormatSettings.h>
 
+#include <atomic>
+
+#ifndef OS_LINUX
+#include <future>
+#endif
+
 namespace DB
 {
 struct FormatParserSharedResources;

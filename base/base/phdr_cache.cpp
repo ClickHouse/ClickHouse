@@ -1,6 +1,7 @@
 #pragma clang diagnostic ignored "-Wreserved-identifier"
 
 /// This code was based on the code by Fedor Korotkiy https://www.linkedin.com/in/fedor-korotkiy-659a1838/
+#include <base/defines.h>
 
 #include <base/phdr_cache.h>
 

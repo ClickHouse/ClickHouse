@@ -31,6 +31,7 @@
 #include <Common/NamePrompter.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/typeid_cast.h>
+#include <base/sanitizer_defs.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/Application.h>

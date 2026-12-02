@@ -18,6 +18,7 @@
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/VectorWithMemoryTracking.h>
