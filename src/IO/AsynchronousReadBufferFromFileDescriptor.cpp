@@ -149,7 +149,7 @@ bool AsynchronousReadBufferFromFileDescriptor::nextImpl()
         ///   prefetch_buffer as that would cause data race if prefetch() is called afterwards.
         char * buf = memory.size() == 0 ? internal_buffer.begin() : memory.data();
         chassert(memory.size() == 0 || memory.size() == internal_buffer.size());
-        result = asyncReadInto(buf, internal_buffer.size(), DEFAULT_PREFETCH_PRIORITY).get();
+        result = syncReadInto(buf, internal_buffer.size(), DEFAULT_PREFETCH_PRIORITY);
     }
 
     /// The skipped bytes belong to the request just consumed; until then getPosition counts them.
