@@ -478,6 +478,7 @@ namespace ErrorCodes
     extern const int BAD_TYPE_OF_FIELD;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_UPDATE_COLUMN;
+    extern const int CANNOT_ASSIGN_ALTER;
     extern const int INVALID_PARTITION_VALUE;
     extern const int METADATA_MISMATCH;
     extern const int PART_IS_TEMPORARILY_LOCKED;
@@ -6902,6 +6903,10 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     KeyDescription::checkNoAlias(new_ast.get(), clause);
             };
             check(old_metadata.sorting_key.definition_ast, new_metadata.sorting_key.definition_ast, "ORDER BY");
+            /// A primary key that was not defined explicitly gets the old definition of the sorting key when `MODIFY ORDER BY`
+            /// leaves the existing data parts sorted (see `AlterCommands::apply`), so that definition is kept as well.
+            if (!is_kept(old_metadata.sorting_key.definition_ast, new_metadata.primary_key.definition_ast))
+                check(old_metadata.primary_key.definition_ast, new_metadata.primary_key.definition_ast, "PRIMARY KEY");
             check(old_metadata.sampling_key.definition_ast, new_metadata.sampling_key.definition_ast, "SAMPLE BY");
             check(old_metadata.table_ttl.definition_ast, new_metadata.table_ttl.definition_ast, "TTL");
 
@@ -17119,7 +17124,8 @@ void MergeTreeData::checkUnfinishedMutationsDoNotAffectSortingKey(
 void MergeTreeData::checkMutationDoesNotAffectSortingKey(
     const MutationCommands & commands,
     const StorageInMemoryMetadata & metadata,
-    ContextPtr local_context) const
+    ContextPtr local_context,
+    bool with_all_previous_sorting_keys) const
 {
     /// The sorting key of a table is changed this way rarely. Without such a change,
     /// the check that was made before the mutation was assigned is enough.
@@ -17142,6 +17148,21 @@ void MergeTreeData::checkMutationDoesNotAffectSortingKey(
             "Cannot assign a mutation that changes column {}: the sorting key of the table, or a previous sorting key "
             "that some of its data parts still have, depends on it. "
             "The sorting key has been changed by ALTER after the mutation was checked",
+            backQuoteIfNeed(*name));
+
+    if (!with_all_previous_sorting_keys)
+        return;
+
+    /// The data parts that this replica does not have yet can have any of the previous sorting keys.
+    NameSet columns_of_previous_keys;
+    for (const auto & previous_key : metadata.previous_sorting_keys)
+        addStorageColumnsRequiredForKey(columns_of_previous_keys, previous_key.sorting_key, metadata.columns);
+
+    if (const auto name = findKeyColumnChangedByMutation(columns_of_previous_keys, materialized_dependencies, commands))
+        throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+            "Cannot assign a mutation that changes column {}: a previous sorting key of the table depends on it, "
+            "and this replica does not have all the data parts of the table yet, so it does not know "
+            "whether some of them still have that sorting key. Try again when the replica has got the data parts",
             backQuoteIfNeed(*name));
 }
 

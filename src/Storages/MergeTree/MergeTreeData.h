@@ -1323,10 +1323,14 @@ public:
     /// wait after that (see `delayMutationOrThrowIfNeeded`). If ALTER has changed the sorting key in the meantime,
     /// the mutation was checked against other keys than the table has, and a mutation of a column of the new sorting key
     /// would never finish. So it is checked again at the moment when it is assigned, in the order with ALTER.
+    /// The data parts with previous sorting keys keep them, and their columns are checked as well: for the versions
+    /// that the data parts of this table have, or, with `with_all_previous_sorting_keys`, for all the versions
+    /// (a replica that does not have all the data parts yet does not know which versions they have).
     void checkMutationDoesNotAffectSortingKey(
         const MutationCommands & commands,
         const StorageInMemoryMetadata & metadata,
-        ContextPtr local_context) const;
+        ContextPtr local_context,
+        bool with_all_previous_sorting_keys = false) const;
 
     /// Throws if the table has previous sorting keys and a column named `_part_offset`.
     static void checkNoColumnHidesPartOffsetForPreviousSortingKeys(const StorageInMemoryMetadata & metadata);

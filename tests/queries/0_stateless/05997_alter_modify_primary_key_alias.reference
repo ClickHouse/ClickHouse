@@ -1,0 +1,5 @@
+a	a, b
+-- the query is refused before the metadata of a replicated table is changed
+0
+a	a, b
+-- nor in the previous keys of a table that is created

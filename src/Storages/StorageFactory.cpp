@@ -317,6 +317,7 @@ StoragePtr StorageFactory::get(
                 KeyDescription::checkNoAlias(storage_def->partition_by, "PARTITION BY");
                 KeyDescription::checkNoAlias(storage_def->primary_key, "PRIMARY KEY");
                 KeyDescription::checkNoAlias(storage_def->order_by, "ORDER BY");
+                KeyDescription::checkNoAlias(storage_def->previous_keys, "PREVIOUS ORDER BY");
                 KeyDescription::checkNoAlias(storage_def->unique_key, "UNIQUE KEY");
                 KeyDescription::checkNoAlias(storage_def->sample_by, "SAMPLE BY");
                 KeyDescription::checkNoAlias(storage_def->ttl_table, "TTL");
