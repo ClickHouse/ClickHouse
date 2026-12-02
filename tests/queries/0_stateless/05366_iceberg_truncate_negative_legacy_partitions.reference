@@ -23,7 +23,6 @@ i32 = 23	1	1	1
 4
 5
 2
-5
 -2	x
 v3 k = -2	1	1	1
 DATA	{-10}
@@ -37,8 +36,10 @@ many a = -1	2	2	2
 null -icebergTruncate(10, a) > 5	1	1	1
 0
 1
+0
+DATA	{-6, NULL}
+POSITION_DELETE	{-6, NULL}
 {-10}
 {0}
 {9223372036854775806}
 i64 = INT64_MIN	1	1	1
-3

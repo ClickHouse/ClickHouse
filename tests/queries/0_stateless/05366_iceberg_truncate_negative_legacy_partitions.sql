@@ -87,14 +87,9 @@ SELECT ProfileEvents['IcebergPartitionPrunedFiles']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_decreasing_probe';
 
--- Mutations are refused on a format-version 2 table holding such a value. The predicates match no row, so even
--- without the refusal nothing would be written and the shared fixture stays untouched.
-SET allow_insert_into_iceberg = 1;
-ALTER TABLE t_legacy DELETE WHERE s = '05366 no such row'; -- { serverError NOT_IMPLEMENTED }
-ALTER TABLE t_legacy UPDATE s = 'x' WHERE s = '05366 no such row'; -- { serverError NOT_IMPLEMENTED }
-SELECT count() FROM t_legacy SETTINGS use_iceberg_partition_pruning = 0;
-
 DROP TABLE t_legacy;
+
+SET allow_insert_into_iceberg = 1;
 
 -- The same writer with iceberg_format_version = 3, rows -1 and -2, both in partition {-6}. Mutations of a
 -- format-version 3 table write deletion vectors, which keep the stored partition value of their data file, so
@@ -171,9 +166,28 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_null_probe';
 DROP TABLE t_null;
 
+-- A format-version 2 position delete takes the partition value that its data file records, so it pairs with {-6, NULL}.
+-- It runs on a copy of the fixture.
+INSERT INTO FUNCTION s3(s3_conn, filename = '05366_null/' || currentDatabase() || '/data/data-1004fe78-e38e-423d-b17c-adc49328e3ff.parquet', format = 'RawBLOB')
+SELECT * FROM s3(s3_conn, filename = 'iceberg_truncate_negative_legacy_null/data/data-1004fe78-e38e-423d-b17c-adc49328e3ff.parquet', format = 'RawBLOB');
+INSERT INTO FUNCTION s3(s3_conn, filename = '05366_null/' || currentDatabase() || '/metadata/abc6002b-9324-4789-b3a8-7b46c21c644f.avro', format = 'RawBLOB')
+SELECT * FROM s3(s3_conn, filename = 'iceberg_truncate_negative_legacy_null/metadata/abc6002b-9324-4789-b3a8-7b46c21c644f.avro', format = 'RawBLOB');
+INSERT INTO FUNCTION s3(s3_conn, filename = '05366_null/' || currentDatabase() || '/metadata/snap-764581036351526607-2-3595f5e4-f451-4abd-a191-b797dd34b28f.avro', format = 'RawBLOB')
+SELECT * FROM s3(s3_conn, filename = 'iceberg_truncate_negative_legacy_null/metadata/snap-764581036351526607-2-3595f5e4-f451-4abd-a191-b797dd34b28f.avro', format = 'RawBLOB');
+INSERT INTO FUNCTION s3(s3_conn, filename = '05366_null/' || currentDatabase() || '/metadata/v1.metadata.json', format = 'RawBLOB')
+SELECT * FROM s3(s3_conn, filename = 'iceberg_truncate_negative_legacy_null/metadata/v1.metadata.json', format = 'RawBLOB');
+INSERT INTO FUNCTION s3(s3_conn, filename = '05366_null/' || currentDatabase() || '/metadata/v2.metadata.json', format = 'RawBLOB')
+SELECT * FROM s3(s3_conn, filename = 'iceberg_truncate_negative_legacy_null/metadata/v2.metadata.json', format = 'RawBLOB');
+
+DROP TABLE IF EXISTS t_null_copy;
+CREATE TABLE t_null_copy ENGINE = IcebergS3(s3_conn, filename = '05366_null/' || currentDatabase());
+ALTER TABLE t_null_copy DELETE WHERE a = -1;
+SELECT count() FROM t_null_copy SETTINGS use_iceberg_partition_pruning = 0;
+SELECT content, partition FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't_null_copy' ORDER BY content, partition;
+DROP TABLE t_null_copy;
+
 -- A current server stores truncate(10, INT64_MIN) as a positive value that is not a multiple of 10
--- (the subtraction wraps). That is a spec value, so it must not be taken for a legacy one: the
--- mutation below is allowed.
+-- (the subtraction wraps). That is a spec value, so it must not be taken for a legacy one.
 DROP TABLE IF EXISTS t_wrap;
 CREATE TABLE t_wrap (i64 Int64)
 ENGINE = IcebergS3(s3_conn, filename = '05366_wrap/' || currentDatabase())
@@ -185,8 +199,5 @@ SELECT 'i64 = INT64_MIN',
     (SELECT count() FROM t_wrap WHERE i64 = -9223372036854775808 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 1),
     (SELECT count() FROM t_wrap WHERE i64 = -9223372036854775808 SETTINGS use_iceberg_partition_pruning = 1, use_iceberg_manifest_list_partition_pruning = 0),
     (SELECT count() FROM t_wrap WHERE i64 = -9223372036854775808 SETTINGS use_iceberg_partition_pruning = 0);
-
-ALTER TABLE t_wrap DELETE WHERE i64 = 42;
-SELECT count() FROM t_wrap SETTINGS use_iceberg_partition_pruning = 0;
 
 DROP TABLE t_wrap;

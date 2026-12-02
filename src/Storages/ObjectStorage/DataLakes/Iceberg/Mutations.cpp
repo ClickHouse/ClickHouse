@@ -124,7 +124,7 @@ struct DataFileWriteResultWithStats
 
 using DeletedPositionsByDataFile = std::map<String, roaring::Roaring64Map>;
 
-/// By data file path: the partition tuple index and the recorded value of each `truncate` field of a `long` column.
+/// By data file path: the partition tuple index and the recorded value of each `truncate` field of an integer column.
 using RecordedTruncateValues = UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::pair<size_t, Field>>>;
 
 static Block getPositionDeleteFileSampleBlock()
@@ -1396,9 +1396,10 @@ void validateSnapshotForMutation(
                         partition_field.partition_name,
                         recorded_value);
 
-                /// The data file may predate an `int` -> `long` promotion, and Iceberg truncates an `int` in 32-bit arithmetic,
-                /// so a `long` truncation of its rows may give another value.
-                if (source_type.isInt64() && is_current_spec_field(partition_field))
+                /// The truncation of its rows may give another value: the data file may predate an `int` -> `long` promotion
+                /// (Iceberg truncates an `int` in 32-bit arithmetic), or come from ClickHouse before 26.9, which truncated
+                /// a negative value to one that is not a multiple of the width.
+                if (is_current_spec_field(partition_field))
                     recorded_truncate_values[file_entry->parsed_entry->file_path_key.serialize()].emplace_back(
                         partition_field.tuple_index, value);
             }
