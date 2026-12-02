@@ -149,27 +149,6 @@ endif ()
 
 include (cmake/add_warning.cmake)
 
-# A compiler without zlib accepts -gz but only warns, so -Werror on that warning makes the check fail.
-# The C and C++ compilers can differ in zlib linkage, so both are checked. They compile a trivial file directly,
-# at the same time: the commands of one `execute_process` run as a pipeline. It is several times faster than
-# `check_compiler_flag`, which configures and builds a project with `try_compile` for each language.
-if (NOT DEFINED CACHE{COMPILER_SUPPORTS_GZ_ZLIB})
-    set (GZ_PROBE_SOURCE "${CMAKE_BINARY_DIR}/CMakeFiles/gz_probe.c")
-    file (WRITE "${GZ_PROBE_SOURCE}" "int main(void) { return 0; }\n")
-    execute_process (
-        COMMAND ${CMAKE_C_COMPILER} -gz=zlib -Werror=debug-compression-unavailable -c -o /dev/null -x c "${GZ_PROBE_SOURCE}"
-        COMMAND ${CMAKE_CXX_COMPILER} -gz=zlib -Werror=debug-compression-unavailable -c -o /dev/null -x c++ "${GZ_PROBE_SOURCE}"
-        RESULTS_VARIABLE GZ_PROBE_RESULTS
-        OUTPUT_QUIET ERROR_QUIET)
-    file (REMOVE "${GZ_PROBE_SOURCE}")
-    set (COMPILER_SUPPORTS_GZ_ZLIB OFF)
-    if (GZ_PROBE_RESULTS STREQUAL "0;0")
-        set (COMPILER_SUPPORTS_GZ_ZLIB ON)
-    endif ()
-    message (STATUS "Compilers support -gz=zlib: ${COMPILER_SUPPORTS_GZ_ZLIB}")
-    set (COMPILER_SUPPORTS_GZ_ZLIB ${COMPILER_SUPPORTS_GZ_ZLIB} CACHE INTERNAL "The C and C++ compilers support -gz=zlib")
-endif ()
-
 # Has to precede block_build_time_checks.cmake. `enable_language(CUDA)` runs CMake's own
 # compiler test through `try_compile`, and `FindCUDAToolkit` reaches `find_package(Threads)`,
 # which probes with `check_c_source_compiles`. Both are blocked below, so CUDA gets enabled
@@ -586,8 +565,9 @@ endif ()
 
 # Compress DWARF debug sections (`.debug_*`) in object files with -gz=zlib to shrink the build dir
 # (debug info dominates it). Compile-only via add_compile_options, so binaries stay uncompressed and
-# the symbolizer is unaffected. Defaults on where the compiler supports it (probed above).
-option (COMPRESS_DEBUG_SECTIONS "Compress DWARF debug sections in object files with zlib (-gz)" ${COMPILER_SUPPORTS_GZ_ZLIB})
+# the symbolizer is unaffected. The compiler must be built with zlib, as the ClickHouse toolchain is
+# (ci/jobs/build_toolchain.py); with another one, it fails with "cannot compress debug sections (zlib not enabled)".
+option (COMPRESS_DEBUG_SECTIONS "Compress DWARF debug sections in object files with zlib (-gz)" ON)
 
 if (COMPRESS_DEBUG_SECTIONS)
     # Only C/C++ (and GNU-style ASM handled by clang) understand -gz; scope it away from other
