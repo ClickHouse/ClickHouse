@@ -299,6 +299,8 @@ Possible values:
 If enabled along with [exclude_deleted_rows_for_part_size_in_merge](/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge),
 deleted rows count for existing data parts will be calculated during table
 starting up. Note that it may slow down start up table loading.
+These exact row counts also allow implicit projections to optimize ungrouped
+`count` queries on parts with lightweight deletes.
 
 Possible values:
 - `true`
