@@ -7,8 +7,6 @@
 #include <Processors/ISimpleTransform.h>
 #include <QueryPipeline/SizeLimits.h>
 
-#include <optional>
-
 namespace DB
 {
 
@@ -47,18 +45,14 @@ protected:
 
 private:
     void initChunkProcessing(const Columns & input_columns);
+    std::pair<size_t, size_t> continueWithPrevRange(size_t chunk_rows, IColumnFilter & filter);
+    template<bool clear_data>
+    size_t ordinaryDistinctOnRange(IColumnFilter & filter, size_t range_begin, size_t range_end);
     inline void saveLatestKey(size_t row_pos);
     inline bool isLatestKeyFromPrevChunk(size_t row_pos) const;
 
-    /// Returns the number of rows the filter keeps, or nothing if the query was cancelled.
-    /// `distinct_on_range` deduplicates a range by the non-sorted columns; without them it is `nullptr`.
-    /// These are inlined so that the hashing state stays in registers in the row loop.
-    template <typename DistinctOnRange>
-    ALWAYS_INLINE std::optional<size_t> buildFilter(IColumnFilter & filter, size_t chunk_rows, DistinctOnRange && distinct_on_range);
-    template <typename DistinctOnRange>
-    ALWAYS_INLINE std::pair<size_t, size_t> continueWithPrevRange(size_t chunk_rows, IColumnFilter & filter, DistinctOnRange & distinct_on_range);
-    template <typename Method, typename State>
-    ALWAYS_INLINE size_t buildFilterForRange(Method & method, State & state, IColumnFilter & filter, size_t range_begin, size_t range_end);
+    template <typename Method>
+    size_t buildFilterForRange(Method & method, IColumnFilter & filter, size_t range_begin, size_t range_end);
 
     bool fillFilterRangeWithPolling(IColumnFilter & filter, size_t begin, size_t end);
 

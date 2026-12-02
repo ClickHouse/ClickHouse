@@ -96,10 +96,25 @@ void DistinctSortedStreamTransform::initChunkProcessing(const Columns & input_co
         data.init(ClearableSetVariants::chooseMethod(other_columns, other_columns_sizes));
 }
 
-template <typename Method, typename State>
-size_t DistinctSortedStreamTransform::buildFilterForRange(
-    Method & method, State & state, IColumnFilter & filter, const size_t range_begin, const size_t range_end)
+template <bool clear_data>
+size_t DistinctSortedStreamTransform::ordinaryDistinctOnRange(IColumnFilter & filter, const size_t range_begin, const size_t range_end)
 {
+    return data.callOnMethod([&](auto & method)
+    {
+        if constexpr (clear_data)
+            method.data.clear();
+        return buildFilterForRange(method, filter, range_begin, range_end);
+    });
+}
+
+template <typename Method>
+size_t DistinctSortedStreamTransform::buildFilterForRange(
+    Method & method, IColumnFilter & filter, const size_t range_begin, const size_t range_end)
+{
+    /// The state is built per equal-range of the sorted prefix but the columns span the whole chunk,
+    /// so the range it will be asked about has to be passed explicitly.
+    ColumnsHashing::SubRangeState<typename Method::State> state(other_columns, other_columns_sizes, nullptr, {range_begin, range_end});
+
     size_t count = 0;
     for (size_t i = range_begin; i < range_end; ++i)
     {
@@ -180,9 +195,7 @@ bool DistinctSortedStreamTransform::isLatestKeyFromPrevChunk(const size_t row_po
     return true;
 }
 
-template <typename DistinctOnRange>
-std::pair<size_t, size_t> DistinctSortedStreamTransform::continueWithPrevRange(
-    const size_t chunk_rows, IColumnFilter & filter, DistinctOnRange & distinct_on_range)
+std::pair<size_t, size_t> DistinctSortedStreamTransform::continueWithPrevRange(const size_t chunk_rows, IColumnFilter & filter)
 {
     /// prev_chunk_latest_key is empty on very first transform() call
     /// or first row doesn't match a key from previous transform()
@@ -191,7 +204,7 @@ std::pair<size_t, size_t> DistinctSortedStreamTransform::continueWithPrevRange(
 
     size_t output_rows = 0;
     const size_t range_end = getEqualRangeEndAssumeSorted(key_runs, sorted_columns, sorted_columns_descr, 0, chunk_rows);
-    if constexpr (std::is_null_pointer_v<DistinctOnRange>)
+    if (other_columns.empty())
     {
         /// Skip the carried-over prefix from the previous transform, polling cancellation
         /// inside it so a long all-same-key chunk stays interruptible.
@@ -209,8 +222,8 @@ std::pair<size_t, size_t> DistinctSortedStreamTransform::continueWithPrevRange(
     }
     else
     {
-        constexpr bool new_range = false;
-        output_rows = distinct_on_range(0, range_end, new_range);
+        constexpr bool clear_data = false;
+        output_rows = ordinaryDistinctOnRange<clear_data>(filter, 0, range_end);
         FailPointInjection::pauseFailPoint(FailPoints::distinct_sorted_stream_transform_pause);
         if (isCancelled())
         {
@@ -222,18 +235,37 @@ std::pair<size_t, size_t> DistinctSortedStreamTransform::continueWithPrevRange(
     return {range_end, output_rows};
 }
 
-template <typename DistinctOnRange>
-std::optional<size_t> DistinctSortedStreamTransform::buildFilter(
-    IColumnFilter & filter, const size_t chunk_rows, DistinctOnRange && distinct_on_range)
+void DistinctSortedStreamTransform::transform(Chunk & chunk)
 {
-    auto [range_begin, output_rows] = continueWithPrevRange(chunk_rows, filter, distinct_on_range); /// try to process chuck as continuation of previous one
+    const size_t chunk_rows = chunk.getNumRows();
+    if (unlikely(0 == chunk_rows))
+        return;
+
+    removeSpecialColumnRepresentations(chunk);
+    materializeChunk(chunk, materialized_columns_pos);
+
+    Columns input_columns = chunk.detachColumns();
+    /// split input columns into sorted and other("non-sorted") columns
+    initChunkProcessing(input_columns);
+    key_runs.reset(sorted_columns.size());
+
+    /// build filter:
+    /// (1) find range with the same values in sorted columns -> [range_begin, range_end)
+    /// (2) for found range
+    ///     if there is no "non-sorted" columns: filter out all rows in range except first one
+    ///     otherwise: apply ordinary distinct
+    /// (3) repeat until chunk is processed
+    IColumn::Filter filter(chunk_rows);
+    auto [range_begin, output_rows] = continueWithPrevRange(chunk_rows, filter); /// try to process chuck as continuation of previous one
 
     if (isCancelled())
     {
         /// Late bail-out: `continueWithPrevRange` already reported no cancellation, so nothing was
         /// interrupted at a poll site. A distinct message lets tests tell this apart from the polls.
         LOG_TEST(getLogger("DistinctSortedStreamTransform"), "Cancelled after the continuation range");
-        return {};
+        stopReading();
+        chunk.clear();
+        return;
     }
 
     size_t last_checked_row = range_begin;
@@ -244,7 +276,7 @@ std::optional<size_t> DistinctSortedStreamTransform::buildFilter(
         range_end = getEqualRangeEndAssumeSorted(key_runs, sorted_columns, sorted_columns_descr, range_begin, chunk_rows);
 
         // update filter for range
-        if constexpr (std::is_null_pointer_v<DistinctOnRange>)
+        if (other_columns.empty())
         {
             filter[range_begin] = 1;
             if (!fillFilterRangeWithPolling(filter, range_begin + 1, range_end))
@@ -254,11 +286,17 @@ std::optional<size_t> DistinctSortedStreamTransform::buildFilter(
             }
             ++output_rows;
         }
+        else if (range_end - range_begin == 1 && range_end != chunk_rows)
+        {
+            /// A range of one row is distinct; only the last range of the chunk must be in the set for the next chunk.
+            filter[range_begin] = 1;
+            ++output_rows;
+        }
         else
         {
             // ordinary distinct in range if there are "non-sorted" columns
-            constexpr bool new_range = true;
-            output_rows += distinct_on_range(range_begin, range_end, new_range);
+            constexpr bool clear_data = true;
+            output_rows += ordinaryDistinctOnRange<clear_data>(filter, range_begin, range_end);
             if (isCancelled())
             {
                 LOG_TEST(getLogger("DistinctSortedStreamTransform"), "Cancelled after hashing a range");
@@ -286,57 +324,10 @@ std::optional<size_t> DistinctSortedStreamTransform::buildFilter(
         /// poll). Every poll site logs its own distinct "Cancelled while/at ..." message, so this
         /// one being the only one proves no poll observed the cancellation.
         LOG_TEST(getLogger("DistinctSortedStreamTransform"), "Cancelled after the row processing loop");
-        return {};
-    }
-
-    return output_rows;
-}
-
-void DistinctSortedStreamTransform::transform(Chunk & chunk)
-{
-    const size_t chunk_rows = chunk.getNumRows();
-    if (unlikely(0 == chunk_rows))
-        return;
-
-    removeSpecialColumnRepresentations(chunk);
-    materializeChunk(chunk, materialized_columns_pos);
-
-    Columns input_columns = chunk.detachColumns();
-    /// split input columns into sorted and other("non-sorted") columns
-    initChunkProcessing(input_columns);
-    key_runs.reset(sorted_columns.size());
-
-    /// build filter:
-    /// (1) find range with the same values in sorted columns -> [range_begin, range_end)
-    /// (2) for found range
-    ///     if there is no "non-sorted" columns: filter out all rows in range except first one
-    ///     otherwise: apply ordinary distinct
-    /// (3) repeat until chunk is processed
-    IColumn::Filter filter(chunk_rows);
-    const std::optional<size_t> built_rows = other_columns.empty()
-        ? buildFilter(filter, chunk_rows, nullptr)
-        : data.callOnMethod([&](auto & method)
-        {
-            typename std::decay_t<decltype(method)>::State state(other_columns, other_columns_sizes, nullptr);
-            return buildFilter(filter, chunk_rows, [&](size_t range_begin, size_t range_end, bool new_range) ALWAYS_INLINE
-            {
-                /// A new range clears the set, so the state's cache of the last key must not survive it.
-                if (new_range)
-                {
-                    method.data.clear();
-                    state.resetCache();
-                }
-                return buildFilterForRange(method, state, filter, range_begin, range_end);
-            });
-        });
-
-    if (!built_rows)
-    {
         stopReading();
         chunk.clear();
         return;
     }
-    const size_t output_rows = *built_rows;
 
     /// if there is no any new rows in this chunk, just skip it
     if (!output_rows)
