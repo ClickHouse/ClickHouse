@@ -53,6 +53,10 @@ FROM (EXPLAIN estimates = 1 SELECT DISTINCT k FROM (SELECT k FROM measured INTER
 SELECT arrayMin(arrayMap(x -> toFloat64OrZero(x), extractAll(arrayStringConcat(groupArray(explain), '\n'), 'Distinct[^\n]*\\(rows: ~([0-9.e+]+)'))) >= 1000
 FROM (EXPLAIN estimates = 1 SELECT DISTINCT k FROM (SELECT k FROM skewed INTERSECT ALL SELECT k FROM measured));
 
+SELECT 'A GROUP BY over UNION ALL of the skewed column: the sum of the inputs is not a count from metadata';
+SELECT arrayMin(arrayMap(x -> toFloat64OrZero(x), extractAll(arrayStringConcat(groupArray(explain), '\n'), ' Aggregating[^\n]*\\(rows: ~([0-9.e+]+)'))) >= 10001
+FROM (EXPLAIN estimates = 1 SELECT k, count() FROM (SELECT k FROM skewed UNION ALL SELECT k FROM skewed) GROUP BY k);
+
 SELECT 'The rule-based distributed plan shuffles the 10001 groups instead of merging them on one node';
 -- A `max_rows_to_group_by` limit, randomized in CI, makes the distributed plan fall back to local execution.
 SET enable_cascades_optimizer = 0, distributed_plan_max_rows_to_broadcast = 1000, max_rows_to_group_by = 0;

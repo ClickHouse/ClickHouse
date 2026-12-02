@@ -982,7 +982,9 @@ ExpressionStatistics StatisticsDerivation::deriveUnionStatistics(
     {
         /// The inputs can have the same values or different ones, so the sum is the upper limit of the distinct
         /// count. An input without a distinct count for the column adds its rows, which is the upper limit of
-        /// its distinct values. If no input has a distinct count, the output has none.
+        /// its distinct values. If no input has a distinct count, the output has none. A count estimated from
+        /// metadata is not the number of values (see `ColumnStats::numberOfValues`), so it is taken as no count:
+        /// the sum is a fresh count of the output, without the provenance of the inputs.
         Float64 distinct_values = 0;
         bool has_distinct_count = false;
         Float64 bytes = 0;
@@ -996,10 +998,11 @@ ExpressionStatistics StatisticsDerivation::deriveUnionStatistics(
             auto input_column_statistics = input_statistics.column_statistics.find(input_column.name);
             const bool has_statistics = input_column_statistics != input_statistics.column_statistics.end();
 
-            if (has_statistics && input_column_statistics->second.num_distinct_values > 0)
+            const auto number_of_values = has_statistics ? input_column_statistics->second.numberOfValues() : std::nullopt;
+            if (number_of_values)
             {
                 has_distinct_count = true;
-                distinct_values += Float64(input_column_statistics->second.num_distinct_values);
+                distinct_values += Float64(*number_of_values);
             }
             else
             {
