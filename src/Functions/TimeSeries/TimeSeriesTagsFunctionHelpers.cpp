@@ -549,7 +549,8 @@ ColumnPtr makeColumnForTagNamesAndValues(const VectorWithMemoryTracking<TagNames
     tuple_columns.reserve(2);
     tuple_columns.push_back(std::move(tag_names));
     tuple_columns.push_back(std::move(tag_values));
-    return ColumnArray::create(ColumnTuple::create(std::move(tuple_columns)), std::move(offsets));
+    MutableColumnPtr nested_column = ColumnArray::create(ColumnTuple::create(std::move(tuple_columns)), std::move(offsets));
+    return ColumnMap::create(std::move(nested_column));
 }
 
 }
