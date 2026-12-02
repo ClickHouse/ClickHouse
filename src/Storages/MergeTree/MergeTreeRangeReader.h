@@ -541,8 +541,14 @@ public:
     /// `max_stripe_block_rows`. 0 if blocks are not extended to whole stripes.
     /// `columns_cache_readers` are the readers of the chain that read columns, which decide together how its blocks
     /// are aligned with the stripes of the columns cache; only this reader if empty.
+    /// A block of fewer rows than a granule, which would end inside the granule, reads the rest of it instead, beyond
+    /// `max_rows`, if the block stays within `max_rows_to_complete_granule` rows. 0 keeps the block within `max_rows`.
     ReadResult startReadingChain(
-        size_t max_rows, MarkRanges & ranges, size_t max_stripe_block_rows = 0, std::span<IMergeTreeReader * const> columns_cache_readers = {});
+        size_t max_rows,
+        MarkRanges & ranges,
+        size_t max_stripe_block_rows = 0,
+        std::span<IMergeTreeReader * const> columns_cache_readers = {},
+        size_t max_rows_to_complete_granule = 0);
     Columns continueReadingChain(ReadResult & result, size_t & num_rows);
 
     const Block & getSampleBlock() const { return result_sample_block; }
