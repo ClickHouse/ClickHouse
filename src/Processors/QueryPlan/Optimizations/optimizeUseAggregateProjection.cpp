@@ -649,13 +649,11 @@ struct AggregateProjectionCandidates
 };
 
 /// No `GROUP BY`. Every aggregate is `count`, or `min`/`max`/`sum`/`avg`/`sumCount` on a physical
-/// column that statistics track (`canStatisticsTrackMinMax`, `canStatisticsTrackSum`). A filter is
-/// allowed only when it is deterministic and `use_statistics_for_part_pruning` is on; a part is then
-/// kept only when statistics prove every row matches.
-///
-/// Statistics describe stored rows, so lightweight deletes, row and masking policies, and the
-/// unique-key delete bitmap disable this. Pending `ALTER` mutations are checked per part.
-/// Data mutations, patch parts, `FINAL`, and `SAMPLE` are rejected by `canUseProjectionForReadingStep`.
+/// column that statistics track. The filter must be deterministic with `use_statistics_for_part_pruning`
+/// on, and a part is kept only when statistics prove every row matches. Statistics describe stored rows,
+/// so lightweight deletes, row and masking policies, and the unique-key delete bitmap disable this;
+/// pending `ALTER` mutations are checked per part. Data mutations, patch parts, `FINAL`, and `SAMPLE`
+/// are rejected by `canUseProjectionForReadingStep`.
 static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
     const AggregatingStep & aggregating,
     ReadFromMergeTree & reading,
@@ -1107,11 +1105,9 @@ static bool partMayUseStatistics(
     if (part->hasLightweightDelete())
         return false;
 
-    /// Pending alter mutations (MODIFY COLUMN) and metadata mutations (RENAME/DROP COLUMN) are
-    /// applied at read time by AlterConversions, so the column data (and statistics) physically
-    /// stored in the part may not describe the column the query reads: `DROP COLUMN b, ADD COLUMN b`
-    /// must read as the new default, and a name freed by a drop can be taken over by a rename
-    /// (see test 04872).
+    /// Pending alter/metadata mutations are applied at read time by `AlterConversions`, so the
+    /// statistics stored in the part may not describe the column the query reads (e.g.
+    /// `DROP COLUMN b, ADD COLUMN b`, or a rename reusing a freed name; see test 04872).
     if (MergeTreeDataSelectExecutor::partHasPendingAlterOrMetadataMutations(part, mutations_snapshot))
         return false;
 
@@ -1290,10 +1286,9 @@ static Block makeBlockFromStatistics(
         Read,
     };
 
-    /// Match `MergeTreeDataSelectExecutor::filterPartsByStatistics`: statistics already in memory
-    /// cost nothing and are always used regardless of `min_marks_per_part_to_load_statistics` and
-    /// `max_threads`, while only parts that still need disk reads count toward the threshold.
-    /// Memory-resident parts are evaluated immediately so estimates are not held for all parts at once.
+    /// Match `MergeTreeDataSelectExecutor::filterPartsByStatistics`: in-memory statistics are always
+    /// used regardless of `min_marks_per_part_to_load_statistics` and `max_threads`; only parts needing
+    /// disk reads count toward the threshold, and memory-resident parts are evaluated immediately.
     VectorWithMemoryTracking<PartStatisticsState> part_states;
     bool load_statistics_from_disk = true;
     const UInt64 min_marks_per_part = context->getSettingsRef()[Setting::min_marks_per_part_to_load_statistics];

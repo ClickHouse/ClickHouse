@@ -9,6 +9,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
+#include <Interpreters/misc.h>
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -342,23 +343,6 @@ NameSet StatisticsPartPruner::getRequiredColumns() const
     return result;
 }
 
-namespace
-{
-
-bool isInFunction(std::string_view name)
-{
-    return name == "in"
-        || name == "notIn"
-        || name == "globalIn"
-        || name == "globalNotIn"
-        || name == "nullIn"
-        || name == "notNullIn"
-        || name == "globalNullIn"
-        || name == "globalNotNullIn";
-}
-
-} /// anonymous namespace
-
 bool StatisticsPartPruner::hasMultiElementOrUnreadySet(const ActionsDAG::Node & root)
 {
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
@@ -375,7 +359,7 @@ bool StatisticsPartPruner::hasMultiElementOrUnreadySet(const ActionsDAG::Node & 
         if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base && node->children.size() == 2)
         {
             const auto & name = node->function_base->getName();
-            if (isInFunction(name))
+            if (functionIsInOrGlobalInOperator(name))
             {
                 const auto * rhs = node->children[1]->getWithoutAlias();
                 if (!rhs->column)
