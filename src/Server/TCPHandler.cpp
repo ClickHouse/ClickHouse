@@ -1054,7 +1054,12 @@ void TCPHandler::runImpl()
             SCOPE_EXIT(connection_handle.setIdle());
 
             /// Processing Query
-            query_state->preparing_query = true;
+            /// Write the flag under `callback_mutex` in both directions: the interactive callback reads it from
+            /// worker threads of the query.
+            {
+                std::lock_guard lock(*callback_mutex);
+                query_state->preparing_query = true;
+            }
             std::tie(query_state->parsed_query, query_state->io) = executeQuery(query_state->query, query_state->query_context, QueryFlags{}, query_state->stage);
             {
                 std::lock_guard lock(*callback_mutex);
