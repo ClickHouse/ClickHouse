@@ -73,7 +73,7 @@ private:
     /// Of an aggregation without keys, the row it emits where no row is aggregated: none under
     /// `empty_result_for_aggregation_by_empty_set`.
     const std::optional<Columns> result_over_no_rows;
-    /// Of the aggregation this one replaces: the groups of a hash table are remembered by its key, see `GPUGroupByEntry`.
+    /// Of the aggregation this one replaces: the groups of a hash table are remembered by its key, see `GPUGroupsStatistics`.
     const StatsCollectingParams stats_collecting_params;
     Layout layout;
 };

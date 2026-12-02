@@ -16,6 +16,7 @@
 #include <Processors/ISimpleTransform.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Common/CacheBase.h>
 #include <Common/Exception.h>
 #include <Common/JSONBuilder.h>
 #include <Common/ProfileEvents.h>
@@ -24,6 +25,8 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <unordered_map>
 
 namespace ProfileEvents
@@ -49,6 +52,61 @@ namespace
 constexpr size_t max_lanes = 8;
 
 using Layout = GPUAggregatingStep::Layout;
+
+/** Of a `GROUP BY` on the GPU in one hash table: the groups it had, by the key of the aggregation it replaces, to make the
+  * table that large at once rather than grow it, which waits for the streams that fill it and moves every group. Kept as
+  * `HashTablesStatistics` keeps those of the CPU, apart from them, as those are of the hash tables of the threads.
+  */
+class GPUGroupsStatistics
+{
+public:
+    static GPUGroupsStatistics & instance()
+    {
+        static GPUGroupsStatistics statistics;
+        return statistics;
+    }
+
+    std::optional<size_t> get(const StatsCollectingParams & params)
+    {
+        const auto cache = getCache(params);
+        if (!cache)
+            return std::nullopt;
+        if (const auto groups = cache->get(params.key))
+            return *groups;
+        return std::nullopt;
+    }
+
+    /// Keeps the most groups seen, until there are far fewer.
+    void update(size_t groups, const StatsCollectingParams & params)
+    {
+        const auto cache = getCache(params);
+        if (!cache)
+            return;
+        const auto known = cache->get(params.key);
+        if (!known || *known < groups || groups < *known / 2)
+            cache->set(params.key, std::make_shared<size_t>(groups));
+    }
+
+private:
+    using Cache = CacheBase<UInt64, size_t>;
+
+    /// As in `HashTablesStatistics`, the first query that makes the cache fixes how many entries it keeps, so a query that
+    /// keeps none does not make it.
+    std::shared_ptr<Cache> getCache(const StatsCollectingParams & params)
+    {
+        std::lock_guard lock(mutex);
+        if (!groups_by_key)
+        {
+            if (params.max_entries_for_hash_table_stats == 0)
+                return nullptr;
+            groups_by_key = std::make_shared<Cache>(CurrentMetrics::end(), CurrentMetrics::end(), params.max_entries_for_hash_table_stats);
+        }
+        return groups_by_key;
+    }
+
+    std::mutex mutex;
+    std::shared_ptr<Cache> groups_by_key TSA_GUARDED_BY(mutex);
+};
 
 /// The groups of a `GROUP BY` on a stream of their own, which outlives them, split into `num_parts` parts by the keys.
 struct GPUGroups
@@ -313,7 +371,7 @@ protected:
             num_groups = groups->group_by.finalize();
             ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
             if (stats_collecting_params.isCollectionAndUseEnabled())
-                getHashTablesStatistics<GPUGroupByEntry>().update({.groups = num_groups}, stats_collecting_params);
+                GPUGroupsStatistics::instance().update(num_groups, stats_collecting_params);
             num_slices = std::clamp<size_t>(num_groups / min_rows_per_slice, 1, max_slices);
         }
         if (next_slice == num_slices || num_groups == 0)
@@ -500,8 +558,8 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
         size_t expected_groups = 0;
         if (stats_collecting_params.isCollectionAndUseEnabled())
         {
-            if (const auto hint = getHashTablesStatistics<GPUGroupByEntry>().getSizeHint(stats_collecting_params))
-                expected_groups = std::min(hint->groups, stats_collecting_params.max_size_to_preallocate);
+            if (const auto hint = GPUGroupsStatistics::instance().get(stats_collecting_params))
+                expected_groups = std::min(*hint, stats_collecting_params.max_size_to_preallocate);
         }
         auto groups = std::make_shared<GPUHashGroups>(layout, expected_groups);
         pipeline.resize(num_lanes);
