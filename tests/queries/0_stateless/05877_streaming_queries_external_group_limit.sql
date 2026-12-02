@@ -11,9 +11,10 @@ DROP TABLE IF EXISTS t_stream_group_limit;
 CREATE TABLE t_stream_group_limit (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_stream_group_limit SELECT number % 100 FROM numbers(1000);
 
-SELECT k FROM t_stream_group_limit STREAM LIMIT 1 BY k LIMIT 3
+-- Which keys come first depends on the read order (e.g. `force_primary_key_reverse_order`), so check the counts only.
+SELECT count(), uniqExact(k) FROM (SELECT k FROM t_stream_group_limit STREAM LIMIT 1 BY k LIMIT 3)
 SETTINGS max_threads = 1, max_execution_time = 20, timeout_overflow_mode = 'break';
-SELECT DISTINCT k FROM t_stream_group_limit STREAM LIMIT 3
+SELECT count(), uniqExact(k) FROM (SELECT DISTINCT k FROM t_stream_group_limit STREAM LIMIT 3)
 SETTINGS max_threads = 1, max_execution_time = 20, timeout_overflow_mode = 'break';
 
 DROP TABLE t_stream_group_limit;
