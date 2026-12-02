@@ -1,5 +1,5 @@
 -- Lightweight updates are not supported for a table with a column named like a virtual column that patch parts use.
--- UPDATE is rejected; DELETE and ALTER UPDATE fall back to a mutation when the mode allows it.
+-- `UPDATE` is rejected; `DELETE` and `ALTER UPDATE` fall back to a mutation when the mode allows it.
 
 SET enable_lightweight_update = 1;
 SET apply_patch_parts = 1;
@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS t_lwu_reserved;
 DROP TABLE IF EXISTS t_lwu_reserved_2;
 DROP TABLE IF EXISTS t_lwu_reserved_3;
 DROP TABLE IF EXISTS t_lwu_reserved_4;
+DROP TABLE IF EXISTS t_lwu_reserved_5;
 
 CREATE TABLE t_lwu_reserved (_part UInt32, k UInt32, x UInt32) ENGINE = MergeTree ORDER BY k
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
@@ -60,7 +61,17 @@ ALTER TABLE t_lwu_reserved_4 DROP COLUMN _part;
 UPDATE t_lwu_reserved_4 SET x = 999 WHERE k = 2;
 SELECT k, x FROM t_lwu_reserved_4 ORDER BY k;
 
+-- `_part_offset` alone is rejected even with `patch_parts_version = 'v2'`, whose patch parts do not store it.
+CREATE TABLE t_lwu_reserved_5 (k UInt32, x UInt32, _part_offset UInt64) ENGINE = MergeTree ORDER BY k
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+INSERT INTO t_lwu_reserved_5 VALUES (1, 100, 0), (2, 200, 0);
+UPDATE t_lwu_reserved_5 SET x = 999 WHERE k = 2; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE t_lwu_reserved_5 DROP COLUMN _part_offset;
+UPDATE t_lwu_reserved_5 SET x = 999 WHERE k = 2;
+SELECT k, x FROM t_lwu_reserved_5 ORDER BY k;
+
 DROP TABLE t_lwu_reserved;
 DROP TABLE t_lwu_reserved_2;
 DROP TABLE t_lwu_reserved_3;
 DROP TABLE t_lwu_reserved_4;
+DROP TABLE t_lwu_reserved_5;
