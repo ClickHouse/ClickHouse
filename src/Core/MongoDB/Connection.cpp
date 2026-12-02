@@ -398,7 +398,7 @@ bool expectCertificateForHost(SSL * ssl, const String & host)
         return X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host.c_str()) == 1;
 
     SSL_set_hostflags(ssl, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-    return SSL_set1_host(ssl, host.c_str()) == 1;
+    return SSL_set1_dnsname(ssl, host.c_str()) == 1;
 }
 #endif
 
