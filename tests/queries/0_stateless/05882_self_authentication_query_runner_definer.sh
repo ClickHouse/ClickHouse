@@ -35,7 +35,7 @@ job_outcome()
     $CLICKHOUSE_CLIENT --query "
         SELECT type, errorCodeToName(exception_code)
         FROM system.query_log
-        WHERE event_date >= yesterday() AND is_internal AND client_name = 'ClickHouse QueryRunner'
+        WHERE current_database = currentDatabase() AND event_date >= yesterday() AND is_internal AND client_name = 'ClickHouse QueryRunner'
             AND user = '$user' AND startsWith(query, '$1') AND type != 'QueryStart'
         ORDER BY event_time_microseconds"
 }
