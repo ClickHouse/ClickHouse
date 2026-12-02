@@ -12,7 +12,6 @@
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
-#include <vector>
 
 namespace DB
 {
@@ -87,13 +86,11 @@ private:
 
     // Resource request failed
     void failed(const std::exception_ptr & ptr);
-    void failImpl(std::unique_lock<std::mutex> & lock, const std::exception_ptr & ptr);
 
     // Grant a slot and enqueue another resource request if necessary
     void grant();
 
-    // Returns the link (and its queue) for the current request: master while `allocated < master_slots`, else worker.
-    const ResourceLink & getCurrentLink(const std::unique_lock<std::mutex> &) const;
+    // Returns the queue for the current request
     ISchedulerQueue * getCurrentQueue(const std::unique_lock<std::mutex> &) const;
 
     const SlotCount master_slots; // Max number of slots to allocate using master link
