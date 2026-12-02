@@ -15929,15 +15929,27 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
         return share_nested_offsets && dot != String::npos && std::string_view(read_column).substr(0, dot) == column;
     };
 
-    /// The CLEAR runs after every unfinished mutation and recalculates these from the cleared values.
-    NameSet recalculated_columns;
-    if (!cleared_columns.empty())
+    auto recalculated_by = [&](const StorageInMemoryMetadata & metadata, const NameSet & cleared)
     {
-        MaterializedColumnDependencies dependencies(new_metadata.getColumns(), local_context);
-        for (const auto & column : new_metadata.getColumns())
-            if (!dependencies.findColumnsToRecalculate(column.name, cleared_columns).empty())
-                recalculated_columns.insert(column.name);
-    }
+        NameSet result;
+        if (cleared.empty())
+            return result;
+        MaterializedColumnDependencies dependencies(metadata.getColumns(), local_context);
+        for (const auto & column : metadata.getColumns())
+            if (!dependencies.findColumnsToRecalculate(column.name, cleared).empty())
+                result.insert(column.name);
+        return result;
+    };
+
+    /// The CLEAR runs after every unfinished mutation and recalculates these from the cleared values.
+    const NameSet recalculated_columns = recalculated_by(new_metadata, cleared_columns);
+
+    /// What the pending CLEARs recalculate. With the new metadata, only what they recalculate both before and after the ALTER.
+    const NameSet old_pending_recalculated = recalculated_by(old_metadata, pending_cleared_columns);
+    NameSet new_pending_recalculated;
+    for (const auto & column : recalculated_by(new_metadata, pending_cleared_columns))
+        if (old_pending_recalculated.contains(column))
+            new_pending_recalculated.insert(column);
 
     std::unordered_map<String, NameSet> old_default_sources;
     std::unordered_map<String, NameSet> new_default_sources;
@@ -15945,16 +15957,27 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
     {
         for (const MutationCommand & mutation_command : mutation_commands)
         {
-            auto old_read = getColumnsReadByMutationCommand(
-                mutation_command, old_metadata, old_default_sources, recalculated_columns, local_context);
-            auto new_read = getColumnsReadByMutationCommand(
-                mutation_command, new_metadata, new_default_sources, recalculated_columns, local_context);
+            if (!dropped_columns.empty())
+            {
+                auto old_read = getColumnsReadByMutationCommand(
+                    mutation_command, old_metadata, old_default_sources, recalculated_columns, local_context);
+                auto new_read = getColumnsReadByMutationCommand(
+                    mutation_command, new_metadata, new_default_sources, recalculated_columns, local_context);
 
-            for (const auto & column : dropped_columns)
-                for (const auto * read : {&old_read, &new_read})
-                    for (const auto & read_column : *read)
-                        if (affects(read_column, column))
-                            throwAffectedByUnfinishedMutation(mutation_name, "drop", "column", column);
+                for (const auto & column : dropped_columns)
+                    for (const auto * read : {&old_read, &new_read})
+                        for (const auto & read_column : *read)
+                            if (affects(read_column, column))
+                                throwAffectedByUnfinishedMutation(mutation_name, "drop", "column", column);
+            }
+
+            if (pending_cleared_columns.empty())
+                continue;
+
+            auto old_read = getColumnsReadByMutationCommand(
+                mutation_command, old_metadata, old_default_sources, old_pending_recalculated, local_context);
+            auto new_read = getColumnsReadByMutationCommand(
+                mutation_command, new_metadata, new_default_sources, new_pending_recalculated, local_context);
 
             for (const auto & read_column : new_read)
             {

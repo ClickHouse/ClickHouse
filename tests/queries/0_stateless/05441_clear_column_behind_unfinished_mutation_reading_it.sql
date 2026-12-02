@@ -15,6 +15,7 @@ DROP TABLE IF EXISTS t_clear_i;
 DROP TABLE IF EXISTS t_clear_c;
 DROP TABLE IF EXISTS t_clear_s;
 DROP TABLE IF EXISTS t_clear_r;
+DROP TABLE IF EXISTS t_clear_k;
 
 CREATE TABLE t_clear_mt (id UInt32, a UInt32, b UInt32, w UInt32, tp Tuple(x UInt32), n Nested(x UInt32))
 ENGINE = MergeTree ORDER BY id;
@@ -236,6 +237,20 @@ ALTER TABLE t_clear_r UPDATE w = w + 1 WHERE 1 SETTINGS mutations_sync = 0;
 ALTER TABLE t_clear_r CLEAR COLUMN b SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
 KILL MUTATION WHERE database = currentDatabase() AND table = 't_clear_r' AND NOT is_done SYNC FORMAT Null;
 
+-- A later ALTER that stops the pending CLEAR from recalculating `m` makes the pending rewrite read `b` again.
+CREATE TABLE t_clear_k (id UInt32, b UInt32, z UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_clear_k VALUES (1, 2222, 5);
+ALTER TABLE t_clear_k ADD COLUMN m UInt32 MATERIALIZED b * 2;
+SYSTEM STOP MERGES t_clear_k;
+ALTER TABLE t_clear_k REWRITE PARTS SETTINGS mutations_sync = 0;
+ALTER TABLE t_clear_k CLEAR COLUMN b SETTINGS alter_sync = 0;
+ALTER TABLE t_clear_k MODIFY COLUMN m UInt32 DEFAULT b * 2 + 1; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_clear_k MODIFY COLUMN m UInt32 MATERIALIZED b * 3;
+ALTER TABLE t_clear_k MODIFY COLUMN z UInt32 DEFAULT 6;
+SYSTEM START MERGES t_clear_k;
+ALTER TABLE t_clear_k UPDATE b = b WHERE 0 SETTINGS mutations_sync = 2;
+SELECT b, m, z FROM t_clear_k;
+
 CREATE TABLE t_clear_rmt (id UInt32, a UInt32, b UInt32)
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_clear_rmt', '1') ORDER BY id
 SETTINGS merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
@@ -261,3 +276,4 @@ DROP TABLE t_clear_i;
 DROP TABLE t_clear_c;
 DROP TABLE t_clear_s;
 DROP TABLE t_clear_r;
+DROP TABLE t_clear_k;
