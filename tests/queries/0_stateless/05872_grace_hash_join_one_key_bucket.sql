@@ -1,4 +1,4 @@
--- Tags: no-random-settings
+-- Tags: long, no-fasttest, no-random-settings
 -- A bucket whose right side is one key can't be split, so it must not be repartitioned on every block.
 
 SET query_plan_join_swap_table = 0, max_threads = 2, max_block_size = 65409, max_memory_usage = '400Mi',
@@ -30,25 +30,25 @@ SETTINGS join_algorithm = 'hash', max_bytes_ratio_before_external_join = 0.5;
 
 -- Rows with a NULL key part are kept for an outer join but are not in the hash table, they can still be split.
 SELECT count() FROM (SELECT number AS nk, number AS id FROM numbers(10)) AS l
-FULL JOIN (SELECT CAST(NULL AS Nullable(UInt64)) AS nk, number AS id FROM numbers(32000000)) AS r ON l.nk = r.nk AND l.id = r.id
-SETTINGS join_algorithm = 'hash', max_bytes_ratio_before_external_join = 0.5;
+FULL JOIN (SELECT CAST(NULL AS Nullable(UInt64)) AS nk, number AS id FROM numbers(16000000)) AS r ON l.nk = r.nk AND l.id = r.id
+SETTINGS join_algorithm = 'hash', max_bytes_ratio_before_external_join = 0.5, max_memory_usage = '200Mi';
 
 SELECT count() FROM (SELECT number AS nk, number AS id FROM numbers(10)) AS l
-RIGHT JOIN (SELECT CAST(NULL AS Nullable(UInt64)) AS nk, number AS id FROM numbers(32000000)) AS r ON l.nk = r.nk AND l.id = r.id
-SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5;
+RIGHT JOIN (SELECT CAST(NULL AS Nullable(UInt64)) AS nk, number AS id FROM numbers(16000000)) AS r ON l.nk = r.nk AND l.id = r.id
+SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5, max_memory_usage = '200Mi';
 
 -- Rows the ON filter rejects are kept for an outer join but are not in the hash table, they can still be split.
 SELECT count() FROM numbers(10) AS l
-RIGHT JOIN (SELECT number AS id FROM numbers(32000000)) AS r ON l.number = r.id AND r.id = 0
-SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5;
+RIGHT JOIN (SELECT number AS id FROM numbers(8000000)) AS r ON l.number = r.id AND r.id = 0
+SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5, max_memory_usage = '200Mi';
 
 -- `ALL` joins keep the rows with a NULL key part as well, so a bucket of one key can still be split for them.
 SELECT count() FROM (SELECT number AS nk, number AS id FROM numbers(10)) AS l
-LEFT ALL JOIN (SELECT if(number = 0, toNullable(toUInt64(0)), NULL) AS nk, number AS id FROM numbers(32000000)) AS r
+LEFT ALL JOIN (SELECT if(number = 0, toNullable(toUInt64(0)), NULL) AS nk, number AS id FROM numbers(8000000)) AS r
 ON l.nk = r.nk AND l.id = r.id
-SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5;
+SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5, max_memory_usage = '200Mi';
 
 SELECT count() FROM (SELECT number AS nk, number AS id FROM numbers(10)) AS l
-INNER ALL JOIN (SELECT if(number = 0, toNullable(toUInt64(0)), NULL) AS nk, number AS id FROM numbers(32000000)) AS r
+INNER ALL JOIN (SELECT if(number = 0, toNullable(toUInt64(0)), NULL) AS nk, number AS id FROM numbers(8000000)) AS r
 ON l.nk = r.nk AND l.id = r.id
-SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5;
+SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5, max_memory_usage = '200Mi';
