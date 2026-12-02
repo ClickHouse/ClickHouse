@@ -682,7 +682,7 @@ namespace
 
         /// SELECT timeSeriesStoreTags(id, tags, '__name__', metric_name, tag_name1, tag_column1, ...)
         /// or SELECT id
-        /// or SELECT id, timeSeriesNormalizeTags(tags, '__name__', metric_name, tag_name1, tag_column1, ...) AS series_tags
+        /// or SELECT id, _CAST(timeSeriesTagsToMap(tags, '__name__', metric_name, ...), 'Array(Tuple(String, String))') AS series_tags
         {
             auto select_list_exp = make_intrusive<ASTExpressionList>();
             auto & select_list = select_list_exp->children;
@@ -710,7 +710,8 @@ namespace
                     break;
                 case TagsTableSelectList::Tags:
                     select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
-                    select_list.push_back(makeASTFunction("timeSeriesNormalizeTags", std::move(args)));
+                    select_list.push_back(makeASTFunction(
+                        "_CAST", makeASTFunction("timeSeriesTagsToMap", std::move(args)), make_intrusive<ASTLiteral>("Array(Tuple(String, String))")));
                     select_list.back()->setAlias(SERIES_TAGS_COLUMN);
                     break;
             }
@@ -1124,7 +1125,8 @@ namespace
     /// Makes the query returning the tags of the selected time series, one row per time series:
     ///
     /// SELECT _CAST(id, 'UInt64') AS id, series_tags AS tags
-    /// FROM (SELECT id, timeSeriesNormalizeTags(tags, '__name__', metric_name, ...) AS series_tags FROM tags_table WHERE <filter>)
+    /// FROM (SELECT id, _CAST(timeSeriesTagsToMap(tags, '__name__', metric_name, ...), 'Array(Tuple(String, String))') AS series_tags
+    ///       FROM tags_table WHERE <filter>)
     ///
     /// The tags are a sorted array of pairs (name, value), the same for the same time series on any server, so they can be
     /// compared and joined unlike the group numbers registered by `timeSeriesStoreTags`. The cast of `id` gives it the type

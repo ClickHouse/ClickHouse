@@ -4,7 +4,7 @@
 -- is returned once per replica until https://github.com/ClickHouse/ClickHouse/pull/119350 is merged.
 
 -- The argument `return_columns` of `timeSeriesSelector`:
---   'series' returns `id` and `tags` (a sorted array of pairs, made by `timeSeriesNormalizeTags`) of the time series, one row per time series,
+--   'series' returns `id` and `tags` (a sorted array of pairs, `timeSeriesTagsToMap` cast to an array) of the time series, one row per time series,
 --     without reading the samples; the tags are the same as `timeSeriesIdToTags(id)` gives for the same time series read with 'samples';
 --   'samples_without_tags' returns the same as 'samples' but doesn't register the tags for `timeSeriesIdToTags`.
 
