@@ -453,10 +453,10 @@ void MySQLReplicationHandler::rollbackTransaction()
         {
             for (auto & column : buffer.columns)
                 column->popBack(rows);
-            buffered_rows -= std::min(buffered_rows, rows);
             buffer.transaction_rows = 0;
         }
     }
+    updateBufferedSizes();
 
     /// What is written cannot be taken back row by row: the table is read from MySQL again after the transaction.
     for (const auto & table : written)
@@ -492,9 +492,9 @@ void MySQLReplicationHandler::rollbackToSavepoint(const String & savepoint)
                 continue;
             for (auto & column : buffer.columns)
                 column->popBack(buffer.transaction_rows);
-            buffered_rows -= std::min(buffered_rows, buffer.transaction_rows);
             buffer.transaction_rows = 0;
         }
+        updateBufferedSizes();
         return;
     }
 
@@ -511,10 +511,10 @@ void MySQLReplicationHandler::rollbackToSavepoint(const String & savepoint)
             const size_t rows = buffer.transaction_rows - rows_at_savepoint;
             for (auto & column : buffer.columns)
                 column->popBack(rows);
-            buffered_rows -= std::min(buffered_rows, rows);
             buffer.transaction_rows = rows_at_savepoint;
         }
     }
+    updateBufferedSizes();
 }
 
 namespace
@@ -1515,6 +1515,7 @@ void MySQLReplicationHandler::processRows(const RowsEvent & event)
     }
 
     const size_t rows_before = buffer.rows();
+    const size_t bytes_before = buffer.bytes();
     const size_t columns = buffer.columns.size();
 
     try
@@ -1580,7 +1581,9 @@ void MySQLReplicationHandler::processRows(const RowsEvent & event)
     const size_t rows = buffer.rows() - rows_before;
     buffer.transaction_rows += rows;
     buffered_rows += rows;
-    buffered_bytes += event.rows.size();
+    /// The same measure as in `updateBufferedSizes`.
+    const size_t bytes_after = buffer.bytes();
+    buffered_bytes += bytes_after > bytes_before ? bytes_after - bytes_before : 0;
 }
 
 void MySQLReplicationHandler::processXAPrepare(const XAPrepareEvent & event)
@@ -1619,10 +1622,10 @@ void MySQLReplicationHandler::processXAPrepare(const XAPrepareEvent & event)
             column->popBack(rows);
         }
 
-        buffered_rows -= std::min(buffered_rows, rows);
         buffer.transaction_rows = 0;
         prepared.rows.emplace(table, std::move(tail));
     }
+    updateBufferedSizes();
 
     for (const auto & table : broken)
         markTableBroken(table,
@@ -1682,8 +1685,8 @@ void MySQLReplicationHandler::commitPreparedTransaction(const String & xid)
 
         for (size_t i = 0; i < rows.size(); ++i)
             buffer.columns[i]->insertRangeFrom(*rows[i], 0, count);
-        buffered_rows += count;
     }
+    updateBufferedSizes();
 
     if (it->second.gtid)
         finished_position.gtid_set.add(*it->second.gtid);

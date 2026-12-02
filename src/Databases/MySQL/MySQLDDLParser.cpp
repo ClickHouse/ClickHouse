@@ -349,11 +349,29 @@ public:
                 && std::ranges::any_of(keywords, [&](std::string_view keyword) { return equalsCaseInsensitive(token.value, keyword); });
         };
 
-        /// `WITH name AS (...)`: the name is not a table in the rest of the statement.
+        /// `WITH name AS (...)` and `WITH name (columns) AS (...)`: the name is not a table in the rest of the statement.
+        /// Such a name is after `WITH`, after `RECURSIVE` or after the comma which ends the previous expression.
         Strings expressions;
-        for (size_t i = 0; i + 2 < tokens.size(); ++i)
-            if (is_name(tokens[i]) && is_one_of(tokens[i + 1], {"AS"}) && is_symbol(tokens[i + 2], '('))
+        for (size_t i = 1; i + 2 < tokens.size(); ++i)
+        {
+            if (!is_name(tokens[i]) || !(is_one_of(tokens[i - 1], {"WITH", "RECURSIVE"}) || is_symbol(tokens[i - 1], ',')))
+                continue;
+
+            size_t next = i + 1;
+            if (is_symbol(tokens[next], '('))
+            {
+                /// The list of the columns: names and commas up to the closing parenthesis.
+                ++next;
+                while (next < tokens.size() && (is_name(tokens[next]) || is_symbol(tokens[next], ',')))
+                    ++next;
+                if (next >= tokens.size() || !is_symbol(tokens[next], ')'))
+                    continue;
+                ++next;
+            }
+
+            if (next + 1 < tokens.size() && is_one_of(tokens[next], {"AS"}) && is_symbol(tokens[next + 1], '('))
                 expressions.push_back(tokens[i].value);
+        }
 
         VectorWithMemoryTracking<TableName> names;
         /// Whether a comma is followed by one more table, here and outside of every open parenthesis.

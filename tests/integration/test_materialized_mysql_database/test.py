@@ -60,10 +60,10 @@ def sync(name):
     node.query(f"SYSTEM SYNC DATABASE REPLICA {name}", settings={"receive_timeout": 120})
 
 
-def create_materialized_database(name):
+def create_materialized_database(name, table_overrides=""):
     node.query(f"DROP DATABASE IF EXISTS {name} SYNC")
     node.query(
-        f"CREATE DATABASE {name} ENGINE = MaterializedMySQL('mysql80:3306', '{name}', 'root', '{mysql_pass}')"
+        f"CREATE DATABASE {name} ENGINE = MaterializedMySQL('mysql80:3306', '{name}', 'root', '{mysql_pass}') {table_overrides}"
     )
     sync(name)
 
@@ -151,7 +151,9 @@ def test_rows_and_queries(started_cluster, mysql):
 def test_schema_changes(started_cluster, mysql):
     db = "mm_schema"
     create_mysql_database(mysql, db)
-    create_materialized_database(db)
+    create_materialized_database(
+        db, "TABLE OVERRIDE overridden (COLUMNS (value Int64) PARTITION BY intDiv(id, 10))"
+    )
 
     mysql.query(
         f"CREATE TABLE {db}.t (id INT PRIMARY KEY, name VARCHAR(100))",
@@ -199,6 +201,18 @@ def test_schema_changes(started_cluster, mysql):
     )
     sync(db)
     assert node.query(f"SELECT id, hex(b) FROM {db}.comments") == "1\t61000000\n"
+
+    # A table override. The names of its columns are compared as MySQL compares them: without the case.
+    mysql.query(
+        f"CREATE TABLE {db}.overridden (id INT PRIMARY KEY, Value INT NOT NULL)",
+        f"INSERT INTO {db}.overridden VALUES (1, 10), (20, 200)",
+    )
+    sync(db)
+    assert node.query(
+        f"SELECT name, type FROM system.columns WHERE database = '{db}' AND table = 'overridden' AND default_kind != 'MATERIALIZED' ORDER BY position"
+    ) == "id\tInt32\nValue\tInt64\n"
+    assert node.query(f"SELECT partition_key FROM system.tables WHERE database = '{db}' AND name = 'overridden'") == "intDiv(id, 10)\n"
+    assert node.query(f"SELECT * FROM {db}.overridden ORDER BY id") == "1\t10\n20\t200\n"
 
     assert (
         node.query(f"SELECT DISTINCT status FROM system.materialized_mysql_tables WHERE database = '{db}'")

@@ -5,6 +5,7 @@
 #include <Common/AsyncLoader.h>
 #include <Common/PoolId.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
 #include <Common/parseRemoteDescription.h>
@@ -14,6 +15,7 @@
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -526,7 +528,33 @@ void registerDatabaseMaterializedMySQL(DatabaseFactory & factory)
 
         ASTPtr table_overrides;
         if (args.create_query.table_overrides)
+        {
             table_overrides = args.create_query.table_overrides->clone();
+
+            /// A column of an override is found by its name as MySQL compares the names of the columns: without the case.
+            for (const auto & child : table_overrides->children)
+            {
+                const auto * table_override = child->as<ASTTableOverride>();
+                if (!table_override || !table_override->columns || !table_override->columns->columns)
+                    continue;
+
+                Strings names;
+                for (const auto & column : table_override->columns->columns->children)
+                {
+                    const auto * declaration = column->as<ASTColumnDeclaration>();
+                    if (!declaration)
+                        continue;
+
+                    for (const auto & name : names)
+                        if (equalsCaseInsensitive(name, declaration->name))
+                            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "The table override of the table {} has the columns {} and {}: the names of the columns "
+                                "of MySQL are not case-sensitive, so it is one name",
+                                table_override->table_name, name, declaration->name);
+                    names.push_back(declaration->name);
+                }
+            }
+        }
 
         return std::make_shared<DatabaseMaterializedMySQL>(
             args.context, args.database_name, args.metadata_path, args.uuid,
@@ -788,6 +816,8 @@ TABLE OVERRIDE events (
     PARTITION BY toYYYYMM(created)
 );
 ```
+
+The name of the table of an override is compared with the names of the tables as the MySQL server compares them: without the case if `lower_case_table_names` of the server is not zero. The names of the columns in `COLUMNS` are compared with the names of the columns of the MySQL table without the case, as MySQL does it, and the column has its name as it is in MySQL; an override cannot have two columns whose names differ only in the case. The expressions of an override (`ORDER BY`, `PARTITION BY`, `TTL`, the expressions of the indexes and of the `ALIAS` columns) are expressions of ClickHouse: the names of the columns in them are as the MySQL table has them, with the case.
 
 `ORDER BY` of an override must have all the columns of the key of the MySQL table among its elements (it can have other columns and expressions too): a table keeps one row for a value of its sorting key, so without the key different rows of MySQL would be one row. A table whose override does not have them, or changes a column of the key, is not replicated. If `ORDER BY` or `PARTITION BY` of an override depends on the columns which are not in the primary key of the MySQL table, an `UPDATE` which changes such a column writes the old row as deleted, as for a change of the primary key.
 

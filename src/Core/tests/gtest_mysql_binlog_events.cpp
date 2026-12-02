@@ -39,6 +39,40 @@ String compress(const String & data)
     return res;
 }
 
+/// An event of the type `type` with the body `body`, without a checksum.
+String makeEventWithBody(EventType type, const String & body)
+{
+    String res(EventHeader::size, '\0');
+    res[4] = static_cast<char>(type);
+    unalignedStoreLittleEndian<UInt32>(res.data() + 9, static_cast<UInt32>(EventHeader::size + body.size()));
+    return res + body;
+}
+
+/// Parses an event as a parser does it after the format description event of a server which does not write checksums.
+Event parseEvent(EventType type, const String & body)
+{
+    String description;
+    description += String("\x04\x00", 2);
+    String version = "5.5.0";
+    version.resize(50, '\0');
+    description += version;
+    description += String(4, '\0');
+    description += static_cast<char>(EventHeader::size);
+    description += String(200, '\0');
+
+    EventParser parser;
+    parser.parse(makeEventWithBody(EventType::FormatDescription, description));
+    return parser.parse(makeEventWithBody(type, body));
+}
+
+String fromHex(std::string_view hex)
+{
+    String res;
+    for (size_t i = 0; i + 1 < hex.size(); i += 2)
+        res += static_cast<char>(std::stoi(String(hex.substr(i, 2)), nullptr, 16));
+    return res;
+}
+
 TransactionPayloadEvent makePayload(const String & payload, Compression compression, std::optional<UInt64> uncompressed_size)
 {
     TransactionPayloadEvent event;
@@ -156,6 +190,107 @@ TEST(MySQLTransactionPayloadReader, SizeOfEvent)
     EXPECT_TRUE(thrown);
     EXPECT_EQ(readSizes(String(5, 'x'), Compression::None, std::nullopt, thrown), Sizes{});
     EXPECT_TRUE(thrown);
+}
+
+TEST(MySQLEventParser, TaggedGTID)
+{
+    /// An event of MySQL 8.4: the version of the format is 1, the size is the size of the body, no field is required
+    /// to be known; then the flags, the UUID, the number 51, the tag `tag_a` and eight fields which are not read.
+    const String body = fromHex(
+        "027c00000002d50215039d036cb503590322c503f102090379035503262102885604cc060a7461675f6108180a240c7f3ca161a8ab610610f90412ebd009");
+    ASSERT_EQ(body.size(), 62);
+
+    {
+        const Event event = parseEvent(EventType::GTIDTagged, body);
+        const auto & gtid = std::get<GTIDEvent>(event.body).gtid;
+        ASSERT_TRUE(gtid.has_value());
+        EXPECT_EQ(gtid->number, 51);
+        EXPECT_EQ(gtid->source.tag, "tag_a");
+    }
+
+    /// The third integer of the header is the number of the last field which a reader must know, plus one.
+    /// The integers are written shifted by one bit when they fit into seven bits.
+    auto with_required_fields = [&](UInt8 required_fields)
+    {
+        String res = body;
+        res[2] = static_cast<char>(required_fields << 1);
+        return res;
+    };
+
+    /// The twelve fields of MySQL 8.4 and 9.7 are known.
+    for (UInt8 required_fields = 0; required_fields <= 12; ++required_fields)
+        EXPECT_NO_THROW(parseEvent(EventType::GTIDTagged, with_required_fields(required_fields))) << static_cast<int>(required_fields);
+
+    /// A field after them which must be known: an event of a newer format, which is not taken for a known one.
+    EXPECT_THROW(parseEvent(EventType::GTIDTagged, with_required_fields(13)), Exception);
+    EXPECT_THROW(parseEvent(EventType::GTIDTagged, with_required_fields(60)), Exception);
+
+    /// Another version of the format of the serialization.
+    {
+        String other_version = body;
+        other_version[0] = 0x04;
+        EXPECT_THROW(parseEvent(EventType::GTIDTagged, other_version), Exception);
+    }
+
+    /// An event which is shorter than it tells.
+    EXPECT_THROW(parseEvent(EventType::GTIDTagged, body.substr(0, body.size() - 1)), Exception);
+    EXPECT_THROW(parseEvent(EventType::GTIDTagged, body.substr(0, 20)), Exception);
+}
+
+TEST(MySQLEventParser, MariaDBGTIDWithXA)
+{
+    /// The sequence number, the domain, the flags; then what the flags tell about.
+    auto make_body = [](UInt8 flags, const String & rest)
+    {
+        String res(13, '\0');
+        res[0] = 7;
+        res[12] = static_cast<char>(flags);
+        return res + rest;
+    };
+
+    constexpr UInt8 flag_group_commit_id = 2;
+    constexpr UInt8 flag_prepared_xa = 64;
+    constexpr UInt8 flag_completed_xa = 128;
+
+    const String commit_id(8, '\1');
+    /// The format, the lengths of the two parts and the parts.
+    const String xid = String("\x01\x00\x00\x00\x03\x02", 6) + "abc" + "de";
+
+    {
+        const Event event = parseEvent(EventType::MariaDBGTID, make_body(0, ""));
+        const auto & gtid = std::get<GTIDEvent>(event.body);
+        EXPECT_TRUE(gtid.is_mariadb);
+        EXPECT_EQ(gtid.mariadb_sequence_number, 7);
+        EXPECT_TRUE(gtid.mariadb_prepared_xid.empty());
+    }
+
+    String prepared_xid;
+    {
+        const Event event = parseEvent(EventType::MariaDBGTID, make_body(flag_prepared_xa, xid));
+        prepared_xid = std::get<GTIDEvent>(event.body).mariadb_prepared_xid;
+        EXPECT_FALSE(prepared_xid.empty());
+    }
+    {
+        const Event event = parseEvent(EventType::MariaDBGTID, make_body(flag_group_commit_id | flag_prepared_xa, commit_id + xid));
+        EXPECT_EQ(std::get<GTIDEvent>(event.body).mariadb_prepared_xid, prepared_xid);
+    }
+    {
+        const Event event = parseEvent(EventType::MariaDBGTID, make_body(flag_completed_xa, xid));
+        EXPECT_TRUE(std::get<GTIDEvent>(event.body).mariadb_prepared_xid.empty());
+    }
+
+    /// The flags tell that the identifier is there, and the event ends before the end of it: a damaged event,
+    /// not an event without an XA transaction.
+    for (const UInt8 flags : {flag_prepared_xa, flag_completed_xa})
+    {
+        for (size_t size = 0; size < xid.size(); ++size)
+            EXPECT_THROW(parseEvent(EventType::MariaDBGTID, make_body(flags, xid.substr(0, size))), Exception) << size;
+        for (size_t size = 0; size < commit_id.size() + xid.size(); ++size)
+            EXPECT_THROW(parseEvent(EventType::MariaDBGTID,
+                make_body(flags | flag_group_commit_id, (commit_id + xid).substr(0, size))), Exception) << size;
+    }
+    for (size_t size = 0; size < commit_id.size(); ++size)
+        EXPECT_THROW(parseEvent(EventType::MariaDBGTID, make_body(flag_group_commit_id, commit_id.substr(0, size))), Exception) << size;
 }
 
 TEST(MySQLPayloadReader, WidthOfInteger)

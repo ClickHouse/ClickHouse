@@ -171,6 +171,14 @@ private:
         bool transaction_is_partially_written = false;
 
         [[nodiscard]] size_t rows() const { return columns.empty() ? 0 : columns.front()->size(); }
+        /// The size of the rows in memory.
+        [[nodiscard]] size_t bytes() const
+        {
+            size_t res = 0;
+            for (const auto & column : columns)
+                res += column->byteSize();
+            return res;
+        }
     };
 
     /// The rows of an XA transaction which is prepared and is neither committed nor rolled back yet.
@@ -260,6 +268,9 @@ private:
     String getUnsupportedReason(const String & table, const MySQLReplication::TableSchema & schema) const;
     TableBuffer & getBuffer(const String & table);
     void resetBuffer(const String & table);
+    /// Counts the rows and the bytes of all the buffers again: after some rows are removed from the buffers
+    /// (a rollback, a table which is stopped), so that the limits of the buffers are compared with what is there.
+    void updateBufferedSizes();
     void markTableBroken(const String & table, const String & message);
     void markTableSkipped(const String & table, const String & message);
     void scheduleSnapshot(const String & table, const String & reason);

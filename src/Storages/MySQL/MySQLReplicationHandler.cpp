@@ -507,8 +507,22 @@ const ASTTableOverride * MySQLReplicationHandler::tryGetTableOverride(const Stri
     if (!list)
         return nullptr;
 
-    auto override_ast = list->tryGetTableOverride(table);
-    return override_ast ? override_ast->as<ASTTableOverride>() : nullptr;
+    /// `table` is a name as `normalizeTableName` gives it, and the name of an override is as it is written in the query:
+    /// they are compared as the server compares the names of its tables (`lower_case_table_names`).
+    const ASTTableOverride * res = nullptr;
+    for (const auto & child : list->children)
+    {
+        const auto * table_override = child->as<ASTTableOverride>();
+        if (!table_override || normalizeTableName(table_override->table_name) != table)
+            continue;
+
+        if (res)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The table overrides {} and {} are for one table: the names of the tables of this MySQL server are not case-sensitive",
+                res->table_name, table_override->table_name);
+        res = table_override;
+    }
+    return res;
 }
 
 DataTypePtr MySQLReplicationHandler::getColumnType(const String & table, const ColumnDefinition & column) const
@@ -518,8 +532,9 @@ DataTypePtr MySQLReplicationHandler::getColumnType(const String & table, const C
     {
         for (const auto & child : table_override->columns->columns->children)
         {
+            /// The names of the columns of MySQL are not case-sensitive.
             const auto * declaration = child->as<ASTColumnDeclaration>();
-            if (declaration && declaration->name == column.name && declaration->getType())
+            if (declaration && equalsCaseInsensitive(declaration->name, column.name) && declaration->getType())
                 return DataTypeFactory::instance().get(declaration->getType());
         }
     }
@@ -559,13 +574,19 @@ void MySQLReplicationHandler::createNestedTable(const String & nested_name, cons
     storage->set(storage->order_by, order_by);
     create->set(create->storage, storage);
 
-    if (const auto * table_override = tryGetTableOverride(table))
+    if (const auto * original_override = tryGetTableOverride(table))
     {
+        /// The names of the columns of MySQL are not case-sensitive: a column of the override is for the column of MySQL
+        /// which has its name in any case, and in the copy of the override it gets the name as the table of MySQL has it,
+        /// which is the name of the column in ClickHouse.
+        const ASTPtr override_ast = original_override->clone();
+        auto * table_override = override_ast->as<ASTTableOverride>();
+
         if (table_override->columns && table_override->columns->columns)
         {
             for (const auto & child : table_override->columns->columns->children)
             {
-                const auto * declaration = child->as<ASTColumnDeclaration>();
+                auto * declaration = child->as<ASTColumnDeclaration>();
                 if (declaration && (declaration->name == version_column_name || declaration->name == is_deleted_column_name))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "The columns {} and {} cannot be overridden", version_column_name, is_deleted_column_name);
@@ -578,6 +599,10 @@ void MySQLReplicationHandler::createNestedTable(const String & nested_name, cons
                         "different values of the key could become the same value, and the rows of MySQL with them would be "
                         "one row in ClickHouse. The columns of the key cannot be overridden",
                         table, declaration->name, fmt::join(schema.key_columns, ", "));
+
+                if (declaration)
+                    if (const auto * column = schema.tryGetColumn(declaration->name))
+                        declaration->name = column->name;
             }
         }
         applyTableOverrideToCreateQuery(*table_override, create.get());
@@ -805,11 +830,22 @@ void MySQLReplicationHandler::resetBuffer(const String & table)
     if (it == buffers.end())
         return;
 
-    buffered_rows -= std::min(buffered_rows, it->second.rows());
     it->second.columns.clear();
     it->second.decoder.reset();
     it->second.transaction_rows = 0;
     it->second.transaction_is_partially_written = false;
+    updateBufferedSizes();
+}
+
+void MySQLReplicationHandler::updateBufferedSizes()
+{
+    buffered_rows = 0;
+    buffered_bytes = 0;
+    for (const auto & [_, buffer] : buffers)
+    {
+        buffered_rows += buffer.rows();
+        buffered_bytes += buffer.bytes();
+    }
 }
 
 String MySQLReplicationHandler::getUnsupportedReason(const String & table, const TableSchema & schema) const

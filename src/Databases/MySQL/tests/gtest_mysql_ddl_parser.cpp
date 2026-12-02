@@ -193,6 +193,33 @@ TEST(MySQLDDLParser, ChangedTable)
     }
     EXPECT_TRUE(parseStatement("LOAD INDEX INTO CACHE t").tables_are_candidates);
 
+    /// A common table expression with a list of its columns is not a table too.
+    {
+        const auto statement = parseStatement(
+            "WITH c (id) AS (SELECT id FROM helper), d(a, b) AS (SELECT 1, 2) "
+            "UPDATE t JOIN d ON t.id = d.a SET v = 1 WHERE id IN (SELECT id FROM c)");
+        EXPECT_TRUE(statement.tables_are_candidates);
+        EXPECT_EQ(statement.tables.size(), 2);
+        EXPECT_TRUE(has_name(statement, "", "t"));
+        EXPECT_TRUE(has_name(statement, "", "helper"));
+        EXPECT_FALSE(has_name(statement, "", "c"));
+        EXPECT_FALSE(has_name(statement, "", "d"));
+    }
+    /// An alias of a subquery is not a definition of such an expression: a table with this name is a table of the statement.
+    {
+        const auto statement = parseStatement("UPDATE t JOIN (SELECT 1 AS id) c ON t.id = c.id JOIN c AS (d) ON d.id = t.id SET v = 1");
+        EXPECT_TRUE(statement.tables_are_candidates);
+        EXPECT_TRUE(has_name(statement, "", "t"));
+        EXPECT_TRUE(has_name(statement, "", "c"));
+    }
+    {
+        const auto statement = parseStatement(
+            "WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) UPDATE t, r SET t.v = r.n WHERE t.id = r.n");
+        EXPECT_TRUE(statement.tables_are_candidates);
+        EXPECT_EQ(statement.tables.size(), 1);
+        EXPECT_TRUE(has_name(statement, "", "t"));
+    }
+
     /// Only the names which stand where a table stands: not the columns, the aliases and the common table expressions.
     {
         const auto statement = parseStatement(

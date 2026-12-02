@@ -660,9 +660,31 @@ GTIDEvent EventParser::parseGTIDTagged(std::string_view body) const
     /// The fields are in the order of their numbers, the ones which are needed here are the first four:
     /// the flags, the UUID, the number of the transaction and the tag.
     PayloadReader in(body);
-    in.readSerializedUInt();
-    in.readSerializedUInt();
-    in.readSerializedUInt();
+
+    /// The only version of the format of the serialization which exists (MySQL 8.4 and 9.7 write it).
+    const UInt64 format_version = in.readSerializedUInt();
+    if (format_version != 1)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "Unknown version {} of the format of a GTID_TAGGED_LOG_EVENT", format_version);
+
+    const UInt64 message_size = in.readSerializedUInt();
+    if (message_size > body.size())
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "A GTID_TAGGED_LOG_EVENT is truncated: it has {} bytes of {}", body.size(), message_size);
+
+    /// The number of the last field which a reader must know, plus one; zero if there is no such field.
+    /// MySQL 8.4 and 9.7 write zero: a reader may skip every field of theirs.
+    /// The fields which are known here are the twelve ones of these versions. The first four are read below,
+    /// and the other ones (the logical timestamps, the times of the commit, the length of the transaction,
+    /// the versions of the servers, the ticket of the group commit) do not change which transaction it is.
+    /// An event which requires a field after them is of a format which is not known: what it means is not known.
+    constexpr UInt64 known_fields = 12;
+    const UInt64 required_fields = in.readSerializedUInt();
+    if (required_fields > known_fields)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "A GTID_TAGGED_LOG_EVENT requires its reader to know the field {}, and the fields up to {} are known: "
+            "the event is of a newer format",
+            required_fields - 1, known_fields - 1);
 
     GTID gtid;
     bool has_uuid = false;
@@ -734,21 +756,20 @@ GTIDEvent EventParser::parseMariaDBGTID(std::string_view body) const
     constexpr UInt8 flag_prepared_xa = 64;
     constexpr UInt8 flag_completed_xa = 128;
 
-    if ((flags & flag_group_commit_id) && in.available() >= 8)
+    /// What the flags tell is there: an event which ends before it is a damaged one (the reader throws),
+    /// not an event without an XA transaction.
+    if (flags & flag_group_commit_id)
         in.skip(8);
 
-    if ((flags & (flag_prepared_xa | flag_completed_xa)) && in.available() >= 6)
+    if (flags & (flag_prepared_xa | flag_completed_xa))
     {
         const UInt32 format_id = in.readUInt32();
         const size_t gtrid_length = in.readUInt8();
         const size_t bqual_length = in.readUInt8();
-        if (in.available() >= gtrid_length + bqual_length)
-        {
-            const std::string_view gtrid = in.readBytes(gtrid_length);
-            const std::string_view bqual = in.readBytes(bqual_length);
-            if (flags & flag_prepared_xa)
-                res.mariadb_prepared_xid = formatXID(gtrid, bqual, format_id);
-        }
+        const std::string_view gtrid = in.readBytes(gtrid_length);
+        const std::string_view bqual = in.readBytes(bqual_length);
+        if (flags & flag_prepared_xa)
+            res.mariadb_prepared_xid = formatXID(gtrid, bqual, format_id);
     }
 
     return res;
