@@ -1069,7 +1069,7 @@ void ExternalDistinctTransform::consumeMerged(Merging & merging)
 
 void ExternalDistinctTransform::countKeys(const Chunk & chunk, const Block & header)
 {
-    /// Keys that the merge finds equal hash equally, whether they come from the set or from the input.
+    /// Keys that the in-memory set finds equal hash equally, whether they come from the set or from the input.
     const size_t rows = chunk.getNumRows();
     PaddedPODArray<UInt32> hashes;
     hashes.assign(rows, WEAK_HASH32_INITIAL_VALUE);

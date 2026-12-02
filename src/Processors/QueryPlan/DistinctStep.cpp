@@ -232,8 +232,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
     /// The planner selects sorted final deduplication only for globally ordered, single-stream input.
     chassert(!global_limits || distinct_sort_desc.empty());
     const SizeLimits local_limits = global_limits ? SizeLimits{} : settings.set_size_limits;
-    /// After a spill, the row limit is held against an estimate of the distinct keys. A 'throw' limit at or above
-    /// the `LIMIT` cannot be exceeded; partitions that an endless input stops reaching could not stop for 'break'.
+    /// After a spill, the row limit is held against estimated distinct keys; a 'throw' limit >= the `LIMIT` is never exceeded.
     const auto & limits = settings.set_size_limits;
     const bool estimate_rows = external && limits.max_rows
         && (limits.overflow_mode == OverflowMode::BREAK ? !global_limits : (!limit_hint || limit_hint > limits.max_rows));
