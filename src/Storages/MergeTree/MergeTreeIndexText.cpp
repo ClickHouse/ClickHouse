@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
 #include <Functions/FunctionsMiscellaneous.h>
+#include <Functions/IFunction.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
@@ -2716,16 +2717,20 @@ std::optional<String> getNormalizedIndexColumnName(const IndexDescription & inde
     return name;
 }
 
-/// Returns the subcolumn `t.<element>` that `optimize_functions_to_subcolumns` reads instead of the index expression
-/// `tupleElement(t, element)` or a chain of it, named as on the query side, or `std::nullopt` for another expression.
-std::optional<String> getIndexTupleElementSubcolumnName(const IndexDescription & index)
+/// Returns the subcolumn that `optimize_functions_to_subcolumns` reads instead of the index expression `tupleElement(t, element)`
+/// or `m['key']`, or a chain of them, named as on the query side, or `std::nullopt` for another expression.
+std::optional<String> getIndexElementSubcolumnName(const IndexDescription & index, std::string_view function_name, const IsShadowingColumn & is_shadowing_column)
 {
     if (!index.expression_list_ast || index.expression_list_ast->children.size() != 1)
         return {};
 
-    /// The same rule as on the query side, also for a chain such as `tupleElement(tupleElement(t, 'n'), 'k')`.
+    /// The same rule as on the query side, also for a chain such as `tupleElement(t, 'n')['k']` or `m['n']['k']`.
     const auto * node = index.expression->getActionsDAG().tryFindInOutputs(index.column_names.front());
-    return node ? getTupleElementChainSubcolumnName(*node) : std::nullopt;
+    const auto * function = node ? node->getWithoutAlias() : nullptr;
+    if (!function || !function->function_base || function->function_base->getName() != function_name)
+        return {};
+
+    return getElementChainSubcolumnName(*function, is_shadowing_column);
 }
 
 }
@@ -2743,7 +2748,8 @@ MergeTreeIndexText::MergeTreeIndexText(
     , preprocessor(std::make_shared<MergeTreeIndexTextPreprocessor>(params.preprocessor, index_))
     , postprocessor(std::make_shared<MergeTreeIndexTextPostprocessor>(params.postprocessor, index_))
     , normalized_index_column_name(getNormalizedIndexColumnName(index_, *preprocessor))
-    , tuple_element_subcolumn_name(getIndexTupleElementSubcolumnName(index_))
+    , map_element_subcolumn_name(getIndexElementSubcolumnName(index_, "arrayElement", getMapSubcolumnShadowingCheck()))
+    , tuple_element_subcolumn_name(getIndexElementSubcolumnName(index_, "tupleElement", getMapSubcolumnShadowingCheck()))
 {
 }
 
@@ -2811,7 +2817,7 @@ MergeTreeIndexAggregatorPtr MergeTreeIndexText::createIndexAggregator() const
 MergeTreeIndexConditionPtr MergeTreeIndexText::createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const
 {
     return std::make_shared<MergeTreeIndexConditionText>(
-        predicate, context, index.sample_block, normalized_index_column_name, tuple_element_subcolumn_name, tokenizer.get(),
+        predicate, context, index.sample_block, normalized_index_column_name, map_element_subcolumn_name, tuple_element_subcolumn_name, tokenizer.get(),
         preprocessor, postprocessor, params.enable_positions, getMapSubcolumnShadowingCheck(),
         index.expression->getRequiredColumnsWithTypes(), collectJSONIndexArgumentTypes(*index.expression),
         automaton_budget);

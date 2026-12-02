@@ -261,6 +261,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     ContextPtr context_,
     const Block & index_sample_block,
     const std::optional<String> & normalized_index_column_name_,
+    const std::optional<String> & map_element_subcolumn_name_,
     const std::optional<String> & tuple_element_subcolumn_name_,
     TokenizerPtr tokenizer_,
     MergeTreeIndexTextPreprocessorPtr preprocessor_,
@@ -275,6 +276,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     , json_argument_types(std::move(json_argument_types_))
     , indexed_fixed_string_size(tryGetIndexedFixedStringSize(header))
     , normalized_index_column_name(normalized_index_column_name_)
+    , map_element_subcolumn_name(map_element_subcolumn_name_)
     , tuple_element_subcolumn_name(tuple_element_subcolumn_name_)
     , is_column_shadowing_map_subcolumn(std::move(is_column_shadowing_map_subcolumn_))
     , index_required_columns(std::move(index_required_columns_))
@@ -2623,26 +2625,46 @@ std::optional<String> getTupleElementSubcolumnName(const String & tuple_column_n
     return tuple_column_name + "." + name;
 }
 
-std::optional<String> getTupleElementChainSubcolumnName(const ActionsDAG::Node & node)
+std::optional<String> getElementChainSubcolumnName(const ActionsDAG::Node & node, const IsShadowingColumn & is_shadowing_column)
 {
     const auto * function = node.getWithoutAlias();
-    if (function->type != ActionsDAG::ActionType::FUNCTION || !function->function_base
-        || function->function_base->getName() != "tupleElement" || function->children.size() != 2)
+    if (function->type != ActionsDAG::ActionType::FUNCTION || !function->function_base || function->children.size() != 2)
         return {};
 
+    const auto function_name = function->function_base->getName();
     const auto * parent = function->children[0]->getWithoutAlias();
     const auto * element = function->children[1]->getWithoutAlias();
-    if (parent->column || !element->column)
-        return {};
-
-    /// The subcolumn of a `Nullable` tuple keeps the values under NULL, `tupleElement` replaces them if it cannot return NULL.
-    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(parent->result_type).get());
-    if (!tuple_type || (parent->result_type->isNullable() && !canContainNull(*function->result_type)))
+    if ((function_name != "tupleElement" && function_name != "arrayElement") || parent->column || !element->column)
         return {};
 
     auto parent_name = parent->type == ActionsDAG::ActionType::INPUT ? std::optional<String>(parent->result_name)
-                                                                      : getTupleElementChainSubcolumnName(*parent);
-    return parent_name ? getTupleElementSubcolumnName(*parent_name, *tuple_type, element->column->getField()) : std::nullopt;
+                                                                      : getElementChainSubcolumnName(*parent, is_shadowing_column);
+    if (!parent_name)
+        return {};
+
+    std::optional<String> name;
+    if (function_name == "arrayElement")
+    {
+        const auto * map_type = typeid_cast<const DataTypeMap *>(parent->result_type.get());
+        name = map_type ? getMapElementSubcolumnName(*parent_name, *map_type, element->column->getField()) : std::nullopt;
+    }
+    else
+    {
+        /// The subcolumn of a `Nullable` tuple keeps the values under NULL, `tupleElement` replaces them if it cannot return NULL.
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(parent->result_type).get());
+        if (!tuple_type || (parent->result_type->isNullable() && !canContainNull(*function->result_type)))
+            return {};
+
+        name = getTupleElementSubcolumnName(*parent_name, *tuple_type, element->column->getField());
+        /// An element of a column or of its regular subcolumn is a regular subcolumn too.
+        if (is_shadowing_column(*parent_name))
+            return name;
+    }
+
+    /// Below a map element no subcolumn is regular, so a regular column or subcolumn of that name is another column.
+    if (name && is_shadowing_column(*name))
+        return {};
+    return name;
 }
 
 bool MergeTreeIndexConditionText::hasIndexForElementSubcolumn(const RPNBuilderTreeNode & node) const
@@ -2651,6 +2673,10 @@ bool MergeTreeIndexConditionText::hasIndexForElementSubcolumn(const RPNBuilderTr
     String column_name = node.getColumnName();
     if (tuple_element_subcolumn_name && column_name == *tuple_element_subcolumn_name)
         return true;
+
+    /// A physical column of that name shadows the subcolumn.
+    if (map_element_subcolumn_name && column_name == *map_element_subcolumn_name)
+        return !is_column_shadowing_map_subcolumn(column_name);
 
     auto function = node.toFunctionNodeOrNull();
     if (!function)
@@ -2677,16 +2703,18 @@ bool MergeTreeIndexConditionText::hasIndexForElementSubcolumn(const RPNBuilderTr
     {
         /// `m[1]` and `m['k']` are the same element of a map with the key `Enum8('k' = 1)`.
         const auto * map_type = typeid_cast<const DataTypeMap *>(parent_dag_node->result_type.get());
-        auto subcolumn_name = map_type ? getMapElementSubcolumnName(parent_node.getColumnName(), *map_type, key) : std::nullopt;
+        /// The map `tupleElement(t, 'n')` of `tupleElement(t, 'n')['k']` is the subcolumn `t.n` of a table column.
+        const auto chain_name = is_table_column ? std::nullopt : getElementChainSubcolumnName(*parent_dag_node, is_column_shadowing_map_subcolumn);
+        auto subcolumn_name = map_type ? getMapElementSubcolumnName(chain_name.value_or(parent_node.getColumnName()), *map_type, key) : std::nullopt;
         if (!subcolumn_name)
             return false;
 
-        return hasIndexForMapElementSubcolumn(*subcolumn_name)
-            || (is_table_column && hasIndexForColumn(*subcolumn_name) && !is_column_shadowing_map_subcolumn(*subcolumn_name));
+        return subcolumn_name == map_element_subcolumn_name || hasIndexForMapElementSubcolumn(*subcolumn_name)
+            || ((is_table_column || chain_name) && hasIndexForColumn(*subcolumn_name) && !is_column_shadowing_map_subcolumn(*subcolumn_name));
     }
 
     /// A chain such as `tupleElement(tupleElement(t, 'n'), 'k')` reads the subcolumn `t.n.k` of a table column.
-    auto subcolumn_name = getTupleElementChainSubcolumnName(*node.getDAGNode());
+    auto subcolumn_name = getElementChainSubcolumnName(*node.getDAGNode(), is_column_shadowing_map_subcolumn);
     return subcolumn_name && (subcolumn_name == tuple_element_subcolumn_name || hasIndexForColumn(*subcolumn_name));
 }
 
