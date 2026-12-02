@@ -76,8 +76,8 @@ FAILED_TESTS_QUERY = """ \
 
 class GitHubUnavailableError(RuntimeError):
     """A GitHub API read of the test selection kept failing for a reason outside
-    the pull request: a server or network error, a rate limit, or a diff that
-    GitHub was still generating."""
+    the pull request: a server or network error, a rate limit, a diff that
+    GitHub was still generating, or a pull request that GitHub did not show."""
 
 
 class Targeting:
@@ -710,9 +710,12 @@ class Targeting:
                 ):
                     # GitHub asks not to retry before the limit resets.
                     raise GitHubUnavailableError(f"GitHub API {ex}") from ex
-                # GitHub generates a large diff in the background for a later request.
+                # GitHub generates a large diff in the background for a later request,
+                # and answers 404 while it hides the pull request or a replica lags.
                 if not (
-                    status >= 500 or (status == 422 and "too long to generate" in body)
+                    status >= 500
+                    or status == 404
+                    or (status == 422 and "too long to generate" in body)
                 ):
                     raise
             except (
