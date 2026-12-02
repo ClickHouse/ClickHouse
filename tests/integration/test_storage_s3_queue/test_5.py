@@ -3467,6 +3467,7 @@ def test_committing_select_opposite_order_loopback_compounds(started_cluster):
             queue,
             "ordered",
             f"{queue}_data",
+            format="x UInt32",
             additional_settings={
                 "s3queue_processing_threads_num": 1,
                 "commit_on_select": 1,

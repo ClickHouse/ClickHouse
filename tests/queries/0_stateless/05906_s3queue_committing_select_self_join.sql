@@ -19,8 +19,7 @@ CREATE VIEW v AS SELECT a.x FROM q AS a ALL INNER JOIN q AS b ON a.x = b.x;
 
 SELECT count() FROM remote('127.0.0.1:9000', currentDatabase(), 'v')
 SETTINGS stream_like_engine_allow_direct_select = 1, prefer_localhost_replica = 0,
-         join_algorithm = 'hash', query_plan_join_swap_table = 'false', max_execution_time = 2;
--- { serverError QUERY_NOT_ALLOWED }
+         join_algorithm = 'hash', query_plan_join_swap_table = 'false', max_execution_time = 2; -- { serverError QUERY_NOT_ALLOWED }
 
 -- Splitting the read into separate queries is the escape hatch: one scan reads the queue once.
 SELECT count() FROM q;
