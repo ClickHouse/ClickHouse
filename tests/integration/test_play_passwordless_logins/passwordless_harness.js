@@ -68,19 +68,20 @@ function loadHelpers(js) {
     return context.api;
 }
 
-/// The source of the top-level function `name` of the page script: its closing brace is the first
-/// one in column 0 after its header.
-function functionSource(js, name) {
-    const start = js.indexOf(`\nfunction ${name}(`);
-    const end = js.indexOf('\n}\n', start);
+/// The source of the function `name` of the page script, declared at the given indentation: its
+/// closing brace is the first one at that indentation after its header.
+function functionSource(js, name, indent = '') {
+    const start = js.indexOf(`\n${indent}function ${name}(`);
+    const end = js.indexOf(`\n${indent}}\n`, start);
     if (start < 0 || end < 0) throw new Error(`function ${name} not found in the page script`);
-    return js.slice(start, end + 3);
+    return js.slice(start, end + indent.length + 3);
 }
 
 /// Everything of the page that talks to the browser's password manager, on top of the helpers above:
 /// the placeholder of an empty `user` field (from `IMPLICIT_USER_LOGIN` to the `input` listener that
 /// resolves it), the autofill detection with `dropAutofilledStalePassword`, and `storeCredentials`.
-/// The three connection fields are stubs, as are the `:autofill` state of the password field,
+/// Also the builders of the links to the other pages of the server, which carry the user as well.
+/// The three connection fields and the two links are stubs, as are the `:autofill` state of the password field,
 /// `navigator.credentials` and `PasswordCredential`, which rejects an empty `id` and an empty
 /// password like the real one. `password_credential = false` is a browser without it (Firefox).
 function loadPasswordManager(js, { password_credential = true } = {}) {
@@ -121,6 +122,8 @@ function loadPasswordManager(js, { password_credential = true } = {}) {
                 store: ({ id, password, name }) => { stored.push({ id, password, name }); return Promise.resolve(); },
             },
         },
+        docs_icon: {},
+        terminalIcon: { setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; } },
         effectiveConnectionUser: (server_address, user) => user,
     };
     if (password_credential) {
@@ -134,7 +137,9 @@ function loadPasswordManager(js, { password_credential = true } = {}) {
         js.slice(placeholder_start, placeholder_end + placeholder_listener.length) + '\n' +
         js.slice(start, end + 3) +
         functionSource(js, 'storeCredentials') +
-        '\nthis.api = { IMPLICIT_USER_LOGIN, rememberAuthenticationOutcome, dropAutofilledStalePassword, storeCredentials };',
+        ['updateDocsURL', 'getTerminalURL', 'updateTerminalHref'].map(name => functionSource(js, name, '    ')).join('') +
+        '\nthis.api = { IMPLICIT_USER_LOGIN, rememberAuthenticationOutcome, dropAutofilledStalePassword, storeCredentials,' +
+        ' updateDocsURL, updateTerminalHref };',
         context, { filename: 'password_manager.js' });
     return {
         ...context.api,
@@ -150,6 +155,12 @@ function loadPasswordManager(js, { password_credential = true } = {}) {
         },
         /// The `input` event of the `user` field.
         input() { input_listeners.forEach(listener => listener({ isTrusted: true })); },
+        /// The links to the documentation and to the Web Terminal, as built for a navigation.
+        links() {
+            context.api.updateDocsURL();
+            context.api.updateTerminalHref();
+            return [context.docs_icon.href, context.terminalIcon.href];
+        },
     };
 }
 
@@ -274,8 +285,9 @@ async function main() {
     }
 
     /// Contract 6: the placeholder the password manager fills back is an empty `user` field again -
-    /// on the `input` event of the field, and (autofill does not always raise it) at every point
-    /// that builds a request, all of which call `dropAutofilledStalePassword` first.
+    /// on the `input` event of the field, and (autofill does not always raise it) wherever the user
+    /// leaves the page: at every point that builds a request, all of which call
+    /// `dropAutofilledStalePassword` first, and in the links to the other pages of the server.
     {
         const h = loadPasswordManager(js);
         h.fill(server, h.IMPLICIT_USER_LOGIN, 'secret', true);
@@ -286,10 +298,16 @@ async function main() {
         check('refill', 'a request empties the placeholder', h.fields(), ['', 'secret']);
         check('refill', 'and the login is offered under it again', h.stored,
             [{ id: h.IMPLICIT_USER_LOGIN, password: 'secret', name: server }]);
+        h.fill(server, h.IMPLICIT_USER_LOGIN, 'secret', true);
+        check('refill', 'the links do not carry the placeholder', h.links(),
+            [server + 'docs', server + 'webterminal']);
+        check('refill', 'and building them empties it', h.fields(), ['', 'secret']);
         h.fill(server, user, 'secret', true);
         h.input();
         h.dropAutofilledStalePassword();
         check('refill', 'another user is left alone', h.fields(), [user, 'secret']);
+        check('refill', 'and is carried by the links', h.links(),
+            [server + 'docs?user=' + user, server + 'webterminal?user=' + user]);
     }
 
     /// Contract 7: the refilled placeholder is the login of the empty `user` field for the

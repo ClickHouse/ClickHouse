@@ -8901,9 +8901,11 @@ if (user_from_url) {
 /// is assumed that no real user is called like this.
 ///
 /// When the password manager fills the placeholder back into the `user` field, the field is emptied
-/// again, so the requests are sent without a `user` as before, and the rest of the page only ever
-/// sees an empty field. For that, the listener below is registered before every other `input`
-/// listener of the field.
+/// again, so the requests are sent without a `user` as before. It is done on the `input` event of
+/// the field, by the listener below, which is registered before every other `input` listener of the
+/// field, so they see an empty field. Autofill does not always raise `input`, so it is also done
+/// wherever the user leaves the page: before a request (`dropAutofilledStalePassword`) and in the
+/// links to the other pages of the server (`updateDocsURL`, `updateTerminalHref`).
 const IMPLICIT_USER_LOGIN = '(default)';
 function restoreImplicitUser() {
     if (user_elem.value === IMPLICIT_USER_LOGIN) user_elem.value = '';
@@ -8977,6 +8979,7 @@ checkURL(true);
 {
     const docs_icon = document.getElementById('docs-icon');
     function updateDocsURL() {
+        restoreImplicitUser();
         try {
             const url = new URL('/docs', url_elem.value);
             if (user_elem.value) url.searchParams.set('user', user_elem.value);
@@ -22554,6 +22557,7 @@ document.getElementById('download-button').addEventListener('click', async funct
     /// also feeds the inline iframe `src`, where a `?user=` would set `userFromURL` and stop the
     /// iframe from waiting for the credentials `play.html` sends via `postMessage`.
     function updateTerminalHref() {
+        restoreImplicitUser();
         const base = getTerminalURL();
         if (!base) { terminalIcon.removeAttribute('href'); return; }
         try {
