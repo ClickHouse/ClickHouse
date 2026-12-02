@@ -389,6 +389,10 @@ std::vector<MergeTreeDeduplicationLog::AddPartResult> MergeTreeDeduplicationLog:
     }
     catch (...)
     {
+        /// With nothing to cancel, a dead writer is left for the next write to replace, as `dropPart` does.
+        if (written_records == 0)
+            throw;
+
         try
         {
             prepareToWrite();
