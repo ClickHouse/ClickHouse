@@ -45,7 +45,7 @@ sudo ifconfig lo0 alias 127.0.0.2 up; fqdn "with a lo0 alias"; sudo ifconfig lo0
 sudo scutil --set HostName "$(hostname)"; echo "HostName: $(scutil --get HostName)"
 sudo ifconfig lo0 alias 127.0.0.2 up; fqdn "with a lo0 alias and HostName set"; sudo ifconfig lo0 -alias 127.0.0.2
 for i in $(seq 2 21); do sudo ifconfig lo0 alias 127.0.0.$i up; done; fqdn "with 20 lo0 aliases"
-sudo killall -9 WirelessRadioManagerd; fqdn "after killing WirelessRadioManagerd"; sleep 5; fqdn "5 s after killing WirelessRadioManagerd"
+echo "kern.hv_vmm_present: $(sysctl -n kern.hv_vmm_present)"
 """
 
 

@@ -40,7 +40,8 @@ print_host_state() {
 print_host_state start
 
 # SIP blocks disabling `bluetoothd`, whose restart loop makes `WirelessRadioManagerd` grow to 1-1.5 cores; it ignores SIGTERM.
-sudo killall -9 WirelessRadioManagerd
+# A VM has no such loop, and there the kill makes every reverse lookup of 127.0.0.1 take 35 s.
+[ "$(sysctl -n kern.hv_vmm_present)" = 1 ] || sudo killall -9 WirelessRadioManagerd
 
 for i in $(seq 2 21); do
     ifconfig lo0 | grep -qF "127.0.0.$i " || sudo ifconfig lo0 alias 127.0.0.$i up || exit 1
