@@ -47,7 +47,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int CANNOT_PARSE_ESCAPE_SEQUENCE;
 }
 
@@ -212,8 +211,8 @@ struct PatternInfo
     /// original path, which uses the same engine as the original `match()` and preserves behavior.
     /// Regexps generated from LIKE/ILIKE patterns are produced by `likePatternToRegexp` from a
     /// restricted grammar (literals, `.`, `.*`, escaped metacharacters, optional `(?i)`) that
-    /// Vectorscan always accepts, so they stay eligible for `multiMatchAny` (subject only to the
-    /// `allRegexpsValidUTF8` byte check).
+    /// Vectorscan parses, so they stay eligible for `multiMatchAny`, subject to `allRegexpsValidUTF8`
+    /// and `compilesWithVectorscan`.
     [[nodiscard]] bool hasRawRegexp() const
     {
         for (const auto & p : patterns)
@@ -258,20 +257,8 @@ struct PatternInfo
         regexps.reserve(patterns.size());
         for (const auto & p : patterns)
             regexps.emplace_back(p.regexp);
-        try
-        {
-            Exception::SuppressErrorCodesScope suppress_error_codes;
-            /// The same cache entry as `multiMatchAny`, so its execution does not compile the regexps again.
-            MultiRegexps::getOrSet</*save_indices*/ false, /*with_edit_distance*/ false>(regexps, std::nullopt)->get();
-            return true;
-        }
-        catch (Exception & e)
-        {
-            if (e.code() == ErrorCodes::BAD_ARGUMENTS)
-                return false;
-            e.recordToSystemErrors();
-            throw;
-        }
+        /// The same cache entry as `multiMatchAny`, so its execution does not compile the regexps again.
+        return MultiRegexps::getOrSet</*save_indices*/ false, /*with_edit_distance*/ false>(regexps, std::nullopt)->tryGet() != nullptr;
 #else
         return false;
 #endif
