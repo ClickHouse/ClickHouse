@@ -645,11 +645,13 @@ void hashJoin(const IJoin & join, const Block * left_header, const Block * right
             hashColumn(right_condition, right_header, hash);
     }
 
-    /// The columns the join adds from its right side, by name: for a join against a table it reads
-    /// itself, such as a `Join` table or a key-value storage, they are columns of that table.
+    /// The columns the join adds from its right side: by position in the right input, like every
+    /// other column a step refers to, and by name for a join against a table it reads itself, such as
+    /// a `Join` table or a key-value storage, which has no right input and whose columns are those of
+    /// the table.
     hash.update(table_join.columnsAddedByJoin().size());
     for (const auto & column : table_join.columnsAddedByJoin())
-        hashString(column.name, hash);
+        hashColumn(column.name, right_header, hash);
 
     /// A direct join looks the keys up in a key-value storage, which is no step of the plan.
     if (const auto key_value = table_join.getStorageKeyValue())

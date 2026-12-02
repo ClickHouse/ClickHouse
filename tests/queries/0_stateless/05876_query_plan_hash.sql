@@ -215,6 +215,12 @@ SETTINGS use_variant_as_common_type = 1, log_comment = 'same_variant_alternative
 SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'same_temporary_table_1' FORMAT Null;
 SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'same_temporary_table_2' FORMAT Null;
 
+-- A literal and an alias in the subquery of a join's right side, whose columns are named after them.
+SELECT * FROM t_plan_hash_right AS l LEFT JOIN (SELECT k, c + 1 AS v FROM t_plan_hash_right) AS r USING (k)
+SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 'false', log_comment = 'same_join_right_side_1' FORMAT Null;
+SELECT * FROM t_plan_hash_right AS l LEFT JOIN (SELECT k, c + 7 AS w FROM t_plan_hash_right) AS r USING (k)
+SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 'false', log_comment = 'same_join_right_side_2' FORMAT Null;
+
 -- The sets of several `IN` subqueries, built in an order that depends on the literals of their subqueries.
 SELECT count() FROM numbers(50)
 WHERE number IN (SELECT a + 1 FROM t_plan_hash_sets) OR number IN (SELECT b FROM t_plan_hash_sets) OR number IN (SELECT c FROM t_plan_hash_sets)

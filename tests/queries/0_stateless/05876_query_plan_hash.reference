@@ -39,6 +39,7 @@ same_compiled_lambda	2	1	0
 same_in	2	1	0
 same_interpolate	2	1	0
 same_join	2	1	0
+same_join_right_side	2	1	0
 same_lambda	2	1	0
 same_limit	2	1	0
 same_map	2	1	0
