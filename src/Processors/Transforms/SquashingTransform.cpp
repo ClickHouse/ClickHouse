@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <utility>
 #include <Processors/Transforms/SquashingTransform.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
+#include <Common/typeid_cast.h>
 #include <Interpreters/Squashing.h>
 #include <Processors/Chunk.h>
 #include <Processors/Transforms/AggregatingTransform.h>
@@ -76,7 +78,13 @@ size_t squashedBytes(const Chunk & chunk)
 {
     size_t bytes = 0;
     for (const auto & column : chunk.getColumns())
-        bytes += isColumnConst(*column) ? column->byteSizeAt(0) * column->size() : column->byteSize();
+    {
+        /// `byteSize` of the stored row, not `byteSizeAt`, which walks every element of an array.
+        if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
+            bytes += column_const->getDataColumn().byteSize() * column_const->size();
+        else
+            bytes += column->byteSize();
+    }
     return bytes;
 }
 

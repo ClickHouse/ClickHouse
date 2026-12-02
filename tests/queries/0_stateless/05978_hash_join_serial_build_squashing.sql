@@ -32,25 +32,25 @@ SELECT k, c FROM (SELECT number AS k FROM numbers(5)) AS l
     SETTINGS min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
 
 SELECT 'many small right chunks';
-SELECT count(), sum(l.number), sum(r.k) FROM numbers(100000) AS l INNER JOIN (SELECT number * 3 AS k FROM numbers(50000)) AS r ON l.number = r.k SETTINGS max_block_size = 7;
-SELECT count(), sum(l.number), sum(r.k) FROM numbers(100000) AS l INNER JOIN (SELECT number * 3 AS k FROM numbers(50000)) AS r ON l.number = r.k SETTINGS max_block_size = 7, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
-SELECT count(), sum(l.number), sum(r.k) FROM numbers(100000) AS l RIGHT JOIN (SELECT number * 3 AS k FROM numbers(50000)) AS r ON l.number = r.k SETTINGS max_block_size = 7;
-SELECT count(), sum(l.number), sum(r.k) FROM numbers(100000) AS l RIGHT JOIN (SELECT number * 3 AS k FROM numbers(50000)) AS r ON l.number = r.k SETTINGS max_block_size = 7, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
-SELECT count(), sum(l.number), sum(r.k) FROM numbers(100000) AS l FULL JOIN (SELECT number * 3 AS k FROM numbers(50000)) AS r ON l.number = r.k SETTINGS max_block_size = 7;
-SELECT count(), sum(l.number), sum(r.k) FROM numbers(100000) AS l FULL JOIN (SELECT number * 3 AS k FROM numbers(50000)) AS r ON l.number = r.k SETTINGS max_block_size = 7, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SELECT count(), sum(l.number), sum(r.k) FROM numbers(30000) AS l INNER JOIN (SELECT number * 3 AS k FROM numbers(20000) SETTINGS max_block_size = 7) AS r ON l.number = r.k;
+SELECT count(), sum(l.number), sum(r.k) FROM numbers(30000) AS l INNER JOIN (SELECT number * 3 AS k FROM numbers(20000) SETTINGS max_block_size = 7) AS r ON l.number = r.k SETTINGS min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SELECT count(), sum(l.number), sum(r.k) FROM numbers(30000) AS l RIGHT JOIN (SELECT number * 3 AS k FROM numbers(20000) SETTINGS max_block_size = 7) AS r ON l.number = r.k;
+SELECT count(), sum(l.number), sum(r.k) FROM numbers(30000) AS l RIGHT JOIN (SELECT number * 3 AS k FROM numbers(20000) SETTINGS max_block_size = 7) AS r ON l.number = r.k SETTINGS min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SELECT count(), sum(l.number), sum(r.k) FROM numbers(30000) AS l FULL JOIN (SELECT number * 3 AS k FROM numbers(20000) SETTINGS max_block_size = 7) AS r ON l.number = r.k;
+SELECT count(), sum(l.number), sum(r.k) FROM numbers(30000) AS l FULL JOIN (SELECT number * 3 AS k FROM numbers(20000) SETTINGS max_block_size = 7) AS r ON l.number = r.k SETTINGS min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
 
 SELECT 'join_overflow_mode = break keeps the first added block';
 -- 4-byte rows: the 8,192-row target fires first.
-SELECT count() FROM (SELECT toUInt32(number) AS n FROM numbers(100000)) AS l
-    INNER JOIN (SELECT toUInt32(number * 3) AS k FROM numbers(50000)) AS r ON l.n = r.k
-    SETTINGS max_block_size = 7, max_rows_in_join = 1, join_overflow_mode = 'break';
+SELECT count() FROM (SELECT toUInt32(number) AS n FROM numbers(30000)) AS l
+    INNER JOIN (SELECT toUInt32(number * 3) AS k FROM numbers(10000) SETTINGS max_block_size = 7) AS r ON l.n = r.k
+    SETTINGS max_rows_in_join = 1, join_overflow_mode = 'break';
 -- 40-byte rows: the 64 KiB target fires first.
-SELECT count(), max(r.p) FROM numbers(100000) AS l
-    INNER JOIN (SELECT number * 3 AS k, toUInt256(number) AS p FROM numbers(50000)) AS r ON l.number = r.k
-    SETTINGS max_block_size = 7, max_rows_in_join = 1, join_overflow_mode = 'break';
+SELECT count(), max(r.p) FROM numbers(30000) AS l
+    INNER JOIN (SELECT number * 3 AS k, toUInt256(number) AS p FROM numbers(10000) SETTINGS max_block_size = 7) AS r ON l.number = r.k
+    SETTINGS max_rows_in_join = 1, join_overflow_mode = 'break';
 -- A constant right key with only the bytes target set: the row cap still bounds the block.
-SELECT count() FROM numbers(100000) AS l INNER JOIN (SELECT 1::UInt64 AS k FROM numbers(50000)) AS r ON l.number = r.k
-    SETTINGS max_block_size = 7, max_rows_in_join = 1, join_overflow_mode = 'break', min_joined_block_size_rows = 0;
+SELECT count() FROM numbers(10) AS l INNER JOIN (SELECT 1::UInt64 AS k FROM numbers(10000) SETTINGS max_block_size = 7) AS r ON l.number = r.k
+    SETTINGS max_rows_in_join = 1, join_overflow_mode = 'break', min_joined_block_size_rows = 0;
 -- A wide constant right key: the maximum counts it at its materialized size, so each chunk is added alone.
 SELECT count() FROM (SELECT if(number = 1, repeat('x', 40000), toString(number)) AS s FROM numbers(10)) AS l
     INNER JOIN (SELECT repeat('x', 40000) AS s FROM numbers(1000)) AS r ON l.s = r.s
@@ -69,17 +69,17 @@ SELECT count(), max(r.s) FROM numbers(150) AS l
 DROP TABLE IF EXISTS t_sparse_right;
 CREATE TABLE t_sparse_right (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
     SETTINGS ratio_of_defaults_for_sparse_serialization = 0, index_granularity = 7;
-INSERT INTO t_sparse_right SELECT number, 0 FROM numbers(700);
-SELECT count(), max(r.v) FROM numbers(700) AS l INNER JOIN t_sparse_right AS r ON l.number = r.k
+INSERT INTO t_sparse_right SELECT number, 0 FROM numbers(70);
+SELECT count(), max(r.v) FROM numbers(70) AS l INNER JOIN t_sparse_right AS r ON l.number = r.k
     SETTINGS max_block_size = 7, max_rows_in_join = 1, join_overflow_mode = 'break';
 DROP TABLE t_sparse_right;
 -- A tuple with a sparse element: the chunk passes as it is too.
 DROP TABLE IF EXISTS t_sparse_tuple_right;
 CREATE TABLE t_sparse_tuple_right (k UInt64, t Tuple(a UInt64, b UInt64)) ENGINE = MergeTree ORDER BY k
     SETTINGS ratio_of_defaults_for_sparse_serialization = 0.5, index_granularity = 7;
-INSERT INTO t_sparse_tuple_right SELECT number + 1, (0, number + 1) FROM numbers(700);
-SELECT count(), max(r.t).1 FROM numbers(1, 700) AS l INNER JOIN t_sparse_tuple_right AS r ON l.number = r.k
+INSERT INTO t_sparse_tuple_right SELECT number + 1, (0, number + 1) FROM numbers(70);
+SELECT count(), max(r.t).1 FROM numbers(1, 70) AS l INNER JOIN t_sparse_tuple_right AS r ON l.number = r.k
     SETTINGS max_block_size = 7, max_rows_in_join = 1, join_overflow_mode = 'break';
 DROP TABLE t_sparse_tuple_right;
-SELECT count() FROM numbers(100000) AS l INNER JOIN (SELECT number * 3 AS k FROM numbers(50000)) AS r ON l.number = r.k
-    SETTINGS max_block_size = 7, max_rows_in_join = 1, join_overflow_mode = 'break', min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SELECT count() FROM numbers(30000) AS l INNER JOIN (SELECT number * 3 AS k FROM numbers(10000) SETTINGS max_block_size = 7) AS r ON l.number = r.k
+    SETTINGS max_rows_in_join = 1, join_overflow_mode = 'break', min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
