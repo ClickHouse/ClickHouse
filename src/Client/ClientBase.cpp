@@ -3741,9 +3741,16 @@ void ClientBase::processParsedSingleQuery(
             /// subsequent queries (it is applied to the server session and re-applied to the client
             /// context after this query completes), and a `SETTINGS` clause is applied by the server
             /// itself when it executes the transpiled query.
-            client_context->setSetting("dialect", parse_dialect_value);
+            /// Only a setting whose value differs from its parse-time value is pinned: `setSetting` marks the
+            /// setting as changed, so it would be sent to the server as an override even when neither the
+            /// command line nor the query touched it. Such an override of the client's own default can be
+            /// rejected by the constraints of the user's profile (e.g. a `CONST` `max_query_size`
+            /// with `apply_settings_from_server = 0`), failing every verbatim query.
+            if (client_context->getSettingsRef().get("dialect") != parse_dialect_value)
+                client_context->setSetting("dialect", parse_dialect_value);
             for (size_t i = 0; i < polyglot_parse_setting_names.size(); ++i)
-                client_context->setSetting(polyglot_parse_setting_names[i], parse_polyglot_values[i]);
+                if (client_context->getSettingsRef().get(polyglot_parse_setting_names[i]) != parse_polyglot_values[i])
+                    client_context->setSetting(polyglot_parse_setting_names[i], parse_polyglot_values[i]);
         }
 
         /// When the user explicitly requested inline insert data mode (via `--inline-insert-data` or
@@ -3795,6 +3802,9 @@ void ClientBase::processParsedSingleQuery(
         /// produces no inline data either, so the data still travels in the usual data packets. This
         /// mirrors the server, which rejects external data only for a transpiled INSERT that does have
         /// inline data (`hasTranspiledInlineData` in `executeQuery`).
+        /// Set when the probe below could not tell whether stdin will carry data: it is probed again after the
+        /// query, so that data written later by a delayed writer is reported instead of being silently dropped.
+        bool recheck_stdin_after_verbatim_insert = false;
         if (send_query_verbatim && insert && !insert->select && insert->inline_data_owned_by_transpiled_query)
         {
             /// Probe stdin without blocking: the inline data is the complete payload, so an inherited
@@ -3810,6 +3820,8 @@ void ClientBase::processParsedSingleQuery(
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Processing insert data from stdin or INFILE together with an INSERT query in a foreign SQL dialect "
                     "is not supported: the query is sent to the server verbatim and must carry all its data inline");
+
+            recheck_stdin_after_verbatim_insert = stdin_state == StdinState::Ambiguous;
         }
 
         String query;
@@ -3842,7 +3854,19 @@ void ClientBase::processParsedSingleQuery(
             processInsertQuery(query, parsed_query);
         }
         else
+        {
             processOrdinaryQuery(query, parsed_query);
+
+            /// The stdin of the verbatim `INSERT` above was open without data when the query was sent, so it was not
+            /// waited for (it can be an unused inherited pipe). If data arrived on it meanwhile, it was meant for this
+            /// `INSERT` but could not be sent: fail loudly instead of reporting success with the data dropped.
+            if (recheck_stdin_after_verbatim_insert && !have_error
+                && getStdinStateNonBlocking(*std_in, stdin_fd) == StdinState::Data && isStdinNotEmptyAndValid(*std_in))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Data arrived on stdin while an INSERT query in a foreign SQL dialect was executed. It was not inserted: "
+                    "the query is sent to the server verbatim and must carry all its data inline. "
+                    "Only the inline data of the query was inserted");
+        }
     }
 
     /// Do not change context (current DB, settings) in case of an exception.
