@@ -53,13 +53,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// The settings of the text of a value: the default ones, which do not depend on the session.
-const FormatSettings & getDefaultFormatSettings()
-{
-    static const FormatSettings settings;
-    return settings;
-}
-
 bool isBoolType(const IDataType & type)
 {
     const auto * custom_name = type.getCustomName();
