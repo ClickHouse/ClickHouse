@@ -210,7 +210,12 @@ public:
     const String & getZooKeeperPath() const { return zookeeper_path; }
     const String & getReplicaName() const { return replica_name; }
 
+    /// Whether the replica has no session with Keeper.
     bool isReadonly() const { return is_readonly; }
+
+    /// Whether the replica cannot accept writes: it has no session with Keeper, or all its disks are read-only.
+    /// A replica on read-only disks still follows the common set of parts, so it is not `isReadonly`.
+    bool isTableReadOnly() const { return is_readonly || isStaticStorage(); }
 
     /// The status of the replica for the `system.replicas` table. There is no replication queue:
     /// the parts of the common set that the replica has to obtain are reported in its place.

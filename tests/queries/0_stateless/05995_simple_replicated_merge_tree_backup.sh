@@ -17,6 +17,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BACKUP_OF_TABLE="${CLICKHOUSE_TEST_UNIQUE_NAME}_table"
 BACKUP_OF_PARTITION="${CLICKHOUSE_TEST_UNIQUE_NAME}_partition"
 BACKUP_OF_REPLICAS="${CLICKHOUSE_TEST_UNIQUE_NAME}_replicas"
+BACKUP_OF_TABLE_WITH_UUID="${CLICKHOUSE_TEST_UNIQUE_NAME}_uuid"
 
 $CLICKHOUSE_CLIENT --enable_simple_replicated_merge_tree 1 -q "
     DROP TABLE IF EXISTS r1 SYNC;
@@ -71,4 +72,28 @@ $CLICKHOUSE_CLIENT --enable_simple_replicated_merge_tree 1 -q "
 
     DROP TABLE r1 SYNC;
     DROP TABLE r2 SYNC;
+"
+
+# The definition of a table in a backup has the `{uuid}` macro in the path in Keeper instead of the UUID of the table,
+# so the restored table has its own path, and it is not a replica of the original table.
+UUID=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
+
+$CLICKHOUSE_CLIENT --enable_simple_replicated_merge_tree 1 -q "
+    DROP TABLE IF EXISTS t SYNC;
+    DROP TABLE IF EXISTS t_restored SYNC;
+
+    CREATE TABLE t UUID '$UUID' (key UInt64) ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/{uuid}', 'r1') ORDER BY key;
+    INSERT INTO t SELECT number FROM numbers(10);
+
+    BACKUP TABLE t TO Disk('backups', '$BACKUP_OF_TABLE_WITH_UUID') FORMAT Null;
+    RESTORE TABLE t AS t_restored FROM Disk('backups', '$BACKUP_OF_TABLE_WITH_UUID') FORMAT Null;
+
+    SELECT 'the original table', count(), sum(key) FROM t;
+    SELECT 'the restored table', count(), sum(key) FROM t_restored;
+    SELECT 'the path has the UUID of the restored table',
+        zookeeper_path = '/clickhouse/tables/' || currentDatabase() || '/' || (SELECT toString(uuid) FROM system.tables WHERE database = currentDatabase() AND name = 't_restored')
+    FROM system.replicas WHERE database = currentDatabase() AND table = 't_restored';
+
+    DROP TABLE t SYNC;
+    DROP TABLE t_restored SYNC;
 "

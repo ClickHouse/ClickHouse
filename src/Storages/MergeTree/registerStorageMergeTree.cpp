@@ -393,9 +393,11 @@ std::optional<TableZnodeInfo> extractZnodeInfoFromReplicatedTableDef(
 /// Extracts a zookeeper path from a specified CREATE TABLE query.
 std::optional<String> extractZooKeeperPathFromReplicatedTableDef(const ASTCreateQuery & query, const ContextPtr & local_context)
 {
-    /// The path is used to coordinate the backup of the replicas of a `ReplicatedMergeTree` table.
-    /// The replicas of a `SimpleReplicatedMergeTree` table are backed up independently.
-    if (!query.storage || !query.storage->engine || !isReplicated(query.storage->engine->name))
+    /// The path is used to coordinate the backup of the replicas of a table.
+    if (!query.storage || !query.storage->engine)
+        return {};
+
+    if (!isReplicated(query.storage->engine->name) && !isSimpleReplicated(query.storage->engine->name))
         return {};
 
     try

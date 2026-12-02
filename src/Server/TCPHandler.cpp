@@ -1947,7 +1947,7 @@ void TCPHandler::processTablesStatusRequest()
         {
             status.is_replicated = true;
             status.absolute_delay = static_cast<UInt32>(simple_replicated_table->getAbsoluteDelay());
-            status.is_readonly = simple_replicated_table->isReadonly();
+            status.is_readonly = simple_replicated_table->isTableReadOnly();
         }
         else
             status.is_replicated = false;

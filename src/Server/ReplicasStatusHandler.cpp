@@ -92,6 +92,8 @@ void ReplicasStatusHandler::handleRequest(HTTPServerRequest & request, HTTPServe
                 time_t absolute_delay = 0;
                 time_t relative_delay = 0;
 
+                /// A replica of `SimpleReplicatedMergeTree` on read-only disks follows the common set of parts,
+                /// so its delay is checked as well: only the lack of a session with Keeper makes it read-only here.
                 bool is_readonly = table_replicated ? table_replicated->isTableReadOnly() : table_simple_replicated->isReadonly();
                 if (!is_readonly)
                 {
