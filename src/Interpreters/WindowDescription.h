@@ -52,7 +52,6 @@ struct WindowFrame
     // but the offset value must be positive.
     BoundaryType begin_type = BoundaryType::Unbounded;
     Field begin_offset = 0;
-    /// Set when the offset is an INTERVAL constant; the Field then holds the count of units.
     std::optional<IntervalKind> begin_offset_interval_kind;
     bool begin_preceding = true;
 
