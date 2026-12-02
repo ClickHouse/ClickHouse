@@ -15,6 +15,7 @@
 #include <Parsers/NullsAction.h>
 #include <Functions/IFunction.h>
 #include <base/sanitizer_defs.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -273,7 +274,8 @@ private:
         const ProjectionNames & matched_projection_names,
         const IdentifierResolveScope & scope);
 
-    ProjectionNames resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
+    /// `is_unchanged_matched_column` gets, per result column, whether it is a matched column under the name its resolution gave it.
+    ProjectionNames resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope, VectorWithMemoryTracking<bool> * is_unchanged_matched_column = nullptr);
 
     ProjectionName resolveWindow(QueryTreeNodePtr & window_node, IdentifierResolveScope & scope);
 
@@ -291,9 +293,13 @@ private:
         bool allow_table_expression,
         bool ignore_alias = false,
         bool allow_niladic_functions = true,
-        bool is_top_level_projection = false);
+        bool is_top_level_projection = false,
+        VectorWithMemoryTracking<bool> * is_unchanged_matched_column = nullptr);
 
-    ProjectionNames resolveExpressionNodeList(QueryTreeNodePtr & node_list, IdentifierResolveScope & scope, bool allow_lambda_expression, bool allow_table_expression, bool allow_niladic_functions = true, bool is_top_level_projection = false);
+    /// `bare_column_names` has, per result column of a `SELECT` list, the bare column name a column reference can be named with (empty if not one).
+    static VectorWithMemoryTracking<size_t> findUniqueBareProjectionNames(const QueryTreeNodes & projection_nodes, const NamesAndTypes & projection_columns, const Names & bare_column_names);
+
+    ProjectionNames resolveExpressionNodeList(QueryTreeNodePtr & node_list, IdentifierResolveScope & scope, bool allow_lambda_expression, bool allow_table_expression, bool allow_niladic_functions = true, bool is_top_level_projection = false, Names * bare_column_names = nullptr);
 
     ProjectionNames resolveSortNodeList(QueryTreeNodePtr & sort_node_list, IdentifierResolveScope & scope);
 

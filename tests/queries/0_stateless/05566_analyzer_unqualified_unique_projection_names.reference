@@ -1,0 +1,136 @@
+-- case 1: the issue, two and three tables
+id
+1
+id
+1
+id
+1
+-- case 2: outer references
+1
+1
+1
+-- case 3: right-side tables
+id
+1
+id
+1
+-- case 4: names that collide keep their qualifiers
+id	b.id
+1	1
+a.id	b.id
+1	1
+a.id	id
+1	1
+id	id
+1	1
+-- case 5: matchers
+id	x
+1	10
+a.id	b.id	c.id
+1	1	1
+id	x
+1	10
+id	x
+1	10
+-- case 6: explicit alias
+a.id
+1
+-- case 7: expressions are not column references
+plus(a.id, 1)
+2
+-- case 8: join_use_nulls and group_by_use_nulls
+id
+\N
+id	cnt
+1	1
+\N	1
+1
+3
+\N
+1
+3
+\N
+-- case 9: the compatibility setting restores the qualified names
+a.id
+1
+b.id
+1
+a.id
+1
+-- case 10: analyzer_compatibility_multiple_joins_qualify_column_names
+a.id
+1
+-- case 11: DESCRIBE, materialized views
+id	Int32					
+x	Int32					
+1	10
+1	10
+-- case 12: remote
+1
+1
+-- case 13: matcher transformers
+f_r.a
+2
+a
+1
+a	x
+1	3
+id
+1
+t.id
+1
+t.id
+1
+t.id
+1
+1
+-- case 14: subcolumn
+tup.x
+5
+tup.x
+5
+5
+5
+n
+[(5,6)]
+[(5,6)]
+a.n	b.n
+[(5,6)]	[(5,6)]
+-- case 15: later readers of the result column names
+all	id
+1	1
+id	b.v
+1	100
+2	110
+3	300
+4	310
+a.id	b.v
+1	100
+2	110
+3	300
+4	310
+-- case 16: an unqualified outer reference can match the renamed column
+a
+d
+-- case 17: a COLUMNS item with the table name of an aliased table
+id
+1
+1
+-- case 18: a name sharing its first part with a column of another table or an expression keeps its qualifier
+b.tup.x	tup
+6	(5)
+5
+a.tup.x	b.tup.x
+5	6
+7
+n.x	n.y	b.n
+[5]	[6]	[(7,8)]
+[(5,6)]
+a.tup.x	b.tup.y
+5	8
+b.n.x	n.y
+[7]	[2]
+[(2)]
+b.id	UInt8					
+b.id	UInt8					
+6
