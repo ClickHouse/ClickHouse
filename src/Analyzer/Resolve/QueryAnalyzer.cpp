@@ -2480,7 +2480,6 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(Qu
     auto table_identifier_lookup = IdentifierLookup{matcher_node_typed.getQualifiedIdentifier(), IdentifierLookupContext::TABLE_EXPRESSION};
     IdentifierResolveResult table_identifier_resolve_result;
 
-    /// As for a qualified column `s.a`, a table of the current query takes precedence over an expression of an enclosing query.
     IdentifierResolveContext current_query_identifier_resolve_settings;
     current_query_identifier_resolve_settings.allow_to_check_enclosing_queries = false;
 
