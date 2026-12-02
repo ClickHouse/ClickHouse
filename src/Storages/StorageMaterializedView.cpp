@@ -96,7 +96,6 @@ namespace ErrorCodes
     extern const int TOO_MANY_MATERIALIZED_VIEWS;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int HAVE_DEPENDENT_OBJECTS;
-    extern const int NAMED_COLLECTION_DOESNT_EXIST;
 }
 
 namespace ActionLocks
@@ -1201,6 +1200,15 @@ static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_d
     /// `Alias` and a materialized view keep their rows in the table they point to.
     for (size_t depth = 0; table && depth < max_storage_proxy_depth; ++depth)
     {
+        try
+        {
+            castStorage<IStorage>(table, DeferredTable::Load);
+        }
+        catch (...)
+        {
+            /// Ok: a table that cannot be loaded yet, e.g. one whose named collection is missing, is not known yet either.
+            return std::nullopt;
+        }
         /// A `Buffer` holds inserted rows in memory until it flushes them, even with a destination.
         if (castStorage<StorageMemory>(table, DeferredTable::Load) || castStorage<StorageBuffer>(table, DeferredTable::Load))
             return true;
@@ -1273,17 +1281,7 @@ std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory(
     if (!target)
         return false;
     StorageIDSet visited;
-    try
-    {
-        return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited);
-    }
-    catch (const Exception & e)
-    {
-        /// A table whose named collection is missing cannot be loaded until the collection is back.
-        if (e.code() != ErrorCodes::NAMED_COLLECTION_DOESNT_EXIST)
-            throw;
-        return std::nullopt;
-    }
+    return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited);
 }
 
 void StorageMaterializedView::startup()

@@ -45,4 +45,22 @@ SELECT name, engine FROM system.tables WHERE database = currentDatabase() ORDER 
 SELECT view, startsWith(exception, 'Refreshes wait until') FROM system.view_refreshes WHERE database = currentDatabase();
 "
 
-rm -rf "$STORE"
+# The wait is retried every second. A collection that is back but still cannot build the table
+# (`format = 'auto'` has to read the unreachable URL) keeps it waiting, and fixing it resumes the view.
+# Every attempt to build the table, both reads and the view's retries, registers it as a dependent
+# of the collection, so the `DROP` is refused and lists it once. `clickhouse local` persists no refresh
+# schedule, so the resumed view refreshes, which cannot reach the URL either: the wait reports that.
+$CLICKHOUSE_LOCAL --path "$STORE" --http_max_tries 1 --max_execution_time 60 --ignore-error --multiline -q "
+CREATE NAMED COLLECTION nc_y AS url = 'http://127.0.0.1:1/none', format = 'auto';
+SELECT * FROM t_y;
+SELECT * FROM t_y;
+SELECT sleep(3) FORMAT Null;
+SELECT view, status, startsWith(exception, 'Refreshes wait until') FROM system.view_refreshes WHERE database = currentDatabase();
+DROP NAMED COLLECTION nc_y;
+ALTER NAMED COLLECTION nc_y SET format = 'TSV';
+SYSTEM WAIT VIEW mv_y;
+" 2> "$STORE.err"
+grep -o 'used by tables: [^(]*' "$STORE.err" | grep -o 't_y' | wc -l
+grep -o -m1 'REFRESH_FAILED' "$STORE.err"
+
+rm -rf "$STORE" "$STORE.err"
