@@ -141,17 +141,12 @@ std::unique_ptr<ComparisonGraph<ASTPtr>> ConstraintsDescription::buildGraph() co
     {
         CNFQueryAtomicFormula atom{atomic_formula.negative, atomic_formula.ast->clone()};
         pushNotIn(atom);
-
-        /// `pushNotIn` does not always manage to remove the negation: `NOT (x < c)` is not `x >= c` when
-        /// `x` can be a `NaN`, so an ordered comparison keeps its `NOT`. The comparison graph stores plain
-        /// relations and has nowhere to put the negation, so such an atom is left out of it - taking it in
-        /// as if it were positive would state the opposite of what the constraint says.
-        if (atom.negative)
-            continue;
-
         auto * func = atom.ast->as<ASTFunction>();
         if (func && relations.contains(func->name))
+        {
+            chassert(!atom.negative);
             constraints_for_graph.push_back(atom.ast);
+        }
     }
 
     return std::make_unique<ComparisonGraph<ASTPtr>>(constraints_for_graph);
@@ -202,18 +197,6 @@ void ConstraintsDescription::checkExpressionsPreserveRowCount() const
     }
 }
 
-void ConstraintsDescription::checkNamesAreUnique() const
-{
-    NameSet names;
-    for (const auto & constraint : constraints)
-    {
-        const auto & declaration = constraint->as<const ASTConstraintDeclaration &>();
-        if (!names.insert(declaration.name).second)
-            throw Exception(ErrorCodes::INCORRECT_QUERY,
-                "Constraint {} is declared more than once", backQuote(declaration.name));
-    }
-}
-
 const ComparisonGraph<ASTPtr> & ConstraintsDescription::getGraph() const
 {
     return *graph;
@@ -251,17 +234,9 @@ ConstraintsDescription::QueryTreeData ConstraintsDescription::getQueryTreeData(c
     QueryTreeData data;
     std::vector<Analyzer::CNFAtomicFormula> atomic_constraints_data;
 
-    /// Constraints are stored SQL: read table names in them as written.
-    QueryAnalysisPass pass(
-        table_node,
-        /*only_analyze_=*/ false,
-        /*replaced_storage_=*/ nullptr,
-        /*view_source_in_subqueries_=*/ false,
-        /*allow_compound_table_identifier_qualification_=*/ false);
+    QueryAnalysisPass pass(table_node);
 
-    const auto constraints_for_optimization = filterConstraintsForOptimization();
-
-    for (const auto & constraint : constraints_for_optimization)
+    for (const auto & constraint : filterConstraintsForOptimization())
     {
         auto expr = constraint->as<ASTConstraintDeclaration>()->expr->ptr();
         // Wrap the scalar expression with a function call "equals(SELECT..., 1)".
@@ -311,14 +286,12 @@ ConstraintsDescription::QueryTreeData ConstraintsDescription::getQueryTreeData(c
             Analyzer::CNFAtomicFormula atom{atomic_formula.negative, atomic_formula.node_with_hash.node->clone()};
             atom = Analyzer::CNF::pushNotIntoFunction(atom, context);
 
-            /// See the same check in `buildGraph`: an ordered comparison over an argument that can be a
-            /// `NaN` keeps its negation, which the comparison graph cannot represent.
-            if (atom.negative)
-                continue;
-
             auto * function_node = atom.node_with_hash.node->as<FunctionNode>();
             if (function_node && relations.contains(function_node->getFunctionName()))
+            {
+                chassert(!atom.negative);
                 constraints_for_graph.push_back(atom.node_with_hash.node);
+            }
         }
         data.graph = std::make_unique<ComparisonGraph<QueryTreeNodePtr>>(constraints_for_graph, context);
     }
