@@ -55,7 +55,6 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
-#include <Common/SetWithMemoryTracking.h>
 #include <Analyzer/Identifier.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
@@ -76,6 +75,7 @@
 #include <Interpreters/Context.h>
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Common/logger_useful.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
@@ -487,11 +487,14 @@ IsStorageTouched isStorageTouchedByMutations(
     return result;
 }
 
-std::optional<std::vector<UInt64>> tryCountDeletedRowsWithoutReadingPart(UInt64 rows_count, const std::vector<MutationCommand> & commands)
+/// Returns the number of rows deleted by each `DELETE` command of a part of `rows_count` existing rows that the commands delete
+/// entirely, if it is known without reading the part: for one command, or when the conditions up to the first true one are
+/// literals. Returns `std::nullopt` otherwise. The conditions are not evaluated.
+static std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsWithoutReadingPart(UInt64 rows_count, const std::vector<MutationCommand> & commands)
 {
     chassert(std::ranges::all_of(commands, [](const auto & command) { return command.type == MutationCommand::DELETE; }), "Only DELETE commands can be counted");
 
-    std::vector<UInt64> deleted_rows_by_command(commands.size(), 0);
+    VectorWithMemoryTracking<UInt64> deleted_rows_by_command(commands.size(), 0);
     if (commands.empty())
         return deleted_rows_by_command;
 
@@ -532,7 +535,9 @@ std::optional<std::vector<UInt64>> tryCountDeletedRowsWithoutReadingPart(UInt64 
     return deleted_rows_by_command;
 }
 
-std::optional<std::vector<UInt64>> tryCountDeletedRowsByReadingPart(
+/// Returns the number of rows of the part deleted by each `DELETE` command, read with one more query. A row already deleted
+/// by a lightweight delete is not counted.
+static std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsByReadingPart(
     MergeTreeData::DataPartPtr source_part,
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
     const std::vector<MutationCommand> & commands,
@@ -551,7 +556,7 @@ std::optional<std::vector<UInt64>> tryCountDeletedRowsByReadingPart(
             return std::nullopt;
     }
 
-    std::vector<UInt64> deleted_rows_by_command(commands.size(), 0);
+    VectorWithMemoryTracking<UInt64> deleted_rows_by_command(commands.size(), 0);
 
     auto storage_from_part = std::make_shared<StorageFromMergeTreeDataPart>(source_part, mutations_snapshot);
     auto select_query_tree
@@ -592,6 +597,25 @@ std::optional<std::vector<UInt64>> tryCountDeletedRowsByReadingPart(
         deleted_rows_by_command[command_index - 1] = deleted_rows[i].safeGet<UInt64>();
     }
     return deleted_rows_by_command;
+}
+
+std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsOfFullyDeletedPart(
+    MergeTreeData::DataPartPtr source_part,
+    MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
+    const AlterConversions & alter_conversions,
+    const std::vector<MutationCommand> & commands,
+    ContextPtr context,
+    const std::function<void(const Progress & value)> & check_operation_is_not_cancelled)
+{
+    /// With a lightweight delete, `rows_count` includes the rows that are already deleted, so the part has to be read.
+    const bool has_lightweight_delete = source_part->hasLightweightDelete() || alter_conversions.hasLightweightDelete();
+    if (!has_lightweight_delete)
+    {
+        if (auto deleted_rows_by_command = tryCountDeletedRowsWithoutReadingPart(source_part->rows_count, commands))
+            return deleted_rows_by_command;
+    }
+
+    return tryCountDeletedRowsByReadingPart(source_part, mutations_snapshot, commands, context, check_operation_is_not_cancelled);
 }
 
 ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
@@ -2793,7 +2817,7 @@ void MutationsInterpreter::Stage::AffectedRowsCounting::addAffectedRowsTo(Affect
         return;
 
     /// The index 0 counts the rows not affected by any command.
-    const auto rows_by_command_index = counter->get();
+    const auto & rows_by_command_index = counter->get();
     for (size_t i = 0; i < command_identifiers.size(); ++i)
         addAffectedRows(affected_rows, command_identifiers[i], rows_by_command_index[i + 1]);
 }

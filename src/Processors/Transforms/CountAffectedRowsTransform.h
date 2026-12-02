@@ -2,9 +2,6 @@
 
 #include <Processors/ISimpleTransform.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <base/defines.h>
-
-#include <functional>
 
 
 namespace DB
@@ -17,17 +14,13 @@ class AffectedRowsCounter
 public:
     explicit AffectedRowsCounter(size_t num_commands);
 
-    [[nodiscard]] size_t getNumCommands() const { return num_commands; }
-
     /// Adds the counts of one transform to the totals.
     void add(const VectorWithMemoryTracking<UInt64> & affected_rows);
 
     /// Returns the totals, indexed by the 1-based index of the command (see above).
-    [[nodiscard]] VectorWithMemoryTracking<UInt64> get() const;
+    [[nodiscard]] const VectorWithMemoryTracking<UInt64> & get() const { return rows_by_command_index; }
 
 private:
-    const size_t num_commands;
-
     VectorWithMemoryTracking<UInt64> rows_by_command_index;
 };
 
@@ -52,7 +45,7 @@ protected:
 
 private:
     /// Counts the rows of a full index column, chosen for the type of the column.
-    std::function<void(const IColumn & column, VectorWithMemoryTracking<UInt64> & rows_by_command_index)> count_rows;
+    void (*count_rows)(const IColumn & column, VectorWithMemoryTracking<UInt64> & rows_by_command_index) = nullptr;
 
     const size_t command_index_column_position;
     VectorWithMemoryTracking<UInt64> rows_by_command_index;

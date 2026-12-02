@@ -460,8 +460,8 @@ void addAffectedRows(AffectedRowsByMutationCommandsMap & affected_rows, const Mu
 }
 
 void addAffectedRowsToMutation(
-    std::vector<UInt64> & total_rows_by_command,
-    const std::vector<UInt64> & part_rows_by_command,
+    VectorWithMemoryTracking<UInt64> & total_rows_by_command,
+    const VectorWithMemoryTracking<UInt64> & part_rows_by_command,
     const String & mutation_name,
     const LoggerPtr & log)
 {

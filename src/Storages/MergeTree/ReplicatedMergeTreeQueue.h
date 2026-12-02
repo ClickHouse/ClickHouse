@@ -175,7 +175,7 @@ private:
         /// The number of rows affected by each command of the mutation in the parts mutated by this replica so far
         /// (only `DELETE` and `UPDATE` commands are counted). Tracked in memory only: zero for the parts mutated before
         /// the queue state was loaded (e.g. before a server restart) and for the parts fetched from other replicas.
-        std::vector<UInt64> affected_rows_by_command;
+        VectorWithMemoryTracking<UInt64> affected_rows_by_command;
     };
 
     /// Mapping from znode path to Mutations Status

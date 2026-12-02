@@ -7,7 +7,7 @@
 -- To apply several mutations together, all of them are queued with `SYSTEM STOP MERGES`, and then
 -- a no-op mutation `UPDATE v = v WHERE 0` waits for them (it reports 0). It is an `UPDATE` and not a `DELETE`,
 -- so that the mutations are applied without rewriting all columns, as without it.
--- Each case that applies mutations together then checks in `system.part_log` that the part was never mutated to a version
+-- The last query of the file checks for each case that applies mutations together in `system.part_log` that the part was never mutated to a version
 -- before the one of the last queued mutation, which is the last but one in `system.mutations` (`mutations batched together`).
 -- `system.mutations` returns the rows of a table in the order of the mutations and of the commands in a mutation,
 -- so the queries need no `ORDER BY`.
@@ -118,9 +118,6 @@ ALTER TABLE t_batch UPDATE w = 1 WHERE id < 5;
 SYSTEM START MERGES t_batch;
 ALTER TABLE t_batch UPDATE v = v WHERE 0 SETTINGS mutations_sync = 1;
 SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch';
-SYSTEM FLUSH LOGS part_log;
-SELECT if(min(toUInt64(extract(part_name, '\\d+$'))) >= (SELECT block_numbers.number[1] FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch' ORDER BY 1 DESC LIMIT 1 OFFSET 1), 'mutations batched together', 'mutations not batched') FROM system.part_log WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 't_batch' AND event_type = 'MutatePart';
-DROP TABLE t_batch;
 
 -- 12. Several mutations applied together, the condition of the second one depends on the values written by the first one
 SELECT '-- batch earlier update';
@@ -133,9 +130,6 @@ ALTER TABLE t_batch_depends UPDATE w = 1 WHERE v = 1;
 SYSTEM START MERGES t_batch_depends;
 ALTER TABLE t_batch_depends UPDATE v = v WHERE 0 SETTINGS mutations_sync = 1;
 SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_depends';
-SYSTEM FLUSH LOGS part_log;
-SELECT if(min(toUInt64(extract(part_name, '\\d+$'))) >= (SELECT block_numbers.number[1] FROM system.mutations WHERE database = currentDatabase() AND table = 't_batch_depends' ORDER BY 1 DESC LIMIT 1 OFFSET 1), 'mutations batched together', 'mutations not batched') FROM system.part_log WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 't_batch_depends' AND event_type = 'MutatePart';
-DROP TABLE t_batch_depends;
 
 -- 13. The same as 12, but the mutations are applied one by one
 SELECT '-- separate earlier update';
@@ -164,3 +158,18 @@ INSERT INTO t_exists (id) SELECT number FROM numbers(10);
 ALTER TABLE t_exists UPDATE v = 1 WHERE id < 3 AND exists((SELECT * FROM system.one)) SETTINGS mutations_sync = 1;
 SELECT affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_exists';
 DROP TABLE t_exists;
+
+-- The mutations of the cases above that are applied together: their tables are kept until here
+SELECT '-- batches';
+SYSTEM FLUSH LOGS part_log;
+SELECT table, if(min(toUInt64(extract(part_name, '\\d+$'))) >= any(last_queued_version), 'mutations batched together', 'mutations not batched')
+FROM system.part_log
+INNER JOIN
+(
+    SELECT table, arrayReverseSort(groupArray(block_numbers.number[1]))[2] AS last_queued_version
+    FROM system.mutations WHERE database = currentDatabase() GROUP BY table
+) AS mutations USING (table)
+WHERE event_date >= yesterday() AND database = currentDatabase() AND event_type = 'MutatePart'
+GROUP BY table ORDER BY table;
+DROP TABLE t_batch;
+DROP TABLE t_batch_depends;

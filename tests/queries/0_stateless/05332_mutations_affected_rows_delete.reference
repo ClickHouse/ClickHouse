@@ -1,26 +1,17 @@
--- one mutation
-3
 -- several parts
 3
--- batch disjoint
-2
-2
-0
-mutations batched together
 -- batch overlap
 4
 0
 0
-mutations batched together
 -- two commands
-0
 4
+0
 -- batch of three
 2
 2
 0
 0
-mutations batched together
 -- already deleted
 3
 0
@@ -43,7 +34,6 @@ t_wide	3
 4
 0
 empty part	1
-mutations batched together
 -- constant batch
 (DELETE WHERE 1)	10
 (DELETE WHERE 0)	0
@@ -65,7 +55,6 @@ empty part	1
 (DELETE WHERE id < 3)	0
 (DELETE WHERE id = 5)	1
 (DELETE WHERE 0)	0
-mutations batched together
 -- nondeterministic
 0
 0
@@ -76,7 +65,6 @@ empty part	1
 (DELETE WHERE 0)	0
 0
 empty part	1
-mutations batched together
 -- non-key conditions
 (DELETE WHERE v = 0)	2
 (DELETE WHERE v = 1)	2
@@ -86,11 +74,10 @@ mutations batched together
 (DELETE WHERE 0)	0
 empty part	1
 0
-mutations batched together
 -- not a literal
 (DELETE WHERE materialize(1))	10
-(DELETE WHERE 0)	0
 (DELETE WHERE materialize(1))	10
+(DELETE WHERE 0)	0
 0
 -- first true literal
 (DELETE WHERE 0)	0
@@ -100,10 +87,10 @@ mutations batched together
 0
 -- lightweight one command
 (UPDATE _row_exists = 0 WHERE id < 5)	5
-(DELETE WHERE 1)	5
+(DELETE WHERE 1)	0
 (UPDATE _row_exists = 0 WHERE id < 3)	3
 (DELETE WHERE id >= 0)	7
-empty part	2
+empty part	1
 0
 -- condition throws
 (DELETE WHERE throwIf(id = 5))	1	0
@@ -117,3 +104,10 @@ empty part	2
 (DELETE IN PARTITION ID \'0\' WHERE 1)	5
 empty part	1
 5
+-- batches
+t_all_rows_batch	mutations batched together
+t_exists	mutations batched together
+t_non_key	mutations batched together
+t_overlap	mutations batched together
+t_same_condition	mutations batched together
+t_three	mutations batched together

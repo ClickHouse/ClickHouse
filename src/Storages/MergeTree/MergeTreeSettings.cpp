@@ -2319,6 +2319,9 @@ a large value instead (in previous versions, zero meant keeping all of them).
 Count the rows affected by each `ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` command and show them in
 the `affected_rows` column of [system.mutations](/reference/system-tables/mutations). The parts mutated while it is
 disabled add nothing to `affected_rows`.
+
+Counting adds a temporary column with the index of the command to each block of a mutated part, and one more read of
+a part whose rows are all deleted by several `DELETE` commands. Disable it if this cost matters more than the counts.
 )", 0, \
         {"26.12", true, true, "New setting"}) \
     DECLARE(UInt64, min_merge_bytes_to_use_direct_io, 10ULL * 1024 * 1024 * 1024, R"(

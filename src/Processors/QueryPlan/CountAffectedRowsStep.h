@@ -11,7 +11,7 @@ namespace DB
 class CountAffectedRowsStep : public ITransformingStep
 {
 public:
-    explicit CountAffectedRowsStep(const SharedHeader & input_header_, String command_index_column_name_, AffectedRowsCounterPtr counter_);
+    CountAffectedRowsStep(const SharedHeader & input_header_, String command_index_column_name_, AffectedRowsCounterPtr counter_);
 
     [[nodiscard]] String getName() const override { return "CountAffectedRows"; }
 

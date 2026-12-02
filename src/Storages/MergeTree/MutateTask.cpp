@@ -5575,17 +5575,10 @@ bool MutateTask::prepare()
         const bool count_affected_rows = has_only_delete_commands
             && std::ranges::all_of(*commands_for_execution, [](const auto & command) { return command.command_identifier.has_value(); });
 
-        std::optional<std::vector<UInt64>> deleted_rows_by_command;
+        std::optional<VectorWithMemoryTracking<UInt64>> deleted_rows_by_command;
         if (count_affected_rows)
-        {
-            const bool has_lightweight_delete = ctx->source_part->hasLightweightDelete() || alter_conversions->hasLightweightDelete();
-            if (!has_lightweight_delete)
-                deleted_rows_by_command = tryCountDeletedRowsWithoutReadingPart(ctx->source_part->rows_count, *commands_for_execution);
-
-            if (!deleted_rows_by_command)
-                deleted_rows_by_command = tryCountDeletedRowsByReadingPart(
-                    ctx->source_part, mutations_snapshot, *commands_for_execution, context_for_reading, check_operation_is_not_cancelled);
-        }
+            deleted_rows_by_command = tryCountDeletedRowsOfFullyDeletedPart(
+                ctx->source_part, mutations_snapshot, *alter_conversions, *commands_for_execution, context_for_reading, check_operation_is_not_cancelled);
 
         if (has_only_delete_commands)
         {

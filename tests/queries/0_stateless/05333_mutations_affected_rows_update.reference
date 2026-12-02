@@ -24,12 +24,10 @@
 3
 5
 0
-mutations batched together
 -- batch earlier update
 3
 3
 0
-mutations batched together
 -- separate earlier update
 3
 3
@@ -37,3 +35,6 @@ mutations batched together
 3
 -- subquery exists
 3
+-- batches
+t_batch	mutations batched together
+t_batch_depends	mutations batched together

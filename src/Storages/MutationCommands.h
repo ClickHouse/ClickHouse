@@ -7,6 +7,8 @@
 #include <utility>
 
 #include <Common/Logger.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
 #include <Interpreters/ActionsDAG.h>
@@ -218,7 +220,7 @@ using MutationCommandsConstPtr = std::shared_ptr<MutationCommands>;
 
 /// The number of rows affected by each command in a mutated part: the key is `MutationCommandIdentifier::mutation_number`,
 /// and the value is indexed by `MutationCommandIdentifier::command_index`.
-using AffectedRowsByMutationCommandsMap = std::unordered_map<UInt64, std::vector<UInt64>>;
+using AffectedRowsByMutationCommandsMap = UnorderedMapWithMemoryTracking<UInt64, VectorWithMemoryTracking<UInt64>>;
 
 /// Adds `rows` to the rows affected by the command.
 void addAffectedRows(AffectedRowsByMutationCommandsMap & affected_rows, const MutationCommandIdentifier & command_identifier, UInt64 rows);
@@ -226,8 +228,8 @@ void addAffectedRows(AffectedRowsByMutationCommandsMap & affected_rows, const Mu
 /// Adds the rows affected by each command of the mutation `mutation_name` in a part to the totals of the mutation.
 /// The part is already committed, so nothing is thrown: if the part has more commands than the mutation, a warning is logged.
 void addAffectedRowsToMutation(
-    std::vector<UInt64> & total_rows_by_command,
-    const std::vector<UInt64> & part_rows_by_command,
+    VectorWithMemoryTracking<UInt64> & total_rows_by_command,
+    const VectorWithMemoryTracking<UInt64> & part_rows_by_command,
     const String & mutation_name,
     const LoggerPtr & log);
 

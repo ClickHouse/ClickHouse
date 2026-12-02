@@ -14,23 +14,17 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-AffectedRowsCounter::AffectedRowsCounter(size_t num_commands_)
-    : num_commands(num_commands_)
-    , rows_by_command_index(num_commands_ + 1)
+AffectedRowsCounter::AffectedRowsCounter(size_t num_commands)
+    : rows_by_command_index(num_commands + 1)
 {
 }
 
 void AffectedRowsCounter::add(const VectorWithMemoryTracking<UInt64> & affected_rows)
 {
     chassert(affected_rows.size() == rows_by_command_index.size(),
-    "`affected_rows` should have `num_commands + 1` elements, indexed like the totals");
+        "`affected_rows` should have `num_commands + 1` elements, indexed like the totals");
     for (size_t i = 0; i < affected_rows.size(); ++i)
         rows_by_command_index[i] += affected_rows[i];
-}
-
-VectorWithMemoryTracking<UInt64> AffectedRowsCounter::get() const
-{
-    return rows_by_command_index;
 }
 
 namespace
@@ -50,7 +44,7 @@ CountAffectedRowsTransform::CountAffectedRowsTransform(
     const SharedHeader & header_, const String & command_index_column_name, AffectedRowsCounterPtr counter_)
     : ISimpleTransform(header_, header_, /*skip_empty_chunks=*/ true)
     , command_index_column_position(header_->getPositionByName(command_index_column_name))
-    , rows_by_command_index(counter_->getNumCommands() + 1)  /// slot 0 is for the rows not affected by any command
+    , rows_by_command_index(counter_->get().size())  /// slot 0 is for the rows not affected by any command
     , counter(std::move(counter_))
 {
     /// The type of the index depends on the number of commands, see `getCommandIndexType` in `MutationsInterpreter`.

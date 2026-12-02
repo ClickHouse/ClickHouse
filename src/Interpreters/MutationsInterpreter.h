@@ -7,6 +7,7 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <IO/Progress.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -53,18 +54,13 @@ IsStorageTouched isStorageTouchedByMutations(
     std::function<void()> on_exception
 );
 
-/// Returns the number of rows deleted by each `DELETE` command of a part of `rows_count` existing rows that the commands delete
-/// entirely, if it is known without reading the part: for one command, or when the conditions up to the first true one are
-/// literals. Returns `std::nullopt` otherwise. The conditions are not evaluated.
-std::optional<std::vector<UInt64>> tryCountDeletedRowsWithoutReadingPart(UInt64 rows_count, const std::vector<MutationCommand> & commands);
-
-/// Returns the number of rows of the part deleted by each `DELETE` command. A row is counted for the first command that
-/// deletes it, and a row already deleted by a lightweight delete is not counted. It reads the part with one more query.
-/// Returns `std::nullopt` if the rows cannot be counted: a condition is nondeterministic, or the query throws
-/// (the exception is logged). A cancellation by `check_operation_is_not_cancelled` and a `LOGICAL_ERROR` are thrown.
-std::optional<std::vector<UInt64>> tryCountDeletedRowsByReadingPart(
+/// Returns the number of rows deleted by each `DELETE` command of a part that the commands delete entirely. A row is counted
+/// for the first command that deletes it. Returns `std::nullopt` if the rows cannot be counted: a condition is nondeterministic,
+/// or the count fails (the exception is logged). A cancellation and a `LOGICAL_ERROR` are thrown.
+std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsOfFullyDeletedPart(
     MergeTreeData::DataPartPtr source_part,
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
+    const AlterConversions & alter_conversions,
     const std::vector<MutationCommand> & commands,
     ContextPtr context,
     const std::function<void(const Progress & value)> & check_operation_is_not_cancelled);
@@ -353,7 +349,7 @@ private:
         struct AffectedRowsCounting
         {
             /// The counted commands of the stage: any number of `DELETE` commands, then at most one `UPDATE` command.
-            std::vector<MutationCommandIdentifier> command_identifiers;
+            VectorWithMemoryTracking<MutationCommandIdentifier> command_identifiers;
 
             /// The condition of the counted `UPDATE` command: the rows that satisfy it are counted as updated.
             ASTPtr update_condition;
