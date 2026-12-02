@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/Regexps.h>
 #include <Functions/checkHyperscanRegexp.h>
 #include <Functions/indexHint.h>
 #include <Functions/logical.h>
@@ -46,6 +47,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int CANNOT_PARSE_ESCAPE_SEQUENCE;
 }
 
@@ -245,6 +247,34 @@ struct PatternInfo
             if (p.may_have_end_anchor)
                 return false;
         return true;
+    }
+
+    /// Returns true if Vectorscan compiles the regexps as `multiMatchAny` does. It rejects some that RE2 accepts, for
+    /// example one longer than 16000 bytes or with a long run of `.`, whatever `max_hyperscan_regexp_length` is.
+    [[nodiscard]] bool compilesWithVectorscan() const
+    {
+#if USE_VECTORSCAN
+        VectorWithMemoryTracking<std::string_view> regexps;
+        regexps.reserve(patterns.size());
+        for (const auto & p : patterns)
+            regexps.emplace_back(p.regexp);
+        try
+        {
+            Exception::SuppressErrorCodesScope suppress_error_codes;
+            /// The same cache entry as `multiMatchAny`, so its execution does not compile the regexps again.
+            MultiRegexps::getOrSet</*save_indices*/ false, /*with_edit_distance*/ false>(regexps, std::nullopt)->get();
+            return true;
+        }
+        catch (Exception & e)
+        {
+            if (e.code() == ErrorCodes::BAD_ARGUMENTS)
+                return false;
+            e.recordToSystemErrors();
+            throw;
+        }
+#else
+        return false;
+#endif
     }
 };
 
@@ -506,7 +536,8 @@ public:
                 && info.fitsHyperscanLimits(max_hyperscan_regexp_length, max_hyperscan_regexp_total_length)
                 && !info.hasRawRegexp() && info.allRegexpsValidUTF8() && info.allRegexpsHaveNoEmbeddedNul()
                 && info.allRegexpsHaveNoEndAnchor()
-                && !(reject_expensive_hyperscan_regexps && info.hasExpensiveRegexp()))
+                && !(reject_expensive_hyperscan_regexps && info.hasExpensiveRegexp())
+                && info.compilesWithVectorscan())
             {
                 /// Use `multiMatchAny` for non-substring patterns; it evaluates all regexps in a single
                 /// Vectorscan pass instead of a short-circuit chain of `match`/`LIKE` calls.
