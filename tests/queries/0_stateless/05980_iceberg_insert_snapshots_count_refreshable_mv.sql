@@ -28,9 +28,9 @@ SETTINGS allow_insert_into_iceberg = 1, iceberg_insert_snapshots_count = 4,
     max_threads = 1, max_insert_threads = 1, max_block_size = 100, min_insert_block_size_rows = 100, min_insert_block_size_bytes = 0;
 SYSTEM REFRESH VIEW mv;
 SYSTEM WAIT VIEW mv;
-SELECT summary['added-records'], summary['total-records']
-FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'dst'
-ORDER BY toUInt64(summary['total-records']);
+-- How the rows split between the snapshots depends on when the source reports the rows it has read.
+SELECT count(), sum(toUInt64(summary['added-records'])), countIf(toUInt64(summary['added-records']) = 0)
+FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'dst';
 SELECT count() FROM system.iceberg_history
 WHERE database = currentDatabase() AND table = 'dst' AND parent_id != 0
     AND parent_id NOT IN (SELECT snapshot_id FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'dst');
@@ -63,9 +63,9 @@ SETTINGS allow_insert_into_iceberg = 1, iceberg_insert_snapshots_count = 4,
     max_threads = 1, max_insert_threads = 1, max_block_size = 100, min_insert_block_size_rows = 100, min_insert_block_size_bytes = 0;
 SYSTEM REFRESH VIEW mv_partitioned;
 SYSTEM WAIT VIEW mv_partitioned;
-SELECT summary['added-records'], summary['total-records'], summary['added-data-files'], summary['changed-partition-count']
-FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'dst_partitioned'
-ORDER BY toUInt64(summary['total-records']);
+SELECT count(), sum(toUInt64(summary['added-records'])), countIf(toUInt64(summary['added-records']) = 0),
+    groupUniqArray((summary['added-data-files'], summary['changed-partition-count']))
+FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'dst_partitioned';
 SELECT count() FROM file({CLICKHOUSE_DATABASE:String} || '/dst_partitioned/data/**.parquet', 'One');
 SELECT countIf(_file NOT LIKE 'snap-%'), countIf(_file LIKE 'snap-%')
 FROM file({CLICKHOUSE_DATABASE:String} || '/dst_partitioned/metadata/*.avro', 'One');
