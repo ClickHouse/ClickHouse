@@ -379,7 +379,19 @@ void InstrumentationManager::dispatchHandler(Int32 func_id, XRayEntryType entry_
 
     dispatching = true;
     SCOPE_EXIT(dispatching = false);
-    InstrumentationManager::instance().dispatchHandlerImpl(func_id, entry_type);
+
+    /// Called from the XRay trampoline of the instrumented function, which an exception cannot unwind through.
+    /// Collecting the instrumentation points allocates, so it can throw `MEMORY_LIMIT_EXCEEDED` in a query near its
+    /// memory limit: then the points are skipped for this call, as when a handler throws.
+    try
+    {
+        InstrumentationManager::instance().dispatchHandlerImpl(func_id, entry_type);
+    }
+    catch (...)
+    {
+        /// Without a message, which would allocate.
+        tryLogCurrentException(logger);
+    }
 }
 
 void InstrumentationManager::dispatchHandlerImpl(Int32 func_id, XRayEntryType entry_type)
