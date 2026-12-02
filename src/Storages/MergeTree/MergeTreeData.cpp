@@ -14751,8 +14751,21 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(IStorage & sour
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different primary key");
 
     /// A data part tells the version of the sorting key that it was written with (see `StorageInMemoryMetadata::previous_sorting_keys`),
-    /// so a version has to mean the same keys in both tables.
-    if (query_to_string(my_snapshot->getPreviousSortingKeysAST()) != query_to_string(src_snapshot->getPreviousSortingKeysAST()))
+    /// so a version has to mean the same keys in both tables. The keys are compared, not their definitions: a previous
+    /// primary key that was not written explicitly is the same as one that repeats the previous sorting key.
+    const auto is_same_key = [](const KeyDescription & lhs, const KeyDescription & rhs)
+    {
+        return KeyDescription::isSortedBy(lhs, rhs) && KeyDescription::isSortedBy(rhs, lhs);
+    };
+
+    const bool previous_sorting_keys_are_same = std::ranges::equal(
+        my_snapshot->previous_sorting_keys, src_snapshot->previous_sorting_keys,
+        [&](const auto & lhs, const auto & rhs)
+        {
+            return is_same_key(lhs.sorting_key, rhs.sorting_key) && is_same_key(lhs.primary_key, rhs.primary_key);
+        });
+
+    if (!previous_sorting_keys_are_same)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different previous sorting keys");
 
     const auto check_definitions = [this](const auto & my_descriptions, const auto & src_descriptions)
