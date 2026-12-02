@@ -225,7 +225,6 @@ private:
     ScratchPtr scratch;
 };
 
-/// Vectorscan's rejection of one of the patterns.
 struct PatternRejection
 {
     String pattern;

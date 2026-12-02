@@ -211,8 +211,7 @@ struct PatternInfo
     /// original path, which uses the same engine as the original `match()` and preserves behavior.
     /// Regexps generated from LIKE/ILIKE patterns are produced by `likePatternToRegexp` from a
     /// restricted grammar (literals, `.`, `.*`, escaped metacharacters, optional `(?i)`) that
-    /// Vectorscan parses, so they stay eligible for `multiMatchAny`, subject to `allRegexpsValidUTF8`
-    /// and `compilesWithVectorscan`.
+    /// Vectorscan parses, so they stay eligible for `multiMatchAny`, subject to `allRegexpsValidUTF8` and `compilesWithVectorscan`.
     [[nodiscard]] bool hasRawRegexp() const
     {
         for (const auto & p : patterns)
@@ -248,8 +247,7 @@ struct PatternInfo
         return true;
     }
 
-    /// Returns true if Vectorscan compiles the regexps as `multiMatchAny` does. It rejects some that RE2 accepts, for
-    /// example one longer than 16000 bytes or with a long run of `.`, whatever `max_hyperscan_regexp_length` is.
+    /// Vectorscan rejects some regexps that RE2 accepts (over 16000 bytes, a long run of `.`), whatever `max_hyperscan_regexp_length` is.
     [[nodiscard]] bool compilesWithVectorscan() const
     {
 #if USE_VECTORSCAN
@@ -538,8 +536,7 @@ public:
                 /// contain an embedded NUL off it (Vectorscan truncates at the first NUL, matching a broader
                 /// set than the length-aware RE2 of the original `like`/`ilike`), and `allRegexpsHaveNoEndAnchor`
                 /// keeps end-anchored chains off it (Vectorscan matches `$` before a final newline, again a
-                /// broader set), and `compilesWithVectorscan` keeps a set Vectorscan does not compile off it. A group
-                /// that fails any of these checks keeps its original branches (below).
+                /// broader set). A group that fails any of these checks keeps its original branches (below).
                 match_function = std::make_shared<FunctionNode>("multiMatchAny");
                 match_function->getArguments().getNodes().push_back(key_data.key);
                 match_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(Field{info.getRegexps()}));
@@ -557,8 +554,8 @@ public:
             {
                 /// We reach here when the group is below the per-target threshold, or no fast path
                 /// applies: a `FixedString`/`Enum` haystack, Hyperscan disabled/unavailable, a raw
-                /// `match()` regexp, a non-UTF-8 pattern, an embedded NUL, an end anchor, an over-limit, expensive
-                /// or Vectorscan-rejected regexp, or a pattern that failed to convert. We do not fall back to a combined
+                /// `match()` regexp, a non-UTF-8 pattern, an embedded NUL, an end anchor, an over-limit or
+                /// expensive regexp, or a pattern that failed to convert. We do not fall back to a combined
                 /// `match` alternation (it regresses — see the comment above), so we keep the original
                 /// `OR LIKE` branches: always executable and result-preserving.
                 slot = std::move(key_data.originals);
