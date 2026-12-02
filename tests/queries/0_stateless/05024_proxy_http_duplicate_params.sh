@@ -20,6 +20,19 @@ NONCE="05024_${CLICKHOUSE_DATABASE}"
 PROXY_PID=
 PROXY_PORT=
 
+# The `dead` pool points to a port that stays bound, but not listening, for the whole test: connections to it are
+# refused, and no other process (such as the proxy of a test that runs concurrently) can listen on it. A port that
+# is only picked and released could be taken by such a proxy, which would answer instead of the refused connection.
+# The holder exits when its standard input, a pipe from this shell, is closed: also if the shell is killed.
+coproc DEAD_PORT_HOLDER { exec python3 -c "
+import socket, sys
+s = socket.socket()
+s.bind(('127.0.0.1', 0))
+print(s.getsockname()[1], flush=True)
+sys.stdin.read()
+"; }
+read -r DEAD_PORT <&"${DEAD_PORT_HOLDER[0]}"
+
 trap '[ -n "$PROXY_PID" ] && kill "$PROXY_PID" 2>/dev/null' EXIT
 
 start_proxy()
@@ -27,7 +40,6 @@ start_proxy()
     # A free port is picked by binding a socket and immediately releasing it, so another process can
     # take it before the proxy binds it. Serve a run-unique token to tell our own proxy from a stranger.
     PROXY_PORT=$(python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()")
-    DEAD_PORT=$(python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()")
 
     cat > "$CONFIG" <<EOF
 <clickhouse>
