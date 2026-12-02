@@ -1813,8 +1813,9 @@ void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
             curve.key_column_pos = it->second;
             for (const auto & child : action.node->children)
             {
-                /// All arguments should be regular input columns.
-                if (child->type == ActionsDAG::ActionType::INPUT)
+                /// An argument is a column or an expression, like `toUnixTimestamp(t)`. A predicate matches an
+                /// argument by its name.
+                if (child->type == ActionsDAG::ActionType::INPUT || child->type == ActionsDAG::ActionType::FUNCTION)
                 {
                     curve.arguments.push_back({child->result_name, child->result_type});
                 }
