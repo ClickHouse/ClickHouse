@@ -4,6 +4,8 @@
 -- much more often than polygons with arbitrary coordinates do: these are the cases where an implementation
 -- of set operations on polygons can go wrong.
 -- For every function: the number of rows with a non-trivial result, and a hash of all results.
+-- The functions whose results depend on the math library and on `long double` (everything on the sphere,
+-- `polygonPerimeterCartesian`) are in `05984_geometry_functions_generated_polygons_spherical`.
 
 DROP TABLE IF EXISTS generated_polygons;
 
@@ -36,20 +38,14 @@ FROM numbers(3000);
 SELECT 'polygons', count(), sum(length(p)), sum(length(q)), sum(cityHash64(toString(p), toString(q), toString(s), toString(mp), toString(mq))) FROM generated_polygons;
 
 SELECT 'polygonsIntersectCartesian', sum(polygonsIntersectCartesian(p, q)), sum(polygonsIntersectCartesian(mp, mq)) FROM generated_polygons;
-SELECT 'polygonsIntersectSpherical', sum(polygonsIntersectSpherical(p, q)), sum(polygonsIntersectSpherical(mp, mq)) FROM generated_polygons;
 SELECT 'polygonsWithinCartesian', sum(polygonsWithinCartesian(s, p)), sum(polygonsWithinCartesian(p, s)), sum(polygonsWithinCartesian(q, p)), sum(polygonsWithinCartesian(s, mp)) FROM generated_polygons;
-SELECT 'polygonsWithinSpherical', sum(polygonsWithinSpherical(s, p)), sum(polygonsWithinSpherical(p, s)), sum(polygonsWithinSpherical(q, p)), sum(polygonsWithinSpherical(s, mp)) FROM generated_polygons;
 -- A polygon is equal to itself written from another point of every ring.
 SELECT 'polygonsEqualsCartesian', sum(polygonsEqualsCartesian(p, q)), sum(polygonsEqualsCartesian(p, p)), sum(polygonsEqualsCartesian(mp, mq)),
     sum(polygonsEqualsCartesian(p, arrayMap(ring -> arrayPushBack(arrayRotateLeft(arrayPopBack(ring), 3), arrayRotateLeft(arrayPopBack(ring), 3)[1]), p)::Polygon))
 FROM generated_polygons;
 SELECT 'polygonsDistanceCartesian', countIf(polygonsDistanceCartesian(p, q) > 0), sum(cityHash64(polygonsDistanceCartesian(p, q))), sum(cityHash64(polygonsDistanceCartesian(mp, mq))) FROM generated_polygons;
-SELECT 'polygonsDistanceSpherical', countIf(polygonsDistanceSpherical(p, q) > 0), sum(cityHash64(polygonsDistanceSpherical(p, q))), sum(cityHash64(polygonsDistanceSpherical(mp, mq))) FROM generated_polygons;
 
 SELECT 'polygonAreaCartesian', sum(cityHash64(polygonAreaCartesian(p))), sum(cityHash64(polygonAreaCartesian(mq))) FROM generated_polygons;
-SELECT 'polygonAreaSpherical', sum(cityHash64(polygonAreaSpherical(p))), sum(cityHash64(polygonAreaSpherical(mq))) FROM generated_polygons;
-SELECT 'polygonPerimeterCartesian', sum(cityHash64(polygonPerimeterCartesian(p))), sum(cityHash64(polygonPerimeterCartesian(mq))) FROM generated_polygons;
-SELECT 'polygonPerimeterSpherical', sum(cityHash64(polygonPerimeterSpherical(p))), sum(cityHash64(polygonPerimeterSpherical(mq))) FROM generated_polygons;
 SELECT 'polygonConvexHullCartesian', sum(cityHash64(toString(polygonConvexHullCartesian(p)))), sum(cityHash64(toString(polygonConvexHullCartesian(mq)))) FROM generated_polygons;
 
 SELECT 'polygonsUnionCartesian', sum(length(polygonsUnionCartesian(p, q))), sum(cityHash64(toString(polygonsUnionCartesian(p, q)))),
@@ -59,13 +55,7 @@ SELECT 'polygonsIntersectionCartesian', sum(length(polygonsIntersectionCartesian
 SELECT 'polygonsSymDifferenceCartesian', sum(length(polygonsSymDifferenceCartesian(p, q))), sum(cityHash64(toString(polygonsSymDifferenceCartesian(p, q)))),
     sum(cityHash64(toString(polygonsSymDifferenceCartesian(mp, mq)))), sum(cityHash64(toString(polygonsSymDifferenceCartesian(mp, q)))) FROM generated_polygons;
 SELECT 'set operations with the small polygon', sum(cityHash64(toString(polygonsUnionCartesian(p, s)))), sum(cityHash64(toString(polygonsIntersectionCartesian(p, s)))),
-    sum(cityHash64(toString(polygonsSymDifferenceCartesian(s, p)))), sum(cityHash64(toString(polygonsIntersectionSpherical(s, mp)))) FROM generated_polygons;
-SELECT 'polygonsUnionSpherical', sum(length(polygonsUnionSpherical(p, q))), sum(cityHash64(toString(polygonsUnionSpherical(p, q)))),
-    sum(cityHash64(toString(polygonsUnionSpherical(mp, mq)))) FROM generated_polygons;
-SELECT 'polygonsIntersectionSpherical', sum(length(polygonsIntersectionSpherical(p, q))), sum(cityHash64(toString(polygonsIntersectionSpherical(p, q)))),
-    sum(cityHash64(toString(polygonsIntersectionSpherical(mp, mq)))) FROM generated_polygons;
-SELECT 'polygonsSymDifferenceSpherical', sum(length(polygonsSymDifferenceSpherical(p, q))), sum(cityHash64(toString(polygonsSymDifferenceSpherical(p, q)))),
-    sum(cityHash64(toString(polygonsSymDifferenceSpherical(mp, mq)))) FROM generated_polygons;
+    sum(cityHash64(toString(polygonsSymDifferenceCartesian(s, p)))) FROM generated_polygons;
 
 SELECT 'wkt', sum(cityHash64(wkt(p))), sum(cityHash64(wkt(mq))) FROM generated_polygons;
 SELECT 'readWKT', countIf(readWKTPolygon(wkt(p)) = p), countIf(readWKTMultiPolygon(wkt(mq)) = mq) FROM generated_polygons;
