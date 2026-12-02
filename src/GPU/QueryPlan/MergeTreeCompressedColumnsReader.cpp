@@ -48,6 +48,7 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
         , rows_of_part(data_part.rows_count)
         , marks_count(data_part.getMarksCount())
         , stream_bytes(element_size_ ? 0 : streamBytesOf(data_part, column_, {}))
+        , right_mark(mark_ranges.empty() ? 0 : mark_ranges.back().end)
     {
     }
 
@@ -62,15 +63,36 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
     const size_t rows_of_part;
     const size_t marks_count;
     const size_t stream_bytes;
+    /// Where the last range ends: the stream reads up to it from the first range on, as moving where it reads up to would
+    /// drop what it prefetched.
+    const size_t right_mark;
 
     size_t range_bytes = 0;
     size_t bytes_to_skip = 0;
     size_t bytes_read = 0;
     bool done = false;
-    /// Of the bytes of strings: where in the file the next block starts, and where the rows of the range end, at the mark
-    /// after it; at the end of the file without it.
-    size_t block_start = 0;
+    /// Where in the file the next block of the stream starts, once a range is started; and, of the bytes of strings, where
+    /// the rows of the range end, at the mark after it, at the end of the file without it.
+    std::optional<size_t> block_start;
     std::optional<MarkInCompressedFile> range_end;
+
+    /// The last block read, of which a range took only the first rows: the next range, of the marks right after, starts in
+    /// it. It is given again rather than read after a seek back to it, which would drop what the stream prefetched.
+    struct LastBlock
+    {
+        size_t offset_in_file = 0;
+        UInt8 method = 0;
+        String payload;
+        size_t decompressed_bytes = 0;
+    };
+    std::optional<LastBlock> last_block;
+    /// That the next block is `last_block`, again.
+    bool replay_last_block = false;
+
+    static size_t bytesInFile(const CompressedReadBufferBase::CompressedBlock & block)
+    {
+        return sizeof(CityHash_v1_0_2::uint128) + ICompressionCodec::getHeaderSize() + block.payload.size();
+    }
 
     /// Of the bytes of strings, the rows they make were every row as long as the average one.
     size_t rowsRead() const
@@ -87,40 +109,61 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
         bytes_read = 0;
         done = false;
         range_bytes = num_rows * element_size.value_or(0);
-        stream->adjustRightMark(range.end);
-        stream->seekToMark(range.begin);
+        stream->adjustRightMark(right_mark);
         const MarkInCompressedFile begin = stream->getMark(range.begin);
         bytes_to_skip = begin.offset_in_decompressed_block;
-        if (element_size)
-            return;
 
-        block_start = begin.offset_in_compressed_file;
+        /// A range right after the last one goes on from where the stream is, so that what it prefetched is kept.
+        replay_last_block = last_block && last_block->offset_in_file == begin.offset_in_compressed_file;
+        if (!replay_last_block)
+        {
+            last_block.reset();
+            if (block_start != begin.offset_in_compressed_file)
+            {
+                stream->seekToMark(range.begin);
+                block_start = begin.offset_in_compressed_file;
+            }
+        }
+
         range_end.reset();
-        if (range.end < marks_count)
+        if (!element_size && range.end < marks_count)
             range_end = stream->getMark(range.end);
     }
 
     /// Its next block of the range, none if the range keeps nothing of it.
     std::optional<ColumnBlock> readBlock()
     {
+        /// Where in the file the block starts.
+        const size_t block_offset = replay_last_block ? last_block->offset_in_file : *block_start;
         /// The rows of the range end before this block, or at its start.
         if (range_end
-            && (block_start > range_end->offset_in_compressed_file
-                || (block_start == range_end->offset_in_compressed_file && range_end->offset_in_decompressed_block == 0)))
+            && (block_offset > range_end->offset_in_compressed_file
+                || (block_offset == range_end->offset_in_compressed_file && range_end->offset_in_decompressed_block == 0)))
         {
             done = true;
             return {};
         }
 
-        const auto block = stream->readCompressedBlock();
-        if (!block)
+        std::optional<CompressedReadBufferBase::CompressedBlock> block;
+        if (replay_last_block)
         {
-            done = true;
-            return {};
+            replay_last_block = false;
+            block = CompressedReadBufferBase::CompressedBlock{
+                .method = last_block->method, .payload = last_block->payload, .decompressed_bytes = last_block->decompressed_bytes};
+        }
+        else
+        {
+            last_block.reset();
+            block = stream->readCompressedBlock();
+            if (!block)
+            {
+                done = true;
+                return {};
+            }
+            *block_start += bytesInFile(*block);
         }
         /// The rows of the range end in this block.
-        const bool ends_in_block = range_end && block_start == range_end->offset_in_compressed_file;
-        block_start += sizeof(CityHash_v1_0_2::uint128) + ICompressionCodec::getHeaderSize() + block->payload.size();
+        const bool ends_in_block = range_end && block_offset == range_end->offset_in_compressed_file;
 
         /// Only the first block of a range skips bytes, those before the mark it starts at, which is in the block, as
         /// `CompressedReadBufferFromFile` checks.
@@ -153,12 +196,23 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
             done = true;
         }
 
-        std::optional<ColumnBlock> result;
-        if (kept != 0)
-            result = ColumnBlock{.column = column_index, .stream = which, .block = *block, .skipped = skipped, .kept = kept};
         bytes_read += kept;
         if (element_size && bytes_read == range_bytes)
             done = true;
+        /// The range takes the block up to some row, and the next range, from it on.
+        if (done && skipped + kept < block->decompressed_bytes)
+        {
+            last_block = LastBlock{
+                .offset_in_file = block_offset,
+                .method = block->method,
+                .payload = String(block->payload),
+                .decompressed_bytes = block->decompressed_bytes};
+            block->payload = last_block->payload;
+        }
+
+        std::optional<ColumnBlock> result;
+        if (kept != 0)
+            result = ColumnBlock{.column = column_index, .stream = which, .block = *block, .skipped = skipped, .kept = kept};
         return result;
     }
 
@@ -233,6 +287,9 @@ std::unique_ptr<MergeTreeReaderStream> MergeTreeCompressedColumnsReader::openStr
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} has no file for a stream of column {}", part.name, column.name);
 
     const size_t marks_count = part.getMarksCount();
+    /// The marks of every stream load at once in the background, as `MergeTreeReaderWide` loads them, rather than one
+    /// stream after another, a round trip each on a remote disk, once the first range is started.
+    auto * load_marks_threadpool = settings.load_marks_asynchronously ? &part.storage.getContext()->getLoadMarksThreadpool() : nullptr;
     auto marks_loader = std::make_shared<MergeTreeMarksLoader>(
         std::make_shared<LoadedMergeTreeDataPartInfoForReader>(part.shared_from_this(), std::make_shared<AlterConversions>()),
         part.storage.getContext()->getMarkCache().get(),
@@ -241,9 +298,10 @@ std::unique_ptr<MergeTreeReaderStream> MergeTreeCompressedColumnsReader::openStr
         part.index_granularity_info,
         settings.save_marks_in_cache,
         settings.read_settings,
-        /*load_marks_threadpool=*/ nullptr,
+        load_marks_threadpool,
         /*num_columns_in_mark=*/ 1,
         settings.use_streaming_marks_compression);
+    marks_loader->startAsyncLoad();
 
     return std::make_unique<MergeTreeReaderStreamSingleColumn>(
         part.getDataPartStoragePtr(),
