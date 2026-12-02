@@ -112,6 +112,8 @@ struct WindowDescription
     VectorWithMemoryTracking<WindowFunctionDescription> window_functions;
 
     [[nodiscard]] std::string dump() const;
+    [[nodiscard]] String getRangeBeginBoundColumnName() const;
+    [[nodiscard]] String getRangeEndBoundColumnName() const;
 
     void checkValid() const;
 };
