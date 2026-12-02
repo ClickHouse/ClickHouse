@@ -9,6 +9,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTProjectionDeclaration.h>
+#include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTViewTargets.h>
 
 namespace DB
@@ -28,6 +29,15 @@ void checkExpression(const IAST * ast, const ContextPtr & context)
 
     for (const auto & child : ast->children)
         checkExpression(child.get(), context);
+
+    /// Not in `children`.
+    if (const auto * ttl_element = ast->as<ASTTTLElement>())
+    {
+        for (const auto & key : ttl_element->group_by_key)
+            checkExpression(key.get(), context);
+        for (const auto & assignment : ttl_element->group_by_assignments)
+            checkExpression(assignment.get(), context);
+    }
 }
 
 /// The type, codec and settings of a column are skipped: they are not expressions.
@@ -135,6 +145,7 @@ void checkDefinitionFunctionsAccess(const ASTAlterQuery & alter, const ContextPt
         checkExpression(command.order_by, context);
         checkExpression(command.sample_by, context);
         checkExpression(command.ttl, context);
+        checkExpression(command.select, context);
     }
 }
 
