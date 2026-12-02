@@ -103,8 +103,9 @@ public:
     using Bucket = typename Traits::Bucket;
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType, /* compacting = */ true>;
 
-    /// Traits with `flat_samples` keep all samples of a state in one sorted buffer instead of a map of buckets.
-    static constexpr bool flat_samples = requires { requires Traits::flat_samples; };
+    /// Traits with `using Bucket = std::span<const Sample>` keep all samples of a state in one sorted buffer instead of a map
+    /// of buckets, and pass the aggregator each bucket's run of that buffer.
+    static constexpr bool flat_samples = std::is_same_v<Bucket, std::span<const typename Samples::Sample>>;
 
     struct BucketsState
     {

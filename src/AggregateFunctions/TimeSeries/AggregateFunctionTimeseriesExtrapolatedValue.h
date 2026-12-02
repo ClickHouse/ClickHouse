@@ -223,8 +223,7 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
     };
 
     /// The state keeps all samples in one sorted buffer, and the aggregator preaggregates each bucket's run of it into a `Summary`.
-    static constexpr bool flat_samples = true;
-    using Bucket = Samples;
+    using Bucket = std::span<const typename Samples::Sample>;
 
     static constexpr UInt16 FORMAT_VERSION = 6;
 };

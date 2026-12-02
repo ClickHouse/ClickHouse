@@ -8,6 +8,7 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
+#include <span>
 
 #include <DataTypes/DataTypesDecimal.h>
 #include <Columns/ColumnVector.h>
@@ -153,14 +154,12 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
                 return TimestampType(base);
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
         {
             /// Preaggregate the bucket's samples into centered moments; the accumulation is order-independent, so any iteration order would do.
             Summary summary;
-            samples.forEachSample([&summary, this](TimestampType timestamp, ValueType value)
-            {
+            for (const auto & [timestamp, value] : samples)
                 summary.add(timestamp, value, base);
-            });
             add(std::move(summary), bucket_end_timestamp);
         }
 
@@ -217,10 +216,10 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
         }
     };
 
-    /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`.
-    using Bucket = Samples;
+    /// The state keeps all samples in one sorted buffer, and the aggregator preaggregates each bucket's run of it into a `Summary`.
+    using Bucket = std::span<const typename Samples::Sample>;
 
-    static constexpr UInt16 FORMAT_VERSION = 4;
+    static constexpr UInt16 FORMAT_VERSION = 5;
 
     /// `getStackSizeForTwoStacks` switches to the two-stack queue once the average number of populated buckets
     /// in a window reaches this value; below it, recomputing the window each grid point is cheaper. The
