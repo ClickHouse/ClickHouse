@@ -98,6 +98,7 @@ static_assert(MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES == StreamingExchangePro
 
 namespace Setting
 {
+    extern const SettingsString distributed_plan_force_exchange_kind;
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsUInt64 distributed_plan_workers_num;
@@ -125,6 +126,17 @@ namespace ErrorCodes
 static int misconfiguredErrorCode(DistributedQueryRole role)
 {
     return role == DistributedQueryRole::Tenant ? ErrorCodes::SW_TENANT_MISCONFIGURED : ErrorCodes::SW_SERVER_MISCONFIGURED;
+}
+
+/// The error code for an exchange kind that this node has no configuration for. The tenant chooses by
+/// itself a kind it is configured for, so there a kind forced by `distributed_plan_force_exchange_kind`
+/// is a choice of the query, not a fault of the configuration.
+static int exchangeKindNotConfiguredErrorCode(DistributedQueryRole role, const ContextPtr & context)
+{
+    if (role == DistributedQueryRole::Tenant && !context->getSettingsRef()[Setting::distributed_plan_force_exchange_kind].value.empty())
+        return ErrorCodes::SUPPORT_IS_DISABLED;
+
+    return misconfiguredErrorCode(role);
 }
 
 namespace FailPoints
@@ -202,8 +214,8 @@ private:
 class ExchangeViaTemporaryFiles : public IExchangeLookup
 {
 public:
-    ExchangeViaTemporaryFiles(TemporaryFileLookupPtr temporary_files_, int misconfigured_error_code_)
-        : temporary_files(std::move(temporary_files_)), misconfigured_error_code(misconfigured_error_code_)
+    ExchangeViaTemporaryFiles(TemporaryFileLookupPtr temporary_files_, int storage_not_configured_error_code_)
+        : temporary_files(std::move(temporary_files_)), storage_not_configured_error_code(storage_not_configured_error_code_)
     {
     }
 
@@ -213,7 +225,7 @@ public:
     {
         if (!temporary_files)
             throw Exception(
-                misconfigured_error_code,
+                storage_not_configured_error_code,
                 "Object storage for Persisted exchanges is not configured, exchange stream id: {}",
                 exchange_stream_id.toString());
         auto file_name = exchange_stream_id.toString();
@@ -227,7 +239,7 @@ public:
     {
         if (!temporary_files)
             throw Exception(
-                misconfigured_error_code,
+                storage_not_configured_error_code,
                 "Object storage for Persisted exchanges is not configured, exchange stream id: {}",
                 exchange_stream_id.toString());
         if (output_is_serialized)
@@ -240,7 +252,7 @@ public:
 
 private:
     TemporaryFileLookupPtr temporary_files;
-    int misconfigured_error_code;
+    int storage_not_configured_error_code;
 };
 
 /// Simple implementation of streaming exchange for local execution.
@@ -746,7 +758,8 @@ ExchangeLookupPtr createExchangeLookup(
         return std::make_shared<ExchangeViaChunks>(query_id);
     }
 
-    auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_, misconfiguredErrorCode(role));
+    const int kind_not_configured_error_code = exchangeKindNotConfiguredErrorCode(role, context);
+    auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_, kind_not_configured_error_code);
 
     bool has_streaming_exchange = false;
     for (const auto & [exchange_id, exchange] : exchanges_)
@@ -768,7 +781,7 @@ ExchangeLookupPtr createExchangeLookup(
 #if defined(OS_LINUX) || defined(OS_DARWIN)
     auto streaming_exchange_port = context->getConfigRef().getUInt("distributed_query.streaming_exchange_port", 0);
     if (streaming_exchange_port == 0)
-        throw Exception(misconfiguredErrorCode(role),
+        throw Exception(kind_not_configured_error_code,
             "Streaming exchange requires `distributed_query.streaming_exchange_port` to be configured; "
             "set the port, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
             "`distributed_plan_execute_locally` for in-process testing");
@@ -779,7 +792,7 @@ ExchangeLookupPtr createExchangeLookup(
     /// The listener starts only when a listen host is also configured, so streaming peers are
     /// unreachable without one. Reject here instead of connecting to a listener that never started.
     if (getMultipleValuesFromConfig(context->getConfigRef(), "distributed_query", "streaming_exchange_listen_host").empty())
-        throw Exception(misconfiguredErrorCode(role),
+        throw Exception(kind_not_configured_error_code,
             "Streaming exchange requires `distributed_query.streaming_exchange_listen_host` to be configured; "
             "set it, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
             "`distributed_plan_execute_locally` for in-process testing");
@@ -932,7 +945,7 @@ static void addTaskSpanAttributes(
 
 void doExecuteTask(const DistributedQueryTaskDescription & task_description, ObjectStoragePtr object_storage,
     const String & object_storage_path, const String & distributed_query_id, ContextMutablePtr context,
-    bool execute_locally, DistributedQueryRole role, std::function<bool()> is_cancelled, ProgressCallback progress_callback,
+    bool execute_locally, std::function<bool()> is_cancelled, ProgressCallback progress_callback,
     std::function<void()> on_failure)
 {
     Stopwatch execute_task_watch;
@@ -977,6 +990,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto pipeline_settings = BuildQueryPipelineSettings(context);
     pipeline_settings.temporary_file_lookup = temporary_files;
     pipeline_settings.parameter_lookup = std::make_shared<TaskParameters>(task.parameters);
+    /// Only a task dispatched to a stateless worker runs with exchanges that are not in-memory.
+    const auto role = execute_locally ? DistributedQueryRole::Tenant : DistributedQueryRole::StatelessWorker;
     pipeline_settings.exchange_lookup = createExchangeLookup(
         distributed_query_id,
         task_description.exchanges,
@@ -1206,7 +1221,7 @@ static void executeTask(const UUID & unique_query_id, const DistributedQueryTask
 
     /// Only DistributedQueryPlanExecutorLocal reaches here, so the task always runs in-process.
     doExecuteTask(task, object_storage, object_storage_path, toString(unique_query_id), std::move(task_context),
-        /*execute_locally=*/true, DistributedQueryRole::Tenant, [cancellation]() -> bool { return cancellation->isCancelled(); });
+        /*execute_locally=*/true, [cancellation]() -> bool { return cancellation->isCancelled(); });
 }
 
 /// Runs tasks in local threads. Useful for testing and debugging.

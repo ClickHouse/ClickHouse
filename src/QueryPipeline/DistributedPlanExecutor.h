@@ -240,8 +240,8 @@ struct DistributedQueryTaskDescription
 /// `on_failure` is called while the task's exception is handled and before the task frees its resources.
 void doExecuteTask(const DistributedQueryTaskDescription & task, ObjectStoragePtr object_storage,
     const String & object_storage_path, const String & distributed_query_id, ContextMutablePtr context,
-    bool execute_locally, DistributedQueryRole role, std::function<bool()> is_cancelled = nullptr,
-    ProgressCallback progress_callback = nullptr, std::function<void()> on_failure = nullptr);
+    bool execute_locally, std::function<bool()> is_cancelled = nullptr, ProgressCallback progress_callback = nullptr,
+    std::function<void()> on_failure = nullptr);
 
 /// Returns object storage and path for temporary files
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context);

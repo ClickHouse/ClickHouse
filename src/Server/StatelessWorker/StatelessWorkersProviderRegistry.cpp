@@ -60,7 +60,8 @@ String StatelessWorkersProviderRegistry::canonicalizeClusterName(
         {
             Poco::Util::AbstractConfiguration::Keys names;
             config.keys("stateless_worker_client.clusters", names);
-            throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
+            /// A configuration with only named clusters is valid: then the query has to name one.
+            throw Exception(names.empty() ? ErrorCodes::SW_TENANT_MISCONFIGURED : ErrorCodes::CLUSTER_DOESNT_EXIST,
                 "No default stateless worker cluster is configured; set `distributed_plan_worker_cluster` to one of: {}",
                 fmt::join(names, ", "));
         }

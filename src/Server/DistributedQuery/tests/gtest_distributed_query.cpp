@@ -595,6 +595,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CLUSTER_DOESNT_EXIST;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int SW_TENANT_CLIENT_DISABLED;
     extern const int SW_TENANT_MISCONFIGURED;
     extern const int SW_SERVER_MISCONFIGURED;
@@ -693,7 +694,7 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
     EXPECT_EQ(plan_nodes("main", 5), 2u);
 
     /// No default (symmetric config): the flat block names no worker source, only `clusters.<name>`.
-    /// An empty selection is rejected; a named cluster still resolves.
+    /// The configuration is valid, so an empty selection is an error of the query; a named cluster resolves.
     apply_config(R"(
     <stateless_worker_client>
         <enabled>1</enabled>
@@ -702,8 +703,16 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
         </clusters>
     </stateless_worker_client>
 )");
-    expect_rejected("", DB::ErrorCodes::SW_TENANT_MISCONFIGURED);
+    expect_rejected("", DB::ErrorCodes::CLUSTER_DOESNT_EXIST);
     EXPECT_EQ(plan_nodes("stat", 5), 1u);
+
+    /// An enabled client that configures no cluster at all cannot serve any selection.
+    apply_config(R"(
+    <stateless_worker_client>
+        <enabled>1</enabled>
+    </stateless_worker_client>
+)");
+    expect_rejected("", DB::ErrorCodes::SW_TENANT_MISCONFIGURED);
 
     /// Client disabled: the default (empty) selection plans locally (0 nodes), but an explicitly named
     /// cluster is rejected rather than silently planning local.
@@ -817,6 +826,11 @@ TEST_F(DistributedQueryTest, CreateExchangeLookupStreamingWithoutPortIsAttribute
     };
 
     expect_misconfigured(DistributedQueryRole::Tenant, DB::ErrorCodes::SW_TENANT_MISCONFIGURED);
+    expect_misconfigured(DistributedQueryRole::StatelessWorker, DB::ErrorCodes::SW_SERVER_MISCONFIGURED);
+
+    /// A kind forced by the query is the query's choice on the tenant; a worker still lacks what the task needs.
+    context->setSetting("distributed_plan_force_exchange_kind", String("Streaming"));
+    expect_misconfigured(DistributedQueryRole::Tenant, DB::ErrorCodes::SUPPORT_IS_DISABLED);
     expect_misconfigured(DistributedQueryRole::StatelessWorker, DB::ErrorCodes::SW_SERVER_MISCONFIGURED);
 }
 
