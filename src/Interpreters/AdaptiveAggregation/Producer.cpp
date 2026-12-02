@@ -821,11 +821,11 @@ void NO_INLINE Aggregator::executeFrozenImpl(
 }
 
 /// Stages the count or key-only records of a fixed-width key through the partitions' combining lines (see
-/// `PartitionedRecordBuffer::startCombining`) and returns how many records it staged. It is out of line, so the loops of
-/// the other records in `appendDelayedRecords` compile as without it, and it keeps what it reads in parameters and
-/// locals, which the stores of the records cannot alias. The key is copied whole, as `write_key` does, so a record
-/// writes up to `sizeof(RecordKey)` bytes past its header. `constant_stride` is the record size when it is known at
-/// compile time, that of a key stored whole, or 0, which keeps the loop's live values few enough for the registers.
+/// `PartitionedRecordBuffer::startCombining`) and returns how many records it staged. It keeps what it reads in
+/// parameters and locals, which the stores of the records cannot alias. The key is copied whole, as `write_key` does,
+/// so a record writes up to `sizeof(RecordKey)` bytes past its header. `constant_stride` is the record size when it is
+/// known at compile time, that of a key stored whole, or 0, which keeps the loop's live values few enough for the
+/// registers.
 template <typename RecordKey, typename Record, size_t constant_stride>
 static NO_INLINE size_t appendCombinedKeyRecords(
     const Record & format,
@@ -885,6 +885,48 @@ static NO_INLINE size_t appendCombinedKeyRecords(
     return records;
 }
 
+/// Stages a batch of count or key-only records of a fixed-width key through the combining lines, or returns nothing when
+/// its records do not combine. It is out of line, so the loops of the other records in `appendDelayedRecords` compile as
+/// without it.
+template <typename Method>
+static NO_INLINE std::optional<AdaptiveStagedBytes> appendCombinedKeyBatch(
+    const AdaptiveArgumentLayout * argument_layout,
+    bool is_simple_count,
+    size_t packed_key_bytes,
+    PartitionedRecordBuffer & partitions,
+    AdaptivePartitionLayout routing,
+    const AdaptiveMissBatch & misses)
+{
+    using RecordKey = AdaptiveRecordKey<Method>;
+    return visitStagedRecordFormat<Method>(
+        argument_layout,
+        is_simple_count,
+        packed_key_bytes,
+        [&]<typename Record>(const Record & format) -> std::optional<AdaptiveStagedBytes>
+        {
+            if constexpr (Record::with_arguments)
+                return std::nullopt;
+            else
+            {
+                constexpr size_t whole_key_stride = Record::key_offset + sizeof(RecordKey);
+                if (!partitions.startCombining(format.bytesForKey(0, 0), whole_key_stride))
+                    return std::nullopt;
+
+                const UInt32 * multiplicities = nullptr;
+                if constexpr (Record::with_count)
+                    multiplicities = misses.getMultiplicities().data();
+                const UInt64 * hashes = misses.getHashes().data();
+                const char * keys = misses.getKeys().data();
+                const size_t total = misses.size();
+                const size_t records = format.bytesForKey(0, 0) == whole_key_stride
+                    ? appendCombinedKeyRecords<RecordKey, Record, whole_key_stride>(
+                          format, partitions, routing, hashes, keys, multiplicities, total)
+                    : appendCombinedKeyRecords<RecordKey, Record, 0>(format, partitions, routing, hashes, keys, multiplicities, total);
+                return AdaptiveStagedBytes{.key_bytes = records * format.keyBytes(0), .record_bytes = records * format.bytesForKey(0, 0)};
+            }
+        });
+}
+
 template <typename Method, typename State>
 AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     const AggregateFunctionInstruction * aggregate_instructions,
@@ -929,6 +971,17 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     /// many records' cache misses overlap.
     auto * tails = adaptive.tails ? &assert_cast<AdaptivePartitionTails<RecordKey> &>(*adaptive.tails) : nullptr;
     char ** const record_positions = tails ? tails->startBatch(hashes, total) : nullptr;
+
+    /// The records that the combining lines hold go to the chunks before a batch whose positions point there.
+    if (record_positions)
+        partitions.stopCombining();
+    else if constexpr (!is_keys_and_packed_string<RecordKey> && !adaptive_key_stages_bytes<RecordKey>)
+    {
+        if (is_simple_count || !adaptive_argument_layout)
+            if (const auto staged = appendCombinedKeyBatch<Method>(
+                    adaptive_argument_layout.get(), is_simple_count, adaptive_packed_key_bytes, partitions, layout, misses))
+                return *staged;
+    }
 
     /// The appends go to random partitions, so the loops below prefetch the append position of
     /// the record `adaptive_append_prefetch_distance` ahead.
@@ -982,33 +1035,8 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     size_t key_bytes = 0;
     size_t record_bytes = 0;
 
-    /// The count and key-only records of a fixed-width key are of one size, mostly a dozen bytes or less, and go to the
-    /// partitions' combining lines a line at a time (see `appendCombinedKeyRecords`).
-    const auto append_combined_key_records = [&]<typename Record>(const Record & format) ALWAYS_INLINE
-    {
-        const UInt32 * multiplicities = nullptr;
-        if constexpr (Record::with_count)
-            multiplicities = misses.getMultiplicities().data();
-        constexpr size_t whole_key_stride = Record::key_offset + sizeof(RecordKey);
-        const size_t records = format.bytesForKey(0, 0) == whole_key_stride
-            ? appendCombinedKeyRecords<RecordKey, Record, whole_key_stride>(
-                  format, partitions, layout, hashes, staged_keys, multiplicities, total)
-            : appendCombinedKeyRecords<RecordKey, Record, 0>(format, partitions, layout, hashes, staged_keys, multiplicities, total);
-        key_bytes += records * format.keyBytes(0);
-        record_bytes += records * format.bytesForKey(0, 0);
-    };
-
     const auto append_key_records = [&]<typename Record, bool with_positions>(const Record & format, std::bool_constant<with_positions>) ALWAYS_INLINE
     {
-        if constexpr (!with_positions && !is_keys_and_packed_string<RecordKey> && !adaptive_key_stages_bytes<RecordKey>)
-        {
-            if (partitions.startCombining(format.bytesForKey(0, 0), Record::key_offset + sizeof(RecordKey)))
-            {
-                append_combined_key_records(format);
-                return;
-            }
-        }
-
         for (size_t i = 0; i < total; ++i)
         {
             prefetch_append(i);
@@ -1254,8 +1282,6 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             };
             if (record_positions)
             {
-                /// The positions point into the chunks, so the records that the combining lines hold go there first.
-                partitions.stopCombining();
                 append(std::true_type{});
                 tails->recordsWritten(format);
             }
