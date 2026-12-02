@@ -726,6 +726,17 @@ std::optional<UInt64> StorageAlias::totalRows(ContextPtr query_context) const
     return target ? target->totalRows(query_context) : std::optional<UInt64>{};
 }
 
+std::optional<UInt64> StorageAlias::totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
+{
+    /// The snapshot of an alias is taken from the table at the end of its chain, see `getStorageSnapshot`, and a data
+    /// lake pins there the table state of the `SELECT` (e.g. by `iceberg_snapshot_id`), so that table is asked, as in
+    /// `supportsTrivialCountOptimization`, which has checked the rights on the chain. `totalRows` would count the
+    /// current state instead.
+    if (!storage_snapshot || &storage_snapshot->storage == this)
+        return totalRows(query_context);
+    return storage_snapshot->storage.totalRowsInSnapshot(storage_snapshot, query_context);
+}
+
 std::optional<UInt64> StorageAlias::totalBytes(ContextPtr query_context) const
 {
     if (!isDeclaredTargetGranted(query_context, AccessType::SHOW_TABLES, {}))

@@ -3749,6 +3749,19 @@ std::optional<UInt64> StorageMerge::totalRows(ContextPtr query_context) const
     return totalRowsOrBytes(query_context, [&](const auto & table) { return table->totalRows(query_context); });
 }
 
+std::optional<UInt64> StorageMerge::totalRowsInSnapshot(const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr query_context) const
+{
+    /// A data lake child pins its table state for the query (e.g. by `iceberg_snapshot_id`) in the metadata it is read
+    /// with, so it is counted in the snapshot of that metadata. `totalRows` would count its current state instead.
+    return totalRowsOrBytes(query_context, [&](const StoragePtr & table) -> std::optional<UInt64>
+    {
+        auto child_metadata = getChildMetadataSnapshot(table, query_context);
+        if (!child_metadata || !child_metadata->datalake_table_state)
+            return table->totalRows(query_context);
+        return table->totalRowsInSnapshot(table->getStorageSnapshot(child_metadata, query_context), query_context);
+    });
+}
+
 std::optional<UInt64> StorageMerge::totalBytes(ContextPtr query_context) const
 {
     return totalRowsOrBytes(query_context, [&](const auto & table) { return table->totalBytes(query_context); });
