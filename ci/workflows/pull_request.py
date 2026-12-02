@@ -403,3 +403,13 @@ assert not _SINGLE_ARCH_SKIPPED_ARTIFACT_USERS, (
 WORKFLOWS = [
     workflow,
 ]
+
+# TEMPORARY (revert before merge): run only the release (CFI) builds and every job that tests them.
+_RELEASE_BUILDS = [j for j in workflow.jobs if j.name in {b.name for b in JobConfigs.release_build_jobs}]
+_RELEASE_ARTIFACTS = {a for b in _RELEASE_BUILDS for a in b.provides} | {b.name for b in _RELEASE_BUILDS}
+workflow.jobs = [
+    j.set_run_after([], reset=True)
+    for j in workflow.jobs
+    if j in _RELEASE_BUILDS or (j.requires and set(j.requires) <= _RELEASE_ARTIFACTS)
+]
+workflow.job_aliases = {}
