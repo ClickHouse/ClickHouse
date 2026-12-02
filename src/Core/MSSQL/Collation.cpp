@@ -8,6 +8,11 @@
 #if USE_ICU
 #    include <unicode/ucnv.h>
 #    include <unicode/ucnv_cb.h>
+
+/// ICU renames its entry points with macros that refer to themselves (`u_errorName` expands to
+/// `U_ICU_ENTRY_POINT_RENAME(u_errorName)`), which `-Wdisabled-macro-expansion` reports.
+#    pragma clang diagnostic push
+#    pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
 #endif
 
 
@@ -611,3 +616,7 @@ void appendUTF8AsUTF16(std::string_view utf8, PaddedPODArray<char> & out, bool t
 }
 
 }
+
+#if USE_ICU
+#    pragma clang diagnostic pop
+#endif
