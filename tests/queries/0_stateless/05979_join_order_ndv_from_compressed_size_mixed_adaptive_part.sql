@@ -24,7 +24,8 @@ INSERT INTO t_mixed SELECT number, if(number < 65536, cityHash64(number), 0) FRO
 INSERT INTO t_mixed SELECT number + 400000, 0 FROM numbers(400000);
 OPTIMIZE TABLE t_mixed FINAL;
 
-SELECT mapKeys(codec_block_counts) FROM mergeTreeCodecBlockCounts(currentDatabase(), 't_mixed') WHERE column = 'k';
+-- The part stores `k` by more than one codec. Which ones depends on the order in which the merge reads the rows.
+SELECT length(mapKeys(codec_block_counts)) > 1 FROM mergeTreeCodecBlockCounts(currentDatabase(), 't_mixed') WHERE column = 'k';
 
 SELECT 'adaptive on', toFloat64OrZero(extract(arrayStringConcat(groupArray(explain), '\n'), 'Selectivity: estimated \\(NDV\\) ([0-9.e+-]+)')) > 1 / 1024
 FROM (EXPLAIN SELECT count() FROM t_mixed AS a JOIN t_mixed AS b ON a.k = b.k);
