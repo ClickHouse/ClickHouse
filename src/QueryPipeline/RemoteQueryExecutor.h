@@ -389,6 +389,9 @@ private:
       */
     bool shouldIgnoreShardException(int exception_code) const;
 
+    /// Excludes a parallel replica that does not have a table of the query, if it failed on it before it was given ranges.
+    bool skipParallelReplicaWithoutTable(const Exception & exception) TSA_REQUIRES(was_cancelled_mutex);
+
     /** Unknown packet was received from replica. No need in receiving more packets or
       * requesting to cancel query execution
       */

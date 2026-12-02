@@ -56,7 +56,8 @@ def create_tables(cluster, table_name, skip_last_replica):
         node3.query(f"SYSTEM SYNC REPLICA {table_name}")
 
 
-def test_skip_replicas_without_table(start_cluster):
+@pytest.mark.parametrize("parallel_replicas_plan_based", [0, 1])
+def test_skip_replicas_without_table(start_cluster, parallel_replicas_plan_based):
     cluster_name = "test_1_shard_3_replicas"
     table_name = "tt"
     create_tables(cluster_name, table_name, skip_last_replica=True)
@@ -74,6 +75,7 @@ def test_skip_replicas_without_table(start_cluster):
                 "enable_parallel_replicas": 2,
                 "max_parallel_replicas": 3,
                 "cluster_for_parallel_replicas": cluster_name,
+                "parallel_replicas_plan_based": parallel_replicas_plan_based,
                 "log_comment": log_comment,
             },
         )
