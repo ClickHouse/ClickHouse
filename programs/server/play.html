@@ -8900,17 +8900,23 @@ if (user_from_url) {
 /// The page does not ask the server for that name, so this is a placeholder and not a user name: it
 /// is assumed that no real user is called like this.
 ///
-/// When the password manager fills the placeholder back into the `user` field, the field is emptied
-/// again, so the requests are sent without a `user` as before. It is done on the `input` event of
-/// the field, by the listener below, which is registered before every other `input` listener of the
-/// field, so they see an empty field. Autofill does not always raise `input`, so it is also done
-/// wherever the user leaves the page: before a request (`dropAutofilledStalePassword`) and in the
-/// links to the other pages of the server (`updateDocsURL`, `updateTerminalHref`).
+/// When the password manager fills the placeholder back into the `user` field, the text stays there
+/// as the browser put it, but the field reads as empty: `value` is redefined on the element to
+/// return an empty string for the placeholder. So the requests are sent without a `user` as before,
+/// and no code of the page ever sees the placeholder, whether or not the browser raised an `input`
+/// event when it filled the field.
 const IMPLICIT_USER_LOGIN = '(default)';
-function restoreImplicitUser() {
-    if (user_elem.value === IMPLICIT_USER_LOGIN) user_elem.value = '';
+{
+    /// The accessor of the element's class reads and writes the text of the field. Elements without
+    /// one (the stubs of the headless harnesses of the integration tests) are left alone.
+    const text = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(user_elem), 'value');
+    if (text) {
+        Object.defineProperty(user_elem, 'value', {
+            get() { const user = text.get.call(this); return user === IMPLICIT_USER_LOGIN ? '' : user; },
+            set(user) { text.set.call(this, user); },
+        });
+    }
 }
-user_elem.addEventListener('input', restoreImplicitUser);
 
 const pass_from_url = current_url.searchParams.get('password');
 if (pass_from_url) {
@@ -8979,7 +8985,6 @@ checkURL(true);
 {
     const docs_icon = document.getElementById('docs-icon');
     function updateDocsURL() {
-        restoreImplicitUser();
         try {
             const url = new URL('/docs', url_elem.value);
             if (user_elem.value) url.searchParams.set('user', user_elem.value);
@@ -10556,12 +10561,7 @@ function isAutofilled(elem) {
 /// `PASSWORDLESS_LOGINS_KEY`). Called wherever an autofilled value can first show up or first be
 /// sent: from the `input` event autofill raises, and from the points that read the field to build a
 /// request, since autofill does not always raise `input`. Returns whether the field was cleared.
-///
-/// The placeholder of an empty `user` field (`IMPLICIT_USER_LOGIN`) is autofilled together with the
-/// password, so it is turned back into an empty field here as well: the lookup below is by the user
-/// of the request, and no request may be sent with the placeholder.
 function dropAutofilledStalePassword() {
-    restoreImplicitUser();
     if (!password_elem.value || !isAutofilled(password_elem)) return false;
     if (!loadPasswordlessLogins().has(passwordlessLoginKey(url_elem.value, user_elem.value))) return false;
     password_elem.value = '';
@@ -22557,7 +22557,6 @@ document.getElementById('download-button').addEventListener('click', async funct
     /// also feeds the inline iframe `src`, where a `?user=` would set `userFromURL` and stop the
     /// iframe from waiting for the credentials `play.html` sends via `postMessage`.
     function updateTerminalHref() {
-        restoreImplicitUser();
         const base = getTerminalURL();
         if (!base) { terminalIcon.removeAttribute('href'); return; }
         try {

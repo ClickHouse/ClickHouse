@@ -20,8 +20,8 @@
 ///
 ///  - the login of an empty `user` field is offered under a placeholder name, and nothing is
 ///    offered (and nothing throws) in a browser without `PasswordCredential`;
-///  - the placeholder the password manager fills back is turned into an empty `user` field again,
-///    and counts as that login for the bookkeeping above.
+///  - the placeholder the password manager fills back makes the `user` field read as empty, in the
+///    requests, in the links to the other pages of the server and in the bookkeeping above.
 ///
 /// Driven by `test.py` inside the `clickhouse/mysql-js-client` container (node:22-alpine),
 /// against the `/play` page served by a real ClickHouse server. Can also be run standalone
@@ -77,24 +77,32 @@ function functionSource(js, name, indent = '') {
     return js.slice(start, end + indent.length + 3);
 }
 
+/// A stand-in for the `user` field. Like an `<input>`, it keeps its text itself (`text` is what the
+/// browser shows and what its password manager fills in, with no script involved), and `value` is
+/// an accessor of its class.
+class UserField {
+    constructor() { this.text = ''; }
+    get value() { return this.text; }
+    set value(text) { this.text = String(text); }
+}
+
 /// Everything of the page that talks to the browser's password manager, on top of the helpers above:
-/// the placeholder of an empty `user` field (from `IMPLICIT_USER_LOGIN` to the `input` listener that
-/// resolves it), the autofill detection with `dropAutofilledStalePassword`, and `storeCredentials`.
-/// Also the builders of the links to the other pages of the server, which carry the user as well.
-/// The three connection fields and the two links are stubs, as are the `:autofill` state of the password field,
-/// `navigator.credentials` and `PasswordCredential`, which rejects an empty `id` and an empty
-/// password like the real one. `password_credential = false` is a browser without it (Firefox).
+/// the placeholder of an empty `user` field (`IMPLICIT_USER_LOGIN` and the block after it, which
+/// makes the field read as empty), the autofill detection with `dropAutofilledStalePassword`, and
+/// `storeCredentials`. Also the builders of the links to the other pages of the server, which carry
+/// the user as well. The connection fields and the two links are stubs, as are the `:autofill`
+/// state of the password field, `navigator.credentials` and `PasswordCredential`, which rejects an
+/// empty `id` and an empty password like the real one. `password_credential = false` is a browser
+/// without it (Firefox).
 function loadPasswordManager(js, { password_credential = true } = {}) {
     const placeholder_start = js.indexOf('const IMPLICIT_USER_LOGIN');
-    const placeholder_listener = "user_elem.addEventListener('input', restoreImplicitUser);";
-    const placeholder_end = js.indexOf(placeholder_listener, placeholder_start);
+    const placeholder_end = js.indexOf('\n}\n', placeholder_start);
     const start = js.indexOf('const PASSWORDLESS_LOGINS_KEY');
     const end = js.indexOf('\n}\n', js.indexOf('\nfunction dropAutofilledStalePassword(', start));
     if (placeholder_start < 0 || placeholder_end < 0 || start < 0 || end < 0) {
         throw new Error('password manager markers not found in the page script');
     }
     const storage = new Map();
-    const input_listeners = [];
     const stored = [];
     const context = {
         URL,
@@ -108,10 +116,7 @@ function loadPasswordManager(js, { password_credential = true } = {}) {
         },
         CSS: { supports: condition => condition === 'selector(:autofill)' },
         url_elem: { value: '' },
-        user_elem: {
-            value: '',
-            addEventListener: (type, listener) => { if (type === 'input') input_listeners.push(listener); },
-        },
+        user_elem: new UserField(),
         password_elem: {
             value: '',
             autofilled: false,
@@ -134,7 +139,7 @@ function loadPasswordManager(js, { password_credential = true } = {}) {
         };
     }
     vm.runInNewContext(
-        js.slice(placeholder_start, placeholder_end + placeholder_listener.length) + '\n' +
+        js.slice(placeholder_start, placeholder_end + 3) +
         js.slice(start, end + 3) +
         functionSource(js, 'storeCredentials') +
         ['updateDocsURL', 'getTerminalURL', 'updateTerminalHref'].map(name => functionSource(js, name, '    ')).join('') +
@@ -144,17 +149,18 @@ function loadPasswordManager(js, { password_credential = true } = {}) {
     return {
         ...context.api,
         stored,
-        /// What the connection fields hold, as `[user, password]`.
+        /// What the page reads from the connection fields, as `[user, password]`.
         fields: () => [context.user_elem.value, context.password_elem.value],
-        /// Type the connection into the fields, or have the password manager fill it (`autofilled`).
+        /// The text the `user` field shows.
+        text: () => context.user_elem.text,
+        /// Put the connection into the fields the way the browser does, with no event raised: typed
+        /// by the user, or filled in by the password manager (`autofilled`).
         fill(server_address, user, password, autofilled = false) {
             context.url_elem.value = server_address;
-            context.user_elem.value = user;
+            context.user_elem.text = user;
             context.password_elem.value = password;
             context.password_elem.autofilled = autofilled;
         },
-        /// The `input` event of the `user` field.
-        input() { input_listeners.forEach(listener => listener({ isTrusted: true })); },
         /// The links to the documentation and to the Web Terminal, as built for a navigation.
         links() {
             context.api.updateDocsURL();
@@ -284,28 +290,21 @@ async function main() {
         check('store', 'nothing is offered without PasswordCredential', h.stored, []);
     }
 
-    /// Contract 6: the placeholder the password manager fills back is an empty `user` field again -
-    /// on the `input` event of the field, and (autofill does not always raise it) wherever the user
-    /// leaves the page: at every point that builds a request, all of which call
-    /// `dropAutofilledStalePassword` first, and in the links to the other pages of the server.
+    /// Contract 6: with the placeholder filled back by the password manager, the `user` field reads
+    /// as empty, whatever events the browser raised (none here), while its text stays as filled. So
+    /// neither a request nor a link to another page of the server carries the placeholder.
     {
         const h = loadPasswordManager(js);
         h.fill(server, h.IMPLICIT_USER_LOGIN, 'secret', true);
-        h.input();
-        check('refill', 'the input event empties the placeholder', h.fields(), ['', 'secret']);
-        h.fill(server, h.IMPLICIT_USER_LOGIN, 'secret', true);
+        check('refill', 'the field reads as empty', h.fields(), ['', 'secret']);
+        check('refill', 'and keeps the text the browser filled in', h.text(), h.IMPLICIT_USER_LOGIN);
         h.storeCredentials();
-        check('refill', 'a request empties the placeholder', h.fields(), ['', 'secret']);
-        check('refill', 'and the login is offered under it again', h.stored,
+        check('refill', 'the login is offered under the placeholder again', h.stored,
             [{ id: h.IMPLICIT_USER_LOGIN, password: 'secret', name: server }]);
-        h.fill(server, h.IMPLICIT_USER_LOGIN, 'secret', true);
         check('refill', 'the links do not carry the placeholder', h.links(),
             [server + 'docs', server + 'webterminal']);
-        check('refill', 'and building them empties it', h.fields(), ['', 'secret']);
         h.fill(server, user, 'secret', true);
-        h.input();
-        h.dropAutofilledStalePassword();
-        check('refill', 'another user is left alone', h.fields(), [user, 'secret']);
+        check('refill', 'another user reads as it is', h.fields(), [user, 'secret']);
         check('refill', 'and is carried by the links', h.links(),
             [server + 'docs?user=' + user, server + 'webterminal?user=' + user]);
     }
@@ -317,7 +316,7 @@ async function main() {
         h.rememberAuthenticationOutcome(response(200), server, '', '');
         h.fill(server, h.IMPLICIT_USER_LOGIN, 'stale', true);
         check('refill-stale', 'the stale password is reported as dropped', h.dropAutofilledStalePassword(), true);
-        check('refill-stale', 'both fields are empty', h.fields(), ['', '']);
+        check('refill-stale', 'both fields read as empty', h.fields(), ['', '']);
         h.storeCredentials();
         check('refill-stale', 'and nothing is offered', h.stored, []);
     }
