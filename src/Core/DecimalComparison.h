@@ -195,8 +195,9 @@ ALWAYS_INLINE UInt8 compareScaled(T x, T y, const DecimalScaleBounds<T> & bounds
 }
 
 template <typename T, typename Op>
-UInt8 NO_INLINE compareScaledValues(T x, T y, const DecimalScaleBounds<T> & bounds, bool scale_left)
+UInt8 NO_INLINE compareScaledValues(T x, T y, T multiplier, bool scale_left)
 {
+    const DecimalScaleBounds<T> bounds(multiplier);
     if (scale_left)
         return compareScaled<T, Op, true>(x, y, bounds);
     return compareScaled<T, Op, false>(x, y, bounds);
@@ -287,7 +288,7 @@ template <typename T, typename Op>
 ColumnPtr NO_INLINE compareRescaled(const T * a, T x, const T * b, T y, T multiplier, bool scale_left, size_t size)
 {
     if (!a && !b)
-        return createConstResult(size, compareScaledValues<T, Op>(x, y, DecimalScaleBounds<T>(multiplier), scale_left));
+        return createConstResult(size, compareScaledValues<T, Op>(x, y, multiplier, scale_left));
 
     auto c_res = ColumnUInt8::create(size);
     UInt8 * res_data = c_res->getData().data();
@@ -360,9 +361,7 @@ public:
             namespace Helper = DecimalComparisonHelper;
             CompareInt x = Helper::convertForCompare<CompareInt, true>(a, CompareInt(1), false);
             CompareInt y = Helper::convertForCompare<CompareInt, true>(b, CompareInt(1), false);
-            const auto & bounds = DecimalScaleBounds<CompareInt>::ofScale(shift.left() ? scale_b - scale_a : scale_a - scale_b);
-            chassert(bounds.multiplier == (shift.left() ? shift.a : shift.b));
-            return Helper::compareScaledValues<CompareInt, Op>(x, y, bounds, shift.left());
+            return Helper::compareScaledValues<CompareInt, Op>(x, y, shift.left() ? shift.a : shift.b, shift.left());
         }
 
         if (check_overflow)
@@ -376,9 +375,9 @@ private:
         CompareInt a = 1;
         CompareInt b = 1;
 
-        [[nodiscard]] bool none() const { return a == 1 && b == 1; }
-        [[nodiscard]] bool left() const { return a != 1; }
-        [[nodiscard]] bool right() const { return b != 1; }
+        bool none() const { return a == 1 && b == 1; }
+        bool left() const { return a != 1; }
+        bool right() const { return b != 1; }
     };
 
     template <bool check_overflow, typename T, typename U>
@@ -681,7 +680,7 @@ private:
     template <bool check_overflow, bool scale_left, bool scale_right>
     static void NO_INLINE vectorConstant(const ArrayA & a, B b, PaddedPODArray<UInt8> & c, CompareInt scale)
     {
-#if USE_X86_64_MULTITARGET_CODE
+#if USE_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))
         {
             vectorConstantImpl_x86_64_v4<check_overflow, scale_left, scale_right>(a, b, c, scale);
