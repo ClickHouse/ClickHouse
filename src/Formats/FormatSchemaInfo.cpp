@@ -27,8 +27,8 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
+#include <Common/MapWithMemoryTracking.h>
 
-#include <map>
 #include <mutex>
 
 namespace DB
@@ -59,7 +59,7 @@ namespace
 
     /// The schema cache directory is process-wide, so the file name identifies the file.
     std::mutex cached_schema_files_mutex;
-    std::map<String, size_t> cached_schema_files_in_use TSA_GUARDED_BY(cached_schema_files_mutex);
+    MapWithMemoryTracking<String, size_t> cached_schema_files_in_use TSA_GUARDED_BY(cached_schema_files_mutex);
 }
 
 
