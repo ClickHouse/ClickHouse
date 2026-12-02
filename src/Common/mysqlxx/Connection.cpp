@@ -148,7 +148,7 @@ std::optional<std::string> querySingleValue(MYSQL * driver, const std::string & 
             throw ConnectionFailed(errorMessage(driver), mysql_errno(driver));
         return {};
     }
-    const unsigned long * lengths = mysql_fetch_lengths(result.get());
+    const auto * lengths = mysql_fetch_lengths(result.get());
     std::string value = row[0] ? std::string(row[0], lengths[0]) : std::string();
 
     if (mysql_fetch_row(result.get()))
