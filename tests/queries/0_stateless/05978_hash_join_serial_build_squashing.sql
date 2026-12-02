@@ -1,3 +1,4 @@
+-- Random settings limits: merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability=(0, 0)
 -- A hash join built with the serial layout squashes small right-side chunks, as a parallel build does:
 -- the single FillingRightJoinSide reads from a SimpleSquashingTransform. Results do not change.
 -- With join_overflow_mode = 'break' a build keeps only its first block, whose size shows which squash target fired.
