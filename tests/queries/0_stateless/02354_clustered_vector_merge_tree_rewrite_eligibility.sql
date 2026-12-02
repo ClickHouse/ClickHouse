@@ -44,7 +44,8 @@ SELECT 'Results of queries which are not rewritten';
 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT -1;
 SELECT id, count() OVER () FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1;
 SELECT q.id, (SELECT id FROM tab ORDER BY L2Distance(vec, q.vec) LIMIT 1) FROM tab AS q WHERE q.id IN (0, 9) ORDER BY q.id;
-SELECT id FROM tab ORDER BY L2Distance(vec, if(queryID() = initialQueryID(), [0., 0.], [100., 100.])) LIMIT 1;
+-- With parallel replicas, queryID() differs from initialQueryID() on the replicas, which changes the query itself.
+SELECT id FROM tab ORDER BY L2Distance(vec, if(queryID() = initialQueryID(), [0., 0.], [100., 100.])) LIMIT 1 SETTINGS enable_parallel_replicas = 0;
 
 SELECT 'Result limits';
 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1 SETTINGS ivf_nprobe = 64, max_result_rows = 1;

@@ -34,16 +34,14 @@ ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples_large
 EXISTS TABLE tab_large;
 
 SELECT 'TRUNCATE ALL TABLES keeps the centroids, also of a detached table';
+-- The centroids of tab and tab_filter, in their hidden centroids tables.
+SELECT count() FROM merge(currentDatabase(), '^_ivf_quantizer_');
 TRUNCATE ALL TABLES FROM {CLICKHOUSE_DATABASE:Identifier};
-SYSTEM RELOAD DICTIONARIES;
-INSERT INTO tab (id, vec) VALUES (2, [100, 100]);
-SELECT count() FROM tab;
+SELECT count() FROM merge(currentDatabase(), '^_ivf_quantizer_');
 DETACH TABLE tab_filter;
 TRUNCATE ALL TABLES FROM {CLICKHOUSE_DATABASE:Identifier};
 ATTACH TABLE tab_filter;
-SYSTEM RELOAD DICTIONARIES;
-INSERT INTO tab_filter (id, vec) VALUES (3, [100, 100]);
-SELECT count() FROM tab_filter;
+SELECT count() FROM merge(currentDatabase(), '^_ivf_quantizer_');
 
 SELECT 'Limit on the number of tables';
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic SETTINGS max_tables = 2;
