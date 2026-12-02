@@ -2,6 +2,7 @@
 05480_shuffle_clause
 
     The initiator merges the aggregation results of the replicas without keeping the memory-bound merging
+    https://github.com/ClickHouse/ClickHouse/issues/136065
 02404_memory_bound_merging
 
     `force_primary_key` throws `INDEX_NOT_USED` on a replica when the filter is a constant above `ARRAY JOIN`
