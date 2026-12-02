@@ -851,9 +851,11 @@ Este proceso puede adaptarse si se requieren más cambios en la clave primaria. 
   Si hay políticas TTL configuradas, lo cual se recomienda, las tablas con claves primarias antiguas que ya no reciben escrituras se irán vaciando gradualmente a medida que caduquen los datos. Deben supervisarse y limpiarse periódicamente cuando ya no contengan datos. Por ahora, este proceso de limpieza es manual.
 </Info>
 
-### Aceleración de búsquedas por fila con columnas de bloque {#row-lookup-block-columns}
+<div id="row-lookup-block-columns">
+  ### Aceleración de búsquedas por fila con columnas de bloque {#row-lookup-block-columns}
+</div>
 
-El esquema predeterminado de logs de ClickStack habilita dos ajustes de MergeTree que no
+El esquema predeterminado de logs de ClickStack habilita dos configuraciones de MergeTree que no
 afectan directamente al rendimiento de las consultas, pero sí aceleran de forma notable las búsquedas
 de detalles por fila en la UI de ClickStack:
 
@@ -861,7 +863,7 @@ de detalles por fila en la UI de ClickStack:
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
 ```
 
-Con estos ajustes, cada fila de la tabla lleva un par implícito
+Con esta configuración, cada fila de la tabla lleva un par implícito
 `(_block_number, _block_offset)` que la identifica de forma única dentro de una
 parte. Cuando haces clic en una fila de logs en la UI de ClickStack para abrir el panel de detalles, ClickStack
 emite una consulta de seguimiento para obtener esa única fila. Sin columnas de bloque, la
@@ -870,17 +872,19 @@ más `Body` y `SeverityText` — para distinguirla. Con columnas de bloque,
 la clave primaria más `_block_number` más `_block_offset` es suficiente. Las
 columnas grandes como `Body` nunca se leen para la búsqueda, lo que acelera efectivamente la consulta.
 
-ClickStack detecta el ajuste a partir de la sentencia `CREATE` de la tabla y genera
+ClickStack detecta la configuración a partir de la instrucción `CREATE` de la tabla y genera
 automáticamente la cláusula `WHERE` más concisa cuando ambas columnas están habilitadas. No
 se requiere ningún cambio en la configuración de la aplicación.
 
-Estos dos ajustes solo pueden establecerse al crear la tabla. No pueden
-modificarse en una tabla existente con `ALTER TABLE ... MODIFY SETTING`: las partes
-existentes conservan las columnas con las que se escribieron, por lo que los pares
-`(_block_number, _block_offset)` que contienen no serían únicos. Para habilitar
-esta optimización en una tabla existente de logs o trazas, crea una nueva tabla con
-ambos ajustes habilitados y copia los datos en ella con `INSERT ... SELECT`.
-El único cambio permitido en una tabla existente es deshabilitar ambos ajustes a la vez.
+Para habilitar esta optimización en una tabla existente de logs o trazas:
+
+```sql
+ALTER TABLE otel_logs
+MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
+```
+
+La configuración se aplica a los datos escritos después del `ALTER`. Las partes existentes siguen
+usando el método anterior de búsqueda por fila hasta que una fusión las reescriba.
 
 <div id="exploiting-materialized-views">
   ## Optimización 5. Uso de vistas materializadas {#exploiting-materialized-views}
