@@ -24,6 +24,7 @@
 #include <IO/PackedFilesReader.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <IO/UncompressedCache.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -2246,9 +2247,17 @@ SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader() const
     /// An open failure propagates out of `getOrSet` and is never cached.
     auto [reader, loaded] = cache->getOrSet(*key, [&]
     {
-        /// Owned by the cache, not this query: keep it off the query's memory tracker.
+        /// Owned by the cache, not this query: keep it off the query's memory tracker, also at
+        /// free time, which runs in whichever query drops the last reference.
         MemoryTrackerBlockerInThread not_charged_to_the_query;
-        return direct_open();
+        return SSTFileReaderPtr(
+            new SSTFileReader(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME),
+            [](const SSTFileReader * cached_reader)
+            {
+                MemoryTrackerBlockerInThread not_credited_to_the_query;
+                delete cached_reader;
+            },
+            ServerOwnedCacheEntryAllocator<SSTFileReader>());
     });
     /// `clearCaches` may have run while the reader was opening.
     if (getState() != MergeTreeDataPartState::Active || cleared_data_in_caches)

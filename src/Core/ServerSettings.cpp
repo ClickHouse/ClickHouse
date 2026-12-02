@@ -3874,6 +3874,10 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
     using ChangeableWithoutRestart = ServerSettings::ChangeableWithoutRestart;
 
     const MemoryPressureThresholds memory_pressure_thresholds = getMemoryPressureThresholds();
+#if USE_ROCKSDB
+    /// One read: a reload with size 0 resets the cache to nullptr.
+    const auto unique_key_sst_reader_cache = context->getUniqueKeySSTReaderCache();
+#endif
 
     ChangeableSettingsMap changeable_settings
         = {
@@ -3966,7 +3970,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
                 {std::to_string(context->getDeleteBitmapCache() ? context->getDeleteBitmapCache()->maxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
 #if USE_ROCKSDB
             {"unique_key_sst_reader_cache_size_bytes",
-                {std::to_string(context->getUniqueKeySSTReaderCache() ? context->getUniqueKeySSTReaderCache()->maxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
+                {std::to_string(unique_key_sst_reader_cache ? unique_key_sst_reader_cache->maxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
 #endif
 
             {"merge_workload", {context->getMergeWorkload(), ChangeableWithoutRestart::Yes}},

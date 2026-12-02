@@ -536,6 +536,16 @@ def wait_for(condition, description, retries=120, sleep_time=0.5):
 SYNC_UK_SETTINGS = {**UK_SETTINGS, "async_insert": 0}
 
 
+def cache_events(qid):
+    hits, misses = node.query(
+        f"""
+        SELECT ProfileEvents['UniqueKeySSTReaderCacheHits'], ProfileEvents['UniqueKeySSTReaderCacheMisses']
+        FROM system.query_log WHERE query_id = '{qid}' AND type = 'QueryFinish'
+        """
+    ).strip().split("\t")
+    return int(hits), int(misses)
+
+
 def test_unique_key_sst_reader_cache_follows_background_move(started_cluster):
     # A background move keeps the part name, UUID and SST checksum, but the part now lives
     # on another disk, and the old copy is removed. The reader cache must not hand the moved
@@ -553,6 +563,7 @@ def test_unique_key_sst_reader_cache_follows_background_move(started_cluster):
         settings=UK_SETTINGS,
     )
     node.query("SYSTEM STOP MOVES uk_move")
+    node.query("SYSTEM STOP MERGES uk_move")
     node.query("INSERT INTO uk_move VALUES (10, 'a'), (20, 'b'), (30, 'c')", settings=UK_SETTINGS)
     base_name, base_uuid = node.query(
         "SELECT name, toString(uuid) FROM system.parts WHERE database = 'default' AND table = 'uk_move' AND active"
@@ -560,47 +571,47 @@ def test_unique_key_sst_reader_cache_follows_background_move(started_cluster):
     assert base_uuid != "00000000-0000-0000-0000-000000000000"
 
     # Probe the still-local part while the move is paused before the swap: this caches a
-    # reader on the location that is about to go away.
+    # reader on the location that is about to go away. The old copy is removed, and its cache
+    # entry with it, when its last reference drops; a running SELECT keeps it alive past the
+    # swap, so the probe after the move would find that entry if the key ignored the location.
+    holder_query_id = f"uk_move_holder_{uuid.uuid4().hex}"
     pre_move_query_id = f"uk_move_pre_{uuid.uuid4().hex}"
+    holder = None
     node.query("SYSTEM ENABLE FAILPOINT stop_moving_part_before_swap_with_active")
     try:
-        node.query("SYSTEM START MOVES uk_move")
-        node.query("SYSTEM WAIT FAILPOINT stop_moving_part_before_swap_with_active PAUSE", timeout=120)
-        node.query("INSERT INTO uk_move VALUES (10, 'x')", settings=SYNC_UK_SETTINGS, query_id=pre_move_query_id)
+        try:
+            node.query("SYSTEM START MOVES uk_move")
+            node.query("SYSTEM WAIT FAILPOINT stop_moving_part_before_swap_with_active PAUSE", timeout=120)
+            holder = node.get_query_request(
+                "SELECT sleepEachRow(60) FROM uk_move SETTINGS function_sleep_max_microseconds_per_block = 0",
+                query_id=holder_query_id,
+                timeout=600,
+            )
+            wait_for(
+                lambda: node.query(
+                    f"SELECT read_rows > 0 FROM system.processes WHERE query_id = '{holder_query_id}'"
+                ) == "1\n",
+                "the holder SELECT to read the old copy",
+            )
+            node.query("INSERT INTO uk_move VALUES (10, 'x')", settings=SYNC_UK_SETTINGS, query_id=pre_move_query_id)
+        finally:
+            node.query("SYSTEM DISABLE FAILPOINT stop_moving_part_before_swap_with_active")
+
+        wait_for(
+            lambda: node.query(
+                f"SELECT disk_name, toString(uuid) FROM system.parts WHERE database = 'default' AND table = 'uk_move' AND active AND name = '{base_name}'"
+            ) == f"s3_disk\t{base_uuid}\n",
+            "the base part to move to S3",
+        )
+
+        # Probe the moved parts: the reader must be opened on S3, never reused from the old location.
+        query_id = f"uk_move_probe_{uuid.uuid4().hex}"
+        node.query("INSERT INTO uk_move VALUES (20, 'y')", settings=SYNC_UK_SETTINGS, query_id=query_id)
     finally:
-        node.query("SYSTEM DISABLE FAILPOINT stop_moving_part_before_swap_with_active")
-
-    # Every part, including the one written during the pause, ends up on S3; the moved base
-    # part keeps its name and UUID.
-    wait_for(
-        lambda: node.query(
-            "SELECT countIf(disk_name != 's3_disk') FROM system.parts WHERE database = 'default' AND table = 'uk_move' AND active"
-        ) == "0\n",
-        "all parts moved to S3",
-    )
-    assert node.query(
-        f"SELECT toString(uuid) FROM system.parts WHERE database = 'default' AND table = 'uk_move' AND active AND name = '{base_name}'"
-    ).strip() == base_uuid
-
-    # The old local copies are removed once released.
-    wait_for(
-        lambda: bash(node, "find /var/lib/clickhouse/uk_move_local -name unique_key_index.sst | wc -l").strip() == "0",
-        "old local parts removed",
-    )
-
-    # Probe the moved parts: the reader must be opened on S3, never reused from the old location.
-    query_id = f"uk_move_probe_{uuid.uuid4().hex}"
-    node.query("INSERT INTO uk_move VALUES (20, 'y')", settings=SYNC_UK_SETTINGS, query_id=query_id)
+        if holder is not None:
+            node.query(f"KILL QUERY WHERE query_id = '{holder_query_id}' SYNC")
+            holder.wait_and_read_output()
     node.query("SYSTEM FLUSH LOGS query_log")
-
-    def cache_events(qid):
-        hits, misses = node.query(
-            f"""
-            SELECT ProfileEvents['UniqueKeySSTReaderCacheHits'], ProfileEvents['UniqueKeySSTReaderCacheMisses']
-            FROM system.query_log WHERE query_id = '{qid}' AND type = 'QueryFinish'
-            """
-        ).strip().split("\t")
-        return int(hits), int(misses)
 
     # The pre-move probe did populate the cache with the local-location reader.
     assert cache_events(pre_move_query_id)[1] > 0
@@ -612,6 +623,45 @@ def test_unique_key_sst_reader_cache_follows_background_move(started_cluster):
     assert node.query("SELECT id, v FROM uk_move ORDER BY id") == "10\tx\n20\ty\n30\tc\n"
 
     node.query("DROP TABLE uk_move SYNC")
+
+
+SST_READER_CACHE_CONFIG = "/etc/clickhouse-server/config.d/uk_sst_reader_cache_size.xml"
+
+
+def test_unique_key_sst_reader_cache_reload_to_zero_disables_it(started_cluster):
+    # Reload with size 0 drops the cache, as startup with size 0 does: probes open readers
+    # directly instead of missing in an empty cache. A non-zero reload brings it back.
+    node.query("DROP TABLE IF EXISTS uk_reload SYNC")
+    node.query(
+        "CREATE TABLE uk_reload (id UInt64, v String) ENGINE = MergeTree UNIQUE KEY (id) ORDER BY (id)",
+        settings=UK_SETTINGS,
+    )
+    node.query("INSERT INTO uk_reload VALUES (10, 'a'), (20, 'b'), (30, 'c')", settings=UK_SETTINGS)
+    node.query("INSERT INTO uk_reload VALUES (10, 'x')", settings=SYNC_UK_SETTINGS)
+
+    def probe():
+        query_id = f"uk_reload_{uuid.uuid4().hex}"
+        node.query("INSERT INTO uk_reload VALUES (20, 'y')", settings=SYNC_UK_SETTINGS, query_id=query_id)
+        node.query("SYSTEM FLUSH LOGS query_log")
+        return cache_events(query_id)
+
+    try:
+        node.replace_config(
+            SST_READER_CACHE_CONFIG,
+            "<clickhouse><unique_key_sst_reader_cache_size_bytes>0</unique_key_sst_reader_cache_size_bytes></clickhouse>",
+        )
+        node.query("SYSTEM RELOAD CONFIG")
+        assert node.query(
+            "SELECT value FROM system.server_settings WHERE name = 'unique_key_sst_reader_cache_size_bytes'"
+        ) == "0\n"
+        assert probe() == (0, 0)
+    finally:
+        bash(node, f"rm -f {SST_READER_CACHE_CONFIG}")
+        node.query("SYSTEM RELOAD CONFIG")
+
+    assert probe()[1] > 0
+
+    node.query("DROP TABLE uk_reload SYNC")
 
 
 def test_unique_key_sst_roundtrip_on_encrypted_disk(started_cluster):

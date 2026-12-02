@@ -5720,6 +5720,8 @@ void Context::updateUniqueKeySSTReaderCacheConfiguration(
     [[maybe_unused]] const Poco::Util::AbstractConfiguration & config,
     [[maybe_unused]] size_t max_cache_size)
 {
+    /// Declared before the lock, so a disabled cache frees its readers after the unlock.
+    UniqueKeySSTReaderCachePtr disabled_cache;
     std::lock_guard lock(shared->mutex);
 
 #if USE_ROCKSDB
@@ -5742,6 +5744,14 @@ void Context::updateUniqueKeySSTReaderCacheConfiguration(
             size,
             config.getDouble("unique_key_sst_reader_cache_size_ratio", 0.5));
         LOG_INFO(shared->log, "Enabled UNIQUE KEY SST reader cache at {} via reload-config", formatReadableSizeWithBinarySuffix(size));
+        return;
+    }
+
+    if (size == 0)
+    {
+        /// As startup with size 0: probes open readers directly instead of missing in an empty cache.
+        disabled_cache = std::move(shared->unique_key_sst_reader_cache);
+        LOG_INFO(shared->log, "Disabled UNIQUE KEY SST reader cache via reload-config");
         return;
     }
 

@@ -2,6 +2,8 @@ hit_observed
 1
 throttled_hit_observed
 1
+throttled_hit_reads_through_its_throttler
+1
 rows
-1	z
-2	y
+1	a
+2	b

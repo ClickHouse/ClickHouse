@@ -11,13 +11,17 @@ ENGINE = MergeTree
 UNIQUE KEY (id)
 ORDER BY (id)
 SETTINGS min_rows_for_wide_part = 1, min_bytes_for_wide_part = 1,
-         max_bytes_to_merge_at_max_space_in_pool = 1;
+         max_bytes_to_merge_at_max_space_in_pool = 1,
+         -- Local, so the throttled probe below reads through the local read throttler.
+         storage_policy = 'default',
+         -- A conflicting INSERT writes no part, so every later probe hits the one cached reader.
+         unique_key_conflict_action = 'ignore';
 
 INSERT INTO uk_sst_reader_cache VALUES (1, 'a'), (2, 'b');
 
--- First probe of the part opens its SST reader (miss) and caches it.
+-- First probe of the part opens its SST reader (miss) and caches it, without a read limit.
 SET log_comment = 'uk_sst_reader_cache_miss';
-INSERT INTO uk_sst_reader_cache VALUES (1, 'x');
+INSERT INTO uk_sst_reader_cache SETTINGS max_local_read_bandwidth = 0 VALUES (1, 'x');
 
 -- Second probe hits the cache.
 SET log_comment = 'uk_sst_reader_cache_hit';
@@ -25,7 +29,8 @@ INSERT INTO uk_sst_reader_cache VALUES (2, 'y');
 
 -- A query-level read limit does not keep the probe off the shared reader.
 SET log_comment = 'uk_sst_reader_cache_throttled';
-INSERT INTO uk_sst_reader_cache SETTINGS max_local_read_bandwidth = 1000000000 VALUES (1, 'z');
+-- No userspace page cache: a block served from it would reach neither counter checked below.
+INSERT INTO uk_sst_reader_cache SETTINGS max_local_read_bandwidth = 1000000000, use_page_cache_for_local_disks = 0 VALUES (1, 'z');
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -37,6 +42,15 @@ WHERE log_comment = 'uk_sst_reader_cache_hit' AND type = 'QueryFinish' AND query
 
 SELECT 'throttled_hit_observed';
 SELECT ProfileEvents['UniqueKeySSTReaderCacheHits'] > 0
+FROM system.query_log
+WHERE log_comment = 'uk_sst_reader_cache_throttled' AND type = 'QueryFinish' AND query_kind = 'Insert'
+    AND current_database = currentDatabase();
+
+-- The hit reads the data block of key 1 through its own query's throttler, although the reader
+-- was opened without one. Page cache reads are counted there, not charged.
+SELECT 'throttled_hit_reads_through_its_throttler';
+SELECT ProfileEvents['UniqueKeySSTReaderCacheMisses'] = 0
+    AND ProfileEvents['QueryLocalReadThrottlerBytes'] + ProfileEvents['ReadBufferFromFileDescriptorPageCacheHitBytes'] > 0
 FROM system.query_log
 WHERE log_comment = 'uk_sst_reader_cache_throttled' AND type = 'QueryFinish' AND query_kind = 'Insert'
     AND current_database = currentDatabase();
