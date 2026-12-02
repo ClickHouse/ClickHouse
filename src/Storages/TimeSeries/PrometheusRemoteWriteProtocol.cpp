@@ -175,12 +175,13 @@ String getSeriesKey(const prometheus::TimeSeries & element)
     return key;
 }
 
+/// `exemplars` is null for a table without the outer column `exemplars`, otherwise it has the exemplars of each time series.
 Block makeTimeSeriesBlock(
     std::span<const prometheus::TimeSeries * const> time_series,
     size_t num_metadata_rows,
     const StorageInMemoryMetadata & metadata,
     const String & samples_column_name,
-    size_t & num_out_of_order_exemplars)
+    const std::vector<std::vector<Exemplar>> * exemplars)
 {
     const size_t num_rows = time_series.size() + num_metadata_rows;
 
@@ -214,11 +215,9 @@ Block makeTimeSeriesBlock(
     MutableColumnPtr exemplar_label_values;
     auto exemplar_labels_offsets = ColumnArray::ColumnOffsets::create();
     auto exemplars_offsets = ColumnArray::ColumnOffsets::create();
-    Int64 max_exemplar_timestamp = 0;
-    std::unordered_map<String, std::optional<Exemplar>> newest_exemplars;
-    if (const auto * exemplars_column = metadata.columns.tryGet(TimeSeriesColumnNames::Exemplars))
+    if (exemplars)
     {
-        exemplars_type = exemplars_column->type;
+        exemplars_type = metadata.columns.get(TimeSeriesColumnNames::Exemplars).type;
         const auto & element_types = typeid_cast<const DataTypeTuple &>(*typeid_cast<const DataTypeArray &>(*exemplars_type).getNestedType()).getElements();
         exemplar_timestamps = element_types.at(0)->createColumn();
         exemplar_values = element_types.at(1)->createColumn();
@@ -226,12 +225,11 @@ Block makeTimeSeriesBlock(
         exemplar_label_names = labels_type.getKeyType()->createColumn();
         exemplar_label_values = labels_type.getValueType()->createColumn();
         exemplars_offsets->reserve(num_rows);
-        max_exemplar_timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count() + EXEMPLAR_MAX_AHEAD_TIME_MS;
     }
 
-    for (const auto * element : time_series)
+    for (size_t i = 0; i != time_series.size(); ++i)
     {
+        const auto * element = time_series[i];
         std::string_view metric_name;
         bool has_metric_name = false;
         for (const auto & label : element->labels())
@@ -264,21 +262,16 @@ Block makeTimeSeriesBlock(
 
         if (exemplars_type)
         {
-            if (!element->exemplars().empty())
+            for (const auto & exemplar : (*exemplars)[i])
             {
-                /// A request can have several entries of the same series, they share the newest accepted exemplar.
-                auto & newest_exemplar = newest_exemplars[getSeriesKey(*element)];
-                for (const auto & exemplar : getAcceptedExemplars(*element, max_exemplar_timestamp, newest_exemplar, num_out_of_order_exemplars))
+                insertMillisecondsAsTimeSeriesTimestamp(exemplar.timestamp, *exemplar_timestamps);
+                exemplar_values->insert(exemplar.value);
+                for (const auto & [name, value] : exemplar.labels)
                 {
-                    insertMillisecondsAsTimeSeriesTimestamp(exemplar.timestamp, *exemplar_timestamps);
-                    exemplar_values->insert(exemplar.value);
-                    for (const auto & [name, value] : exemplar.labels)
-                    {
-                        exemplar_label_names->insertData(name.data(), name.size());
-                        exemplar_label_values->insertData(value.data(), value.size());
-                    }
-                    exemplar_labels_offsets->insert(exemplar_label_names->size());
+                    exemplar_label_names->insertData(name.data(), name.size());
+                    exemplar_label_values->insertData(value.data(), value.size());
                 }
+                exemplar_labels_offsets->insert(exemplar_label_names->size());
             }
             exemplars_offsets->insert(exemplar_timestamps->size());
         }
@@ -379,14 +372,14 @@ Block makeBlock(
     const google::protobuf::RepeatedPtrField<prometheus::MetricMetadata> & metrics_metadata,
     const StorageInMemoryMetadata & metadata,
     const String & samples_column_name,
-    size_t & num_out_of_order_exemplars)
+    const std::vector<std::vector<Exemplar>> * exemplars)
 {
     Block block;
     if (!time_series.empty())
     {
         appendBlock(
             block,
-            makeTimeSeriesBlock(time_series, metrics_metadata.size(), metadata, samples_column_name, num_out_of_order_exemplars));
+            makeTimeSeriesBlock(time_series, metrics_metadata.size(), metadata, samples_column_name, exemplars));
     }
     if (!metrics_metadata.empty())
     {
@@ -401,15 +394,31 @@ Block makeBlock(
 /// get a row of the "tags" table only - a phantom series discoverable through `timeSeriesTags` and the labels API with
 /// nothing to read. That is a series with histograms only when the table stores no histograms (a version before
 /// `TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS`, see `dropPrometheusHistograms`), or a series sent without any sample.
+/// With non-null `exemplars` a series with an accepted exemplar is selected too, and `exemplars` gets those of each selected series.
 std::vector<const prometheus::TimeSeries *> selectTimeSeriesToWrite(
-    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series, bool store_histograms)
+    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series, bool store_histograms,
+    std::vector<std::vector<Exemplar>> * exemplars, size_t & num_out_of_order_exemplars)
 {
     std::vector<const prometheus::TimeSeries *> selected;
     selected.reserve(time_series.size());
+
+    /// A request can have several entries of the same series, they share the newest accepted exemplar.
+    std::unordered_map<String, std::optional<Exemplar>> newest_exemplars;
+    const Int64 max_exemplar_timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count() + EXEMPLAR_MAX_AHEAD_TIME_MS;
+
     for (const auto & element : time_series)
     {
-        if (element.samples_size() || (store_histograms && element.histograms_size()))
+        std::vector<Exemplar> accepted;
+        if (exemplars && !element.exemplars().empty())
+            accepted = getAcceptedExemplars(element, max_exemplar_timestamp, newest_exemplars[getSeriesKey(element)], num_out_of_order_exemplars);
+
+        if (element.samples_size() || (store_histograms && element.histograms_size()) || !accepted.empty())
+        {
             selected.push_back(&element);
+            if (exemplars)
+                exemplars->push_back(std::move(accepted));
+        }
     }
     return selected;
 }
@@ -515,15 +524,19 @@ void PrometheusRemoteWriteProtocol::write(
     if (!store_histograms)
         dropPrometheusHistograms(time_series, *time_series_storage);
 
-    const auto selected_time_series = selectTimeSeriesToWrite(time_series, store_histograms);
+    /// Only a table with the `exemplars` column stores exemplars, `exemplars` gets those accepted for each selected series.
+    const bool store_exemplars = metadata->columns.has(TimeSeriesColumnNames::Exemplars);
+    std::vector<std::vector<Exemplar>> exemplars;
     size_t num_out_of_order_exemplars = 0;
-    auto block = makeBlock(selected_time_series, metrics_metadata, *metadata, samples_column_name, num_out_of_order_exemplars);
+    const auto selected_time_series = selectTimeSeriesToWrite(
+        time_series, store_histograms, store_exemplars ? &exemplars : nullptr, num_out_of_order_exemplars);
+    auto block = makeBlock(selected_time_series, metrics_metadata, *metadata, samples_column_name, store_exemplars ? &exemplars : nullptr);
     if (store_histograms)
         appendBlock(block, makePrometheusHistogramsBlock(selected_time_series, metrics_metadata.size(), *metadata));
 
     /// Only a table without the `exemplars` column drops every exemplar of the request.
     size_t num_exemplars = 0;
-    if (!metadata->columns.has(TimeSeriesColumnNames::Exemplars))
+    if (!store_exemplars)
     {
         for (const auto & element : time_series)
             num_exemplars += element.exemplars_size();
