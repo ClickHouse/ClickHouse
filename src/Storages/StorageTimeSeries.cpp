@@ -424,7 +424,8 @@ bool StorageTimeSeries::hasInnerRequiredTables() const
 TimeSeriesDeduplicationCachePtr StorageTimeSeries::createOrDropTagsDeduplicationCache(const StorageMetadataPtr & target_metadata)
 {
     std::lock_guard lock{caches_mutex};
-    tags_deduplication_cache_target_metadata = target_metadata;
+    /// Forget the target first: if the construction of the new cache throws, the next insert must not reuse the old one.
+    tags_deduplication_cache_target_metadata.reset();
 
     /// The settings are read under the mutex, so that the cache updated last follows the settings published last.
     auto settings_ptr = storage_settings.get();
@@ -442,6 +443,7 @@ TimeSeriesDeduplicationCachePtr StorageTimeSeries::createOrDropTagsDeduplication
     if (!enabled)
     {
         tags_deduplication_cache = nullptr;
+        tags_deduplication_cache_target_metadata = target_metadata;
         return nullptr;
     }
 
@@ -453,13 +455,15 @@ TimeSeriesDeduplicationCachePtr StorageTimeSeries::createOrDropTagsDeduplication
         CurrentMetrics::TimeSeriesTagsDeduplicationCacheBytes,
         ProfileEvents::TimeSeriesTagsDeduplicationCacheHits,
         ProfileEvents::TimeSeriesTagsDeduplicationCacheMisses);
+    tags_deduplication_cache_target_metadata = target_metadata;
     return tags_deduplication_cache;
 }
 
 TimeSeriesDeduplicationCachePtr StorageTimeSeries::createOrDropMetricFamiliesDeduplicationCache(const StorageMetadataPtr & target_metadata)
 {
     std::lock_guard lock{caches_mutex};
-    metric_families_deduplication_cache_target_metadata = target_metadata;
+    /// Forget the target first: if the construction of the new cache throws, the next insert must not reuse the old one.
+    metric_families_deduplication_cache_target_metadata.reset();
 
     /// The settings are read under the mutex, so that the cache updated last follows the settings published last.
     auto settings_ptr = storage_settings.get();
@@ -476,6 +480,7 @@ TimeSeriesDeduplicationCachePtr StorageTimeSeries::createOrDropMetricFamiliesDed
     if (!enabled)
     {
         metric_families_deduplication_cache = nullptr;
+        metric_families_deduplication_cache_target_metadata = target_metadata;
         return nullptr;
     }
 
@@ -487,6 +492,7 @@ TimeSeriesDeduplicationCachePtr StorageTimeSeries::createOrDropMetricFamiliesDed
         CurrentMetrics::TimeSeriesMetricFamiliesDeduplicationCacheBytes,
         ProfileEvents::TimeSeriesMetricFamiliesDeduplicationCacheHits,
         ProfileEvents::TimeSeriesMetricFamiliesDeduplicationCacheMisses);
+    metric_families_deduplication_cache_target_metadata = target_metadata;
     return metric_families_deduplication_cache;
 }
 
