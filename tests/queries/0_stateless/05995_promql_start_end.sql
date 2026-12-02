@@ -15,6 +15,9 @@ SELECT '-- range query';
 SELECT * FROM prometheusQueryRange(ts, 'start()', 100, 130, 10);
 SELECT * FROM prometheusQueryRange(ts, 'end()', 100, 130, 10);
 
+SELECT '-- end is not on a step';
+SELECT * FROM prometheusQueryRange(ts, 'end()', 100, 135, 10);
+
 SELECT '-- instant query';
 SELECT * FROM prometheusQuery(ts, 'start()', 100);
 SELECT * FROM prometheusQuery(ts, 'end()', 100);

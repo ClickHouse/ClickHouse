@@ -30,8 +30,11 @@ SQLQueryPiece fromFunctionQueryContext(
 
     if (function_name == "step")
     {
-        /// A one-point range query still has its requested step. An instant query has step 0.
-        res.scalar_value = DecimalUtils::convertTo<Float64>(query_range.step, context.result_timestamp_scale);
+        /// As in Prometheus, a range query of one point has step 0, like an instant query.
+        if (query_range.start_time == query_range.end_time)
+            res.scalar_value = 0;
+        else
+            res.scalar_value = DecimalUtils::convertTo<Float64>(query_range.step, context.result_timestamp_scale);
     }
     else if (function_name == "range")
     {
