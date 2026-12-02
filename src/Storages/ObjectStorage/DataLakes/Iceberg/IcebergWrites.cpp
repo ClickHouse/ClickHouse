@@ -742,9 +742,12 @@ void IcebergWriteSession::commit()
             writers_to_commit.emplace_back(&partition_writer.partition_key, &partition_writer.writer);
     }
 
-    /// An incremental refresh that appends nothing may still have to commit its cursor, see `hasNewRefreshCursor`.
-    if (writers_to_commit.empty() && !hasNewRefreshCursor(metadata, context))
-        return;
+    if (writers_to_commit.empty())
+    {
+        /// An incremental refresh that appends nothing may still have to commit its cursor, see `hasNewRefreshCursor`.
+        if (!hasNewRefreshCursor(metadata, context))
+            return;
+    }
 
     for (const auto & [_, writer] : writers_to_commit)
     {
@@ -776,7 +779,7 @@ void IcebergWriteSession::commit()
 
             readLatestMetadata();
 
-            /// Nothing else to commit if the latest snapshot already has the cursor of the refresh.
+            /// A concurrent commit has already committed the cursor, and this session has nothing else to commit.
             if (writers_to_commit.empty() && !hasNewRefreshCursor(metadata, context))
                 return;
         }
@@ -970,9 +973,8 @@ bool IcebergWriteSession::initializeMetadata()
                 writers_per_partition[*partition_key].push_back(writer);
 
             /// Either one manifest for every partition the insert touched, or one manifest per partition.
-            /// A snapshot of an incremental refresh that appends nothing has no data files and no manifests,
-            /// see `hasNewRefreshCursor`: then `writers_per_partition` is empty and nothing is written.
-            if (context->getSettingsRef()[Setting::iceberg_insert_single_manifest_for_all_partitions] && !writers_per_partition.empty())
+            /// A snapshot of an incremental refresh that appends nothing has no data files, see `hasNewRefreshCursor`.
+            if (context->getSettingsRef()[Setting::iceberg_insert_single_manifest_for_all_partitions] && !writers_to_commit.empty())
             {
                 auto manifest = createManifest();
                 for (const auto & [partition_key, writers] : writers_per_partition)
