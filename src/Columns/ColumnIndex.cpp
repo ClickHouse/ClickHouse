@@ -363,7 +363,7 @@ std::optional<IColumn::Filter> ColumnIndex::buildUsedRowsFilter(size_t indexed_d
     return filter;
 }
 
-/// Rows are copied with `index`, which sizes String and Array data exactly, unlike the average-length reserve of `filter`.
+/// A selector for `index`, which sizes `String` and `Array` data exactly, unlike the average-length reserve of `filter`.
 ColumnPtr ColumnIndex::buildUsedRowsSelector(const IColumn::Filter & filter, size_t used_rows) const
 {
     ColumnPtr selector;
