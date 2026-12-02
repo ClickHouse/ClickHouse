@@ -997,8 +997,9 @@ struct GroupOffsets
     [[nodiscard]] ALWAYS_INLINE size_t get() const { return (words[GROUP % WORDS] >> (8 * (GROUP / WORDS))) & 0xFF; }
 };
 
+/// The multiplication below wraps around on purpose: the sums that carry past the top byte are not needed.
 template <size_t ROWS>
-ALWAYS_INLINE GroupOffsets<ROWS> groupOffsets(UInt64 mask)
+ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW GroupOffsets<ROWS> groupOffsets(UInt64 mask)
 {
     static_assert(ROWS == 4 || ROWS == 8);
     static constexpr UInt64 ONES = 0x0101010101010101ULL;
