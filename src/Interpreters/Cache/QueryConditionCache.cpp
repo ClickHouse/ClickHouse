@@ -480,26 +480,41 @@ void QueryConditionCache::addBoundsVariant(const UUID & table_id, UInt64 structu
     if (max_bounds_variants_bytes == 0)
         return;
 
-    if (auto it = bounds_variants_index.find(key); it != bounds_variants_index.end())
+    /// Everything that may throw is done before the state is changed, so that a failed allocation leaves
+    /// the list, the index and the byte counter consistent.
+    auto it = bounds_variants_index.find(key);
+
+    std::vector<BoundsVariant> new_variants;
+    new_variants.reserve(max_bounds_variants);
+    new_variants.push_back(std::move(variant));
+    if (it != bounds_variants_index.end())
     {
-        bounds_variants.splice(bounds_variants.begin(), bounds_variants, it->second);
+        for (const auto & existing : it->second->second)
+        {
+            if (new_variants.size() == max_bounds_variants)
+                break;
+            if (existing.condition_hash != new_variants.front().condition_hash)
+                new_variants.push_back(existing);
+        }
+    }
+
+    if (it == bounds_variants_index.end())
+    {
+        std::list<BoundsVariants> node;
+        node.emplace_back(key, std::vector<BoundsVariant>{});
+        bounds_variants_index.emplace(key, node.begin());
+        /// Does not throw and keeps the iterator stored in the index valid.
+        bounds_variants.splice(bounds_variants.begin(), node);
+        bounds_variants_bytes += boundsVariantsWeight(bounds_variants.front());
     }
     else
     {
-        bounds_variants.emplace_front(key, std::vector<BoundsVariant>{});
-        bounds_variants_index.emplace(key, bounds_variants.begin());
-        bounds_variants_bytes += boundsVariantsWeight(bounds_variants.front());
+        bounds_variants.splice(bounds_variants.begin(), bounds_variants, it->second);
     }
 
     auto & front = bounds_variants.front();
     bounds_variants_bytes -= boundsVariantsWeight(front);
-
-    auto & variants = front.second;
-    std::erase_if(variants, [&](const BoundsVariant & existing) { return existing.condition_hash == variant.condition_hash; });
-    variants.insert(variants.begin(), std::move(variant));
-    if (variants.size() > max_bounds_variants)
-        variants.resize(max_bounds_variants);
-
+    front.second.swap(new_variants);
     bounds_variants_bytes += boundsVariantsWeight(front);
 
     /// This may forget the condition just added if it alone does not fit, which is fine.
