@@ -141,11 +141,7 @@ static FormatSettings getSchemaReaderSettings(const std::optional<FormatSettings
 }
 
 static IReadBufferIterator::FileSchema readParquetSchemaForUnion(
-    ReadBuffer & buffer,
-    const ContextPtr & context,
-    const std::optional<FormatSettings> & settings,
-    size_t max_rows_to_read,
-    size_t max_bytes_to_read)
+    ReadBuffer & buffer, const ContextPtr & context, const std::optional<FormatSettings> & settings)
 {
     if (isEmptySchemaInferenceBuffer(buffer))
         throw Exception(
@@ -156,10 +152,7 @@ static IReadBufferIterator::FileSchema readParquetSchemaForUnion(
     try
     {
         auto reader = FormatFactory::instance().getSchemaReader(PARQUET_FORMAT, buffer, context, settings);
-        reader->setMaxRowsAndBytesToRead(max_rows_to_read, max_bytes_to_read);
-        auto columns = reader->readSchema();
-        const auto num_rows = reader->readNumberOrRows();
-        return {std::move(columns), num_rows};
+        return {reader->readSchema(), reader->readNumberOrRows()};
     }
     catch (...)
     {
@@ -218,9 +211,9 @@ try
             if (mode == SchemaInferenceMode::UNION && schemas_for_union_mode.size() == 1 && format_name == PARQUET_FORMAT)
             {
                 const std::optional<FormatSettings> reader_settings = getSchemaReaderSettings(format_settings, context);
-                const auto read_file_schema = [context, &reader_settings, max_rows_to_read, max_bytes_to_read](ReadBuffer & buffer)
+                const auto read_file_schema = [context, &reader_settings](ReadBuffer & buffer)
                 {
-                    return readParquetSchemaForUnion(buffer, context, reader_settings, max_rows_to_read, max_bytes_to_read);
+                    return readParquetSchemaForUnion(buffer, context, reader_settings);
                 };
                 const auto consume_file_schema
                     = [&iterations, &schemas_for_union_mode, &read_buffer_iterator](NamesAndTypesList columns, bool cached)

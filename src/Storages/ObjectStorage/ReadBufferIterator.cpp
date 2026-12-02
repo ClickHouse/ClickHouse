@@ -10,9 +10,11 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <base/scope_guard.h>
 
 #include <algorithm>
 #include <exception>
+#include <future>
 #include <variant>
 
 namespace DB
@@ -202,97 +204,81 @@ bool ReadBufferIterator::tryReadRemainingSchemas(const ReadFileSchema & read_sch
     if (batch_size <= 1)
         return false;
 
+    using PendingSchema = std::future<std::optional<FileSchema>>;
     struct Item
     {
         ObjectInfoPtr object;
-        /// An uncached item starts empty and can remain empty if the buffer has no data.
-        std::variant<std::monostate, ColumnsDescription, FileSchema, std::exception_ptr> result;
+        std::variant<PendingSchema, ColumnsDescription> schema;
     };
 
+    auto schedule = threadPoolCallbackRunnerUnsafe<std::optional<FileSchema>>(pool, ThreadName::PARALLEL_READ);
     VectorWithMemoryTracking<Item> batch;
-    bool at_end = false;
-    while (!at_end)
+    do
     {
         batch.clear();
-        std::exception_ptr listing_error;
-        ObjectInfoPtr listing_error_object;
+        /// A failed read can leave later futures outstanding. Wait before the read callback goes out of scope.
+        SCOPE_EXIT({
+            for (auto & item : batch)
+                if (auto * pending = std::get_if<PendingSchema>(&item.schema); pending && pending->valid())
+                    pending->wait();
+        });
+
+        std::exception_ptr next_file_error;
         try
         {
             while (batch.size() < batch_size)
             {
                 current_object_info = file_iterator->next(0);
                 if (!current_object_info)
-                {
-                    at_end = true;
                     break;
-                }
                 if (query_settings.skip_empty_files && isKnownEmptyObject(*current_object_info))
                     continue;
 
-                auto cached = tryGetColumnsFromCache({&current_object_info, 1});
-                Item item{.object = current_object_info, .result = {}};
-                if (cached)
-                    item.result.emplace<ColumnsDescription>(std::move(*cached));
-                batch.push_back(std::move(item));
+                /// Allocate the slot before scheduling so the guard can always wait for a submitted task.
+                auto & item = batch.emplace_back(current_object_info, PendingSchema{});
+                if (auto cached = tryGetColumnsFromCache({&current_object_info, 1}))
+                    item.schema.emplace<ColumnsDescription>(std::move(*cached));
+                else
+                    std::get<PendingSchema>(item.schema) = schedule(
+                        [this, object = current_object_info->clone(), read = &read_schema]() -> std::optional<FileSchema>
+                        {
+                            if (auto buffer = openReadBuffer(*object, query_settings.skip_empty_files))
+                                return (*read)(*buffer);
+                            return std::nullopt;
+                        },
+                        Priority{});
             }
         }
         catch (...)
         {
-            /// Report any earlier file error before the listing or cache error.
-            listing_error = std::current_exception();
-            listing_error_object = current_object_info;
+            /// Report errors from already scheduled files before a later listing or scheduling error.
+            next_file_error = std::current_exception();
         }
 
-        ThreadPoolCallbackRunnerLocal<void> runner(pool, ThreadName::PARALLEL_READ);
-        runner.reserve(batch.size());
-        for (auto & item : batch)
-        {
-            if (std::holds_alternative<ColumnsDescription>(item.result))
-                continue;
-
-            /// The batch and the caller's schema reader both outlive the runner's join.
-            runner.enqueueAndKeepTrack([this, item = &item, read = &read_schema]
-            {
-                try
-                {
-                    /// Opening may update object metadata. The iterator and its listing keep the original object.
-                    const auto object = item->object->clone();
-                    if (auto buffer = openReadBuffer(*object, query_settings.skip_empty_files))
-                        item->result.emplace<FileSchema>((*read)(*buffer));
-                }
-                catch (...)
-                {
-                    item->result.emplace<std::exception_ptr>(std::current_exception());
-                }
-            });
-        }
-        runner.waitForAllToFinishAndRethrowFirstError();
-
+        auto last_listed_object = std::move(current_object_info);
         for (auto & item : batch)
         {
             current_object_info = std::move(item.object);
-            if (const auto * error = std::get_if<std::exception_ptr>(&item.result))
-                std::rethrow_exception(*error);
-            if (const auto * cached = std::get_if<ColumnsDescription>(&item.result))
+            if (const auto * cached = std::get_if<ColumnsDescription>(&item.schema))
                 consume(cached->getAll(), /*cached=*/ true);
-            else if (auto * schema = std::get_if<FileSchema>(&item.result))
+            else if (auto & pending = std::get<PendingSchema>(item.schema); pending.valid())
             {
-                if (schema->num_rows)
-                    setNumRowsToLastFile(*schema->num_rows);
-                if (!schema->columns.empty())
-                    setSchemaToLastFile(ColumnsDescription(schema->columns));
-                consume(std::move(schema->columns), /*cached=*/ false);
+                if (auto schema = pending.get())
+                {
+                    if (schema->num_rows)
+                        setNumRowsToLastFile(*schema->num_rows);
+                    if (!schema->columns.empty())
+                        setSchemaToLastFile(ColumnsDescription(schema->columns));
+                    consume(std::move(schema->columns), /*cached=*/ false);
+                }
             }
         }
 
-        if (listing_error)
-        {
-            current_object_info = std::move(listing_error_object);
-            std::rethrow_exception(listing_error);
-        }
-    }
+        current_object_info = std::move(last_listed_object);
+        if (next_file_error)
+            std::rethrow_exception(next_file_error);
+    } while (current_object_info);
 
-    current_object_info.reset();
     return true;
 }
 
