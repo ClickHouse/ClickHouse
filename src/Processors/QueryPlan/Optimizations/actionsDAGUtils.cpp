@@ -20,6 +20,7 @@
 #include <Interpreters/Set.h>
 
 #include <stack>
+#include <utility>
 #include <Common/StackWithMemoryTracking.h>
 
 namespace DB::ErrorCodes
@@ -1139,14 +1140,10 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
         const ActionsDAG::Node * empty_array_to_single = nullptr;
         if (key_arg->type == ActionsDAG::ActionType::ARRAY_JOIN)
         {
-            array_join = key_arg;
-            key_arg = key_arg->children.front();
+            array_join = std::exchange(key_arg, key_arg->children.front());
             if (key_arg->type == ActionsDAG::ActionType::FUNCTION && key_arg->function_base
                 && key_arg->function_base->getName() == "emptyArrayToSingle")
-            {
-                empty_array_to_single = key_arg;
-                key_arg = key_arg->children.front();
-            }
+                empty_array_to_single = std::exchange(key_arg, key_arg->children.front());
             while (key_arg->type == ActionsDAG::ActionType::ALIAS)
                 key_arg = key_arg->children.front();
         }

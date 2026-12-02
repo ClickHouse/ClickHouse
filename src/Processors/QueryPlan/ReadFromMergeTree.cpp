@@ -3492,17 +3492,9 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
     const auto & primary_key_columns = metadata.getPrimaryKey().column_names;
     const bool is_primary_key_column = isRuntimeFilterPrimaryKeyUsable(descriptor, primary_key_columns);
 
-    bool has_applicable_skip_index = false;
-    for (const auto & index : metadata.getSecondaryIndices())
-    {
-        if (!isRuntimeFilterSkipIndexType(index.type))
-            continue;
-        if (descriptor.readsAnyOf(index.column_names))
-        {
-            has_applicable_skip_index = true;
-            break;
-        }
-    }
+    const bool has_applicable_skip_index = std::ranges::any_of(
+        metadata.getSecondaryIndices(),
+        [&](const auto & index) { return isRuntimeFilterSkipIndexType(index.type) && descriptor.readsAnyOf(index.column_names); });
 
     if (!is_primary_key_column && !has_applicable_skip_index)
         return;

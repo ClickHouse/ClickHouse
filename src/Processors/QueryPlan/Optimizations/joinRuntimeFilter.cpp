@@ -739,6 +739,7 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
     /// column's name. Unlike that pass, nothing is attached to the step's filter and no
     /// index analysis is redone: only the applied `__applyFilter` conjuncts are registered.
     VectorWithMemoryTracking<const ActionsDAG *> expression_dags;
+    /// a list, `expression_dags` keeps pointers into it
     ListWithMemoryTracking<ActionsDAG> array_join_dags;
     for (auto iter = stack.rbegin() + 1; iter != stack.rend(); ++iter)
     {
