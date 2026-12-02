@@ -84,7 +84,7 @@ public:
 
     UInt128 get(size_t row)
     {
-        if (row - ready_begin < ready_size)
+        if (row >= ready_begin && row - ready_begin < ready_size)
             return hashes[row - ready_begin];
         if (!hashes)
             return key.build(row);

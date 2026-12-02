@@ -21,6 +21,7 @@
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 #include <Common/tests/gtest_global_register.h>
+#include <base/sanitizer_defs.h>
 
 #include <gtest/gtest.h>
 #include <fmt/format.h>
@@ -115,7 +116,8 @@ const Case expected_checksums[] = {
 
 constexpr size_t num_rows = 1003;
 
-UInt64 mix(UInt64 x)
+/// One step of splitmix64: wrapping around is how it mixes, so the overflow is intended.
+NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 mix(UInt64 x)
 {
     x += 0x9e3779b97f4a7c15ULL;
     x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
