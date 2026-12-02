@@ -452,7 +452,7 @@ namespace
             case ValueType::vtDecimal512:
             {
                 ReadBuffer buffer(const_cast<char *>(value.data()), value.size(), 0);
-                data_type.getDefaultSerialization()->deserializeWholeText(column, buffer, FormatSettings{});
+                data_type.getDefaultSerialization()->deserializeWholeText(column, buffer, getDefaultFormatSettings());
                 read_bytes_size += column.sizeOfValueIfFixed();
                 break;
             }

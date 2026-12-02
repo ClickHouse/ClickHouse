@@ -3,6 +3,7 @@
 #if USE_PROMETHEUS_PROTOBUFS
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/logger_useful.h>
 #include <Core/Block.h>
@@ -188,12 +189,11 @@ namespace
 
         /// The first column contains tags.
         /// These tags are already sorted lexicographically.
-        /// The type of the first column is Array(Tuple(String, String)).
-        const auto & tags_column = checkAndGetColumn<ColumnArray>(*block.getByName(TimeSeriesColumnNames::Tags).column);
-        const auto & tags_offsets = tags_column.getOffsets();
-        const auto & tag_name_value_tuples = checkAndGetColumn<ColumnTuple>(tags_column.getData());
-        const auto & tags_names = tag_name_value_tuples.getColumn(0);
-        const auto & tags_values = tag_name_value_tuples.getColumn(1);
+        /// The type of the first column is Map(String, String).
+        const auto & tags_column = checkAndGetColumn<ColumnMap>(*block.getByName(TimeSeriesColumnNames::Tags).column);
+        const auto & tags_offsets = tags_column.getNestedColumn().getOffsets();
+        const auto & tags_names = tags_column.getNestedData().getColumn(0);
+        const auto & tags_values = tags_column.getNestedData().getColumn(1);
 
         /// The second column contains tuples (timestamp, value).
         /// These tuples are already sorted by timestamp.

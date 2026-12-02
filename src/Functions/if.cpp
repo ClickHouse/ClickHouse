@@ -650,7 +650,13 @@ private:
             auto res = result_type->createColumn();
             auto * col_res = assert_cast<ColumnArray *>(res.get());
 
-            if (col_arr_then && col_arr_else)
+            if (typeid_cast<const ColumnString *>(&col_res->getData()))
+            {
+                const ColumnArray & then_array = col_arr_then ? *col_arr_then : assert_cast<const ColumnArray &>(col_arr_then_const->getDataColumn());
+                const ColumnArray & else_array = col_arr_else ? *col_arr_else : assert_cast<const ColumnArray &>(col_arr_else_const->getDataColumn());
+                executeArraysOfStrings(cond_data, then_array, col_arr_then_const != nullptr, else_array, col_arr_else_const != nullptr, *col_res);
+            }
+            else if (col_arr_then && col_arr_else)
                 conditional(GenericArraySource(*col_arr_then), GenericArraySource(*col_arr_else), GenericArraySink(col_res->getData(), col_res->getOffsets(), rows), cond_data);
             else if (col_arr_then && col_arr_else_const)
                 conditional(GenericArraySource(*col_arr_then), ConstSource<GenericArraySource>(*col_arr_else_const), GenericArraySink(col_res->getData(), col_res->getOffsets(), rows), cond_data);
@@ -664,6 +670,66 @@ private:
         }
 
         return nullptr;
+    }
+
+    static void executeArraysOfStrings(
+        const PaddedPODArray<UInt8> & cond,
+        const ColumnArray & then_array,
+        bool then_is_const,
+        const ColumnArray & else_array,
+        bool else_is_const,
+        ColumnArray & res)
+    {
+        const auto & then_strings = assert_cast<const ColumnString &>(then_array.getData());
+        const auto & else_strings = assert_cast<const ColumnString &>(else_array.getData());
+        const auto & then_offsets = then_array.getOffsets();
+        const auto & else_offsets = else_array.getOffsets();
+
+        auto & res_offsets = res.getOffsets();
+        const size_t rows = cond.size();
+        res_offsets.resize(rows);
+
+        size_t elements = 0;
+        size_t chars = 0;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const bool from_then = cond[i];
+            const auto & offsets = from_then ? then_offsets : else_offsets;
+            const auto & string_offsets = from_then ? then_strings.getOffsets() : else_strings.getOffsets();
+            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            elements += offsets[row] - offsets[row - 1];
+            chars += string_offsets[ssize_t(offsets[row]) - 1] - string_offsets[ssize_t(offsets[row - 1]) - 1];
+            res_offsets[i] = elements;
+        }
+
+        auto & res_strings = assert_cast<ColumnString &>(res.getData());
+        auto & res_chars = res_strings.getChars();
+        auto & res_string_offsets = res_strings.getOffsets();
+        res_chars.resize_exact(chars);
+        res_string_offsets.resize_exact(elements);
+
+        UInt8 * out_chars = res_chars.data();
+        ColumnString::Offset * out_offsets = res_string_offsets.data();
+        ColumnString::Offset out_chars_offset = 0;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const bool from_then = cond[i];
+            const auto & offsets = from_then ? then_offsets : else_offsets;
+            const ColumnString & strings = from_then ? then_strings : else_strings;
+            const auto & string_offsets = strings.getOffsets();
+            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+
+            const ssize_t begin = offsets[row - 1];
+            const size_t size = offsets[row] - offsets[row - 1];
+            const size_t chars_begin = string_offsets[begin - 1];
+            const size_t chars_size = string_offsets[begin + ssize_t(size) - 1] - chars_begin;
+
+            memcpy(out_chars + out_chars_offset, strings.getChars().data() + chars_begin, chars_size);
+            for (size_t k = 0; k < size; ++k)
+                out_offsets[k] = string_offsets[begin + ssize_t(k)] - chars_begin + out_chars_offset;
+            out_offsets += size;
+            out_chars_offset += chars_size;
+        }
     }
 
     [[nodiscard]] ColumnPtr executeTuple(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
