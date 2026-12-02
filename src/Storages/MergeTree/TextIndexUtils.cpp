@@ -1214,7 +1214,6 @@ void MergeTextIndexesTask::finalize()
         .has_positions = params.enable_positions,
         .positions_codec = params.positions_codec,
         .position_increment_gap = params.position_increment_gap,
-        .ngram_filter_size = params.dictionary_ngram_filter,
         .sparse_index = DictionarySparseIndex(std::move(sparse_index_tokens), std::move(sparse_index_offsets)),
         .ngram_filter = std::move(ngram_filter),
     };

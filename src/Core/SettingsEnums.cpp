@@ -576,8 +576,7 @@ IMPLEMENT_SETTING_ENUM(
     ErrorCodes::BAD_ARGUMENTS,
     {{"v0_initial", MergeTreeTextIndexSerializationVersion::V0_Initial},
      {"v1_with_codec", MergeTreeTextIndexSerializationVersion::V1_WithCodec},
-     {"v2_with_positions", MergeTreeTextIndexSerializationVersion::V2_WithPositions},
-     {"v3_with_ngram_filter", MergeTreeTextIndexSerializationVersion::V3_WithNgramFilter}})
+     {"v2_with_positions", MergeTreeTextIndexSerializationVersion::V2_WithPositions}})
 
 IMPLEMENT_SETTING_ENUM(
     MergeTreePartMinMaxIndexColumns,

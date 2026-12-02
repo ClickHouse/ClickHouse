@@ -350,10 +350,15 @@ struct TextIndexHeader
     UInt8 positions_codec = 0;
     UInt8 position_increment_gap = 0;
     UInt64 positions_block_size = TextIndexBlockedPositionsCodec::BLOCK_SIZE;
-    /// Persisted for version >= V3_WithNgramFilter, 0 for none; the filter follows the sparse index.
-    UInt8 ngram_filter_size = 0;
     DictionarySparseIndex sparse_index;
+    /// Stored in a `TextIndexHeaderSection`, so older servers still read the header without it.
     std::optional<TextIndexNgramFilter> ngram_filter = std::nullopt;
+};
+
+/// Sections after the sparse index, each as kind, byte size and payload: older servers stop before them and readers skip unknown kinds.
+enum class TextIndexHeaderSection : UInt8
+{
+    NgramFilter = 1,
 };
 
 struct TextIndexSerialization
