@@ -2176,6 +2176,19 @@ namespace
         return true;
     }
 
+    /// A table of version MIN_WITHOUT_EXTERNAL_TARGETS or later can have inner target tables only (see TimeSeriesVersion.h),
+    /// an existing table keeps the external target tables of its version.
+    void checkExternalTargetAllowed(ViewTarget::Kind target_kind, const TimeSeriesSettings & time_series_settings, const StorageID & target_id)
+    {
+        if (time_series_settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITHOUT_EXTERNAL_TARGETS)
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "The {} target refers to the external table {}, but a table of version {} can have inner target tables only "
+                "(external target tables are supported for version {} and earlier); "
+                "use the INNER COLUMNS and INNER ENGINE clauses to customize the inner table instead",
+                target_kind, target_id.getNameForLogs(), time_series_settings[TimeSeriesSetting::version].value,
+                TimeSeriesVersion::MIN_WITHOUT_EXTERNAL_TARGETS - 1);
+    }
+
     /// Checks that a target table or an inner-columns list has all the columns required by the
     /// TimeSeries table engine, and that those columns match the resolved types.
     /// `is_external` is set for an external target table, then `table_id` is the name of that table.
@@ -2187,15 +2200,8 @@ namespace
         const ResolvedTimeSeriesTypes & resolved_types,
         const StorageID & table_id)
     {
-        /// A table of version MIN_WITHOUT_EXTERNAL_TARGETS or later can have inner target tables only (see TimeSeriesVersion.h),
-        /// an existing table keeps the external target tables of its version.
-        if (is_external && (time_series_settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITHOUT_EXTERNAL_TARGETS))
-            throw Exception(ErrorCodes::INCORRECT_QUERY,
-                "The {} target refers to the external table {}, but a table of version {} can have inner target tables only "
-                "(external target tables are supported for version {} and earlier); "
-                "use the INNER COLUMNS and INNER ENGINE clauses to customize the inner table instead",
-                target_kind, table_id.getNameForLogs(), time_series_settings[TimeSeriesSetting::version].value,
-                TimeSeriesVersion::MIN_WITHOUT_EXTERNAL_TARGETS - 1);
+        if (is_external)
+            checkExternalTargetAllowed(target_kind, time_series_settings, table_id);
 
         auto check_column = [&](std::string_view column_name)
         {
@@ -2900,7 +2906,10 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
         for (auto kind : getTargetKinds())
         {
             if (hasTargetTableID(create_query, kind))
+            {
+                checkExternalTargetAllowed(kind, settings, create_query.getTargetTableID(kind));
                 continue;
+            }
             if (const auto * inner_columns = create_query.getTargetInnerColumns(kind))
                 checkTargetTable(toColumnsDescription(*inner_columns, kind, table_id), kind, /* is_external = */ false, settings, resolved_types, table_id);
             const auto * inner_engine = create_query.getTargetInnerEngine(kind);

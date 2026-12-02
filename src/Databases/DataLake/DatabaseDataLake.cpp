@@ -189,6 +189,18 @@ namespace FailPoints
 namespace
 {
 
+/// Needs no connection, so it is checked also where the catalog is created later.
+void throwIfPaimonCredentialsMissing(const DatabaseDataLakeSettings & settings)
+{
+    if (!settings[DatabaseDataLakeSetting::catalog_credential].value.empty())
+        return;
+    if (!settings[DatabaseDataLakeSetting::dlf_access_key_id].value.empty()
+        && !settings[DatabaseDataLakeSetting::dlf_access_key_secret].value.empty()
+        && !settings[DatabaseDataLakeSetting::region].value.empty())
+        return;
+    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Paimon catalog requires either catalog_credential or (dlf_access_key_id, dlf_access_key_secret and region)");
+}
+
 DataTypePtr setTimezoneForTimestamptz(const DataTypePtr & type, const String & timezone)
 {
     if (const auto * datetime = typeid_cast<const DataTypeDateTime64 *>(type.get()))
@@ -584,6 +596,7 @@ void DatabaseDataLake::initialize() const
         }
         case DB::DatabaseDataLakeCatalogType::PAIMON_REST:
         {
+            throwIfPaimonCredentialsMissing(settings);
             if (!settings[DatabaseDataLakeSetting::catalog_credential].value.empty())
             {
                 catalog_impl = std::make_shared<DataLake::PaimonRestCatalog>(
@@ -593,9 +606,7 @@ void DatabaseDataLake::initialize() const
                 settings[DatabaseDataLakeSetting::region].value,
                 Context::getGlobalContextInstance());
             }
-            else if (!settings[DatabaseDataLakeSetting::dlf_access_key_id].value.empty()
-                && !settings[DatabaseDataLakeSetting::dlf_access_key_secret].value.empty()
-                && !settings[DatabaseDataLakeSetting::region].value.empty())
+            else
             {
                 catalog_impl = std::make_shared<DataLake::PaimonRestCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
@@ -603,10 +614,6 @@ void DatabaseDataLake::initialize() const
                 DataLake::PaimonToken(settings[DatabaseDataLakeSetting::dlf_access_key_id].value, settings[DatabaseDataLakeSetting::dlf_access_key_secret].value),
                 settings[DatabaseDataLakeSetting::region].value,
                 Context::getGlobalContextInstance());
-            }
-            else
-            {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Paimon catalog requires either catalog_credential or (dlf_access_key_id, dlf_access_key_secret and region)");
             }
             break;
         }
@@ -2505,6 +2512,8 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                                     "To allow its usage, enable setting enable_database_paimon_rest_catalog");
                 }
 
+                if (!is_stored_definition)
+                    throwIfPaimonCredentialsMissing(database_settings);
                 break;
             }
             case DatabaseDataLakeCatalogType::S3_TABLES:
