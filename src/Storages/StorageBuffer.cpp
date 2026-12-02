@@ -336,7 +336,9 @@ constexpr size_t max_forwarded_insert_depth = 16;
 /// writes: on the targets of the materialized views that depend on `table`, and hop by hop on every table the write is
 /// forwarded to (the target of an `Alias`, the destination of a `Buffer`, the target of a materialized view, the table of
 /// a local shard of a `Distributed`, the storage behind a proxy such as a table created from a table function), and so
-/// on from each of them. A materialized view and what is behind it are checked
+/// on from each of them. Each is checked for the columns its write names: the whole table for the target of an `Alias`
+/// and the destination of a `Buffer`, as `StorageAlias::write` and `BufferSink` check them, and the columns that a
+/// `Distributed` sends for the table of its local shard. A materialized view and what is behind it are checked
 /// with the rights of its SQL security, as its write is. A remote shard authorizes its part of the write itself. The
 /// caller checks `INSERT` on `table`.
 void checkForwardedInsertAccess(const StoragePtr & table, const ContextPtr & context, size_t depth = 0)
@@ -377,6 +379,8 @@ void checkForwardedInsertAccess(const StoragePtr & table, const ContextPtr & con
     }
 
     StoragePtr next;
+    /// The columns the write into `next` names; none for the whole table.
+    Names next_columns;
     if (const auto * alias = table->as<StorageAlias>())
     {
         next = alias->tryGetTargetTable();
@@ -402,18 +406,28 @@ void checkForwardedInsertAccess(const StoragePtr & table, const ContextPtr & con
             if (const UInt64 insert_shard_id = settings[Setting::insert_shard_id])
                 shards = insert_shard_id <= shards.size() ? shards.subspan(insert_shard_id - 1, 1) : shards.last(0);
             if (std::ranges::any_of(shards, [](const auto & shard) { return shard.isLocal(); }))
+            {
                 next = catalog.tryGetTable(
                     context->resolveStorageID(StorageID(distributed->getRemoteDatabaseName(), remote_table)), context);
+                /// The nested `INSERT` names the columns `StorageDistributed::write` sends.
+                const auto metadata = distributed->getInMemoryMetadataPtr(context, false);
+                next_columns = settings[Setting::insert_allow_materialized_columns] ? metadata->getSampleBlock().getNames()
+                                                                                    : metadata->getSampleBlockNonMaterialized().getNames();
+            }
         }
     }
     else if (const auto * proxy = dynamic_cast<const StorageProxy *>(table.get()))
     {
-        next = proxy->getNested();
+        /// The same table, which the write into the proxy does not check again.
+        checkForwardedInsertAccess(proxy->getNested(), context, depth + 1);
     }
 
     if (next)
     {
-        context->checkAccess(AccessType::INSERT, next->getStorageID());
+        if (next_columns.empty())
+            context->checkAccess(AccessType::INSERT, next->getStorageID());
+        else
+            context->checkAccess(AccessType::INSERT, next->getStorageID(), next_columns);
         checkForwardedInsertAccess(next, context, depth + 1);
     }
 }

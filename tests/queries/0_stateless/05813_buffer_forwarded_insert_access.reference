@@ -2,6 +2,9 @@
 insert denied:              OK
 nothing buffered:           0
 written once allowed:       ['dist']
+## The table of a local shard that the user may write only in the columns the Distributed sends
+insert accepted:            OK
+written:                    [('cols','x')]
 ## The local shard of a Distributed destination naming its table without a database
 insert denied:              OK
 nothing buffered:           0

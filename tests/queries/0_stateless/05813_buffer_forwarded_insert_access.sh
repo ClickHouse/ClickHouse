@@ -51,6 +51,18 @@ ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_buf"
 echo -n "written once allowed:       "; ${CLICKHOUSE_CLIENT} --query "SELECT groupArray(s) FROM ${protected_db}.t"
 ${CLICKHOUSE_CLIENT} --query "REVOKE INSERT ON ${protected_db}.t FROM ${user}"
 
+echo "## The table of a local shard that the user may write only in the columns the Distributed sends"
+${CLICKHOUSE_CLIENT} --multiquery <<EOF
+CREATE TABLE ${protected_db}.cols (s String, extra String DEFAULT 'x') ENGINE = MergeTree ORDER BY s;
+GRANT INSERT(s) ON ${protected_db}.cols TO ${user};
+CREATE TABLE ${db}.dist_cols (s String) ENGINE = Distributed(test_shard_localhost, ${protected_db}, cols);
+CREATE TABLE ${db}.dist_cols_buf (s String) ENGINE = Buffer(${db}, dist_cols, 1, 3600, 3600, 1000000, 1000000, 1000000000, 1000000000);
+EOF
+echo -n "insert accepted:            "
+if run_user --query "INSERT INTO ${db}.dist_cols_buf SETTINGS async_insert = 0 VALUES ('cols')"; then echo "OK"; fi
+${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_cols_buf"
+echo -n "written:                    "; ${CLICKHOUSE_CLIENT} --query "SELECT groupArray((s, extra)) FROM ${protected_db}.cols"
+
 echo "## The local shard of a Distributed destination naming its table without a database"
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 CREATE TABLE ${db}.dist_nodb (s String) ENGINE = Distributed(test_shard_localhost, '', t);
