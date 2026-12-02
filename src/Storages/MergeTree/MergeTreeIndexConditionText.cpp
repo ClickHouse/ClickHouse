@@ -69,6 +69,7 @@ namespace Setting
     extern const SettingsBool use_text_index_header_cache;
     extern const SettingsBool use_text_index_postings_cache;
     extern const SettingsUInt64 max_memory_usage;
+    extern const SettingsTimezone session_timezone;
     extern const SettingsBool use_text_index_like_evaluation_by_dictionary_scan;
     extern const SettingsUInt64 text_index_like_min_pattern_length;
     extern const SettingsBool allow_hyperscan;
@@ -1183,7 +1184,8 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
 struct TypedRead
 {
     bool is_subcolumn_of_read = false;
-    DataTypePtr type;  /// null when it is not a typed read or `Type` can hold NULL
+    DataTypePtr read_type;  /// the type read, null when it is not a typed read
+    DataTypePtr type;       /// null when it is not a typed read or `Type` can hold NULL
 };
 
 static TypedRead classifyTypedRead(const RPNBuilderTreeNode & node)
@@ -1198,8 +1200,12 @@ static TypedRead classifyTypedRead(const RPNBuilderTreeNode & node)
     const auto type_end = name.find('`', type_start + 2);
     read.is_subcolumn_of_read = type_end == String::npos || type_end + 1 != name.size();
     const auto * dag_node = subcolumn.getDAGNode();
-    if (!read.is_subcolumn_of_read && dag_node && !canContainNull(*dag_node->result_type))
-        read.type = dag_node->result_type;
+    if (!read.is_subcolumn_of_read && dag_node)
+    {
+        read.read_type = dag_node->result_type;
+        if (!canContainNull(*read.read_type))
+            read.type = read.read_type;
+    }
     return read;
 }
 
@@ -1246,6 +1252,13 @@ static bool hasFixedString(const DataTypePtr & type)
     return false;
 }
 
+/// The text of a `DateTime` without a time zone in its type depends on the session time zone, which the index
+/// does not store. `KeyCondition` declines the analysis under the setting for the same reason.
+static bool sessionTimeZoneIsSet(const ContextPtr & context)
+{
+    return !context->getSettingsRef()[Setting::session_timezone].value.empty();
+}
+
 /// A `JSONAllValues` index stores the value as rendered at the declared default format settings. `argument` is the
 /// predicate's argument as written, `node` is what the index matches after unwrapping a lossless conversion of it.
 static bool conversionOfJSONPathIsSafeToPrune(
@@ -1277,18 +1290,24 @@ static bool conversionOfJSONPathIsSafeToPrune(
         }
     }
 
-    const auto * conversion = stringConversionOfJSONPath(argument);
-    /// A cast to another type compares the value, not its text.
-    if (!conversion && isCastOrToString(argument))
+    /// A cast to another type compares the value, not its text. The cast may be wrapped, so both nodes count.
+    if (isCastOrToString(argument) && !stringConversionOfJSONPath(argument))
         return false;
+    if (isCastOrToString(node) && !stringConversionOfJSONPath(node))
+        return false;
+    const auto * conversion = stringConversionOfJSONPath(argument);
     if (!conversion)
         conversion = stringConversionOfJSONPath(node);
     if (!conversion)
         return true;
-    if (hasNonDefaultFormatSettings(context->getSettingsRef()))
+    if (hasNonDefaultFormatSettings(context->getSettingsRef()) || sessionTimeZoneIsSet(context))
         return false;
-    /// The index keeps the trailing zero bytes of a `FixedString` that the conversion drops.
-    return !path_type || !hasFixedString(*path_type);
+    /// The index keeps the trailing zero bytes of a `FixedString` that the conversion drops, and renders a `DateTime`
+    /// without an explicit time zone in the time zone of the session that wrote the part.
+    const auto read = classifyTypedRead(node);
+    if ((path_type && hasFixedString(*path_type)) || (read.read_type && mayDependOnSessionTimeZone(read.read_type)))
+        return false;
+    return !path_type || !mayDependOnSessionTimeZone(*path_type);
 }
 
 static void validateRegexpPatterns(const Array & patterns, const Settings & settings)

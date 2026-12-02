@@ -5,6 +5,8 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/TypeTree.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
@@ -203,6 +205,21 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     }
 
     return json_info;
+}
+
+bool mayDependOnSessionTimeZone(const DataTypePtr & type)
+{
+    return anyInTypeTree(*type, [](const IDataType & nested)
+    {
+        /// `Dynamic` may hold such a `DateTime`.
+        if (WhichDataType(nested).isDynamic())
+            return true;
+        if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(&nested))
+            return !date_time->hasExplicitTimeZone();
+        if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(&nested))
+            return !date_time64->hasExplicitTimeZone();
+        return false;
+    });
 }
 
 std::optional<DataTypePtr> getTypedPathType(const JSONSubcolumnIndexInfo & json_info, const JSONIndexArgumentTypes & json_argument_types)

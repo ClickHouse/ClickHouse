@@ -36,6 +36,11 @@ index condition: CAST-wrapped, cut_trailing_zeros (no pruning)
 results: Bool path, cast to a non-String type (the index stores the text, not the value)
 [1]
 [1]
+results: Bool path, cast to a non-String type under a wrapper (no pruning)
+[1]
+[1]
+index condition: Bool path, cast to a non-String type under a wrapper (no pruning)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
 results: Bool path, custom representation
 [1]
 [1]
@@ -98,3 +103,16 @@ results: Array(Float64) path, output_format_float_precision = 1
 [1]
 index condition: Array(Float64) path, output_format_float_precision = 1 (no pruning)
 ['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+typed DateTime path without an explicit time zone: the index text is rendered in the time zone of the session that wrote the part
+results: Array(DateTime) path without a time zone (no pruning)
+[1]
+[1]
+index condition: Array(DateTime) path without a time zone (no pruning)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+index condition: DateTime(UTC) path (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1','Name: vals','Condition: (mode: All; tokens: ["2024-01-01 00:00:00"])','Parts: 1/1','Granules: 1/1']
+results: DateTime(UTC) path, session time zone Asia/Tokyo (no pruning)
+[1]
+[1]
+index condition: DateTime(UTC) path, session time zone Asia/Tokyo (no pruning)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']

@@ -3,8 +3,9 @@
 -- into toString(): toString() renders the value's text representation, which is exactly what
 -- JSONAllValues stores (string values as-is, other types as text), same as an explicit CAST.
 -- The pruning is declined where the predicate does not compare the indexed text or may fail on a row:
--- non-default format settings, typed FixedString paths, casts to a type other than String, casts of a
--- Nullable subcolumn to a non-nullable type, and type-specific reads of a path (path.:`Type`).
+-- non-default format settings, a set session time zone, typed FixedString paths and DateTime paths without an
+-- explicit time zone, casts to a type other than String, casts of a Nullable subcolumn to a non-nullable type,
+-- and type-specific reads of a path (path.:`Type`).
 SET enable_json_type = 1;
 
 DROP TABLE IF EXISTS test_tostring_json_text_index;
@@ -131,6 +132,14 @@ INSERT INTO test_tostring_json_text_index_bool (id, data) VALUES (1, '{"b": true
 SELECT 'results: Bool path, cast to a non-String type (the index stores the text, not the value)';
 SELECT groupArray(id) FROM test_tostring_json_text_index_bool WHERE CAST(data.b, 'Int8') = 1;
 SELECT groupArray(id) FROM test_tostring_json_text_index_bool WHERE CAST(data.b, 'Int8') = 1 SETTINGS use_skip_indexes = 0;
+
+SELECT 'results: Bool path, cast to a non-String type under a wrapper (no pruning)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_bool WHERE toNullable(CAST(data.b, 'Int8')) = 1;
+SELECT groupArray(id) FROM test_tostring_json_text_index_bool WHERE toNullable(CAST(data.b, 'Int8')) = 1 SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: Bool path, cast to a non-String type under a wrapper (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_bool WHERE toNullable(CAST(data.b, 'Int8')) = 1)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
 
 SET bool_true_representation = 'YES';
 
@@ -332,3 +341,43 @@ SELECT groupArray(line) FROM (
 SET output_format_float_precision = 0;
 
 DROP TABLE test_tostring_json_text_index_float;
+
+SELECT 'typed DateTime path without an explicit time zone: the index text is rendered in the time zone of the session that wrote the part';
+DROP TABLE IF EXISTS test_tostring_json_text_index_tz;
+CREATE TABLE test_tostring_json_text_index_tz
+(
+    id UInt32,
+    data JSON(ts Array(DateTime), tu DateTime('UTC')),
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_tz (id, data) VALUES (1, '{"ts": ["2024-01-01 00:00:00"], "tu": "2024-01-01 00:00:00"}');
+
+SELECT 'results: Array(DateTime) path without a time zone (no pruning)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_tz WHERE toString(data.ts) = '[\'2024-01-01 00:00:00\']';
+SELECT groupArray(id) FROM test_tostring_json_text_index_tz WHERE toString(data.ts) = '[\'2024-01-01 00:00:00\']' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: Array(DateTime) path without a time zone (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_tz WHERE toString(data.ts) = '[\'2024-01-01 00:00:00\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'index condition: DateTime(UTC) path (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_tz WHERE toString(data.tu) = '2024-01-01 00:00:00')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SET session_timezone = 'Asia/Tokyo';
+
+SELECT 'results: DateTime(UTC) path, session time zone Asia/Tokyo (no pruning)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_tz WHERE toString(data.tu) = '2024-01-01 00:00:00';
+SELECT groupArray(id) FROM test_tostring_json_text_index_tz WHERE toString(data.tu) = '2024-01-01 00:00:00' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: DateTime(UTC) path, session time zone Asia/Tokyo (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_tz WHERE toString(data.tu) = '2024-01-01 00:00:00')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SET session_timezone = '';
+
+DROP TABLE test_tostring_json_text_index_tz;
