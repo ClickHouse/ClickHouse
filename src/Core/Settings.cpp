@@ -8667,7 +8667,7 @@ Controls asynchronous memory access chaining (AMAC) for hash join lookups.
 
 Possible values:
 
-- `auto` uses AMAC when the hash table exceeds the combined L2 and L3 cache size.
+- `auto` uses AMAC when the hash table exceeds the L2 cache size.
 - `on` uses AMAC at any table size.
 - `off` uses ordinary lookup.
 

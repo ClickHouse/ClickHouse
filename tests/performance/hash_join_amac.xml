@@ -1,8 +1,9 @@
-<!-- The hash join probe on a hash table bigger than L2 plus L3, where `enable_amac_in_hash_join = 'auto'` looks up
+<!-- The hash join probe on a hash table bigger than the L2 cache, where `enable_amac_in_hash_join = 'auto'` looks up
      the left rows in an AMAC ring. The right table has 2^24 keys, so the cells of its hash table take at least 512 MiB,
-     more than the caches of the m7i (2 MiB L2 + 105 MiB L3) and m8g (2 MiB L2 + 36 MiB L3) runners. The swap is off so
-     that the right table stays the build side, and the runtime filter is off so that the left rows without a match
-     reach the probe. -->
+     more than even the L3 of the m7i (105 MiB) and m8g (36 MiB) runners. The small right table has 2^18 keys: its hash
+     table takes more than the L2 cache (2 MiB on both runners) and fits in their L3, and its used flags, one byte per
+     cell, fit in L2. The swap is off so that the right table stays the build side, and the runtime filter is off so
+     that the left rows without a match reach the probe. -->
 <test>
     <settings>
         <query_plan_join_swap_table>0</query_plan_join_swap_table>
@@ -12,8 +13,10 @@
 
     <create_query>CREATE TABLE amac_right (k UInt64, t UInt32, v UInt64) ENGINE = Memory</create_query>
     <create_query>CREATE TABLE amac_left_wide (k UInt64, s String) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE amac_right_small (k UInt64, v UInt64) ENGINE = Memory</create_query>
 
     <fill_query>INSERT INTO amac_right SELECT intHash64(number), number % 7, number FROM numbers_mt(16777216)</fill_query>
+    <fill_query>INSERT INTO amac_right_small SELECT intHash64(number), number FROM numbers_mt(262144)</fill_query>
     <!-- `INNER ANY` gives a right row to one left row only, so each left row has a key of its own on the right: an odd
          multiplier maps distinct numbers to distinct keys modulo 2^24. -->
     <fill_query>INSERT INTO amac_left_wide SELECT intHash64(number * 2654435761 % 16777216), repeat('x', 600) FROM numbers_mt(4194304)</fill_query>
@@ -26,7 +29,13 @@
     <query>SELECT l.k, r.v FROM (SELECT intHash64(cityHash64(number) % 33554432) AS k, toUInt32(10) AS t FROM numbers_mt(100000000)) AS l INNER ASOF JOIN amac_right AS r ON l.k = r.k AND l.t >= r.t FORMAT Null</query>
     <!-- Each matching key sets the used flag of its right row, and the right rows that no left row used follow. -->
     <query>SELECT l.k, r.v FROM (SELECT intHash64(cityHash64(number) % 33554432) AS k FROM numbers_mt(100000000)) AS l RIGHT ALL JOIN amac_right AS r ON l.k = r.k FORMAT Null</query>
+    <!-- The left keys are drawn from 2^19 values, and the small right table has the first 2^18: half the left rows find
+         their key. `INNER ALL` sets no used flags. -->
+    <query>SELECT l.k, r.v FROM (SELECT intHash64(cityHash64(number) % 524288) AS k FROM numbers_mt(100000000)) AS l INNER ALL JOIN amac_right_small AS r ON l.k = r.k FORMAT Null</query>
+    <!-- The used flags fit in L2, so the ring sets the flag of a match without prefetching it first. -->
+    <query>SELECT l.k, r.v FROM (SELECT intHash64(cityHash64(number) % 524288) AS k FROM numbers_mt(100000000)) AS l RIGHT ALL JOIN amac_right_small AS r ON l.k = r.k FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS amac_right</drop_query>
     <drop_query>DROP TABLE IF EXISTS amac_left_wide</drop_query>
+    <drop_query>DROP TABLE IF EXISTS amac_right_small</drop_query>
 </test>

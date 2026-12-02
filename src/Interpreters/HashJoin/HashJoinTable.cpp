@@ -7,8 +7,6 @@
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/joinDispatch.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
-#include <base/getCPUDataCacheSize.h>
-#include <base/getL2CacheSize.h>
 
 #include <limits>
 #include <numeric>
@@ -169,9 +167,9 @@ void HashJoinTable::freezeForProbing()
         }
     };
     std::visit([&](auto & maps_) { maps_.visit(key_type, finish_fill); }, maps);
-    static const size_t min_bytes_for_amac_lookup = getL2CacheSize() + getCPUDataCacheSize(3);
+    /// The AMAC lookup replaces the prefetching of ordinary lookup, so it takes over at the same table size.
     if (buckets_in_one_mode)
-        amac_support = bufferBytes() > min_bytes_for_amac_lookup ? AmacSupport::LargeTable : AmacSupport::SmallTable;
+        amac_support = bufferBytes() > getMinBytesForPrefetchInJoin() ? AmacSupport::LargeTable : AmacSupport::SmallTable;
     else
         amac_support = AmacSupport::Unsupported;
 }

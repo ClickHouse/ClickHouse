@@ -15,7 +15,6 @@ set (SRCS
     demangle.cpp
     Decimal.cpp
     getAvailableMemoryAmount.cpp
-    getCPUDataCacheSize.cpp
     getFQDNOrHostName.cpp
     getL2CacheSize.cpp
     getMemoryAmount.cpp

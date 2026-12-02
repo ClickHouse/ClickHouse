@@ -47,6 +47,7 @@ struct FindKeysArgs
     size_t * key_offsets = nullptr;
     size_t max_output_rows = 0;
     /// The used flags by cell offset (`JoinUsedFlags::offsetFlags`), which `AmacLookup` with `prefetch_used_flags` prefetches.
+    /// Null when they need no prefetch.
     const UInt8 * used_flags = nullptr;
 
     [[nodiscard]] const JoinOnKeyColumns & keys() const
