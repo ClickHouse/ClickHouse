@@ -11,9 +11,12 @@
 
 #include <Common/MultiVersion.h>
 #include <Common/SharedMutex.h>
+#include <Common/ThreadPool_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
 
 #include <mutex>
+#include <span>
 
 namespace DB
 {
@@ -133,15 +136,27 @@ private:
     SpillableAdapter<GraceHashJoin> spillable{*this};
 
     void initBuckets();
-    /// Create empty join for in-memory processing.
-    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0);
+    /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
+    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
 
     /// Add a right-side block, splitting the active bucket on overflow.
-    void addBlockToJoinImpl(Block block, JoinBuildContext context);
+    void addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load = false);
 
-    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`.
-    /// `forced_only`: only a spill request of the memory scheduler (`spill`) asks for the split, not the threshold or the
-    /// size limits. Such a split is skipped if no leaf is left or the stop latched, so `spill` frees nothing.
+    /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
+    struct RightPart
+    {
+        /// Zero is the inherited prefix; direct files are numbered from one in write order.
+        size_t file_index = 0;
+        size_t position = 0;
+        size_t end = 0;
+        size_t num_blocks = 0;
+    };
+
+    /// Loads the current bucket's right file on `threads` threads, each reading its own parts. Returns the rows read.
+    size_t loadBucketInParallel(std::span<const RightPart> parts, size_t threads);
+
+    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
+    /// A scheduler-only split is skipped if no leaf is left or the stop latched, so `spill` frees nothing.
     void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context, bool forced_only);
     bool canForceRepartition() const;
 
@@ -212,6 +227,10 @@ private:
     /// `HashJoin::getTotalByteCount` of an empty unreserved join, measured once in the constructor.
     size_t empty_build_bytes = 0;
     mutable std::mutex hash_join_mutex;
+    /// Taken shared by the inserts of a bucket loaded on several threads, and
+    /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
+    SharedMutex load_mutex;
+    std::unique_ptr<ThreadPool> load_pool;
 
     /// `Block::bytes` of the right-side blocks inserted into `hash_join`. Guarded by `hash_join_mutex`.
     size_t resident_logical_bytes = 0;
