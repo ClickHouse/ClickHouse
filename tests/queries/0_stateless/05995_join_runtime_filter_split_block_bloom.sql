@@ -25,6 +25,16 @@ SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE
     ON fact.k = dim.k)
 WHERE explain LIKE '%BuildRuntimeFilterTransform%';
 
+-- The size shows the layout: a split block filter rounds 1000 bytes down to whole 32-byte blocks.
+SELECT '-- layout';
+SELECT replaceRegexpAll(replaceRegexpOne(explain, '^[│└├─ ]+', ''), ', set bits [^,)]+', '')
+FROM (EXPLAIN ANALYZE
+    SELECT count() FROM fact
+    INNER JOIN (SELECT number * 2 AS k FROM numbers(50) UNION ALL SELECT number * 2 + 100 AS k FROM numbers(50)) AS dim
+    ON fact.k = dim.k
+    SETTINGS join_runtime_bloom_filter_bytes = 1000, join_runtime_filter_size_from_hash_table_stats = 0)
+WHERE explain LIKE '%Runtime filter (%';
+
 SELECT '-- UInt64';
 SELECT count(), countIf(fact.k < 100), countIf(fact.k >= 100) FROM fact
 INNER JOIN (SELECT number * 2 AS k FROM numbers(50) UNION ALL SELECT number * 2 + 100 AS k FROM numbers(50)) AS dim

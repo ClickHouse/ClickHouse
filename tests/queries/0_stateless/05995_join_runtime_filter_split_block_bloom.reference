@@ -1,4 +1,6 @@
 BuildRuntimeFilterTransform × 2
+-- layout
+Runtime filter (bloom filter, size 992.00 B)
 -- UInt64
 100	50	50
 -- UInt32
