@@ -596,7 +596,7 @@ private:
             /// The first sample may share its timestamp with the last one written, which comes from another run.
             if (out != out_begin && run.begin->first == out[-1].first)
             {
-                out[-1].second = timeseriesMaxValueForDuplicateTimestamp(out[-1].second, run.begin->second);
+                out[-1].second = TimeSeriesDuplicateTimestampRule::floatSampleWinner(out[-1].second, run.begin->second);
                 ++run.begin;
             }
             out = std::copy(run.begin, stop, out);
@@ -686,7 +686,7 @@ private:
             }
             else
             {
-                *out++ = {lhs.begin->first, timeseriesMaxValueForDuplicateTimestamp(lhs.begin->second, rhs.begin->second)};
+                *out++ = {lhs.begin->first, TimeSeriesDuplicateTimestampRule::floatSampleWinner(lhs.begin->second, rhs.begin->second)};
                 ++lhs.begin;
                 ++rhs.begin;
             }
