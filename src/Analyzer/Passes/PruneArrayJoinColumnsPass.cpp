@@ -20,6 +20,8 @@
 
 #include <Interpreters/Context.h>
 
+#include <Storages/IStorage.h>
+
 namespace DB
 {
 
@@ -302,10 +304,15 @@ bool keepOnlyArraySizes(ColumnNode & column_node, const ContextPtr & context)
         array = arguments[1];
     }
 
-    /// only a table column has a sizes subcolumn
+    /// only a column of a table that reads the sizes subcolumn without the array
     const auto * table_column = array->as<ColumnNode>();
     auto source = table_column ? table_column->getColumnSourceOrNull() : nullptr;
-    if (!source || (!source->as<TableNode>() && !source->as<TableFunctionNode>()))
+    StoragePtr storage;
+    if (const auto * table_node = source ? source->as<TableNode>() : nullptr)
+        storage = table_node->getStorage();
+    else if (const auto * table_function_node = source ? source->as<TableFunctionNode>() : nullptr)
+        storage = table_function_node->getStorage();
+    if (!storage || !storage->supportsOptimizationToSubcolumns())
         return false;
 
     auto length = std::make_shared<FunctionNode>("length");

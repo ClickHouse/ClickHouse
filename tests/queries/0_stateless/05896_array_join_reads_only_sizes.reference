@@ -50,5 +50,8 @@ arr
 0
 0
 1
+-- a view does not read the sizes subcolumn: the ARRAY JOIN expression does not change
+4
+0
 -- more than 10^9 elements in a block
 2000050000

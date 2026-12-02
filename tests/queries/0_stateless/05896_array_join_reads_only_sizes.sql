@@ -83,6 +83,17 @@ SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM (SELECT id FROM t_si
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_sizes_off ARRAY JOIN arr) WHERE explain LIKE '%arrayWithConstant%';
 DROP TABLE t_sizes_off;
 
+SELECT '-- a view does not read the sizes subcolumn: the ARRAY JOIN expression does not change';
+DROP TABLE IF EXISTS t_sizes_base;
+DROP VIEW IF EXISTS v_sizes;
+CREATE TABLE t_sizes_base (id UInt64, arr Array(UInt64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sizes_base VALUES (1, [1, 2, 3]), (2, []), (3, [4]);
+CREATE VIEW v_sizes AS SELECT id, arr FROM t_sizes_base;
+SELECT count() FROM v_sizes ARRAY JOIN arr;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM v_sizes ARRAY JOIN arr) WHERE explain LIKE '%arrayWithConstant%';
+DROP VIEW v_sizes;
+DROP TABLE t_sizes_base;
+
 SELECT '-- more than 10^9 elements in a block';
 SELECT sum(length(arrayWithConstant(20000 + number % 2, ()))) FROM numbers(100000) SETTINGS max_block_size = 100000;
 SELECT sum(length(arrayWithConstant(20000 + number % 2, 1))) FROM numbers(100000) SETTINGS max_block_size = 100000; -- { serverError TOO_LARGE_ARRAY_SIZE }
