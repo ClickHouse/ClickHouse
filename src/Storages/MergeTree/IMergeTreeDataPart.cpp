@@ -204,8 +204,8 @@ void MergeTreePartMinMaxIndex::load(const IMergeTreeDataPart & part)
 void MergeTreePartMinMaxIndex::writeRange(const Range & range, const IDataType & type, WriteBuffer & out)
 {
     auto serialization = type.getDefaultSerialization();
-    serialization->serializeBinary(range.left, out, {});
-    serialization->serializeBinary(range.right, out, {});
+    serialization->serializeBinary(range.left, out, getDefaultFormatSettings());
+    serialization->serializeBinary(range.right, out, getDefaultFormatSettings());
 }
 
 Range MergeTreePartMinMaxIndex::readRange(const IDataType & type, ReadBuffer & in)
@@ -214,7 +214,7 @@ Range MergeTreePartMinMaxIndex::readRange(const IDataType & type, ReadBuffer & i
     auto read_bound = [&]
     {
         Field bound;
-        serialization->deserializeBinary(bound, in, {});
+        serialization->deserializeBinary(bound, in, getDefaultFormatSettings());
         normalizeBoolFields(bound);
         // NULL_LAST
         if (bound.isNull())
@@ -3097,7 +3097,17 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
 
     SerializationInfoByName infos({});
     if (auto serialization_file = readFileIfExists(SERIALIZATION_FILE_NAME))
-        infos = SerializationInfoByName::readJSON(loaded_columns, *serialization_file);
+    {
+        try
+        {
+            infos = SerializationInfoByName::readJSON(loaded_columns, *serialization_file);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("While reading {} of part {}", SERIALIZATION_FILE_NAME, name);
+            throw;
+        }
+    }
 
     if (auto index_types_file = readFileIfExists(SECONDARY_INDEX_COLUMN_TYPES_FILE_NAME))
         secondary_index_column_types = SecondaryIndexColumnTypes::readJSON(*index_types_file);
