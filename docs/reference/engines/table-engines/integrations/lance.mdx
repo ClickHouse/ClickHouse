@@ -76,7 +76,7 @@ Named arguments and named collection fields such as `region`, `no_sign_request`,
 
 ### Local engine arguments {#local-engine-arguments}
 
-`LanceLocal(path)` takes the path to an existing dataset directory, including its manifests and data files. Use an absolute path on the host running ClickHouse, readable by the server process or by `clickhouse-local`. With `SETTINGS disk = 'disk_name'`, the path is relative to the configured local disk. Every server reading the table must have access to the dataset.
+`LanceLocal(path)` takes the path to an existing dataset directory, including its manifests and data files. On a server, the dataset must be inside the directory set by [`user_files_path`](/reference/settings/server-settings/settings#user_files_path), otherwise ClickHouse returns `PATH_ACCESS_DENIED`; a relative path is resolved relative to `user_files_path`. The dataset files must be readable by the server process or by `clickhouse-local`. With `SETTINGS disk = 'disk_name'`, the path is relative to the configured local disk. Every server reading the table must have access to the dataset.
 
 ## Explicit schema {#explicit-schema}
 

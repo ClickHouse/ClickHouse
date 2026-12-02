@@ -54,7 +54,7 @@ The arguments for `lanceS3` follow the same S3 argument rules as other S3 data l
 
 ### Local arguments {#local-arguments}
 
-`lanceLocal` takes the path to an existing dataset directory, including its manifests and data files. Use an absolute path on the host running ClickHouse, readable by the server process or by `clickhouse-local`. With `SETTINGS disk = 'disk_name'`, the path is relative to a configured local disk. The files must be accessible to the process executing the query.
+`lanceLocal` takes the path to an existing dataset directory, including its manifests and data files. On a server, the dataset must be inside the directory set by [`user_files_path`](/reference/settings/server-settings/settings#user_files_path), otherwise ClickHouse returns `PATH_ACCESS_DENIED`; a relative path is resolved relative to `user_files_path`. The dataset files must be readable by the server process or by `clickhouse-local`. With `SETTINGS disk = 'disk_name'`, the path is relative to a configured local disk. The files must be accessible to the process executing the query.
 
 ## Cluster reads {#cluster-reads}
 
