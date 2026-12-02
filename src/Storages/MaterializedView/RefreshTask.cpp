@@ -229,11 +229,6 @@ public:
         return static_cast<UInt64>(std::min<Int64>(remaining, 1000));
     }
 
-    std::chrono::steady_clock::time_point getAdmissionDeadline() const
-    {
-        return admission_deadline;
-    }
-
     void checkGranted(const String & current_workload) const
     {
         std::lock_guard lock(slot_mutex);
@@ -791,10 +786,9 @@ void RefreshTask::pause()
         return;
     /// A query slot can be granted before the execution task starts. Cancel both queued
     /// admission and that dispatch window; neither has started refreshing the target yet.
-    if ((execution.query_slot
-            && (execution.state == ExecutionState::State::WaitingForResource
-                || execution.state == ExecutionState::State::Requested))
-        || execution.waiting_for_workload_admission.load(std::memory_order_relaxed))
+    if (execution.query_slot
+        && (execution.state == ExecutionState::State::WaitingForResource
+            || execution.state == ExecutionState::State::Requested))
         interruptExecution();
     scheduleRefresh(guard);
 }
@@ -1789,12 +1783,6 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
         if (query_slot)
             query_slot->checkGranted(refresh_context->getSettingsRef()[Setting::workload]);
 
-        const auto admission_deadline = query_slot
-            ? query_slot->getAdmissionDeadline()
-            : std::chrono::steady_clock::time_point::max();
-        const bool use_workload_resources =
-            view->getContext()->getServerSettings()[ServerSetting::use_query_slot_to_refresh_materialized_view];
-
         const bool incremental = isIncremental();
 
         /// For incremental refresh, resume the source stream from the last persisted cursor and attach a
@@ -1849,13 +1837,9 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 refresh_context->getSettingsRef()[Setting::log_queries_cut_to_length]);
             normalized_query_hash = normalizedQueryHash(query_for_logging, false);
 
-            {
-                execution.waiting_for_workload_admission.store(true, std::memory_order_relaxed);
-                SCOPE_EXIT({ execution.waiting_for_workload_admission.store(false, std::memory_order_relaxed); });
-                process_list_entry = refresh_context->getProcessList().insert(
-                    query_for_logging, normalized_query_hash, refresh_query.get(), refresh_context, Stopwatch{CLOCK_MONOTONIC}.getStart(), internal,
-                    std::move(query_slot), use_workload_resources, admission_deadline, &execution.interrupt_execution);
-            }
+            process_list_entry = refresh_context->getProcessList().insert(
+                query_for_logging, normalized_query_hash, refresh_query.get(), refresh_context, Stopwatch{CLOCK_MONOTONIC}.getStart(), internal,
+                std::move(query_slot));
 
             refresh_context->setProcessListElement(process_list_entry->getQueryStatus());
 

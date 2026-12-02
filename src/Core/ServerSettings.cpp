@@ -1364,7 +1364,7 @@ Defines behaviour on access to unknown WORKLOAD with query setting 'workload'.
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(Bool, use_query_slot_to_refresh_materialized_view, false, R"(
-When enabled, the workload set in the stored `SELECT` of a refreshable materialized view admits each refresh like any other query: the refresh waits for a query slot and a memory reservation before it starts. When disabled, refreshes skip admission, but the workload still schedules their CPU and I/O. Requires a server restart.
+When enabled, a refresh of a refreshable materialized view waits for a query slot of the workload set in its stored `SELECT` before it starts. When disabled, refreshes do not wait for a query slot. Requires a server restart.
 )", 0) \
     DECLARE(Bool, cpu_slot_preemption, true, R"(
 Defines how workload scheduling for CPU resources (MASTER THREAD and WORKER THREAD) is done.

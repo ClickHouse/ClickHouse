@@ -3592,7 +3592,7 @@ ENGINE = MergeTree ORDER BY tuple()
 AS SELECT * FROM source SETTINGS workload = 'refreshes';
 ```
 
-With the server setting `use_query_slot_to_refresh_materialized_view` enabled, the workload admits a refresh like any other query: the refresh waits for a query slot and a memory reservation before it starts. While it waits for a query slot, `system.view_refreshes` shows `WaitingForResource`. Stopping, pausing or dropping the view cancels the wait, and `workload_admission_timeout_ms` limits it. The setting is disabled by default. Refreshes then skip admission, but the workload still schedules their CPU and I/O.
+With the server setting `use_query_slot_to_refresh_materialized_view` enabled, a refresh waits for a query slot of its workload before it starts, and `system.view_refreshes` shows `WaitingForResource` while it waits. Stopping, pausing or dropping the view cancels the wait, and `workload_admission_timeout_ms` limits it. The setting is disabled by default, and then refreshes do not wait for a query slot. In both cases the workload schedules their CPU and I/O.
 
 ### Refresh Settings {#refresh-settings}
 

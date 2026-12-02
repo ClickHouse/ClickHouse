@@ -24,7 +24,6 @@
 #include <Common/OvercommitTracker.h>
 #include <base/defines.h>
 
-#include <chrono>
 #include <condition_variable>
 #include <list>
 #include <memory>
@@ -562,10 +561,9 @@ public:
       * If timeout is passed - throw an exception.
       * Don't count KILL QUERY queries or async insert flush queries
       */
-    /// A supplied query slot must already be granted; its lifetime is transferred to QueryStatus.
-    EntryPtr insert(const String & query_, UInt64 normalized_query_hash, const IAST * ast, ContextMutablePtr query_context, UInt64 watch_start_nanoseconds, bool is_internal, QuerySlotPtr query_slot = {}, bool use_workload_resources = false,
-        std::chrono::steady_clock::time_point workload_admission_deadline = std::chrono::steady_clock::time_point::max(),
-        const std::atomic_bool * workload_admission_cancelled = nullptr);
+    /// A passed `query_slot` is already granted: it is adopted, even for an internal query.
+    EntryPtr insert(const String & query_, UInt64 normalized_query_hash, const IAST * ast, ContextMutablePtr query_context, UInt64 watch_start_nanoseconds, bool is_internal,
+        QuerySlotPtr query_slot = {});
 
     /// Number of currently executing queries.
     /// WARNING: includes internal queries (e.g. those executed by dictionaries, RMVs, async inserts).
