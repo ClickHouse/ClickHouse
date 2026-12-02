@@ -54,7 +54,7 @@ std::string readInvalidateQueryImpl(Pull && pull)
     /// The default serialization of the declared type requires a column matching that type, so special
     /// representations (e.g. `Sparse` or automatic `LowCardinality` of a `MergeTree` column) are materialized.
     auto column = removeSpecialRepresentations(column_type.column->convertToFullColumnIfConst());
-    column_type.type->getDefaultSerialization()->serializeTextQuoted(*column, 0, out, FormatSettings());
+    column_type.type->getDefaultSerialization()->serializeTextQuoted(*column, 0, out, getDefaultFormatSettings());
 
     while (pull(block))
         if (block.rows() > 0)

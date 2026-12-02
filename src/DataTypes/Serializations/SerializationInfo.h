@@ -86,21 +86,24 @@ public:
 
     virtual void serialializeKindStackBinary(WriteBuffer & out) const;
 
-    /// Rejects a kind outside of `allowed_kinds` as invalid data.
-    virtual void deserializeFromKindsBinary(ReadBuffer & in, ISerialization::KindSet allowed_kinds);
+    /// Reads the kind stacks, then checks them with `checkKindStacks`.
+    void deserializeFromKindsBinary(ReadBuffer & in, ISerialization::KindSet allowed_kinds);
+
+    /// Only reads the kind stacks, without a check. Use `deserializeFromKindsBinary` to read and check.
+    virtual void readKindStacksBinary(ReadBuffer & in);
+
+    /// Checks the kind stack with `ISerialization::checkKindStack`. Subclasses also check the stacks of their elements.
+    virtual void checkKindStacks(ISerialization::KindSet allowed_kinds) const;
 
     virtual void writeJSON(WriteBuffer & out, const String * name) const;
     virtual void toJSON(Poco::JSON::Object & object) const;
+    /// Only parses the object and does not check the kind stacks. To read a stored info, use `SerializationInfoByName::readJSON`.
     virtual void fromJSON(const Poco::JSON::Object & object);
 
     /// Rejects a kind stack that is not legal for @type, e.g. the automatic `LowCardinality` kind for a column
     /// that is not `String` or `FixedString`. Must be called after reading a kind stack from untrusted data
     /// (the `Native` format, `serialization.json`), because the binary and JSON readers check only its shape.
     virtual void checkKindStackForType(const IDataType & type) const;
-
-    /// Rejects a kind stack (and, for a tuple, a kind stack of any element) that no writer can produce.
-    /// The binary reader checks the shape while reading, the JSON reader must call it explicitly.
-    virtual void checkKindStacks() const;
 
     void setKindStack(ISerialization::KindStack kind_stack_) { kind_stack = kind_stack_; }
     /// Forgets that any aggregated info contributed a `LowCardinality` kind (see `add`) and re-derives
@@ -116,11 +119,12 @@ public:
 
     static ISerialization::KindStack chooseKindStack(const Data & data, const SerializationInfoSettings & settings);
 
+    /// The kinds that MergeTree writes to the disk. Other kinds are only for data in memory and Native.
+    static constexpr ISerialization::KindSet persistent_kinds{
+        ISerialization::Kind::DEFAULT, ISerialization::Kind::SPARSE, ISerialization::Kind::LOW_CARDINALITY};
+
 protected:
     virtual void writeJSONFields(WriteBuffer & out, const String * name) const;
-
-    /// Rejects a kind stack that no writer can produce, or that selects a kind the reader does not accept.
-    void checkKindStack(ISerialization::KindSet allowed_kinds) const;
 
     const SerializationInfoSettings settings;
 
@@ -187,6 +191,7 @@ public:
     [[nodiscard]] bool isMissingColumn(const String & name) const;
     [[nodiscard]] const MissingColumnInfo * getMissingColumnInfo(const String & name) const;
 
+    /// Rejects a kind stack that is not valid for data on the disk (see `SerializationInfo::persistent_kinds`).
     static SerializationInfoByName readJSON(const NamesAndTypesList & columns, ReadBuffer & in);
 
     static SerializationInfoByName readJSONFromString(const NamesAndTypesList & columns, const std::string & str);

@@ -27,12 +27,12 @@ public:
         const Settings & new_settings) const override;
 
     void serialializeKindStackBinary(WriteBuffer & out) const override;
-    void deserializeFromKindsBinary(ReadBuffer & in, ISerialization::KindSet allowed_kinds) override;
+    void readKindStacksBinary(ReadBuffer & in) override;
+    void checkKindStacks(ISerialization::KindSet allowed_kinds) const override;
 
     void toJSON(Poco::JSON::Object & object) const override;
     void fromJSON(const Poco::JSON::Object & object) override;
     void checkKindStackForType(const IDataType & type) const override;
-    void checkKindStacks() const override;
 
     [[nodiscard]] const MutableSerializationInfoPtr & getElementInfo(size_t i) const { return elems[i]; }
     [[nodiscard]] ISerialization::KindStack getElementKindStack(size_t i) const { return elems[i]->getKindStack(); }
