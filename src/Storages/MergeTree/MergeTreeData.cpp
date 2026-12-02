@@ -15948,15 +15948,24 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
             "Lightweight updates are supported only for tables with materialized _block_offset column. "
             "Run 'MODIFY SETTING enable_block_offset_column = 1' command to enable it"));
 
-    /// A patch part finds the rows to update by the sorting key of the table, and the data parts that were written
-    /// before the sorting key was changed by ALTER are sorted by a previous sorting key.
+    /// A patch part finds the rows to update by the sorting key of the table, so the rows of every data part have to be
+    /// sorted by it. The data parts that were written before the keys were changed by ALTER have a previous sorting key.
+    /// It is fine if the rows sorted by that key are sorted by the current one as well: only the primary key was changed,
+    /// or the sorting key lost its last columns. An update cannot change a column of the keys of such a part,
+    /// see `getKeyColumns` in `MutationsInterpreter`.
     if (auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false); metadata_snapshot->hasPreviousSortingKeys())
     {
         for (UInt32 version : getSortingKeyVersionsOfParts())
-            if (version != metadata_snapshot->getSortingKeyVersion())
+        {
+            if (version == metadata_snapshot->getSortingKeyVersion())
+                continue;
+
+            const auto metadata_of_version = StorageInMemoryMetadata::getForSortingKeyVersion(metadata_snapshot, version);
+            if (!KeyDescription::isSortedBy(metadata_of_version->getSortingKey(), metadata_snapshot->getSortingKey()))
                 return std::unexpected(PreformattedMessage::create(
                     "Lightweight updates are not supported while the table has data parts sorted by a previous sorting key. "
                     "They are rewritten with the current sorting key by merges, run 'OPTIMIZE TABLE ... FINAL' to rewrite all of them"));
+        }
     }
 
     return {};

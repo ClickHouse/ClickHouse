@@ -1636,7 +1636,8 @@ Pipe ReadFromMergeTree::readByLayers(
 
     LOG_TRACE(log, "Spreading mark ranges among streams (reading by layers)");
 
-    /// Nothing asks to read in the order of the sorting key when some parts are not sorted by it, see `requestReadingInOrder`.
+    /// The layers are ranges of the primary key of the table, and nothing makes them when the primary index of some parts
+    /// is for another primary key, see `hasPartsWithPreviousSortingKey`.
     for (const auto & part : parts_with_ranges)
         if (part.data_part->getSortingKeyVersion() != storage_snapshot->metadata->getSortingKeyVersion())
             throw Exception(ErrorCodes::LOGICAL_ERROR,

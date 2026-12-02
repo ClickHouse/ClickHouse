@@ -1,0 +1,28 @@
+-- a TTL with GROUP BY is applied by a mutation to a part whose sorting key starts with the key of the GROUP BY
+1	30
+2	30
+1	30
+2	30
+t_modify_key_ttl_direct	2	0
+t_modify_key_ttl_pk	2	0
+1	30
+2	30
+-- lightweight updates work while the parts with a previous sorting key are sorted by the current one
+3	0
+1	1	1	10
+2	2	2	120
+3	3	3	30
+-- and they do not work while some parts are not sorted by the current sorting key
+3	2
+1	1	1	10
+2	2	2	120
+3	3	3	1030
+-- MODIFY PRIMARY KEY that repeats the primary key of the table does not start a new version of the keys
+t_modify_key_noop_1	PRIMARY KEY (a, b) ORDER BY (a, b, c)
+t_modify_key_noop_2	PRIMARY KEY (a, b) ORDER BY (a, b, c)
+t_modify_key_noop_3	PRIMARY KEY a ORDER BY (a, b, c) PREVIOUS ORDER BY (a, b)
+t_modify_key_noop_1	1	0
+t_modify_key_noop_2	2	0
+t_modify_key_noop_3	3	0
+1	10	100	0
+2	20	200	0

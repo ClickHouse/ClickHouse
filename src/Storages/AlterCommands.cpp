@@ -2044,12 +2044,13 @@ void AlterCommands::apply(
     /// `MODIFY ORDER BY` that leaves the existing data parts sorted and their primary index valid keeps the primary key
     /// as it was: if the primary key was not defined explicitly, the old `ORDER BY` expression becomes its definition,
     /// because the primary and the sorting key become independent after this ALTER.
-    /// Any other change of the keys keeps an undefined primary key undefined, i.e. equal to the new sorting key,
-    /// and starts a new version of the sorting key, see below.
-    const bool existing_parts_satisfy_new_keys = modifies_sorting_key && !modifies_primary_key
+    /// Any other change of the sorting key keeps an undefined primary key undefined, i.e. equal to the new sorting key.
+    /// With `MODIFY PRIMARY KEY`, the primary key is what the command tells.
+    const bool existing_parts_satisfy_new_sorting_key = (modifies_sorting_key || modifies_primary_key)
         && existingPartsSatisfyNewSortingKey(metadata, metadata_copy, key_context);
 
-    if (existing_parts_satisfy_new_keys && metadata.primary_key.definition_ast == nullptr && metadata.sorting_key.definition_ast != nullptr)
+    if (existing_parts_satisfy_new_sorting_key && modifies_sorting_key && !modifies_primary_key
+        && metadata.primary_key.definition_ast == nullptr && metadata.sorting_key.definition_ast != nullptr)
         metadata_copy.primary_key.definition_ast = metadata.sorting_key.definition_ast->clone();
 
     if (metadata_copy.primary_key.definition_ast != nullptr)
@@ -2066,9 +2067,12 @@ void AlterCommands::apply(
     /// The existing data parts are neither re-sorted nor get a new primary index by ALTER. If they do not satisfy
     /// the new keys, the old keys are remembered as a previous version of the sorting key: the existing parts
     /// have that version, and it tells how to read and how to merge them until a merge rewrites them with the new keys.
-    const bool keys_changed = (modifies_sorting_key || modifies_primary_key)
-        && !existing_parts_satisfy_new_keys
-        && (!keyColumnsAreEqual(metadata.sorting_key, metadata_copy.sorting_key) || !keyColumnsAreEqual(metadata.primary_key, metadata_copy.primary_key));
+    /// They satisfy the new keys if they are sorted by the new sorting key and the primary key has the same columns
+    /// as before, however it is written: `MODIFY PRIMARY KEY` that repeats the primary key of the table changes nothing for them.
+    const bool existing_parts_satisfy_new_keys = existing_parts_satisfy_new_sorting_key
+        && keyColumnsAreEqual(metadata.primary_key, metadata_copy.primary_key);
+
+    const bool keys_changed = (modifies_sorting_key || modifies_primary_key) && !existing_parts_satisfy_new_keys;
 
     if (keys_changed)
     {

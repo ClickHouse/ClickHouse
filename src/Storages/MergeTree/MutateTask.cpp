@@ -1999,6 +1999,19 @@ static ExecuteTTLType shouldExecuteTTL(const StorageMetadataPtr & metadata_snaps
     return has_ttl_expression ? ExecuteTTLType::RECALCULATE : ExecuteTTLType::NONE;
 }
 
+/// The rows of every group of a TTL with `GROUP BY` are next to each other in the data sorted by the sorting key
+/// of the metadata if the key of the `GROUP BY` is a prefix of that sorting key.
+static bool keysOfGroupByTTLsArePrefixesOfSortingKey(const StorageInMemoryMetadata & metadata)
+{
+    const auto & sorting_key_columns = metadata.getSortingKey().column_names;
+
+    return std::ranges::all_of(metadata.getGroupByTTLs(), [&](const TTLDescription & ttl)
+    {
+        const auto & keys = ttl.group_by_keys;
+        return keys.size() <= sorting_key_columns.size() && std::equal(keys.begin(), keys.end(), sorting_key_columns.begin());
+    });
+}
+
 static ColumnsStatistics getStatisticsToRecalculate(const StorageMetadataPtr & metadata_snapshot, const NameSet & materialized_stats)
 {
     ColumnsStatistics stats_to_recalc;
@@ -5796,13 +5809,16 @@ bool MutateTask::prepare()
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
 
-    /// A `GROUP BY` of a TTL is by a prefix of the primary key of the table. The rows of a part with a previous
-    /// sorting key are not sorted by it, so the rows of a group are not next to each other, and the mutation keeps
-    /// the order and the keys of the part, which the `SET` of the TTL could change. The TTL is only recalculated
-    /// for such a part: a merge applies it, after it has sorted the rows by the sorting key of the table.
+    /// A `GROUP BY` of a TTL is by a prefix of the primary key of the table, and the TTL needs the rows of a group
+    /// to be next to each other. The mutation keeps the order and the keys of the part (`ctx->metadata_snapshot` has
+    /// the keys of the part), so for a part with a previous sorting key it is so only if the key of the `GROUP BY`
+    /// is a prefix of that sorting key as well: for example, if only the primary key of the table was changed.
+    /// The TTL keeps the result sorted by the sorting key that it is given, which is the one of the part.
+    /// Otherwise the TTL is only recalculated for the part: a merge applies it, after it has sorted the rows
+    /// by the sorting key of the table.
     if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL
-        && ctx->metadata_snapshot->hasAnyGroupByTTL()
-        && ctx->source_part->getSortingKeyVersion() != ctx->metadata_snapshot->previous_sorting_keys.size())
+        && ctx->source_part->getSortingKeyVersion() != ctx->metadata_snapshot->previous_sorting_keys.size()
+        && !MutationHelpers::keysOfGroupByTTLsArePrefixesOfSortingKey(*ctx->metadata_snapshot))
         ctx->execute_ttl_type = ExecuteTTLType::RECALCULATE;
 
     if ((*ctx->data->getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge] && lightweight_delete_mode)
