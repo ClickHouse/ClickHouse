@@ -95,7 +95,7 @@ struct HashJoinBuildLayout
         return {true, streams, std::min<size_t>(std::bit_ceil(streams), NUM_HASH_TABLE_BUCKETS)};
     }
 
-    HashJoinBuildLayout withWideProbe() const
+    [[nodiscard]] HashJoinBuildLayout withWideProbe() const
     {
         HashJoinBuildLayout layout = *this;
         layout.widen_probe = true;
