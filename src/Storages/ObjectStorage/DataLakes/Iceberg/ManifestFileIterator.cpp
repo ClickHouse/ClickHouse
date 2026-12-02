@@ -564,7 +564,9 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
 
     /// `schema-id` and the snapshot that added the manifest name the schema it was written with: that of its ADDED entries,
     /// not of the EXISTING entries a manifest rewrite carries over from older snapshots.
-    const bool manifest_schema_covers_all_entries = schema_json_string.has_value();
+    bool manifest_schema_covers_all_entries = schema_json_string.has_value();
+    /// Asked once: a metadata version registered while the manifest is being read must not change what its entries are read with.
+    const auto legacy_only_schema_id = schema_json_string.has_value() ? std::nullopt : schema_processor.tryGetLegacyOnlySchemaId();
 
     Int32 manifest_schema_id = 0;
     if (header_schema_id.has_value() && tolerate_conflicting_manifest_schemas
@@ -578,8 +580,21 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
             manifest_schema_id = *header_schema_id;
         else if (auto snapshot_schema_id = schema_processor.tryGetSchemaIdForSnapshot(inherited_snapshot_id_))
             manifest_schema_id = *snapshot_schema_id;
-        else if (auto legacy_schema_id = schema_processor.tryGetLegacyOnlySchemaId())
-            manifest_schema_id = *legacy_schema_id;
+        else if (legacy_only_schema_id)
+            manifest_schema_id = *legacy_only_schema_id;
+        else if (schema_processor.legacyOnlySchemaNeedsNameMapping())
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Manifest file '{}' has no '{}' or '{}' in its Avro metadata and the table metadata has no '{}' for the snapshot {} "
+                "that added it. The legacy '{}' of the table metadata is not used for its data files, because '{}' names fields "
+                "differently from it: data files without field ids have to be read through the name mapping, which is not supported",
+                path_to_manifest_file_,
+                f_schema,
+                f_schema_id,
+                f_schema_id,
+                inherited_snapshot_id_,
+                f_schema,
+                f_name_mapping_default);
         else
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
@@ -626,6 +641,11 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
         schema_processor.addIcebergTableSchema(
             schema_object, IcebergSchemaProcessor::SchemaSource::ManifestFile, tolerate_conflicting_manifest_schemas);
     }
+
+    /// The table has no other schema than the legacy one, so the entries carried over from other snapshots,
+    /// which the metadata may not list anymore, have it as well.
+    if (legacy_only_schema_id && manifest_schema_id == *legacy_only_schema_id)
+        manifest_schema_covers_all_entries = true;
 
     /// Every entry of this manifest carries one partition value per spec field, including the
     /// fields skipped in buildPartitionKeyFromSpec, so this count is the arity its partition tuples must have.
@@ -794,8 +814,7 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
     }
 
     const auto schema_id_opt = schema_processor_ptr->tryGetSchemaIdForSnapshot(resolved_snapshot_id);
-    if (!schema_id_opt.has_value() && !manifest_schema_covers_all_entries && resolved_snapshot_id != inherited_snapshot_id
-        && !schema_processor_ptr->tryGetLegacyOnlySchemaId())
+    if (!schema_id_opt.has_value() && !manifest_schema_covers_all_entries && resolved_snapshot_id != inherited_snapshot_id)
         throw Exception(
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
             "Manifest file '{}' has no '{}' in its Avro metadata and the table metadata has no '{}' for the snapshot {} of its entry "

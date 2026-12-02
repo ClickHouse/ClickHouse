@@ -73,6 +73,28 @@ download	6
 20	10	14
 download	6
 [0]
+--- legacy, manifest without schema, files without field ids, no_mapping
+1	Alex	view	2020-01-01 08:00:00.000000
+3	Alan	click	2020-01-01 09:00:00.000000
+2	Lisa	download	2020-01-01 10:00:00.000000
+--- legacy, manifest without schema, files without field ids, mapping_of_schema
+1	Alex	view	2020-01-01 08:00:00.000000
+3	Alan	click	2020-01-01 09:00:00.000000
+2	Lisa	download	2020-01-01 10:00:00.000000
+--- legacy, manifest without schema, files without field ids, renamed_no_mapping
+\N	Alex	view	2020-01-01 08:00:00.000000
+\N	Alan	click	2020-01-01 09:00:00.000000
+\N	Lisa	download	2020-01-01 10:00:00.000000
+--- legacy, manifest without schema, files without field ids, renamed_mapping_of_old_name
+ICEBERG_SPECIFICATION_VIOLATION: data files without field ids have to be read through the name mapping, which is not supported
+--- legacy, manifest without schema, files without field ids, renamed_mapping_of_both_names
+ICEBERG_SPECIFICATION_VIOLATION: data files without field ids have to be read through the name mapping, which is not supported
+--- legacy, manifest without schema, files without field ids, nested_mapping_of_schema
+1	Alex	view	2020-01-01 08:00:00.000000	([],{})
+3	Alan	click	2020-01-01 09:00:00.000000	([],{})
+2	Lisa	download	2020-01-01 10:00:00.000000	([],{})
+--- legacy, manifest without schema, files without field ids, nested_mapping_of_other_name
+ICEBERG_SPECIFICATION_VIOLATION: data files without field ids have to be read through the name mapping, which is not supported
 --- snapshots, absent
 ok
 0	val0	0	2020-01-01	\N

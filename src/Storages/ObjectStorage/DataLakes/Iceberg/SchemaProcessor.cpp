@@ -968,6 +968,109 @@ void checkSchema(const Poco::JSON::Object & schema, bool is_table_schema)
             *violation);
 }
 
+/// What a name mapping has an entry for: a field of a struct, the element of a list, the key or the value of a map.
+struct NameMappingTarget
+{
+    Int32 id;
+    String name;
+    Poco::Dynamic::Var type;
+};
+
+/// nullopt for a type that is not a valid struct, list or map: this is called for a schema that may not be checked yet.
+std::optional<std::vector<NameMappingTarget>> tryGetNameMappingTargets(const Poco::JSON::Object::Ptr & type)
+{
+    std::vector<NameMappingTarget> targets;
+    const auto add_target = [&](const Poco::JSON::Object::Ptr & object, const char * id_key, const String & name, const char * type_key)
+    {
+        const auto id = tryGetInt32Value(object, id_key);
+        if (!id || !object->has(type_key))
+            return false;
+        targets.emplace_back(*id, name, object->get(type_key));
+        return true;
+    };
+
+    if (const auto fields = type->getArray(f_fields))
+    {
+        for (UInt32 i = 0; i < fields->size(); ++i)
+        {
+            const auto field = fields->getObject(i);
+            if (!field || !field->has(f_name) || !add_target(field, f_id, field->get(f_name).toString(), f_type))
+                return {};
+        }
+    }
+    else if (type->has(f_element_id))
+    {
+        if (!add_target(type, f_element_id, f_element, f_element))
+            return {};
+    }
+    else if (!add_target(type, f_key_id, f_key, f_key) || !add_target(type, f_value_id, f_value, f_value))
+    {
+        return {};
+    }
+    return targets;
+}
+
+/// Whether the entries of a name mapping give every field of the type the one name the schema gives it, and give the name
+/// of none of its fields to another field id. `entries` is nullptr if the mapping has no entries at this level.
+bool nameMappingNamesFieldsAsSchema(const Poco::JSON::Array::Ptr & entries, const Poco::JSON::Object::Ptr & type)
+{
+    checkStackSize();
+
+    const auto maybe_targets = tryGetNameMappingTargets(type);
+    if (!maybe_targets)
+        return false;
+    const auto & targets = *maybe_targets;
+    std::unordered_set<Int32> mapped_ids;
+    for (UInt32 i = 0; entries && i < entries->size(); ++i)
+    {
+        const auto entry = entries->getObject(i);
+        if (!entry)
+            return false;
+        const auto names = entry->getArray(f_names);
+        const auto field_id = tryGetInt32Value(entry, f_field_id);
+        const auto target = std::ranges::find_if(targets, [&](const auto & candidate) { return field_id && candidate.id == *field_id; });
+        if (target == targets.end())
+        {
+            /// A field that the schema does not have, such as a dropped one. A column with one of its names is not
+            /// the field that the schema has under this name.
+            for (UInt32 j = 0; names && j < names->size(); ++j)
+                if (std::ranges::any_of(targets, [&](const auto & candidate) { return candidate.name == names->get(j).toString(); }))
+                    return false;
+            continue;
+        }
+        if (!names || names->size() != 1 || names->get(0).toString() != target->name || !mapped_ids.insert(target->id).second)
+            return false;
+        if (target->type.type() == typeid(Poco::JSON::Object::Ptr)
+            && !nameMappingNamesFieldsAsSchema(entry->getArray(f_fields), target->type.extract<Poco::JSON::Object::Ptr>()))
+            return false;
+    }
+    /// By the mapping, a field without an entry is in no data file without field ids, whatever the names of its columns are.
+    return mapped_ids.size() == targets.size();
+}
+
+/// Whether matching the columns of a data file without field ids by the names of `schema` is what the table asks for:
+/// it has no `schema.name-mapping.default`, or the mapping names every field as `schema` does.
+bool nameMappingIsAbsentOrNamesFieldsAsSchema(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+{
+    const auto properties = metadata_object->getObject(f_properties);
+    if (!properties || !properties->has(f_name_mapping_default))
+        return true;
+
+    Poco::Dynamic::Var mapping;
+    try
+    {
+        mapping = Poco::JSON::Parser().parse(properties->get(f_name_mapping_default).toString());
+    }
+    catch (const Poco::Exception &)
+    {
+        /// The table is readable with a mapping that is not JSON as long as nothing depends on it, and this answer makes
+        /// the caller refuse what would depend on it.
+        return false;
+    }
+    return mapping.type() == typeid(Poco::JSON::Array::Ptr)
+        && nameMappingNamesFieldsAsSchema(mapping.extract<Poco::JSON::Array::Ptr>(), schema);
+}
+
 }
 
 namespace Iceberg
@@ -1680,6 +1783,12 @@ std::optional<Int32> IcebergSchemaProcessor::tryGetLegacyOnlySchemaId() const
     return legacy_only_schema_id;
 }
 
+bool IcebergSchemaProcessor::legacyOnlySchemaNeedsNameMapping() const
+{
+    SharedLockGuard lock(mutex);
+    return legacy_only_schema_needs_name_mapping;
+}
+
 void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & metadata_object)
 {
     if (metadata_object->has(f_schemas))
@@ -1693,13 +1802,18 @@ void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & me
         std::lock_guard lock(mutex);
         has_metadata_with_schemas = true;
         legacy_only_schema_id.reset();
+        legacy_only_schema_needs_name_mapping = false;
     }
-    else if (metadata_object->has(f_schema))
+    else if (const auto legacy_schema = metadata_object->getObject(f_schema))
     {
-        const Int32 legacy_schema_id = tryGetInt32Value(metadata_object->getObject(f_schema), f_schema_id).value_or(0);
+        const Int32 legacy_schema_id = tryGetInt32Value(legacy_schema, f_schema_id).value_or(0);
+        const bool names_are_of_schema = nameMappingIsAbsentOrNamesFieldsAsSchema(metadata_object, legacy_schema);
         std::lock_guard lock(mutex);
         if (!has_metadata_with_schemas)
-            legacy_only_schema_id = legacy_schema_id;
+        {
+            legacy_only_schema_id = names_are_of_schema ? std::optional(legacy_schema_id) : std::nullopt;
+            legacy_only_schema_needs_name_mapping = !names_are_of_schema;
+        }
     }
     if (metadata_object->has(f_snapshots))
     {

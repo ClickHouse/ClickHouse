@@ -95,7 +95,8 @@ done
 
 # The manifest has no `schema`, `schema-id` and `partition-spec` in its Avro header, as in the Hive + Iceberg 0.11 tables of Impala,
 # and the snapshot that added it is in the metadata without `schema-id`, or is not there at all, or its first entry is EXISTING
-# from a snapshot that is not in the metadata. The legacy `schema` is the only schema the table had, so its files are read with it.
+# from a snapshot that is not in the metadata. The table has no other schema than the legacy `schema`, so its files, which have
+# field ids, are read with it.
 for mode in snapshot_present snapshot_missing existing_entry; do
     echo "--- legacy, manifest without schema, $mode"
     rm -rf "$TMP_DIR/no_schema"
@@ -160,6 +161,52 @@ if sys.argv[2] == 'snapshot_missing':
         CREATE TABLE t_no_schema ENGINE = IcebergLocal('$TMP_DIR/no_schema');
         SELECT groupUniqArray(schema_id) FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't_no_schema';
     "
+done
+
+# The same manifest without `schema` over data files without field ids (`data_iceberg/legacy_v1_orc`), which are matched by name.
+# The legacy `schema` may have been changed since a file was written, and such a manifest does not tell the schema of its files.
+# `schema.name-mapping.default` tells whether the names of the schema are the names in the files: they are read with the legacy
+# `schema` while the mapping is absent (the Iceberg library then matches the ORC columns by the names of the schema as well) or
+# names every field, including the nested ones, as the schema does. With another name in the mapping, as after the rename of `id`,
+# whether or not the mapping has the new name, the files have to be read through the mapping, which is not supported
+# (https://github.com/ClickHouse/ClickHouse/issues/130019): the table is refused instead of returning NULL for the column.
+for mode in no_mapping mapping_of_schema renamed_no_mapping renamed_mapping_of_old_name renamed_mapping_of_both_names \
+    nested_mapping_of_schema nested_mapping_of_other_name; do
+    echo "--- legacy, manifest without schema, files without field ids, $mode"
+    rm -rf "$TMP_DIR/no_ids"
+    cp -r "$CUR_DIR/data_iceberg/legacy_v1_orc" "$TMP_DIR/no_ids"
+    python3 -c "
+import glob, json, sys
+
+for path in glob.glob(sys.argv[1] + '/metadata/*-m0.avro'):
+    data = open(path, 'rb').read()
+    open(path, 'wb').write(data.replace(b'\x0cschema', b'\x0cschemX', 1).replace(b'\x1cpartition-spec', b'\x1cpartition-speX', 1))
+
+mode = sys.argv[2]
+path = sys.argv[1] + '/metadata/v1.metadata.json'
+metadata = json.load(open(path))
+fields = metadata['schema']['fields']
+mapping = [{'field-id': field['id'], 'names': [field['name']]} for field in fields]
+if mode.startswith('renamed'):
+    fields[0]['name'] = 'row_id'
+    if mode == 'renamed_mapping_of_both_names':
+        mapping[0]['names'].append('row_id')
+if mode.startswith('nested'):
+    # A struct with a list and a map, which the data files do not have.
+    fields.append({'id': 5, 'name': 'extra', 'required': False, 'type': {'type': 'struct', 'fields': [
+        {'id': 6, 'name': 'tags', 'required': False, 'type': {'type': 'list', 'element-id': 8, 'element': 'string', 'element-required': False}},
+        {'id': 7, 'name': 'counters', 'required': False, 'type': {'type': 'map', 'key-id': 9, 'key': 'string', 'value-id': 10, 'value': 'long', 'value-required': False}}]}})
+    metadata['last-column-id'] = 10
+    mapping.append({'field-id': 5, 'names': ['extra'], 'fields': [
+        {'field-id': 6, 'names': ['tags'], 'fields': [{'field-id': 8, 'names': ['element']}]},
+        {'field-id': 7, 'names': ['counters' if mode == 'nested_mapping_of_schema' else 'counts'], 'fields': [
+            {'field-id': 9, 'names': ['key']}, {'field-id': 10, 'names': ['value']}]}]})
+if 'no_mapping' not in mode:
+    metadata['properties']['schema.name-mapping.default'] = json.dumps(mapping)
+json.dump(metadata, open(path, 'w'))
+" "$TMP_DIR/no_ids" "$mode"
+    local_query "SELECT * FROM icebergLocal('$TMP_DIR/no_ids') ORDER BY event_time, user LIMIT 3" 2>&1 \
+        | sed -E 's/^Code: [0-9]+\..* (data files without field ids have to be read through the name mapping, which is not supported).*\(([A-Z_]+)\).*$/\2: \1/'
 done
 
 # Format version 2 snapshots whose `schema-id` is absent or null: the data files keep the schema of their manifest, and time travel
