@@ -1114,7 +1114,8 @@ InsertDependenciesBuilder::InsertDependenciesBuilder(
     const auto & settings = init_context->getSettingsRef();
 
     const ASTInsertQuery * as_insert_query = init_query->as<ASTInsertQuery>();
-    insert_null_as_default = as_insert_query && as_insert_query->select && settings[Setting::insert_null_as_default];
+    insert_null_as_default = as_insert_query && (as_insert_query->select || as_insert_query->async_insert_from_select)
+        && settings[Setting::insert_null_as_default];
 
     deduplicate_blocks = isDeduplicationEnabledForInsert(async_insert, settings);
     LOG_DEBUG(logger, "deduplicate_blocks : {}", deduplicate_blocks);

@@ -42,6 +42,8 @@ public:
     mutable ReadBufferPtr tail = nullptr;
 
     bool async_insert_flush = false;
+    /// Queued by an async `INSERT ... SELECT` whose SELECT was dropped: the flush keeps its `insert_null_as_default` semantics.
+    bool async_insert_from_select = false;
 
     String getDatabase() const;
     String getTable() const;
