@@ -65,8 +65,7 @@ protected:
         const String & endpoint,
         Poco::JSON::Object::Ptr request_body,
         const String & method,
-        bool ignore_result,
-        bool allow_retries) const override;
+        bool ignore_result) const override;
 
 private:
     const String region;

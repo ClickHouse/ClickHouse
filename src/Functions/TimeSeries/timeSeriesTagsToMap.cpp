@@ -1,5 +1,6 @@
 #include <Functions/FunctionFactory.h>
 
+#include <Columns/ColumnMap.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/IFunction.h>
@@ -61,7 +62,7 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /* result_type */, size_t /* input_rows_count */) const override
     {
         auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagNamesAndValuesFromArguments(name, arguments, 0);
-        return TimeSeriesTagsFunctionHelpers::makeColumnForTagNamesAndValues(tags_vector);
+        return ColumnMap::create(TimeSeriesTagsFunctionHelpers::makeColumnForTagNamesAndValues(tags_vector));
     }
 };
 
