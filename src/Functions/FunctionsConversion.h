@@ -1495,8 +1495,18 @@ struct ConvertThroughParsing
     {
         /// In case of FixedString, skip zero padding at the end.
         if constexpr (std::is_same_v<FromDataType, DataTypeFixedString>)
-            while (!in.eof() && *in.position() == 0)
-                ++in.position();
+        {
+            while (!in.eof())
+            {
+                char * pos = in.position();
+                char * end = in.buffer().end();
+                while (pos < end && *pos == 0)
+                    ++pos;
+                in.position() = pos;
+                if (pos != end)
+                    break;
+            }
+        }
 
         if (in.eof())
             return true;
@@ -1649,6 +1659,31 @@ struct ConvertThroughParsing
                 /// including the zero padding of a `FixedString`. Every other parser stops at the padding,
                 /// and `isAllRead` skips it.
                 trimRight(text, '\0');
+            }
+            if constexpr (IsDataTypeNumber<ToDataType> && is_integer<typename ToDataType::FieldType>)
+            {
+                std::string_view digits = text;
+                if constexpr (std::is_same_v<FromDataType, DataTypeFixedString>)
+                    trimRight(digits, '\0');
+                /// The generic path below reads a `FixedString` of only zero bytes as 0.
+                if (std::is_same_v<FromDataType, DataTypeString> || !digits.empty())
+                {
+                    /// Same verdict and value as the generic path, which a rejected row reaches only in `Throw` mode.
+                    constexpr auto check_overflow
+                        = (exception_mode != ConvertFromStringExceptionMode::Throw || std::is_same_v<Additions, AccurateConvertStrategyAdditions>)
+                        ? ReadIntTextCheckOverflow::CHECK_OVERFLOW
+                        : ReadIntTextCheckOverflow::DO_NOT_CHECK_OVERFLOW;
+                    const bool parsed = tryParseIntInBase<10, check_overflow>(vec_to[i], digits);
+                    if (parsed || exception_mode != ConvertFromStringExceptionMode::Throw)
+                    {
+                        if (!parsed)
+                            vec_to[i] = static_cast<typename ToDataType::FieldType>(0);
+                        if constexpr (exception_mode == ConvertFromStringExceptionMode::Null)
+                            (*vec_null_map_to)[i] = !parsed;
+                        current_offset = next_offset;
+                        continue;
+                    }
+                }
             }
             if constexpr (std::is_same_v<FromDataType, DataTypeString> && is_floating_point<typename ToDataType::FieldType>)
             {
@@ -6136,7 +6171,8 @@ public:
             , const DataTypes & argument_types_
             , const DataTypePtr & return_type_
             , std::optional<CastDiagnostic> diagnostic_
-            , CastType cast_type_)
+            , CastType cast_type_
+            , bool nulls_from_source_only_)
         : settings(settings_)
         , cast_name(cast_name_)
         , monotonicity_for_range(std::move(monotonicity_for_range_))
@@ -6144,6 +6180,7 @@ public:
         , return_type(return_type_)
         , diagnostic(std::move(diagnostic_))
         , cast_type(cast_type_)
+        , nulls_from_source_only(nulls_from_source_only_)
     {
     }
 
@@ -6154,7 +6191,11 @@ public:
 
     String getName() const override { return cast_name; }
 
-    void updateHash(SipHash & hash) const override { settings.updateHash(hash); }
+    void updateHash(SipHash & hash) const override
+    {
+        settings.updateHash(hash);
+        hash.update(nulls_from_source_only);
+    }
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
@@ -6186,6 +6227,7 @@ private:
 
     std::optional<CastDiagnostic> diagnostic;
     CastType cast_type;
+    bool nulls_from_source_only;
 
     static WrapperType createFunctionAdaptor(FunctionPtr function, const DataTypePtr & from_type)
     {
@@ -6347,10 +6389,20 @@ private:
     /// of the conversions of its elements and takes the NULLs out into its own null map (see
     /// `createTupleWrapper`). The elements of an array or a map could not keep such NULLs, so their
     /// conversions are not asked and convert strictly.
-    WrapperType prepareUnpackDictionaries(const DataTypePtr & from_type, const DataTypePtr & to_type, bool report_failures_as_null = false) const;
+    /// With `result_nulls_from_source_only`, a Nullable `to_type` holds only the NULLs of `from_type`: any
+    /// other value converts as for the non-Nullable type. Only the outermost conversion is asked this.
+    WrapperType prepareUnpackDictionaries(
+        const DataTypePtr & from_type,
+        const DataTypePtr & to_type,
+        bool report_failures_as_null = false,
+        bool result_nulls_from_source_only = false) const;
 
     WrapperType prepareRemoveNullable(
-        const DataTypePtr & from_type, const DataTypePtr & to_type, bool skip_not_null_check, bool report_failures_as_null) const;
+        const DataTypePtr & from_type,
+        const DataTypePtr & to_type,
+        bool skip_not_null_check,
+        bool report_failures_as_null,
+        bool result_nulls_from_source_only) const;
 
     /// `from_type` and `to_type` have their outer `Nullable` wrappers removed.
     /// `requested_result_is_nullable` includes declared nullable targets and intermediate
@@ -6373,6 +6425,7 @@ FunctionBasePtr createFunctionBaseCast(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & return_type,
     std::optional<CastDiagnostic> diagnostic,
-    CastType cast_type);
+    CastType cast_type,
+    bool nulls_from_source_only);
 
 }
