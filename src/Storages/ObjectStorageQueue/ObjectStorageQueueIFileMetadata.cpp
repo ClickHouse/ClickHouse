@@ -23,6 +23,7 @@ namespace ProfileEvents
     extern const Event ObjectStorageQueueTrySetProcessingSucceeded;
     extern const Event ObjectStorageQueueTrySetProcessingFailed;
     extern const Event ObjectStorageQueueExclusiveModeProcessingErrors;
+    extern const Event ObjectStorageQueueProcessingNodeLostOwnership;
 };
 
 namespace DB
@@ -245,7 +246,7 @@ ObjectStorageQueueIFileMetadata::~ObjectStorageQueueIFileMetadata()
                 }
                 else
                 {
-                    chassert(checkProcessingOwnership(zk_client) || !isLockOwnerAlive(zk_client));
+                    chassert(checkProcessingOwnership(zk_client) || !lock_owner.existsInKeeper(zk_client));
                 }
                 code = zk_client->tryMulti(requests, responses);
             });
@@ -260,9 +261,10 @@ ObjectStorageQueueIFileMetadata::~ObjectStorageQueueIFileMetadata()
                 return;
             }
 
-            if (isLockOwnerDead(code, requests, responses))
+            if (lock_owner.isCheckFailed(requests, responses))
             {
-                LOG_TEST(
+                ProfileEvents::increment(ProfileEvents::ObjectStorageQueueProcessingNodeLostOwnership);
+                LOG_WARNING(
                     log, "Will not remove processing node {}: its lock owner {} was considered dead, "
                     "the node is released by cleanup", processing_node_path, lock_owner.id);
                 return;
@@ -317,8 +319,9 @@ std::string ObjectStorageQueueIFileMetadata::getProcessorInfo(const std::string 
     /// Add information which will be useful for debugging just in case.
     Poco::JSON::Object json;
     json.set("hostname", DNSResolver::instance().getHostName());
+    /// Random id of this one lock, to check that the node was created by us.
     json.set("processor_id", processor_id);
-    /// Cleanup releases the lock when this owner is dead.
+    /// Id of the server process, the same in all its locks. Cleanup releases the lock when this owner is dead.
     if (!lock_owner_id.empty())
         json.set("owner_id", lock_owner_id);
 
@@ -350,17 +353,35 @@ bool ObjectStorageQueueIFileMetadata::checkProcessingOwnership(std::shared_ptr<Z
     return data == processor_info;
 }
 
-void ObjectStorageQueueIFileMetadata::addProcessingNodeRemovalRequest(Coordination::Requests & requests) const
+void ObjectStorageQueueLockOwner::addCheckRequest(Coordination::Requests & requests) const
 {
-    if (!lock_owner.path.empty())
-        requests.push_back(zkutil::makeCheckRequest(lock_owner.path, -1));
-    requests.push_back(zkutil::makeRemoveRequest(processing_node_path, -1));
+    if (!path.empty())
+        requests.push_back(zkutil::makeCheckRequest(path, -1));
 }
 
-void ObjectStorageQueueIFileMetadata::addLockOwnerCheckRequest(Coordination::Requests & requests) const
+bool ObjectStorageQueueLockOwner::isCheckFailed(const Coordination::Requests & requests, const Coordination::Responses & responses) const
 {
-    if (!lock_owner.path.empty())
-        requests.push_back(zkutil::makeCheckRequest(lock_owner.path, -1));
+    if (path.empty())
+        return false;
+
+    /// Only the request which failed has its own error in the response.
+    for (size_t i = 0; i < std::min(requests.size(), responses.size()); ++i)
+    {
+        if (responses[i]->error == Coordination::Error::ZNONODE && requests[i]->getPath() == path)
+            return true;
+    }
+    return false;
+}
+
+bool ObjectStorageQueueLockOwner::existsInKeeper(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client) const
+{
+    return path.empty() || zk_client->exists(path);
+}
+
+void ObjectStorageQueueIFileMetadata::addProcessingNodeRemovalRequest(Coordination::Requests & requests) const
+{
+    lock_owner.addCheckRequest(requests);
+    requests.push_back(zkutil::makeRemoveRequest(processing_node_path, -1));
 }
 
 void ObjectStorageQueueIFileMetadata::throwLockOwnerIsDead() const
@@ -371,21 +392,6 @@ void ObjectStorageQueueIFileMetadata::throwLockOwnerIsDead() const
         ErrorCodes::ABORTED,
         "Cannot set file {} as processing: lock owner {} was considered dead",
         path, lock_owner.id);
-}
-
-bool ObjectStorageQueueIFileMetadata::isLockOwnerDead(
-    Coordination::Error code,
-    const Coordination::Requests & requests,
-    const Coordination::Responses & responses) const
-{
-    if (lock_owner.path.empty() || code != Coordination::Error::ZNONODE || responses.empty())
-        return false;
-    return requests[zkutil::getFailedOpIndex(code, responses)]->getPath() == lock_owner.path;
-}
-
-bool ObjectStorageQueueIFileMetadata::isLockOwnerAlive(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client) const
-{
-    return lock_owner.path.empty() || zk_client->exists(lock_owner.path);
 }
 
 bool ObjectStorageQueueIFileMetadata::hasNonProcessableState() const
@@ -535,7 +541,7 @@ void ObjectStorageQueueIFileMetadata::resetProcessing()
         }
         else
         {
-            chassert(checkProcessingOwnership(zk_client) || !isLockOwnerAlive(zk_client));
+            chassert(checkProcessingOwnership(zk_client) || !lock_owner.existsInKeeper(zk_client));
         }
         code = zk_client->tryMulti(requests, responses);
     });
@@ -550,9 +556,10 @@ void ObjectStorageQueueIFileMetadata::resetProcessing()
         return;
     }
 
-    if (isLockOwnerDead(code, requests, responses))
+    if (lock_owner.isCheckFailed(requests, responses))
     {
-        LOG_TEST(
+        ProfileEvents::increment(ProfileEvents::ObjectStorageQueueProcessingNodeLostOwnership);
+        LOG_WARNING(
             log, "Will not remove processing node {}: its lock owner {} was considered dead, "
             "the node is released by cleanup", processing_node_path, lock_owner.id);
         return;

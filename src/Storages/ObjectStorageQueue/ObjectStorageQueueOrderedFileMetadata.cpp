@@ -215,7 +215,7 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolder::BucketHolder(
     const Bucket & bucket_,
     const std::string & bucket_lock_path_,
     const std::string & processor_info_,
-    const std::string & lock_owner_path_,
+    const ObjectStorageQueueLockOwner & lock_owner_,
     const std::atomic<size_t> & persistent_processing_node_ttl_seconds_,
     LoggerPtr log_,
     const std::string & zookeeper_name_)
@@ -224,7 +224,7 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolder::BucketHolder(
         .bucket_lock_path = bucket_lock_path_,
         .processor_info = processor_info_,
         .zookeeper_name = zookeeper_name_ }))
-    , lock_owner_path(lock_owner_path_)
+    , lock_owner(lock_owner_)
     , persistent_processing_node_ttl_seconds(persistent_processing_node_ttl_seconds_)
     , log(log_)
 {
@@ -258,11 +258,6 @@ std::optional<std::string> ObjectStorageQueueOrderedFileMetadata::BucketHolder::
     return std::nullopt;
 }
 
-bool ObjectStorageQueueOrderedFileMetadata::BucketHolder::isLockOwnerAlive(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client) const
-{
-    return lock_owner_path.empty() || zk_client->exists(lock_owner_path);
-}
-
 void ObjectStorageQueueOrderedFileMetadata::BucketHolder::refresh()
 {
     /// Released holders are removed from the iterator's bucket_holders,
@@ -284,7 +279,7 @@ void ObjectStorageQueueOrderedFileMetadata::BucketHolder::refresh()
         if (!zk_client->tryGet(bucket_info->bucket_lock_path, data, &stat) || data != bucket_info->processor_info)
         {
             ownership_lost = true;
-            lock_owner_is_dead = !isLockOwnerAlive(zk_client);
+            lock_owner_is_dead = !lock_owner.existsInKeeper(zk_client);
             if (!data.empty())
                 current_owner = data;
             return;
@@ -294,8 +289,7 @@ void ObjectStorageQueueOrderedFileMetadata::BucketHolder::refresh()
         /// Version check protects from updating a lock re-created by another server. The owner
         /// check is needed as well: a re-created lock starts from version zero again.
         Coordination::Requests requests;
-        if (!lock_owner_path.empty())
-            requests.push_back(zkutil::makeCheckRequest(lock_owner_path, -1));
+        lock_owner.addCheckRequest(requests);
         requests.push_back(zkutil::makeSetRequest(bucket_info->bucket_lock_path, data, stat.version));
         Coordination::Responses responses;
         auto code = zk_client->tryMulti(requests, responses);
@@ -307,7 +301,7 @@ void ObjectStorageQueueOrderedFileMetadata::BucketHolder::refresh()
         if (code == Coordination::Error::ZBADVERSION || code == Coordination::Error::ZNONODE)
         {
             ownership_lost = true;
-            lock_owner_is_dead = !isLockOwnerAlive(zk_client);
+            lock_owner_is_dead = !lock_owner.existsInKeeper(zk_client);
         }
         else
             throw zkutil::KeeperException::fromPath(code, bucket_info->bucket_lock_path);
@@ -364,17 +358,15 @@ void ObjectStorageQueueOrderedFileMetadata::BucketHolder::release()
         /// so such an owner must not touch them.
         auto try_remove_lock = [&]
         {
-            if (lock_owner_path.empty())
+            if (lock_owner.path.empty())
                 return zk_client->tryRemove(bucket_info->bucket_lock_path, bucket_lock_version);
 
             Coordination::Requests requests;
-            requests.push_back(zkutil::makeCheckRequest(lock_owner_path, -1));
+            lock_owner.addCheckRequest(requests);
             requests.push_back(zkutil::makeRemoveRequest(bucket_info->bucket_lock_path, bucket_lock_version));
             Coordination::Responses responses;
             const auto multi_code = zk_client->tryMulti(requests, responses);
-            lock_owner_is_dead = multi_code == Coordination::Error::ZNONODE
-                && !responses.empty()
-                && responses.front()->error == Coordination::Error::ZNONODE;
+            lock_owner_is_dead = lock_owner.isCheckFailed(requests, responses);
             return multi_code;
         };
 
@@ -399,7 +391,7 @@ void ObjectStorageQueueOrderedFileMetadata::BucketHolder::release()
         }
         /// The version check below protects from removing a lock re-created by
         /// another server; on the first attempt also assert ownership in debug builds.
-        chassert(zk_retry.isRetry() || checkBucketOwnership(zk_client) || !isLockOwnerAlive(zk_client));
+        chassert(zk_retry.isRetry() || checkBucketOwnership(zk_client) || !lock_owner.existsInKeeper(zk_client));
         code = try_remove_lock();
         if (code == Coordination::Error::ZBADVERSION)
         {
@@ -768,6 +760,7 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolderPtr ObjectStorageQueueOrdered
             }
         }
 
+        /// The path is empty only if lock owners are disabled (`lock_owner_timeout_seconds` is zero).
         if (bucket_lock_owner.path.empty())
         {
             code = zk_client->tryCreate(bucket_lock_path, processor_info, zkutil::CreateMode::Persistent);
@@ -776,13 +769,11 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolderPtr ObjectStorageQueueOrdered
 
         /// An owner which was considered dead must not take new locks.
         Coordination::Requests requests;
-        requests.push_back(zkutil::makeCheckRequest(bucket_lock_owner.path, -1));
+        bucket_lock_owner.addCheckRequest(requests);
         requests.push_back(zkutil::makeCreateRequest(bucket_lock_path, processor_info, zkutil::CreateMode::Persistent));
         Coordination::Responses responses;
         code = zk_client->tryMulti(requests, responses);
-        lock_owner_is_dead = code == Coordination::Error::ZNONODE
-            && !responses.empty()
-            && responses.front()->error == Coordination::Error::ZNONODE;
+        lock_owner_is_dead = bucket_lock_owner.isCheckFailed(requests, responses);
     });
 
     /// Not a bug, see the comment in `BucketHolder::refresh`.
@@ -800,7 +791,7 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolderPtr ObjectStorageQueueOrdered
             bucket,
             bucket_lock_path,
             processor_info,
-            bucket_lock_owner.path,
+            bucket_lock_owner,
             persistent_processing_node_ttl_seconds_,
             log_,
             zookeeper_name_);
@@ -863,7 +854,7 @@ std::pair<bool, ObjectStorageQueueIFileMetadata::FileStatus::State> ObjectStorag
             zkutil::addCheckNotExistsRequest(requests, *zk_client, processed_bucket_path);
         const auto check_max_processed_path_end = requests.size();
 
-        addLockOwnerCheckRequest(requests);
+        lock_owner.addCheckRequest(requests);
 
         Coordination::Responses responses;
         zk_retry.resetFailures();
@@ -899,7 +890,7 @@ std::pair<bool, ObjectStorageQueueIFileMetadata::FileStatus::State> ObjectStorag
         failed_path = requests[failed_idx]->getPath();
         LOG_DEBUG(log, "Code: {}, failed idx: {}, failed path: {}", code, failed_idx, failed_path);
 
-        if (isLockOwnerDead(code, requests, responses))
+        if (lock_owner.isCheckFailed(requests, responses))
             throwLockOwnerIsDead();
 
         if (has_request_failed(failed_path_doesnt_exist_idx))

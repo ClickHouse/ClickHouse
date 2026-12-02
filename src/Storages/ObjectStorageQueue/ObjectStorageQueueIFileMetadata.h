@@ -23,6 +23,14 @@ struct ObjectStorageQueueLockOwner
     std::string path;
     /// See `ObjectStorageQueueMetadata::getLockOwnerGeneration`.
     size_t generation = 0;
+
+    /// Add a check that the owner node exists: an owner which was considered dead
+    /// must not take, refresh or remove a lock. Does nothing if lock owners are not used.
+    void addCheckRequest(Coordination::Requests & requests) const;
+    /// Whether a multi request failed on the check from `addCheckRequest`. Does not ask keeper.
+    [[nodiscard]] bool isCheckFailed(const Coordination::Requests & requests, const Coordination::Responses & responses) const;
+    /// Ask keeper if the owner node exists. True if lock owners are not used.
+    [[nodiscard]] bool existsInKeeper(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client) const;
 };
 
 /// A base class to work with single file metadata in keeper.
@@ -297,16 +305,7 @@ protected:
     /// only together with a check that the owner still exists: cleanup releases the locks
     /// of an owner which was considered dead, so such an owner must not touch them.
     void addProcessingNodeRemovalRequest(Coordination::Requests & requests) const;
-    /// Add a check that the lock owner still exists, for a request which creates the
-    /// processing node: an owner which was considered dead must not take new locks.
-    void addLockOwnerCheckRequest(Coordination::Requests & requests) const;
     [[noreturn]] void throwLockOwnerIsDead() const;
-    /// Whether the multi request failed because the lock owner was considered dead.
-    [[nodiscard]] bool isLockOwnerDead(
-        Coordination::Error code,
-        const Coordination::Requests & requests,
-        const Coordination::Responses & responses) const;
-    [[nodiscard]] bool isLockOwnerAlive(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client) const;
 
     static NodeMetadata createNodeMetadata(const std::string & path, const std::string & exception = {}, size_t retries = 0);
 

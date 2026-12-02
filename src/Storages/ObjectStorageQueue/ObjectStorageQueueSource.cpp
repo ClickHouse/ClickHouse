@@ -327,8 +327,8 @@ ObjectStorageQueueSource::FileIterator::next()
                 }
 
                 /// One check for the whole batch: an owner which was considered dead must not take new locks.
-                if (num_successful_objects && !lock_owner.path.empty())
-                    requests.push_back(zkutil::makeCheckRequest(lock_owner.path, -1));
+                if (num_successful_objects)
+                    lock_owner.addCheckRequest(requests);
 
                 Coordination::Responses responses;
                 Coordination::Error code = {};
@@ -846,7 +846,7 @@ ObjectStorageQueueSource::FileIterator::getNextKeyFromAcquiredBucket(size_t proc
         {
             auto zk_client = metadata->getZooKeeper();
             /// Cleanup releases the lock of an owner which was considered dead.
-            chassert(current_bucket_holder->checkBucketOwnership(zk_client) || !current_bucket_holder->isLockOwnerAlive(zk_client));
+            chassert(current_bucket_holder->checkBucketOwnership(zk_client) || !lock_owner.existsInKeeper(zk_client));
         });
     }
 #endif

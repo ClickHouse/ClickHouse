@@ -215,7 +215,8 @@ public:
     /// server process takes: a node `owners/<id>` in keeper, which the process keeps
     /// updating for as long as this object exists. Every lock stores the id of its owner.
     /// When an owner does not update its node for `lock_owner_timeout_seconds`, cleanup
-    /// removes the node and after that releases the locks which point to it.
+    /// removes the node and after that releases the locks which point to it. Cleanup does
+    /// this only on a server which could reach keeper during that time, see `canRemoveSilentLockOwner`.
     /// Every request which takes, refreshes or removes a lock checks that its owner node
     /// still exists, so an owner which was considered dead cannot take, commit or release anything.
     ///
@@ -226,7 +227,8 @@ public:
     std::string getLockOwnerPath(const std::string & lock_owner_id) const;
     /// Update the owner node, so that the owner is not considered dead.
     /// Finds out if the node was removed, which means that all locks are lost.
-    void updateLockOwner();
+    /// Returns false if there is no owner node to update.
+    bool updateLockOwner();
     /// Changes when this process finds out that it lost all its locks, see `updateLockOwner`.
     size_t getLockOwnerGeneration() const { return lock_owner_generation; }
     size_t getLockOwnerTimeoutSeconds() const { return lock_owner_timeout_seconds; }
@@ -246,13 +248,23 @@ public:
 private:
     void cleanupThreadFunc();
     void cleanupThreadFuncImpl();
-    /// `cleanup_zk_client` is the keeper session which holds the cleanup lock.
+    /// `cleanup_session` is the keeper session which holds the cleanup lock.
+    /// All requests of a cleanup pass for locks and lock owners go to this session.
     void cleanupPersistentProcessingNodes(
         const std::string & cleanup_lock_path,
-        const std::shared_ptr<ZooKeeperWithFaultInjection> & cleanup_zk_client);
+        const zkutil::ZooKeeper::Ptr & cleanup_session);
     /// Remove owners which did not update their node for longer than their timeout.
     /// Returns the ids of the owners which are alive.
-    NameSet cleanupLockOwners(Int64 keeper_time_ms);
+    NameSet cleanupLockOwners(Int64 keeper_time_ms, const zkutil::ZooKeeper::Ptr & cleanup_session);
+    /// A client for `cleanup_session`. Throws if the session expired.
+    std::shared_ptr<ZooKeeperWithFaultInjection> getCleanupZooKeeper(const zkutil::ZooKeeper::Ptr & cleanup_session) const;
+    static std::shared_ptr<ZooKeeperWithFaultInjection> addFaultInjection(const zkutil::ZooKeeper::Ptr & session, LoggerPtr log);
+
+    /// An owner is also silent when keeper was not available. So a silent owner is removed
+    /// only if the heartbeats of this server succeeded for the whole timeout of that owner.
+    bool canRemoveSilentLockOwner(size_t owner_timeout_seconds) const;
+    void onLockOwnerHeartbeat(bool success);
+    size_t getLockOwnerHeartbeatMaxGapMS() const;
 
     void lockOwnerHeartbeatFunc();
     void registerLockOwner() TSA_REQUIRES(lock_owner_mutex);
@@ -316,6 +328,12 @@ private:
     std::string lock_owner_id TSA_GUARDED_BY(lock_owner_mutex);
     std::atomic<size_t> lock_owner_generation = 0;
     BackgroundSchedulePoolTaskHolder lock_owner_heartbeat_task;
+
+    /// Monotonic time of the first and of the last heartbeat in the current row of
+    /// successful heartbeats. Zero if the last heartbeat failed.
+    mutable std::mutex lock_owner_heartbeat_mutex;
+    UInt64 lock_owner_heartbeat_ok_since_ms TSA_GUARDED_BY(lock_owner_heartbeat_mutex) = 0;
+    UInt64 lock_owner_heartbeat_ok_last_ms TSA_GUARDED_BY(lock_owner_heartbeat_mutex) = 0;
 
     FileStatusesCache local_file_statuses;
     std::mutex exclusive_processing_paths_mutex;

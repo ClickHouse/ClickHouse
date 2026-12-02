@@ -173,7 +173,7 @@ struct ObjectStorageQueueOrderedFileMetadata::BucketHolder : private boost::nonc
         const Bucket & bucket_,
         const std::string & bucket_lock_path_,
         const std::string & processor_info_,
-        const std::string & lock_owner_path_,
+        const ObjectStorageQueueLockOwner & lock_owner_,
         const std::atomic<size_t> & persistent_processing_node_ttl_seconds_,
         LoggerPtr log_,
         const std::string & zookeeper_name_);
@@ -199,13 +199,11 @@ struct ObjectStorageQueueOrderedFileMetadata::BucketHolder : private boost::nonc
 
     void release();
 
-    [[nodiscard]] bool isLockOwnerAlive(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client) const;
-
 private:
     BucketInfoPtr bucket_info;
-    /// Path of the owner node of this lock in keeper, empty if lock owners are not used.
+    /// The owner of this lock, empty if lock owners are not used.
     /// The lock is removed only together with a check that the owner still exists.
-    const std::string lock_owner_path;
+    const ObjectStorageQueueLockOwner lock_owner;
     Stopwatch age_watch;
     int32_t bucket_lock_version = 0;
     /// A reference, not a snapshot: the setting is changeable at runtime,
