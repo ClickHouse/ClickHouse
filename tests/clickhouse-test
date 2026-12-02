@@ -2137,7 +2137,9 @@ class SettingsRandomizer:
         "read_in_order_use_virtual_row": lambda: random.randint(0, 1),
         "force_primary_key_reverse_order": lambda: random.randint(0, 1),
         "short_circuit_function_evaluation_for_nulls_threshold": lambda: random.random() * 1.1,
-        "automatic_parallel_replicas_mode": lambda: 2 if random.random() < 0.25 else 0,
+        # Always collect the statistics of automatic parallel replicas, to see every test that fails with it and
+        # plan-based parallel replicas, instead of a random quarter of them per run.
+        "automatic_parallel_replicas_mode": lambda: 2,
         "temporary_files_buffer_size": lambda: random.randint(800 * 1024, 1200 * 1024),
         "max_bytes_before_external_join": lambda: random.choice([0, 1000000000]),
         "grace_hash_join_initial_buckets": lambda: random.choice([1, 2, 4, 8]),
