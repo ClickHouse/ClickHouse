@@ -70,8 +70,8 @@ SELECT r.a, count() OVER (PARTITION BY r.b) FROM (SELECT tup AS r FROM t_subcolu
 SELECT 'the outer query groups by the subcolumn or aggregates it';
 SELECT r.a, count() FROM (SELECT tup AS r FROM t_subcolumn_pushdown) GROUP BY r.a ORDER BY ALL;
 SELECT r.a, count() FROM (SELECT tup AS r FROM t_subcolumn_pushdown) GROUP BY r.a ORDER BY ALL SETTINGS optimize_push_subcolumns_into_subqueries = 0;
-SELECT id % 2, max(r.b), groupArray(r.a) FROM (SELECT id, tup AS r FROM t_subcolumn_pushdown) GROUP BY id % 2 ORDER BY ALL;
-SELECT id % 2, max(r.b), groupArray(r.a) FROM (SELECT id, tup AS r FROM t_subcolumn_pushdown) GROUP BY id % 2 ORDER BY ALL SETTINGS optimize_push_subcolumns_into_subqueries = 0;
+SELECT id % 2, max(r.b), arraySort(groupArray(r.a)) FROM (SELECT id, tup AS r FROM t_subcolumn_pushdown) GROUP BY id % 2 ORDER BY ALL;
+SELECT id % 2, max(r.b), arraySort(groupArray(r.a)) FROM (SELECT id, tup AS r FROM t_subcolumn_pushdown) GROUP BY id % 2 ORDER BY ALL SETTINGS optimize_push_subcolumns_into_subqueries = 0;
 SELECT upper(r.a), count() FROM (SELECT tup AS r FROM t_subcolumn_pushdown) WHERE r.b > 0 GROUP BY r.a ORDER BY ALL;
 SELECT upper(r.a), count() FROM (SELECT tup AS r FROM t_subcolumn_pushdown) WHERE r.b > 0 GROUP BY r.a ORDER BY ALL SETTINGS optimize_push_subcolumns_into_subqueries = 0;
 
