@@ -291,7 +291,7 @@ static void extendSchemaForPartitions(
     const std::vector<String> & partition_columns,
     const DataTypes & partition_types,
     const Poco::JSON::Array::Ptr & partition_spec_fields,
-    const std::unordered_set<Int64> & binary_field_ids)
+    const ColumnMapper::FieldIds & binary_field_ids)
 {
     /// Iceberg projects the manifest `partition` values onto the spec by field-id, so reuse
     /// the persisted spec ids. A legacy v1 spec may omit them; there the spec assigns partition
@@ -577,7 +577,19 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
             {
                 case Field::Types::Int64:
                 case Field::Types::UInt64:
-                    return avro::GenericDatum(partition_values[i].safeGet<Int64>());
+                {
+                    const Int64 value = partition_values[i].safeGet<Int64>();
+                    if (value_schema->type() != avro::AVRO_INT)
+                        return avro::GenericDatum(value);
+                    /// A value recorded by an older writer under a `long` field cannot be rewritten into an `int` one.
+                    if (value < std::numeric_limits<Int32>::min() || value > std::numeric_limits<Int32>::max())
+                        throw Exception(
+                            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                            "Partition value {} of partition field {} does not fit the Iceberg `int` type",
+                            value,
+                            partition_columns[i]);
+                    return avro::GenericDatum(static_cast<Int32>(value));
+                }
                 case Field::Types::String:
                 {
                     const auto & value = partition_values[i].safeGet<String>();
