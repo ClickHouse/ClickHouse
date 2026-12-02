@@ -2505,6 +2505,8 @@ Queries return correct results all the time:
 - Lightweight updates are not supported while the table has data parts with a previous sorting key, and the patch parts of the previous lightweight updates have to be applied before the keys are changed with `ALTER TABLE ... APPLY PATCHES`.
 - Partitions can be moved between tables (`ATTACH PARTITION FROM`, `REPLACE PARTITION`, `MOVE PARTITION TO TABLE`) only if the tables have the same previous keys.
 - The keys of a table with a `UNIQUE KEY` and of a table created with the old syntax cannot be changed this way.
+- The keys of a table that has a column named `_part_offset` cannot be changed this way, and a table whose keys were changed cannot get a column with this name (such a name is only possible with the `allow_reserved_column_names` setting or in a table created by an old version): the column hides the virtual column `_part_offset`, which is needed to sort the data parts with a previous sorting key.
+- A replica of a replicated table does not accept mutations until it has applied a change of the keys that another replica has made: the query fails with the `CANNOT_ASSIGN_ALTER` error and can be repeated.
 - All replicas of a replicated table have to run a version of ClickHouse that supports this feature. A replica with an older version does not accept the metadata of a table that has previous keys, and it cannot fetch the data parts written with the new keys.
 )DOCS_MD",
         .syntax = R"(
