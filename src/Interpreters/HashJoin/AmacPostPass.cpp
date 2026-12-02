@@ -56,8 +56,8 @@ size_t replicateAmacMatches(JoinRightColumnsData & data)
     return rows;
 }
 
-/// Keeps the left rows with a nonzero match word in `matched_rows`, in row order, so that `ScatteredBlock::filter` keeps a
-/// block whose rows are all kept as is. A kept `LEFT ANTI` row has a token for a word and no right row.
+/// Writes the left rows with a nonzero match word to `matched_rows`, in row order, so that `ScatteredBlock::filter`
+/// keeps the left block as is when every row is kept. A kept `LEFT ANTI` row has a token for a word and no right row.
 template <bool keeps_rows_without_match>
 size_t compactAmacMatches(JoinRightColumnsData & data)
 {
