@@ -52,7 +52,6 @@ public:
         TemporaryDataOnDiskScopePtr tmp_data_,
         size_t initial_num_buckets_,
         size_t max_num_buckets_,
-        bool split_at_switch_,
         HashJoinBuildLayout build_layout_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
         bool any_take_last_row_ = false);
@@ -158,7 +157,6 @@ private:
     TemporaryDataOnDiskScopePtr tmp_data;
     size_t initial_num_buckets;
     size_t max_num_buckets;
-    bool split_at_switch;
     bool any_take_last_row;
     size_t max_bytes_before_external_join;
 

@@ -52,7 +52,6 @@ namespace Setting
 
     extern const SettingsNonZeroUInt64 grace_hash_join_initial_buckets;
     extern const SettingsNonZeroUInt64 grace_hash_join_max_buckets;
-    extern const SettingsBool grace_hash_join_split_at_switch;
 
     extern const SettingsUInt64 max_rows_in_set_to_optimize_join;
 
@@ -114,7 +113,6 @@ namespace QueryPlanSerializationSetting
 
     extern const QueryPlanSerializationSettingsNonZeroUInt64 grace_hash_join_initial_buckets;
     extern const QueryPlanSerializationSettingsNonZeroUInt64 grace_hash_join_max_buckets;
-    extern const QueryPlanSerializationSettingsBool grace_hash_join_split_at_switch;
 
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_before_external_join;
     extern const QueryPlanSerializationSettingsDouble max_bytes_ratio_before_external_join;
@@ -196,7 +194,6 @@ JoinSettings::JoinSettings(const Settings & query_settings, JoinAnalyzeMode join
 
     grace_hash_join_initial_buckets = query_settings[Setting::grace_hash_join_initial_buckets];
     grace_hash_join_max_buckets = query_settings[Setting::grace_hash_join_max_buckets];
-    grace_hash_join_split_at_switch = query_settings[Setting::grace_hash_join_split_at_switch];
 
     max_bytes_before_external_join = query_settings[Setting::max_bytes_before_external_join];
     max_bytes_ratio_before_external_join = query_settings[Setting::max_bytes_ratio_before_external_join];
@@ -257,7 +254,6 @@ JoinSettings::JoinSettings(const QueryPlanSerializationSettings & settings, UInt
 
     grace_hash_join_initial_buckets = settings[QueryPlanSerializationSetting::grace_hash_join_initial_buckets];
     grace_hash_join_max_buckets = settings[QueryPlanSerializationSetting::grace_hash_join_max_buckets];
-    grace_hash_join_split_at_switch = settings[QueryPlanSerializationSetting::grace_hash_join_split_at_switch];
 
     max_bytes_before_external_join = settings[QueryPlanSerializationSetting::max_bytes_before_external_join];
     max_bytes_ratio_before_external_join = settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_join];
@@ -504,8 +500,6 @@ void JoinSettings::updatePlanSettings(QueryPlanSerializationSettings & settings,
 
     settings[QueryPlanSerializationSetting::grace_hash_join_initial_buckets] = grace_hash_join_initial_buckets;
     settings[QueryPlanSerializationSetting::grace_hash_join_max_buckets] = grace_hash_join_max_buckets;
-    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GRACE_HASH_JOIN_SPLIT_AT_SWITCH)
-        settings[QueryPlanSerializationSetting::grace_hash_join_split_at_switch] = grace_hash_join_split_at_switch;
 
     settings[QueryPlanSerializationSetting::max_bytes_before_external_join] = max_bytes_before_external_join;
     settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_join] = max_bytes_ratio_before_external_join;

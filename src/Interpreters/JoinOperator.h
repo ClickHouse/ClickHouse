@@ -104,7 +104,6 @@ struct JoinSettings
     /* Grace hash join settings */
     UInt64 grace_hash_join_initial_buckets;
     UInt64 grace_hash_join_max_buckets;
-    bool grace_hash_join_split_at_switch;
 
     /* Spilling hash join settings */
     UInt64 max_bytes_before_external_join = 0;

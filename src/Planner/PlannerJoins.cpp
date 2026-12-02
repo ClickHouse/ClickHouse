@@ -82,7 +82,6 @@ namespace Setting
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsNonZeroUInt64 grace_hash_join_initial_buckets;
     extern const SettingsNonZeroUInt64 grace_hash_join_max_buckets;
-    extern const SettingsBool grace_hash_join_split_at_switch;
     extern const SettingsBool allow_dynamic_type_in_join_keys;
     extern const SettingsUInt64 max_bytes_before_external_join;
     extern const SettingsDouble max_bytes_ratio_before_external_join;
@@ -1261,7 +1260,6 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                 table_join->getTempDataOnDisk(),
                 params.grace_hash_join_initial_buckets,
                 params.grace_hash_join_max_buckets,
-                params.grace_hash_join_split_at_switch,
                 build_layout,
                 stats_collecting_params,
                 params.join_any_take_last_row);
@@ -1323,7 +1321,6 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                 table_join->getTempDataOnDisk(),
                 params.grace_hash_join_initial_buckets,
                 params.grace_hash_join_max_buckets,
-                params.grace_hash_join_split_at_switch,
                 build_layout,
                 stats_collecting_params,
                 params.join_any_take_last_row);
@@ -1358,7 +1355,6 @@ JoinAlgorithmParams::JoinAlgorithmParams(const Context & context)
 
     grace_hash_join_initial_buckets = settings[Setting::grace_hash_join_initial_buckets];
     grace_hash_join_max_buckets = settings[Setting::grace_hash_join_max_buckets];
-    grace_hash_join_split_at_switch = settings[Setting::grace_hash_join_split_at_switch];
 
     max_size_to_preallocate_for_joins = settings[Setting::max_size_to_preallocate_for_joins];
     max_threads = settings[Setting::max_threads];
@@ -1395,7 +1391,6 @@ JoinAlgorithmParams::JoinAlgorithmParams(
 
     grace_hash_join_initial_buckets = join_settings.grace_hash_join_initial_buckets;
     grace_hash_join_max_buckets = join_settings.grace_hash_join_max_buckets;
-    grace_hash_join_split_at_switch = join_settings.grace_hash_join_split_at_switch;
 
     max_size_to_preallocate_for_joins = join_settings.max_size_to_preallocate_for_joins;
     max_threads = max_threads_;

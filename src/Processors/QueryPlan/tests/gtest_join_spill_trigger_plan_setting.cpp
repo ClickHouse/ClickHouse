@@ -643,24 +643,3 @@ TEST(JoinPackedStringKeysPlanSetting, RoundTrip)
     EXPECT_FALSE(without_names.enable_packed_string_keys_in_hash_join);
     EXPECT_EQ(without_names.min_rows_for_packed_string_keys_in_hash_join, 0u);
 }
-
-/// `grace_hash_join_split_at_switch` is written only towards a peer that knows the name, and a plan without the name is
-/// read back as `false`: the 1-bucket start of an initiator that predates the setting.
-TEST(GraceHashJoinSplitAtSwitchPlanSetting, GatedOnThePlanVersion)
-{
-    constexpr UInt64 pre_split_at_switch_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GRACE_HASH_JOIN_SPLIT_AT_SWITCH - 1;
-    auto round_trip = [](const JoinSettings & join_settings, UInt64 version)
-    {
-        WriteBufferFromOwnString out;
-        serializeAt(join_settings, version).write(out);
-        const String data = out.str();
-        ReadBufferFromString in(data);
-        QueryPlanSerializationSettings settings;
-        settings.read(in);
-        return std::pair{data.contains("grace_hash_join_split_at_switch"), JoinSettings(settings, version).grace_hash_join_split_at_switch};
-    };
-
-    EXPECT_EQ(round_trip(makeJoinSettings({}), current_version), std::pair(true, true));
-    EXPECT_EQ(round_trip(makeJoinSettings({{"grace_hash_join_split_at_switch", false}}), current_version), std::pair(true, false));
-    EXPECT_EQ(round_trip(makeJoinSettings({}), pre_split_at_switch_version), std::pair(false, false));
-}

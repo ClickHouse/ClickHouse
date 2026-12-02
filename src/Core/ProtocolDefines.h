@@ -279,10 +279,6 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_STORE_S
 /// First query-plan serialization version that carries the set operation of `Join` and the `skip_deduplication` and
 /// `deduplicates_except_join` flags of `Distinct`. Below it, the join of a set operation is not sent.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN = 21;
-/// First query-plan serialization version that carries the `grace_hash_join_split_at_switch` plan setting. Below it, the
-/// name is not written: the older peer starts a grace hash join that a hash join switches to with
-/// `grace_hash_join_initial_buckets`.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GRACE_HASH_JOIN_SPLIT_AT_SWITCH = 22;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
 /// Version 3 added the error code of a failed task to its status reply.
