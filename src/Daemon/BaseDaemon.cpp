@@ -5,6 +5,7 @@
 
 #include <Poco/ConsoleChannel.h>
 #include <base/errnoToString.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Daemon/BaseDaemon.h>
 #include <Daemon/CrashWriter.h>
@@ -39,6 +40,7 @@
 #include <Common/FilesystemIsolation.h>
 #include <Common/Jemalloc.h>
 #include <Common/getMultipleKeysFromConfig.h>
+#include <Common/CoverageCollection.h>
 #include <Common/ClickHouseRevision.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/getConfigPath.h>

@@ -9,6 +9,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentThread.h>
+#include <Common/FullyQualifiedObjectPath.h>
 #include <AggregateFunctions/AggregateFunctionGroupBitmapData.h>
 #include <Core/Settings.h>
 #include <Common/logger_useful.h>
@@ -70,6 +71,7 @@
 #include <Common/StringUtils.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #if USE_AWS_S3
+#include <IO/S3/Client.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
 #endif
 #if ENABLE_DISTRIBUTED_CACHE

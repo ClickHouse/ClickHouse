@@ -8,6 +8,7 @@
 #include <base/types.h>
 #include <Common/Exception.h>
 #include <Common/OpenSSLHelpers.h>
+#include <Common/logger_useful.h>
 #include <Common/safe_cast.h>
 #include <Core/Types.h>
 #include "config.h"

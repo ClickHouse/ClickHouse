@@ -2,6 +2,8 @@
 
 #if defined(OS_DARWIN)
 
+#include <Common/ThreadStackSize.h>
+
 #include <cerrno>
 #include <exception>
 #include <functional>

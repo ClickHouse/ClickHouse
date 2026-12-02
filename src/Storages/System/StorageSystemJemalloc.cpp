@@ -8,6 +8,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/NamesAndAliases.h>
+#include <Common/logger_useful.h>
 #include <Interpreters/Context.h>
 #include <Access/Common/AccessFlags.h>
 #include <fmt/core.h>

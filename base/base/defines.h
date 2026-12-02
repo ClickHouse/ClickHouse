@@ -77,7 +77,7 @@
 /// instrumented is a small fixed buffer handed to a system call. Prefer removing the reason instead.
 #define NO_STACK_PROTECTOR __attribute__((no_stack_protector))
 
-#include <base/sanitizer_defs.h>
+#include <base/sanitizer_defs.h> // IWYU pragma: export
 
 /// chassert(x) is similar to assert(x), but:
 ///     - works in builds with sanitizers, not only in debug builds

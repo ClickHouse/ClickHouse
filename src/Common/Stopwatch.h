@@ -7,6 +7,7 @@
 #include <limits>
 #include <memory>
 #include <cerrno>
+#include <time.h>
 
 
 /// From clock_getres(2):

@@ -11,6 +11,8 @@
 #include <IO/AzureBlobStorage/copyAzureBlobStorageFile.h>
 #include <Disks/IDisk.h>
 #include <Disks/DiskType.h>
+#include <azure/core/url.hpp>
+#include <azure/storage/common/storage_credential.hpp>
 
 #include <filesystem>
 

@@ -17,6 +17,7 @@
 #include <Common/PerCPUMemory.h>
 
 #include <csignal>
+#include <unordered_map>
 
 
 namespace DB

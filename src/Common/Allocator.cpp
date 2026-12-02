@@ -4,9 +4,13 @@
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
+#include <Common/VersionNumber.h>
 #include <Common/formatReadable.h>
+#include <Common/logger_useful.h>
 
 #include <base/getPageSize.h>
+#include <Poco/Environment.h>
+#include <sys/mman.h> /// MADV_POPULATE_WRITE
 
 
 namespace DB

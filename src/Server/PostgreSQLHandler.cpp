@@ -29,6 +29,7 @@
 #include <base/find_symbols.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
+#include <Common/ErrnoException.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 #include <Common/SettingSource.h>

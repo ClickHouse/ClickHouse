@@ -4,6 +4,7 @@
 #include <Backups/getBackupDataFileName.h>
 
 #include <Poco/AutoPtr.h>
+#include <Common/Exception.h>
 #include <Common/Hex.h>
 
 

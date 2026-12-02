@@ -1,4 +1,5 @@
 #include <base/sleep.h>
+#include <base/defines.h>
 
 #include <ctime>
 #include <cerrno>

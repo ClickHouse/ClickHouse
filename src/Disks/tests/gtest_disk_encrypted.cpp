@@ -4,6 +4,7 @@
 #include <Disks/DiskObjectStorage/Replication/ObjectStorageRouter.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <gtest/gtest.h>
+#include <Core/Field.h>
 
 #include <IO/ReadSettings.h>
 
