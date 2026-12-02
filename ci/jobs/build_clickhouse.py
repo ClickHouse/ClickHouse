@@ -873,6 +873,9 @@ def main():
             unicode_dir = f"{Utils.cwd()}/ci/tmp/windows-unicode-files"
             plain_rewritable_dir = f"{Utils.cwd()}/ci/tmp/windows-plain-rewritable"
             cache_dir = f"{Utils.cwd()}/ci/tmp/windows-cache"
+            # A check of the output takes it with `out="$(...)" && test "$out" = ...` rather than
+            # `test "$(...)" = ...`: the status of a command substitution inside an argument is
+            # discarded, so a process that prints the expected result and then fails would pass.
             wine_commands = [
                 ("Initialize the Wine prefix", f"{wine_env} wine wineboot --init"),
                 ("clickhouse.exe --version", f"{wine_env} wine {build_dir}/programs/clickhouse.exe --version"),
@@ -903,8 +906,8 @@ def main():
                 # UTF-8 in the first place. `тест` is `D182D0B5D181D182` in UTF-8.
                 (
                     "Non-ASCII command-line argument",
-                    f"test \"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe"
-                    f" local --query \"SELECT hex('тест')\")\" = D182D0B5D181D182",
+                    f"out=\"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe"
+                    f" local --query \"SELECT hex('тест')\")\" && test \"$out\" = D182D0B5D181D182",
                 ),
                 # A script named outside ASCII, passed as the positional argument: both probes
                 # for an existing file must take the name as UTF-8, not through the code page.
@@ -912,8 +915,8 @@ def main():
                     "Non-ASCII script as the positional argument",
                     f"rm -rf {unicode_dir} && mkdir -p {unicode_dir}"
                     f" && printf 'SELECT 42' > {unicode_dir}/тест.sql"
-                    f" && test \"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe"
-                    f" local Z:{unicode_dir}/тест.sql)\" = 42",
+                    f" && out=\"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe"
+                    f" local Z:{unicode_dir}/тест.sql)\" && test \"$out\" = 42",
                 ),
                 # An existing error log named outside ASCII is kept, and the errors go to a file
                 # with `_new` appended: the probe for the existing file and the file that is
@@ -959,9 +962,9 @@ def main():
                     f"<path>{cache_dir}/blob/</path></blob><blob_cache><type>cache</type><disk>blob</disk>"
                     f"<path>кэш/</path><max_size>100Mi</max_size></blob_cache></disks></storage_configuration>"
                     f"</clickhouse>' > {cache_dir}/config.xml"
-                    f" && test \"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe local"
+                    f" && out=\"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe local"
                     f" --config-file {cache_dir}/config.xml --path Z:{cache_dir}/data"
-                    f" --query \"SELECT count() FROM system.filesystem_cache\")\" = 0",
+                    f" --query \"SELECT count() FROM system.filesystem_cache\")\" && test \"$out\" = 0",
                 ),
                 # The numeric stack traces of `system.errors` must not publish runtime
                 # addresses, which defeat ASLR: a frame in the executable is stored as its
@@ -970,19 +973,19 @@ def main():
                 # an offset is below it.
                 (
                     "No runtime addresses in system.errors",
-                    f"test \"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --ignore-error"
+                    f"out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --ignore-error"
                     f" --query \"SELECT throwIf(1); SELECT length(last_error_trace) > 0"
                     f" AND arrayAll(x -> x < 0x100000000, last_error_trace) FROM system.errors"
-                    f" WHERE name = 'FUNCTION_THROW_IF_VALUE_IS_NON_ZERO'\" 2>/dev/null)\" = 1",
+                    f" WHERE name = 'FUNCTION_THROW_IF_VALUE_IS_NON_ZERO'\" 2>/dev/null)\" && test \"$out\" = 1",
                 ),
                 # A drive-qualified template path: the colon of `Z:` must not be taken for
                 # the separator of a message name. Wine maps `Z:` to the host's `/`.
                 (
                     "Template file named by a drive-qualified path",
                     f"mkdir -p {template_dir} && printf 'Row: ${{x:Quoted}}' > {template_dir}/row.tpl"
-                    f" && test \"$({wine_env} wine {build_dir}/programs/clickhouse.exe local"
+                    f" && out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local"
                     f" --format_template_row=Z:{template_dir}/row.tpl --query \"SELECT 1 AS x FORMAT Template\")\""
-                    f" = 'Row: 1'",
+                    f" && test \"$out\" = 'Row: 1'",
                 ),
                 # The built-in `local` disk is rooted at the root of the current drive (`Z:`
                 # here), so a path on another drive must be refused rather than stripped to
@@ -1010,11 +1013,11 @@ def main():
                 (
                     "INSERT with fsync_after_insert",
                     f"rm -rf {fsync_dir} && mkdir -p {fsync_dir}"
-                    f" && test \"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --path Z:{fsync_dir}"
+                    f" && out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --path Z:{fsync_dir}"
                     f" --query \"CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS fsync_after_insert = 1;"
                     f" INSERT INTO t SELECT number FROM numbers(1000);"
                     f" INSERT INTO t SELECT number FROM numbers(1000);"
-                    f" SELECT count() FROM t\")\" = 2000",
+                    f" SELECT count() FROM t\")\" && test \"$out\" = 2000",
                 ),
                 # `FREEZE` makes the source files read-only before hard-linking them. On
                 # Windows that attribute forbids deletion and is shared by the hard links, so
