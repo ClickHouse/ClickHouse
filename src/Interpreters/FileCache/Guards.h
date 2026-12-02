@@ -136,9 +136,13 @@ struct KeyGuard : private boost::noncopyable
     {
         explicit Lock(std::mutex & mutex_)
             : ProfiledExclusiveLock<std::mutex>(mutex_, ProfileEvents::FilesystemCacheLockKeyMicroseconds) {}
+
+        Lock(std::mutex & mutex_, std::try_to_lock_t)
+            : ProfiledExclusiveLock<std::mutex>(mutex_, ProfileEvents::FilesystemCacheLockKeyMicroseconds, std::try_to_lock) {}
     };
 
     Lock lock() { return Lock(mutex); }
+    Lock tryLock() TSA_NO_THREAD_SAFETY_ANALYSIS { return Lock(mutex, std::try_to_lock); }
     std::mutex mutex;
 };
 
