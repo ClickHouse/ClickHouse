@@ -138,6 +138,9 @@ struct QueryEvent
     /// The time zone of the session as MySQL names it (`SYSTEM`, `+03:00`, `Europe/Berlin`): it is in the event
     /// if the statement depends on it. Empty otherwise.
     String time_zone;
+    /// The fraction of the second of the time of the statement, in microseconds: it is in the event
+    /// if the statement uses the time with a fraction (`CURRENT_TIMESTAMP(6)`).
+    std::optional<UInt32> microseconds;
 
     /// Set if `query` does not refer to the buffer of the event (the compressed events of MariaDB).
     std::shared_ptr<const String> query_holder;

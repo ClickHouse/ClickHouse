@@ -779,6 +779,11 @@ void MySQLReplicationHandler::forgetTable(const String & table)
     state_is_changed = true;
 }
 
+bool MySQLReplicationHandler::hasPendingSnapshots() const
+{
+    return std::ranges::any_of(state.tables, [](const auto & table) { return table.second.status == TableState::Status::Snapshot; });
+}
+
 void MySQLReplicationHandler::snapshotPendingTables()
 {
     auto get_pending = [&]
@@ -1135,7 +1140,7 @@ String MySQLReplicationHandler::getTimeOfStatementInSession(UInt32 statement_tim
 
 void MySQLReplicationHandler::alterNestedTable(
     const String & table, const TableSchema & old_schema, const TableSchema & new_schema,
-    const VectorWithMemoryTracking<std::pair<String, String>> & renamed_columns, const VectorWithMemoryTracking<AlterAction> & actions, UInt32 statement_time, const String & session_time_zone)
+    const VectorWithMemoryTracking<std::pair<String, String>> & renamed_columns, const VectorWithMemoryTracking<AlterAction> & actions, UInt32 statement_time, const String & session_time_zone, UInt32 statement_microseconds)
 {
     auto nested = tryGetNestedTable(table);
     if (!nested)
@@ -1211,6 +1216,10 @@ void MySQLReplicationHandler::alterNestedTable(
                         {
                             default_text = getTimeOfStatementInSession(statement_time, session_time_zone);
                         }
+
+                        /// The fraction of the second, as many digits of it as the column has.
+                        if (column.type.scale > 0)
+                            default_text += fmt::format(".{:06}", statement_microseconds);
                         has_default = true;
                         break;
                     }

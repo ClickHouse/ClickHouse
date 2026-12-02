@@ -272,6 +272,13 @@ void MySQLReplicationHandler::streamEvents()
 
         if (!in_transaction && !group_is_started)
         {
+            /// The tables which have to be read again because of what a transaction has turned out to be.
+            if (hasPendingSnapshots())
+            {
+                flush();
+                snapshotPendingTables();
+            }
+
             /// The events between the transactions (the rotation of the files and so on) move the position too.
             finished_position.file = stream_file;
             finished_position.offset = stream_offset;
@@ -419,12 +426,12 @@ void MySQLReplicationHandler::commitTransaction()
 
 void MySQLReplicationHandler::rollbackTransaction()
 {
-    Names broken;
+    Names written;
     for (auto & [table, buffer] : buffers)
     {
         if (buffer.transaction_is_partially_written)
         {
-            broken.push_back(table);
+            written.push_back(table);
             continue;
         }
 
@@ -437,10 +444,11 @@ void MySQLReplicationHandler::rollbackTransaction()
         }
     }
 
-    for (const auto & table : broken)
-        markTableBroken(table,
+    /// What is written cannot be taken back row by row: the table is read from MySQL again after the transaction.
+    for (const auto & table : written)
+        scheduleSnapshot(table,
             "a transaction was rolled back after a part of it had been written to the table, "
-            "because the transaction was larger than `materialized_mysql_max_bytes_in_buffer`");
+            "because the transaction was larger than the buffer of the replication");
 
     finishGroup();
 }
@@ -450,15 +458,17 @@ void MySQLReplicationHandler::rollbackToSavepoint(const String & savepoint)
     auto it = savepoints.find(savepoint);
     if (it == savepoints.end())
     {
-        /// The savepoint was set before a part of the transaction was written to the tables.
-        Names broken;
+        /// The savepoint was set before a part of the transaction was written to the tables: it is not known
+        /// which of the rows which are written are rolled back. The tables are read from MySQL again after the transaction;
+        /// the rest of the transaction is not needed for them.
+        Names written;
         for (auto & [table, buffer] : buffers)
             if (buffer.transaction_is_partially_written)
-                broken.push_back(table);
-        for (const auto & table : broken)
-            markTableBroken(table,
+                written.push_back(table);
+        for (const auto & table : written)
+            scheduleSnapshot(table,
                 "a part of a transaction was rolled back after it had been written to the table, "
-                "because the transaction was larger than `materialized_mysql_max_bytes_in_buffer`");
+                "because the transaction was larger than the buffer of the replication");
         return;
     }
 
@@ -633,7 +643,8 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
             if (is_ours && state.tables.contains(table))
             {
                 flush();
-                applyAlterTable(statement, table, query, statement_time, event.time_zone, (event.sql_mode & sql_mode_strict) != 0);
+                applyAlterTable(
+                    statement, table, query, statement_time, event.time_zone, event.microseconds, (event.sql_mode & sql_mode_strict) != 0);
 
                 if (rename && state.tables.contains(table))
                 {
@@ -941,7 +952,7 @@ void MySQLReplicationHandler::applyCreateTable(const Statement & statement, cons
 
 void MySQLReplicationHandler::applyAlterTable(
     const Statement & statement, const String & table, const String & query, UInt32 statement_time, const String & session_time_zone,
-    bool strict_mode)
+    std::optional<UInt32> statement_microseconds, bool strict_mode)
 {
     auto & table_state = state.tables.at(table);
 
@@ -1014,6 +1025,17 @@ void MySQLReplicationHandler::applyAlterTable(
 
     for (const auto & action : statement.actions)
     {
+        /// The rows which the table has get the time of the statement in a new column with such a default value.
+        /// If the time is needed with a fraction of a second and the binary log does not have the fraction, it is not known.
+        if (action.kind == AlterAction::Kind::AddColumn && action.column_default.kind == ColumnDefaultValue::Kind::CurrentTimestamp
+            && action.column.type.scale > 0 && !statement_microseconds)
+        {
+            scheduleSnapshot(table, fmt::format(
+                "the column {} is added with the time of the statement as its value, whose fraction of a second is not in the binary log",
+                action.column.name));
+            return;
+        }
+
         if (action.column_default.kind != ColumnDefaultValue::Kind::Expression)
             continue;
 
@@ -1041,7 +1063,9 @@ void MySQLReplicationHandler::applyAlterTable(
             for (const auto & column : new_schema.columns)
                 ValueConverter converter(column);
 
-            alterNestedTable(table, old_schema, new_schema, result.renamed_columns, statement.actions, statement_time, session_time_zone);
+            alterNestedTable(
+                table, old_schema, new_schema, result.renamed_columns, statement.actions, statement_time, session_time_zone,
+                statement_microseconds.value_or(0));
         }
         catch (const Exception & e)
         {

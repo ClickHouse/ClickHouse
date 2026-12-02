@@ -219,7 +219,7 @@ private:
     void alterNestedTable(
         const String & table, const TableSchema & old_schema, const TableSchema & new_schema,
         const VectorWithMemoryTracking<std::pair<String, String>> & renamed_columns, const VectorWithMemoryTracking<MySQLReplication::AlterAction> & actions,
-        UInt32 statement_time, const String & session_time_zone);
+        UInt32 statement_time, const String & session_time_zone, UInt32 statement_microseconds);
     /// The time of a statement as the clock of its session showed it: what `CURRENT_TIMESTAMP` is for a `DATETIME`.
     String getTimeOfStatementInSession(UInt32 statement_time, const String & session_time_zone) const;
     void insertIntoNestedTable(const String & nested_name, Block block);
@@ -272,7 +272,7 @@ private:
     void applyCreateTable(const MySQLReplication::Statement & statement, const String & table);
     void applyAlterTable(
         const MySQLReplication::Statement & statement, const String & table, const String & query, UInt32 statement_time,
-        const String & session_time_zone, bool strict_mode);
+        const String & session_time_zone, std::optional<UInt32> statement_microseconds, bool strict_mode);
     void applyDropTable(const String & table);
     void applyRenameTable(const String & from, bool from_is_tracked, const String & to, bool to_is_ours);
     void applyTruncateTable(const String & table);
@@ -282,6 +282,8 @@ private:
     void flushIfNeeded();
     Position getPositionToSave() const;
     void processCommands();
+    /// Whether some tables are waiting to be read from MySQL.
+    bool hasPendingSnapshots() const;
     /// Forgets the tables whose replication is stopped by queries. Returns whether there were such tables.
     bool processRemovedTables();
 

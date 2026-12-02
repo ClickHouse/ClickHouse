@@ -535,6 +535,32 @@ QueryEvent EventParser::parseQuery(std::string_view body, bool compressed) const
             case 6: /// Q_CATALOG_NZ_CODE
                 variables.skip(variables.readUInt8());
                 break;
+            case 7: /// Q_LC_TIME_NAMES_CODE
+            case 8: /// Q_CHARSET_DATABASE_CODE
+                variables.skip(2);
+                break;
+            case 9: /// Q_TABLE_MAP_FOR_UPDATE_CODE
+                variables.skip(8);
+                break;
+            case 10: /// Q_MASTER_DATA_WRITTEN_CODE
+                variables.skip(4);
+                break;
+            case 11: /// Q_INVOKER: the user and the host, each with its length.
+                variables.skip(variables.readUInt8());
+                variables.skip(variables.readUInt8());
+                break;
+            case 12: /// Q_UPDATED_DB_NAMES: the number of the names (254 if there are too many: then no names) and the names.
+            {
+                const size_t names = variables.readUInt8();
+                if (names != 254)
+                    for (size_t i = 0; i < names; ++i)
+                        variables.readNullTerminated();
+                break;
+            }
+            case 13: /// Q_MICROSECONDS
+            case 128: /// Q_HRNOW of MariaDB: the same.
+                res.microseconds = static_cast<UInt32>(variables.readUInt(3));
+                break;
             default:
                 known = false;
                 break;
