@@ -997,7 +997,8 @@ RowDecoder::RowDecoder(const TableSchema & schema, const TableMapEvent & table_m
             case ColumnType::Double:
             {
                 /// The signedness matters only for the integers: the others are decoded in the same way.
-                if (table_map.signedness && real_type != ColumnType::NewDecimal && real_type != ColumnType::Float
+                if (table_map.signedness && numeric_index < table_map.signedness->size()
+                    && real_type != ColumnType::NewDecimal && real_type != ColumnType::Float
                     && real_type != ColumnType::Double && (*table_map.signedness)[numeric_index] != column.type.is_unsigned)
                     throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
                         "The column {} is {} in the binary log and {} in the tracked structure of the table", column.name,
@@ -1005,6 +1006,10 @@ RowDecoder::RowDecoder(const TableSchema & schema, const TableMapEvent & table_m
                 ++numeric_index;
                 break;
             }
+            case ColumnType::Year:
+                /// It has a flag among the flags of the numeric columns, which tells nothing.
+                ++numeric_index;
+                break;
             case ColumnType::Enum:
             case ColumnType::Set:
                 /// The values of the tracked structure are in UTF-8 already.

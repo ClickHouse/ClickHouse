@@ -714,7 +714,7 @@ TLS is used if the MySQL server offers it. The certificates and the key can be s
 ## Monitoring {#monitoring}
 
 - The `system.materialized_mysql_databases` table shows the status of the replication of every database: the position, the time of the last change which is applied, the counters and the last error.
-- The `system.materialized_mysql_tables` table shows the status of every table.
+- The `system.materialized_mysql_tables` table shows the status of every table, and how many rows are read while a table is read from MySQL as a whole.
 - `SYSTEM SYNC DATABASE REPLICA db` waits until everything which is committed in MySQL at the moment of the query is in the tables.
 
 ## Backup and restore {#backup-and-restore}

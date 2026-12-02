@@ -251,10 +251,15 @@ TEST(MySQLDDLParser, AlterTable)
         EXPECT_EQ(statement.actions[8].column_default.value, "1");
     }
 
-    /// `CHANGE` renames and redefines; the name after `AFTER` is the new name of a column.
+    /// `CHANGE` renames and redefines; the name after `AFTER` is the new name of a column:
+    /// MySQL does not accept the old name of a column which the same statement renames.
+    {
+        TableSchema copy = schema;
+        EXPECT_THROW(alter(copy, "ALTER TABLE t MODIFY COLUMN b varchar(20) AFTER c, RENAME COLUMN c TO created"), Exception);
+    }
     {
         const auto result = alter(schema,
-            "ALTER TABLE `t` CHANGE COLUMN b title varchar(1024) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NULL DEFAULT NULL COMMENT 'a, b' AFTER c, "
+            "ALTER TABLE `t` CHANGE COLUMN b title varchar(1024) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NULL DEFAULT NULL COMMENT 'a, b' AFTER created, "
             "CHANGE a aa BIGINT, MODIFY COLUMN z INT(17) AFTER aa, DROP COLUMN x, RENAME COLUMN c TO created");
         EXPECT_EQ(describe(schema), "y int NOT NULL, id int NOT NULL, aa bigint, z int, created datetime, title varchar(1024) CHARSET utf8mb3");
         ASSERT_EQ(result.renamed_columns.size(), 3);

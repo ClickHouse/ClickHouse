@@ -83,6 +83,8 @@ std::shared_ptr<const String> decompressMariaDB(std::string_view data)
 }
 
 /// Whether the type is counted in the list of the numeric columns of the optional metadata of the table map.
+/// `YEAR` is in the list, with the flag of an unsigned column: both MySQL (8.0, 8.4, 9) and MariaDB write it so,
+/// although the function of their sources which reads the field does not count it.
 bool isNumericType(ColumnType type)
 {
     switch (type)
@@ -95,6 +97,7 @@ bool isNumericType(ColumnType type)
         case ColumnType::NewDecimal:
         case ColumnType::Float:
         case ColumnType::Double:
+        case ColumnType::Year:
             return true;
         default:
             return false;
@@ -767,8 +770,13 @@ void EventParser::parseTableMapColumns(TableMapEvent & res)
         switch (field_type)
         {
             case 1: /// SIGNEDNESS
-                res.signedness = readBitmapMostSignificantFirst(field.readRest(), numeric_columns);
+            {
+                /// The flags are used only to check the structure of the table: if a server writes fewer of them
+                /// than it is expected, the flags which are there are taken.
+                const std::string_view flags = field.readRest();
+                res.signedness = readBitmapMostSignificantFirst(flags, std::min(numeric_columns, flags.size() * 8));
                 break;
+            }
             case 2: /// DEFAULT_CHARSET
                 res.column_collations = read_collations(field, true, character_columns);
                 break;

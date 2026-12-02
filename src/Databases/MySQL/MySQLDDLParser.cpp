@@ -1647,6 +1647,15 @@ void parseAlterClause(TokenStream & tokens, Statement & statement)
         return;
     }
 
+    /// `ORDER BY column [ASC | DESC], ...` is the last clause of a statement: MySQL takes every comma after it
+    /// for a comma of the list of the columns (only the definition of the partitioning can follow, without a comma).
+    if (tokens.isWord("ORDER") && tokens.isWord("BY", 1))
+    {
+        while (!tokens.eof() && !tokens.isSymbol(';'))
+            tokens.next();
+        return;
+    }
+
     if (tokens.peek().type == Token::Type::Word && getIgnoredAlterClauses().contains(Poco::toUpper(tokens.peek().value)))
     {
         skipAlterClause(tokens);

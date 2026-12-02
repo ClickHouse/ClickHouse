@@ -53,6 +53,7 @@
 #include <Storages/MySQL/MaterializedMySQLSettings.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
+#include <mysqlxx/Exception.h>
 #include <mysqlxx/Row.h>
 
 #include <Poco/String.h>
@@ -609,7 +610,9 @@ void MySQLReplicationHandler::dropRemovedTable(const String & table) const
     drop_query->no_ddl_lock = true;
 
     LOG_DEBUG(log, "Dropping the table {} which is not replicated anymore", table);
-    InterpreterDropQuery(drop_query, createQueryContext()).execute();
+    /// The interpreter does not own the context.
+    auto query_context = createQueryContext();
+    InterpreterDropQuery(drop_query, query_context).execute();
 }
 
 void MySQLReplicationHandler::renameNestedTable(const String & from, const String & to)
@@ -880,7 +883,21 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
                         lock_query += ", ";
                     lock_query += mysql_database + "." + backQuoteMySQL(existing[i]) + " READ";
                 }
-                lock_connection.execute(lock_query);
+
+                try
+                {
+                    lock_connection.execute(lock_query);
+                }
+                catch (const mysqlxx::BadQuery & e)
+                {
+                    /// The reason is in the message of MySQL; what can be done about it is not.
+                    throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                        "Cannot lock the tables of the database {} of MySQL for writes: {}. "
+                        "Without GTIDs, MySQL tells which position of the binary log a snapshot corresponds to "
+                        "only while the tables are not written to. Grant the `LOCK TABLES` privilege on the database "
+                        "to the user {}, or enable GTIDs in MySQL (`gtid_mode = ON`): then nothing is locked",
+                        connection_parameters.database, e.displayText(), connection_parameters.user);
+                }
             }
 
             connection.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
