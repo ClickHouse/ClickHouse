@@ -45,6 +45,9 @@ public:
     /// filtered out and which are therefore unknown to the collector.
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
 
+    /// `timeSeriesStoreTags` skips NULL identifiers, so the value behind a NULL is unknown to the collector.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// The declarative signature below is documentation-only — the exact accepted shapes
@@ -123,9 +126,9 @@ SELECT 8374283493092 AS id,
        timeSeriesGroupToTags(group)
         )",
         R"(
-┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─group─┬─timeSeriesGroupToTags(group)───────────────────────────────────────┐
-│ 8374283493092 │ 8374283493092 │                               0 │     1 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │
-└───────────────┴───────────────┴─────────────────────────────────┴───────┴────────────────────────────────────────────────────────────────────┘
+┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─group─┬─timeSeriesGroupToTags(group)─────────────────────────────────┐
+│ 8374283493092 │ 8374283493092 │                               0 │     1 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
+└───────────────┴───────────────┴─────────────────────────────────┴───────┴──────────────────────────────────────────────────────────────┘
         )"
     }
     };

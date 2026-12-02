@@ -12,6 +12,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/LRUCache.h>
 
+#include <Common/SecretString.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 
@@ -35,7 +36,7 @@ public:
         const String & endpoint,
         DB::ContextPtr context_,
         const CatalogSettings & settings_,
-        DB::ASTPtr table_engine_definition_,
+        const DB::SecretString & table_engine_definition_,
         bool allow_server_credentials_in_user_queries_);
 
     ~GlueCatalog() override;
@@ -78,6 +79,8 @@ public:
     void createTable(const String & namespace_name, const String & table_name, const String & new_metadata_path, Poco::JSON::Object::Ptr metadata_content) const override;
 
     void createNamespaceIfNotExists(const String & namespace_name) const override;
+
+    [[nodiscard]] bool supportsMetadataUpdates() const override { return true; }
 
     [[nodiscard]] bool updateMetadata(const String & namespace_name, const String & table_name, const String & new_metadata_path, const String & base_catalog_metadata_location, Poco::JSON::Object::Ptr new_snapshot, Poco::JSON::Object::Ptr new_metadata) const override;
 
@@ -128,7 +131,7 @@ private:
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider;
     std::string region;
     CatalogSettings settings;
-    DB::ASTPtr table_engine_definition;
+    DB::SecretString table_engine_definition;
 
     [[nodiscard]] DataLake::ICatalog::Namespaces getDatabases(const std::string & prefix, size_t limit = 0) const;
     [[nodiscard]] CatalogTables getTablesForDatabase(const std::string & db_name, size_t limit = 0) const;

@@ -68,17 +68,21 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
   * If setting use_skip_indexes_if_final_exact_mode=1, then we need to expand
   * the initial set of granules returned from the skip index by
   * looking for that initial set of PK ranges across all other newer parts.
+  * If within_partition is true (all versions of a row are in one partition), granules are only added back from parts of the same partition.
   */
 RangesInDataParts findPKRangesForFinalAfterSkipIndex(
     const KeyDescription & primary_key,
     const KeyDescription & sorting_key,
     RangesInDataParts & ranges_in_data_parts,
+    bool within_partition,
     const LoggerPtr & logger);
 
 struct SplitPartsByRanges
 {
     using Values = VectorWithMemoryTracking<Field>;
 
+    /// With no `borders`, the layers are disjoint by construction (groups of whole partitions, see
+    /// `optimizeJoinByPartitions`) and are read without a range filter.
     VectorWithMemoryTracking<RangesInDataParts> layers;
     VectorWithMemoryTracking<Values> borders;
     bool in_reverse_order = false;

@@ -42,7 +42,7 @@ set(OPENLDAP_VERSION_STRING "2.6.16")
 macro(mkversion _lib_name)
     add_custom_command(
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${_lib_name}-version.c"
-        COMMAND ${CMAKE_COMMAND} -E env bash -c "${OPENLDAP_SOURCE_DIR}/build/mkversion -v '${OPENLDAP_VERSION_STRING}' liblber.la > \"${CMAKE_CURRENT_BINARY_DIR}/${_lib_name}-version.c\""
+        COMMAND ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=0 bash -c "${OPENLDAP_SOURCE_DIR}/build/mkversion -v '${OPENLDAP_VERSION_STRING}' liblber.la > \"${CMAKE_CURRENT_BINARY_DIR}/${_lib_name}-version.c\""
         MAIN_DEPENDENCY "${OPENLDAP_SOURCE_DIR}/build/mkversion"
         WORKING_DIRECTORY ${OPENLDAP_SOURCE_DIR}
         VERBATIM

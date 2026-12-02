@@ -1,0 +1,12 @@
+<test>
+    <settings>
+        <max_threads>16</max_threads>
+        <hash_join_layout>parallel</hash_join_layout>
+        <join_algorithm>grace_hash</join_algorithm>
+        <grace_hash_join_initial_buckets>8</grace_hash_join_initial_buckets>
+        <max_bytes_before_external_join>1000000000</max_bytes_before_external_join>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+    </settings>
+
+    <query>SELECT sum(length(v)) FROM (SELECT number AS k FROM numbers_mt(20000000)) AS l JOIN (SELECT number AS k, toString(number) AS v FROM numbers_mt(20000000)) AS r USING (k) FORMAT Null</query>
+</test>
