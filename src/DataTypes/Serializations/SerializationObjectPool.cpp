@@ -2,6 +2,7 @@
 #include <DataTypes/Serializations/SerializationObjectPool.h>
 #include <Common/CacheLine.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/SharedMutex.h>
 #include <absl/container/flat_hash_map.h>
@@ -99,7 +100,13 @@ SerializationPtr getOrCreate(UInt128 key, SerializationCreator creator)
 
     std::lock_guard write_lock(shard.mutex);
     size_t capacity_before = shard.map.capacity();
-    auto [it, inserted] = shard.map.emplace(key, std::weak_ptr<const ISerialization>());
+    std::pair<Shard::SerializationMap::iterator, bool> emplaced;
+    {
+        /// Abseil sets the new capacity before allocating the grown table, so a throwing allocation corrupts the table.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+        emplaced = shard.map.emplace(key, std::weak_ptr<const ISerialization>());
+    }
+    auto [it, inserted] = emplaced;
 
     /// Maintained incrementally rather than recomputed with `set`, because other shards update it
     /// concurrently. `erase` never shrinks the table, so capacity can only grow here, under this shard's write lock.
