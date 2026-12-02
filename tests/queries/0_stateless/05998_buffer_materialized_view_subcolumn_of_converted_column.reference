@@ -1,0 +1,19 @@
+-- Buffer
+3	2
+3	3
+3	3
+1
+2
+3
+-- materialized view
+3	2
+3	3
+3	3
+1
+2
+3
+-- the same types: the subcolumn is read from the table
+3	2
+3	2
+1
+1

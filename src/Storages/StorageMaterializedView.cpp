@@ -38,6 +38,7 @@
 #include <Storages/StorageBuffer.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/hasSameTypesOfCommonColumns.h>
 #include <Storages/StorageMemory.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageSet.h>
@@ -1538,6 +1539,16 @@ std::optional<NameSet> StorageMaterializedView::supportedPrewhereColumns() const
         std::erase_if(supported_columns, [&](const auto & name) { return !target_supported_columns->contains(name); });
 
     return supported_columns;
+}
+
+/// read() passes the requested subcolumns to the target table. A column of another type there does not have them.
+bool StorageMaterializedView::canReadSubcolumnsFromTarget() const
+{
+    if (has_inner_table)
+        return true;
+    auto metadata = IStorage::getInMemoryMetadataPtr(getContext(), false);
+    auto target_metadata = getTargetTable()->getInMemoryMetadataPtr(getContext(), false);
+    return hasSameTypesOfCommonColumns(metadata->getColumns(), target_metadata->getColumns());
 }
 
 bool StorageMaterializedView::supportedPrewhereColumnsIncludeSubcolumns() const

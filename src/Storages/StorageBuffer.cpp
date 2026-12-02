@@ -45,6 +45,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageValues.h>
 #include <Storages/checkAndGetLiteralArgument.h>
+#include <Storages/hasSameTypesOfCommonColumns.h>
 #include <Storages/removeGroupingFunctionSpecializations.h>
 #include <Storages/IStorage.h>
 #include <Storages/VirtualColumnsDescription.h>
@@ -1156,24 +1157,40 @@ bool StorageBuffer::canMoveConditionsToPrewhere() const
     return false;
 }
 
+/// read() passes the requested subcolumns to the destination. A column of another type there does not have them.
+bool StorageBuffer::canReadSubcolumnsFrom(const IStorage & destination) const
+{
+    auto metadata = getInMemoryMetadataPtr(getContext(), false);
+    auto destination_metadata = destination.getInMemoryMetadataPtr(getContext(), false);
+    return hasSameTypesOfCommonColumns(metadata->getColumns(), destination_metadata->getColumns());
+}
+
+bool StorageBuffer::supportsSubcolumns() const
+{
+    /// the destination must be able to read them (StripeLog can not)
+    if (auto destination = getDestinationTable())
+        return destination->supportsSubcolumns() && canReadSubcolumnsFrom(*destination);
+    return true;
+}
+
 bool StorageBuffer::supportsOptimizationToSubcolumns() const
 {
     if (auto destination = getDestinationTable())
-        return destination->supportsOptimizationToSubcolumns();
+        return destination->supportsOptimizationToSubcolumns() && canReadSubcolumnsFrom(*destination);
     return false;
 }
 
 bool StorageBuffer::supportsOptimizationToTupleElementSubcolumns() const
 {
     if (auto destination = getDestinationTable())
-        return destination->supportsOptimizationToTupleElementSubcolumns();
+        return destination->supportsOptimizationToTupleElementSubcolumns() && canReadSubcolumnsFrom(*destination);
     return false;
 }
 
 bool StorageBuffer::hasBucketedMapSerialization() const
 {
     if (auto destination = getDestinationTable())
-        return destination->hasBucketedMapSerialization();
+        return destination->hasBucketedMapSerialization() && canReadSubcolumnsFrom(*destination);
     return false;
 }
 
