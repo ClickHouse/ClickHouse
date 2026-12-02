@@ -34,7 +34,7 @@ public:
     void registerSimpleCommand(Type type, AccessType access_type, ActionFn action);
 
     /// Throws `BAD_ARGUMENTS` for `UNKNOWN` and `END`.
-    const ISystemCommand & get(Type type) const;
+    [[nodiscard]] const ISystemCommand & get(Type type) const;
 
 private:
     SystemCommandFactory();

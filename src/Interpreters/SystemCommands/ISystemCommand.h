@@ -47,7 +47,7 @@ public:
     virtual ~ISystemCommand() = default;
 
     /// The privileges that the initiator checks before sending the query `ON CLUSTER`.
-    virtual AccessRightsElements getRequiredAccessOnCluster(const ASTSystemQuery & query) const = 0;
+    [[nodiscard]] virtual AccessRightsElements getRequiredAccessOnCluster(const ASTSystemQuery & query) const = 0;
 
     /// Executes the command on the local server. The command checks the privileges by itself,
     /// because some commands check them per table or per database instead of requiring a global privilege.
