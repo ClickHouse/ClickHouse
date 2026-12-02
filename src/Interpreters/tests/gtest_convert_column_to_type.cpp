@@ -14,6 +14,7 @@
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Common/assert_cast.h>
+#include <Common/tests/gtest_global_register.h>
 
 #include <gtest/gtest.h>
 #include <base/types.h>
@@ -296,10 +297,150 @@ TEST(ConvertColumnToType, MatchesConvertFieldToType)
         {"String", Field(String("abc")), "String", true},
         {"Nullable(UInt8)", Field(), "Nullable(UInt8)", true},
         {"Decimal64(2)", Field(DecimalField<Decimal64>(Decimal64(3333), 2)), "Decimal64(2)", true},
+        /// `String` sources, converted column-natively by the same parse step as `convertFieldToType`
+        /// (`parseStringForConversion`). `strict` does not apply to a string source on either path.
+        {"String", Field(String("200")), "UInt8"},
+        {"String", Field(String("300")), "UInt8"},                                              // above max -> null
+        {"String", Field(String("-1")), "UInt8"},                                               // below min -> null
+        {"String", Field(String("-128")), "Int8", true},
+        {"String", Field(String("-129")), "Int8", true},                                        // below min -> null
+        {"String", Field(String("18446744073709551615")), "UInt64"},
+        {"String", Field(String("18446744073709551616")), "UInt64"},                            // above max -> null
+        {"String", Field(String("-170141183460469231731687303715884105728")), "Int128"},
+        {"String", Field(String("115792089237316195423570985008687907853269984665640564039457584007913129639935")), "UInt256"},
+        {"String", Field(String("1.5")), "Int32"},                                              // throws on both sides
+        {"String", Field(String("abc")), "UInt8"},                                              // throws on both sides
+        {"String", Field(String("")), "UInt8"},                                                 // throws on both sides
+        {"String", Field(String("0.1")), "Float32", true},                                      // parsed as Float32, not promoted
+        {"String", Field(String("0.1")), "Float64", true},
+        {"String", Field(String("1e3")), "Float64"},
+        {"String", Field(String("-inf")), "Float64"},
+        {"String", Field(String("nan")), "Float32"},
+        {"String", Field(String("true")), "Bool", true},
+        {"String", Field(String("0")), "Bool"},
+        {"String", Field(String("2")), "Bool"},
+        {"String", Field(String("1.23")), "Decimal32(2)", true},
+        {"String", Field(String("1.234")), "Decimal32(2)"},
+        {"String", Field(String("12345678.9")), "Decimal32(2)"},                                // does not fit
+        {"String", Field(String("1.23.4")), "Decimal32(2)"},                                    // a second point is ignored
+        {"String", Field(String("-0.5")), "Decimal128(10)"},
+        {"String", Field(String("2024-01-08")), "Date", true},
+        {"String", Field(String("2200-01-01")), "Date"},                                        // past the `Date` range
+        {"String", Field(String("2024-13-45")), "Date"},                                        // invalid, parsed as 1970-01-01
+        {"String", Field(String("2024-01-08")), "Date32"},
+        {"String", Field(String("1900-01-01")), "Date32"},
+        {"String", Field(String("0000-01-01")), "Date32"},
+        {"String", Field(String("2299-12-31")), "Date32"},
+        {"String", Field(String("2024-01-08 10:11:12")), "DateTime('UTC')", true},
+        {"String", Field(String("2024-01-08 10:11:12")), "DateTime('Europe/Berlin')"},
+        {"String", Field(String("1700000000")), "DateTime('UTC')"},
+        {"String", Field(String("0")), "DateTime('UTC')"},                                      // too short for a timestamp: throws
+        {"String", Field(String("a")), "Enum8('a' = 1, 'b' = 2)", true},
+        {"String", Field(String("2")), "Enum8('a' = 1, 'b' = 2)"},                              // the value of 'b'
+        {"String", Field(String("c")), "Enum8('a' = 1, 'b' = 2)"},                              // unknown element: throws
+        {"String", Field(String("00000000-0000-0000-0000-000000000001")), "UUID", true},
+        {"String", Field(String("127.0.0.1")), "IPv4"},
+        {"String", Field(String("::ffff:127.0.0.1")), "IPv6"},
+        {"FixedString(4)", Field(String("1234")), "UInt16"},
+        /// A `FixedString(8)` holds the text with its zero padding - also what the `Field` fallback reads from the column.
+        {"FixedString(8)", Field(String("1234\0\0\0\0", 8)), "UInt16"},                         // zero padding: throws
+        {"LowCardinality(String)", Field(String("42")), "UInt8"},
+        {"Nullable(String)", Field(String("42")), "Nullable(UInt8)", true},
+        {"Nullable(String)", Field(Null()), "Nullable(UInt8)"},                                 // valid NULL
+        {"String", Field(String("42")), "Nullable(UInt8)"},
+        {"String", Field(String("2024-01-08")), "LowCardinality(Nullable(Date))"},
+        {"String", Field(String("b")), "Nullable(Enum8('a' = 1, 'b' = 2))"},
+        /// Controls that stay on the `Field` path: `FixedString(16)` is the binary representation of an `IPv6`, and the
+        /// parsed `DateTime64` goes through the tick window of `convertFieldToType`.
+        {"FixedString(16)", Field(String("0123456789abcdef")), "IPv6"},
+        {"FixedString(16)", Field(String("2001:db8::1:2:34")), "IPv6"},
+        /// ... but only a bare `FixedString(16)`: under `Nullable`/`LowCardinality` it is the text of an `IPv6`, on both paths.
+        {"Nullable(FixedString(16))", Field(String("2001:db8::1:2:34")), "IPv6"},
+        {"LowCardinality(FixedString(16))", Field(String("2001:db8::1:2:34")), "IPv6"},
+        {"String", Field(String("2024-01-08 10:11:12.123")), "DateTime64(3, 'UTC')"},
     };
 
     for (const auto & c : cases)
         checkEquivalent(c);
+}
+
+/// `SimpleAggregateFunction` names its storage type: a number is promoted and narrowed as the bare type, and the
+/// custom serialization of `Bool` survives under it, so its text is parsed as a `Bool`.
+TEST(ConvertColumnToType, StringToSimpleAggregateFunctionMatchesConvertFieldToType)
+{
+    tryRegisterAggregateFunctions();
+
+    const std::vector<Case> cases = {
+        {"String", Field(String("200")), "SimpleAggregateFunction(any, UInt8)"},
+        {"String", Field(String("300")), "SimpleAggregateFunction(any, UInt8)"},
+        {"String", Field(String("true")), "SimpleAggregateFunction(any, Bool)"},
+        {"String", Field(String("2")), "SimpleAggregateFunction(any, Bool)"},
+        {"String", Field(String("1.23")), "SimpleAggregateFunction(max, Decimal32(2))"},
+        {"String", Field(String("12345678.9")), "SimpleAggregateFunction(max, Decimal32(2))"},
+        {"String", Field(String("2024-01-08")), "SimpleAggregateFunction(max, Date)"},
+    };
+
+    for (const auto & c : cases)
+        checkEquivalent(c);
+}
+
+/// A text that does not parse throws the same exception on both paths - same code and same message - because the
+/// parse step is the same function. Checked directly: the differential cases above only see "no result" on both sides.
+TEST(ConvertColumnToType, StringParseErrorsMatchConvertFieldToType)
+{
+    const auto & type_factory = DataTypeFactory::instance();
+    const auto from = type_factory.get("String");
+    const std::vector<std::pair<String, String>> cases = {
+        {"", "UInt8"},
+        {"abc", "UInt8"},
+        {"1.5", "Int32"},
+        {"abc", "Float64"},
+        {"maybe", "Bool"},
+        {"c", "Enum8('a' = 1, 'b' = 2)"},
+        {"abc", "Date"},
+        {"2024-01-0x", "Date"},
+        {"0", "DateTime('UTC')"},
+        {"x", "UUID"},
+        {"1.2.3", "IPv4"},
+        {"zz::1", "IPv6"},
+        {"1.2x", "Decimal32(2)"},
+    };
+
+    for (const auto & [text, to_name] : cases)
+    {
+        SCOPED_TRACE(text + " -> " + to_name);
+        const auto to = type_factory.get(to_name);
+        auto column = from->createColumn();
+        column->insert(Field(text));
+
+        int field_code = 0;
+        String field_message;
+        try
+        {
+            convertFieldToType(Field(text), *to, from.get());
+        }
+        catch (const Exception & e)
+        {
+            field_code = e.code();
+            field_message = e.message();
+        }
+
+        int column_code = 0;
+        String column_message;
+        try
+        {
+            convertColumnToTypeOrNull(*column, from, to);
+        }
+        catch (const Exception & e)
+        {
+            column_code = e.code();
+            column_message = e.message();
+        }
+
+        EXPECT_NE(field_code, 0);
+        EXPECT_EQ(column_code, field_code);
+        EXPECT_EQ(column_message, field_message);
+    }
 }
 
 /// A `Date`/`Date32` whose local midnight is outside the `UInt32` range of `DateTime` is not representable.
