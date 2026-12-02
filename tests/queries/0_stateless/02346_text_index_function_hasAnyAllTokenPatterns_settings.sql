@@ -1,4 +1,4 @@
--- Tags: no-parallel-replicas
+-- Tags: long, no-parallel-replicas
 -- `hasAnyTokenLike` and `hasAllTokenLike` give the same result for any settings and for several text indexes on one column.
 
 SET enable_analyzer = 1;

@@ -1,4 +1,4 @@
--- Tags: no-parallel-replicas
+-- Tags: long, no-parallel-replicas
 -- The functions must give the same result with and without the text index,
 -- for a postprocessor, map and JSON columns, LowCardinality, other tokenizers and FixedString.
 
