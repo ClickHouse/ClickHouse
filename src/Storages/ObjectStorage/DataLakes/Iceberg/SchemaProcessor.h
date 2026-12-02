@@ -190,7 +190,7 @@ public:
         /// than snapshots. The schema is then the one their data files were written with.
         std::unordered_set<Int64> snapshot_ids;
 
-        bool covers(Int64 snapshot_id) const { return of_any_snapshot || snapshot_ids.contains(snapshot_id); }
+        [[nodiscard]] bool covers(Int64 snapshot_id) const { return of_any_snapshot || snapshot_ids.contains(snapshot_id); }
     };
     using LegacySchemaScopePtr = std::shared_ptr<const LegacySchemaScope>;
 
