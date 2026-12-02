@@ -86,6 +86,12 @@ void ASTSQLSecurity::readJSON(const Poco::JSON::Object & json)
     if (is_definer_current_user && definer)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`SQLSecurity` cannot set both 'is_definer_current_user' and an explicit 'definer' during AST JSON deserialization");
+
+    /// `ParserSQLSecurity` gives a `DEFINER` type a definer or `DEFINER = CURRENT_USER`; without either,
+    /// `processSQLSecurityOption` has no definer to resolve or check.
+    if (type == SQLSecurityType::DEFINER && !definer && !is_definer_current_user)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`SQLSecurity` with 'security_type' DEFINER needs a 'definer' or 'is_definer_current_user' during AST JSON deserialization");
 }
 
 }

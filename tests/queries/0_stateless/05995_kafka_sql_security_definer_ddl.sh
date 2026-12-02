@@ -21,7 +21,7 @@ cleanup()
     done
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_schema" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_plain" 2>/dev/null
-    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_def2, ${u}_def3, ${u}_def4, ${u}_def5, ${u}_creator, ${u}_eph, '${u}_eph:definer'" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_def2, ${u}_def3, ${u}_def4, ${u}_def5, ${u}_def6, ${u}_creator, ${u}_eph, '${u}_eph:definer'" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -45,7 +45,7 @@ has_definer()
 }
 
 $CLICKHOUSE_CLIENT -q "
-    CREATE USER ${u}_def, ${u}_def2, ${u}_def3, ${u}_def4, ${u}_def5, ${u}_creator;
+    CREATE USER ${u}_def, ${u}_def2, ${u}_def3, ${u}_def4, ${u}_def5, ${u}_def6, ${u}_creator;
     GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.* TO ${u}_creator;
     GRANT KAFKA ON *.* TO ${u}_creator;
 "
@@ -94,8 +94,14 @@ has_definer k2 "${u}_def3"
 $CLICKHOUSE_CLIENT -q "ALTER TABLE k2 MODIFY COMMENT 'c'"
 $CLICKHOUSE_CLIENT -q "SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = 'k2'"
 expect_error HAVE_DEPENDENT_OBJECTS "" $CLICKHOUSE_CLIENT -q "DROP USER ${u}_def3"
-$CLICKHOUSE_CLIENT -q "DROP TABLE k2 SYNC"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE k2 MODIFY SQL SECURITY DEFINER DEFINER = ${u}_def6"
+has_definer k2 "${u}_def6"
 $CLICKHOUSE_CLIENT -q "DROP USER ${u}_def3" && echo "dropped"
+expect_error HAVE_DEPENDENT_OBJECTS "" $CLICKHOUSE_CLIENT -q "DROP USER ${u}_def6"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE k2 MODIFY SQL SECURITY INVOKER"
+$CLICKHOUSE_CLIENT -q "SELECT position(create_table_query, 'SQL SECURITY INVOKER') > 0 FROM system.tables WHERE database = currentDatabase() AND name = 'k2'"
+$CLICKHOUSE_CLIENT -q "DROP USER ${u}_def6" && echo "dropped"
+$CLICKHOUSE_CLIENT -q "DROP TABLE k2 SYNC"
 
 echo "-- DROP TABLE releases the definer"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE k3 (x String) ENGINE = Kafka SETTINGS $kafka_settings DEFINER = ${u}_def5 SQL SECURITY DEFINER"

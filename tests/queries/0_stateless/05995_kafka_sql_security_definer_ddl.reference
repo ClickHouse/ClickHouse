@@ -20,6 +20,10 @@ dropped
 1
 c
 HAVE_DEPENDENT_OBJECTS
+1
+dropped
+HAVE_DEPENDENT_OBJECTS
+1
 dropped
 -- DROP TABLE releases the definer
 dropped
