@@ -184,17 +184,10 @@ if (LINKER_NAME MATCHES "lld")
     list(APPEND RUSTFLAGS "-C" "link-arg=-fuse-ld=lld")
 endif()
 
-if (CMAKE_OSX_SYSROOT)
-    list(APPEND RUSTFLAGS "-C" "link-arg=-isysroot")
-    list(APPEND RUSTFLAGS "-C" "link-arg=${CMAKE_OSX_SYSROOT}")
-elseif(CMAKE_SYSROOT)
-    list(APPEND RUSTFLAGS "-C" "link-arg=--sysroot")
-    list(APPEND RUSTFLAGS "-C" "link-arg=${CMAKE_SYSROOT}")
-endif()
-
-if (TOOLCHAIN_PATH)
-    list(APPEND RUSTFLAGS "-C" "link-arg=--gcc-toolchain=${TOOLCHAIN_PATH}")
-endif()
+# RUSTFLAGS must not contain absolute paths (such as the sysroot): Cargo hashes them into the names of the files and the
+# directories of every crate, including the `OUT_DIR` of build scripts, whose path goes into the generated code, so the
+# build would depend on the directory of the checkout. Corrosion always passes `--target`, so RUSTFLAGS are not passed
+# to build scripts and procedural macros, the only crates that rustc links, and need no sysroot.
 
 # Rebuild the standard library with our RUSTFLAGS, so it gets the sanitizer instrumentation and the stack protector too.
 set(RUST_CARGO_BUILD_STD "-Zbuild-std=std,panic_abort,core,alloc")
@@ -344,12 +337,22 @@ endif()
 # stepping into the crates. Affects Debug only (Release uses profile.release, where this is inert).
 option(REDUCE_RUST_DEBUG_INFO "Build vendored Rust crates with reduced debug info (cargo debug=1, the \"limited\" level) and no incremental caches" ON)
 if (REDUCE_RUST_DEBUG_INFO)
-    set(RUST_DEV_PROFILE "[profile.dev]
-debug = 1
+    set(RUST_DEV_PROFILE "debug = 1
 incremental = false
 ")
 else()
     set(RUST_DEV_PROFILE "")
+endif()
+
+# Reproducible builds, the counterpart of the `-ffile-prefix-map` of ENABLE_BUILD_PATH_MAPPING for C and C++.
+# Cargo's `trim-paths` remaps the paths that rustc writes into the code (panic locations, `file!`) and the debug info: the
+# directory of every package (to `<name>-<version>`), the build directory (to `/cargo/build-dir`), where build scripts
+# generate code, and the sources of the standard library from the `rust-src` component (to `/rustc/<commit>`), which
+# rustc uses instead of the remapped paths of the prebuilt standard library when the component is installed.
+if (ENABLE_BUILD_PATH_MAPPING)
+    set(RUST_TRIM_PATHS "trim-paths = \"all\"")
+else()
+    set(RUST_TRIM_PATHS "")
 endif()
 
 # ccache cannot wrap rustc, so a new build directory compiles every Rust crate again. With RUST_BUILD_CACHE_DIR, Cargo keeps
@@ -382,7 +385,11 @@ if (RUST_BUILD_CACHE_DIR)
         endforeach()
     endforeach()
     string(SHA256 _rust_native_headers "${_rust_native_headers}")
-    set(_rust_build_key "${Rust_CARGO_TARGET}|${Rust_COMPILER_CACHED}|${Rust_VERSION}|${Rust_CARGO_CACHED}|${Rust_CARGO_VERSION}|${CMAKE_C_COMPILER}|${CMAKE_C_COMPILER_VERSION}|${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_VERSION}|${CMAKE_BUILD_TYPE_UC}|${ENABLE_THINLTO}|${RUSTFLAGS}|${RUST_CARGO_BUILD_STD}|${RUST_CFLAGS}|${RUST_CXXFLAGS}|${RUSTCWRAPPER}|${RUST_RELEASE_PROFILE_EXTRA}|${RUST_DEV_PROFILE}|${_rust_native_headers}")
+    # The build directory is mapped away by `-ffile-prefix-map=<build directory>/=` (ENABLE_BUILD_PATH_MAPPING), so the
+    # compiled code is the same for every build directory, and the flag is not a part of the key.
+    string(REPLACE "-ffile-prefix-map=${CMAKE_BINARY_DIR}/=" "" _rust_cflags_for_key "${RUST_CFLAGS}")
+    string(REPLACE "-ffile-prefix-map=${CMAKE_BINARY_DIR}/=" "" _rust_cxxflags_for_key "${RUST_CXXFLAGS}")
+    set(_rust_build_key "${Rust_CARGO_TARGET}|${Rust_COMPILER_CACHED}|${Rust_VERSION}|${Rust_CARGO_CACHED}|${Rust_CARGO_VERSION}|${CMAKE_C_COMPILER}|${CMAKE_C_COMPILER_VERSION}|${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_VERSION}|${CMAKE_BUILD_TYPE_UC}|${ENABLE_THINLTO}|${RUSTFLAGS}|${RUST_CARGO_BUILD_STD}|${_rust_cflags_for_key}|${_rust_cxxflags_for_key}|${RUSTCWRAPPER}|${RUST_RELEASE_PROFILE_EXTRA}|${RUST_DEV_PROFILE}|${RUST_TRIM_PATHS}|${_rust_native_headers}")
     string(FIND "${_rust_build_key}" "${CMAKE_BINARY_DIR}/" _rust_build_key_has_build_dir)
     if (NOT _rust_build_key_has_build_dir EQUAL -1)
         message(FATAL_ERROR "RUST_BUILD_CACHE_DIR does not work for this configuration: its Rust compiler flags contain the build directory (as in musl builds), so no other build directory could reuse the cache")
@@ -502,6 +509,14 @@ function(clickhouse_postprocess_rust_lib target_name)
     ")
 endfunction()
 
+# The build script of `prqlc` takes its version from `git describe --tags --dirty` of the repository around it, which is ours:
+# the binary would depend on the commit, the tags that the clone has and the changes in the working tree, and `prqlc` would
+# report a version derived from ours. With `VERGEN_GIT_DESCRIBE` set, it is the version of the crate.
+file(READ "${ClickHouse_SOURCE_DIR}/contrib/Cargo.lock" _cargo_lock)
+string(REGEX MATCH "name = \"prqlc\"\nversion = \"([^\"]+)\"" _prqlc_version_match "${_cargo_lock}")
+set(RUST_PRQLC_VERSION "${CMAKE_MATCH_1}" CACHE INTERNAL "Rust config")
+unset(_cargo_lock)
+
 # Not the target directory of cargo (corrosion passes `--target-dir`): only build scripts read it, the one of
 # `delta_kernel_ffi` writes its headers there.
 set(RUST_BUILD_SCRIPT_TARGET_DIR "${CMAKE_BINARY_DIR}/contrib/delta-kernel-rs/include" CACHE INTERNAL "Rust config")
@@ -515,6 +530,17 @@ function(clickhouse_config_crate_env target_name)
     # but the CMake build for OpenSSL results in headers in two different places
     corrosion_set_env_vars(${target_name} "CFLAGS=${RUST_CFLAGS} -I ${ClickHouse_SOURCE_DIR}/contrib/openssl/include/")
     corrosion_set_env_vars(${target_name} "CXXFLAGS=${RUST_CXXFLAGS}")
+    # The C and C++ code of build scripts (the `cc` crate) is compiled with the same launcher as ours, which gives the
+    # compiler the source file by a relative path (see `cmake/relative_source_path.sh`). Corrosion sets `CC_<target>` with
+    # underscores in the target; the `cc` crate prefers the variant with dashes. The custom wrapper is the name of the
+    # script, so that the `cc` crate still recognizes the compiler.
+    if (RELATIVE_SOURCE_PATH_LAUNCHER)
+        corrosion_set_env_vars(${target_name}
+            "CC_${Rust_CARGO_TARGET}=${RELATIVE_SOURCE_PATH_LAUNCHER} ${CMAKE_C_COMPILER}"
+            "CXX_${Rust_CARGO_TARGET}=${RELATIVE_SOURCE_PATH_LAUNCHER} ${CMAKE_CXX_COMPILER}"
+            "CC_KNOWN_WRAPPER_CUSTOM=relative_source_path"
+            "CLICKHOUSE_BUILD_DIR=${CMAKE_BINARY_DIR}")
+    endif()
     corrosion_set_env_vars(${target_name} "RUSTFLAGS=${RUSTFLAGS}")
     corrosion_set_env_vars(${target_name} "RUSTDOCFLAGS=${RUSTFLAGS}")
     if (CMAKE_OSX_SYSROOT)
@@ -524,6 +550,11 @@ function(clickhouse_config_crate_env target_name)
     # sccache seems to be broken and mixes up builds
     if (NOT "${RUSTCWRAPPER}" STREQUAL "")
        corrosion_set_env_vars(${target_name} "CARGO_BUILD_RUSTC_WRAPPER=${RUSTCWRAPPER}")
+       # With SCCACHE_BASEDIRS, a crate that bakes these paths into its code (protoc-bin-vendored) is cached per checkout.
+       corrosion_set_env_vars(${target_name} "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH")
+       if (SCCACHE_BASEDIRS)
+           corrosion_set_env_vars(${target_name} "SCCACHE_BASEDIRS=${SCCACHE_BASEDIRS}" "SCCACHE_DIRECT=false")
+       endif()
     endif()
 
     corrosion_set_cargo_flags(${target_name} "${RUST_CARGO_BUILD_STD}")
@@ -539,6 +570,14 @@ function(clickhouse_config_crate_env target_name)
     #
     # Refs: https://github.com/rust-lang/cargo/issues/15099#issuecomment-2732847355
     corrosion_set_env_vars(${target_name} "CARGO_NET_OFFLINE=true")
+    if (RUST_PRQLC_VERSION)
+        corrosion_set_env_vars(${target_name} "VERGEN_GIT_DESCRIBE=${RUST_PRQLC_VERSION}")
+    endif()
+    # Build scripts must not depend on the Git repository around the sources: the one of `cranelift-codegen` appends
+    # `git rev-parse HEAD` to its version, which is the commit of the submodule, of ClickHouse for a copy of the sources
+    # without the `.git` of the submodule, or nothing without Git. With `GIT_DIR` set to something that is not a
+    # repository, Git commands in build scripts fail, and the version is the version of the crate.
+    corrosion_set_env_vars(${target_name} "GIT_DIR=/dev/null")
     # The build script of `delta_kernel_ffi` runs `cargo metadata` (cbindgen), which finds the vendored sources only through this.
     corrosion_set_env_vars(${target_name} "CARGO_HOME=${CMAKE_BINARY_DIR}/contrib/corrosion-cmake/")
     # Empty, so that `openssl-sys` does not bundle a copy of OpenSSL into the archive:
