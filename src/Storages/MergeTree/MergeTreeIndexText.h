@@ -14,6 +14,7 @@
 #include <Common/logger_useful.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexPositionCodec.h>
+#include <Storages/MergeTree/TextIndexNgramFilter.h>
 #include <Formats/MarkInCompressedFile.h>
 
 #include <absl/container/btree_map.h>
@@ -25,6 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <optional>
 #include <span>
 #include <variant>
 #include <vector>
@@ -104,6 +106,8 @@ struct MergeTreeIndexTextParams
     ASTPtr preprocessor;
     ASTPtr postprocessor;
     MergeTreeTextIndexSerializationVersion serialization_version = MergeTreeTextIndexSerializationVersion::V0_Initial;
+    /// The n-gram size of the `TextIndexNgramFilter` stored in the header, 0 for none.
+    UInt8 dictionary_ngram_filter = 0;
 };
 
 using PostingList = roaring::Roaring;
@@ -347,6 +351,14 @@ struct TextIndexHeader
     UInt8 position_increment_gap = 0;
     UInt64 positions_block_size = TextIndexBlockedPositionsCodec::BLOCK_SIZE;
     DictionarySparseIndex sparse_index;
+    /// Stored in a `TextIndexHeaderSection`, so older servers still read the header without it.
+    std::optional<TextIndexNgramFilter> ngram_filter = std::nullopt;
+};
+
+/// Sections after the sparse index, each as kind, byte size and payload: older servers stop before them and readers skip unknown kinds.
+enum class TextIndexHeaderSection : UInt8
+{
+    NgramFilter = 1,
 };
 
 struct TextIndexSerialization
@@ -438,7 +450,7 @@ private:
     /// Reads dictionary blocks and analyzes them for tokens.
     void analyzeDictionaryForTokens(const DictionarySparseIndex & sparse_index, MergeTreeIndexReaderStream & dictionary_stream, MergeTreeIndexDeserializationState & state);
     /// Reads dictionary blocks and analyzes them for patterns.
-    void analyzeDictionaryForPatterns(const DictionarySparseIndex & sparse_index, MergeTreeIndexReaderStream & dictionary_stream, MergeTreeIndexDeserializationState & state);
+    void analyzeDictionaryForPatterns(const TextIndexHeader & header, MergeTreeIndexReaderStream & dictionary_stream, MergeTreeIndexDeserializationState & state);
     /// Fills tokens and their infos from the cache.
     /// Returns tokens that are not in the cache and need to be read from the dictionary file.
     std::vector<String> fillTokensFromCache(MergeTreeIndexDeserializationState & state);

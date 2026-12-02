@@ -28,6 +28,7 @@
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/TokenizerFactory.h>
 #include <IO/ByteRangeSet.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromVector.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -658,6 +659,32 @@ DictionaryBlockRanges blocksAcceptedByAutomata(
     return accepted_ranges;
 }
 
+/// The blocks of `block_ranges` holding every n-gram of one of `literals`.
+DictionaryBlockRanges blocksHoldingLiteralNgrams(
+    const TextIndexNgramFilter & ngram_filter,
+    const DictionaryBlockRanges & block_ranges,
+    const std::vector<std::string_view> & literals)
+{
+    const auto candidate_blocks = ngram_filter.candidateBlocks(literals);
+
+    DictionaryBlockRanges candidate_ranges;
+    for (const auto & [range_begin, range_end] : block_ranges)
+    {
+        for (size_t block_idx = range_begin; block_idx < range_end; ++block_idx)
+        {
+            if (!((candidate_blocks[block_idx / 64] >> (block_idx % 64)) & 1))
+                continue;
+
+            if (!candidate_ranges.empty() && candidate_ranges.back().second == block_idx)
+                ++candidate_ranges.back().second;
+            else
+                candidate_ranges.emplace_back(block_idx, block_idx + 1);
+        }
+    }
+
+    return candidate_ranges;
+}
+
 /// The block after the last one starts at the end of the file.
 size_t dictionaryBlockOffset(const DictionarySparseIndex & sparse_index, size_t block_idx, size_t file_size)
 {
@@ -893,7 +920,7 @@ void MergeTreeIndexGranuleText::deserializeBinaryWithMultipleStreams(MergeTreeIn
         /*use_page_cache_lookahead=*/ false);
 
     analyzeDictionaryForTokens(text_index_header->sparse_index, *dictionary_stream, state);
-    analyzeDictionaryForPatterns(text_index_header->sparse_index, *dictionary_stream, state);
+    analyzeDictionaryForPatterns(*text_index_header, *dictionary_stream, state);
 
     if (state.text_index_read_postings)
         analyzePostings(postings_serialization, state);
@@ -1008,10 +1035,11 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
 }
 
 void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
-    const DictionarySparseIndex & sparse_index,
+    const TextIndexHeader & header,
     MergeTreeIndexReaderStream & dictionary_stream,
     MergeTreeIndexDeserializationState & state)
 {
+    const auto & sparse_index = header.sparse_index;
     const auto & condition_text = typeid_cast<const MergeTreeIndexConditionText &>(*state.condition);
     if (!condition_text.hasSearchPatterns())
         return;
@@ -1036,6 +1064,10 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     const bool filter_tokens_by_literals = analyzer->canFilterTokensByLiterals();
     const bool intersect_dictionary = analyzer->canIntersectDictionary();
     auto block_ranges = blocksMatchingTokenKeyRanges(sparse_index, analyzer->getPatternTokenKeyRanges());
+
+    /// A matching token holds every n-gram of its pattern's literal; the automata select their blocks themselves.
+    if (header.ngram_filter && filter_tokens_by_literals && !intersect_dictionary)
+        block_ranges = blocksHoldingLiteralNgrams(*header.ngram_filter, block_ranges, analyzer->getPatternLiterals());
 
     /// The scan reads every dictionary block in `block_ranges` however few rows are still readable.
     /// When the readable rows of the indexed columns take fewer bytes than those blocks, the scan
@@ -1623,6 +1655,22 @@ void TextIndexSerialization::serializeHeader(const TextIndexHeader & header, Wri
     writeVarUInt(tokens_column->size(), ostr);
     serialization_string->serializeBinaryBulk(*tokens_column, ostr, 0, tokens_column->size());
     serialization_number->serializeBinaryBulk(*offsets_column, ostr, 0, offsets_column->size());
+
+    if (header.ngram_filter)
+    {
+        if (header.ngram_filter->numBlocks() != tokens_column->size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index n-gram filter covers {} dictionary blocks, but the dictionary has {}",
+                header.ngram_filter->numBlocks(), tokens_column->size());
+
+        WriteBufferFromOwnString section;
+        writeVarUInt(header.ngram_filter->ngramSize(), section);
+        header.ngram_filter->serialize(section);
+        const auto & section_bytes = section.str();
+
+        writeVarUInt(static_cast<UInt64>(TextIndexHeaderSection::NgramFilter), ostr);
+        writeVarUInt(section_bytes.size(), ostr);
+        ostr.write(section_bytes.data(), section_bytes.size());
+    }
 }
 
 TextIndexHeader TextIndexSerialization::deserializeHeaderPrefix(ReadBuffer & istr)
@@ -1704,6 +1752,34 @@ TextIndexHeader TextIndexSerialization::deserializeHeader(ReadBuffer & istr)
     auto serialization_number = SerializationNumber<UInt64>::create();
     serialization_number->deserializeBinaryBulk(*offsets, istr, num_sparse_index_tokens, 0.0);
     header.sparse_index = DictionarySparseIndex(std::move(tokens), std::move(offsets));
+
+    /// The header is the whole file, so the sections run to its end.
+    while (!istr.eof())
+    {
+        UInt64 kind = 0;
+        UInt64 size = 0;
+        readVarUInt(kind, istr);
+        readVarUInt(size, istr);
+
+        if (kind != static_cast<UInt64>(TextIndexHeaderSection::NgramFilter))
+        {
+            istr.ignore(size);
+            continue;
+        }
+
+        if (header.ngram_filter)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Text index header has more than one n-gram filter");
+
+        const size_t section_begin = istr.count();
+        UInt64 ngram_size = 0;
+        readVarUInt(ngram_size, istr);
+        header.ngram_filter = TextIndexNgramFilter::deserialize(istr, ngram_size, header.sparse_index.size());
+
+        if (istr.count() - section_begin != size)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Text index n-gram filter takes {} bytes, but its header section has {}",
+                istr.count() - section_begin, size);
+    }
+
     return header;
 }
 
@@ -1919,7 +1995,8 @@ static DictionarySparseIndex serializeTokensAndPostings(
     const MergeTreeIndexTextParams & params,
     MergeTreeIndexWriterStream & dictionary_stream,
     MergeTreeIndexWriterStream & postings_stream,
-    MergeTreeIndexWriterStream * positions_stream)
+    MergeTreeIndexWriterStream * positions_stream,
+    TextIndexNgramFilter::Builder * ngram_filter_builder)
 {
     size_t num_tokens = sorted_tokens.size();
     /// Round up without forming the sum, which wraps when the block size is close to the maximum of size_t.
@@ -1960,6 +2037,12 @@ static DictionarySparseIndex serializeTokensAndPostings(
             tokens_format,
             block_begin,
             block_end);
+
+        if (ngram_filter_builder)
+        {
+            for (size_t i = block_begin; i < block_end; ++i)
+                ngram_filter_builder->addToken(block_idx, sorted_tokens[i].token);
+        }
 
         for (size_t i = block_begin; i < block_end; ++i)
         {
@@ -2014,13 +2097,22 @@ void MergeTreeIndexGranuleTextWritable::serializeBinaryWithMultipleStreams(Merge
         .enable_positions = params.enable_positions,
     };
 
+    std::optional<TextIndexNgramFilter::Builder> ngram_filter_builder;
+    if (params.dictionary_ngram_filter)
+        ngram_filter_builder.emplace(params.dictionary_ngram_filter);
+
     auto sparse_index_block = serializeTokensAndPostings(
         sorted_tokens,
         context,
         params,
         *dictionary_stream,
         *postings_stream,
-        positions_stream);
+        positions_stream,
+        ngram_filter_builder ? &*ngram_filter_builder : nullptr);
+
+    std::optional<TextIndexNgramFilter> ngram_filter;
+    if (ngram_filter_builder)
+        ngram_filter = std::move(*ngram_filter_builder).build(sparse_index_block.size());
 
     TextIndexHeader header
     {
@@ -2030,6 +2122,7 @@ void MergeTreeIndexGranuleTextWritable::serializeBinaryWithMultipleStreams(Merge
         .positions_codec = params.positions_codec,
         .position_increment_gap = params.position_increment_gap,
         .sparse_index = std::move(sparse_index_block),
+        .ngram_filter = std::move(ngram_filter),
     };
 
     TextIndexSerialization::serializeHeader(header, index_stream->compressed_hashing);
@@ -2797,6 +2890,7 @@ static const String ARGUMENT_DICTIONARY_BLOCK_SIZE = "dictionary_block_size";
 static const String ARGUMENT_POSTING_LIST_CODEC = "posting_list_codec";
 static const String ARGUMENT_POSITIONS = "support_phrase_search";
 static const String ARGUMENT_POSITION_INCREMENT_GAP = "position_increment_gap";
+static const String ARGUMENT_DICTIONARY_NGRAM_FILTER = "dictionary_ngram_filter";
 
 namespace
 {
@@ -2908,6 +3002,8 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
     if (!enable_positions || !isArray(index.data_types[0]) || tokenizer->getType() == ITokenizer::Type::Array)
         position_increment_gap = 0;
 
+    const UInt64 dictionary_ngram_filter = extractFieldOption<UInt64>(options, ARGUMENT_DICTIONARY_NGRAM_FILTER).value_or(0);
+
     String posting_list_codec_name = extractFieldOption<String>(options, ARGUMENT_POSTING_LIST_CODEC)
         .value_or(settings[MergeTreeSetting::text_index_posting_list_codec].toString());
 
@@ -2938,7 +3034,8 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
         static_cast<UInt8>(position_increment_gap),
         std::move(preprocessor_ast),
         std::move(postprocessor_ast),
-        serialization_version};
+        serialization_version,
+        static_cast<UInt8>(dictionary_ngram_filter)};
 
     if (!options.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected text index arguments: {}", fmt::join(std::views::keys(options), ", "));
@@ -2981,6 +3078,11 @@ void textIndexValidator(const IndexDescription & index, bool /*attach*/, const M
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Text index argument '{}' is experimental. Enable it with the MergeTree setting "
             "`allow_experimental_text_index_phrase_search = 1`.", ARGUMENT_POSITIONS);
+
+    auto dictionary_ngram_filter = extractFieldOption<UInt64>(options, ARGUMENT_DICTIONARY_NGRAM_FILTER);
+    if (dictionary_ngram_filter && (*dictionary_ngram_filter < TextIndexNgramFilter::MIN_NGRAM_SIZE || *dictionary_ngram_filter > TextIndexNgramFilter::MAX_NGRAM_SIZE))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' is the n-gram size and must be between {} and {}, but got {}",
+            ARGUMENT_DICTIONARY_NGRAM_FILTER, TextIndexNgramFilter::MIN_NGRAM_SIZE, TextIndexNgramFilter::MAX_NGRAM_SIZE, *dictionary_ngram_filter);
 
     if (auto position_increment_gap = extractFieldOption<UInt64>(options, ARGUMENT_POSITION_INCREMENT_GAP))
     {

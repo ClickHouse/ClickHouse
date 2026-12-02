@@ -121,7 +121,7 @@ struct TextIndexHeaderWeightFunction
 {
     size_t operator()(const TextIndexHeader & header) const
     {
-        return header.sparse_index.memoryUsageBytes();
+        return header.sparse_index.memoryUsageBytes() + (header.ngram_filter ? header.ngram_filter->memoryUsageBytes() : 0);
     }
 };
 

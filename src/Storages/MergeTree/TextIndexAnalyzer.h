@@ -104,6 +104,8 @@ public:
     /// One key range per pattern, or nothing when some pattern can match tokens anywhere in the dictionary.
     [[nodiscard]] std::optional<std::vector<TokenKeyRange>> getPatternTokenKeyRanges() const;
     [[nodiscard]] bool canFilterTokensByLiterals() const;
+    /// The literal of every pattern.
+    [[nodiscard]] std::vector<std::string_view> getPatternLiterals() const;
     [[nodiscard]] bool canIntersectDictionary() const { return !pattern_cursors.empty(); }
     /// The DFAs of all patterns if `canIntersectDictionary`, otherwise empty.
     [[nodiscard]] const std::vector<const TextIndexDictionaryDFA *> & getPatternAutomata() const { return pattern_automata; }

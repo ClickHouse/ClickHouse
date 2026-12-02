@@ -179,6 +179,7 @@ private:
     SortingQueueBatch<TokenSortCursor> tokens_queue;
     /// Tokens accumulated for the current dictionary block.
     MutableColumnPtr output_tokens;
+    std::optional<TextIndexNgramFilter::Builder> ngram_filter_builder;
     /// Tokens infos accumulated for the current dictionary block.
     std::vector<TokenPostingsInfo> output_infos;
 

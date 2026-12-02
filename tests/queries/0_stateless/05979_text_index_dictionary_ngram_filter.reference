@@ -1,0 +1,44 @@
+ngram size = 3
+-- LIKE and ILIKE
+[200,201,202]
+[200,201,202]
+[200,201,202]
+[200,201,202]
+0
+-- Two patterns
+[150,151,152,153,154,155,156,157,158,159,200,201,202]
+[150,151,152,153,154,155,156,157,158,159,200,201,202]
+-- All n-grams in one block
+0
+-- Missing and short literals
+0
+3
+3
+ngram size = 2
+3
+[200,201,202]
+ngram size = 4
+0
+1
+[200,201,202]
+ngram size = 5
+[203]
+0
+Dictionary blocks read
+05979_all_ngrams	1
+05979_ilike	3
+05979_like	3
+05979_like_case	3
+05979_missing	0
+05979_short	33
+05979_size_2_ne	3
+05979_size_2_needle	3
+05979_size_4_abc	33
+05979_size_4_abcd	0
+05979_size_4_needle	3
+05979_size_5_abcd	33
+05979_size_5_xabcx	1
+05979_union	7
+MATERIALIZE INDEX
+[200,201,202]
+05979_materialized	3

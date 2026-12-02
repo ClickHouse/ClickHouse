@@ -95,6 +95,7 @@ CREATE TABLE table
                                 [, postprocessor = expression(str)]
                                 [, support_phrase_search = 0 | 1 ] -- experimental
                                 [, position_increment_gap = G ] -- experimental
+                                [, dictionary_ngram_filter = 2 | 3 | 4 | 5 ]
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
@@ -136,6 +137,7 @@ ALTER TABLE table
                                 [, postprocessor = expression(str)]
                                 [, support_phrase_search = 0 | 1 ] -- experimental
                                 [, position_increment_gap = G ] -- experimental
+                                [, dictionary_ngram_filter = 2 | 3 | 4 | 5 ]
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
@@ -632,6 +634,14 @@ The parameter requires `support_phrase_search = 1` and is not supported with the
 This argument is experimental and should only be used for testing.
 Set MergeTree setting [`allow_experimental_text_index_phrase_search`](/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search) to enable storing positions.
 </Warning>
+
+<a id="dictionary-ngram-filter-argument-optional"></a>**Dictionary n-gram filter argument (optional)**.
+
+Optional parameter `dictionary_ngram_filter` (default: not set) makes the index store a map from the byte n-grams of the dictionary tokens to the dictionary blocks that hold them. Its value is the n-gram size, from `2` to `5`.
+A [LIKE/ILIKE query](#like-ilike-queries-perf) whose pattern is not anchored at the start of a token, such as `%value%` or `%value`, then reads only the dictionary blocks that hold every n-gram of the pattern's literal, instead of all dictionary blocks.
+A literal shorter than the n-gram size still reads all dictionary blocks.
+Longer n-grams select fewer blocks for long literals, such as identifiers, but make the map larger.
+The map is stored in the index header file (`.idx`) and cached together with the header, so it increases the size of the index header and the write cost.
 
 <details markdown="1">
 
@@ -1569,6 +1579,8 @@ The fallback mechanism is controlled by two settings:
 - [text_index_like_min_pattern_length](/reference/settings/session-settings/text-index#text_index_like_min_pattern_length)
 - [text_index_like_max_postings_to_read](/reference/settings/session-settings/text-index#text_index_like_max_postings_to_read)
 
+A pattern anchored at the start of a token, such as `value%`, scans only the dictionary blocks in the key range of its prefix. Any other pattern scans all dictionary blocks, unless the index is created with the argument [`dictionary_ngram_filter`](#dictionary-ngram-filter-argument-optional).
+
 This optimization supports only functions `like`, `ilike`, `startsWith`, `endsWith`, the [`position` comparisons](#functions-example-position) that are evaluated as `like` or `ilike`, and the functions `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` and `multiSearchAnyCaseInsensitiveUTF8` with one needle.
 It generally requires an index without a preprocessor or postprocessor (`ilike` also accepts the `lower` or `upper` as the preprocessor function).
 
@@ -1714,6 +1726,7 @@ A dictionary blocks file (.dct) consists all the dictionary blocks of all index 
 **Index header file (.idx)**
 
 The index header file contains for each dictionary block the block's first token and its relative offset in the dictionary blocks file.
+With index argument `dictionary_ngram_filter`, it also contains the map from the n-grams of the dictionary tokens to the dictionary blocks that hold them.
 
 This sparse index structure is similar to ClickHouse's [sparse primary key index](/guides/clickhouse/data-modelling/sparse-primary-indexes)).
 
