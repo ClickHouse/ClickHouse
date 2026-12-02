@@ -32,8 +32,7 @@ public:
         const String & region_,
         const DataLake::CatalogSettings & catalog_settings_,
         DB::ContextPtr context_,
-        bool allow_server_credentials_in_user_queries_,
-        DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode_);
+        bool allow_server_credentials_in_user_queries_);
 
     DB::DatabaseDataLakeCatalogType getCatalogType() const override { return DB::DatabaseDataLakeCatalogType::S3_TABLES; }
 
@@ -65,8 +64,7 @@ protected:
         const String & endpoint,
         Poco::JSON::Object::Ptr request_body,
         const String & method,
-        bool ignore_result,
-        bool allow_retries) const override;
+        bool ignore_result) const override;
 
 private:
     const String region;

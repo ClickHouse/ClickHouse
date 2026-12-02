@@ -30,7 +30,7 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT database, table, access_type, grant_option, is_partial_revoke
     FROM system.grants WHERE user_name = '$grantor' ORDER BY database, table, access_type"
 
-echo "--- nothing is granted for a database whose grant option was revoked"
+echo "--- the grant option cannot be passed on for a database whose grant option was revoked"
 ${CLICKHOUSE_CLIENT} --user "$grantor" --query "GRANT CURRENT GRANTS(SELECT ON db2.*) TO $victim1 WITH GRANT OPTION"
 ${CLICKHOUSE_CLIENT} --query "SHOW GRANTS FOR $victim1" | sed "s/$victim1/victim1/g"
 
