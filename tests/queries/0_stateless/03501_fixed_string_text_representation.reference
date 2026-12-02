@@ -218,3 +218,20 @@ zz	other
 -- JSON
 6162
 6162	6162
+-- An empty String is not a valid text, whether it is constant or not, and the NULL rows are skipped
+1
+\N
+1
+0
+1
+0
+-- Constants in both domains are not folded in a conjunction
+ABCD	1	1	1
+abcd	0	1	0
+-- A Map with String keys is indexed by a FixedString like mapContains and has
+7	1	1
+8	1	8
+7	7	0
+-- A multi-key IN with a String and a FixedString
+1	1	1
+1	0

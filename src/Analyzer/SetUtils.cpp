@@ -767,7 +767,22 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
     }
 
     if (lhs_unpacked_types.size() == 1 && !lhs_is_tuple)
+    {
         lhs_unpacked_types[0] = adaptStringToRepresentedFixedString(lhs_unpacked_types[0], getCollectionElementType(rhs_type));
+    }
+    else if (lhs_is_tuple && !lhs_is_nullable && lhs_unpacked_types.size() > 1)
+    {
+        /// The same for each element of a multi-key: `(s, 1) IN ((fixed_string, 1))`. The members are the tuples of a collection,
+        /// or the tuple itself when the right side is a single value.
+        const DataTypePtr member_type = removeLowCardinalityAndNullable(getCollectionElementType(rhs_type));
+        const DataTypePtr rhs_unwrapped = removeLowCardinalityAndNullable(rhs_type);
+        const auto * member_tuple = typeid_cast<const DataTypeTuple *>(member_type.get());
+        if (!member_tuple || member_tuple->getElements().size() != lhs_unpacked_types.size())
+            member_tuple = typeid_cast<const DataTypeTuple *>(rhs_unwrapped.get());
+        if (member_tuple && member_tuple->getElements().size() == lhs_unpacked_types.size())
+            for (size_t i = 0; i < lhs_unpacked_types.size(); ++i)
+                lhs_unpacked_types[i] = adaptStringToRepresentedFixedString(lhs_unpacked_types[i], member_tuple->getElements()[i]);
+    }
 
     /// If we didn't unpack `Nullable(Tuple(...))`, we still need to remove `LowCardinality` from tuple elements
     /// to match the behavior of the unpacked path.

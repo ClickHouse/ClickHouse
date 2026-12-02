@@ -292,3 +292,24 @@ SELECT '-- JSON';
 SELECT hex(j.id) FROM format(JSONEachRow, 'j JSON(id FixedString(2, \'Hex\'))', '{"j":{"id":"6162"}}');
 SELECT hex(j.id) FROM format(JSONEachRow, 'j JSON(id FixedString(2, \'Hex\'))', '{"j":{"id":"ab"}}'); -- { serverError INCORRECT_DATA }
 SELECT hex(JSONExtract('"6162"', 'FixedString(2, \'Hex\')')), hex(JSONExtract('{"a":"6162"}', 'a', 'LowCardinality(FixedString(2, \'Hex\'))'));
+
+SELECT '-- An empty String is not a valid text, whether it is constant or not, and the NULL rows are skipped';
+WITH CAST('0000' AS FixedString(2, 'Hex')) AS x SELECT x = materialize(''); -- { serverError INCORRECT_DATA }
+WITH CAST('0000' AS FixedString(2, 'Hex')) AS x SELECT x <= materialize(''); -- { serverError INCORRECT_DATA }
+WITH CAST('0000' AS FixedString(2, 'Hex')) AS x SELECT x >= materialize(''); -- { serverError INCORRECT_DATA }
+WITH CAST('0000' AS FixedString(2, 'Hex')) AS x SELECT x = arrayJoin(['0000', NULL]);
+WITH CAST('0000' AS FixedString(2, 'Hex')) AS x SELECT isNotDistinctFrom(x, arrayJoin(['0000', NULL]));
+WITH CAST('0000' AS FixedString(2, 'Hex')) AS x SELECT isDistinctFrom(arrayJoin([NULL, '0000']), x);
+
+SELECT '-- Constants in both domains are not folded in a conjunction';
+SELECT s, s = 'ABCD', s = CAST('abcd' AS FixedString(2, 'Hex')), (s = 'ABCD') AND (s = CAST('abcd' AS FixedString(2, 'Hex')))
+FROM (SELECT arrayJoin(['ABCD', 'abcd']) AS s) ORDER BY s;
+
+SELECT '-- A Map with String keys is indexed by a FixedString like mapContains and has';
+WITH map('ABCD', 7) AS m, CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT m[x], mapContains(m, x), has(mapKeys(m), x);
+WITH map('ABCD', 7, '6364', 8) AS m, CAST('6364' AS FixedString(2, 'Hex')) AS x SELECT m[x], mapContains(m, x), m[materialize(x)];
+WITH map('ABCD', 7) AS m, CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT materialize(m)[x], materialize(m)[materialize(x)], materialize(m)[CAST('6162' AS FixedString(2, 'Hex'))];
+
+SELECT '-- A multi-key IN with a String and a FixedString';
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT ('ABCD', 1) = (x, 1), ('ABCD', 1) IN ((x, 1)), ('ABCD', 1) IN (SELECT (x, 1));
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT ('ABCD', 1) IN ((x, 1), (x, 2)), ('ABCD', 3) IN ((x, 1), (x, 2));

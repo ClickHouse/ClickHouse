@@ -2179,8 +2179,6 @@ public:
             return nullptr;
 
         ColumnPtr converted_source;
-        PaddedPODArray<UInt8> empty_rows;
-        bool has_empty_rows = false;
         if (const auto * source_const = checkAndGetColumnConst<ColumnString>(source.column.get()))
         {
             /// Parse the constant once. Throws if it is not a valid text representation, like comparison of other types with constant strings.
@@ -2189,23 +2187,16 @@ public:
         }
         else if (const auto * source_string = checkAndGetColumn<ColumnString>(source.column.get()))
         {
-            /// The empty string is the default value below a NULL, that the null-safe comparison, a LowCardinality dictionary
-            /// and the default implementation for Nullable can pass here. It is not a valid text of any size, so it is
-            /// compared as a value that is not equal to any other. Any other text that is not valid throws.
+            /// Any text that is not valid throws, including the empty string, as for a constant. The rows behind a NULL
+            /// are not passed here: the default implementation for Nullable filters them out (see `canBeExecutedOnDefaultArguments`),
+            /// and the null-safe comparison replaces them with a valid text.
             const size_t n = target_type.getN();
             auto decoded = ColumnFixedString::create(n);
             auto & decoded_chars = decoded->getChars();
             decoded_chars.resize_fill(input_rows_count * n);
-            empty_rows.resize_fill(input_rows_count, 0);
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 const std::string_view encoded = source_string->getDataAt(i);
-                if (encoded.empty())
-                {
-                    empty_rows[i] = 1;
-                    has_empty_rows = true;
-                    continue;
-                }
                 if (!SerializationFixedStringWithTextRepresentation::tryDecode(
                         target_type.getTextRepresentation(), n, encoded, &decoded_chars[i * n]))
                     throw Exception(
@@ -2223,22 +2214,8 @@ public:
             converted_source = castColumnAccurate(source, target.type);
         }
 
-        ColumnPtr result = left_is_target ? executeString(target.column.get(), converted_source.get())
-                                          : executeString(converted_source.get(), target.column.get());
-
-        if constexpr (IsOperation<Op>::equals || IsOperation<Op>::not_equals)
-        {
-            if (has_empty_rows)
-            {
-                auto mutable_result = IColumn::mutate(std::move(result));
-                auto & data = assert_cast<ColumnUInt8 &>(*mutable_result).getData();
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    if (empty_rows[i])
-                        data[i] = IsOperation<Op>::not_equals;
-                return mutable_result;
-            }
-        }
-        return result;
+        return left_is_target ? executeString(target.column.get(), converted_source.get())
+                              : executeString(converted_source.get(), target.column.get());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

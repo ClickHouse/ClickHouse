@@ -1,5 +1,8 @@
 #pragma once
 #include <DataTypes/DataTypeNothing.h>
+#include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/Serializations/SerializationFixedStringWithTextRepresentation.h>
+#include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/IFunction.h>
@@ -192,6 +195,35 @@ public:
         return res;
     }
 
+    /// A `String` compared with a `FixedString(N, 'representation')` is parsed as a text, which throws if the text is not valid.
+    /// The nested value behind a NULL is the empty string, so write a valid text there: the result for these rows is replaced anyway.
+    static void replaceNullSlotsWithValidText(ColumnWithTypeAndName & nested, const ColumnPtr & null_map, const ColumnWithTypeAndName & other)
+    {
+        if (!null_map || !WhichDataType(nested.type).isString())
+            return;
+        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(other.type.get());
+        const auto * strings = checkAndGetColumn<ColumnString>(nested.column.get());
+        if (!fixed_string || !fixed_string->hasCustomTextRepresentation() || !strings)
+            return;
+
+        const size_t n = fixed_string->getN();
+        const auto representation = fixed_string->getTextRepresentation();
+        const std::vector<UInt8> zeros(n, 0);
+        std::string text(SerializationFixedStringWithTextRepresentation::maxEncodedSize(representation, n), '\0');
+        text.resize(SerializationFixedStringWithTextRepresentation::encode(representation, n, zeros.data(), text.data()));
+
+        const auto & null_data = assert_cast<const ColumnUInt8 &>(*null_map).getData();
+        auto replaced = ColumnString::create();
+        for (size_t i = 0; i < strings->size(); ++i)
+        {
+            if (null_data[i])
+                replaced->insertData(text.data(), text.size());
+            else
+                replaced->insertFrom(*strings, i);
+        }
+        nested.column = std::move(replaced);
+    }
+
     /// Null-safe comparison for types that have no least common supertype (e.g.
     /// `Nullable(UInt64)` vs `Nullable(Int64)`).
     [[nodiscard]] ColumnPtr executeNullableWithoutSupertype(const ColumnsWithTypeAndName & columns_with_type_and_name, size_t input_rows_count) const
@@ -219,6 +251,8 @@ public:
         ColumnWithTypeAndName right_nested;
         extract_nested_column_info(columns_with_type_and_name[0], left_null_map, left_nested);
         extract_nested_column_info(columns_with_type_and_name[1], right_null_map, right_nested);
+        replaceNullSlotsWithValidText(left_nested, left_null_map, right_nested);
+        replaceNullSlotsWithValidText(right_nested, right_null_map, left_nested);
 
         /// Accurate value comparison of the non-Nullable nested columns (always yields UInt8).
         FunctionOverloadResolverPtr comparator = std::make_unique<FunctionToOverloadResolverAdaptor>(

@@ -2335,15 +2335,29 @@ ColumnPtr FunctionArrayElement<mode>::executeMap(
         col_map = typeid_cast<const ColumnMap *>(&col_const_map->getDataColumn());
 
     const auto & nested_column = col_map->getNestedColumn();
-    const auto & keys_data = col_map->getNestedData().getColumn(0);
     const auto & values_data = col_map->getNestedData().getColumn(1);
     const auto & offsets = nested_column.getOffsets();
 
     const auto & type_map = assert_cast<const DataTypeMap &>(*arguments[0].type);
 
+    /// A map with String keys indexed by a FixedString(N, 'representation') matches the keys as the text representation,
+    /// like `mapContains` and `has` do, so parse the keys to the type of the index, and not the other way round:
+    /// several texts, such as the upper and the lower case of Hex, are the same bytes.
+    ColumnPtr parsed_keys;
+    ColumnPtr parsed_index;
+    if (const auto * fixed_string_index_type = typeid_cast<const DataTypeFixedString *>(removeLowCardinality(arguments[1].type).get());
+        fixed_string_index_type && fixed_string_index_type->hasCustomTextRepresentation()
+        && isString(removeLowCardinality(type_map.getKeyType())))
+    {
+        parsed_keys = castColumn(
+            {col_map->getNestedData().getColumnPtr(0), type_map.getKeyType(), ""}, removeLowCardinality(arguments[1].type));
+        parsed_index = arguments[1].column->convertToFullColumnIfLowCardinality();
+    }
+    const IColumn & keys_data = parsed_keys ? *parsed_keys : col_map->getNestedData().getColumn(0);
+
     /// A map with Enum keys can be indexed by the name of an enum value, e.g. `m['name']`.
     /// Cast the index to the key type, so it is matched by the numeric value of the enum.
-    ColumnPtr index_column = arguments[1].column;
+    ColumnPtr index_column = parsed_index ? parsed_index : arguments[1].column;
     if (isEnum(type_map.getKeyType()) && isStringOrFixedString(removeLowCardinality(arguments[1].type)))
         index_column = castColumn(arguments[1], type_map.getKeyType());
 
