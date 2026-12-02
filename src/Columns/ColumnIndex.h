@@ -109,6 +109,7 @@ private:
     void convertIndexes();
 
     [[nodiscard]] std::optional<IColumn::Filter> buildUsedRowsFilter(size_t indexed_data_size) const;
+    [[nodiscard]] ColumnPtr buildUsedRowsSelector(const IColumn::Filter & filter, size_t used_rows) const;
     size_t compactIndexes(const IColumn::Filter & filter, size_t indexed_data_size);
 
     IColumn::WrappedPtr indexes;

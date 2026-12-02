@@ -1,4 +1,5 @@
 #include <Columns/ColumnIndex.h>
+#include <Columns/ColumnsCommon.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/NumberTraits.h>
@@ -362,6 +363,35 @@ std::optional<IColumn::Filter> ColumnIndex::buildUsedRowsFilter(size_t indexed_d
     return filter;
 }
 
+/// Rows are copied with `index`, which sizes String and Array data exactly, unlike the average-length reserve of `filter`.
+ColumnPtr ColumnIndex::buildUsedRowsSelector(const IColumn::Filter & filter, size_t used_rows) const
+{
+    ColumnPtr selector;
+    auto create_selector = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    {
+        auto column = ColumnVector<CurIndexType>::create();
+        auto & data = column->getData();
+        data.reserve_exact(used_rows);
+
+        static constexpr size_t SIMD_BYTES = 64;
+        const size_t size = filter.size();
+        const size_t size_aligned = size / SIMD_BYTES * SIMD_BYTES;
+        size_t i = 0;
+        for (; i < size_aligned; i += SIMD_BYTES)
+            for (UInt64 mask = bytes64MaskToBits64Mask(filter.data() + i); mask; mask &= mask - 1)
+                data.push_back(static_cast<CurIndexType>(i + std::countr_zero(mask)));
+        for (; i < size; ++i)
+            if (filter[i])
+                data.push_back(static_cast<CurIndexType>(i));
+
+        selector = std::move(column);
+    };
+
+    callForType(std::move(create_selector), size_of_type);
+
+    return selector;
+}
+
 size_t ColumnIndex::compactIndexes(const IColumn::Filter & filter, size_t indexed_data_size)
 {
     size_t result_size = 0;
@@ -397,9 +427,9 @@ ColumnPtr ColumnIndex::removeUnusedRowsInIndexedData(const ColumnPtr & indexed_d
     IColumn::Filter & filter = filter_opt.value();
 
     /// Second, adjust indexes.
-    size_t result_size_hint = compactIndexes(filter, indexed_data_size);
+    size_t used_rows = compactIndexes(filter, indexed_data_size);
 
-    return indexed_data->filter(filter, result_size_hint);
+    return indexed_data->index(*buildUsedRowsSelector(filter, used_rows), 0);
 }
 
 void ColumnIndex::removeUnusedRowsInIndexedData(MutableColumnPtr & indexed_data)
@@ -436,12 +466,13 @@ ColumnIndex::CompactIndexedColumnsResult ColumnIndex::buildCompactIndexedColumns
 
     /// Second, adjust indexes.
     ColumnIndex compact_column_index(IColumn::mutate(getIndexes()));
-    size_t result_size_hint = compact_column_index.compactIndexes(filter, indexed_data_size);
+    size_t used_rows = compact_column_index.compactIndexes(filter, indexed_data_size);
+    auto selector = buildUsedRowsSelector(filter, used_rows);
 
     Columns filtered_columns;
     filtered_columns.reserve(indexed_columns.size());
     for (const auto & column : indexed_columns)
-        filtered_columns.push_back(column->filter(filter, result_size_hint));
+        filtered_columns.push_back(column->index(*selector, 0));
 
     return {compact_column_index.getIndexes(), filtered_columns};
 }
