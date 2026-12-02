@@ -6013,11 +6013,9 @@ size_t MergeTreeData::clearEmptyParts()
         }
     }
 
-    for (auto & name : parts_names_to_drop)
-    {
+    for (const auto & name : parts_names_to_drop)
         LOG_TRACE(log, "Will drop empty part {}", name);
-        dropPartNoWaitNoThrow(name);
-    }
+    dropPartsNoWaitNoThrow(parts_names_to_drop);
 
     return parts_names_to_drop.size();
 }
@@ -6056,10 +6054,8 @@ size_t MergeTreeData::clearUnusedPatchParts()
     }
 
     for (const auto & name : patch_names_to_drop)
-    {
         LOG_INFO(log, "Will drop unused patch part {}", name);
-        dropPartNoWaitNoThrow(name);
-    }
+    dropPartsNoWaitNoThrow(patch_names_to_drop);
 
     return patch_names_to_drop.size();
 }
@@ -11677,7 +11673,7 @@ static Field convertPartitionFieldToType(const Field & value, const DataTypePtr 
     auto column = nested_type->createColumn();
     column->insert(converted);
     WriteBufferFromOwnString parsed_text;
-    nested_type->getDefaultSerialization()->serializeText(*column, 0, parsed_text, {});
+    nested_type->getDefaultSerialization()->serializeText(*column, 0, parsed_text, getDefaultFormatSettings());
 
     bool spells_parsed_value = true;
     if (which.isDateOrDate32())
