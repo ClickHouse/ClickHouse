@@ -20,8 +20,8 @@ inf
 -- SELECT value FROM prometheusQuery('prometheus', 'quantile(scalar(vector(time())) * 0 + NaN, five)', 60)
 nan
 -- SELECT tags, value FROM prometheusQuery('prometheus', 'quantile by (g) (0.5, four)', 60) ORDER BY tags
-[('g','x')]	1.5
-[('g','y')]	6
+{'g':'x'}	1.5
+{'g':'y'}	6
 -- SELECT samples FROM prometheusQueryRange('prometheus', 'quantile(0.5, spread)', 60, 1000, 940)
 [('1970-01-01 00:01:00.000',2),('1970-01-01 00:16:40.000',8)]
 -- SELECT value FROM prometheusQuery('prometheus', 'quantile(0.5, four)', 60)
@@ -52,8 +52,8 @@ inf
 -- SELECT value FROM prometheusQuery('prometheus', 'quantile(scalar(vector(time())) * 0 + NaN, five)', 60)
 nan
 -- SELECT tags, value FROM prometheusQuery('prometheus', 'quantile by (g) (0.5, four)', 60) ORDER BY tags
-[('g','x')]	1.5
-[('g','y')]	6
+{'g':'x'}	1.5
+{'g':'y'}	6
 -- SELECT samples FROM prometheusQueryRange('prometheus', 'quantile(0.5, spread)', 60, 1000, 940)
 [('1970-01-01 00:01:00.000',2),('1970-01-01 00:16:40.000',8)]
 -- SELECT value FROM prometheusQuery('prometheus', 'quantile(0.5, four)', 60)
