@@ -192,6 +192,9 @@ public:
         /// by a previous sorting key and their primary index is for a previous primary key.
         /// It is kept here because `parts_with_ranges` are moved out when the pipeline is built.
         bool has_parts_with_previous_sorting_key = false;
+        /// Some of these parts are not even sorted by the sorting key of the table (a part with a previous sorting key
+        /// is still sorted by the current one if only the primary key was changed, or if the sorting key lost its last columns).
+        bool has_parts_not_sorted_by_sorting_key = false;
         std::atomic<bool> exceeded_row_limits = false;
 
         AnalysisResult() = default;
@@ -218,6 +221,7 @@ public:
             , query_condition_cache_read_ranges(other.query_condition_cache_read_ranges)
             , pk_condition_useful(other.pk_condition_useful)
             , has_parts_with_previous_sorting_key(other.has_parts_with_previous_sorting_key)
+            , has_parts_not_sorted_by_sorting_key(other.has_parts_not_sorted_by_sorting_key)
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}
 
@@ -243,6 +247,7 @@ public:
             , query_condition_cache_read_ranges(std::move(other.query_condition_cache_read_ranges))
             , pk_condition_useful(other.pk_condition_useful)
             , has_parts_with_previous_sorting_key(other.has_parts_with_previous_sorting_key)
+            , has_parts_not_sorted_by_sorting_key(other.has_parts_not_sorted_by_sorting_key)
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}
 
@@ -425,10 +430,14 @@ public:
 
     /// True if some of the data parts of the step were written with another version of the sorting key than
     /// the metadata of the step has, see `StorageInMemoryMetadata::previous_sorting_keys`. The rows of such a part
-    /// are not sorted by the sorting key of the table, and its primary index is built for another primary key.
-    /// So nothing can rely on the order of rows in the parts then, and nothing can compare the parts by their primary index:
-    /// the table is read as if it had no order, and the primary index of every part is analyzed with the key of the part.
+    /// may be not sorted by the sorting key of the table, and its primary index is built for another primary key.
+    /// So nothing can compare the parts by their primary index then, and the primary index of every part is analyzed
+    /// with the key of the part. Whether the order of rows can be relied on is another question, see below.
     bool hasPartsWithPreviousSortingKey() const;
+    /// True if the rows of some of the data parts of the step are not sorted by the sorting key that the metadata of the step
+    /// has. A part with a previous sorting key is still sorted by the current one if `ALTER` has changed only the primary key,
+    /// or has removed the last columns of the sorting key. If there are such parts, the table is read as if it had no order.
+    bool hasPartsNotSortedBySortingKey() const;
     /// Whether `requestReadingInOrder` accepts a reverse direction. With `FINAL`, only the engines whose merge
     /// does not depend on the direct order of rows can read in reverse order.
     bool canReadInReverseOrder() const;
@@ -1069,8 +1078,9 @@ private:
 
     mutable AnalysisResultPtr analyzed_result_ptr;
     mutable AnalysisResultPtr analyzed_result_for_estimation_ptr;
-    /// See `hasPartsWithPreviousSortingKey`.
+    /// See `hasPartsWithPreviousSortingKey` and `hasPartsNotSortedBySortingKey`.
     mutable std::optional<bool> has_parts_with_previous_sorting_key;
+    mutable std::optional<bool> has_parts_not_sorted_by_sorting_key;
     VirtualFields shared_virtual_fields;
     IndexReadTasks index_read_tasks;
 

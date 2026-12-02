@@ -105,3 +105,44 @@ SELECT count(), sum(b) FROM t_modify_key WHERE a = 5;
 SELECT count(), sum(a) FROM t_modify_key WHERE b IN (2345, 12345, 20345, 30345);
 
 DROP TABLE t_modify_key;
+
+SELECT '-- a change of the primary key alone keeps the parts sorted by the sorting key: the table is read in order';
+DROP TABLE IF EXISTS t_modify_key_pk_only;
+CREATE TABLE t_modify_key_pk_only (a UInt64, b UInt64, c UInt64)
+ENGINE = ReplacingMergeTree ORDER BY (a, b, c)
+SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, merge_parts_with_previous_sorting_key = 0;
+
+SYSTEM STOP MERGES t_modify_key_pk_only;
+INSERT INTO t_modify_key_pk_only SELECT number, number % 10, number FROM numbers(10000);
+ALTER TABLE t_modify_key_pk_only MODIFY PRIMARY KEY a;
+INSERT INTO t_modify_key_pk_only SELECT number + 10000, number % 10, number FROM numbers(10000);
+SHOW CREATE TABLE t_modify_key_pk_only;
+SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key_pk_only' AND active ORDER BY name;
+
+SELECT countIf(explain LIKE '%Read type: InOrder%') FROM (EXPLAIN actions = 1 SELECT a, b, c FROM t_modify_key_pk_only ORDER BY a, b, c LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1, enable_parallel_replicas = 0);
+SELECT a, b, c FROM t_modify_key_pk_only ORDER BY a, b, c LIMIT 3 SETTINGS optimize_read_in_order = 1;
+SELECT a, b, c FROM t_modify_key_pk_only ORDER BY a DESC, b DESC, c DESC LIMIT 3 SETTINGS optimize_read_in_order = 1;
+SELECT count(), sum(a), groupArray(a) = arraySort(groupArray(a)) FROM (SELECT a FROM t_modify_key_pk_only ORDER BY a, b, c SETTINGS optimize_read_in_order = 1);
+-- The primary index of every part is used with the primary key of the part.
+SELECT count(), sum(c) FROM t_modify_key_pk_only WHERE a = 5000 SETTINGS max_rows_to_read = 500;
+SELECT count(), sum(c) FROM t_modify_key_pk_only WHERE a = 15000 SETTINGS max_rows_to_read = 500;
+-- FINAL does not sort the rows of such a part either.
+SELECT count(), sum(a) FROM t_modify_key_pk_only FINAL;
+SELECT a, b, c FROM t_modify_key_pk_only FINAL ORDER BY a DESC LIMIT 2;
+
+SELECT '-- the same after the last column of the sorting key is removed';
+ALTER TABLE t_modify_key_pk_only MODIFY ORDER BY (a, b);
+SELECT countIf(explain LIKE '%Read type: InOrder%') FROM (EXPLAIN actions = 1 SELECT a, b FROM t_modify_key_pk_only ORDER BY a, b LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1, enable_parallel_replicas = 0);
+SELECT a, b FROM t_modify_key_pk_only ORDER BY a, b LIMIT 3 SETTINGS optimize_read_in_order = 1;
+
+SELECT '-- and it is not read in order if the parts are not sorted by the new sorting key';
+ALTER TABLE t_modify_key_pk_only MODIFY PRIMARY KEY b, MODIFY ORDER BY (b, a);
+SELECT countIf(explain LIKE '%Read type: InOrder%') FROM (EXPLAIN actions = 1 SELECT a, b FROM t_modify_key_pk_only ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1, enable_parallel_replicas = 0);
+SELECT a, b FROM t_modify_key_pk_only ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1;
+SYSTEM START MERGES t_modify_key_pk_only;
+OPTIMIZE TABLE t_modify_key_pk_only FINAL;
+SELECT rows, sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key_pk_only' AND active;
+SELECT countIf(explain LIKE '%Read type: InOrder%') FROM (EXPLAIN actions = 1 SELECT a, b FROM t_modify_key_pk_only ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1, enable_parallel_replicas = 0);
+SELECT a, b FROM t_modify_key_pk_only ORDER BY b, a LIMIT 3 SETTINGS optimize_read_in_order = 1;
+
+DROP TABLE t_modify_key_pk_only;
