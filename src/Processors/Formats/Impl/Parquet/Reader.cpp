@@ -1549,6 +1549,10 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
             if (idx < extended_sample_block.columns())
                 key_condition_column_ranges.push_back({.idx = idx, .ranges = {}, .bytes = 0});
     size_t key_condition_column_ranges_bytes = 0;
+    /// The bound of the file needs no ranges for a condition that is unknown or true in every row group: it prunes none.
+    const bool prune_by_key_condition = options.format.parquet.filter_push_down && format_filter_info->key_condition
+        && !(prefilter_only_for_top_k_bound && format_filter_info->key_condition->alwaysUnknownOrTrue());
+    const bool prune_by_statistics = prune_by_key_condition || !spatial_key_conditions.empty() || join_runtime_filter_key_condition;
     for (size_t row_group_idx = 0; row_group_idx < file_metadata().row_groups.size(); ++row_group_idx)
     {
         const auto * meta = &file_metadata().row_groups[row_group_idx];
@@ -1581,8 +1585,6 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
             requested_rows_slice = {size_t(begin_it - rows_to_read->begin()), size_t(end_it - rows_to_read->begin())};
         }
 
-        const bool prune_by_statistics = (options.format.parquet.filter_push_down && format_filter_info->key_condition)
-            || !spatial_key_conditions.empty() || join_runtime_filter_key_condition;
         /// The reader keeps the ranges of every row group for its later filters; the bound of the file needs them only to prune.
         Hyperrectangle hyperrectangle;
         if (prune_by_statistics || record_key_condition_ranges || !prefilter_only_for_top_k_bound)
@@ -1592,7 +1594,7 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
             /// When filter_push_down is disabled, only read bbox column stats to preserve the
             /// escape hatch for malformed non-spatial stats: spatial pruning builds its own
             /// hyperrectangle from the four bbox primitives only.
-            bool only_spatial_bbox = !options.format.parquet.filter_push_down || !format_filter_info->key_condition;
+            bool only_spatial_bbox = !prune_by_key_condition;
             getHyperrectangleForRowGroup(row_group_idx, hyperrectangle, only_spatial_bbox);
         }
         /// `canSkipFile` matches ranges kept by different queries by position, which must be the same row group for every
@@ -1618,7 +1620,7 @@ void Reader::prefilterRowGroups(const RowGroupSelection & row_group_selection)
         if (is_read_by_other_reader)
             continue;
 
-        if (options.format.parquet.filter_push_down && format_filter_info->key_condition)
+        if (prune_by_key_condition)
         {
             if (!format_filter_info->key_condition->checkInHyperrectangle(
                     hyperrectangle, extended_sample_block_data_types).can_be_true)
