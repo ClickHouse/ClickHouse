@@ -137,7 +137,7 @@ AsynchronousMetrics::AsynchronousMetrics(
     const ProtocolServerMetricsFunc & protocol_server_metrics_func_,
     bool update_jemalloc_epoch_,
     bool update_rss_,
-    bool collect_psi_metrics)
+    [[maybe_unused]] bool collect_psi_metrics)
     : update_period(update_period_seconds)
     , log(getLogger("AsynchronousMetrics"))
     , protocol_server_metrics_func(protocol_server_metrics_func_)
