@@ -360,6 +360,21 @@ std::pair<std::string, rapidjson::Value> convertMongoExtendedJSONWrapper(
     const auto & member = *wrapper.MemberBegin();
     auto name = stringView(member.name);
 
+    /** Each wrapper converted below is a document of that one field, and the whole document is
+      * replaced by the value it wraps. A document that has other fields next to it is not such a
+      * wrapper, and converting it would silently drop those fields from an acknowledged write, so it
+      * is refused instead.
+      */
+    static const std::unordered_set<std::string_view> single_field_wrappers
+        = {"$oid", "$numberInt", "$numberLong", "$numberDouble", "$numberDecimal", "$date"};
+    if (single_field_wrappers.contains(name) && wrapper.MemberCount() != 1)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "A document whose first field is '{}'{} must have no other fields, got {} fields",
+            name,
+            describeMongoField(field_name),
+            wrapper.MemberCount());
+
     if (name == "$oid" && member.value.IsString())
     {
         rapidjson::Value value;
