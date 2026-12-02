@@ -77,7 +77,6 @@
 #cmakedefine01 USE_PCO
 #cmakedefine01 USE_ULID
 #cmakedefine01 USE_LIBFIU
-#cmakedefine01 USE_BCRYPT
 #cmakedefine01 USE_LIBARCHIVE
 #cmakedefine01 USE_POCKETFFT
 #cmakedefine01 USE_JIEBA
