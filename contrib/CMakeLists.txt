@@ -197,16 +197,13 @@ add_contrib (simdjson-cmake simdjson)
 add_contrib (simdutf-cmake simdutf)
 add_contrib (rapidjson-cmake rapidjson)
 add_contrib (fastops-cmake fastops)
-add_contrib (libuv-cmake libuv)
 add_contrib (liburing-cmake liburing)
-add_contrib (amqpcpp-cmake AMQP-CPP) # requires: libuv
 add_contrib (azure-cmake azure)
 add_contrib (fmtlib-cmake fmtlib)
 add_contrib (krb5-cmake krb5)
 add_contrib (cyrus-sasl-cmake cyrus-sasl) # for krb5
 add_contrib (libgsasl-cmake libgsasl) # requires krb5
 add_contrib (librdkafka-cmake librdkafka) # requires: libgsasl
-add_contrib (nats-io-cmake nats-io)
 add_contrib (isa-l-cmake isa-l)
 add_contrib (libhdfs3-cmake libhdfs3) # requires: google-protobuf, krb5, isa-l
 add_contrib (hive-metastore-cmake hive-metastore) # requires: thrift, avro, arrow, libhdfs3
@@ -232,18 +229,11 @@ if (ENABLE_CHINESE_TOKENIZER)
     add_contrib (Jieba-CPP-cmake Jieba-CPP)
 endif()
 
-option(USE_MONGODB "Enable MongoDB support" ${ENABLE_LIBRARIES})
-if (USE_MONGODB)
-    add_contrib (mongo-c-driver-cmake mongo-c-driver) # requires: zlib
-    add_contrib (mongo-cxx-driver-cmake mongo-cxx-driver) # requires: libmongoc, libbson
-endif()
 
 add_contrib (libstemmer-c-cmake libstemmer_c)
 
 option(ENABLE_NLP "Enable NLP functions support" ${ENABLE_LIBRARIES})
 if (ENABLE_NLP)
-    add_contrib (wordnet-blast-cmake wordnet-blast)
-    add_contrib (lemmagen-c-cmake lemmagen-c)
     add_contrib (cld2-cmake cld2)
 endif()
 

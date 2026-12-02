@@ -21,6 +21,7 @@
 #include <Common/FailPoint.h>
 #include <Common/randomSeed.h>
 #include <Common/ConcurrentBoundedQueue.h>
+#include <Common/saturatedDuration.h>
 #include <Core/ServerUUID.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Common/DimensionalMetrics.h>
@@ -641,10 +642,19 @@ void FileCache::initializeImpl(bool load_metadata)
             /* queue_size */drop_cache_threads);
     }
 
+    try
+    {
+        /// Started after the metadata is loaded. No earlier `wake` is lost: the first run calls every job.
+        maintenance_task.start();
+    }
+    catch (...)
+    {
+        init_exception = std::current_exception();
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+        throw;
+    }
+
     is_initialized = true;
-    /// Started last, so that the jobs run only on an initialized cache. No earlier `wake` is lost: the first run
-    /// calls every job.
-    maintenance_task.start();
     LOG_TEST(log, "Initialized cache from {}", metadata.getBaseDirectory());
 }
 
@@ -1897,7 +1907,8 @@ void FileCache::runIdleClientEvictionJob(MaintenanceTimePoint now, MaintenanceTi
     }
 
     const auto configured_check_interval_sec = idle_client_check_interval_sec.load();
-    const std::chrono::seconds check_interval(
+    /// Capped, so that adding the interval to a time point cannot overflow.
+    const auto check_interval = saturatedSeconds(
         configured_check_interval_sec > 0 ? configured_check_interval_sec : std::max<UInt64>(1, ttl_sec / 10));
 
     next_due_time = now + check_interval;

@@ -42,12 +42,6 @@ namespace ErrorCodes
 namespace
 {
 
-const FormatSettings & formatSettings()
-{
-    static const FormatSettings settings;
-    return settings;
-}
-
 [[noreturn]] void throwIncorrectValue(const BigQueryField & field, const String & value)
 {
     throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected value '{}' of BigQuery field '{}'", value, field.name);
@@ -323,7 +317,7 @@ void insertLeafValue(IColumn & column, const DataTypePtr & type, const BigQueryF
             ReadBufferFromString buf(text);
             try
             {
-                type->getDefaultSerialization()->deserializeWholeText(column, buf, formatSettings());
+                type->getDefaultSerialization()->deserializeWholeText(column, buf, getDefaultFormatSettings());
             }
             catch (Exception & e)
             {
@@ -466,7 +460,7 @@ Poco::Dynamic::Var leafJSONValue(const BigQueryField & field, const DataTypePtr 
             /// A TIMESTAMP without a time zone suffix is interpreted as UTC, which matches
             /// the DateTime64(6, 'UTC') serialization.
             WriteBufferFromOwnString out;
-            type->getDefaultSerialization()->serializeText(column, row, out, formatSettings());
+            type->getDefaultSerialization()->serializeText(column, row, out, getDefaultFormatSettings());
             return Poco::Dynamic::Var(out.str());
         }
         case BigQueryField::Type::Record:
