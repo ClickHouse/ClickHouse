@@ -60,13 +60,11 @@ namespace ErrorCodes
 namespace DB::ArrowIPC
 {
 
-namespace
-{
 /// The type of a binary leaf that was converted to the raw-byte type its hint requests, or null when `column`
 /// is not such a leaf. `reinterpretStringLeaf` converts a variable binary leaf to `IPv6` or a big integer, and
 /// the rewrite of dictionary values (`reinterpretRawByteColumns` in `ArrowIPCBlockInputFormat`) also converts
 /// a `fixed_size_binary` one, to any of these types or to `UUID`.
-DataTypePtr rawByteLeafType(const IColumn & column)
+static DataTypePtr rawByteLeafType(const IColumn & column)
 {
     switch (column.getDataType())
     {
@@ -143,6 +141,8 @@ DataTypePtr matchColumnNullability(const DataTypePtr & type, const ColumnPtr & c
     return is_nullable ? std::make_shared<DataTypeNullable>(nested_type) : nested_type;
 }
 
+namespace
+{
 void declareNullable(ArrowField & copy, const ArrowField & original, const UnorderedSetWithMemoryTracking<const ArrowField *> & fields)
 {
     if (fields.contains(&original))
@@ -187,6 +187,11 @@ void expandBitmapToBytes(const uint8_t * bits, size_t rows, UInt8 * out, bool in
     }
 }
 
+}
+
+static String childPath(const String & path, const String & child_name)
+{
+    return path.empty() ? child_name : path + "." + child_name;
 }
 
 DataTypePtr stripHint(const DataTypePtr & type)
@@ -904,6 +909,8 @@ FieldDictionaryValues dictionaryValuesFor(const ArrowField & field, const Dictio
     return {std::move(column), removeNullable(registered.type), registered.null_map.get()};
 }
 
+}
+
 /// The requested type hint of a field at dotted name `path`, `list_depth` lists below the top level. A
 /// hint derived from the parent (Array element, Tuple element, Map key/value) wins: it already reflects
 /// this exact node. Otherwise the dotted name is looked up in `types` (null: nothing to look up), which
@@ -928,6 +935,9 @@ DataTypePtr resolveHint(
         hint = arrayElementHint(hint);
     return hint;
 }
+
+namespace
+{
 
 /// A `Null` field has no buffers. A struct or fixed-size-list tree of such fields needs only optional
 /// validity buffers, so its logical row count can be independent of the message body size.
@@ -1267,6 +1277,52 @@ ColumnUInt8::Ptr RecordBatchDecoder::buildNullMap(const Slice & validity, size_t
     return null_map;
 }
 
+void readDate32Values(
+    std::span<const Int32> src, std::span<Int32> dst, const DataTypePtr & stripped_hint,
+    const FormatSettings & settings, const InvisibleRowsMask * invisible_rows)
+{
+    const bool date32_as_date = stripped_hint && isDate(*stripped_hint);
+    const bool date32_as_datetime = stripped_hint && isDateTime(*stripped_hint);
+    const auto * dt64_hint
+        = stripped_hint ? typeid_cast<const DataTypeDateTime64 *>(stripped_hint.get()) : nullptr;
+    const auto [dt64_min_day, dt64_max_day] = dt64_hint
+        ? getDateTime64DayNumRange(
+              DecimalUtils::scaleMultiplier<DateTime64::NativeType>(dt64_hint->getScale()), dt64_hint->getTimeZone())
+        : std::pair<Int32, Int32>{DATE_LUT_MIN_EXTEND_DAY_NUM, DATE_LUT_MAX_EXTEND_DAY_NUM};
+    const Int32 min_day = (date32_as_date || date32_as_datetime) ? 0
+        : dt64_hint ? dt64_min_day
+        : DATE_LUT_MIN_EXTEND_DAY_NUM;
+    const Int32 max_day = date32_as_date ? DATE_LUT_MAX_DAY_NUM
+        : date32_as_datetime ? static_cast<Int32>(MAX_DATETIME_DAY_NUM)
+        : dt64_hint ? dt64_max_day
+        : DATE_LUT_MAX_EXTEND_DAY_NUM;
+    const String target_type_name = date32_as_date ? "Date"
+        : date32_as_datetime ? "DateTime"
+        : dt64_hint ? stripped_hint->getName()
+        : "Date32";
+    const bool saturate = settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate;
+    for (size_t i = 0; i < src.size(); ++i)
+    {
+        if (isInvisible(invisible_rows, i))
+        {
+            dst[i] = 0;
+            continue;
+        }
+        Int32 days = src[i];
+        if (days > max_day || days < min_day)
+        {
+            if (saturate)
+                days = days < min_day ? min_day : max_day;
+            else
+                throw Exception(
+                    ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+                    "Arrow IPC date32 value {} is out of the allowed {} range [{}, {}]",
+                    days, target_type_name, min_day, max_day);
+        }
+        dst[i] = days;
+    }
+}
+
 ColumnPtr RecordBatchDecoder::decodeInner(
     const ArrowField & field, size_t rows, const DataTypePtr & target_hint, const String & path,
     size_t list_depth, const InvisibleRowsMask * invisible_rows)
@@ -1399,51 +1455,9 @@ ColumnPtr RecordBatchDecoder::decodeInner(
                 /// A `DateTime64` header type needs the same treatment, but its window is scale-dependent: the
                 /// context-less cast clamps whole seconds the target scale cannot represent, and a scale-9
                 /// `DateTime64` stops at `2262-04-11`, far below the Date32 upper bound.
-                const bool date32_as_date = stripped_effective_hint && isDate(*stripped_effective_hint);
-                const bool date32_as_datetime = stripped_effective_hint && isDateTime(*stripped_effective_hint);
-                const auto * dt64_hint
-                    = stripped_effective_hint ? typeid_cast<const DataTypeDateTime64 *>(stripped_effective_hint.get()) : nullptr;
-                const auto [dt64_min_day, dt64_max_day] = dt64_hint
-                    ? getDateTime64DayNumRange(
-                          DecimalUtils::scaleMultiplier<DateTime64::NativeType>(dt64_hint->getScale()), dt64_hint->getTimeZone())
-                    : std::pair<Int32, Int32>{DATE_LUT_MIN_EXTEND_DAY_NUM, DATE_LUT_MAX_EXTEND_DAY_NUM};
-                const Int32 min_day = (date32_as_date || date32_as_datetime) ? 0
-                    : dt64_hint ? dt64_min_day
-                    : DATE_LUT_MIN_EXTEND_DAY_NUM;
-                const Int32 max_day = date32_as_date ? DATE_LUT_MAX_DAY_NUM
-                    : date32_as_datetime ? static_cast<Int32>(MAX_DATETIME_DAY_NUM)
-                    : dt64_hint ? dt64_max_day
-                    : DATE_LUT_MAX_EXTEND_DAY_NUM;
-                const String target_type_name = date32_as_date ? "Date"
-                    : date32_as_datetime ? "DateTime"
-                    : dt64_hint ? stripped_effective_hint->getName()
-                    : "Date32";
                 auto & data = assert_cast<ColumnInt32 &>(*column).getData();
                 data.resize(rows);
-                const auto * src = reinterpret_cast<const Int32 *>(values.ptr);
-                const bool saturate = settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate;
-                for (size_t i = 0; i < rows; ++i)
-                {
-                    /// The bytes of an invisible slot (see `InvisibleRowsMask`) are undefined per the
-                    /// Arrow spec, so they must not be range-checked; decode them as the type default.
-                    if (isInvisible(invisible_rows, i))
-                    {
-                        data[i] = 0;
-                        continue;
-                    }
-                    Int32 days = src[i];
-                    if (days > max_day || days < min_day)
-                    {
-                        if (saturate)
-                            days = days < min_day ? min_day : max_day;
-                        else
-                            throw Exception(
-                                ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
-                                "Arrow IPC date32 value {} is out of the allowed {} range [{}, {}]",
-                                days, target_type_name, min_day, max_day);
-                    }
-                    data[i] = days;
-                }
+                readDate32Values({reinterpret_cast<const Int32 *>(values.ptr), rows}, data, stripped_effective_hint, settings, invisible_rows);
             }
             else
             {
@@ -1747,7 +1761,7 @@ ColumnPtr RecordBatchDecoder::decodeInner(
                 return ColumnTuple::create(rows); /// empty Tuple() has no element columns
             Columns elements;
             elements.reserve(type.children.size());
-            const DataTypes hints = structFieldHints(effective_hint, type);
+            const DataTypes hints = structFieldHints(effective_hint, type, settings.arrow.case_insensitive_column_matching);
             for (size_t i = 0; i < type.children.size(); ++i)
             {
                 const ArrowField & child = type.children[i];
@@ -2095,7 +2109,7 @@ ColumnPtr RecordBatchDecoder::buildSizeDeterminedColumn(
     {
         Columns elements;
         elements.reserve(type.children.size());
-        const DataTypes hints = structFieldHints(effective_hint, type);
+        const DataTypes hints = structFieldHints(effective_hint, type, settings.arrow.case_insensitive_column_matching);
         for (size_t i = 0; i < type.children.size(); ++i)
         {
             const ArrowField & child = type.children[i];
@@ -2610,8 +2624,9 @@ ColumnPtr RecordBatchDecoder::decodeRunEndEncoded(
     return values->index(*indexes, 0);
 }
 
-bool RecordBatchDecoder::wrapsInNullable(
-    const ArrowField & field, const IColumn & inner, const DataTypePtr & effective_hint, const String & path) const
+bool wrapsInNullable(
+    const ArrowField & field, const IColumn & inner, const DataTypePtr & effective_hint, const String & path,
+    const RequestedTypes * types, const FormatSettings & settings)
 {
     if (!field.nullable || !inner.canBeInsideNullable())
         return false;
@@ -2625,11 +2640,12 @@ bool RecordBatchDecoder::wrapsInNullable(
         return true;
     /// Such a null map only tells the hidden rows to the post-decode conversion. It must not change the nulls of
     /// the subcolumns taken from the struct, so the reader drops it afterwards (see `collectVisibilityOnlyStructs`).
-    return keepsNullMapOnlyForConversion(field, effective_hint, path, decoding_below_union ? nullptr : target_types);
+    return keepsNullMapOnlyForConversion(field, effective_hint, path, types, settings);
 }
 
-bool RecordBatchDecoder::keepsNullMapOnlyForConversion(
-    const ArrowField & field, const DataTypePtr & effective_hint, const String & path, const RequestedTypes * types) const
+bool keepsNullMapOnlyForConversion(
+    const ArrowField & field, const DataTypePtr & effective_hint, const String & path, const RequestedTypes * types,
+    const FormatSettings & settings)
 {
     /// The null map is asked for (see `wrapsInNullable`).
     if (field.type.kind != TypeKind::Struct || settings.schema_inference_allow_nullable_tuple_type)
@@ -2643,6 +2659,18 @@ bool RecordBatchDecoder::keepsNullMapOnlyForConversion(
     /// request (`t Tuple(u String), t.u Tuple(s IPv6)`), a map entry (`t.values`, `t.key_1`), or a name
     /// requested several times with different types.
     return carriesNestedRequests(path, types) || isSharedWithRawByteRequest(path, types);
+}
+
+bool RecordBatchDecoder::wrapsInNullable(
+    const ArrowField & field, const IColumn & inner, const DataTypePtr & effective_hint, const String & path) const
+{
+    return ArrowIPC::wrapsInNullable(field, inner, effective_hint, path, decoding_below_union ? nullptr : target_types, settings);
+}
+
+bool RecordBatchDecoder::keepsNullMapOnlyForConversion(
+    const ArrowField & field, const DataTypePtr & effective_hint, const String & path, const RequestedTypes * types) const
+{
+    return ArrowIPC::keepsNullMapOnlyForConversion(field, effective_hint, path, types, settings);
 }
 
 void RecordBatchDecoder::advanceField(const ArrowField & field, bool validate_lengths)
@@ -2868,38 +2896,6 @@ RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeBatch(
     return result;
 }
 
-RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeExternalBatch(
-    const ExternalBatch & batch, const RequestedTypes * target_types_)
-{
-    if (batch.length < 0)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow record batch has a negative length {}", batch.length);
-
-    target_types = target_types_;
-    current_nodes = batch.nodes.data();
-    current_num_nodes = batch.nodes.size();
-    current_length = batch.length;
-    node_index = 0;
-    buffer_index = 0;
-    variadic_index = 0;
-    variadic_counts = batch.variadic_counts;
-    buffer_slices = batch.buffers;
-    total_buffer_bytes = 0;
-    for (const auto & slice : buffer_slices)
-        total_buffer_bytes += static_cast<size_t>(slice.length);
-
-    DecodedColumns result;
-    result.reserve(schema.fields.size());
-    for (const ArrowField & field : schema.fields)
-    {
-        expectNextNodeLength(static_cast<size_t>(batch.length), fmt::format("column '{}'", field.name));
-        result.push_back(
-            decodeBatchColumn(field, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, /*read_undeclared_nulls=*/true));
-    }
-
-    finishBatch();
-    return result;
-}
-
 DictionaryRegistry::Values RecordBatchDecoder::decodeDictionaryValues(
     const flatbuf::RecordBatch & batch, const PODArray<char> & body, const ArrowField & value_field, const DictionaryUse & use,
     const RequestedTypes * target_types_)
@@ -3049,21 +3045,16 @@ String RecordBatchDecoder::normalizedName(const String & name) const
     return normalized;
 }
 
-String RecordBatchDecoder::childPath(const String & path, const String & child_name) const
-{
-    return path.empty() ? child_name : path + "." + child_name;
-}
-
-DataTypes RecordBatchDecoder::structFieldHints(const DataTypePtr & hint, const ArrowType & type) const
+DataTypes structFieldHints(const DataTypePtr & hint, const ArrowType & type, bool case_insensitive)
 {
     Strings names;
     names.reserve(type.children.size());
     for (const ArrowField & child : type.children)
         names.push_back(child.name);
-    return tupleElementHints(hint, names, type.positional_fields, settings.arrow.case_insensitive_column_matching);
+    return tupleElementHints(hint, names, type.positional_fields, case_insensitive);
 }
 
-String RecordBatchDecoder::structFieldPath(const String & path, const ArrowType & type, size_t i) const
+String structFieldPath(const String & path, const ArrowType & type, size_t i)
 {
     /// The key and the value of a map are identified by position, under the names of the subcolumns that
     /// expose them, so a requested `t.keys` or `t.values.s` names the field it is decoded from.
@@ -3386,17 +3377,22 @@ DictionaryUse RecordBatchDecoder::dictionaryUse(const DataTypePtr & target_hint,
     return {FieldPosition{path, list_depth, decoding_below_union}, resolveTargetHint(target_hint, path, list_depth)};
 }
 
-DataTypePtr RecordBatchDecoder::rawByteTarget(const DataTypePtr & parent_hint, const String & path, size_t list_depth) const
+DataTypePtr rawByteTarget(const DataTypePtr & effective_hint, const String & path, const RequestedTypes * types)
 {
-    DataTypePtr raw_target = rawByteTargetType(resolveTargetHint(parent_hint, path, list_depth));
+    DataTypePtr raw_target = rawByteTargetType(effective_hint);
     if (!raw_target)
         return nullptr;
     /// A subcolumn derived from the leaf itself (`t.size` next to `t IPv6`, or `t.s.size` next to `t.s IPv6`
     /// or `t Tuple(s IPv6)`) is one more column taken from it, and it reads the bytes as they are stored.
-    const RequestedTypes * types = decoding_below_union ? nullptr : target_types;
     if (isDecodedForSeveralRequests(path, types) || carriesNestedRequests(path, types))
         return nullptr;
     return raw_target;
+}
+
+DataTypePtr RecordBatchDecoder::rawByteTarget(const DataTypePtr & parent_hint, const String & path, size_t list_depth) const
+{
+    return ArrowIPC::rawByteTarget(
+        resolveTargetHint(parent_hint, path, list_depth), path, decoding_below_union ? nullptr : target_types);
 }
 
 UnorderedMapWithMemoryTracking<Int64, DictionaryUses> RecordBatchDecoder::collectDictionaryUses(
@@ -3462,7 +3458,7 @@ void RecordBatchDecoder::collectVisibilityOnlyStructs(
             break;
         case TypeKind::Struct:
         {
-            const DataTypes hints = structFieldHints(effective_hint, type);
+            const DataTypes hints = structFieldHints(effective_hint, type, settings.arrow.case_insensitive_column_matching);
             for (size_t i = 0; i < type.children.size(); ++i)
                 collectVisibilityOnlyStructs(
                     type.children[i], hints[i], structFieldPath(path, type, i), list_depth,
@@ -3515,7 +3511,7 @@ void RecordBatchDecoder::collectDictionaryUses(
             break;
         case TypeKind::Struct:
         {
-            const DataTypes hints = structFieldHints(effective_hint, type);
+            const DataTypes hints = structFieldHints(effective_hint, type, settings.arrow.case_insensitive_column_matching);
             for (size_t i = 0; i < type.children.size(); ++i)
                 collectDictionaryUses(
                     type.children[i], hints[i], structFieldPath(path, type, i), list_depth, below_union, lookup_types, uses);
