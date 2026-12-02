@@ -9,6 +9,11 @@
 #    include <unicode/ucnv.h>
 #endif
 
+/// The functions of ICU are macros which expand to their own names (`#define ucnv_open U_ICU_ENTRY_POINT_RENAME(ucnv_open)`),
+/// so every call of them below is this warning in the builds which have it.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
+
 
 namespace DB
 {
@@ -263,3 +268,5 @@ void CharsetConverter::convert(std::string_view from, String & to)
 }
 
 }
+
+#pragma clang diagnostic pop

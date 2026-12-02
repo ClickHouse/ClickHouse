@@ -79,7 +79,10 @@ std::shared_ptr<const StringWithMemoryTracking> decompressMariaDB(std::string_vi
     z_stream stream{};
     if (inflateInit(&stream) != Z_OK)
         throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Cannot create a decompressor for an event of MariaDB");
-    SCOPE_EXIT({ inflateEnd(&stream); });
+    /// The call is in a lambda because `inflateEnd` is a macro which expands to its own name,
+    /// which `-Wdisabled-macro-expansion` refuses inside of the `SCOPE_EXIT` macro.
+    auto end_stream = [&stream] { inflateEnd(&stream); };
+    SCOPE_EXIT({ end_stream(); });
 
     stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(compressed.data()));
     stream.avail_in = static_cast<uInt>(compressed.size());
