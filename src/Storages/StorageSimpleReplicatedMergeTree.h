@@ -171,6 +171,14 @@ public:
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &) override;
 
     void checkTableCanBeRenamed(const StorageID & new_name) const override;
+    void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
+
+    /// If several replicas are backed up by one query (`BACKUP ... ON CLUSTER`, a table in a `Replicated` database),
+    /// every part is written to the backup by one of the replicas that have it, and the parts covered by the parts of another replica are not written.
+    void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
+
+    /// If several replicas are restored by one query, the data is restored by one of them: the parts are added to the common set of parts.
+    void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
 
     ActionLock getActionLock(StorageActionBlockType action_type) override;
     void onActionLockRemove(StorageActionBlockType action_type) override;
@@ -441,6 +449,7 @@ private:
     /// The ranges of blocks that were removed since the start of the replica: partition_id -> [(min_block, max_block)].
     /// A part inside such a range must not be added to the working set even if it was obtained
     /// when the marker of the removed range has been already processed and removed from Keeper.
+    /// So a range is kept while its marker exists and while a query or a task is obtaining a part inside it, see `reconcileParts`.
     std::unordered_map<String, std::vector<std::pair<Int64, Int64>>> removed_ranges;
     /// The markers of removed ranges that are processed by this replica.
     std::set<String> processed_drop_markers;
@@ -564,16 +573,20 @@ private:
     /// If `header_to_check` is not empty: if nobody has produced the part yet, set its header; otherwise check that the header is the same (throws if not).
     bool registerReplicaForPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const String & header_to_check);
     void unregisterReplicaForPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name);
-    /// Removes an inserted part that no replica has from the common set of parts along with its blocks for deduplication,
-    /// by one transaction. Returns false if the node of the part was changed in the meantime (`version` is its version).
-    /// Prepares the replacement of the parts of the common set with the result of their merge or mutation:
+    /// Tells that this replica has the rows of a part that is not in the common set anymore: the part was replaced with the result
+    /// of a merge or a mutation that the replica does not have, and the replica has obtained the part after that.
+    /// It is written to the entry of the part of the common set that contains the part, see `PartEntry::replicas_with_some_sources`.
+    void registerReplicaForSourcePart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name);
+    /// Prepares the replacement of the source parts of `entry` in the common set with the result of their merge or mutation:
     /// adds the requests that remove the entries of the source parts if they are not changed,
-    /// and finds the replicas that have the data of all source parts, see `PartEntry::replicas_with_sources`.
+    /// and writes to `entry` the replicas that have the data of the source parts,
+    /// see `PartEntry::replicas_with_sources` and `PartEntry::replicas_with_some_sources`.
     /// Returns false if some of the source parts is not in the common set anymore.
     bool prepareReplacementOfSourceParts(
-        const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, const Strings & source_part_names,
-        Coordination::Requests & ops, Strings & replicas_with_sources) const;
+        const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, PartEntry & entry, Coordination::Requests & ops) const;
 
+    /// Removes an inserted part that no replica has from the common set of parts along with its blocks for deduplication,
+    /// by one transaction. Returns false if the node of the part was changed in the meantime (`version` is its version).
     bool removeLostInsertedPart(
         const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const PartEntry & entry, Int32 version);
 

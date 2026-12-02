@@ -1,4 +1,5 @@
--- Tags: no-fasttest, no-shared-merge-tree, use-rocksdb
+-- Tags: no-fasttest, no-shared-merge-tree, use-rocksdb, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test uses the replication queue (`system.replication_queue`)
 -- Tag no-fasttest -- due to EmbeddedRocksDB
 -- Tag no-shared-merge-tree -- due to system.replication_queue
 

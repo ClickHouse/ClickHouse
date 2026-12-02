@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-fasttest, no-shared-merge-tree
+-- Tags: zookeeper, no-fasttest, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `MOVE PARTITION TO TABLE` is not supported
 -- no-shared-merge-tree: SharedMergeTree does not support auxiliary ZooKeepers
 
 -- zookeeper2 is an auxiliary ZooKeeper with its own chroot, so the same path on it is a different node.

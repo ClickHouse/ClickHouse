@@ -46,6 +46,7 @@ static struct InitFiu
     ONCE(local_directory_sync_fail) \
     ONCE(replicated_merge_tree_insert_quorum_fail_0) \
     ONCE(simple_replicated_merge_tree_insert_fail_after_commit) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_adding_fetched_part) \
     REGULAR(replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault) \
     REGULAR(rmt_dedup_conflict_part_name_missing) \
     REGULAR(replicas_status_replica_turns_readonly) \

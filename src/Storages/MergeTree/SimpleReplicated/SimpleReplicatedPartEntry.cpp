@@ -5,6 +5,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Common/Exception.h>
 
 #include <algorithm>
@@ -95,6 +96,14 @@ String SimpleReplicatedPartEntry::toString() const
     out << "replicas with sources: ";
     writeStrings(out, replicas_with_sources);
 
+    out << "replicas with some sources: " << replicas_with_some_sources.size() << "\n";
+    for (const auto & [replica, parts] : replicas_with_some_sources)
+    {
+        out << "replica: " << escape << replica << "\n";
+        out << "parts: ";
+        writeStrings(out, parts);
+    }
+
     return out.str();
 }
 
@@ -154,6 +163,17 @@ SimpleReplicatedPartEntry SimpleReplicatedPartEntry::parse(const String & str)
     in >> "replicas with sources: ";
     res.replicas_with_sources = readStrings(in);
 
+    size_t num_replicas_with_some_sources = 0;
+    in >> "replicas with some sources: " >> num_replicas_with_some_sources >> "\n";
+    for (size_t i = 0; i < num_replicas_with_some_sources; ++i)
+    {
+        ReplicaWithSomeSources replica_with_some_sources;
+        in >> "replica: " >> escape >> replica_with_some_sources.replica >> "\n";
+        in >> "parts: ";
+        replica_with_some_sources.parts = readStrings(in);
+        res.replicas_with_some_sources.push_back(std::move(replica_with_some_sources));
+    }
+
     assertEOF(in);
     return res;
 }
@@ -174,15 +194,131 @@ void SimpleReplicatedPartEntry::removeReplica(const String & replica)
     std::erase(replicas, replica);
     /// The replica has lost the part or could not use it: do not count on its source parts as well.
     std::erase(replicas_with_sources, replica);
+    std::erase_if(replicas_with_some_sources, [&](const ReplicaWithSomeSources & elem) { return elem.replica == replica; });
+}
+
+static void addReplicaIfNotExists(Strings & replicas, const String & replica)
+{
+    if (std::ranges::find(replicas, replica) == replicas.end())
+        replicas.push_back(replica);
 }
 
 Strings SimpleReplicatedPartEntry::getReplicasWithData() const
 {
     Strings res = replicas;
     for (const auto & replica : replicas_with_sources)
-        if (std::ranges::find(res, replica) == res.end())
-            res.push_back(replica);
+        addReplicaIfNotExists(res, replica);
     return res;
+}
+
+Strings SimpleReplicatedPartEntry::getReplicasWithDataOfPart(const MergeTreePartInfo & info, MergeTreeDataFormatVersion format_version) const
+{
+    Strings res = getReplicasWithData();
+    for (const auto & [replica, parts] : replicas_with_some_sources)
+    {
+        bool has_part = std::ranges::any_of(parts, [&](const String & part_name)
+        {
+            return MergeTreePartInfo::fromPartName(part_name, format_version).contains(info);
+        });
+
+        if (has_part)
+            addReplicaIfNotExists(res, replica);
+    }
+    return res;
+}
+
+Strings SimpleReplicatedPartEntry::getReplicasWithSomeData() const
+{
+    Strings res = getReplicasWithData();
+    for (const auto & elem : replicas_with_some_sources)
+        addReplicaIfNotExists(res, elem.replica);
+    return res;
+}
+
+bool SimpleReplicatedPartEntry::addReplicaWithSourcePart(
+    const String & replica, const String & part_name, MergeTreeDataFormatVersion format_version)
+{
+    if (hasReplica(replica) || std::ranges::find(replicas_with_sources, replica) != replicas_with_sources.end())
+        return false;
+
+    auto it = std::ranges::find_if(replicas_with_some_sources, [&](const ReplicaWithSomeSources & elem) { return elem.replica == replica; });
+    if (it == replicas_with_some_sources.end())
+    {
+        replicas_with_some_sources.push_back(ReplicaWithSomeSources{.replica = replica, .parts = {part_name}});
+        return true;
+    }
+
+    const auto info = MergeTreePartInfo::fromPartName(part_name, format_version);
+
+    bool is_known = std::ranges::any_of(it->parts, [&](const String & name)
+    {
+        return MergeTreePartInfo::fromPartName(name, format_version).contains(info);
+    });
+
+    if (is_known)
+        return false;
+
+    /// The parts inside the new part are not needed anymore.
+    std::erase_if(it->parts, [&](const String & name) { return info.contains(MergeTreePartInfo::fromPartName(name, format_version)); });
+    it->parts.push_back(part_name);
+    return true;
+}
+
+void SimpleReplicatedPartEntry::setReplicasWithSources(const std::vector<SimpleReplicatedPartEntry> & source_entries)
+{
+    chassert(source_entries.size() == source_parts.size());
+
+    replicas_with_sources.clear();
+    replicas_with_some_sources.clear();
+
+    /// For every source part: the replicas that have all its rows.
+    std::vector<Strings> replicas_with_data;
+    replicas_with_data.reserve(source_entries.size());
+    for (const auto & source_entry : source_entries)
+        replicas_with_data.push_back(source_entry.getReplicasWithData());
+
+    auto has_data = [&](size_t i, const String & replica)
+    {
+        return std::ranges::find(replicas_with_data[i], replica) != replicas_with_data[i].end();
+    };
+
+    /// The replicas that have some rows of the result, in the order of their first appearance.
+    Strings candidates;
+    for (const auto & source_entry : source_entries)
+        for (const auto & replica : source_entry.getReplicasWithSomeData())
+            addReplicaIfNotExists(candidates, replica);
+
+    for (const auto & replica : candidates)
+    {
+        bool has_all_sources = true;
+        for (size_t i = 0; i < source_entries.size(); ++i)
+            has_all_sources = has_all_sources && has_data(i, replica);
+
+        if (has_all_sources)
+        {
+            replicas_with_sources.push_back(replica);
+            continue;
+        }
+
+        /// The source parts that the replica has as a whole, and the parts inside the other source parts that it has.
+        ReplicaWithSomeSources replica_with_some_sources;
+        replica_with_some_sources.replica = replica;
+        for (size_t i = 0; i < source_entries.size(); ++i)
+        {
+            if (has_data(i, replica))
+            {
+                replica_with_some_sources.parts.push_back(source_parts[i]);
+                continue;
+            }
+
+            for (const auto & elem : source_entries[i].replicas_with_some_sources)
+                if (elem.replica == replica)
+                    replica_with_some_sources.parts.insert(replica_with_some_sources.parts.end(), elem.parts.begin(), elem.parts.end());
+        }
+
+        if (!replica_with_some_sources.parts.empty())
+            replicas_with_some_sources.push_back(std::move(replica_with_some_sources));
+    }
 }
 
 }

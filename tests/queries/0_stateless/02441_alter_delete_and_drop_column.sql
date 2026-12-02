@@ -1,4 +1,5 @@
--- Tags: no-replicated-database, no-shared-merge-tree
+-- Tags: no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test uses the replication queue (`system.replication_queue`)
 -- no-shared-merge-tree: depend on system.replication_queue
 
 create table mut (n int, m int, k int) engine=ReplicatedMergeTree('/test/02441/{database}/mut', '1') order by n;

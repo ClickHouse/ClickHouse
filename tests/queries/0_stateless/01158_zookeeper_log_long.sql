@@ -1,4 +1,5 @@
--- Tags: long, zookeeper, no-replicated-database, no-polymorphic-parts, no-random-merge-tree-settings, no-shared-merge-tree, no-async-insert
+-- Tags: long, zookeeper, no-replicated-database, no-polymorphic-parts, no-random-merge-tree-settings, no-shared-merge-tree, no-async-insert, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test checks the requests of `ReplicatedMergeTree` to Keeper
 -- Tag no-replicated-database: Fails due to additional replicas or shards
 -- no-shared-merge-tree: depends on structure in zookeeper of replicated merge tree
 -- no-async-insert: Test expects new part for each insert

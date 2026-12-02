@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-async-insert
+-- Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-async-insert, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `select_sequential_consistency` is not supported
 -- Tag no-replicated-database: the fixture needs exactly two replicas of the table
 -- Tag no-shared-merge-tree: no quorum
 -- Tag no-async-insert: async inserts with quorum only make sense with insert_quorum_parallel

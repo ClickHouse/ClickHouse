@@ -1,5 +1,10 @@
 #include <Storages/StorageSimpleReplicatedMergeTree.h>
 
+#include <Backups/BackupEntriesCollector.h>
+#include <Backups/IBackup.h>
+#include <Backups/IBackupCoordination.h>
+#include <Backups/IRestoreCoordination.h>
+#include <Backups/RestorerFromBackup.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -26,6 +31,7 @@
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/EventNotifier.h>
+#include <Common/FailPoint.h>
 #include <Common/Hex.h>
 #include <Common/ProfileEventsScope.h>
 #include <Common/ZooKeeper/KeeperException.h>
@@ -97,6 +103,11 @@ namespace ErrorCodes
     extern const int TABLE_IS_READ_ONLY;
     extern const int TABLE_WAS_NOT_DROPPED;
     extern const int UNKNOWN_STATUS_OF_INSERT;
+}
+
+namespace FailPoints
+{
+    extern const char simple_replicated_merge_tree_pause_before_adding_fetched_part[];
 }
 
 namespace ActionLocks
@@ -711,6 +722,114 @@ void StorageSimpleReplicatedMergeTree::checkTableCanBeRenamed(const StorageID & 
             "and restart server or reattach the table.");
 }
 
+void StorageSimpleReplicatedMergeTree::rename(const String & new_path_to_table_data, const StorageID & new_table_id)
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::rename");
+    checkTableCanBeRenamed(new_table_id);
+    MergeTreeData::rename(new_path_to_table_data, new_table_id);
+
+    /// The address of the replica in Keeper contains the name of the table.
+    /// If the replica has no session with Keeper, the address is written when the replica gets the session.
+    if (is_readonly)
+        return;
+
+    /// The table is already renamed, so an error of Keeper must not fail the query. The address is written again
+    /// when the replica gets the next session, and the name of the table in it is not used to fetch the parts.
+    try
+    {
+        getZooKeeper()->set(fs::path(replica_path) / "host", getReplicaAddress(getContext(), getStorageID()));
+    }
+    catch (const Coordination::Exception & e)
+    {
+        LOG_WARNING(log, "Cannot update the address of the replica in Keeper: {}", e.displayText());
+    }
+}
+
+void StorageSimpleReplicatedMergeTree::backupData(
+    BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
+{
+    /// The mutations that are not finished are not written to the backup: the identifier of a mutation is a block number
+    /// of this table, and the parts get other block numbers when they are restored, see `attachRestoredParts`.
+    const auto & backup_settings = backup_entries_collector.getBackupSettings();
+    auto local_context = backup_entries_collector.getContext();
+
+    DataPartsVector data_parts;
+    if (partitions)
+        data_parts = getVisibleDataPartsVectorInPartitions(local_context, getPartitionIDsFromQuery(*partitions, local_context));
+    else
+        data_parts = getVisibleDataPartsVector(local_context);
+
+    /// The entries are not added to the collector right away: the other replicas of the table can be backed up by the same query,
+    /// and they can have the parts that cover the parts of this replica.
+    auto parts_backup_entries = backupParts(data_parts, /*data_path_in_backup=*/ "", backup_settings, local_context);
+
+    auto coordination = backup_entries_collector.getBackupCoordination();
+    coordination->addReplicatedDataPath(zookeeper_info.full_path, data_path_in_backup);
+
+    std::vector<IBackupCoordination::PartNameAndChecksum> part_names_with_hashes;
+    part_names_with_hashes.reserve(parts_backup_entries.size());
+    for (const auto & part_backup_entries : parts_backup_entries)
+        part_names_with_hashes.emplace_back(IBackupCoordination::PartNameAndChecksum{part_backup_entries.part_name, part_backup_entries.part_checksum});
+
+    coordination->addReplicatedPartNames(zookeeper_info.full_path, getStorageID().getFullTableName(), replica_name, part_names_with_hashes);
+
+    /// The task is executed after all replicas have collected their parts: the coordination tells which parts are written by this replica.
+    /// Every replica finds the data in its own path in the backup, so the parts are written to the paths of all replicas
+    /// (it is one file in the backup).
+    auto post_collecting_task = [my_full_zookeeper_path = zookeeper_info.full_path,
+                                 my_replica_name = replica_name,
+                                 coordination,
+                                 my_parts_backup_entries = std::move(parts_backup_entries),
+                                 &backup_entries_collector]()
+    {
+        Strings data_paths = coordination->getReplicatedDataPaths(my_full_zookeeper_path);
+        std::vector<fs::path> data_paths_fs;
+        data_paths_fs.reserve(data_paths.size());
+        for (const auto & data_path : data_paths)
+            data_paths_fs.push_back(data_path);
+
+        Strings part_names = coordination->getReplicatedPartNames(my_full_zookeeper_path, my_replica_name);
+        std::unordered_set<std::string_view> part_names_set{part_names.begin(), part_names.end()};
+
+        for (const auto & part_backup_entries : my_parts_backup_entries)
+        {
+            if (!part_names_set.contains(part_backup_entries.part_name))
+                continue;
+
+            for (const auto & [relative_path, backup_entry] : part_backup_entries.backup_entries)
+                for (const auto & data_path : data_paths_fs)
+                    backup_entries_collector.addBackupEntry(data_path / relative_path, backup_entry);
+        }
+    };
+
+    backup_entries_collector.addPostTask(post_collecting_task);
+}
+
+void StorageSimpleReplicatedMergeTree::restoreDataFromBackup(
+    RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
+{
+    /// The restored parts are added to the common set of parts, so all replicas get them.
+    /// If another replica restores the data of this table by the same query, this replica must not restore it once more.
+    if (!restorer.getRestoreCoordination()->acquireInsertingDataIntoReplicatedTable(zookeeper_info.full_path))
+        return;
+
+    if (!restorer.isNonEmptyTableAllowed())
+    {
+        bool is_empty = !getTotalActiveSizeInBytes();
+        if (is_empty)
+        {
+            /// The parts of the common set that this replica does not have yet are the data of the table as well.
+            std::lock_guard lock(state_mutex);
+            is_empty = missing_parts.empty();
+        }
+
+        if (!is_empty && restorer.getBackup()->hasFiles(data_path_in_backup))
+            RestorerFromBackup::throwTableIsNotEmpty(getStorageID());
+    }
+
+    restorePartsFromBackup(restorer, data_path_in_backup, partitions);
+}
+
 
 /// ---------------------------------------------------------------------------------------------------------------------
 /// The task that keeps the session with Keeper
@@ -1159,14 +1278,26 @@ void StorageSimpleReplicatedMergeTree::reconcileParts(const zkutil::ZooKeeperPtr
 
             /// The marker is removed from Keeper, and the nodes of the parts inside its range were removed along with its creation,
             /// so the parts are not in the common set in memory, and a task cannot register the replica for such a part.
-            /// The range is not needed anymore, unless a part that was inserted just before the marker is being added
-            /// to the working set right now: only the range tells that the part must not be added.
-            bool has_part_being_committed = std::ranges::any_of(parts_being_committed, [&](const String & name)
+            /// The range is not needed anymore, unless a part inside it is being obtained right now, and only the range tells
+            /// that the part must not be added to the working set:
+            /// - a part that was inserted just before the marker is being added to the working set;
+            /// - a part is being fetched or loaded from the shared storage, and the replica has already registered itself for it;
+            /// - a source part of a merge is being fetched: such a part is not in the common set, so nothing else is checked for it;
+            /// - the result of a merge or a mutation is registered and is being added to the working set.
+            /// The task of a missing part works only with the parts inside the missing part.
+            auto is_inside_range = [&](const String & name)
             {
                 return containsPart(marker_info, MergeTreePartInfo::fromPartName(name, format_version));
-            });
+            };
 
-            if (has_part_being_committed)
+            bool has_part_being_obtained = std::ranges::any_of(parts_being_committed, is_inside_range)
+                || std::ranges::any_of(currently_fetching_parts, is_inside_range)
+                || std::ranges::any_of(missing_parts, [&](const auto & missing_part)
+                {
+                    return missing_part.second.is_processing && containsPart(marker_info, missing_part.second.info);
+                });
+
+            if (has_part_being_obtained)
             {
                 ++it;
                 continue;
@@ -1463,18 +1594,65 @@ bool StorageSimpleReplicatedMergeTree::registerReplicaForPart(
     }
 }
 
+void StorageSimpleReplicatedMergeTree::registerReplicaForSourcePart(
+    const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name)
+{
+    const String partition_path = getPartitionPath(info.getPartitionId());
+
+    while (true)
+    {
+        Strings names_in_partition;
+        if (zookeeper->tryGetChildren(partition_path, names_in_partition) != Coordination::Error::ZOK)
+            return;
+
+        String containing_part;
+        for (const auto & name : names_in_partition)
+        {
+            auto common_info = MergeTreePartInfo::tryParsePartName(name, format_version);
+            if (common_info && containsPart(*common_info, info))
+            {
+                containing_part = name;
+                break;
+            }
+        }
+
+        /// The part was removed, or it is a part of the common set: the replica registers itself in the entry of such a part.
+        if (containing_part.empty() || containing_part == part_name)
+            return;
+
+        const String path = fs::path(partition_path) / containing_part;
+
+        String data;
+        Coordination::Stat stat;
+        /// The part that contains it was replaced in turn: look for the new one.
+        if (!zookeeper->tryGet(path, data, &stat))
+            continue;
+
+        auto entry = PartEntry::parse(data);
+        if (entry.type == PartEntry::Type::Drop || !entry.addReplicaWithSourcePart(replica_name, part_name, format_version))
+            return;
+
+        auto code = zookeeper->trySet(path, entry.toString(), stat.version);
+        if (code == Coordination::Error::ZOK)
+            return;
+        if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
+            throw Coordination::Exception::fromPath(code, path);
+    }
+}
+
 bool StorageSimpleReplicatedMergeTree::prepareReplacementOfSourceParts(
-    const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, const Strings & source_part_names,
-    Coordination::Requests & ops, Strings & replicas_with_sources) const
+    const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, PartEntry & entry, Coordination::Requests & ops) const
 {
     std::vector<String> paths;
-    paths.reserve(source_part_names.size());
-    for (const auto & source_part_name : source_part_names)
+    paths.reserve(entry.source_parts.size());
+    for (const auto & source_part_name : entry.source_parts)
         paths.push_back(getPartPath(partition_id, source_part_name));
 
     auto responses = zookeeper->tryGet(paths);
 
-    replicas_with_sources.clear();
+    std::vector<PartEntry> source_entries;
+    source_entries.reserve(paths.size());
+
     for (size_t i = 0; i < paths.size(); ++i)
     {
         if (responses[i].error == Coordination::Error::ZNONODE)
@@ -1486,14 +1664,20 @@ bool StorageSimpleReplicatedMergeTree::prepareReplacementOfSourceParts(
         /// after the entry is read would not be counted, and an insert with a quorum would wait for it in vain.
         ops.emplace_back(zkutil::makeRemoveRequest(paths[i], responses[i].stat.version));
 
-        Strings replicas_with_data = PartEntry::parse(responses[i].data).getReplicasWithData();
-        if (i == 0)
-            replicas_with_sources = std::move(replicas_with_data);
-        else
-            std::erase_if(replicas_with_sources, [&](const String & replica)
-            {
-                return std::ranges::find(replicas_with_data, replica) == replicas_with_data.end();
-            });
+        source_entries.push_back(PartEntry::parse(responses[i].data));
+    }
+
+    entry.setReplicasWithSources(source_entries);
+
+    /// The replicas that were removed can remain in the entries. The names of the parts of a removed replica are not kept:
+    /// it will never obtain the result, so its list would be copied to the results of all further merges.
+    if (!entry.replicas_with_some_sources.empty())
+    {
+        const Strings existing_replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
+        std::erase_if(entry.replicas_with_some_sources, [&](const PartEntry::ReplicaWithSomeSources & elem)
+        {
+            return std::ranges::find(existing_replicas, elem.replica) == existing_replicas.end();
+        });
     }
 
     return true;
@@ -2321,6 +2505,9 @@ bool StorageSimpleReplicatedMergeTree::fetchPart(const String & part_name, const
         /// of a part that the replica does not have, so it is checked against the state in memory.
         bool is_registered = is_part_of_common_set && registerReplicaForPart(zookeeper, part_info, part_name, {});
 
+        /// The range of the part can be removed while the part is being fetched.
+        FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_adding_fetched_part);
+
         Transaction transaction(*this, NO_TRANSACTION_RAW);
         if (!addPartToWorkingSetIfNeeded(part, transaction, /*check_common_set=*/ is_part_of_common_set && !is_registered, &replaced_parts))
         {
@@ -2330,6 +2517,11 @@ bool StorageSimpleReplicatedMergeTree::fetchPart(const String & part_name, const
             LOG_DEBUG(log, "Part {} was fetched from replica {}, but it is not needed anymore", part_name, fetched_from);
             return false;
         }
+
+        /// The part is not in the common set: it is a source part of a merge or a mutation whose result this replica does not have.
+        /// The replica has its rows now, and the inserts with a quorum take it into account.
+        if (!is_registered)
+            registerReplicaForSourcePart(zookeeper, part_info, part_name);
 
         prewarmCachesForObtainedPart(part);
 
@@ -2589,7 +2781,8 @@ bool StorageSimpleReplicatedMergeTree::waitForReplicaToSync(
             bool is_needed = entries[i].error == Coordination::Error::ZNONODE;
             if (!is_needed)
             {
-                const Strings replicas_with_data = PartEntry::parse(entries[i].data).getReplicasWithData();
+                /// A replica that has only some rows of the part counts: these rows may be on no other replica.
+                const Strings replicas_with_data = PartEntry::parse(entries[i].data).getReplicasWithSomeData();
                 is_needed = std::ranges::any_of(replicas_with_data, [&](const String & replica) { return source_replicas.contains(replica); });
             }
 

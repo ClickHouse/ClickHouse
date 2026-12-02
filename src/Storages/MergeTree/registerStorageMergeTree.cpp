@@ -4996,7 +4996,7 @@ The following is not supported yet:
   of the common set, but the changes of the structure of the table are applied. The settings that limit the replication queue
   are used only with the zero values: `max_replicated_merges_in_queue = 0` keeps the replica from assigning merges and mutations,
   and `max_replicated_mutations_in_queue = 0` keeps it from assigning mutations.
-- Coordinated backups of replicas: every replica is backed up as an independent table.
+- Mutations in backups: the mutations that are not finished are not written to a backup, so they are not applied to the restored data.
 
 An `INSERT` that is running while a column, an index or a projection is being dropped or renamed fails with the `METADATA_MISMATCH` exception
 and has to be repeated: the data was written with the previous structure of the table.

@@ -339,7 +339,7 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
     /// It fails if some of the source parts was changed, replaced or removed by another replica.
     Coordination::Requests ops;
     auto code = Coordination::Error::ZNONODE;
-    if (prepareReplacementOfSourceParts(zookeeper, new_partition_id, entry.source_parts, ops, entry.replicas_with_sources))
+    if (prepareReplacementOfSourceParts(zookeeper, new_partition_id, entry, ops))
     {
         ops.emplace_back(zkutil::makeCreateRequest(getPartPath(new_partition_id, new_part_name), entry.toString(), zkutil::CreateMode::Persistent));
         /// All mutations with versions less than the data versions of the parts must be known,
@@ -492,7 +492,7 @@ std::optional<String> StorageSimpleReplicatedMergeTree::selectAndAssignMutation(
 
     Coordination::Requests ops;
     auto code = Coordination::Error::ZNONODE;
-    if (prepareReplacementOfSourceParts(zookeeper, partition_id, entry.source_parts, ops, entry.replicas_with_sources))
+    if (prepareReplacementOfSourceParts(zookeeper, partition_id, entry, ops))
     {
         ops.emplace_back(zkutil::makeCreateRequest(getPartPath(partition_id, new_part_name), entry.toString(), zkutil::CreateMode::Persistent));
         /// The mutations that this replica knows must be exactly the mutations that exist: the result part gets the version

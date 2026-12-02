@@ -2,6 +2,7 @@
 
 #include <Core/Names.h>
 #include <Core/Types.h>
+#include <Storages/MergeTree/MergeTreeDataFormatVersion.h>
 #include <Storages/MergeTree/MergeType.h>
 
 #include <ctime>
@@ -9,6 +10,8 @@
 
 namespace DB
 {
+
+struct MergeTreePartInfo;
 
 /** The value of the node `{table_path}/parts/{partition_id}/{part_name}` of a `SimpleReplicatedMergeTree` table.
   *
@@ -84,6 +87,20 @@ struct SimpleReplicatedPartEntry
     /// It is needed for the inserts with a quorum: a part can be merged before the insert has found out that the quorum is reached.
     Strings replicas_with_sources;
 
+    /// The replicas that had the data of some source parts, but not of all of them, at the moment when the entry was created
+    /// (for `Merge` and `Mutate`), and the parts whose rows such a replica had: the source parts or the parts they were made of.
+    /// A replica is not listed here and in `replicas_with_sources` at the same time.
+    /// It is needed for the inserts with a quorum as well: a replica that had the inserted part has the inserted rows
+    /// even if it cannot produce the result of the merge, because it does not have another source part of it.
+    /// A part of a replica is inside one part of the common set, so the lists are not longer than the list of the parts of the replica.
+    /// A replica that obtains a source part after the entry was created adds itself as well, see `addReplicaWithSourcePart`.
+    struct ReplicaWithSomeSources
+    {
+        String replica;
+        Strings parts;
+    };
+    std::vector<ReplicaWithSomeSources> replicas_with_some_sources;
+
     [[nodiscard]] String toString() const;
     static SimpleReplicatedPartEntry parse(const String & str);
 
@@ -91,8 +108,23 @@ struct SimpleReplicatedPartEntry
     void addReplica(const String & replica);
     void removeReplica(const String & replica);
 
-    /// The replicas that have the rows of the part: as the part itself or as the parts it is made of.
+    /// The replicas that have all rows of the part: as the part itself or as the parts it is made of.
     [[nodiscard]] Strings getReplicasWithData() const;
+
+    /// The replicas that have the rows of the part `info` that is inside this part: the replicas that have all rows of this part,
+    /// and the replicas that have only some of the parts it is made of, if `info` is inside one of them.
+    [[nodiscard]] Strings getReplicasWithDataOfPart(const MergeTreePartInfo & info, MergeTreeDataFormatVersion format_version) const;
+
+    /// The replicas that have at least some rows of the part.
+    [[nodiscard]] Strings getReplicasWithSomeData() const;
+
+    /// Remembers in `replicas_with_some_sources` that the replica has the rows of the part `part_name` that is inside this part.
+    /// Returns false if it is already known.
+    bool addReplicaWithSourcePart(const String & replica, const String & part_name, MergeTreeDataFormatVersion format_version);
+
+    /// Fills `replicas_with_sources` and `replicas_with_some_sources` of an entry that replaces the parts `source_entries`
+    /// (they correspond to `source_parts`) in the common set.
+    void setReplicasWithSources(const std::vector<SimpleReplicatedPartEntry> & source_entries);
 
     /// Whether some replica has the part, so it can be fetched.
     [[nodiscard]] bool isProduced() const { return type != Type::Drop && !part_header.empty() && !replicas.empty(); }

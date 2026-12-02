@@ -586,10 +586,11 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
                 continue;
 
             /// If the inserted part was merged or mutated in the meantime, the replicas that had it at that moment are counted as well:
-            /// they have the inserted rows even if they do not have the result of the merge yet.
-            /// A replica that has obtained the inserted part but has not registered itself as its owner before the merge was assigned
-            /// is counted only when it has the result of the merge.
-            const Strings replicas_with_data = entry.getReplicasWithData();
+            /// they have the inserted rows even if they do not have the result of the merge yet, and even if they cannot produce it,
+            /// because they do not have another source part of the merge.
+            /// A replica that obtains the inserted part after the merge was assigned tells about it in the entry of the result,
+            /// see `registerReplicaForSourcePart`.
+            const Strings replicas_with_data = entry.getReplicasWithDataOfPart(info, format_version);
             size_t num_replicas_with_data = static_cast<size_t>(std::ranges::count_if(replicas_with_data, [&](const String & replica)
             {
                 return std::ranges::find(existing_replicas, replica) != existing_replicas.end();
