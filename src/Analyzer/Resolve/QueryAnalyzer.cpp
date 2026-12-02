@@ -3307,74 +3307,83 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
     std::unordered_map<std::string, QueryTreeNodePtr> replace_transformer_mappings;
 
-    QueryTreeNodesWithNames matched_expression_nodes_with_names;
-
-    if (matcher_node_typed.isQualified())
-        matched_expression_nodes_with_names = resolveQualifiedMatcher(matcher_node, scope);
-    else
-        matched_expression_nodes_with_names = resolveUnqualifiedMatcher(matcher_node, scope);
-
-    auto * join_tree_scope = findNearestScopeWithNonEmpty(scope, &IdentifierResolveScope::registered_table_expression_nodes);
-
-    if (join_tree_scope && join_tree_scope->join_use_nulls)
+    /// The matched expression nodes as they are where the matcher is resolved now.
+    auto resolve_matched_expression_nodes = [&]
     {
-        /** If we are resolving matcher came from the result of JOIN and `join_use_nulls` is set,
-          * we need to convert joined column type to Nullable.
-          * We are checking all registered_table_expression_nodes which contains all table expressions that are used to resolve matcher.
-          * If it's on null side, we need to convert column type to Nullable.
-          */
-        for (const auto & table_expression : join_tree_scope->registered_table_expression_nodes)
-        {
-            const JoinNode * nearest_scope_join_node = table_expression->as<JoinNode>();
-            if (!nearest_scope_join_node)
-                continue;
+        QueryTreeNodesWithNames matched_expression_nodes_with_names;
 
-            for (auto & [node, node_name] : matched_expression_nodes_with_names)
+        if (matcher_node_typed.isQualified())
+            matched_expression_nodes_with_names = resolveQualifiedMatcher(matcher_node, scope);
+        else
+            matched_expression_nodes_with_names = resolveUnqualifiedMatcher(matcher_node, scope);
+
+        auto * join_tree_scope = findNearestScopeWithNonEmpty(scope, &IdentifierResolveScope::registered_table_expression_nodes);
+
+        if (join_tree_scope && join_tree_scope->join_use_nulls)
+        {
+            /** If we are resolving matcher came from the result of JOIN and `join_use_nulls` is set,
+              * we need to convert joined column type to Nullable.
+              * We are checking all registered_table_expression_nodes which contains all table expressions that are used to resolve matcher.
+              * If it's on null side, we need to convert column type to Nullable.
+              */
+            for (const auto & table_expression : join_tree_scope->registered_table_expression_nodes)
             {
-                auto join_identifier_side = getColumnSideFromJoinTree(node, *nearest_scope_join_node);
-                if (!join_identifier_side)
+                const JoinNode * nearest_scope_join_node = table_expression->as<JoinNode>();
+                if (!nearest_scope_join_node)
                     continue;
-                auto projection_name_it = node_to_projection_name.find(node);
-                /// Records the type change in the given scope's `join_columns_with_changed_types`.
-                auto nullable_node = IdentifierResolver::convertJoinedColumnTypeToNullIfNeeded(node, node->getResultType(), nearest_scope_join_node->getKind(), join_identifier_side, *join_tree_scope);
-                if (nullable_node)
+
+                for (auto & [node, node_name] : matched_expression_nodes_with_names)
                 {
-                    node = nullable_node;
-                    /// Set the same projection name for new nullable node
-                    if (projection_name_it != node_to_projection_name.end())
+                    auto join_identifier_side = getColumnSideFromJoinTree(node, *nearest_scope_join_node);
+                    if (!join_identifier_side)
+                        continue;
+                    auto projection_name_it = node_to_projection_name.find(node);
+                    /// Records the type change in the given scope's `join_columns_with_changed_types`.
+                    auto nullable_node = IdentifierResolver::convertJoinedColumnTypeToNullIfNeeded(node, node->getResultType(), nearest_scope_join_node->getKind(), join_identifier_side, *join_tree_scope);
+                    if (nullable_node)
                     {
-                        node_to_projection_name.emplace(node, projection_name_it->second);
+                        node = nullable_node;
+                        /// Set the same projection name for new nullable node
+                        if (projection_name_it != node_to_projection_name.end())
+                        {
+                            node_to_projection_name.emplace(node, projection_name_it->second);
+                        }
                     }
                 }
             }
         }
-    }
+
+        return matched_expression_nodes_with_names;
+    };
+
+    auto matched_expression_nodes_with_names = resolve_matched_expression_nodes();
 
     /** With `group_by_use_nulls`, a matched column that is a GROUP BY key is Nullable after the aggregation.
       * A column transformer can use the column before the aggregation, where it is not Nullable:
       *
       * SELECT * APPLY (x -> argMax(x, number)) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
       *
-      * So the column is kept as it is before the aggregation as well, see `tryResolveExpressionArgumentBeforeAggregation`.
+      * Then the matcher is resolved again, as it is before the aggregation, see `tryResolveExpressionArgumentBeforeAggregation`.
+      * What is matched is not always a column of a table. It can be an expression, which is resolved as it is where it is used:
+      *
+      * WITH (x -> COLUMNS(x) APPLY sum) AS f SELECT f(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      * WITH tuple(number) AS t SELECT t.* APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
       */
     const bool can_have_other_types_before_aggregation = scope.canHaveOtherTypesBeforeAggregation();
-    QueryTreeNodes matched_nodes_before_aggregation;
+    std::optional<QueryTreeNodesWithNames> matched_nodes_before_aggregation;
 
     if (can_have_other_types_before_aggregation)
     {
-        matched_nodes_before_aggregation.reserve(matched_expression_nodes_with_names.size());
-
         for (auto & [node, _] : matched_expression_nodes_with_names)
         {
-            auto node_before_aggregation = node;
-            matched_nodes_before_aggregation.push_back(node_before_aggregation);
+            auto matched_node = node;
             convertGroupByKeyToNullableAfterAggregation(node, scope);
 
             /// Keep the projection name of the matched column, such as the qualified `t.x` that tells apart
             /// the columns of joined table expressions: the map is keyed by the identity of a node.
-            if (node != node_before_aggregation)
+            if (node != matched_node)
             {
-                auto projection_name_it = node_to_projection_name.find(node_before_aggregation);
+                auto projection_name_it = node_to_projection_name.find(matched_node);
                 if (projection_name_it != node_to_projection_name.end())
                     node_to_projection_name.emplace(node, projection_name_it->second);
             }
@@ -3431,7 +3440,18 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 auto saved_subquery_counter = subquery_counter;
                 SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
 
-                auto node_before_aggregation = matched_nodes_before_aggregation[matched_node_index];
+                if (!matched_nodes_before_aggregation)
+                    matched_nodes_before_aggregation = resolve_matched_expression_nodes();
+
+                if (matched_nodes_before_aggregation->size() != matched_expression_nodes_with_names.size())
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "Matcher {} is resolved into {} nodes before the aggregation and into {} nodes after it. In scope {}",
+                        matcher_node->formatASTForErrorMessage(),
+                        matched_nodes_before_aggregation->size(),
+                        matched_expression_nodes_with_names.size(),
+                        scope.scope_node->formatASTForErrorMessage());
+
+                auto node_before_aggregation = (*matched_nodes_before_aggregation)[matched_node_index].first;
 
                 for (const auto & applied_transformer : applied_transformers)
                 {
