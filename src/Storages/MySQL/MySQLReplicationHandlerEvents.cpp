@@ -573,7 +573,7 @@ bool isExactDefaultLiteral(const ColumnDefinition & column, const ColumnDefaultV
         case Kind::MediumInt:
         case Kind::Int:
         case Kind::BigInt:
-            return is_decimal(value, integer_digits, fraction_digits) && value.find('.') == std::string_view::npos
+            return is_decimal(value, integer_digits, fraction_digits) && !value.contains('.')
                 && !(type.is_unsigned && value.starts_with('-'));
         case Kind::Bit:
             /// A string is the bytes of the value, not its number.
