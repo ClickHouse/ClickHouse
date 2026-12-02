@@ -1078,7 +1078,8 @@ int deflateSetDictionary(z_streamp strm, const Bytef * dictionary, uInt dictLeng
     if (s.wrapper == Wrapper::Zlib)
     {
         s.dictionary_id = DB::Deflate::adler32(1, dictionary, dictLength);
-        s.has_dictionary = true;
+        /// As in zlib, an empty dictionary is not announced in the header: there is nothing to refer to.
+        s.has_dictionary = dictLength != 0;
         strm->adler = s.dictionary_id;
     }
 
@@ -1408,6 +1409,12 @@ int inflate(z_streamp strm, int flush)
     if (!strm || !strm->state || !strm->next_out || (!strm->next_in && strm->avail_in != 0))
         return Z_STREAM_ERROR;
 
+    /// Stopping at the boundaries of blocks (`Z_BLOCK`, `Z_TREES`) is not implemented: the decoder takes the input
+    /// ahead of the boundary, so the framing that the application expects cannot be kept. Reject it explicitly
+    /// instead of silently decoding past the boundary.
+    if (flush < Z_NO_FLUSH || flush > Z_FINISH)
+        return Z_STREAM_ERROR;
+
     InflateStream & s = *inflateState(strm);
 
     const uInt in_before = strm->avail_in;
@@ -1520,6 +1527,9 @@ uLong compressBound(uLong sourceLen)
 
 int uncompress2(Bytef * dest, uLongf * destLen, const Bytef * source, uLong * sourceLen)
 {
+    if (!destLen || !sourceLen || (!source && *sourceLen != 0) || (!dest && *destLen != 0))
+        return Z_STREAM_ERROR;
+
     Decompressor decompressor;
     size_t in_used = 0;
     size_t out_used = 0;

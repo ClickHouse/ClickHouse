@@ -174,7 +174,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     const Format format = static_cast<Format>(parameters.format % 3);
     const size_t in_chunk = chunkSize(parameters.in_chunk);
     const size_t out_chunk = chunkSize(parameters.out_chunk);
-    static constexpr int flushes[] = {Z_NO_FLUSH, Z_SYNC_FLUSH, Z_BLOCK, Z_NO_FLUSH};
+    static constexpr int flushes[] = {Z_NO_FLUSH, Z_SYNC_FLUSH, Z_PARTIAL_FLUSH, Z_NO_FLUSH};
     const int flush = flushes[parameters.flush % 4];
 
     /// The function for a whole buffer.
