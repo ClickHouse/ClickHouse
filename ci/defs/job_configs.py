@@ -2153,9 +2153,7 @@ class JobConfigs:
     )
     # One family per architecture: six selected-test shards, or eight full-suite shards.
     # pr-performance requests the full suite on ARM; ci-force-all does so on both architectures.
-    performance_comparison_pr_job = performance_comparison_with_master_head_job.copy()
-    performance_comparison_pr_job.enable_gh_read_token = True
-    performance_comparison_pr_jobs = performance_comparison_pr_job.parametrize(
+    performance_comparison_pr_jobs = performance_comparison_with_master_head_job.parametrize(
         *[
             Job.ParamSet(
                 parameter=f"{arch}_release, master_head, {batch}/{total_batches}",
@@ -2719,14 +2717,16 @@ class JobConfigs:
     build_profile_diff_job = Job.Config(
         name=JobNames.BUILD_PROFILE_DIFF,
         runs_on=RunnerLabels.ARM_SMALL,
-        # stateless-test rather than test-base: the job reads the CI logs
-        # cluster credentials from AWS SSM, and stateless-test is the test
-        # image that ships the aws CLI.
         run_in_docker="clickhouse/stateless-test",
         requires=["Build (arm_release)"],
         command="python3 ./ci/jobs/build_profile_diff_job.py",
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         digest_config=Job.CacheDigestConfig(
-            include_paths=["./ci/jobs/build_profile_diff_job.py"],
+            include_paths=[
+                "./ci/jobs/build_profile_diff_job.py",
+                "./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py",
+                "./ci/jobs/scripts/log_export.py",
+            ],
         ),
         timeout=1800,
         enable_gh_auth=True,
