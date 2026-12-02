@@ -40,6 +40,10 @@ for e in ['socket.gethostbyaddr("127.0.0.1")', 'socket.getnameinfo(("127.0.0.1",
     print(f"{time.time() - t:.2f} s {e} -> {r}", flush=True)
 PYEOF
 s=$(date +%s); timeout 30 dig @192.168.64.1 -x 127.0.0.1 +tries=1 +time=5 | grep -E 'status|SERVER'; echo "dig: $(( $(date +%s) - s )) s"
+fqdn() { s=$(date +%s); timeout 60 python3 -c 'import socket;print(socket.getfqdn("127.0.0.1"))'; echo "getfqdn $1: $(( $(date +%s) - s )) s"; }
+sudo ifconfig lo0 alias 127.0.0.2 up; fqdn "with a lo0 alias"; sudo ifconfig lo0 -alias 127.0.0.2
+sudo scutil --set HostName "$(hostname)"; echo "HostName: $(scutil --get HostName)"
+sudo ifconfig lo0 alias 127.0.0.2 up; fqdn "with a lo0 alias and HostName set"; sudo ifconfig lo0 -alias 127.0.0.2
 """
 
 
