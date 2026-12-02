@@ -18,13 +18,15 @@ class ASTLiteral;
 class ParserSubquery : public IParserBase
 {
 public:
-    bool startsWithValidSelectOrExplain() const { return starts_with_valid_select_or_explain; }
+    [[nodiscard]] bool startsWithValidSelectOrExplain() const { return starts_with_valid_select_or_explain; }
 
 protected:
-    const char * getName() const override { return "SELECT or EXPLAIN subquery"; }
+    [[nodiscard]] const char * getName() const override { return "SELECT or EXPLAIN subquery"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
 private:
+    bool parseSubquery(Pos & pos, ASTPtr & node, Expected & expected);
+
     bool starts_with_valid_select_or_explain = false;
 };
 
@@ -40,10 +42,10 @@ public:
         , highlight_type(highlight_type_)
     {
     }
-    Highlight highlight() const override { return highlight_type; }
+    [[nodiscard]] Highlight highlight() const override { return highlight_type; }
 
 protected:
-    const char * getName() const override { return "identifier"; }
+    [[nodiscard]] const char * getName() const override { return "identifier"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     bool allow_query_parameter;
     Highlight highlight_type;
@@ -58,9 +60,9 @@ public:
     explicit ParserTableAsStringLiteralIdentifier() = default;
 
 protected:
-    const char * getName() const override { return "string literal table identifier"; }
+    [[nodiscard]] const char * getName() const override { return "string literal table identifier"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
-    Highlight highlight() const override { return Highlight::identifier; }
+    [[nodiscard]] Highlight highlight() const override { return Highlight::identifier; }
 };
 
 
@@ -74,11 +76,31 @@ protected:
 class ParserCompoundIdentifier : public IParserBase
 {
 public:
+    struct Options
+    {
+        bool table_name = false;             /// build `ASTTableIdentifier`, `db.ns.t` is read as (`db`, `ns.t`); implies no JSON subcolumns
+        bool allow_uuid_clause = false;      /// accept a trailing `UUID '...'`; requires `table_name`
+        bool allow_query_parameter = false;
+        bool allow_json_subcolumns = true;   /// `.:Type`, `.^path`, `.@path` and `[]` sugar for JSON subcolumns
+        Highlight highlight = Highlight::identifier;
+    };
+
+    explicit ParserCompoundIdentifier(Options options_)
+        : options(options_)
+    {
+        if (options.table_name)
+            options.allow_json_subcolumns = false;
+        options.allow_uuid_clause = options.allow_uuid_clause && options.table_name;
+    }
+
+    /// legacy spelling: `table_name_with_optional_uuid` means table name, `UUID` clause allowed, no JSON subcolumns
     explicit ParserCompoundIdentifier(
         bool table_name_with_optional_uuid_ = false, bool allow_query_parameter_ = false, Highlight highlight_type_ = Highlight::identifier)
-        : table_name_with_optional_uuid(table_name_with_optional_uuid_)
-        , allow_query_parameter(allow_query_parameter_)
-        , highlight_type(highlight_type_)
+        : ParserCompoundIdentifier(Options{
+            .table_name = table_name_with_optional_uuid_,
+            .allow_uuid_clause = table_name_with_optional_uuid_,
+            .allow_query_parameter = allow_query_parameter_,
+            .highlight = highlight_type_})
     {
     }
 
@@ -95,11 +117,9 @@ protected:
         JSON_PATH_COMBINED = '@',
     };
 
-    const char * getName() const override { return "compound identifier"; }
+    [[nodiscard]] const char * getName() const override { return "compound identifier"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
-    bool table_name_with_optional_uuid;
-    bool allow_query_parameter;
-    Highlight highlight_type;
+    Options options;
 };
 
 /** *, t.*, db.table.*, COLUMNS('<regular expression>') APPLY(...) or EXCEPT(...) or REPLACE(...)
@@ -123,10 +143,10 @@ public:
     {
     }
 
-    std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
 
 protected:
-    const char * getName() const override { return "COLUMNS transformers"; }
+    [[nodiscard]] const char * getName() const override { return "COLUMNS transformers"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     ColumnTransformers allowed_transformers;
     bool is_strict;
@@ -144,7 +164,7 @@ public:
     }
 
 protected:
-    const char * getName() const override { return "asterisk"; }
+    [[nodiscard]] const char * getName() const override { return "asterisk"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
     ColumnTransformers allowed_transformers;
@@ -155,7 +175,7 @@ protected:
 class ParserQualifiedAsterisk : public IParserBase
 {
 protected:
-    const char * getName() const override { return "qualified asterisk"; }
+    [[nodiscard]] const char * getName() const override { return "qualified asterisk"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -171,7 +191,7 @@ public:
     }
 
 protected:
-    const char * getName() const override { return "COLUMNS matcher"; }
+    [[nodiscard]] const char * getName() const override { return "COLUMNS matcher"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
     ColumnTransformers allowed_transformers;
@@ -189,7 +209,7 @@ public:
     }
 
 protected:
-    const char * getName() const override { return "qualified COLUMNS matcher"; }
+    [[nodiscard]] const char * getName() const override { return "qualified COLUMNS matcher"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
     ColumnTransformers allowed_transformers;
@@ -198,7 +218,7 @@ protected:
 // Allows to make queries like SELECT SUM(<expr>) FILTER(WHERE <cond>) FROM ...
 class ParserFilterClause : public IParserBase
 {
-    const char * getName() const override { return "filter"; }
+    [[nodiscard]] const char * getName() const override { return "filter"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -206,13 +226,13 @@ class ParserFilterClause : public IParserBase
 // Can be either window name or window definition.
 class ParserWindowReference : public IParserBase
 {
-    const char * getName() const override { return "window reference"; }
+    [[nodiscard]] const char * getName() const override { return "window reference"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
 class ParserWindowDefinition : public IParserBase
 {
-    const char * getName() const override { return "window definition"; }
+    [[nodiscard]] const char * getName() const override { return "window definition"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -220,14 +240,14 @@ class ParserWindowDefinition : public IParserBase
 // Returns an ASTExpressionList of ASTWindowListElement's.
 class ParserWindowList : public IParserBase
 {
-    const char * getName() const override { return "WINDOW clause"; }
+    [[nodiscard]] const char * getName() const override { return "WINDOW clause"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
 class ParserCodecDeclarationList : public IParserBase
 {
 protected:
-    const char * getName() const override { return "codec declaration list"; }
+    [[nodiscard]] const char * getName() const override { return "codec declaration list"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -237,7 +257,7 @@ protected:
 class ParserCodec : public IParserBase
 {
 protected:
-    const char * getName() const override { return "codec"; }
+    [[nodiscard]] const char * getName() const override { return "codec"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -245,7 +265,7 @@ protected:
 class ParserStatisticsType : public IParserBase
 {
 protected:
-    const char * getName() const override { return "statistics"; }
+    [[nodiscard]] const char * getName() const override { return "statistics"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -255,7 +275,7 @@ protected:
 class ParserCollation : public IParserBase
 {
 protected:
-    const char * getName() const override { return "collation"; }
+    [[nodiscard]] const char * getName() const override { return "collation"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
 private:
@@ -269,7 +289,7 @@ private:
 class ParserCastOperator : public IParserBase
 {
 protected:
-    const char * getName() const override { return "CAST operator"; }
+    [[nodiscard]] const char * getName() const override { return "CAST operator"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -278,7 +298,7 @@ protected:
 class ParserNull : public IParserBase
 {
 protected:
-    const char * getName() const override { return "NULL"; }
+    [[nodiscard]] const char * getName() const override { return "NULL"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -287,7 +307,7 @@ protected:
 class ParserBool : public IParserBase
 {
 protected:
-    const char * getName() const override { return "Bool"; }
+    [[nodiscard]] const char * getName() const override { return "Bool"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -296,9 +316,9 @@ protected:
 class ParserNumber : public IParserBase
 {
 protected:
-    const char * getName() const override { return "number"; }
+    [[nodiscard]] const char * getName() const override { return "number"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
-    Highlight highlight() const override { return Highlight::number; }
+    [[nodiscard]] Highlight highlight() const override { return Highlight::number; }
 };
 
 /** Unsigned integer, used in right hand side of tuple access operator (x.1).
@@ -306,7 +326,7 @@ protected:
 class ParserUnsignedInteger : public IParserBase
 {
 protected:
-    const char * getName() const override { return "unsigned integer"; }
+    [[nodiscard]] const char * getName() const override { return "unsigned integer"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -323,9 +343,9 @@ public:
     }
 
 protected:
-    const char * getName() const override { return "string literal"; }
+    [[nodiscard]] const char * getName() const override { return "string literal"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
-    Highlight highlight() const override { return color; }
+    [[nodiscard]] Highlight highlight() const override { return color; }
     Highlight color;
 };
 
@@ -348,7 +368,7 @@ public:
     }
 
 protected:
-    const char * getName() const override { return "collection of literals"; }
+    [[nodiscard]] const char * getName() const override { return "collection of literals"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
 private:
@@ -363,7 +383,7 @@ public:
     ParserCollectionOfLiterals<Tuple> tuple_parser{TokenType::OpeningRoundBracket, TokenType::ClosingRoundBracket};
 
 protected:
-    const char * getName() const override { return "tuple"; }
+    [[nodiscard]] const char * getName() const override { return "tuple"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override { return tuple_parser.parse(pos, node, expected); }
 };
 
@@ -373,7 +393,7 @@ public:
     ParserCollectionOfLiterals<Array> array_parser{TokenType::OpeningSquareBracket, TokenType::ClosingSquareBracket};
 
 protected:
-    const char * getName() const override { return "array"; }
+    [[nodiscard]] const char * getName() const override { return "array"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override { return array_parser.parse(pos, node, expected); }
 };
 
@@ -389,7 +409,7 @@ public:
     }
 
 protected:
-    const char * getName() const override { return "combination of maps, arrays, tuples"; }
+    [[nodiscard]] const char * getName() const override { return "combination of maps, arrays, tuples"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
 private:
@@ -402,7 +422,7 @@ private:
 class ParserLiteral : public IParserBase
 {
 protected:
-    const char * getName() const override { return "literal"; }
+    [[nodiscard]] const char * getName() const override { return "literal"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -422,7 +442,7 @@ private:
 
     bool allow_alias_without_as_keyword;
 
-    const char * getName() const override { return "alias"; }
+    [[nodiscard]] const char * getName() const override { return "alias"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -433,7 +453,7 @@ private:
 class ParserIdentifierOrSubstitution : public IParserBase
 {
 protected:
-    const char * getName() const override { return "identifier or substitution"; }
+    [[nodiscard]] const char * getName() const override { return "identifier or substitution"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -444,9 +464,9 @@ protected:
 class ParserSubstitution : public IParserBase
 {
 protected:
-    const char * getName() const override { return "substitution"; }
+    [[nodiscard]] const char * getName() const override { return "substitution"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
-    Highlight highlight() const override { return Highlight::substitution; }
+    [[nodiscard]] Highlight highlight() const override { return Highlight::substitution; }
 };
 
 
@@ -455,7 +475,7 @@ protected:
 class ParserMySQLGlobalVariable : public IParserBase
 {
 protected:
-    const char * getName() const override { return "MySQL-style global variable"; }
+    [[nodiscard]] const char * getName() const override { return "MySQL-style global variable"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -475,7 +495,7 @@ protected:
     ParserPtr elem_parser;
     bool allow_alias_without_as_keyword;
 
-    const char * getName() const override { return "element of expression with optional alias"; }
+    [[nodiscard]] const char * getName() const override { return "element of expression with optional alias"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -492,7 +512,7 @@ public:
 protected:
     bool allow_order;
 
-    const char * getName() const override { return "element of storage ORDER BY expression"; }
+    [[nodiscard]] const char * getName() const override { return "element of storage ORDER BY expression"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -504,7 +524,7 @@ protected:
 class ParserOrderByElement : public IParserBase
 {
 protected:
-    const char * getName() const override { return "element of ORDER BY expression"; }
+    [[nodiscard]] const char * getName() const override { return "element of ORDER BY expression"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -513,7 +533,7 @@ protected:
 class ParserInterpolateElement : public IParserBase
 {
 protected:
-    const char * getName() const override { return "element of INTERPOLATE expression"; }
+    [[nodiscard]] const char * getName() const override { return "element of INTERPOLATE expression"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -529,7 +549,7 @@ public:
     }
 
 protected:
-    const char * getName() const override { return "function with key-value arguments"; }
+    [[nodiscard]] const char * getName() const override { return "function with key-value arguments"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
     /// brackets for function arguments can be omitted
@@ -542,7 +562,7 @@ protected:
 class ParserIdentifierWithOptionalParameters : public IParserBase
 {
 protected:
-    const char * getName() const override { return "identifier with optional parameters"; }
+    [[nodiscard]] const char * getName() const override { return "identifier with optional parameters"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -552,7 +572,7 @@ protected:
 class ParserTTLElement : public IParserBase
 {
 protected:
-    const char * getName() const override { return "element of TTL expression"; }
+    [[nodiscard]] const char * getName() const override { return "element of TTL expression"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -560,7 +580,7 @@ protected:
 class ParserAssignment : public IParserBase
 {
 protected:
-    const char * getName() const override { return "column assignment"; }
+    [[nodiscard]] const char * getName() const override { return "column assignment"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 

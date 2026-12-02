@@ -31,7 +31,10 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTTLElement.h>
+#include <Parsers/ExpressionElementParsers.h>
+#include <Parsers/parseQuery.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
@@ -224,6 +227,17 @@ namespace
                         table_id.getNameForLogs(), TimeSeriesColumnNames::Samples, column_type->getName());
                 setOrCheckDataType(timestamp_type, timestamp_src, samples_timestamp_type, "samples inner column `samples`", "timestamp", table_id);
                 setOrCheckDataType(value_type, value_src, samples_value_type, "samples inner column `samples`", "value", table_id);
+            }
+            else if (column_declaration->name == TimeSeriesColumnNames::Histograms
+                && getTimeSeriesVersion(query) >= TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
+            {
+                auto histograms_timestamp_type = TimeSeriesHistogramsColumns::tryGetTimestampType(column_type);
+                if (!histograms_timestamp_type || !isTimeSeriesGroupArraySimpleAggregate(column_type))
+                    throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD,
+                        "{}: Column `{}` must have type SimpleAggregateFunction(timeSeriesGroupArray, {}), got {}",
+                        table_id.getNameForLogs(), TimeSeriesColumnNames::Histograms,
+                        TimeSeriesHistogramsColumns::makeHistogramsArrayType(std::make_shared<DataTypeDateTime64>(3))->getName(), column_type->getName());
+                setOrCheckDataType(timestamp_type, timestamp_src, histograms_timestamp_type, "samples inner column `histograms`", "timestamp", table_id);
             }
         }
     }
@@ -608,8 +622,8 @@ namespace
     }
 
     /// The codecs of the generated columns of the samples tables: `Delta`, `T64`, `ZSTD(3)` for the timestamps (the columns `bucket`,
-    /// `min_time` and `max_time` of a table with buckets of samples get it too), `ALP`, `ZSTD(3)` for the values.
-    /// Near-monotonic timestamps barely compress under generic codecs.
+    /// `min_time` and `max_time` of a table with buckets of samples get it too), `ALP`, `ZSTD(3)` for the values (`ALP`, `ZSTD(4)`
+    /// with buckets of samples). Near-monotonic timestamps barely compress under generic codecs.
     ASTPtr getDefaultTimestampCodec()
     {
         return makeASTFunction(
@@ -619,9 +633,31 @@ namespace
             makeASTFunction("ZSTD", make_intrusive<ASTLiteral>(UInt64{3})));
     }
 
-    ASTPtr getDefaultValueCodec()
+    /// A granule of a table with buckets of samples gives ZSTD less than 128 KiB of ALP output. At that size level 3 matches at least
+    /// 5 bytes and leaves values with random decimal digits in Huffman-coded literals, which decode much slower; level 4 matches 4 bytes.
+    ASTPtr getDefaultValueCodec(const TimeSeriesSettings & settings)
     {
-        return makeASTFunction("CODEC", make_intrusive<ASTIdentifier>("ALP"), makeASTFunction("ZSTD", make_intrusive<ASTLiteral>(UInt64{3})));
+        UInt64 zstd_level = settings.hasBucketedSamples() ? 4 : 3;
+        return makeASTFunction("CODEC", make_intrusive<ASTIdentifier>("ALP"), makeASTFunction("ZSTD", make_intrusive<ASTLiteral>(zstd_level)));
+    }
+
+    /// Parses a codec written as `CODEC(...)`, e.g. `CODEC(ALP, ZSTD(3))`: the form the registry of the histogram elements uses.
+    ASTPtr parseCodec(std::string_view codec)
+    {
+        static constexpr std::string_view prefix = "CODEC";
+        chassert(codec.starts_with(prefix));
+        ParserCodec parser;
+        return parseQuery(parser, String{codec.substr(prefix.size())}, /* max_query_size = */ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    }
+
+    /// The codecs of the generated `histograms` column of a samples table, declared for the subcolumns of its tuples
+    /// (see TimeSeriesHistogramsColumns::getCodecDeclarations), by the name of the subcolumn relative to the column.
+    std::vector<std::pair<String, ASTPtr>> getDefaultHistogramsSubcolumnCodecs()
+    {
+        std::vector<std::pair<String, ASTPtr>> result;
+        for (const auto & declaration : TimeSeriesHistogramsColumns::getCodecDeclarations())
+            result.emplace_back(declaration.subcolumn, parseCodec(declaration.codec));
+        return result;
     }
 
     /// The value of `index_granularity` of an inner samples table generated for `settings`: the `*_index_granularity` setting if set,
@@ -777,6 +813,10 @@ namespace
             old_settings.removeSettings({"samples_bucket_step_seconds", "samples_partition_by", "samples_index_granularity_bytes",
                                          "recent_samples_bucket_step_seconds", "recent_samples_index_granularity_bytes"});
 
+        /// The same for the settings of the histograms, which exist from version MIN_WITH_NATIVE_HISTOGRAMS.
+        if (new_version < TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
+            old_settings.removeSetting("native_histogram_bucket_limit");
+
         /// The default value of `recent_samples_ttl_seconds` is 345600 (4 days), so an absent setting doesn't disable the recent samples table.
         if (const auto * value = get_new_value("recent_samples_ttl_seconds"); value && (SettingFieldUInt64{*value}.value == 0))
             old_settings.removeSettings({"recent_samples_bucket_step_seconds", "recent_samples_partition_by",
@@ -863,6 +903,10 @@ namespace
                 remove_column(TimeSeriesColumnNames::MinTime);
                 remove_column(TimeSeriesColumnNames::MaxTime);
             }
+
+            /// The `histograms` column exists from the version storing histogram samples (see TimeSeriesVersion.h).
+            if (old_settings.hasHistogramsInSamples() && !new_settings.hasHistogramsInSamples())
+                remove_column(TimeSeriesColumnNames::Histograms);
             return;
         }
 
@@ -985,7 +1029,34 @@ namespace
                             return true;
 
                         return timestamp_codec && value_codec
-                            && same_ast(*timestamp_codec, *getDefaultTimestampCodec()) && same_ast(*value_codec, *getDefaultValueCodec());
+                            && same_ast(*timestamp_codec, *getDefaultTimestampCodec()) && same_ast(*value_codec, *getDefaultValueCodec(settings));
+                    }
+
+                    /// The generated `histograms` column has no codec of its own either, the codecs are declared for the elements of its
+                    /// tuples: the column is generated if it has no codecs at all or exactly the generated ones.
+                    if (name == TimeSeriesColumnNames::Histograms)
+                    {
+                        if (!settings.hasHistogramsInSamples() || !isTimeSeriesGroupArraySimpleAggregate(type))
+                            return false;
+                        auto histograms_timestamp_type = TimeSeriesHistogramsColumns::tryGetTimestampType(type);
+                        if (!histograms_timestamp_type || !is_timestamp_type(*histograms_timestamp_type))
+                            return false;
+
+                        if (codec || getCodecDeclaration(inner_table_columns, column.name))
+                            return false;
+
+                        const auto default_codecs = getDefaultHistogramsSubcolumnCodecs();
+                        size_t num_declared = 0;
+                        for (const auto & [element_name, default_codec] : default_codecs)
+                        {
+                            ASTPtr declared_codec = getCodecDeclaration(inner_table_columns, column.name + "." + element_name);
+                            if (!declared_codec)
+                                continue;
+                            if (!same_ast(*declared_codec, *default_codec))
+                                return false;
+                            ++num_declared;
+                        }
+                        return (num_declared == 0) || (num_declared == default_codecs.size());
                     }
 
                     /// The generated `bucket`, `min_time` and `max_time` columns have the codec of the timestamps (see `normalizeInnerColumns`).
@@ -1020,7 +1091,7 @@ namespace
                         return false;
                     if (!codec || is_version_0)
                         return true;
-                    return same_ast(*codec, *getDefaultValueCodec()) || (codec->formatWithSecretsOneLine() == "CODEC(ZSTD(3))");
+                    return same_ast(*codec, *getDefaultValueCodec(settings)) || (codec->formatWithSecretsOneLine() == "CODEC(ZSTD(3))");
                 }
 
                 return false;
@@ -1451,13 +1522,25 @@ namespace
 
                 if (time_series_settings.hasBucketedSamples())
                 {
-                    /// The generated `samples` column gets the codecs of the `timestamp` and `value` columns of the earlier versions, declared
-                    /// for the elements of its tuples; a declared column keeps the user's codecs.
+                    /// The generated `samples` column gets the codec of the `timestamp` column of the earlier versions and `ALP`, `ZSTD(4)`
+                    /// for the values, declared for the elements of its tuples; a declared column keeps the user's codecs.
                     auto samples_type = makeSamplesType(resolved_types.timestamp_type, resolved_types.value_type);
                     if (add_column_if_missing(TimeSeriesColumnNames::Samples, makeSimpleAggregate("timeSeriesGroupArray", samples_type)))
                     {
                         add_codec_declaration(String{TimeSeriesColumnNames::Samples} + "." + TimeSeriesColumnNames::Timestamp, getDefaultTimestampCodec());
-                        add_codec_declaration(String{TimeSeriesColumnNames::Samples} + "." + TimeSeriesColumnNames::Value, getDefaultValueCodec());
+                        add_codec_declaration(String{TimeSeriesColumnNames::Samples} + "." + TimeSeriesColumnNames::Value, getDefaultValueCodec(time_series_settings));
+                    }
+
+                    /// The native histogram samples of the same series and bucket, sorted by timestamp, in the same row as the float
+                    /// samples (an empty array for a row without histograms). The elements of its tuples get the codecs of the registry.
+                    if (time_series_settings.hasHistogramsInSamples())
+                    {
+                        auto histograms_type = TimeSeriesHistogramsColumns::makeHistogramsArrayType(resolved_types.timestamp_type);
+                        if (add_column_if_missing(TimeSeriesColumnNames::Histograms, makeSimpleAggregate("timeSeriesGroupArray", histograms_type)))
+                        {
+                            for (const auto & [element_name, codec] : getDefaultHistogramsSubcolumnCodecs())
+                                add_codec_declaration(String{TimeSeriesColumnNames::Histograms} + "." + element_name, codec);
+                        }
                     }
 
                     /// `bucket` is computed on insertion from the `*_bucket_step_seconds` setting of the table. The three columns get the codec
@@ -1477,7 +1560,7 @@ namespace
                 if (auto * timestamp_decl = add_column_if_missing(TimeSeriesColumnNames::Timestamp, dataTypeToAST(resolved_types.timestamp_type)))
                     timestamp_decl->setCodec(getDefaultTimestampCodec());
                 if (auto * value_decl = add_column_if_missing(TimeSeriesColumnNames::Value, dataTypeToAST(resolved_types.value_type)))
-                    value_decl->setCodec(getDefaultValueCodec());
+                    value_decl->setCodec(getDefaultValueCodec(time_series_settings));
 
                 break;
             }
@@ -2232,6 +2315,26 @@ namespace
                 resolved_types.value_type->getName());
         };
 
+        /// Accepts `SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp <timestamp type>, ...)))`
+        /// with the elements of TimeSeriesHistogramsColumns.
+        auto check_column_histograms = [&](std::string_view column_name)
+        {
+            check_column(column_name);
+            const auto * col = target_table_columns.tryGet(String(column_name));
+            auto histograms_timestamp_type = TimeSeriesHistogramsColumns::tryGetTimestampType(col->type);
+            if (isTimeSeriesGroupArraySimpleAggregate(col->type) && histograms_timestamp_type
+                && histograms_timestamp_type->equals(*resolved_types.timestamp_type))
+                return;
+            throw Exception(
+                ErrorCodes::BAD_TYPE_OF_FIELD,
+                "{}: Column {} in the {} table has type {}, but expected SimpleAggregateFunction(timeSeriesGroupArray, {})",
+                table_id.getNameForLogs(),
+                column_name,
+                target_kind,
+                col->type->getName(),
+                TimeSeriesHistogramsColumns::makeHistogramsArrayType(resolved_types.timestamp_type)->getName());
+        };
+
         /// Checks that a column of the layout of the other versions is not declared.
         auto check_column_not_exists = [&](std::string_view column_name)
         {
@@ -2280,6 +2383,8 @@ namespace
                 check_column_not_exists(TimeSeriesColumnNames::Value);
 
                 check_column_samples(TimeSeriesColumnNames::Samples);
+                if (time_series_settings.hasHistogramsInSamples())
+                    check_column_histograms(TimeSeriesColumnNames::Histograms);
                 check_column_type(TimeSeriesColumnNames::Bucket, resolved_types.timestamp_type);
                 check_column_bucket_bound(TimeSeriesColumnNames::MinTime, "min");
                 check_column_bucket_bound(TimeSeriesColumnNames::MaxTime, "max");
@@ -2502,7 +2607,8 @@ namespace
     }
 
     /// Generates the canonical outer columns from the resolved types.
-    /// The name of the column with samples depends on the version of the table (see TimeSeriesVersion.h).
+    /// The name of the column with samples and the presence of the `histograms` column depend on the version of the table
+    /// (see TimeSeriesVersion.h).
     ColumnsDescription generateOuterColumns(const DataTypePtr & timestamp_type, const DataTypePtr & value_type, UInt64 version)
     {
         ColumnsDescription result;
@@ -2519,6 +2625,9 @@ namespace
 
         add_column(TimeSeriesColumnNames::getOuterSamples(version),
             std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type})));
+
+        if (version >= TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
+            add_column(TimeSeriesColumnNames::Histograms, TimeSeriesHistogramsColumns::makeHistogramsArrayType(timestamp_type));
 
         add_column(TimeSeriesColumnNames::MetricFamily, std::make_shared<DataTypeString>());
         add_column(TimeSeriesColumnNames::Type, std::make_shared<DataTypeString>());
