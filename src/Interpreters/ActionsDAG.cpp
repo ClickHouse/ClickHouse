@@ -5193,7 +5193,7 @@ static void serializeConstant(
             "Cannot serialize non-constant column {} as constant", value.getName());
 
     const auto & data = const_column->getDataColumn();
-    type.getDefaultSerialization()->serializeBinary(data, 0, out, FormatSettings{});
+    type.getDefaultSerialization()->serializeBinary(data, 0, out, getDefaultFormatSettings());
 }
 
 /// Check that a deserialized lambda is what `FunctionCaptureOverloadResolver` would have built.

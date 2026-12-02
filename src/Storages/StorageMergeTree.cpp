@@ -1206,6 +1206,7 @@ void CurrentlyMergingPartsTagger::finalize()
             std::terminate();
         storage.currently_merging_mutating_parts.erase(part);
         storage.currently_mutating_part_future_versions.erase(part);
+        storage.current_parts_postpone_reasons.erase(part->name);
     }
 
     storage.currently_processing_in_background_condition.notify_all();
@@ -1893,7 +1894,7 @@ std::vector<MergeTreeMutationStatus> StorageMergeTree::getMutationsStatus() cons
                 else
                 {
                     auto part_info = MergeTreePartInfo::fromPartName(part_name, format_version);
-                    if (part_info.getDataVersion() < mutation_version)
+                    if (part_info.getDataVersion() < mutation_version && !std::ranges::contains(parts_in_progress_names, part_name))
                         parts_postpone_reasons_map[part_name] = postpone_reason;
                 }
             }
@@ -2563,7 +2564,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
     const CommittingBlocksSet committing_blocks_snapshot = getCommittingBlocks();
 
     std::vector<Int64> pending_update_blocks;
-    if (supportsLightweightUpdate())
+    if (supportsPatchParts())
     {
         for (const auto & block : committing_blocks_snapshot)
         {
@@ -2587,7 +2588,12 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
     for (const auto & part : getDataPartsVectorForInternalUsage())
     {
         if (currently_merging_mutating_parts.contains(part))
+        {
+            current_parts_postpone_reasons[part->name] = currently_mutating_part_future_versions.contains(part)
+                ? PostponeReasons::PART_IS_BEING_MUTATED
+                : PostponeReasons::PART_IS_BEING_MERGED;
             continue;
+        }
 
         /// Skip parts in partitions where merges/mutations are blocked (e.g. by REPLACE PARTITION).
         /// This check must be inside selectPartsToMutate (under currently_processing_in_background_mutex)
@@ -3674,22 +3680,23 @@ void StorageMergeTree::detachPartAfterFailedFsync(const DataPartPtr & part)
     forcefullyMovePartToDetachedAndRemoveFromMemory(part, "fsync-failed");
 }
 
-void StorageMergeTree::dropPartNoWaitNoThrow(const String & part_name)
+void StorageMergeTree::dropPartsNoWaitNoThrow(const Strings & part_names)
 {
-    if (auto part = outdatePart(NO_TRANSACTION_RAW, part_name, /*force=*/ false, /*clear_without_timeout=*/ false))
+    bool outdated_any = false;
+    for (const auto & part_name : part_names)
     {
-        if (deduplication_log)
+        if (auto part = outdatePart(NO_TRANSACTION_RAW, part_name, /*force=*/ false, /*clear_without_timeout=*/ false))
         {
-            deduplication_log->dropPart(part->info);
+            if (deduplication_log)
+                deduplication_log->dropPart(part->info);
+            outdated_any = true;
         }
-
-        /// Need to destroy part objects before clearing them from filesystem.
-        part.reset();
-
-        clearOldPartsFromFilesystem();
+        /// Else nothing to do, part was removed in some different way
     }
 
-    /// Else nothing to do, part was removed in some different way
+    /// Once per batch: each call scans all outdated parts.
+    if (outdated_any)
+        clearOldPartsFromFilesystem();
 }
 
 struct FutureNewEmptyPart
@@ -4017,7 +4024,7 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
 
         /// Only the base part is detached; the pending patch is left behind, so re-attaching would
         /// silently revert the update. Reject instead (same guard as the Replicated engine).
-        if (detach && supportsLightweightUpdate())
+        if (detach && supportsPatchParts())
         {
             if (auto part = getPartIfExists(part_name, {MergeTreeDataPartState::Active}))
             {
@@ -4105,7 +4112,7 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
 
         /// Only base parts are detached; pending patches are left behind, so re-attaching would
         /// silently revert the update. Reject instead (same guard as the Replicated engine).
-        if (detach && supportsLightweightUpdate())
+        if (detach && supportsPatchParts())
         {
             auto data_parts_lock = lockParts();
             DataPartsVector parts_to_detach;
@@ -4371,8 +4378,9 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
                 if (isPatchForPartition(patch_part->info, src_partition_id))
                     partition_patches.push_back(patch_part);
 
-            src_data.assertNoPatchesForParts(partition_parts, partition_patches,
-                fmt::format("{} PARTITION {} FROM", replace ? "REPLACE" : "ATTACH", src_partition_id));
+            auto command_name = fmt::format("{} PARTITION {} FROM", replace ? "REPLACE" : "ATTACH", src_partition_id);
+            src_data.assertNoPatchesForParts(partition_parts, partition_patches, command_name);
+            src_data.assertNoUnappliedMetadataMutationsForParts(partition_parts, source_metadata_snapshot, command_name);
         }
     }
 
@@ -4600,6 +4608,7 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
     }
 
     src_data.assertNoPatchesForParts(src_parts, src_patch_parts, "MOVE PARTITION " + partition_id);
+    src_data.assertNoUnappliedMetadataMutationsForParts(src_parts, metadata_snapshot, "MOVE PARTITION " + partition_id);
 
     if (src_parts.size() > settings[Setting::max_parts_to_move])
     {

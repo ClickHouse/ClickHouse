@@ -35,12 +35,13 @@ function all()
     echo "describe local: $(run "DESCRIBE TABLE prometheusQuery(${CLICKHOUSE_DATABASE}.ts_local, 'm', 140)")"
     echo "describe range local: $(run "DESCRIBE TABLE prometheusQueryRange(${CLICKHOUSE_DATABASE}.ts_local, 'm', 100, 140, 10)")"
     echo "describe selector: $(run "DESCRIBE TABLE timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_local, 'm', 0, 140, 'timestamp_and_value')")"
+    echo "select selector: $(run "SELECT count() FROM timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_local, 'm', 0, 140, 'timestamp_and_value') FORMAT Null")"
 }
 
 echo '--- no grants'
 all
 
-# The selector also reads the tags target of the table.
+# SELECT implies SHOW COLUMNS, enough to describe the selector; its read queries the inner tables by name, so it needs their grants too.
 echo '--- SELECT on the local TimeSeries table only'
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.ts_local TO ${user}"
 all

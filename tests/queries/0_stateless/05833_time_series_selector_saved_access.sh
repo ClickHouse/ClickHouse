@@ -45,4 +45,31 @@ echo '--- SELECT on the source revoked'
 ${CLICKHOUSE_CLIENT} -q "REVOKE SELECT ON ${db}.ts FROM ${user}"
 read_saved
 
+# The type of `id` comes from the tags target, so an external `Alias` one needs the grant on the table it points to too.
+echo '--- an external Alias tags target'
+${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
+    CREATE TABLE ${db}.tags_private (id UUID, metric_name LowCardinality(String), tags Map(LowCardinality(String), String))
+        ENGINE = ReplacingMergeTree ORDER BY (metric_name, id);
+    CREATE TABLE ${db}.tags_alias ENGINE = Alias('${db}', 'tags_private');
+    CREATE TABLE ${db}.ts_alias ENGINE = TimeSeries SETTINGS version = 9 TAGS ${db}.tags_alias;
+    GRANT CREATE TEMPORARY TABLE ON *.* TO ${user};
+    GRANT SHOW COLUMNS ON ${db}.ts_alias TO ${user};
+    GRANT SHOW COLUMNS ON ${db}.tags_alias TO ${user};
+"
+
+function run()
+{
+    local out
+    if out=$(${CLICKHOUSE_CLIENT} --user "${user}" -q "$1" 2>&1); then echo 'OK'; else echo "${out}" | grep -o -m1 -E '\([A-Z_]+\)' | tr -d '()'; fi
+}
+
+selector="timeSeriesSelector(${db}.ts_alias, 'm', 0, 140, 'timestamp_and_value')"
+echo "describe without the grant on the table the alias points to: $(run "DESCRIBE TABLE ${selector}")"
+${CLICKHOUSE_CLIENT} -q "GRANT SHOW COLUMNS ON ${db}.tags_private TO ${user}"
+echo "describe: $(run "DESCRIBE TABLE ${selector}")"
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.* TO ${user}; REVOKE SELECT ON ${db}.tags_private FROM ${user}"
+echo "select without SELECT on the table the alias points to: $(run "SELECT count() FROM ${selector}")"
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.tags_private TO ${user}"
+echo "select: $(run "SELECT count() FROM ${selector}")"
+
 ${CLICKHOUSE_CLIENT} -q "DROP USER ${user}"
