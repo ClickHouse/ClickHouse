@@ -208,9 +208,9 @@ public:
 
         const size_t n = fixed_string->getN();
         const auto representation = fixed_string->getTextRepresentation();
-        const std::vector<UInt8> zeros(n, 0);
+        const String zeros(n, '\0');
         std::string text(SerializationFixedStringWithTextRepresentation::maxEncodedSize(representation, n), '\0');
-        text.resize(SerializationFixedStringWithTextRepresentation::encode(representation, n, zeros.data(), text.data()));
+        text.resize(SerializationFixedStringWithTextRepresentation::encode(representation, n, reinterpret_cast<const UInt8 *>(zeros.data()), text.data()));
 
         const auto & null_data = assert_cast<const ColumnUInt8 &>(*null_map).getData();
         auto replaced = ColumnString::create();
