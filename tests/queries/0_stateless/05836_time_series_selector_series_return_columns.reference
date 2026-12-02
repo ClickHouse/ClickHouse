@@ -50,4 +50,16 @@ ts_old m [1000, 3000]	1	0	0	0
 [('__name__','http_requests'),('instance','host1:8080'),('job','crawler'),('region','eu')]	3
 [('__name__','http_requests'),('instance','host2:8080'),('job','crawler')]	7
 [('__name__','http_requests'),('region','us')]	5
+-- a table storing native histograms
+id	Tuple(UInt64, LowCardinality(UUID))					
+tags	Array(Tuple(String, String))					
+id	Tuple(UInt64, LowCardinality(UUID))					
+samples	Array(Tuple(DateTime64(3), Float64))					
+[('__name__','h'),('kind','float')]
+[('__name__','h'),('kind','histogram')]
+[('__name__','h'),('kind','mixed')]
+[('__name__','h'),('kind','histogram')]
+[('__name__','h'),('kind','mixed')]
+ts_hist h [0, 1000]	3	3	0	0
+1	3	0
 -- wrong return_columns

@@ -15,6 +15,7 @@ DROP TABLE IF EXISTS ts_cols;
 DROP TABLE IF EXISTS ts_plain;
 DROP TABLE IF EXISTS ts_old;
 DROP TABLE IF EXISTS ts_ranges;
+DROP TABLE IF EXISTS ts_hist;
 
 CREATE TABLE ts_cols ENGINE = TimeSeries SETTINGS tags_to_columns = {'job': 'job_column', 'instance': 'instance_column'}, recent_samples_ttl_seconds = 0;
 CREATE TABLE ts_plain ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
@@ -169,6 +170,28 @@ FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'series') AS s
 INNER JOIN (SELECT id, timeSeriesGroupArray(samples) AS samples FROM timeSeriesSelector(ts_cols, 'http_requests', 0, 5000, 'samples_without_tags') GROUP BY id) AS p USING (id)
 ORDER BY s.tags;
 
+-- A table storing native histograms: 'samples_without_tags' returns the float samples like 'samples', and 'series' returns
+-- the time series with samples of either kind, as the stored time ranges cover both kinds.
+SELECT '-- a table storing native histograms';
+CREATE TABLE ts_hist ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0;
+INSERT INTO ts_hist (metric_name, tags, samples) VALUES ('h', map('kind', 'float'), [(toDateTime64(100, 3), 1.)]);
+INSERT INTO ts_hist (metric_name, tags, histograms)
+SELECT 'h', map('kind', 'histogram'), CAST([(toDateTime64(110, 3), 5, 2.5, [(0, 5)])], 'Array(Tuple(timestamp DateTime64(3), count_int Int64, sum Float64, positive_int Array(Tuple(Int32, Int64))))');
+INSERT INTO ts_hist (metric_name, tags, samples, histograms)
+SELECT 'h', map('kind', 'mixed'), [(toDateTime64(100, 3), 7.)], CAST([(toDateTime64(110, 3), 5, 2.5, [(0, 5)])], 'Array(Tuple(timestamp DateTime64(3), count_int Int64, sum Float64, positive_int Array(Tuple(Int32, Int64))))');
+DESCRIBE timeSeriesSelector(ts_hist, 'h', 0, 1000, 'series');
+DESCRIBE timeSeriesSelector(ts_hist, 'h', 0, 1000, 'samples_without_tags');
+SELECT tags FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'series') ORDER BY tags;
+SELECT tags FROM timeSeriesSelector(ts_hist, 'h', 105, 120, 'series') ORDER BY tags;
+SELECT 'ts_hist h [0, 1000]' AS test, countIf(s_tags != []) AS num_series, countIf(p_tags != []) AS num_samples,
+    countIf(s_tags != [] AND p_tags != [] AND s_tags != p_tags) AS different, countIf(s_tags = [] AND p_tags != []) AS missing_in_series
+FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'series')) AS s
+FULL JOIN (SELECT id, arraySort(timeSeriesIdToTags(id)) AS p_tags FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'samples_and_histograms') GROUP BY id) AS p USING (id);
+SELECT (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'samples'))
+     = (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'samples_without_tags')),
+       (SELECT count() FROM timeSeriesSelector(ts_hist, 'h', 0, 1000, 'samples_without_tags')),
+       (SELECT count() FROM timeSeriesSelector(ts_hist, 'h', 105, 120, 'samples_without_tags'));
+
 SELECT '-- wrong return_columns';
 SELECT * FROM timeSeriesSelector(ts_cols, 'up', 0, 5000, 'tags'); -- { serverError BAD_ARGUMENTS }
 
@@ -176,3 +199,4 @@ DROP TABLE ts_cols;
 DROP TABLE ts_plain;
 DROP TABLE ts_old;
 DROP TABLE ts_ranges;
+DROP TABLE ts_hist;
