@@ -124,9 +124,9 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('servi
        timeSeriesGroupToTags(result_group)
         )",
         R"(
-┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)────────────────────────────────────┐
-│     1 │            2 │ [('__name__','up'),('foo','a'),('job','api-server'),('service','a:c')] │
-└───────┴──────────────┴────────────────────────────────────────────────────────────────────────┘
+┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)────────────────────────────┐
+│     1 │            2 │ {'__name__':'up','foo':'a','job':'api-server','service':'a:c'} │
+└───────┴──────────────┴────────────────────────────────────────────────────────────────┘
         )"
     }
     };
