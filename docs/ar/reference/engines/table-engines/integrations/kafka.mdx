@@ -120,7 +120,16 @@ SETTINGS
 
 عند استخدام مجموعة مسمّاة، **لا تُدمج كتلة `<kafka>` العامة الخاصة بالخادم في `config.xml`**. لذا يجب أن تتضمن كل مجموعة جميع الخصائص الموسّعة التي يحتاجها الجدول (بما في ذلك ملفات TLS و`security.protocol` إن لم يُعيَّن عبر قيمة غير فارغة في `SETTINGS` الخاصة بالجدول).
 
-لا تقبل المجموعة المسمّاة المُنشأة باستخدام `CREATE NAMED COLLECTION` إلا خصائص `librdkafka` الواردة في [قائمة السماح](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp)، مثل `security.protocol` و`sasl.username` و`fetch.min.bytes`. وإذا استخدم جدولٌ مجموعةً تحتوي على خاصية غير مدرجة فيها، يُرجع ClickHouse الخطأ `BAD_ARGUMENTS`. ولاستخدام خصائص أخرى مدعومة، مثل `sasl.kerberos.keytab` أو `sasl.oauthbearer.token.endpoint.url`، عرّف المجموعة في ملف إعدادات الخادم. وينطبق هذا القيد أيضًا على الخصائص المضافة باستخدام `ALTER NAMED COLLECTION` بعد إنشاء الجدول.
+لا تقبل المجموعة المسمّاة المُنشأة باستخدام `CREATE NAMED COLLECTION` إلا خصائص `librdkafka` الواردة في [قائمة السماح](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp). وتضم قائمة السماح جميع خصائص `librdkafka` باستثناء تلك التي تستخدم موردًا من موارد خادم ClickHouse:
+
+* مسارات الملفات والمكتبات والأوامر، مثل `ssl.ca.location` و`sasl.kerberos.keytab` و`sasl.oauthbearer.assertion.file` و`plugin.library.paths`.
+* `offset.store.method`، التي تحدد ملفًا محليًا لتخزين الإزاحات.
+* `sasl.oauthbearer.metadata.authentication.type`، التي ترسل رمز المثيل السحابي للخادم إلى الوسيط.
+* `internal.termination.signal` و`log.queue`.
+
+وإذا استخدم جدولٌ مجموعةً تحتوي على إحدى هذه الخصائص، يُرجع ClickHouse الخطأ `BAD_ARGUMENTS`. ولاستخدامها، عرّف المجموعة في ملف إعدادات الخادم. وينطبق هذا القيد أيضًا على الخصائص المضافة باستخدام `ALTER NAMED COLLECTION` بعد إنشاء الجدول.
+
+يجب أن يكون مضيف `sasl.oauthbearer.token.endpoint.url` في المجموعة المسمّاة المُنشأة باستخدام SQL مسموحًا به عبر [remote&#95;url&#95;allow&#95;hosts](/ar/reference/settings/server-settings/settings/remote#remote_url_allow_hosts)، تمامًا مثل الوسطاء.
 
 في المجموعة المسمّاة المُنشأة باستخدام SQL، مرّر محتوى الملف بدلًا من مساره: `ssl.key.pem` و`ssl.certificate.pem` و`ssl.ca.pem` و`https.ca.pem` و`sasl.oauthbearer.assertion.private.key.pem`. وتُقبل أيضًا القيمة `probe` للخاصيتين `ssl.ca.location` و`https.ca.location`، لأنها ليست مسارًا.
 
@@ -175,7 +184,7 @@ SETTINGS
 </clickhouse>
 ```
 
-راجع [مرجع إعدادات librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md) للاطلاع على جميع الخصائص المتعلقة بـ TLS. أما للاطلاع على القيم الافتراضية على مستوى الخادم دون استخدام المجموعات المسمّاة، فراجع قسم [الإعدادات](#configuration) أدناه.
+راجع [مرجع إعدادات librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md) للاطلاع على جميع الخصائص المتعلقة بـ TLS. وللاطلاع على القيم الافتراضية على مستوى الخادم دون استخدام المجموعات المسمّاة، راجع قسم [الإعدادات](#configuration) أدناه.
 
 ## مصادقة OAUTHBEARER/OIDC {#oauthbearer-oidc-authentication}
 

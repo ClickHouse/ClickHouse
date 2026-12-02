@@ -55,8 +55,8 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "0"},{"label": "새로운 설정"}]}]} />
 
-수집된 통계를 기반으로 병렬 레플리카를 사용하는 실행으로 자동 전환할지 설정합니다. `enable_parallel_replicas = 1`, `parallel_replicas_local_plan = 1`이 필요하며, `cluster_for_parallel_replicas`도 지정해야 합니다. `enable_parallel_replicas = 2`이면 병렬 레플리카 사용이 강제되며 자동 모드는 적용되지 않습니다.
-0 - 비활성화, 1 - 활성화, 2 - 통계 수집만 활성화(병렬 레플리카를 사용하는 실행으로의 전환은 비활성화).
+수집된 통계를 기반으로 병렬 복제본(Parallel replicas)을 사용하는 실행으로 자동 전환할지 설정합니다. `enable_parallel_replicas = 1`, `parallel_replicas_local_plan = 1`, `enable_shared_storage_snapshot_in_query = 1`이 필요하며, `cluster_for_parallel_replicas`도 지정해야 합니다. `enable_parallel_replicas = 2`이면 병렬 복제본(Parallel replicas) 사용이 강제되며 자동 모드는 적용되지 않습니다.
+0 - 비활성화, 1 - 활성화, 2 - 통계 수집만 활성화(병렬 복제본(Parallel replicas)을 사용하는 실행으로의 전환은 비활성화).
 
 ## automatic_parallel_replicas_remember_boundary {#automatic_parallel_replicas_remember_boundary}
 

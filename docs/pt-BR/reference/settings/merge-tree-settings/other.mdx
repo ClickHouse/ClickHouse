@@ -650,7 +650,10 @@ Os patches no formato antigo em disco permanecem legíveis independentemente des
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "1"},{"label": "Propagar a versão de serialização dos tipos de dados para tipos aninhados por padrão"}]}]} />
 
-Se true, versões de serialização como string&#95;serialization&#95;version serão propagadas para dentro de tipos aninhados como Array/Map/Nullable/JSON/etc. Se desabilitado, a versão de serialização terá efeito apenas nas colunas de nível superior desse tipo e Tuple el
+Controla se as versões de serialização, como `string_serialization_version`, se aplicam a
+tipos aninhados em `Array`, `Map`, `Nullable`, `Variant` e `JSON`.
+
+Quando desabilitada, as versões de serialização se aplicam apenas às colunas de nível superior e aos elementos de `Tuple`.
 
 ## ratio_of_defaults_for_sparse_serialization {#ratio_of_defaults_for_sparse_serialization}
 
@@ -901,20 +904,27 @@ Nome da política de armazenamento em disco
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "with_size_stream"},{"label": "Mudança para o formato mais recente com tamanhos separados"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "single_stream"},{"label": "Nova configuração"}]}]} />
 
-Controla o formato de serialização de colunas `String` de nível superior.
+Controla o formato de serialização de colunas `String`.
 
 Esta configuração só tem efeito quando `serialization_info_version` está definido como &quot;with&#95;types&quot; ou mais recente.
-Quando definido como `with_size_stream`, as colunas `String` de nível superior são serializadas com uma
-subcoluna `.size` separada para armazenar os comprimentos das strings, em vez de embuti-los inline. Isso permite subcolunas
+Quando definido como `with_size_stream`, as colunas `String` são serializadas com uma
+subcoluna `.size` separada para armazenar os comprimentos das strings, em vez de embuti-los em linha. Isso permite subcolunas
 `.size` reais e pode melhorar a eficiência da compressão.
 
-Tipos `String` aninhados (por exemplo, dentro de `Nullable`, `LowCardinality`, `Array` ou `Map`)
-não são afetados, exceto quando aparecem em uma `Tuple`.
+Por padrão, esta configuração também se aplica a tipos `String` dentro de tipos aninhados, como
+`Array`, `Map`, `Nullable`, `Variant` e `JSON`. Defina
+`propagate_types_serialization_versions_to_nested_types` como `false` para restringi-la a
+colunas de nível superior e elementos de `Tuple`.
+
+Um stream `.size` separado pode ocupar mais espaço em disco do que comprimentos em linha quando o seu codec de compressão
+é ineficaz para a distribuição dos comprimentos das strings. Isso pode ser especialmente perceptível
+em valores `String` de colunas `Map` que usam um codec `ZSTD` de nível baixo. Use `single_stream` se
+a economia de armazenamento obtida com ele para seus dados compensar a perda dos benefícios de uma subcoluna `.size`.
 
 Possíveis valores:
 
-* `single_stream` — Use o formato de serialização padrão com tamanhos inline.
-* `with_size_stream` — Use um fluxo separado de tamanhos para colunas `String` de nível superior.
+* `single_stream` — Use o formato de serialização padrão com tamanhos em linha.
+* `with_size_stream` — Use um stream separado de tamanhos para colunas `String`.
 
 ## temporary_directories_lifetime {#temporary_directories_lifetime}
 

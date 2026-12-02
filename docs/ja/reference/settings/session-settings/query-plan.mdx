@@ -208,6 +208,20 @@ strictness が `ALL` で、条件が 1 つの `INNER` 結合に適用されま�
 
 入力が結合キーでソート済みとみなされるのは、`optimize_read_in_order` によって `MergeTree` テーブルからそのキーの順序で読み取れる場合、またはその入力がそのキーによる `full_sorting_merge` 結合の結果である場合です。`full_sorting_merge` で実行すると選択された結合では、まず `full_sorting_merge` が試行され、`join_algorithm` のリストがフォールバックとして使用されます。この選択が行われるのは `join_algorithm` がデフォルト値の場合のみです。それ以外のリストは優先度リストとして扱われ、そのまま使用されます。`enable_join_transitive_predicates` を有効にする必要があります。
 
+## query_plan_join_shard_by_partitions {#query_plan_join_shard_by_partitions}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
+
+2 つの `MergeTree` テーブルが結合キーに対する同一の関数でパーティション分割されている場合 (例えば両方とも `PARTITION BY toYYYYMM(date)` で、`ON l.date = r.date` で結合される場合)、2 つのテーブルの JOIN をパーティション単位で実行します。この場合、結合キーが等しい行は両方のテーブルで同じ ID を持つパーティションに含まれます。そのため、キーのハッシュに基づいて行を分散させる必要がなく、各パーティショングループはそれぞれ専用の小さなハッシュテーブルを使って、専用のストリーム内で結合されます。結果行を生成し得ないパーティションは読み取られません。例えば `INNER JOIN` の場合、片方のテーブルにしか存在しないパーティションがこれに該当します。
+
+パーティションは最大 `max_threads` 個のグループに分割され、各グループの読み取りと結合はそれぞれ 1 つのスレッドで行われます。そのため、読み取り対象のパーティション数が `max_threads` より少ない場合、結合に使用されるスレッド数は通常より少なくなります。
+
+`hash` および `parallel_hash` アルゴリズムと、等価条件からなる選言肢が 1 つだけの `INNER`、`LEFT`、`RIGHT`、`FULL` 結合でサポートされています。パーティションキーの各要素は、結合キーである 1 つのカラムの関数である必要があります。次の場合には適用されません: パーティションキーが floating-point カラムや明示的なタイムゾーンを持たない `DateTime` に依存している場合、または `Int8` や `Int16` カラムに関数を適用している場合 (パーツの書き込み時点ではそのカラムが `Enum` であった可能性があるため)、ディスクへスピルする可能性のある結合の場合 (`max_bytes_before_external_join` および `max_bytes_ratio_before_external_join` を参照)、そして、パーツ内の値から現在のパーティションキーで求められるパーティションとは異なるパーティションに属するパーツを含むテーブルの場合です。最後のケースは、パーティションキー カラムに対して `ALTER TABLE ... MODIFY COLUMN` を実行した後に発生する可能性があります。
+
 ## query_plan_join_shard_by_pk_ranges {#query_plan_join_shard_by_pk_ranges}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -532,6 +546,21 @@ JOIN で遅延索引最適化を有効にするために必要な、左側の pa
 
 * 0 - 無効
 * 1 - 有効
+
+## query_plan_push_down_limit_below_limit_by {#query_plan_push_down_limit_below_limit_by}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "`ORDER BY ... LIMIT BY ... LIMIT` クエリにおいて、各ソート済みストリームから `LIMIT BY` が返す行数が `LIMIT` に達した時点で、そのストリームの読み取りを停止できるようにする新しい設定です。"}]}]} />
+
+[query&#95;plan&#95;push&#95;limit&#95;by&#95;into&#95;sort](/ja/reference/settings/session-settings/query-plan#query_plan_push_limit_by_into_sort) が適用される `ORDER BY ... LIMIT BY ... LIMIT` クエリでは、あるソート済みストリームのみから `LIMIT BY` が返す行数が `LIMIT` と `OFFSET` の合計に達した時点で、そのストリームの読み取りを停止します。そのストリームの残りの行はすべてそれらの行よりも後ろにソートされるため、結果に含まれることはありません。
+
+[query&#95;plan&#95;push&#95;limit&#95;by&#95;into&#95;sort](/ja/reference/settings/session-settings/query-plan#query_plan_push_limit_by_into_sort) 設定が 1 の場合にのみ有効です。
+
+設定可能な値:
+
+* 0 - 無効化
+* 1 - 有効化
 
 ## query_plan_push_down_volume_reducing_functions {#query_plan_push_down_volume_reducing_functions}
 

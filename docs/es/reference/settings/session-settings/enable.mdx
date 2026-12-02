@@ -625,6 +625,19 @@ La desventaja es un uso de memoria potencialmente mayor.
 
 Habilita PRQL, una alternativa a SQL.
 
+## enable_pulsar {#enable_pulsar}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración para controlar la disponibilidad del nuevo motor de tabla experimental `Pulsar`."}]}]} />
+
+Permite crear tablas con el motor de tabla `Pulsar`. Valores posibles:
+
+* 0 — el motor de tabla `Pulsar` está deshabilitado.
+* 1 — el motor de tabla `Pulsar` está habilitado.
+
 ## enable_quantized_codec {#enable_quantized_codec}
 
 <ExperimentalBadge />

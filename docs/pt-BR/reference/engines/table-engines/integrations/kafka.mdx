@@ -111,16 +111,25 @@ Parâmetros opcionais:
 
 ## TLS e SASL com coleções nomeadas {#kafka-tls-sasl-named-collections}
 
-O mecanismo de tabela Kafka expõe apenas um subconjunto das configurações do [librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md) como parâmetros `kafka_*` no nível da tabela (por exemplo, `kafka_security_protocol`, `kafka_sasl_mechanism`, `kafka_sasl_username` e `kafka_sasl_password`). **Caminhos de certificados TLS, chaves privadas e senhas de chaves não são configurações da tabela**; configure-os como propriedades estendidas do `librdkafka`.
+O Mecanismo de tabela Kafka expõe apenas um subconjunto das configurações do [librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md) como parâmetros `kafka_*` no nível da tabela (por exemplo, `kafka_security_protocol`, `kafka_sasl_mechanism`, `kafka_sasl_username` e `kafka_sasl_password`). **Caminhos de certificados TLS, chaves privadas e senhas de chaves não são configurações da tabela**; configure-os como propriedades estendidas do `librdkafka`.
 
 Para `ENGINE = Kafka(named_collection)`:
 
-* As chaves `kafka_*` de nível superior na coleção nomeada são configurações do mecanismo de tabela Kafka (brokers, tópico, formato e as configurações de protocolo/SASL listadas acima).
+* As chaves `kafka_*` de nível superior na coleção nomeada são configurações do Mecanismo de tabela Kafka (brokers, tópico, formato e as configurações de protocolo/SASL listadas acima).
 * As chaves com o prefixo `kafka.` em `CREATE NAMED COLLECTION`, ou aninhadas em `<kafka>` no XML, são encaminhadas ao `librdkafka`. Os sublinhados no nome da chave são convertidos em pontos (por exemplo, `kafka.ssl_ca_location` → `ssl.ca.location`, ou `<ssl_ca_location>` dentro de `<kafka>` → `ssl.ca.location`).
 
 Ao usar uma coleção nomeada, **o bloco global `<kafka>` do servidor em `config.xml` não é mesclado**. Cada coleção deve incluir todas as propriedades estendidas de que a tabela precisa (incluindo os arquivos TLS e `security.protocol`, caso essa propriedade não seja definida por meio de `SETTINGS` não vazias da tabela).
 
-Uma coleção nomeada criada com `CREATE NAMED COLLECTION` aceita apenas propriedades do `librdkafka` que constam na [allowlist](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp), como `security.protocol`, `sasl.username` e `fetch.min.bytes`. Se uma tabela usar uma coleção com uma propriedade fora dessa lista, o ClickHouse retorna `BAD_ARGUMENTS`. Para usar outras propriedades compatíveis, como `sasl.kerberos.keytab` ou `sasl.oauthbearer.token.endpoint.url`, defina a coleção no arquivo de configuração do servidor. Essa restrição também se aplica a propriedades adicionadas com `ALTER NAMED COLLECTION` após a criação da tabela.
+Uma coleção nomeada criada com `CREATE NAMED COLLECTION` aceita apenas propriedades do `librdkafka` que constam na [allowlist](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp). A allowlist contém todas as propriedades do `librdkafka`, exceto aquelas que usam um recurso do servidor do ClickHouse:
+
+* Caminhos de arquivos, bibliotecas e comandos, como `ssl.ca.location`, `sasl.kerberos.keytab`, `sasl.oauthbearer.assertion.file` e `plugin.library.paths`.
+* `offset.store.method`, que seleciona um arquivo local para armazenar os deslocamentos.
+* `sasl.oauthbearer.metadata.authentication.type`, que envia ao broker o token da instância de nuvem do servidor.
+* `internal.termination.signal` e `log.queue`.
+
+Se uma tabela usar uma coleção com uma dessas propriedades, o ClickHouse retorna `BAD_ARGUMENTS`. Para usá-las, defina a coleção no arquivo de configuração do servidor. Essa restrição também se aplica a propriedades adicionadas com `ALTER NAMED COLLECTION` após a criação da tabela.
+
+O host de `sasl.oauthbearer.token.endpoint.url` em uma coleção nomeada criada com SQL deve ser permitido por [remote&#95;url&#95;allow&#95;hosts](/pt-BR/reference/settings/server-settings/settings/remote#remote_url_allow_hosts), assim como os brokers.
 
 Em uma coleção nomeada criada com SQL, informe o conteúdo do arquivo em vez do seu caminho: `ssl.key.pem`, `ssl.certificate.pem`, `ssl.ca.pem`, `https.ca.pem` e `sasl.oauthbearer.assertion.private.key.pem`. O valor `probe` de `ssl.ca.location` e `https.ca.location` também é aceito, pois não é um caminho.
 
@@ -175,7 +184,7 @@ As mesmas configurações estendidas em uma coleção nomeada definida em XML, q
 </clickhouse>
 ```
 
-Consulte a [referência de configuração do librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md) para ver todas as propriedades relacionadas a TLS. Para definir valores padrão para todo o servidor sem usar coleções nomeadas, consulte [Configuração](#configuration) abaixo.
+Consulte a [referência de configuração do librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md) para ver todas as propriedades relacionadas a TLS. Para valores padrão válidos para todo o servidor, sem coleções nomeadas, consulte [Configuração](#configuration) abaixo.
 
 ## Autenticação OAUTHBEARER/OIDC {#oauthbearer-oidc-authentication}
 

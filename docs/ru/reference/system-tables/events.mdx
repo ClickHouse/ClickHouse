@@ -1342,6 +1342,58 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество повторно использованных соединений для диска
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+Количество вызовов RewriteObject GCS API для диска GCS.
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+Количество вызовов DeleteObject GCS API для диска GCS.
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+Количество вызовов ReadObject к GCS API для диска GCS.
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+Количество вызовов GetObjectMetadata к GCS API для диска GCS.
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+Количество нативных GET-запросов к диску GCS, заблокированных ограничителем пропускной способности.
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+Количество нативных GET-запросов к диску GCS, прошедших через ограничитель пропускной способности, — как заблокированных, так и незаблокированных.
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+Общее время приостановки выполнения запроса для соблюдения ограничения скорости GET-запросов к нативному диску GCS.
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+Количество вызовов GCS API для загрузки одним запросом (InsertObject) для диска GCS.
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+Количество вызовов ListObjects API GCS для диска GCS.
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+Количество нативных запросов PUT, POST и PATCH к диску GCS (загрузка, копирование), заблокированных ограничителем пропускной способности.
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+Количество нативных запросов PUT, POST и PATCH к диску GCS (загрузки, копирования), прошедших через ограничитель пропускной способности, — как заблокированных, так и незаблокированных.
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+Общее время приостановки выполнения запроса для соблюдения ограничения скорости запросов PUT, POST и PATCH к нативному диску GCS.
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+Количество вызовов возобновляемой загрузки (WriteObject) через GCS API для диска GCS.
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 Время, затраченное на ожидание удаления blob, помеченного на удаление, после фиксации транзакции метаданных
@@ -2496,7 +2548,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-Количество байтов памяти, выделенной для стеков файберов, включая защитные страницы (защитные страницы используются только в отладочных сборках и сборках с sanitizer).
+Количество байтов памяти, выделенной для стеков файберов, включая защитные страницы.
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2580,7 +2632,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-Количество инвалидированных (удаляемых отложенно) элементов очереди с приоритетом, удалённых фоновым потоком очистки
+Количество недействительных (удаляемых отложенно) элементов очереди с приоритетом, удалённых фоновой задачей обслуживания
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2698,6 +2750,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Время блокировки общего пула origin файлового кэша
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+Количество случаев, когда фоновая задача обслуживания файлового кэша запускалась раньше, чем предусмотрено расписанием, потому что накопилось достаточно недействительных элементов очереди с приоритетом или потому что была изменена настройка очистки недействительных записей либо вытеснения бездействующих клиентов
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 Количество внешних итераций, которые цикл вытеснения overcommit выполнил после первого прохода, чтобы восполнить дефицит резервации
@@ -2773,6 +2829,58 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### GatheringColumnMilliseconds {#gatheringcolumnmilliseconds}
 
 Общее время, затраченное на сборку столбцов при вертикальном слиянии
+
+### GCSCopyObject {#gcscopyobject}
+
+Количество вызовов RewriteObject в GCS API.
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+Количество вызовов DeleteObject к API GCS.
+
+### GCSGetObject {#gcsgetobject}
+
+Количество вызовов ReadObject в GCS API (нативный бэкенд google-cloud-cpp).
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+Количество вызовов GetObjectMetadata к API GCS.
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+Количество нативных GET-запросов к GCS, заблокированных ограничителем пропускной способности.
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+Количество нативных GET-запросов к GCS, прошедших через ограничитель пропускной способности, — как заблокированных, так и незаблокированных.
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+Общее время приостановки выполнения запроса для соблюдения нативного ограничения скорости GET-запросов к GCS.
+
+### GCSInsertObject {#gcsinsertobject}
+
+Количество вызовов GCS API для загрузки одним запросом (InsertObject), которая используется для объектов размером не более `max_single_part_upload_size`.
+
+### GCSListObjects {#gcslistobjects}
+
+Количество вызовов ListObjects к API GCS.
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+Количество нативных запросов GCS PUT, POST и PATCH (загрузка, копирование), заблокированных ограничителем пропускной способности.
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+Количество нативных запросов GCS PUT, POST и PATCH (загрузка, копирование), прошедших через ограничитель пропускной способности, — как заблокированных, так и незаблокированных.
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+Общее время приостановки выполнения запроса для соблюдения нативного ограничения скорости запросов PUT, POST и PATCH к GCS.
+
+### GCSWriteObject {#gcswriteobject}
+
+Количество вызовов GCS API для возобновляемой загрузки (WriteObject).
 
 ### GlobalMemoryLimitExceeded {#globalmemorylimitexceeded}
 
@@ -5386,6 +5494,22 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество сбоев при чтении (read/pread) из файлового дескриптора.
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+Количество байт, прочитанных из GCS.
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+Время, затраченное на открытие потока чтения объекта GCS, включая установление соединения.
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+Время, затраченное на чтение из GCS.
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+Количество исключений при чтении из GCS.
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 Количество байт, прочитанных из S3.
@@ -7449,6 +7573,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 Количество случаев, когда запись (write/pwrite) в файловый дескриптор завершалась ошибкой.
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+Количество байт, записанных в GCS.
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+Время, затраченное на запись в GCS.
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+Количество исключений при записи в GCS.
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 

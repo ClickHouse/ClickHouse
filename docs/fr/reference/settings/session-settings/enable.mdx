@@ -624,6 +624,19 @@ L&#39;inconvénient est une consommation de mémoire potentiellement plus élev�
 
 Active PRQL, une alternative à SQL.
 
+## enable_pulsar {#enable_pulsar}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre qui conditionne l’utilisation du nouveau table engine expérimental `Pulsar`."}]}]} />
+
+Autorise la création de tables avec le table engine `Pulsar`. Valeurs possibles :
+
+* 0 — le table engine `Pulsar` est désactivé.
+* 1 — le table engine `Pulsar` est activé.
+
 ## enable_quantized_codec {#enable_quantized_codec}
 
 <ExperimentalBadge />

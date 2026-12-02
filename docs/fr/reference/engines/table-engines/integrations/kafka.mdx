@@ -118,7 +118,16 @@ Pour `ENGINE = Kafka(named_collection)` :
 
 Lorsqu&#39;une collection nommée est utilisée, **le bloc global `<kafka>` du serveur dans `config.xml` n&#39;est pas fusionné**. Chaque collection doit donc inclure toutes les propriétés étendues dont la table a besoin (y compris les fichiers TLS et `security.protocol` lorsque celui-ci n&#39;est pas défini via des `SETTINGS` de table non vides).
 
-Une collection nommée créée avec `CREATE NAMED COLLECTION` n&#39;accepte que les propriétés `librdkafka` figurant dans la [liste d’autorisation](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp), telles que `security.protocol`, `sasl.username` et `fetch.min.bytes`. Si une table utilise une collection contenant une propriété absente de cette liste, ClickHouse renvoie `BAD_ARGUMENTS`. Pour utiliser d&#39;autres propriétés prises en charge, telles que `sasl.kerberos.keytab` ou `sasl.oauthbearer.token.endpoint.url`, définissez la collection dans le fichier de configuration du serveur. Cette restriction s&#39;applique également aux propriétés ajoutées avec `ALTER NAMED COLLECTION` après la création de la table.
+Une collection nommée créée avec `CREATE NAMED COLLECTION` n&#39;accepte que les propriétés `librdkafka` figurant dans la [liste d’autorisation](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp). Cette liste contient toutes les propriétés de `librdkafka`, à l&#39;exception de celles qui utilisent une ressource du serveur ClickHouse :
+
+* Les chemins de fichiers, de bibliothèques et de commandes, tels que `ssl.ca.location`, `sasl.kerberos.keytab`, `sasl.oauthbearer.assertion.file` et `plugin.library.paths`.
+* `offset.store.method`, qui sélectionne un fichier local pour stocker les décalages.
+* `sasl.oauthbearer.metadata.authentication.type`, qui envoie au broker le jeton de l&#39;instance cloud du serveur.
+* `internal.termination.signal` et `log.queue`.
+
+Si une table utilise une collection contenant l&#39;une de ces propriétés, ClickHouse renvoie `BAD_ARGUMENTS`. Pour les utiliser, définissez la collection dans le fichier de configuration du serveur. Cette restriction s&#39;applique également aux propriétés ajoutées avec `ALTER NAMED COLLECTION` après la création de la table.
+
+Dans une collection nommée créée en SQL, l&#39;hôte de `sasl.oauthbearer.token.endpoint.url` doit être autorisé par [remote&#95;url&#95;allow&#95;hosts](/fr/reference/settings/server-settings/settings/remote#remote_url_allow_hosts), au même titre que les brokers.
 
 Dans une collection nommée créée en SQL, fournissez le contenu du fichier plutôt que son chemin : `ssl.key.pem`, `ssl.certificate.pem`, `ssl.ca.pem`, `https.ca.pem` et `sasl.oauthbearer.assertion.private.key.pem`. La valeur `probe` de `ssl.ca.location` et `https.ca.location` est également acceptée, car il ne s&#39;agit pas d&#39;un chemin.
 
@@ -173,7 +182,7 @@ Les mêmes paramètres étendus, dans une collection nommée définie en XML, qu
 </clickhouse>
 ```
 
-Consultez la [référence de configuration de librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md) pour connaître l&#39;ensemble des propriétés liées à TLS. Pour définir des valeurs par défaut à l&#39;échelle du serveur sans recourir aux collections nommées, consultez la section [Configuration](#configuration) ci-dessous.
+Consultez la [référence de configuration de librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md) pour connaître toutes les propriétés liées à TLS. Pour définir des valeurs par défaut à l&#39;échelle du serveur sans collections nommées, consultez la section [Configuration](#configuration) ci-dessous.
 
 ## Authentification OAUTHBEARER/OIDC {#oauthbearer-oidc-authentication}
 

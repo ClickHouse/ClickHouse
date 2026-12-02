@@ -50,7 +50,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "0"},{"label": "新增设置"}]}]} />
 
-根据已收集的统计信息，启用自动切换为使用并行副本执行。要求 `enable_parallel_replicas = 1`、`parallel_replicas_local_plan = 1`，并提供 `cluster_for_parallel_replicas`。当 `enable_parallel_replicas = 2` 时，将强制使用并行副本，自动模式不会生效。
+根据已收集的统计信息，启用自动切换为使用并行副本执行。要求 `enable_parallel_replicas = 1`、`parallel_replicas_local_plan = 1`、`enable_shared_storage_snapshot_in_query = 1`，并提供 `cluster_for_parallel_replicas`。当 `enable_parallel_replicas = 2` 时，将强制使用并行副本，自动模式不会生效。
 0 - 禁用，1 - 启用，2 - 仅启用统计信息收集 (不切换为使用并行副本执行) 。
 
 ## automatic_parallel_replicas_remember_boundary {#automatic_parallel_replicas_remember_boundary}

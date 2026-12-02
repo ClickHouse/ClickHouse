@@ -1342,6 +1342,58 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد الاتصالات المُعاد استخدامها للقرص
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+عدد استدعاءات RewriteObject في واجهة برمجة تطبيقات GCS لقرص GCS.
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+عدد استدعاءات DeleteObject في واجهة برمجة تطبيقات GCS لقرص GCS.
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+عدد استدعاءات ReadObject في واجهة برمجة تطبيقات GCS لقرص GCS.
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+عدد استدعاءات GetObjectMetadata في واجهة برمجة تطبيقات GCS لقرص GCS.
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+عدد طلبات GET الأصلية إلى قرص GCS التي حظرها مُقيِّد المعدّل.
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+عدد طلبات GET الأصلية إلى قرص GCS التي مرّت عبر مُقيِّد المعدّل، سواء المحظورة منها أو غير المحظورة.
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+إجمالي الوقت الذي قضاه الاستعلام في الإيقاف المؤقت للالتزام بتقييد معدل طلبات GET الأصلي على قرص GCS.
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+عدد استدعاءات التحميل بطلب واحد (InsertObject) إلى واجهة برمجة تطبيقات GCS لقرص GCS.
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+عدد استدعاءات ListObjects لواجهة برمجة تطبيقات GCS على قرص GCS.
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+عدد طلبات PUT وPOST وPATCH الأصلية إلى قرص GCS (عمليات التحميل والنسخ) التي حظرها مُقيِّد المعدّل.
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+عدد طلبات PUT وPOST وPATCH الأصلية على قرص GCS (عمليات التحميل والنسخ) التي مرّت عبر مُقيِّد المعدّل، سواء أكانت محظورة أم غير محظورة.
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+إجمالي الوقت الذي قضاه الاستعلام في الإيقاف المؤقت للالتزام بتقييد معدل الطلبات الأصلي لطلبات PUT وPOST وPATCH على قرص GCS.
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+عدد استدعاءات التحميل القابل للاستئناف (WriteObject) عبر واجهة برمجة تطبيقات GCS لقرص GCS.
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 الوقت المستغرق في انتظار إزالة الـ blob المعلّق بعد اعتماد معاملة البيانات الوصفية
@@ -2496,7 +2548,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-عدد البايتات المُخصَّصة لمكدسات الألياف (fiber stacks)، بما في ذلك صفحات الحماية (guard pages) (لا تُستخدم صفحات الحماية إلا في إصدارات التنقيح وإصدارات sanitizer).
+عدد البايتات المُخصَّصة لمكدسات الألياف (fiber stacks)، بما في ذلك صفحات الحماية (guard pages).
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2580,7 +2632,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-عدد عناصر طابور الأولوية المُبطلة (المزالة مؤجلًا) التي أزالها نهائيًا خيط التنظيف الخلفي
+عدد عناصر قائمة انتظار الأولوية المُبطلة (المزالة مؤجلًا) التي حذفتها نهائيًا مهمة الصيانة الخلفية
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2698,6 +2750,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 زمن قفل مجمّع الاتصالات المشترك للمصدر في ذاكرة التخزين المؤقت لنظام الملفات
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+عدد المرات التي بدأت فيها مهمة الصيانة الخلفية لذاكرة التخزين المؤقت لنظام الملفات قبل موعدها المحدد في الجدول الزمني، وذلك إما لتراكم عدد كافٍ من عناصر قائمة انتظار الأولوية المُبطَلة، أو لتغيير أحد إعدادات تنظيف العناصر المُبطَلة أو إخلاء العملاء الخاملين
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 عدد التكرارات الخارجية التي نفذتها حلقة الإخلاء الخاصة بـ overcommit بعد المرور الأول لتغطية العجز في الحجز
@@ -2773,6 +2829,58 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### GatheringColumnMilliseconds {#gatheringcolumnmilliseconds}
 
 إجمالي الوقت المستغرق أثناء جمع الأعمدة لعملية الدمج العمودي
+
+### GCSCopyObject {#gcscopyobject}
+
+عدد استدعاءات RewriteObject في واجهة برمجة تطبيقات GCS.
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+عدد استدعاءات DeleteObject في واجهة برمجة تطبيقات GCS.
+
+### GCSGetObject {#gcsgetobject}
+
+عدد استدعاءات ReadObject في واجهة برمجة تطبيقات GCS (الواجهة الخلفية الأصلية google-cloud-cpp).
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+عدد استدعاءات GetObjectMetadata في واجهة برمجة تطبيقات GCS.
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+عدد طلبات GET الأصلية إلى GCS التي حظرها مُقيِّد المعدّل.
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+عدد طلبات GET الأصلية إلى GCS التي مرّت عبر مُقيِّد المعدّل، سواء المحظورة منها أو غير المحظورة.
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+إجمالي الوقت الذي أمضاه الاستعلام في الإيقاف المؤقت للالتزام بتقييد معدل الطلبات الأصلي لطلبات GET في GCS.
+
+### GCSInsertObject {#gcsinsertobject}
+
+عدد استدعاءات التحميل بطلب واحد (InsertObject) عبر واجهة برمجة تطبيقات GCS، وتُستخدم للكائنات التي لا يتجاوز حجمها `max_single_part_upload_size`.
+
+### GCSListObjects {#gcslistobjects}
+
+عدد استدعاءات ListObjects في واجهة برمجة تطبيقات GCS.
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+عدد طلبات GCS الأصلية من نوع PUT وPOST وPATCH (عمليات التحميل والنسخ) التي حظرها مُقيِّد المعدّل.
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+عدد طلبات PUT وPOST وPATCH الأصلية إلى GCS (عمليات التحميل والنسخ) التي مرّت عبر مُقيِّد المعدّل، سواء حُظرت أم لم تُحظر.
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+إجمالي الوقت الذي قضاه الاستعلام في الإيقاف المؤقت للالتزام بتقييد معدل الطلبات الأصلي في GCS لطلبات PUT وPOST وPATCH.
+
+### GCSWriteObject {#gcswriteobject}
+
+عدد استدعاءات واجهة برمجة تطبيقات GCS للتحميل القابل للاستئناف (WriteObject).
 
 ### تجاوز الحدّ العالمي للذاكرة {#globalmemorylimitexceeded}
 
@@ -5386,6 +5494,22 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد مرات فشل عملية القراءة (`read`/`pread`) من واصف ملف.
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+عدد البايتات المقروءة من GCS.
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+الوقت المستغرق في فتح دفق قراءة لكائن GCS، بما في ذلك وقت الاتصال.
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+الوقت المستغرق في القراءة من GCS.
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+عدد الاستثناءات التي حدثت أثناء القراءة من GCS.
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 عدد البايتات المقروءة من S3.
@@ -7449,6 +7573,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 عدد مرات فشل عملية الكتابة (write/pwrite) إلى واصف ملف.
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+عدد البايتات المكتوبة إلى GCS.
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+الوقت المستغرق في الكتابة إلى GCS.
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+عدد الاستثناءات التي حدثت أثناء الكتابة إلى GCS.
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 

@@ -12,10 +12,10 @@ doc_type: 'reference'
 <Warning>
   Use la [función de tabla de Iceberg](/es/reference/functions/table-functions/iceberg) para acceder directamente a una tabla Iceberg existente. Use el motor de tabla Iceberg cuando necesite una tabla de ClickHouse persistente o quiera crear una nueva tabla Iceberg independiente con un esquema explícito en un backend con capacidad de escritura.
 
-  El motor de tabla Iceberg está disponible, pero puede tener limitaciones. ClickHouse no se diseñó originalmente para admitir tablas con esquemas que cambian externamente, lo que puede afectar la funcionalidad del motor de tabla Iceberg. Como resultado, algunas funciones que sí funcionan con tablas normales pueden no estar disponibles o no funcionar correctamente, especialmente al usar el analizador antiguo.
+  El motor de tabla Iceberg está disponible, pero puede tener limitaciones. ClickHouse no se diseñó originalmente para admitir tablas con esquemas que cambian externamente, lo que puede afectar la funcionalidad del motor de tabla Iceberg. Como resultado, algunas funcionalidades que sí funcionan con tablas normales pueden no estar disponibles o no funcionar correctamente, especialmente al usar el analizador antiguo.
 </Warning>
 
-Este motor proporciona una integración de *datos* con tablas Apache [Iceberg](https://iceberg.apache.org/) en Amazon S3, Azure, HDFS y tablas almacenadas localmente.
+Este motor proporciona una integración de *datos* con tablas Apache [Iceberg](https://iceberg.apache.org/) en Amazon S3, Azure, Google Cloud Storage, HDFS y tablas almacenadas localmente.
 
 ## Crear tabla {#create-table}
 
@@ -71,7 +71,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## Alias {#aliases}
 
-El motor de tabla `Iceberg` detecta automáticamente el backend de almacenamiento según la configuración `disk` y deriva a `IcebergS3`, `IcebergAzure` o `IcebergLocal`, según corresponda. Cuando no se especifica ningún `disk`, usa de forma predeterminada la implementación `IcebergS3`.
+El motor de tabla `Iceberg` detecta automáticamente el backend de almacenamiento según la configuración `disk` y deriva a `IcebergS3`, `IcebergAzure` o `IcebergLocal`, según corresponda. También es compatible un disco nativo de [Google Cloud Storage](/es/operations/storing-data#native-gcs-storage), al que solo se puede acceder de esta forma: no existe ningún motor `IcebergGCS` con nombre de backend, e `IcebergS3` utiliza en su lugar la API XML S3-compatible. Cuando no se especifica ningún `disk`, usa de forma predeterminada la implementación `IcebergS3`.
 
 ## Tipos de datos {#data-types}
 

@@ -54,8 +54,8 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "0"},{"label": "إعداد جديد"}]}]} />
 
-يُمكّن التبديل التلقائي إلى التنفيذ باستخدام النسخ المتماثلة المتوازية استنادًا إلى الإحصاءات المُجمَّعة. ويتطلب ذلك `enable_parallel_replicas = 1` و`parallel_replicas_local_plan = 1` مع تحديد `cluster_for_parallel_replicas`. وعند ضبط `enable_parallel_replicas = 2`، يُفرض استخدام النسخ المتماثلة المتوازية ولا يُطبَّق الوضع التلقائي.
-0 - معطّل، 1 - مُمكّن، 2 - تمكين جمع الإحصاءات فقط (يكون التبديل إلى التنفيذ باستخدام النسخ المتماثلة المتوازية معطّلًا).
+يُمكّن التبديل التلقائي إلى التنفيذ باستخدام النسخ المتماثلة المتوازية استنادًا إلى الإحصاءات المُجمَّعة. ويتطلب ذلك `enable_parallel_replicas = 1` و`parallel_replicas_local_plan = 1` و`enable_shared_storage_snapshot_in_query = 1` مع تحديد `cluster_for_parallel_replicas`. وعند ضبط `enable_parallel_replicas = 2`، يُفرض استخدام النسخ المتماثلة المتوازية ولا يُطبَّق الوضع التلقائي.
+0 - معطّل، 1 - مفعّل، 2 - تفعيل جمع الإحصاءات فقط (يكون التبديل إلى التنفيذ باستخدام النسخ المتماثلة المتوازية معطّلًا).
 
 ## automatic_parallel_replicas_remember_boundary {#automatic_parallel_replicas_remember_boundary}
 

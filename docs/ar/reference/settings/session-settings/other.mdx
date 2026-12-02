@@ -1368,6 +1368,14 @@ a   Tuple(
 
 priority الاستعلام. 1 هي الأعلى، وكلما زادت القيمة انخفضت priority؛ 0 يعني عدم استخدام الأولويات.
 
+## pulsar_max_wait_ms {#pulsar_max_wait_ms}
+
+<SettingsInfoBlock type="Milliseconds" default_value="5000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "5000"},{"label": "إعداد جديد لمحرك التخزين Pulsar: مدة الانتظار عند القراءة من Pulsar قبل إعادة المحاولة."}]}]} />
+
+مدة الانتظار عند القراءة من Pulsar قبل إعادة المحاولة.
+
 ## push_external_roles_in_interserver_queries {#push_external_roles_in_interserver_queries}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

@@ -54,7 +54,7 @@ SETTINGS use_native_gcs = 1;
 
 위치 기반 HMAC `access_key_id`/`secret_access_key` 인수는 기본 S3 호환 경로에만 적용됩니다. 이 인수를 계속 사용하려면 `use_native_gcs`를 설정하지 않은 상태(기본값)로 두십시오.
 
-요청 속도 제한인 [`s3_max_get_rps`](/ko/reference/settings/session-settings/s3-max#s3_max_get_rps), `s3_max_get_burst`, `s3_max_put_rps`, `s3_max_put_burst`는 S3 호환 경로와 동일하게 네이티브 클라이언트에도 적용됩니다. GET 요청은 GET 제한에서, PUT, POST, PATCH 요청(업로드, 서버 측 복사)은 PUT 제한에서 차감되며, DELETE 요청은 제한되지 않습니다. 스로틀링된 요청은 `GCSGetRequestThrottler*` 및 `GCSPutRequestThrottler*` 프로파일 이벤트(profile events)에 집계됩니다.
+네이티브 백엔드는 버킷의 기본 스토리지 클래스로 객체를 업로드하므로, `use_native_gcs`가 활성화된 상태에서는 `storage_class_name`을 지정할 수 없습니다.
 
 네이티브 GCS는 `object_storage_type: gcs`(또는 `type: gcs`)를 통해 MergeTree 스토리지 디스크로도 사용할 수 있습니다. `use_native_gcs`는 `gcs` 테이블 함수와 동적 `disk(...)` 정의에 대한 적용 여부를 제어하며, 서버 구성에 정의된 디스크는 해당 구성만으로 선택되므로 별도의 세션 설정이 필요하지 않습니다. `GCS` 테이블 엔진은 항상 S3 호환 백엔드를 사용합니다. 테이블 메타데이터는 `ATTACH`나 서버 재시작 후에도 동일한 백엔드를 기술해야 하는데, 백엔드 선택 정보가 아직 메타데이터에 저장되지 않기 때문입니다. 같은 이유로 `use_native_gcs`가 활성화된 상태에서는 `CREATE TABLE ... AS gcs(...)`로 테이블을 생성할 수 없습니다. 이러한 디스크는 `disk` 설정을 통해 [`Iceberg`](/ko/reference/engines/table-engines/integrations/iceberg) 테이블의 저장소로 사용할 수 있습니다.
 

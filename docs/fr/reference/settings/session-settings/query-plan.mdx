@@ -208,6 +208,20 @@ N’affecte que l’algorithme d’ordre des jointures `dpsub`. Ce paramètre lu
 
 Une entrée est considérée comme triée selon une clé de jointure lorsque `optimize_read_in_order` peut la lire dans l’ordre de cette clé depuis une table `MergeTree`, ou lorsqu’elle est issue d’une jointure `full_sorting_merge` sur cette clé. Une jointure pour laquelle `full_sorting_merge` a été retenu tente d’abord cet algorithme, la liste `join_algorithm` servant de repli. Ce choix n’intervient que lorsque `join_algorithm` conserve sa valeur par défaut : toute autre liste est traitée comme une liste de priorité et utilisée telle quelle. Nécessite `enable_join_transitive_predicates`.
 
+## query_plan_join_shard_by_partitions {#query_plan_join_shard_by_partitions}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre"}]}]} />
+
+Exécute une jointure JOIN de deux tables `MergeTree` partition par partition lorsque les deux tables sont partitionnées par la même fonction des clés de jointure, par exemple si elles utilisent toutes deux `PARTITION BY toYYYYMM(date)` et sont jointes `ON l.date = r.date`. Les lignes ayant des clés de jointure égales se trouvent alors dans des partitions de même ID dans les deux tables : chaque groupe de partitions est donc joint avec sa propre petite table de hachage, dans son propre flux, sans redistribuer les lignes selon le hachage des clés. Les partitions qui ne peuvent produire aucune ligne de résultat ne sont pas lues ; c&#39;est le cas, pour une `INNER JOIN`, des partitions présentes dans une seule des deux tables.
+
+Les partitions sont réparties en `max_threads` groupes au plus, et chaque groupe est lu et joint par un seul fil d’exécution. La jointure utilise donc moins de fils d’exécution que d’habitude si les tables comportent moins de partitions à lire que `max_threads`.
+
+Pris en charge pour les algorithmes `hash` et `parallel_hash` et pour les jointures `INNER`, `LEFT`, `RIGHT` et `FULL` comportant un seul disjonct de conditions d’égalité. Chaque élément de la clé de partition doit être une fonction d’une seule colonne, elle-même clé de jointure. Ne s’applique pas si la clé de partition dépend d’une colonne à virgule flottante ou d’un `DateTime` sans time zone explicite, ou si elle applique une fonction à une colonne `Int8` ou `Int16` (la colonne a pu être de type `Enum` au moment où les parts ont été écrites). Ne s’applique pas non plus à une jointure susceptible d’entraîner un déversement sur disque (voir `max_bytes_before_external_join` et `max_bytes_ratio_before_external_join`), ni à une table contenant une part dont la partition ne correspond pas à celle que la clé de partition actuelle attribue aux valeurs de cette part, ce qui peut se produire après un `ALTER TABLE ... MODIFY COLUMN` sur une colonne de clé de partition.
+
 ## query_plan_join_shard_by_pk_ranges {#query_plan_join_shard_by_pk_ranges}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -538,6 +552,21 @@ N&#39;a d&#39;effet que si le paramètre [query&#95;plan&#95;enable&#95;optimiza
 </Note>
 
 Valeurs possibles :
+
+* 0 - Désactiver
+* 1 - Activer
+
+## query_plan_push_down_limit_below_limit_by {#query_plan_push_down_limit_below_limit_by}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre qui permet à chaque flux trié d'une requête `ORDER BY ... LIMIT BY ... LIMIT` d'arrêter la lecture dès que les lignes renvoyées par `LIMIT BY` pour ce flux atteignent la valeur de `LIMIT`."}]}]} />
+
+Pour les requêtes `ORDER BY ... LIMIT BY ... LIMIT` auxquelles [query&#95;plan&#95;push&#95;limit&#95;by&#95;into&#95;sort](/fr/reference/settings/session-settings/query-plan#query_plan_push_limit_by_into_sort) s&#39;applique, chaque flux trié arrête la lecture dès que les lignes renvoyées par `LIMIT BY` pour ce seul flux atteignent la valeur de `LIMIT` augmentée de son `OFFSET` : toutes les lignes suivantes de ce flux sont en effet triées après celles-ci et ne peuvent pas figurer dans l&#39;ensemble de résultats.
+
+Ne prend effet que si le paramètre [query&#95;plan&#95;push&#95;limit&#95;by&#95;into&#95;sort](/fr/reference/settings/session-settings/query-plan#query_plan_push_limit_by_into_sort) vaut 1.
+
+Valeurs possibles :
 
 * 0 - Désactiver
 * 1 - Activer

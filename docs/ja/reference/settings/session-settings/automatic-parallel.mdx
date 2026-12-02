@@ -50,8 +50,8 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
 
-統計情報に基づいて、並列レプリカによる実行へ自動的に切り替える機能を有効にします。`enable_parallel_replicas = 1`、`parallel_replicas_local_plan = 1` が必要で、さらに `cluster_for_parallel_replicas` を指定する必要があります。`enable_parallel_replicas = 2` の場合は並列レプリカが強制的に使用され、自動モードは適用されません。
-0 - 無効、1 - 有効、2 - 統計の収集のみ有効 (並列レプリカによる実行への切り替えは無効) 。
+STATISTICSに基づいて、並列レプリカによる実行へ自動的に切り替える機能を有効にします。`enable_parallel_replicas = 1`、`parallel_replicas_local_plan = 1`、`enable_shared_storage_snapshot_in_query = 1` が必要で、さらに `cluster_for_parallel_replicas` を指定する必要があります。`enable_parallel_replicas = 2` の場合は並列レプリカが強制的に使用され、自動モードは適用されません。
+0 - 無効、1 - 有効、2 - STATISTICSの収集のみ有効 (並列レプリカによる実行への切り替えは無効) 。
 
 ## automatic_parallel_replicas_remember_boundary {#automatic_parallel_replicas_remember_boundary}
 

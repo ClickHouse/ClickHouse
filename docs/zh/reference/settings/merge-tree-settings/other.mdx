@@ -625,7 +625,10 @@ below the threshold)` 成比例增长。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "1"},{"label": "默认将数据类型的序列化版本传播到嵌套类型"}]}]} />
 
-如果为 true，则像 string&#95;serialization&#95;version 这样的序列化版本会传播到 Array/Map/Nullable/JSON 等嵌套类型内部。如果禁用，该序列化版本则只会对该类型的顶层列和 Tuple el 生效
+控制序列化版本 (例如 `string_serialization_version`) 是否同样作用于嵌套在
+`Array`、`Map`、`Nullable`、`Variant` 和 `JSON` 中的类型。
+
+禁用时，序列化版本仅作用于顶层列和 `Tuple` 元素。
 
 ## ratio_of_defaults_for_sparse_serialization {#ratio_of_defaults_for_sparse_serialization}
 
@@ -864,22 +867,28 @@ ClickHouse 在执行任何 ATTACH 或 CREATE 表操作时，都会扫描所有�
 
 <SettingsInfoBlock type="MergeTreeStringSerializationVersion" default_value="with_size_stream" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "with_size_stream"},{"label": "改为使用具有独立大小信息的较新格式"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "single_stream"},{"label": "新设置"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "with_size_stream"},{"label": "改为使用具有独立大小信息的较新格式"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "single_stream"},{"label": "新增设置"}]}]} />
 
-控制顶层 `String` 列的序列化格式。
+控制 `String` 列的序列化格式。
 
 此设置仅在 `serialization_info_version` 设置为 &quot;with&#95;types&quot; 或更高版本时生效。
-当设置为 `with_size_stream` 时，顶层 `String` 列会通过单独的
+当设置为 `with_size_stream` 时，`String` 列会通过单独的
 `.size` 子列存储字符串长度，而不是内联存储。这样可以支持真正的 `.size`
 子列，并提升压缩效率。
 
-嵌套的 `String` 类型 (例如位于 `Nullable`、`LowCardinality`、`Array` 或 `Map` 中)
-不会受此影响，但出现在 `Tuple` 中时除外。
+默认情况下，此设置也适用于嵌套类型中的 `String` 类型，例如
+`Array`、`Map`、`Nullable`、`Variant` 和 `JSON`。将
+`propagate_types_serialization_versions_to_nested_types` 设置为 `false`，可将其作用范围限制为
+顶层列和 `Tuple` 元素。
 
-可能的值：
+如果单独的 `.size` 流所用的压缩编解码器对字符串长度分布的压缩效果不佳，其占用的磁盘空间可能比内联长度更多。
+对于 `Map` 列中使用低级别 `ZSTD` 编解码器的 `String` 值，这一点可能尤为明显。如果对您的数据而言，
+`single_stream` 带来的存储节省比 `.size` 子列的优势更重要，请使用 `single_stream`。
+
+可选值：
 
 * `single_stream` — 使用带内联大小信息的标准序列化格式。
-* `with_size_stream` — 为顶层 `String` 列使用单独的大小流。
+* `with_size_stream` — 为 `String` 列使用单独的大小流。
 
 ## temporary_directories_lifetime {#temporary_directories_lifetime}
 

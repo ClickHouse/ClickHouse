@@ -631,9 +631,11 @@ below the threshold)` に比例します。
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "1"},{"label": "デフォルトでデータ型のシリアライゼーションバージョンをネスト型に伝播する"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "1"},{"label": "デフォルトでデータ型のシリアル化バージョンを Nested 型に伝播する"}]}]} />
 
-true の場合、`string_serialization_version` のようなシリアライゼーションバージョンは、Array/Map/Nullable/JSON/etc. のようなネスト型の内部にも伝播されます。無効にすると、シリアライゼーションバージョンはこの型のトップレベルのカラムと Tuple el にのみ適用されます
+`string_serialization_version` などのシリアル化バージョンを、`Array`、`Map`、`Nullable`、`Variant`、`JSON` の内部の Nested 型にも適用するかどうかを制御します。
+
+無効にすると、シリアル化バージョンはトップレベルのカラムと `Tuple` の要素にのみ適用されます。
 
 ## ratio_of_defaults_for_sparse_serialization {#ratio_of_defaults_for_sparse_serialization}
 
@@ -879,20 +881,27 @@ INSERT 時には配列サイズが同一であることが検証されます。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "with_size_stream"},{"label": "サイズを別に持つ新しいフォーマットに変更"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "single_stream"},{"label": "新しい設定"}]}]} />
 
-トップレベルの `String` カラムのシリアライゼーション フォーマットを制御します。
+`String` カラムのシリアライゼーション フォーマットを制御します。
 
 この設定は、`serialization_info_version` が &quot;with&#95;types&quot; 以降に設定されている場合にのみ有効です。
-`with_size_stream` に設定すると、トップレベルの `String` カラムは、サイズをインラインで格納するのではなく、
-文字列長を格納する独立した `.size` サブカラムを使ってシリアライズされます。これにより実際の `.size`
+`with_size_stream` に設定すると、`String` カラムは、サイズをインラインで格納するのではなく、
+文字列長を格納する独立した `.size` サブカラムを使ってシリアル化されます。これにより実際の `.size`
 サブカラムを利用できるようになり、圧縮効率が向上する場合があります。
 
-ネストされた `String` 型 (たとえば `Nullable`、`LowCardinality`、`Array`、`Map` の内部にあるもの)
-は、`Tuple` 内に現れる場合を除き、影響を受けません。
+デフォルトでは、この設定は `Array`、`Map`、`Nullable`、`Variant`、`JSON` などの
+Nested 型の内部にある `String` 型にも適用されます。
+`propagate_types_serialization_versions_to_nested_types` を `false` に設定すると、適用対象を
+トップレベルのカラムと `Tuple` の要素に限定できます。
+
+独立した `.size` ストリームは、その圧縮コーデックが文字列長の分布に対して効果的でない場合、
+長さをインラインで格納するよりも多くのディスク容量を使用することがあります。これは特に、低レベルの `ZSTD` コーデックを使用する
+`Map` カラム内の `String` 値で顕著になる場合があります。お使いのデータにおいて、ストレージ使用量を抑えられる利点が
+`.size` サブカラムの利点を上回る場合は、`single_stream` を使用してください。
 
 設定可能な値:
 
 * `single_stream` — サイズをインラインで格納する標準のシリアライゼーション フォーマットを使用します。
-* `with_size_stream` — トップレベルの `String` カラムに対して、独立したサイズストリームを使用します。
+* `with_size_stream` — `String` カラムに対して、独立したサイズストリームを使用します。
 
 ## temporary_directories_lifetime {#temporary_directories_lifetime}
 

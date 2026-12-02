@@ -15,7 +15,7 @@ doc_type: 'reference'
   Le moteur de table Iceberg est disponible, mais peut présenter des limitations. ClickHouse n&#39;a pas été conçu à l&#39;origine pour prendre en charge des tables dont le schéma change en externe, ce qui peut affecter le fonctionnement du moteur de table Iceberg. Par conséquent, certaines fonctionnalités qui marchent avec des tables classiques peuvent être indisponibles ou ne pas fonctionner correctement, en particulier avec l&#39;ancien analyseur.
 </Warning>
 
-Ce moteur fournit une intégration *de données* avec des tables Apache [Iceberg](https://iceberg.apache.org/) sur Amazon S3, Azure, HDFS et en stockage local.
+Ce moteur fournit une intégration *de données* avec des tables Apache [Iceberg](https://iceberg.apache.org/) sur Amazon S3, Azure, Google Cloud Storage, HDFS et en stockage local.
 
 ## Créer une table {#create-table}
 
@@ -71,7 +71,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## Alias {#aliases}
 
-Le moteur de table `Iceberg` détecte automatiquement le backend de stockage en fonction du paramètre `disk` et redirige vers `IcebergS3`, `IcebergAzure` ou `IcebergLocal` selon le cas. Lorsqu&#39;aucun `disk` n&#39;est spécifié, l&#39;implémentation `IcebergS3` est utilisée par défaut.
+Le moteur de table `Iceberg` détecte automatiquement le backend de stockage en fonction du paramètre `disk` et redirige vers `IcebergS3`, `IcebergAzure` ou `IcebergLocal` selon le cas. Un disque [Google Cloud Storage](/fr/operations/storing-data#native-gcs-storage) natif est également pris en charge, mais n&#39;est joignable que par ce biais : il n&#39;existe pas de moteur `IcebergGCS` dédié, et `IcebergS3` utilise quant à lui l&#39;API XML compatible S3. Lorsqu&#39;aucun `disk` n&#39;est spécifié, l&#39;implémentation `IcebergS3` est utilisée par défaut.
 
 ## Types de données {#data-types}
 

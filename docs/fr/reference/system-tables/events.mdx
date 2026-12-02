@@ -1342,6 +1342,58 @@ Nombre de connexions réinitialisées du disque
 
 Nombre de connexions réutilisées par le disque
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+Nombre d&#39;appels à l&#39;API GCS RewriteObject pour un disque GCS.
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+Nombre d&#39;appels à l&#39;API GCS DeleteObject pour un disque GCS.
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+Nombre d&#39;appels à l&#39;API GCS ReadObject pour un disque GCS.
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+Nombre d&#39;appels à l&#39;API GCS GetObjectMetadata pour un disque GCS.
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+Nombre de requêtes GET natives vers le disque GCS bloquées par le throttler.
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+Nombre de requêtes GET natives vers le disque GCS ayant transité par le throttler : bloquées et non bloquées.
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+Durée totale de mise en veille d&#39;une requête pour respecter la limitation du débit des requêtes GET natives vers le disque GCS.
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+Nombre d&#39;appels à l&#39;API GCS de téléversement en une seule requête (InsertObject) pour un disque GCS.
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+Nombre d&#39;appels à l&#39;API GCS ListObjects pour un disque GCS.
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+Nombre de requêtes PUT, POST et PATCH natives vers le disque GCS (téléversements, copies) bloquées par le throttler.
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+Nombre de requêtes PUT, POST et PATCH natives vers le disque GCS (téléversements, copies) ayant transité par le throttler, bloquées ou non.
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+Durée totale pendant laquelle une requête a été mise en veille afin de respecter la limitation du débit des requêtes PUT, POST et PATCH natives vers le disque GCS.
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+Nombre d&#39;appels à l&#39;API GCS pour un téléversement avec reprise (WriteObject) sur un disque GCS.
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 Temps passé à attendre la suppression d’un blob en attente après le commit de la transaction de métadonnées
@@ -2496,7 +2548,7 @@ Temps passé à attendre la fin de l’exécution dans l’exécuteur Fetch.
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-Nombre d’octets alloués aux piles de fibres, y compris les pages de garde (les pages de garde ne sont utilisées que dans les builds de débogage et avec sanitizer).
+Nombre d’octets alloués aux piles de fibres, y compris les pages de garde.
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2580,7 +2632,7 @@ Nombre de segments de fichier évincés par le thread d’arrière-plan
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-Nombre d’entrées invalidées (supprimées de manière différée) de la file de priorité, purgées par le thread de nettoyage en arrière-plan
+Nombre d’entrées invalidées (supprimées de manière différée) de la file de priorité, purgées par la tâche de maintenance en arrière-plan
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2698,6 +2750,10 @@ Temps de verrouillage des métadonnées du cache du système de fichiers
 
 Durée de verrouillage du pool d&#39;origines partagé du cache du système de fichiers
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+Nombre de fois où la tâche de maintenance en arrière-plan d’un cache du système de fichiers a été lancée avant l’heure prévue par sa planification, soit parce qu’un nombre suffisant d’entrées de la file de priorité invalidées s’était accumulé, soit parce qu’un paramètre du nettoyage des entrées invalidées ou de l’éviction des clients inactifs avait été modifié
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 Nombre d&#39;itérations externes effectuées par la boucle d&#39;éviction de l&#39;overcommit au-delà de son premier passage afin de compenser le déficit d&#39;une réservation
@@ -2773,6 +2829,58 @@ Nombre de colonnes collectées lors de l’étape verticale des opérations de f
 ### GatheringColumnMilliseconds {#gatheringcolumnmilliseconds}
 
 Temps total consacré à la collecte des colonnes pour la fusion verticale
+
+### GCSCopyObject {#gcscopyobject}
+
+Nombre d&#39;appels à l&#39;API GCS RewriteObject.
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+Nombre d&#39;appels à l&#39;API GCS DeleteObject.
+
+### GCSGetObject {#gcsgetobject}
+
+Nombre d&#39;appels à l&#39;API GCS ReadObject (backend natif google-cloud-cpp).
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+Nombre d&#39;appels à l&#39;API GCS GetObjectMetadata.
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+Nombre de requêtes GET GCS natives bloquées par le throttler.
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+Nombre de requêtes GET GCS natives ayant transité par le throttler : bloquées et non bloquées.
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+Durée totale pendant laquelle une requête a été mise en veille pour respecter la limitation native du débit des requêtes GET GCS.
+
+### GCSInsertObject {#gcsinsertobject}
+
+Nombre d&#39;appels à l&#39;API GCS pour un téléversement en une seule requête (InsertObject), utilisé pour les objets dont la taille ne dépasse pas `max_single_part_upload_size`.
+
+### GCSListObjects {#gcslistobjects}
+
+Nombre d&#39;appels à l&#39;API GCS ListObjects.
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+Nombre de requêtes GCS PUT, POST et PATCH natives (téléversements, copies) bloquées par le throttler.
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+Nombre de requêtes GCS PUT, POST et PATCH natives (téléversements, copies) ayant transité par le throttler : bloquées et non bloquées.
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+Durée totale de mise en veille d&#39;une requête afin de respecter la limitation du débit des requêtes PUT, POST et PATCH natives de GCS.
+
+### GCSWriteObject {#gcswriteobject}
+
+Nombre d&#39;appels à l&#39;API GCS pour le téléversement avec reprise (WriteObject).
 
 ### GlobalMemoryLimitExceeded {#globalmemorylimitexceeded}
 
@@ -5386,6 +5494,22 @@ Nombre d’octets lus depuis des descripteurs de fichier. Si le fichier est comp
 
 Nombre de fois où la lecture (`read`/`pread`) depuis un descripteur de fichier a échoué.
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+Octets lus depuis GCS.
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+Temps passé à ouvrir un flux de lecture d&#39;un object GCS, connexion comprise.
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+Temps consacré à la lecture depuis GCS.
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+Nombre d&#39;exceptions survenues lors de la lecture depuis GCS.
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 Octets lus depuis S3.
@@ -7449,6 +7573,18 @@ Nombre d’octets écrits sur des descripteurs de fichiers. Si le fichier est co
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 Nombre de fois où l’écriture (write/pwrite) sur un descripteur de fichier a échoué.
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+Octets écrits dans GCS.
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+Temps passé à l&#39;écriture dans GCS.
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+Nombre d&#39;exceptions survenues lors de l&#39;écriture dans GCS.
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 

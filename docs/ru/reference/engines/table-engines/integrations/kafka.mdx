@@ -120,7 +120,16 @@ SETTINGS
 
 При использовании именованной коллекции **глобальный серверный блок `<kafka>` из `config.xml` с ней не объединяется**. Каждая коллекция должна содержать все расширенные свойства, необходимые таблице (включая файлы TLS и `security.protocol`, если он не задан через непустые `SETTINGS` таблицы).
 
-Именованная коллекция, созданная с помощью `CREATE NAMED COLLECTION`, допускает только свойства `librdkafka` из [списка разрешённых](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp), например `security.protocol`, `sasl.username` и `fetch.min.bytes`. Если таблица использует коллекцию со свойством, которого нет в списке, ClickHouse возвращает `BAD_ARGUMENTS`. Чтобы использовать другие поддерживаемые свойства, например `sasl.kerberos.keytab` или `sasl.oauthbearer.token.endpoint.url`, определите коллекцию в файле конфигурации сервера. Это ограничение также распространяется на свойства, добавленные с помощью `ALTER NAMED COLLECTION` после создания таблицы.
+Именованная коллекция, созданная с помощью `CREATE NAMED COLLECTION`, допускает только свойства `librdkafka` из [списка разрешённых](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp). В список разрешённых входят все свойства `librdkafka`, кроме тех, которые используют ресурсы сервера ClickHouse:
+
+* Пути к файлам, библиотекам и командам, например `ssl.ca.location`, `sasl.kerberos.keytab`, `sasl.oauthbearer.assertion.file` и `plugin.library.paths`.
+* `offset.store.method`, которое выбирает локальный файл для хранения смещений.
+* `sasl.oauthbearer.metadata.authentication.type`, которое отправляет брокеру токен облачного экземпляра сервера.
+* `internal.termination.signal` и `log.queue`.
+
+Если таблица использует коллекцию с одним из этих свойств, ClickHouse возвращает `BAD_ARGUMENTS`. Чтобы использовать такие свойства, определите коллекцию в файле конфигурации сервера. Это ограничение также распространяется на свойства, добавленные с помощью `ALTER NAMED COLLECTION` после создания таблицы.
+
+Хост из `sasl.oauthbearer.token.endpoint.url` в именованной коллекции, созданной с помощью SQL, должен быть разрешён настройкой [remote&#95;url&#95;allow&#95;hosts](/ru/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) — так же, как и брокеры.
 
 В именованной коллекции, созданной с помощью SQL, передавайте содержимое файла вместо пути к нему в свойствах `ssl.key.pem`, `ssl.certificate.pem`, `ssl.ca.pem`, `https.ca.pem` и `sasl.oauthbearer.assertion.private.key.pem`. Для `ssl.ca.location` и `https.ca.location` также допускается значение `probe`, поскольку оно не является путём.
 
@@ -175,7 +184,7 @@ SETTINGS
 </clickhouse>
 ```
 
-Все свойства, связанные с TLS, приведены в [справочнике по конфигурации librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md). О значениях по умолчанию на уровне всего сервера без именованных коллекций см. раздел [Configuration](#configuration) ниже.
+Полный список свойств, связанных с TLS, см. в [справочнике по конфигурации librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md). О настройках по умолчанию на уровне всего сервера без использования именованных коллекций см. раздел [Configuration](#configuration) ниже.
 
 ## Аутентификация OAUTHBEARER/OIDC {#oauthbearer-oidc-authentication}
 

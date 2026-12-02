@@ -15,7 +15,7 @@ doc_type: 'reference'
   Iceberg 테이블 엔진도 사용할 수 있지만 몇 가지 제한이 있을 수 있습니다. ClickHouse는 외부에서 스키마가 변경되는 테이블을 지원하도록 처음부터 설계되지 않았기 때문에, 이로 인해 Iceberg 테이블 엔진의 기능이 영향을 받을 수 있습니다. 따라서 일반 테이블에서는 동작하는 일부 기능을 사용할 수 없거나 제대로 동작하지 않을 수 있으며, 특히 이전 분석기를 사용할 때 이런 문제가 더 두드러질 수 있습니다.
 </Warning>
 
-이 엔진은 Amazon S3, Azure, HDFS 및 로컬에 저장된 Apache [Iceberg](https://iceberg.apache.org/) 테이블과 *데이터* 통합을 제공합니다.
+이 엔진은 Amazon S3, Azure, Google Cloud Storage, HDFS 및 로컬에 저장된 Apache [Iceberg](https://iceberg.apache.org/) 테이블과 *데이터* 통합을 제공합니다.
 
 ## 테이블 생성 {#create-table}
 
@@ -71,7 +71,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## 별칭 {#aliases}
 
-`Iceberg` 테이블 엔진은 `disk` 설정을 기준으로 스토리지 백엔드를 자동으로 감지하고, 그에 따라 `IcebergS3`, `IcebergAzure` 또는 `IcebergLocal`을 사용합니다. `disk`를 지정하지 않으면 기본적으로 `IcebergS3` 구현을 사용합니다.
+`Iceberg` 테이블 엔진은 `disk` 설정을 기준으로 스토리지 백엔드를 자동으로 감지하고, 그에 따라 `IcebergS3`, `IcebergAzure` 또는 `IcebergLocal`을 사용합니다. 네이티브 [Google Cloud Storage](/ko/operations/storing-data#native-gcs-storage) 디스크도 지원되며, 이 디스크는 이 방법으로만 연결할 수 있습니다. 백엔드 이름을 딴 `IcebergGCS`는 없으며, `IcebergS3`는 S3 호환 XML API를 사용합니다. `disk`를 지정하지 않으면 기본적으로 `IcebergS3` 구현을 사용합니다.
 
 ## 데이터 타입 {#data-types}
 

@@ -649,7 +649,10 @@ Les patchs sur disque au format ancien restent lisibles, quel que soit ce param�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "1"},{"label": "Propagation par défaut de la version de sérialisation des types de données aux types imbriqués"}]}]} />
 
-Si la valeur est true, les versions de sérialisation comme string&#95;serialization&#95;version seront propagées au sein des types imbriqués comme Array/Map/Nullable/JSON/etc. Si cette option est désactivée, la version de sérialisation ne s&#39;appliquera qu&#39;aux colonnes de premier niveau de ce type et Tuple el
+Détermine si les versions de sérialisation, telles que `string_serialization_version`, s&#39;appliquent aux
+types imbriqués dans `Array`, `Map`, `Nullable`, `Variant` et `JSON`.
+
+Lorsque ce paramètre est désactivé, les versions de sérialisation ne s&#39;appliquent qu&#39;aux colonnes de premier niveau et aux éléments de `Tuple`.
 
 ## ratio_of_defaults_for_sparse_serialization {#ratio_of_defaults_for_sparse_serialization}
 
@@ -886,20 +889,27 @@ Nom de la politique de stockage sur disque
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "with_size_stream"},{"label": "Passage à un format plus récent avec des tailles séparées"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "single_stream"},{"label": "Nouveau paramètre"}]}]} />
 
-Contrôle le format de sérialisation des colonnes `String` de premier niveau.
+Contrôle le format de sérialisation des colonnes `String`.
 
 Ce paramètre ne prend effet que lorsque `serialization_info_version` est défini sur &quot;with&#95;types&quot; ou une version ultérieure.
-Lorsqu&#39;il est défini sur `with_size_stream`, les colonnes `String` de premier niveau sont sérialisées avec une
+Lorsqu&#39;il est défini sur `with_size_stream`, les colonnes `String` sont sérialisées avec une
 sous-colonne `.size` distincte qui stocke les longueurs des chaînes, au lieu de les inclure inline. Cela permet d&#39;avoir de véritables
 sous-colonnes `.size` et peut améliorer l&#39;efficacité de la compression.
 
-Les types `String` imbriqués (par exemple, dans `Nullable`, `LowCardinality`, `Array` ou `Map`)
-ne sont pas affectés, sauf lorsqu&#39;ils apparaissent dans un `Tuple`.
+Par défaut, ce paramètre s&#39;applique également aux types `String` contenus dans des types imbriqués, tels que
+`Array`, `Map`, `Nullable`, `Variant` et `JSON`. Définissez
+`propagate_types_serialization_versions_to_nested_types` sur `false` pour en limiter l&#39;application aux
+colonnes de premier niveau et aux éléments de `Tuple`.
 
-Valeurs possibles :
+Un flux `.size` distinct peut occuper plus d&#39;espace disque que les longueurs inline lorsque son codec de compression
+est peu efficace sur la distribution des longueurs de chaînes. Ce phénomène est particulièrement marqué
+pour les valeurs `String` des colonnes `Map` utilisant un codec `ZSTD` de faible niveau. Utilisez `single_stream` si,
+pour vos données, le gain en stockage l&#39;emporte sur les avantages d&#39;une sous-colonne `.size`.
+
+Valeurs possibles :
 
 * `single_stream` — Format de sérialisation standard avec tailles inline.
-* `with_size_stream` — Flux de tailles distinct pour les colonnes `String` de premier niveau.
+* `with_size_stream` — Flux de tailles distinct pour les colonnes `String`.
 
 ## temporary_directories_lifetime {#temporary_directories_lifetime}
 

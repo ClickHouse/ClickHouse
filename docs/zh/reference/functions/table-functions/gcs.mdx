@@ -54,7 +54,7 @@ SETTINGS use_native_gcs = 1;
 
 按位置的 HMAC `access_key_id`/`secret_access_key` 参数仅适用于默认的 S3 兼容路径；如需继续使用这些参数，请勿设置 `use_native_gcs` (默认即未设置) 。
 
-请求速率限制 [`s3_max_get_rps`](/zh/reference/settings/session-settings/s3-max#s3_max_get_rps)、`s3_max_get_burst`、`s3_max_put_rps` 和 `s3_max_put_burst` 对原生客户端的作用方式与 S3 兼容路径完全相同：GET 请求计入 GET 限额，PUT、POST 和 PATCH 请求 (上传、服务端复制) 计入 PUT 限额，DELETE 请求不受限制。已限流的请求会计入 `GCSGetRequestThrottler*` 和 `GCSPutRequestThrottler*` profile events。
+原生后端会以桶的默认存储类别上传对象，因此启用 `use_native_gcs` 时，`storage_class_name` 会被拒绝。
 
 原生 GCS 还可通过 `object_storage_type: gcs` (或 `type: gcs`) 用作 MergeTree 存储磁盘。`use_native_gcs` 控制 `gcs` 表函数和动态 `disk(...)` 定义是否使用原生 GCS，而在服务器配置中定义的磁盘则完全由该配置决定，无需任何会话设置。`GCS` 表引擎始终使用兼容 S3 的后端，因为表元数据必须在 `ATTACH` 和服务器重启前后指向同一个稳定的后端，而目前后端选择尚未持久化到元数据中。出于同样的原因，启用 `use_native_gcs` 时，无法通过 `CREATE TABLE ... AS gcs(...)` 创建表。此类磁盘可通过 `disk` 设置为 [`Iceberg`](/zh/reference/engines/table-engines/integrations/iceberg) 表提供存储。
 

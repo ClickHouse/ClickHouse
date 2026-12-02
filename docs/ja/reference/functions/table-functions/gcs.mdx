@@ -54,7 +54,7 @@ SETTINGS use_native_gcs = 1;
 
 位置指定の HMAC `access_key_id`/`secret_access_key` 引数は、デフォルトの S3 互換パスでのみ有効です。これらを引き続き使用する場合は、`use_native_gcs` を未設定 (デフォルト) のままにしてください。
 
-リクエストレート制限 [`s3_max_get_rps`](/ja/reference/settings/session-settings/s3-max#s3_max_get_rps)、`s3_max_get_burst`、`s3_max_put_rps`、`s3_max_put_burst` は、S3 互換パスとまったく同じようにネイティブクライアントにも適用されます。GET リクエストは GET の上限を、PUT、POST、PATCH リクエスト (アップロード、サーバー側コピー) は PUT の上限を消費し、DELETE リクエストは制限されません。スロットリングされたリクエストは、`GCSGetRequestThrottler*` および `GCSPutRequestThrottler*` プロファイルイベントで計上されます。
+ネイティブバックエンドはオブジェクトを常にバケットのデフォルトのストレージクラスでアップロードするため、`use_native_gcs` が有効な場合に `storage_class_name` を指定するとエラーになります。
 
 ネイティブ GCS は、`object_storage_type: gcs` (または `type: gcs`) を指定することで MergeTree のストレージディスクとしても利用できます。`use_native_gcs` は `gcs` テーブル関数と動的な `disk(...)` 定義に対する有効化を制御しますが、サーバー構成で定義されたディスクはその構成だけで選択されるため、セッション設定は不要です。`GCS` テーブルエンジンは常に S3 互換バックエンドを使用します。テーブルメタデータは `ATTACH` やサーバー再起動の前後で同じバックエンドを記述している必要がありますが、バックエンドの選択はまだメタデータに永続化されていないためです。同じ理由から、`use_native_gcs` が有効な間は `CREATE TABLE ... AS gcs(...)` でテーブルを作成できません。このようなディスクは、`disk` 設定を介して [`Iceberg`](/ja/reference/engines/table-engines/integrations/iceberg) テーブルのストレージとして使用できます。
 

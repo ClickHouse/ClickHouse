@@ -53,7 +53,7 @@ Le nombre total d’octets à lire est estimé à partir des statistiques collec
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "0"},{"label": "Nouveau paramètre"}]}]} />
 
-Permet le basculement automatique vers une exécution avec des répliques parallèles en fonction des statistiques collectées. Nécessite `enable_parallel_replicas = 1`, `parallel_replicas_local_plan = 1` et que `cluster_for_parallel_replicas` soit renseigné. Avec `enable_parallel_replicas = 2`, les répliques parallèles sont forcées et le mode automatique ne s&#39;applique pas.
+Permet le basculement automatique vers une exécution avec des répliques parallèles en fonction des statistiques collectées. Nécessite `enable_parallel_replicas = 1`, `parallel_replicas_local_plan = 1`, `enable_shared_storage_snapshot_in_query = 1` et que `cluster_for_parallel_replicas` soit renseigné. Avec `enable_parallel_replicas = 2`, les répliques parallèles sont forcées et le mode automatique ne s&#39;applique pas.
 0 - désactivé, 1 - activé, 2 - seule la collecte de statistiques est activée (le basculement vers une exécution avec des répliques parallèles est désactivé).
 
 ## automatic_parallel_replicas_remember_boundary {#automatic_parallel_replicas_remember_boundary}

@@ -1369,6 +1369,14 @@ a   Tuple(
 
 Priority da consulta. 1 - a mais alta; quanto maior o valor, menor a priority; 0 - não usar priorities.
 
+## pulsar_max_wait_ms {#pulsar_max_wait_ms}
+
+<SettingsInfoBlock type="Milliseconds" default_value="5000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "5000"},{"label": "Nova configuração para o motor de armazenamento Pulsar: o tempo de espera na leitura do Pulsar antes de tentar novamente."}]}]} />
+
+O tempo de espera na leitura do Pulsar antes de tentar novamente.
+
 ## push_external_roles_in_interserver_queries {#push_external_roles_in_interserver_queries}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

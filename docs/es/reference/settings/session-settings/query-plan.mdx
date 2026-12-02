@@ -208,6 +208,20 @@ Solo afecta al algoritmo de orden de JOIN `dpsub`. Hace que tenga en cuenta el o
 
 Una entrada se considera ordenada por una join key cuando `optimize_read_in_order` puede leerla en el orden de esa clave desde una tabla `MergeTree`, o cuando es el resultado de una unión `full_sorting_merge` sobre esa clave. Cuando se elige ejecutar una unión como `full_sorting_merge`, primero se intenta con este algoritmo y se recurre a la lista `join_algorithm` como alternativa de respaldo. La elección solo se realiza cuando `join_algorithm` tiene su valor predeterminado: cualquier otra lista se trata como una lista de prioridad y se utiliza tal cual. Requiere `enable_join_transitive_predicates`.
 
+## query_plan_join_shard_by_partitions {#query_plan_join_shard_by_partitions}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración"}]}]} />
+
+Ejecuta un JOIN de dos tablas `MergeTree` partición por partición si ambas tablas están particionadas por la misma función de las join keys; por ejemplo, si ambas usan `PARTITION BY toYYYYMM(date)` y se unen con `ON l.date = r.date`. En ese caso, las filas con join keys iguales se encuentran en las particiones con el mismo ID en ambas tablas, por lo que cada grupo de particiones se une con su propia tabla hash pequeña en su propio stream, sin necesidad de repartir las filas según el hash de las claves. Las particiones que no pueden producir filas de resultados no se leen; por ejemplo, en un `INNER JOIN`, las particiones que solo existen en una de las tablas.
+
+Las particiones se dividen en, como máximo, `max_threads` grupos, y cada grupo lo lee y une un único thread. Por lo tanto, la unión utiliza menos threads de lo habitual si las tablas tienen menos particiones que leer que `max_threads`.
+
+Compatible con los algoritmos `hash` y `parallel_hash` y con joins `INNER`, `LEFT`, `RIGHT` y `FULL` con un único disyunto de condiciones de igualdad. Cada elemento de la clave de partición debe ser una función de una sola columna que sea una join key. No se aplica si la clave de partición depende de una columna de coma flotante o de un `DateTime` sin zona horaria explícita, o si aplica una función a una columna `Int8` o `Int16` (la columna podría haber sido un `Enum` cuando se escribieron las partes). Tampoco se aplica a una unión que pueda requerir volcado a disco (consulte `max_bytes_before_external_join` y `max_bytes_ratio_before_external_join`), ni a una tabla con una parte cuya partición no coincida con la que la clave de partición actual asigna a los valores de esa parte, algo que puede ocurrir tras un `ALTER TABLE ... MODIFY COLUMN` de una columna de clave de partición.
+
 ## query_plan_join_shard_by_pk_ranges {#query_plan_join_shard_by_pk_ranges}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -541,6 +555,21 @@ Posibles valores:
 
 * 0 - Deshabilitar
 * 1 - Habilitar
+
+## query_plan_push_down_limit_below_limit_by {#query_plan_push_down_limit_below_limit_by}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración que permite que cada stream ordenado de una consulta `ORDER BY ... LIMIT BY ... LIMIT` deje de leer en cuanto las filas que `LIMIT BY` devuelve de él alcanzan el `LIMIT`."}]}]} />
+
+En las consultas `ORDER BY ... LIMIT BY ... LIMIT` a las que se aplica [query&#95;plan&#95;push&#95;limit&#95;by&#95;into&#95;sort](/es/reference/settings/session-settings/query-plan#query_plan_push_limit_by_into_sort), cada stream ordenado deja de leer en cuanto las filas que `LIMIT BY` devuelve solo de ese stream alcanzan el `LIMIT` más su `OFFSET`, ya que todas las filas posteriores de ese stream quedan ordenadas después de ellas y no pueden llegar al resultado.
+
+Solo tiene efecto si el parámetro de configuración [query&#95;plan&#95;push&#95;limit&#95;by&#95;into&#95;sort](/es/reference/settings/session-settings/query-plan#query_plan_push_limit_by_into_sort) es 1.
+
+Valores posibles:
+
+* 0 - Desactivar
+* 1 - Activar
 
 ## query_plan_push_down_volume_reducing_functions {#query_plan_push_down_volume_reducing_functions}
 

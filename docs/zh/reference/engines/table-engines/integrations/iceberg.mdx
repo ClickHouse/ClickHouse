@@ -15,7 +15,7 @@ doc_type: 'reference'
   Iceberg 表引擎 已可用，但可能存在一些限制。ClickHouse 最初并不是为支持 schema 会被外部更改的表而设计的，这可能会影响 Iceberg 表引擎 的功能。因此，一些适用于常规表的功能可能无法使用，或者无法正常工作，尤其是在使用旧版 analyzer 时。
 </Warning>
 
-该引擎为 Amazon S3、Azure、HDFS 以及本地存储中的 Apache [Iceberg](https://iceberg.apache.org/) 表提供*数据*集成。
+该引擎为 Amazon S3、Azure、Google Cloud Storage、HDFS 以及本地存储中的 Apache [Iceberg](https://iceberg.apache.org/) 表提供*数据*集成。
 
 ## 创建表 {#create-table}
 
@@ -71,7 +71,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## 别名 {#aliases}
 
-`Iceberg` 表引擎会根据 `disk` 设置自动检测存储后端，并相应路由到 `IcebergS3`、`IcebergAzure` 或 `IcebergLocal`。如果未指定 `disk`，则默认使用 `IcebergS3` 实现。
+`Iceberg` 表引擎会根据 `disk` 设置自动检测存储后端，并相应路由到 `IcebergS3`、`IcebergAzure` 或 `IcebergLocal`。此外还支持原生 [Google Cloud Storage](/zh/operations/storing-data#native-gcs-storage) 磁盘，且只能通过这种方式访问：并不存在以后端命名的 `IcebergGCS`，而 `IcebergS3` 使用的是兼容 S3 的 XML API。如果未指定 `disk`，则默认使用 `IcebergS3` 实现。
 
 ## 数据类型 {#data-types}
 

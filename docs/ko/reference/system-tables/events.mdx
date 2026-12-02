@@ -1341,6 +1341,58 @@ Azure 디스크 쓰기 요청 리디렉션 수.
 
 디스크에서 재사용된 연결 수
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+GCS 디스크에 대한 GCS API RewriteObject 호출 횟수입니다.
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+GCS 디스크에 대한 GCS API DeleteObject 호출 횟수입니다.
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+GCS 디스크에 대한 GCS API ReadObject 호출 횟수입니다.
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+GCS 디스크에 대한 GCS API GetObjectMetadata 호출 횟수입니다.
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+스로틀러에 의해 차단된 네이티브 GCS 디스크 GET 요청 수입니다.
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+스로틀러를 거친 네이티브 GCS 디스크 GET 요청 수입니다(차단된 요청과 차단되지 않은 요청 모두 포함).
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+네이티브 GCS 디스크 GET 요청 스로틀링 한도를 준수하기 위해 쿼리가 일시 중지된 총 시간입니다.
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+GCS 디스크에서 발생한 GCS API 단일 요청 업로드(InsertObject) 호출 횟수입니다.
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+GCS 디스크에 대한 GCS API ListObjects 호출 횟수입니다.
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+스로틀러에 의해 차단된 네이티브 GCS 디스크 PUT, POST, PATCH 요청(업로드, 복사) 수입니다.
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+스로틀러를 거친 네이티브 GCS 디스크 PUT, POST 및 PATCH 요청(업로드, 복사) 수입니다. 차단된 요청과 차단되지 않은 요청을 모두 포함합니다.
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+네이티브 GCS 디스크의 PUT, POST, PATCH 요청 스로틀링을 준수하기 위해 쿼리가 일시 중지된 총 시간입니다.
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+GCS 디스크에서 발생한 GCS API 재개 가능 업로드(WriteObject) 호출 횟수입니다.
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 메타데이터 트랜잭션을 커밋한 후, 대기 중인 blob 제거를 기다리는 데 소요된 시간
@@ -2495,7 +2547,7 @@ Fetch 실행기에서 작업이 완료될 때까지 대기한 시간입니다.
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-가드 페이지를 포함하여 파이버 스택에 할당된 바이트 수입니다(가드 페이지는 디버그 및 새니타이저 빌드에서만 사용됩니다).
+가드 페이지를 포함하여 파이버 스택에 할당된 바이트 수입니다.
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2579,7 +2631,7 @@ DOWNLOADING 상태의 파일 세그먼트에 대한 대기가, 다운로더가 �
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-백그라운드 정리 스레드가 purge한 무효화된(지연 제거된) 우선순위 큐 엔트리 수
+백그라운드 유지 관리 작업이 purge한 무효화된(지연 제거된) 우선순위 큐 엔트리 수
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2697,6 +2749,10 @@ moving 상태이어서 eviction이 건너뛴 파일 세그먼트 수
 
 파일 시스템 캐시의 공유 origin 풀 잠금 시간
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+무효화된 우선순위 큐 엔트리가 충분히 누적되었거나 무효화된 엔트리 정리 설정 또는 유휴 상태 클라이언트 eviction 설정이 변경되어, 파일 시스템 캐시의 백그라운드 유지 관리 작업이 예정된 일정보다 앞당겨 시작된 횟수입니다.
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 예약 부족분을 충족하기 위해 오버커밋 제거 루프가 첫 번째 순회 이후 추가로 실행한 외부 반복 횟수
@@ -2772,6 +2828,58 @@ filterPartsByVirtualColumns 함수에 소요된 총 시간입니다.
 ### GatheringColumnMilliseconds {#gatheringcolumnmilliseconds}
 
 수직 병합 중 컬럼 수집에 소요된 총 시간
+
+### GCSCopyObject {#gcscopyobject}
+
+GCS API RewriteObject 호출 횟수입니다.
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+GCS API DeleteObject 호출 횟수입니다.
+
+### GCSGetObject {#gcsgetobject}
+
+GCS API ReadObject 호출 횟수(Native google-cloud-cpp 백엔드).
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+GCS API GetObjectMetadata 호출 횟수입니다.
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+스로틀러에 의해 차단된 Native GCS GET 요청 수입니다.
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+스로틀러를 거친 Native GCS GET 요청 수입니다. 차단된 요청과 차단되지 않은 요청을 모두 포함합니다.
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+Native GCS GET 요청 속도 제한을 준수하기 위해 쿼리가 일시 중지된 총 시간입니다.
+
+### GCSInsertObject {#gcsinsertobject}
+
+크기가 `max_single_part_upload_size` 이하인 객체에 사용되는 GCS API 단일 요청 업로드(InsertObject)의 호출 횟수입니다.
+
+### GCSListObjects {#gcslistobjects}
+
+GCS API ListObjects 호출 횟수입니다.
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+스로틀러에 의해 차단된 Native GCS PUT, POST 및 PATCH 요청(업로드, 복사) 수입니다.
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+스로틀러를 거친 Native GCS PUT, POST 및 PATCH 요청(업로드, 복사)의 수입니다. 차단된 요청과 차단되지 않은 요청을 모두 포함합니다.
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+Native GCS PUT, POST 및 PATCH 요청 속도 제한을 준수하기 위해 쿼리가 일시 중지된 총 시간입니다.
+
+### GCSWriteObject {#gcswriteobject}
+
+GCS API의 재개 가능한 업로드(WriteObject) 호출 횟수입니다.
 
 ### GlobalMemoryLimitExceeded {#globalmemorylimitexceeded}
 
@@ -5385,6 +5493,22 @@ Azure에서 읽는 중 발생한 예외 수
 
 파일 디스크립터에서 읽기(`read`/`pread`)가 실패한 총 횟수입니다.
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+GCS에서 읽은 바이트 수입니다.
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+GCS 객체 읽기 스트림을 여는 데 소요된 시간이며, 연결에 걸린 시간도 포함됩니다.
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+GCS에서 데이터를 읽는 데 소요된 시간입니다.
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+GCS에서 읽는 중 발생한 예외 수입니다.
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 S3에서 읽은 바이트 수입니다.
@@ -7448,6 +7572,18 @@ Azure에 기록된 바이트 수입니다.
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 파일 디스크립터에 대한 쓰기(write/pwrite) 작업이 실패한 횟수입니다.
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+GCS에 기록된 바이트 수입니다.
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+GCS에 쓰기 작업을 수행하는 데 소요된 시간입니다.
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+GCS에 쓰는 동안 발생한 예외 수입니다.
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 

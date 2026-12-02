@@ -614,6 +614,19 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 启用 PRQL——一种可替代 SQL 的查询语言。
 
+## enable_pulsar {#enable_pulsar}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于控制是否启用新的实验性 `Pulsar` 表引擎。"}]}]} />
+
+允许创建使用 `Pulsar` 表引擎的表。可选值：
+
+* 0 — 禁用 `Pulsar` 表引擎。
+* 1 — 启用 `Pulsar` 表引擎。
+
 ## enable_quantized_codec {#enable_quantized_codec}
 
 <ExperimentalBadge />

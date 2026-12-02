@@ -118,7 +118,16 @@ Kafka 表引擎仅将 [librdkafka](https://github.com/confluentinc/librdkafka/bl
 
 使用命名集合时,**`config.xml` 中服务器全局的 `<kafka>` 块不会被合并**。每个集合都必须包含该表所需的全部扩展属性(包括 TLS 文件;若未通过非空的表 `SETTINGS` 设置 `security.protocol`,则还需包含该属性)。
 
-通过 `CREATE NAMED COLLECTION` 创建的命名集合仅接受[允许列表](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp)中的 `librdkafka` 属性,例如 `security.protocol`、`sasl.username` 和 `fetch.min.bytes`。如果表所用的集合包含未列入允许列表的属性,ClickHouse 会返回 `BAD_ARGUMENTS`。如需使用其他受支持的属性(例如 `sasl.kerberos.keytab` 或 `sasl.oauthbearer.token.endpoint.url`),请在服务器配置文件中定义该集合。此限制同样适用于在表创建后通过 `ALTER NAMED COLLECTION` 添加的属性。
+通过 `CREATE NAMED COLLECTION` 创建的命名集合仅接受[允许列表](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp)中的 `librdkafka` 属性。允许列表包含 `librdkafka` 的所有属性,但会占用 ClickHouse 服务器资源的属性除外:
+
+* 文件、库和命令的路径,例如 `ssl.ca.location`、`sasl.kerberos.keytab`、`sasl.oauthbearer.assertion.file` 和 `plugin.library.paths`。
+* `offset.store.method`,它会选择一个本地文件来存储偏移量。
+* `sasl.oauthbearer.metadata.authentication.type`,它会将服务器所在云实例的令牌发送给 broker。
+* `internal.termination.signal` 和 `log.queue`。
+
+如果表所用的集合包含上述任一属性,ClickHouse 会返回 `BAD_ARGUMENTS`。如需使用这些属性,请在服务器配置文件中定义该集合。此限制同样适用于在表创建后通过 `ALTER NAMED COLLECTION` 添加的属性。
+
+在通过 SQL 创建的命名集合中,`sasl.oauthbearer.token.endpoint.url` 的主机与消息代理一样,必须在 [remote&#95;url&#95;allow&#95;hosts](/zh/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) 中获得允许。
 
 在通过 SQL 创建的命名集合中,以下属性应直接传入文件内容而非文件路径:`ssl.key.pem`、`ssl.certificate.pem`、`ssl.ca.pem`、`https.ca.pem` 和 `sasl.oauthbearer.assertion.private.key.pem`。`ssl.ca.location` 和 `https.ca.location` 也可取值 `probe`,因为它并非路径。
 
@@ -173,7 +182,7 @@ SETTINGS
 </clickhouse>
 ```
 
-所有与 TLS 相关的属性，请参阅 [librdkafka 配置参考文档](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md)。如需在不使用命名集合的情况下设置服务器级默认值，请参阅下文的[配置](#configuration)部分。
+所有与 TLS 相关的属性，请参阅 [librdkafka 配置参考文档](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md)。如需在不使用命名集合的情况下设置服务器级默认值，请参阅下文的[配置](#configuration)。
 
 ## OAUTHBEARER/OIDC 身份验证 {#oauthbearer-oidc-authentication}
 

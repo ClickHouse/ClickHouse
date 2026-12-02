@@ -1358,6 +1358,14 @@ a   Tuple(
 
 쿼리 우선순위입니다. 1이 가장 높으며, 값이 클수록 우선순위는 낮아집니다. 0은 우선순위를 사용하지 않음을 의미합니다.
 
+## pulsar_max_wait_ms {#pulsar_max_wait_ms}
+
+<SettingsInfoBlock type="Milliseconds" default_value="5000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "5000"},{"label": "Pulsar 저장 엔진용 새로운 설정: 재시도하기 전에 Pulsar에서 읽기를 대기하는 시간입니다."}]}]} />
+
+재시도하기 전에 Pulsar에서 읽기를 대기하는 시간입니다.
+
 ## push_external_roles_in_interserver_queries {#push_external_roles_in_interserver_queries}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

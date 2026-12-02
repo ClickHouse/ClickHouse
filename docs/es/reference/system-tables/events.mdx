@@ -1342,6 +1342,58 @@ Número de conexiones reiniciadas del disco
 
 Número de conexiones reutilizadas del disco
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+Número de llamadas a RewriteObject de la API de GCS para un disco GCS.
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+Número de llamadas a DeleteObject de la API de GCS para un disco de GCS.
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+Número de llamadas a ReadObject de la API de GCS para un disco de GCS.
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+Número de llamadas a GetObjectMetadata de la API de GCS para un disco de GCS.
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+Número de solicitudes GET nativas al disco GCS bloqueadas por el limitador de tasa.
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+Número de solicitudes GET nativas al disco GCS que pasaron por el limitador de tasa, tanto bloqueadas como no bloqueadas.
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+Tiempo total que una consulta permaneció en suspensión temporal para respetar la limitación de la tasa de solicitudes GET al disco GCS nativo.
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+Número de llamadas a la API de GCS para la carga en una sola solicitud (InsertObject) en un disco GCS.
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+Número de llamadas a ListObjects de la API de GCS para un disco de GCS.
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+Número de solicitudes PUT, POST y PATCH nativas al disco GCS (cargas, copias) bloqueadas por el limitador de tasa.
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+Número de solicitudes PUT, POST y PATCH nativas al disco GCS (cargas, copias) que pasaron por el limitador de tasa, tanto bloqueadas como no bloqueadas.
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+Tiempo total que una consulta permaneció en suspensión temporal para respetar la limitación de la tasa de solicitudes PUT, POST y PATCH del disco GCS nativo.
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+Número de llamadas a la API de GCS para cargas reanudables (WriteObject) en un disco de GCS.
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 Tiempo de espera hasta que se complete la eliminación pendiente del blob tras confirmar la transacción de metadatos
@@ -2496,7 +2548,7 @@ Tiempo dedicado a esperar a que finalice el ejecutor Fetch.
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-Número de bytes asignados a las pilas de fibras, incluidas las páginas de guarda (las páginas de guarda solo se usan en builds de depuración y con sanitizador).
+Número de bytes asignados a las pilas de fibras, incluidas las páginas de guarda.
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2580,7 +2632,7 @@ Número de segmentos de archivo desalojados por el hilo en segundo plano
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-Número de entradas invalidadas de la cola de prioridad (eliminadas de forma diferida) purgadas por el hilo de limpieza en segundo plano
+Número de entradas invalidadas de la cola de prioridad (eliminadas de forma diferida) purgadas por la tarea de mantenimiento en segundo plano
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2698,6 +2750,10 @@ Tiempo de bloqueo de los metadatos de la caché del sistema de archivos
 
 Tiempo de bloqueo del grupo de origen compartido de la caché del sistema de archivos
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+Número de veces que la tarea de mantenimiento en segundo plano de una caché del sistema de archivos se inició antes de lo previsto en su programación, ya sea porque se acumularon suficientes entradas invalidadas de la cola de prioridad o porque se modificó un parámetro de configuración de la limpieza de entradas invalidadas o del desalojo de Clients inactivos
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 Número de iteraciones externas que realizó el bucle de expulsión por overcommit después de su primera pasada para cubrir el déficit de una reserva
@@ -2773,6 +2829,58 @@ Número de columnas recopiladas durante la fase vertical de las fusiones.
 ### GatheringColumnMilliseconds {#gatheringcolumnmilliseconds}
 
 Tiempo total invertido en recopilar columnas para la fusión vertical
+
+### GCSCopyObject {#gcscopyobject}
+
+Número de llamadas a RewriteObject de la API de GCS.
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+Número de llamadas a DeleteObject de la API de GCS.
+
+### GCSGetObject {#gcsgetobject}
+
+Número de llamadas a ReadObject de la API de GCS (backend nativo de google-cloud-cpp).
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+Número de llamadas a la API GetObjectMetadata de GCS.
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+Número de solicitudes GET nativas a GCS bloqueadas por el limitador de tasa.
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+Número de solicitudes GET nativas de GCS que han pasado por el limitador de tasa, tanto bloqueadas como no bloqueadas.
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+Tiempo total que una consulta permaneció en suspensión temporal para cumplir con la limitación de la tasa de solicitudes GET nativa de GCS.
+
+### GCSInsertObject {#gcsinsertobject}
+
+Número de llamadas a la API de GCS para la carga en una única solicitud (InsertObject), que se utilizan para objetos cuyo tamaño no supera `max_single_part_upload_size`.
+
+### GCSListObjects {#gcslistobjects}
+
+Número de llamadas a ListObjects de la API de GCS.
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+Número de solicitudes nativas PUT, POST y PATCH de GCS (cargas, copias) bloqueadas por el limitador de tasa.
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+Número de solicitudes nativas PUT, POST y PATCH de GCS (cargas, copias) que pasaron por el limitador de tasa: bloqueadas y no bloqueadas.
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+Tiempo total que una consulta permaneció en suspensión temporal para cumplir con la limitación de la tasa de solicitudes nativa de GCS para PUT, POST y PATCH.
+
+### GCSWriteObject {#gcswriteobject}
+
+Número de llamadas a la API de GCS para carga reanudable (WriteObject).
 
 ### GlobalMemoryLimitExceeded {#globalmemorylimitexceeded}
 
@@ -5386,6 +5494,22 @@ Número de bytes leídos desde descriptores de archivo. Si el archivo está comp
 
 Número de veces que han fallado las operaciones de lectura (`read`/`pread`) de un descriptor de archivo.
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+Bytes leídos desde GCS.
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+Tiempo dedicado a abrir un flujo de lectura de un objeto de GCS, incluido el tiempo de conexión.
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+Tiempo dedicado a la lectura desde GCS.
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+Número de excepciones durante la lectura de GCS.
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 Bytes leídos de S3.
@@ -7449,6 +7573,18 @@ Número de bytes escritos en los descriptores de archivo. Si el archivo está co
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 Número de veces que ha fallado la escritura (`write`/`pwrite`) en un descriptor de archivo.
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+Bytes escritos en GCS.
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+Tiempo dedicado a la escritura en GCS.
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+Número de excepciones producidas durante la escritura en GCS.
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 

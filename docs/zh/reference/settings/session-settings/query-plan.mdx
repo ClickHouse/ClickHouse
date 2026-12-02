@@ -208,6 +208,20 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 
 如果 `optimize_read_in_order` 能够按某个连接键的顺序从 `MergeTree` 表中读取输入，或者输入是基于该键的 `full_sorting_merge` 连接的结果，则该输入被视为已按该连接键排序。被选定以 `full_sorting_merge` 方式执行的连接会优先尝试该算法，并以 `join_algorithm` 列表作为回退。仅当 `join_algorithm` 为默认值时才会进行此选择；若为其他列表，则视为优先级列表并按原样使用。需要启用 `enable_join_transitive_predicates`。
 
+## query_plan_join_shard_by_partitions {#query_plan_join_shard_by_partitions}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置"}]}]} />
+
+如果两个 `MergeTree` 表均按连接键的同一函数进行分区，则逐个分区地执行这两个表的 JOIN，例如两个表都使用 `PARTITION BY toYYYYMM(date)`，并通过 `ON l.date = r.date` 进行连接。此时，连接键相等的行在两个表中都位于 ID 相同的分区内，因此每组分区都可以在各自的 stream 中使用各自的小型哈希表完成连接，而无需按键的哈希值打散行。无法产生结果行的分区不会被读取，例如对于 `INNER JOIN`，仅存在于其中一个表中的分区会被跳过。
+
+分区最多被拆分为 `max_threads` 个分组，每个分组由一个线程负责读取和连接。因此，如果表中待读取的分区数少于 `max_threads`，连接所用的线程数会比通常情况少。
+
+适用于 `hash` 和 `parallel_hash` 算法，以及仅包含单个由等值条件构成的析取项的 `INNER`、`LEFT`、`RIGHT` 和 `FULL` 连接。分区键的每个元素都必须是单个列的函数，且该列为连接键。以下情况不会应用此优化：分区键依赖于浮点列或未显式指定时区的 `DateTime`，或对 `Int8` 或 `Int16` 列应用了函数 (写入 parts 时该列可能是 `Enum`) ；连接可能落盘 (参见 `max_bytes_before_external_join` 和 `max_bytes_ratio_before_external_join`) ；表中存在某个 part，其所在分区与当前分区键根据该 part 中的值计算出的分区不一致——在对分区键列执行 `ALTER TABLE ... MODIFY COLUMN` 之后可能出现这种情况。
+
 ## query_plan_join_shard_by_pk_ranges {#query_plan_join_shard_by_pk_ranges}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -533,6 +547,21 @@ JOIN 顺序优化器在放弃当前算法并回退到 `query_plan_optimize_join_
 </Note>
 
 可能的值：
+
+* 0 - 禁用
+* 1 - 启用
+
+## query_plan_push_down_limit_below_limit_by {#query_plan_push_down_limit_below_limit_by}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置，使 `ORDER BY ... LIMIT BY ... LIMIT` 查询中的每个已排序stream在 `LIMIT BY` 从中返回的行数达到 `LIMIT` 后即停止读取。"}]}]} />
+
+对于适用 [query&#95;plan&#95;push&#95;limit&#95;by&#95;into&#95;sort](/zh/reference/settings/session-settings/query-plan#query_plan_push_limit_by_into_sort) 的 `ORDER BY ... LIMIT BY ... LIMIT` 查询，当 `LIMIT BY` 仅从某个已排序stream中返回的行数达到 `LIMIT` 与其 `OFFSET` 之和时，该stream即停止读取。这是因为该stream中的后续行在排序上都位于这些行之后，不可能出现在结果中。
+
+仅当设置 [query&#95;plan&#95;push&#95;limit&#95;by&#95;into&#95;sort](/zh/reference/settings/session-settings/query-plan#query_plan_push_limit_by_into_sort) 为 1 时生效。
+
+可选值：
 
 * 0 - 禁用
 * 1 - 启用

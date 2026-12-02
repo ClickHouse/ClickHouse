@@ -1369,6 +1369,14 @@ a   Tuple(
 
 Приоритет запроса. 1 — наивысший приоритет, большее значение — более низкий приоритет; 0 — приоритеты не используются.
 
+## pulsar_max_wait_ms {#pulsar_max_wait_ms}
+
+<SettingsInfoBlock type="Milliseconds" default_value="5000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "5000"},{"label": "Новая настройка для движка хранения Pulsar: время ожидания при чтении из Pulsar перед повторной попыткой."}]}]} />
+
+Время ожидания при чтении из Pulsar перед повторной попыткой.
+
 ## push_external_roles_in_interserver_queries {#push_external_roles_in_interserver_queries}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

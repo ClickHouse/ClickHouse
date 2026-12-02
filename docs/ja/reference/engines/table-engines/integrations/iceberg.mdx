@@ -15,7 +15,7 @@ doc_type: 'reference'
   Iceberg テーブルエンジンも利用できますが、いくつかの制限がある可能性があります。ClickHouse は、外部でスキーマが変更されるテーブルをサポートするようにはもともと設計されていないため、そのことが Iceberg テーブルエンジンの動作に影響する場合があります。その結果、通常のテーブルでは利用できる一部の機能が使えなかったり、正しく動作しなかったりすることがあります。特に、古いアナライザを使用している場合はその傾向が顕著です。
 </Warning>
 
-このエンジンは、Amazon S3、Azure、HDFS、およびローカルに保存された Apache [Iceberg](https://iceberg.apache.org/) テーブルに対する*データ*インテグレーションを提供します。
+このエンジンは、Amazon S3、Azure、Google Cloud ストレージ、HDFS、およびローカルに保存された Apache [Iceberg](https://iceberg.apache.org/) テーブルに対する*データ*インテグレーションを提供します。
 
 ## テーブルの作成 {#create-table}
 
@@ -71,7 +71,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## 別名 {#aliases}
 
-`Iceberg` テーブルエンジンは、`disk` 設定からストレージバックエンドを自動検出し、それに応じて `IcebergS3`、`IcebergAzure`、または `IcebergLocal` を使い分けます。`disk` が指定されていない場合は、デフォルトで `IcebergS3` 実装が使用されます。
+`Iceberg` テーブルエンジンは、`disk` 設定からストレージバックエンドを自動検出し、それに応じて `IcebergS3`、`IcebergAzure`、または `IcebergLocal` を使い分けます。ネイティブの [Google Cloud ストレージ](/ja/operations/storing-data#native-gcs-storage) ディスクもサポートされていますが、接続できるのはこの方法のみです。バックエンド名を冠した `IcebergGCS` は存在せず、`IcebergS3` は代わりに S3 互換の XML API を使用します。`disk` が指定されていない場合は、デフォルトで `IcebergS3` 実装が使用されます。
 
 ## データ型 {#data-types}
 

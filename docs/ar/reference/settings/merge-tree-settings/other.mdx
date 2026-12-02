@@ -649,7 +649,10 @@ below the threshold)`.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "1"},{"label": "تمرير إصدار تسلسل أنواع البيانات إلى الأنواع المتداخلة افتراضيًا"}]}]} />
 
-إذا كانت القيمة true، فستُمرَّر إصدارات التسلسل مثل string&#95;serialization&#95;version إلى داخل الأنواع المتداخلة مثل Array/Map/Nullable/JSON/etc. وإذا كان هذا الخيار معطّلًا، فلن يسري إصدار التسلسل إلا على الأعمدة ذات المستوى الأعلى من هذا النوع وعلى عناصر Tuple el
+يتحكم في ما إذا كانت إصدارات تسلسل البيانات، مثل `string_serialization_version`، تسري على
+الأنواع المتداخلة داخل `Array` و`Map` و`Nullable` و`Variant` و`JSON`.
+
+عند تعطيل هذا الإعداد، لا تسري إصدارات تسلسل البيانات إلا على الأعمدة ذات المستوى الأعلى وعلى عناصر `Tuple`.
 
 ## ratio_of_defaults_for_sparse_serialization {#ratio_of_defaults_for_sparse_serialization}
 
@@ -896,22 +899,29 @@ block إدراج معيّن. وعند قراءة الجزء لاحقًا،
 
 <SettingsInfoBlock type="MergeTreeStringSerializationVersion" default_value="with_size_stream" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "with_size_stream"},{"label": "التبديل إلى التنسيق الأحدث ذي الأحجام المنفصلة"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "single_stream"},{"label": "إعداد جديد"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "with_size_stream"},{"label": "التبديل إلى الصيغة الأحدث ذات الأحجام المنفصلة"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "single_stream"},{"label": "إعداد جديد"}]}]} />
 
-يتحكم هذا الإعداد في تنسيق التسلسل لأعمدة `String` ذات المستوى الأعلى.
+يتحكم هذا الإعداد في صيغة التسلسل لأعمدة `String`.
 
 لا يكون هذا الإعداد فعّالًا إلا عندما تكون قيمة `serialization_info_version` مضبوطة على &quot;with&#95;types&quot; أو أحدث.
-وعند ضبطه على `with_size_stream`، تُسلسَل أعمدة `String` ذات المستوى الأعلى باستخدام
+وعند ضبطه على `with_size_stream`، تُسلسَل أعمدة `String` باستخدام
 عمود فرعي منفصل `.size` لتخزين أطوال السلاسل النصية بدلًا من تضمينها مباشرةً. يتيح ذلك أعمدة فرعية
 حقيقية باسم `.size`، ويمكن أن يحسّن كفاءة الضغط.
 
-لا تتأثر أنواع `String` المتداخلة (مثل داخل `Nullable` أو `LowCardinality` أو `Array` أو `Map`)
-بهذا الإعداد، إلا عندما تظهر داخل `Tuple`.
+افتراضيًا، ينطبق هذا الإعداد أيضًا على أنواع `String` الموجودة داخل الأنواع المتداخلة، مثل
+`Array` و`Map` و`Nullable` و`Variant` و`JSON`. اضبط
+`propagate_types_serialization_versions_to_nested_types` على `false` لقصره على
+الأعمدة ذات المستوى الأعلى وعناصر `Tuple`.
+
+قد يستهلك الدفق المنفصل `.size` مساحة قرص أكبر مما تستهلكه الأطوال المضمّنة عندما يكون مرمِّز الضغط
+الخاص به غير فعّال مع توزيع أطوال السلاسل النصية. ويظهر ذلك بوضوح خاص
+في قيم `String` ضمن أعمدة `Map` التي تستخدم مرمِّز `ZSTD` بمستوى ضغط منخفض. استخدم `single_stream` إذا
+كان انخفاض استهلاك التخزين لبياناتك أهم من فوائد العمود الفرعي `.size`.
 
 القيم الممكنة:
 
-* `single_stream` — استخدم تنسيق التسلسل القياسي مع أحجام مضمنة.
-* `with_size_stream` — استخدم تدفّق أحجام منفصلًا لأعمدة `String` ذات المستوى الأعلى.
+* `single_stream` — استخدم صيغة التسلسل القياسية مع أحجام مضمنة.
+* `with_size_stream` — استخدم تدفّق أحجام منفصلًا لأعمدة `String`.
 
 ## temporary_directories_lifetime {#temporary_directories_lifetime}
 

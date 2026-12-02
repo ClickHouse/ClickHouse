@@ -1349,6 +1349,14 @@ a   Tuple(
 
 クエリの優先度。1 が最も高く、値が大きいほど優先度は低くなります。0 は優先度を使用しません。
 
+## pulsar_max_wait_ms {#pulsar_max_wait_ms}
+
+<SettingsInfoBlock type="Milliseconds" default_value="5000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "5000"},{"label": "Pulsar ストレージエンジン向けの新しい設定: Pulsar からの読み取りを再試行するまでの待機時間。"}]}]} />
+
+Pulsar からの読み取りを再試行するまでの待機時間です。
+
 ## push_external_roles_in_interserver_queries {#push_external_roles_in_interserver_queries}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

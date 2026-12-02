@@ -118,7 +118,16 @@ Kafka テーブルエンジンは、[librdkafka](https://github.com/confluentinc
 
 名前付きコレクションを使用する場合、**`config.xml` 内のサーバー全体の `<kafka>` ブロックはマージされません**。各コレクションには、テーブルに必要な拡張プロパティ (TLS ファイルのほか、空でないテーブルの `SETTINGS` で設定していない場合は `security.protocol` も含む) をすべて含める必要があります。
 
-`CREATE NAMED COLLECTION` で作成した名前付きコレクションでは、`security.protocol`、`sasl.username`、`fetch.min.bytes` など、[許可リスト](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp)に含まれる `librdkafka` プロパティのみを指定できます。許可リストにないプロパティを含むコレクションをテーブルで使用すると、ClickHouse は `BAD_ARGUMENTS` を返します。`sasl.kerberos.keytab` や `sasl.oauthbearer.token.endpoint.url` など、サポートされているその他のプロパティを使用するには、サーバー設定ファイルでコレクションを定義してください。この制限は、テーブル作成後に `ALTER NAMED COLLECTION` で追加したプロパティにも適用されます。
+`CREATE NAMED COLLECTION` で作成した名前付きコレクションでは、[許可リスト](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp)に含まれる `librdkafka` プロパティのみを指定できます。許可リストには、ClickHouseサーバーのリソースを使用する次のプロパティを除き、`librdkafka` のすべてのプロパティが含まれています:
+
+* ファイル、ライブラリ、コマンドのパス。例: `ssl.ca.location`、`sasl.kerberos.keytab`、`sasl.oauthbearer.assertion.file`、`plugin.library.paths`。
+* オフセットを保存するローカルファイルを選択する `offset.store.method`。
+* サーバーのクラウドインスタンスのトークンをブローカーに送信する `sasl.oauthbearer.metadata.authentication.type`。
+* `internal.termination.signal` および `log.queue`。
+
+これらのプロパティのいずれかを含むコレクションをテーブルで使用すると、ClickHouse は `BAD_ARGUMENTS` を返します。これらを使用するには、サーバー設定ファイルでコレクションを定義してください。この制限は、テーブル作成後に `ALTER NAMED COLLECTION` で追加したプロパティにも適用されます。
+
+SQL で作成した名前付きコレクションの `sasl.oauthbearer.token.endpoint.url` のホストは、ブローカーと同様に [remote&#95;url&#95;allow&#95;hosts](/ja/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) で許可されている必要があります。
 
 SQL で作成した名前付きコレクションでは、`ssl.key.pem`、`ssl.certificate.pem`、`ssl.ca.pem`、`https.ca.pem`、`sasl.oauthbearer.assertion.private.key.pem` に、ファイルのパスではなくファイルの内容を指定してください。なお、`ssl.ca.location` および `https.ca.location` の値 `probe` はパスではないため、指定可能です。
 
@@ -173,7 +182,7 @@ SETTINGS
 </clickhouse>
 ```
 
-TLS 関連のプロパティの一覧については、[librdkafka 設定リファレンス](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md)を参照してください。名前付きコレクションを使わずにサーバー全体のデフォルトを設定する方法については、後述の[設定](#configuration)を参照してください。
+TLS 関連のすべてのプロパティについては、[librdkafka 設定リファレンス](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md)を参照してください。名前付きコレクションを使用しない場合のサーバー全体のデフォルト設定については、後述の[設定](#configuration)を参照してください。
 
 ## OAUTHBEARER/OIDC 認証 {#oauthbearer-oidc-authentication}
 

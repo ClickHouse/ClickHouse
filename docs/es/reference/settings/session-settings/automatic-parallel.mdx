@@ -55,7 +55,7 @@ El número total de bytes que deben leerse se calcula a partir de las estadísti
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "0"},{"label": "Nueva configuración"}]}]} />
 
-Habilita el cambio automático a la ejecución con réplicas paralelas en función de las estadísticas recopiladas. Requiere `enable_parallel_replicas = 1`, `parallel_replicas_local_plan = 1` y que se proporcione `cluster_for_parallel_replicas`. Con `enable_parallel_replicas = 2`, se fuerza el uso de réplicas paralelas y no se aplica el modo automático.
+Habilita el cambio automático a la ejecución con réplicas paralelas en función de las estadísticas recopiladas. Requiere `enable_parallel_replicas = 1`, `parallel_replicas_local_plan = 1`, `enable_shared_storage_snapshot_in_query = 1` y que se proporcione `cluster_for_parallel_replicas`. Con `enable_parallel_replicas = 2`, se fuerza el uso de réplicas paralelas y no se aplica el modo automático.
 0 - deshabilitado, 1 - habilitado, 2 - solo está habilitada la recopilación de estadísticas (el cambio a la ejecución con réplicas paralelas está deshabilitado).
 
 ## automatic_parallel_replicas_remember_boundary {#automatic_parallel_replicas_remember_boundary}

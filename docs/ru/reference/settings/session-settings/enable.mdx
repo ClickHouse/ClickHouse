@@ -625,6 +625,19 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 Включает PRQL — альтернативу SQL.
 
+## enable_pulsar {#enable_pulsar}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка, управляющая доступностью нового экспериментального движка таблицы `Pulsar`."}]}]} />
+
+Разрешает создавать таблицы с движком таблицы `Pulsar`. Возможные значения:
+
+* 0 — движок таблицы `Pulsar` отключен.
+* 1 — движок таблицы `Pulsar` включен.
+
 ## enable_quantized_codec {#enable_quantized_codec}
 
 <ExperimentalBadge />

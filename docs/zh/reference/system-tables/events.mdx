@@ -1341,6 +1341,58 @@ Azure 磁盘写入请求被限流的数量。
 
 磁盘复用连接数
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+针对 GCS 磁盘调用 GCS API RewriteObject 的次数。
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+针对 GCS 磁盘调用 GCS API DeleteObject 的次数。
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+GCS 磁盘发起的 GCS API ReadObject 调用次数。
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+针对 GCS 磁盘调用 GCS API GetObjectMetadata 的次数。
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+被限流器阻塞的原生 GCS 磁盘 GET 请求数。
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+经过限流器的原生 GCS 磁盘 GET 请求数量，包括被阻塞和未被阻塞的请求。
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+查询为满足原生 GCS 磁盘 GET 请求限流要求而休眠的总时长。
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+GCS 磁盘调用 GCS API 单次请求上传 (InsertObject) 的次数。
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+GCS 磁盘上 GCS API ListObjects 的调用次数。
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+被限流器阻止的原生 GCS 磁盘 PUT、POST 和 PATCH 请求 (上传、复制) 数量。
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+经过限流器的原生 GCS 磁盘 PUT、POST 和 PATCH 请求 (上传、复制) 数量，包括被阻塞和未被阻塞的请求。
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+查询为满足原生 GCS 磁盘 PUT、POST 和 PATCH 请求限流而处于休眠状态的总时间。
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+GCS 磁盘发起的 GCS API 可续传上传 (WriteObject) 调用次数。
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 提交元数据事务后，等待待删除 blob 被移除所花费的时间
@@ -2495,7 +2547,7 @@ Fetch executor 任务执行 executeStep() 所花费的时间。
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-为纤程栈分配的字节数，包括保护页 (保护页仅在 debug 和 sanitizer 构建中使用) 。
+为纤程栈分配的字节数，包括保护页。
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2579,7 +2631,7 @@ File 段 write() 耗时
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-被后台清理线程清理的已失效 (延迟移除的) 优先队列条目数量
+后台维护任务已清除的已失效 (延迟移除的) 优先队列条目数量
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2697,6 +2749,10 @@ FileCache::assertCacheCorrectness 耗费的时间
 
 对文件系统缓存共享 origin pool 加锁的耗时
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+文件系统缓存的后台维护任务早于调度计划启动的次数，触发原因是已累积足够多的已失效优先队列条目，或者已失效条目清理或空闲客户端淘汰的相关设置发生了更改
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 为弥补预留量缺口，overcommit 淘汰循环在首次遍历后额外执行的外层迭代次数
@@ -2772,6 +2828,58 @@ SQL 常规函数调用次数 (SQL 函数按块调用，因此该数值表示块�
 ### GatheringColumnMilliseconds {#gatheringcolumnmilliseconds}
 
 垂直合并期间收集各列所耗费的总时间
+
+### GCSCopyObject {#gcscopyobject}
+
+GCS API RewriteObject 的调用次数。
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+GCS API DeleteObject 的调用次数。
+
+### GCSGetObject {#gcsgetobject}
+
+GCS API ReadObject 调用次数 (原生 google-cloud-cpp 后端) 。
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+GCS API GetObjectMetadata 的调用次数。
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+被限流器阻塞的原生 GCS GET 请求数。
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+经过限流器的原生 GCS GET 请求数量，包括被阻塞的和未被阻塞的。
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+查询为遵守原生 GCS GET 请求限流而休眠的总时长。
+
+### GCSInsertObject {#gcsinsertobject}
+
+GCS API 单次请求上传 (InsertObject) 的调用次数，适用于大小不超过 `max_single_part_upload_size` 的对象。
+
+### GCSListObjects {#gcslistobjects}
+
+GCS API ListObjects 调用次数。
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+被限流器阻塞的原生 GCS PUT、POST 和 PATCH 请求 (上传、复制) 数量。
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+经过限流器的原生 GCS PUT、POST 和 PATCH 请求 (上传、复制) 数量，包括被阻塞和未被阻塞的请求。
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+查询为遵守原生 GCS PUT、POST 和 PATCH 请求限流而休眠的总时长。
+
+### GCSWriteObject {#gcswriteobject}
+
+GCS API 可恢复上传 (WriteObject) 的调用次数。
 
 ### GlobalMemoryLimitExceeded {#globalmemorylimitexceeded}
 
@@ -5385,6 +5493,22 @@ QueryProfiler 的运行次数。
 
 从文件描述符读取 (read/pread) 失败的次数总计。
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+从 GCS 读取的字节数。
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+打开 GCS 对象读取流所耗费的时间，其中包括建立连接的时间。
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+从 GCS 读取数据所花费的时间。
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+从 GCS 读取时发生的异常次数。
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 从 S3 读取的字节数。
@@ -7448,6 +7572,18 @@ Vortex 扫描产出的拆分数量
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 对文件描述符执行写入 (write/pwrite) 操作失败的次数。
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+写入 GCS 的字节数。
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+写入 GCS 所花费的时间。
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+写入 GCS 时发生的异常次数。
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 

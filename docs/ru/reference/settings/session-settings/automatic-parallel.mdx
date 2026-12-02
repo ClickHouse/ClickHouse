@@ -53,8 +53,8 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "0"},{"label": "Новая настройка"}]}]} />
 
-Включает автоматическое переключение на выполнение запроса с параллельными репликами на основе собранной статистики. Требует `enable_parallel_replicas = 1`, `parallel_replicas_local_plan = 1` и указания `cluster_for_parallel_replicas`. При `enable_parallel_replicas = 2` параллельные реплики используются принудительно, а автоматический режим не применяется.
-0 — выключено, 1 — включено, 2 — включен только сбор статистики (переключение на выполнение с параллельными репликами отключено).
+Включает автоматическое переключение на выполнение запроса с параллельными репликами на основе собранной статистики. Требует `enable_parallel_replicas = 1`, `parallel_replicas_local_plan = 1`, `enable_shared_storage_snapshot_in_query = 1` и указания `cluster_for_parallel_replicas`. При `enable_parallel_replicas = 2` параллельные реплики используются принудительно, а автоматический режим не применяется.
+0 — отключено, 1 — включено, 2 — включен только сбор статистики (переключение на выполнение с параллельными репликами отключено).
 
 ## automatic_parallel_replicas_remember_boundary {#automatic_parallel_replicas_remember_boundary}
 

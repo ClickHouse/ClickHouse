@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // Mintlify's production renderer evaluates the exported component without
-  // preserving module-scope bindings. Lazy state keeps the generated data in
-  // that evaluation scope while constructing it only once per mount.
+  // Mintlify の本番レンダラーは、モジュールスコープのバインディングを保持せずに
+  // エクスポートされたコンポーネントを評価します。遅延 state により、生成データを
+  // その評価スコープ内に保持しつつ、マウントごとに一度だけ構築します。
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -773,7 +773,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "enable_*",
-      count: 79,
+      count: 80,
       settings: [
         { name: "enable_adaptive_aggregator", path: "/enable#enable_adaptive_aggregator", default: "1" },
         { name: "enable_add_distinct_to_in_subqueries", path: "/enable#enable_add_distinct_to_in_subqueries", default: "0" },
@@ -823,6 +823,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_polyglot_dialect", path: "/enable#enable_polyglot_dialect", default: "0" },
         { name: "enable_producing_buckets_out_of_order_in_aggregation", path: "/enable#enable_producing_buckets_out_of_order_in_aggregation", default: "1" },
         { name: "enable_prql_dialect", path: "/enable#enable_prql_dialect", default: "0" },
+        { name: "enable_pulsar", path: "/enable#enable_pulsar", default: "0" },
         { name: "enable_quantized_codec", path: "/enable#enable_quantized_codec", default: "0" },
         { name: "enable_reads_from_columns_cache", path: "/enable#enable_reads_from_columns_cache", default: "1" },
         { name: "enable_reads_from_query_cache", path: "/enable#enable_reads_from_query_cache", default: "1" },
@@ -1108,7 +1109,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "http_*",
-      count: 14,
+      count: 15,
       settings: [
         { name: "http_allow_database_as_path", path: "/http#http_allow_database_as_path", default: "1" },
         { name: "http_allow_filters_as_path", path: "/http#http_allow_filters_as_path", default: "1" },
@@ -1117,6 +1118,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "http_connection_timeout", path: "/http#http_connection_timeout", default: "1" },
         { name: "http_make_head_request", path: "/http#http_make_head_request", default: "1" },
         { name: "http_native_compression_disable_checksumming_on_decompress", path: "/http#http_native_compression_disable_checksumming_on_decompress", default: "0" },
+        { name: "http_put_create_table_with_inferred_schema_if_not_exists", path: "/http#http_put_create_table_with_inferred_schema_if_not_exists", default: "0" },
         { name: "http_receive_timeout", path: "/http#http_receive_timeout", default: "30" },
         { name: "http_send_timeout", path: "/http#http_send_timeout", default: "30" },
         { name: "http_skip_not_found_url_for_globs", path: "/http#http_skip_not_found_url_for_globs", default: "1" },
@@ -2432,7 +2434,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "query_plan_*",
-      count: 61,
+      count: 63,
       settings: [
         { name: "query_plan_aggregation_bucket_top_k", path: "/query-plan#query_plan_aggregation_bucket_top_k", default: "1" },
         { name: "query_plan_aggregation_having_prefilter", path: "/query-plan#query_plan_aggregation_having_prefilter", default: "1" },
@@ -2450,6 +2452,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "query_plan_fuse_filter_into_array_join", path: "/query-plan#query_plan_fuse_filter_into_array_join", default: "1" },
         { name: "query_plan_join_multiway_merge", path: "/query-plan#query_plan_join_multiway_merge", default: "0" },
         { name: "query_plan_join_order_use_interesting_orders", path: "/query-plan#query_plan_join_order_use_interesting_orders", default: "1" },
+        { name: "query_plan_join_shard_by_partitions", path: "/query-plan#query_plan_join_shard_by_partitions", default: "0" },
         { name: "query_plan_join_shard_by_pk_ranges", path: "/query-plan#query_plan_join_shard_by_pk_ranges", default: "1" },
         { name: "query_plan_join_swap_table", path: "/query-plan#query_plan_join_swap_table", default: "auto" },
         { name: "query_plan_lazy_materialization_for_join", path: "/query-plan#query_plan_lazy_materialization_for_join", default: "1" },
@@ -2479,6 +2482,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "query_plan_optimize_lazy_materialization_for_object_storage", path: "/query-plan#query_plan_optimize_lazy_materialization_for_object_storage", default: "1" },
         { name: "query_plan_propagate_predicate_across_join", path: "/query-plan#query_plan_propagate_predicate_across_join", default: "1" },
         { name: "query_plan_push_down_limit", path: "/query-plan#query_plan_push_down_limit", default: "1" },
+        { name: "query_plan_push_down_limit_below_limit_by", path: "/query-plan#query_plan_push_down_limit_below_limit_by", default: "1" },
         { name: "query_plan_push_down_volume_reducing_functions", path: "/query-plan#query_plan_push_down_volume_reducing_functions", default: "1" },
         { name: "query_plan_push_limit_by_into_sort", path: "/query-plan#query_plan_push_limit_by_into_sort", default: "1" },
         { name: "query_plan_read_in_order_through_join", path: "/query-plan#query_plan_read_in_order_through_join", default: "1" },
@@ -2641,7 +2645,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "s3_create_new_file_on_insert", path: "/s3#s3_create_new_file_on_insert", default: "0" },
         { name: "s3_ignore_file_doesnt_exist", path: "/s3#s3_ignore_file_doesnt_exist", default: "0" },
         { name: "s3_list_object_keys_size", path: "/s3#s3_list_object_keys_size", default: "1000" },
-        { name: "s3_list_object_parallelism", path: "/s3#s3_list_object_parallelism", default: "1" },
+        { name: "s3_list_object_parallelism", path: "/s3#s3_list_object_parallelism", default: "16" },
         { name: "s3_min_upload_part_size", path: "/s3#s3_min_upload_part_size", default: "16777216" },
         { name: "s3_path_filter_limit", path: "/s3#s3_path_filter_limit", default: "1000" },
         { name: "s3_request_payer", path: "/s3#s3_request_payer", default: "none" },
@@ -2965,7 +2969,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "use_*",
-      count: 28,
+      count: 29,
       settings: [
         { name: "use_aggregation_memory_tracker", path: "/use#use_aggregation_memory_tracker", default: "1" },
         { name: "use_async_executor_for_materialized_views", path: "/use#use_async_executor_for_materialized_views", default: "0" },
@@ -2986,6 +2990,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "use_legacy_to_time", path: "/use#use_legacy_to_time", default: "0" },
         { name: "use_lightweight_primary_key_index_analysis", path: "/use#use_lightweight_primary_key_index_analysis", default: "1" },
         { name: "use_lz4_library_decompression", path: "/use#use_lz4_library_decompression", default: "0" },
+        { name: "use_native_gcs", path: "/use#use_native_gcs", default: "0" },
         { name: "use_parquet_metadata_cache", path: "/use#use_parquet_metadata_cache", default: "1" },
         { name: "use_primary_key", path: "/use#use_primary_key", default: "1" },
         { name: "use_reader_executor", path: "/use#use_reader_executor", default: "0" },
@@ -3129,10 +3134,11 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "vector_search_*",
-      count: 4,
+      count: 5,
       settings: [
         { name: "vector_search_filter_strategy", path: "/vector-search#vector_search_filter_strategy", default: "auto" },
         { name: "vector_search_index_fetch_multiplier", path: "/vector-search#vector_search_index_fetch_multiplier", default: "1" },
+        { name: "vector_search_quantized_codes_with_rescoring", path: "/vector-search#vector_search_quantized_codes_with_rescoring", default: "1" },
         { name: "vector_search_use_quantized_codes", path: "/vector-search#vector_search_use_quantized_codes", default: "0" },
         { name: "vector_search_with_rescoring", path: "/vector-search#vector_search_with_rescoring", default: "0" }
       ],
@@ -3179,7 +3185,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "その他",
-      count: 166,
+      count: 167,
       settings: [
         { name: "adaptive_aggregator_combine_arg_min_max", path: "/other#adaptive_aggregator_combine_arg_min_max", default: "1" },
         { name: "adaptive_aggregator_disable_thaw", path: "/other#adaptive_aggregator_disable_thaw", default: "0" },
@@ -3288,6 +3294,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "prefetch_buffer_size", path: "/other#prefetch_buffer_size", default: "1048576" },
         { name: "print_pretty_type_names", path: "/other#print_pretty_type_names", default: "1" },
         { name: "priority", path: "/other#priority", default: "0" },
+        { name: "pulsar_max_wait_ms", path: "/other#pulsar_max_wait_ms", default: "5000" },
         { name: "push_external_roles_in_interserver_queries", path: "/other#push_external_roles_in_interserver_queries", default: "1" },
         { name: "qbit_one_bit_symmetric_distance", path: "/other#qbit_one_bit_symmetric_distance", default: "0" },
         { name: "query_condition_cache_time_condition_grid_factor", path: "/other#query_condition_cache_time_condition_grid_factor", default: "1" },
@@ -3558,7 +3565,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
                 </span>
                 {item.value.default !== undefined && (
                   <span title="デフォルト値" className="whitespace-nowrap text-gray-500 dark:text-gray-400">
-                    (デフォルト: {item.value.default})
+                    （デフォルト: {item.value.default}）
                   </span>
                 )}
               </div>
@@ -3597,7 +3604,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       {isSearching && (
         <div className="mt-2 text-right text-xs text-gray-500 dark:text-gray-400">
           <span>
-            {matchingCount} {matchingCount === 1 ? "件" : "件"}の設定が一致
+            一致する{matchingCount === 1 ? "設定" : "設定"}: {matchingCount}件
           </span>
         </div>
       )}
@@ -3606,7 +3613,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
           <div className="min-w-max font-semibold">/session-settings</div>
           <button
             type="button"
-            aria-label={allGroupsExpanded ? "すべて折りたたむ" : "すべて展開"}
+            aria-label={allGroupsExpanded ? "すべて折りたたむ" : "すべて展開する"}
             aria-pressed={allGroupsExpanded}
             disabled={isSearching}
             onClick={toggleAllGroups}
@@ -3615,13 +3622,13 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3 w-3">
               {allGroupsExpanded ? <path d="m6 9 6 6 6-6" /> : <path d="m9 18 6-6-6-6" />}
             </svg>
-            <span>{allGroupsExpanded ? "すべて折りたたむ" : "すべて展開"}</span>
+            <span>{allGroupsExpanded ? "すべて折りたたむ" : "すべて展開する"}</span>
           </button>
         </div>
         {filteredEntries.length > 0 ? (
           filteredEntries.map((entry, index) => renderGroup(entry, [], index === filteredEntries.length - 1))
         ) : (
-          <div className="py-2 text-gray-500 dark:text-gray-400">一致する設定がありません</div>
+          <div className="py-2 text-gray-500 dark:text-gray-400">一致する設定はありません</div>
         )}
       </div>
     </div>

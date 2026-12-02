@@ -1341,6 +1341,58 @@ disk への接続の作成に費やされた合計時間
 
 ディスクで再利用された接続数
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+GCS ディスクに対する GCS API RewriteObject の呼び出し回数。
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+GCS ディスクに対する GCS API の DeleteObject 呼び出し回数。
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+GCS ディスクに対する GCS API ReadObject 呼び出しの回数。
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+GCS ディスクに対する GCS API の GetObjectMetadata 呼び出し回数。
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+スロットラーによってブロックされた、ネイティブ GCS ディスクへの GET リクエスト数。
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+スロットラーを通過したネイティブ GCS ディスクの GET リクエスト数 (ブロックされたものとされなかったものの両方を含む) 。
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+ネイティブ GCS ディスクの GET リクエストのスロットリングに従うため、クエリがスリープしていた合計時間。
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+GCS ディスクで実行された、GCS API の単一リクエストによるアップロード (InsertObject) の呼び出し回数。
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+GCS ディスクに対する GCS API の ListObjects 呼び出し回数。
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+スロットラーによってブロックされた、ネイティブ GCS ディスクへの PUT、POST、PATCH リクエスト (アップロード、コピー) の数。
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+スロットラーを通過したネイティブ GCS ディスクの PUT、POST、PATCH リクエスト (アップロード、コピー) の数。ブロックされたものとブロックされなかったものの両方を含みます。
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+ネイティブ GCS ディスクの PUT、POST、PATCH リクエストのスロットリングに準拠するため、クエリがスリープしていた合計時間。
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+GCS ディスクに対する GCS API の再開可能なアップロード (WriteObject) の呼び出し回数。
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 メタデータトランザクションのコミット後、保留中のブロブ削除の完了を待機した時間
@@ -2495,7 +2547,7 @@ Fetch executor で完了を待機するのに費やした時間。
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-ガードページを含む、ファイバースタックに割り当てられているバイト数 (ガードページは debug および sanitizer ビルドでのみ使用されます) 。
+ガードページを含む、ファイバースタックに割り当てられているバイト数。
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2579,7 +2631,7 @@ DOWNLOADING 状態のファイルセグメントの待機が、待機中のオ�
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-バックグラウンドクリーンアップスレッドがパージした、無効化済み (遅延削除された) 優先度キューのエントリ数
+バックグラウンドメンテナンスタスクが完全に削除した、無効化済み (遅延削除された) 優先度付きキューのエントリ数
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2697,6 +2749,10 @@ cacheキーのロック時間
 
 ファイルシステムキャッシュの共有始点プールをロックしていた時間
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+無効化済みの優先度付きキューのエントリが十分に蓄積されたため、または無効化済みエントリのクリーンアップやアイドル状態のClientのエビクションに関する設定が変更されたために、ファイルシステムキャッシュのバックグラウンドメンテナンスタスクがスケジュールより前倒しで開始された回数
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 予約の不足分を補うために、overcommit のエビクション ループが最初のパスを超えて実行した外側反復の回数
@@ -2772,6 +2828,58 @@ SQL の通常の関数呼び出し回数 (SQL 関数はブロック単位で呼�
 ### GatheringColumnMilliseconds {#gatheringcolumnmilliseconds}
 
 vertical merge のためのカラム収集に費やされた合計時間
+
+### GCSCopyObject {#gcscopyobject}
+
+GCS API の RewriteObject 呼び出しの回数。
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+GCS API の DeleteObject 呼び出し回数。
+
+### GCSGetObject {#gcsgetobject}
+
+GCS API の ReadObject 呼び出し回数 (ネイティブ google-cloud-cpp バックエンド) 。
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+GCS API の GetObjectMetadata の呼び出し回数。
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+スロットラーによってブロックされたネイティブ GCS GET リクエストの数。
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+スロットラーを通過したネイティブ GCS GET リクエストの数 (ブロックされたものとされなかったものの両方を含む) 。
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+ネイティブ GCS GET リクエストのスロットリングに準拠するため、クエリがスリープしていた合計時間。
+
+### GCSInsertObject {#gcsinsertobject}
+
+サイズが `max_single_part_upload_size` 以下のオブジェクトに使用される、GCS API の単一リクエストによるアップロード (InsertObject) の呼び出し回数。
+
+### GCSListObjects {#gcslistobjects}
+
+GCS API の ListObjects 呼び出し回数。
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+スロットラーによってブロックされた、GCS へのネイティブな PUT、POST、PATCH リクエスト (アップロード、コピー) の数。
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+スロットラーを通過したネイティブ GCS の PUT、POST、PATCH リクエスト (アップロード、コピー) の数 (ブロックされたものとされなかったものの両方を含む) 。
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+ネイティブ GCS の PUT、POST、PATCH リクエストのスロットリングに従うため、クエリがスリープしていた合計時間。
+
+### GCSWriteObject {#gcswriteobject}
+
+GCS API の再開可能なアップロード (WriteObject) の呼び出し回数。
 
 ### GlobalMemoryLimitExceeded {#globalmemorylimitexceeded}
 
@@ -5385,6 +5493,22 @@ Azure からの読み取り時に発生した例外数
 
 ファイルディスクリプタからの読み取り (read/pread) に失敗した回数。
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+GCS から読み取ったバイト数。
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+GCS オブジェクトの読み取りストリームを開くのに要した時間 (接続処理を含む)。
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+GCS からの読み取りに要した時間。
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+GCS からの読み取り中に発生した例外の数。
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 S3 から読み取ったバイト数。
@@ -7448,6 +7572,18 @@ Azure に書き込まれたバイト数。
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 ファイルディスクリプタへの書き込み (write/pwrite) の失敗回数。
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+GCS に書き込まれたバイト数。
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+GCS への書き込みに要した時間。
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+GCS への書き込み中に発生した例外の数。
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 

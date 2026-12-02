@@ -617,6 +617,19 @@ polyglot SQL トランスパイラーを有効にします。30 種類以上の�
 
 SQL の代替となるクエリ言語 PRQL を有効化します。
 
+## enable_pulsar {#enable_pulsar}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい実験的な `Pulsar` テーブルエンジンの利用可否を制御する新しい設定。"}]}]} />
+
+`Pulsar` テーブルエンジンを使用したテーブルの作成を許可します。設定可能な値:
+
+* 0 — `Pulsar` テーブルエンジンを無効にします。
+* 1 — `Pulsar` テーブルエンジンを有効にします。
+
 ## enable_quantized_codec {#enable_quantized_codec}
 
 <ExperimentalBadge />

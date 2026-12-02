@@ -77,15 +77,21 @@ Número máximo de arquivos que podem ser retornados em lote pela requisição L
 
 ## s3_list_object_parallelism {#s3_list_object_parallelism}
 
-<SettingsInfoBlock type="UInt64" default_value="1" />
+<SettingsInfoBlock type="UInt64" default_value="16" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para listar caminhos com globs em armazenamento de objetos compatível com S3 (as funções de tabela `s3` e `s3Cluster`, o motor de tabela `S3` e seus aliases `gcs`, `cosn` e `oss`) com várias requisições `ListObjects` concorrentes, percorrendo em paralelo a árvore de prefixos comuns."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16"},{"label": "Nova configuração para listar caminhos com globs em armazenamento de objetos compatível com S3 (as funções de tabela `s3` e `s3Cluster`, o motor de tabela `S3` e seus aliases `gcs`, `cosn`, `oss`) com várias requisições `ListObjects` concorrentes, percorrendo a árvore de prefixos comuns em paralelo. previous_value=1, de modo que `compatibility` com versões anteriores à 26.12 restaura o comportamento anterior (listagem serial)."}]}]} />
 
-Número de requisições `ListObjects` concorrentes usadas para listar arquivos quando o caminho contém globs, em leituras de armazenamento de objetos compatível com S3: a função de tabela `s3`, o motor de tabela `S3`, a função de tabela `s3Cluster` e seus aliases `gcs`, `cosn` e `oss`.
+Número de requisições `ListObjects` concorrentes usadas para listar arquivos quando o caminho contém globs, em leituras de armazenamento de objetos compatível com S3: a função de tabela `s3`, o motor de tabela `S3`, a função de tabela `s3Cluster` e seus aliases `gcs`, `cosn`, `oss`.
 
-Quando maior que `1`, os arquivos correspondentes são listados percorrendo a árvore de &quot;diretórios&quot; (os prefixos comuns formados pelo delimitador `/`) com essa quantidade de threads em paralelo, em vez de paginar todo o prefixo em um único stream serial. Isso pode acelerar drasticamente consultas em buckets com milhões de objetos, especialmente em layouts particionados hierarquicamente (por exemplo, `year=*/month=*/`), nos quais subárvores inteiras sem correspondência são descartadas durante a varredura.
+Quando o valor é maior que `1`, os arquivos correspondentes são listados percorrendo a árvore de &quot;diretórios&quot; (os prefixos comuns formados pelo delimitador `/`) com até esse número de threads em paralelo, em vez de paginar todo o prefixo em um único fluxo serial. Isso pode acelerar drasticamente consultas em buckets com milhões de objetos, especialmente em layouts particionados hierarquicamente (por exemplo, `year=*/month=*/`), nos quais subárvores inteiras sem correspondência são descartadas durante o percurso.
 
-O valor `1` (padrão) mantém o comportamento anterior de listagem serial. Globs recursivos (`**`) sempre usam listagem serial.
+A listagem começa da mesma forma que a listagem serial: com as duas primeiras páginas (consulte `s3_list_object_keys_size`) das chaves sob o prefixo fixo do caminho. Se todas as chaves couberem nelas, a listagem é idêntica à serial: as mesmas requisições e os arquivos na ordem lexicográfica de suas chaves. Caso contrário, os arquivos dessas páginas vêm primeiro. Se as páginas mostrarem muitos &quot;diretórios&quot; com poucos arquivos cada, nenhum deles excluído pelo caminho, a listagem continua como a serial. Caso contrário, o percurso lista apenas as chaves posteriores a essas páginas, com threads iniciadas sob demanda. As exceções são as consultas que leem a coluna virtual `_tags` e os directory buckets do S3 Express: nesses casos, o percurso começa imediatamente.
+
+O percurso lista os arquivos em ordem não especificada, portanto eles também são lidos em ordem não especificada. Além disso, ele lista cada &quot;diretório&quot; com uma requisição própria, usando o delimitador `/`, e sonda as chaves com requisições de uma única chave, enquanto a listagem serial requisita apenas o prefixo fixo do caminho, sem delimitador, com `s3_list_object_keys_size` chaves por página. Portanto, as credenciais devem permitir essas requisições: uma política de bucket que permita `s3:ListBucket` apenas para aquele prefixo exato, apenas sem delimitador ou apenas com um determinado número de chaves por página é suficiente para a listagem serial, mas não para o percurso. Com uma política desse tipo, use `s3_list_object_parallelism = 1`.
+
+A inferência de esquema e a detecção de particionamento hive sempre usam a listagem serial, de modo que seus resultados não dependem desta configuração.
+
+Um valor `0` ou `1` mantém a listagem serial, como nas versões anteriores à 26.12. Globs recursivos (`**`) sempre usam a listagem serial.
 
 ## s3_min_upload_part_size {#s3_min_upload_part_size}
 

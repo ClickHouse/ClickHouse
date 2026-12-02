@@ -208,6 +208,20 @@ import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 
 يُعدّ الإدخال مرتّبًا حسب مفتاح ربط إذا تمكّن `optimize_read_in_order` من قراءته بترتيب ذلك المفتاح من جدول `MergeTree`، أو إذا كان نتيجة عملية ربط `full_sorting_merge` على ذلك المفتاح. وعند اختيار تنفيذ عملية ربط باستخدام `full_sorting_merge`، تُجرَّب هذه الخوارزمية أولًا، وتُستخدم قائمة `join_algorithm` آليةً احتياطية. ولا يتم هذا الاختيار إلا إذا كانت `join_algorithm` على قيمتها الافتراضية؛ أما أي قائمة أخرى فتُعدّ قائمة أولويات وتُستخدم كما هي. يتطلب هذا الإعداد تفعيل `enable_join_transitive_predicates`.
 
+## query_plan_join_shard_by_partitions {#query_plan_join_shard_by_partitions}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد"}]}]} />
+
+ينفّذ عملية JOIN بين جدولين من نوع `MergeTree` تقسيمًا تلو الآخر إذا كان الجدولان مقسّمَين بالدالة نفسها المطبّقة على مفاتيح الربط، كأن يكون كلاهما `PARTITION BY toYYYYMM(date)` ويُربطا بالشرط `ON l.date = r.date`. وفي هذه الحالة تقع الصفوف ذات مفاتيح الربط المتساوية في التقسيمات التي تحمل الـ ID نفسه في كلا الجدولين، ولذا تُربط كل مجموعة من التقسيمات بجدول تجزئة صغير خاص بها في دفق مستقل، دون الحاجة إلى توزيع الصفوف وفق تجزئة المفاتيح. ولا تُقرأ التقسيمات التي لا يمكن أن تنتج صفوف نتائج، كالتقسيمات الموجودة في جدول واحد فقط في حالة `INNER JOIN`.
+
+تُوزَّع التقسيمات على `max_threads` مجموعة كحد أقصى، ويتولى خيط تنفيذ واحد قراءة كل مجموعة وربطها. ولذلك يستخدم الربط عددًا أقل من خيوط التنفيذ مقارنةً بالمعتاد إذا كان عدد التقسيمات المطلوب قراءتها في الجدولين أقل من `max_threads`.
+
+مدعوم مع خوارزميتَي `hash` و`parallel_hash` ومع عمليات الربط من الأنواع `INNER` و`LEFT` و`RIGHT` و`FULL` التي تتضمن فاصلًا واحدًا من شروط المساواة. ويجب أن يكون كل عنصر في مفتاح التقسيم دالةً في عمود واحد يُعدّ مفتاح ربط. ولا يُطبَّق هذا الإعداد إذا كان مفتاح التقسيم يعتمد على عمود من نوع الفاصلة العائمة أو على `DateTime` دون منطقة زمنية صريحة، أو كان يطبّق دالة على عمود من نوع `Int8` أو `Int16` (إذ قد يكون العمود من نوع `Enum` وقت كتابة أجزاء البيانات)، كما لا يُطبَّق على ربط قد يتطلب الكتابة إلى القرص (راجع `max_bytes_before_external_join` و`max_bytes_ratio_before_external_join`)، ولا على جدول يحتوي على جزء لا يطابق تقسيمُه التقسيمَ الذي يعطيه مفتاح التقسيم الحالي للقيم الموجودة فيه، وهو ما قد يحدث بعد تنفيذ `ALTER TABLE ... MODIFY COLUMN` على عمود مفتاح التقسيم.
+
 ## query_plan_join_shard_by_pk_ranges {#query_plan_join_shard_by_pk_ranges}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -536,6 +550,21 @@ import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 <Note>
   هذا إعداد مخصّص للخبراء، ويجب ألا يُستخدم إلا لأغراض تصحيح الأخطاء من قِبل المطورين. قد يتغير هذا الإعداد مستقبلًا بطرق غير متوافقة مع الإصدارات السابقة أو قد تتم إزالته.
 </Note>
+
+القيم الممكنة:
+
+* 0 - تعطيل
+* 1 - تمكين
+
+## query_plan_push_down_limit_below_limit_by {#query_plan_push_down_limit_below_limit_by}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد يتيح لكل دفق مرتّب في استعلام `ORDER BY ... LIMIT BY ... LIMIT` التوقف عن القراءة بمجرد أن يبلغ عدد الصفوف التي يُعيدها `LIMIT BY` منه قيمة `LIMIT`."}]}]} />
+
+في استعلامات `ORDER BY ... LIMIT BY ... LIMIT` التي ينطبق عليها الإعداد [query&#95;plan&#95;push&#95;limit&#95;by&#95;into&#95;sort](/ar/reference/settings/session-settings/query-plan#query_plan_push_limit_by_into_sort)، يتوقف كل دفق مرتّب عن القراءة بمجرد أن يبلغ عدد الصفوف التي يُعيدها `LIMIT BY` من هذا الدفق وحده قيمة `LIMIT` مضافًا إليها `OFFSET`، إذ إن كل صف لاحق في هذا الدفق يأتي بعدها في الترتيب، ومن ثَمّ لا يمكن أن يصل إلى النتيجة.
+
+لا يسري هذا الإعداد إلا إذا كانت قيمة الإعداد [query&#95;plan&#95;push&#95;limit&#95;by&#95;into&#95;sort](/ar/reference/settings/session-settings/query-plan#query_plan_push_limit_by_into_sort) تساوي 1.
 
 القيم الممكنة:
 

@@ -119,7 +119,16 @@ Kafka 테이블 엔진은 [librdkafka](https://github.com/confluentinc/librdkafk
 
 이름이 지정된 컬렉션을 사용하면 **`config.xml`에 있는 서버 전역 `<kafka>` 블록은 머지되지 않습니다**. 따라서 각 컬렉션에는 테이블에 필요한 모든 확장 속성이 포함되어야 합니다. 여기에는 TLS 파일과, 비어 있지 않은 테이블 `SETTINGS`로 지정하지 않은 경우의 `security.protocol`도 포함됩니다.
 
-`CREATE NAMED COLLECTION`으로 생성한 이름이 지정된 컬렉션은 `security.protocol`, `sasl.username`, `fetch.min.bytes`와 같이 [허용 목록](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp)에 있는 `librdkafka` 속성만 허용합니다. 테이블이 목록에 없는 속성이 포함된 컬렉션을 사용하면 ClickHouse는 `BAD_ARGUMENTS`를 반환합니다. `sasl.kerberos.keytab` 또는 `sasl.oauthbearer.token.endpoint.url`과 같이 지원되는 다른 속성을 사용하려면 서버 설정 파일에서 컬렉션을 정의하십시오. 이 제한은 테이블을 생성한 후 `ALTER NAMED COLLECTION`으로 추가한 속성에도 적용됩니다.
+`CREATE NAMED COLLECTION`으로 생성한 이름이 지정된 컬렉션은 [허용 목록](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp)에 있는 `librdkafka` 속성만 허용합니다. 허용 목록에는 ClickHouse 서버의 리소스를 사용하는 속성을 제외한 모든 `librdkafka` 속성이 포함됩니다.
+
+* `ssl.ca.location`, `sasl.kerberos.keytab`, `sasl.oauthbearer.assertion.file`, `plugin.library.paths`와 같은 파일, 라이브러리, 명령의 경로
+* 오프셋(offset)을 저장할 로컬 파일을 선택하는 `offset.store.method`
+* 서버가 실행 중인 클라우드 인스턴스의 토큰을 브로커로 전송하는 `sasl.oauthbearer.metadata.authentication.type`
+* `internal.termination.signal` 및 `log.queue`
+
+테이블이 이러한 속성 중 하나가 포함된 컬렉션을 사용하면 ClickHouse는 `BAD_ARGUMENTS`를 반환합니다. 이러한 속성을 사용하려면 서버 설정 파일에서 컬렉션을 정의하십시오. 이 제한은 테이블을 생성한 후 `ALTER NAMED COLLECTION`으로 추가한 속성에도 적용됩니다.
+
+SQL로 생성한 이름이 지정된 컬렉션에서는 브로커와 마찬가지로 `sasl.oauthbearer.token.endpoint.url`의 호스트도 [remote&#95;url&#95;allow&#95;hosts](/ko/reference/settings/server-settings/settings/remote#remote_url_allow_hosts)에서 허용되어야 합니다.
 
 SQL로 생성한 이름이 지정된 컬렉션에서는 `ssl.key.pem`, `ssl.certificate.pem`, `ssl.ca.pem`, `https.ca.pem`, `sasl.oauthbearer.assertion.private.key.pem`에 파일 경로 대신 파일 내용을 전달하십시오. `ssl.ca.location` 및 `https.ca.location`의 값 `probe`는 경로가 아니므로 이 역시 허용됩니다.
 
@@ -174,7 +183,7 @@ XML로 정의한 이름이 지정된 컬렉션(named collection)에서 동일한
 </clickhouse>
 ```
 
-TLS 관련 속성 전체 목록은 [librdkafka 구성 참고 문서](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md)를 참조하십시오. 이름이 지정된 컬렉션을 사용하지 않고 서버 전체 기본값을 설정하려면 아래의 [구성](#configuration) 섹션을 참조하십시오.
+TLS 관련 속성 전체는 [librdkafka 구성 참고 문서](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md)를 참조하십시오. 이름이 지정된 컬렉션 없이 서버 전체 기본값을 설정하려면 아래의 [구성](#configuration) 섹션을 참조하십시오.
 
 ## OAUTHBEARER/OIDC 인증 {#oauthbearer-oidc-authentication}
 

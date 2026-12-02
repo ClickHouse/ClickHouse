@@ -624,6 +624,19 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 يُمكّن PRQL، وهي لغة بديلة عن SQL.
 
+## enable_pulsar {#enable_pulsar}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد للتحكم في إتاحة محرك الجدول التجريبي الجديد `Pulsar`."}]}]} />
+
+يتيح إنشاء جداول باستخدام محرك الجدول `Pulsar`. القيم الممكنة:
+
+* 0 — محرك الجدول `Pulsar` معطّل.
+* 1 — محرك الجدول `Pulsar` مفعّل.
+
 ## enable_quantized_codec {#enable_quantized_codec}
 
 <ExperimentalBadge />

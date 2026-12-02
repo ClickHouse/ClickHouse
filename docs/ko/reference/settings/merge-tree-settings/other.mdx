@@ -605,7 +605,10 @@ below the threshold)`에 비례합니다.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "1"},{"label": "기본적으로 데이터 타입 직렬화 버전을 중첩 타입에 전파합니다"}]}]} />
 
-true인 경우, string&#95;serialization&#95;version과 같은 직렬화 버전이 Array/Map/Nullable/JSON/etc.와 같은 중첩 타입 내부로 전파됩니다. 비활성화하면 직렬화 버전은 이 타입의 최상위 컬럼과 Tuple el에만 적용됩니다
+`string_serialization_version`과 같은 직렬화 버전을 `Array`, `Map`, `Nullable`, `Variant`, `JSON` 내부에
+중첩된 타입에도 적용할지 여부를 제어합니다.
+
+비활성화하면 직렬화 버전은 최상위 컬럼과 `Tuple` 원소에만 적용됩니다.
 
 ## ratio_of_defaults_for_sparse_serialization {#ratio_of_defaults_for_sparse_serialization}
 
@@ -851,20 +854,26 @@ INSERT 중에는 배열 크기가 서로 같은지 검증합니다.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "with_size_stream"},{"label": "별도 크기 정보를 사용하는 최신 포맷으로 변경"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "single_stream"},{"label": "새로운 설정"}]}]} />
 
-최상위 `String` 컬럼의 직렬화 포맷을 제어합니다.
+`String` 컬럼의 직렬화 포맷을 제어합니다.
 
 이 설정은 `serialization_info_version`이 &quot;with&#95;types&quot; 이상으로 설정된 경우에만 적용됩니다.
-`with_size_stream`으로 설정하면 최상위 `String` 컬럼은 문자열 길이를 저장하는 별도의
+`with_size_stream`으로 설정하면 `String` 컬럼은 문자열 길이를 저장하는 별도의
 `.size` 서브컬럼을 사용해 직렬화되며, 인라인으로 저장되지 않습니다. 이렇게 하면 실제 `.size`
 서브컬럼을 사용할 수 있고 압축 효율도 향상될 수 있습니다.
 
-중첩된 `String` 타입(예: `Nullable`, `LowCardinality`, `Array`, `Map` 내부)은
-`Tuple` 안에 있는 경우를 제외하면 영향을 받지 않습니다.
+기본적으로 이 설정은 `Array`, `Map`, `Nullable`, `Variant`, `JSON`과 같은 중첩 타입 내부의
+`String` 타입에도 적용됩니다. 적용 범위를 최상위 컬럼과 `Tuple` 원소로 제한하려면
+`propagate_types_serialization_versions_to_nested_types`를 `false`로 설정하십시오.
+
+압축 코덱이 문자열 길이 분포를 효과적으로 압축하지 못하면, 별도의 `.size` 스트림이 인라인 길이보다
+더 많은 디스크 공간을 차지할 수 있습니다. 이 현상은 낮은 압축 레벨의 `ZSTD` 코덱을 사용하는 `Map` 컬럼의
+`String` 값에서 특히 두드러질 수 있습니다. 해당 데이터에서 `single_stream`의 저장 공간 절감 효과가
+`.size` 서브컬럼의 이점보다 크다면 `single_stream`을 사용하십시오.
 
 가능한 값:
 
 * `single_stream` — 크기 정보를 인라인으로 저장하는 표준 직렬화 포맷을 사용합니다.
-* `with_size_stream` — 최상위 `String` 컬럼에 별도의 크기 스트림을 사용합니다.
+* `with_size_stream` — `String` 컬럼에 별도의 크기 스트림을 사용합니다.
 
 ## temporary_directories_lifetime {#temporary_directories_lifetime}
 
