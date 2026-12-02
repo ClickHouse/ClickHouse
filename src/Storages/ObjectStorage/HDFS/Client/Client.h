@@ -162,7 +162,7 @@ public:
     /// Called by the background thread of the client: sends heartbeats to the pipelines without data for `interval`.
     virtual void sendHeartbeats(std::chrono::milliseconds interval) = 0;
     /// The holder of the lease of the file, which the client renews.
-    virtual const String & getClientName() const = 0;
+    [[nodiscard]] virtual const String & getClientName() const = 0;
 };
 
 /// Creates the stream for a file that `Client::create` or `Client::append` opened.
