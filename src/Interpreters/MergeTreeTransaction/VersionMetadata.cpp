@@ -771,11 +771,18 @@ bool VersionMetadata::validateAgainstPersistedMetadata(const VersionInfo & curre
 
     /// Either side may lead. Memory can learn the commit CSN or RolledBack before disk records it;
     /// `setAndStoreCreationCSN` stores before it sets, so disk can say RolledBack while memory is still Unknown,
-    /// but only once the creating transaction is itself rolled back.
+    /// but only once the creating transaction is itself rolled back. `MergeTreeTransaction::rollback` sets `csn`
+    /// to RolledBack before it stores, and the txn stays in `running_list` until rollback returns, so the lookup
+    /// covers that window whatever the session version (`getCSN` misses it after a session change).
+    /// A live txn's `csn` is never RolledBack, so a stray RolledBack write is still rejected.
     if (current_info.creation_csn != persisted_info.creation_csn && current_info.creation_csn != Tx::RolledBackCSN
         && persisted_info.creation_csn != Tx::UnknownCSN
         && !(persisted_info.creation_csn == Tx::RolledBackCSN && current_info.creation_csn == Tx::UnknownCSN
-             && TransactionManager::getCSN(current_info.creation_tid) == Tx::RolledBackCSN))
+             && [&]
+             {
+                 auto txn = TransactionManager::instance().tryGetRunningTransaction(current_info.creation_tid.getHash());
+                 return txn && txn->getCSN() == Tx::RolledBackCSN;
+             }()))
         throw Exception(
             ErrorCodes::CORRUPTED_DATA,
             "Invalid version metadata, creation_csn mismatched {} and {}",
