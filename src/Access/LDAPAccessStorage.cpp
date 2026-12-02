@@ -9,8 +9,8 @@
 #include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
 #include <base/scope_guard.h>
-#include <Poco/String.h>
 #include <Poco/Util/AbstractConfiguration.h>
+#include <Poco/Util/XMLConfiguration.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
 #include <sstream>
@@ -70,10 +70,10 @@ void LDAPAccessStorage::setConfiguration(const Poco::Util::AbstractConfiguration
         config.keys(prefix_str + "roles", role_names);
 
         // Currently, we only extract names of roles from the section names and assign them directly and unconditionally.
-        // A dot in a section name is escaped with a backslash by `Poco::Util::XMLConfiguration`, so remove the backslash
+        // The section names returned by `keys` are escaped (see `Poco::Util::XMLConfiguration::escapeKey`), so remove the escaping
         // to get the real name of the role (roles defined in `users.xml` are also stored under the un-escaped names).
         for (const auto & role_name : role_names)
-            common_roles_cfg.insert(Poco::replace(role_name, "\\.", "."));
+            common_roles_cfg.insert(Poco::Util::XMLConfiguration::unescapeKey(role_name));
     }
 
     LDAPClient::RoleSearchParamsList role_search_params_cfg;

@@ -27,6 +27,7 @@
 #include <Parsers/Access/ParserGrantQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Poco/Util/AbstractConfiguration.h>
+#include <Poco/Util/XMLConfiguration.h>
 #include <Poco/MD5Engine.h>
 #include <Poco/String.h>
 #include <Poco/JSON/JSON.h>
@@ -54,19 +55,34 @@ namespace ErrorCodes
 
 namespace
 {
-    /// The name for an access entity comes from a config key, so any dot in the
-    /// name is escaped with a backslash by Poco::XMLConfiguration.
-    /// This function removes the backslash to get the correct name.
-    String unescapeDots(const String & name)
+    /// The name of an access entity (and of a database or a table in a row policy) comes from a config key.
+    /// The keys returned by `Poco::Util::AbstractConfiguration::keys` are escaped, because a dot, an opening square bracket,
+    /// and a backslash have a special meaning in a key (see `Poco::Util::XMLConfiguration::escapeKey`).
+    /// This function removes the escaping to get the name.
+    String getNameFromConfigKey(const String & key)
     {
-        return Poco::replace(name, "\\.", ".");
+        return Poco::Util::XMLConfiguration::unescapeKey(key);
+    }
+
+    /// The key of a repeated element ends with its index (`name[1]`), which is not a part of the name of the element.
+    /// Returns the key without the index. An escaped square bracket is a part of the name.
+    String removeIndexFromConfigKey(const String & key)
+    {
+        for (size_t pos = 0; pos < key.size(); ++pos)
+        {
+            if (key[pos] == '\\')
+                ++pos;
+            else if (key[pos] == '[')
+                return key.substr(0, pos);
+        }
+        return key;
     }
 
     /// Resolves a reference to an entity defined in `users.xml` against the set of IDs of such entities.
-    /// Entities are now stored under their un-escaped names, but a config written for an older server may
-    /// reference them by the escaped spelling (e.g. `<profile>my\.profile</profile>`) as a work-around for
-    /// the previously-stored escaped name. To stay backward compatible we accept both spellings: the exact
-    /// one first, then the un-escaped one. Returns `std::nullopt` when neither spelling is present in `allowed_ids`.
+    /// Entities are now stored under their names, but a config written for an older server may
+    /// reference them by the old name (e.g. `<profile>my\.profile</profile>`, see `UsersConfigParser::getLegacyName`)
+    /// as a work-around for the previously-stored escaped name. To stay backward compatible we accept both spellings:
+    /// the name first, then the old name. Returns `std::nullopt` when neither spelling is present in `allowed_ids`.
     std::optional<UUID> resolveIDFromUsersConfig(
         AccessEntityType type, const String & name, const std::unordered_set<UUID> & allowed_ids)
     {
@@ -74,10 +90,9 @@ namespace
         if (allowed_ids.contains(id))
             return id;
 
-        auto unescaped_name = unescapeDots(name);
-        if (unescaped_name != name)
+        if (auto actual_name = UsersConfigParser::tryGetNameFromLegacyName(name))
         {
-            id = UsersConfigParser::generateID(type, unescaped_name);
+            id = UsersConfigParser::generateID(type, *actual_name);
             if (allowed_ids.contains(id))
                 return id;
         }
@@ -488,7 +503,7 @@ namespace
         auto user = std::make_shared<User>();
         String user_config = "users." + user_name;
 
-        user->setName(unescapeDots(user_name));
+        user->setName(getNameFromConfigKey(user_name));
 
         const auto auth_methods_config = user_config + ".auth_methods";
         bool has_auth_methods = config.has(auth_methods_config);
@@ -692,7 +707,7 @@ namespace
         auto role = std::make_shared<Role>();
         String role_config = "roles." + role_name;
 
-        role->setName(unescapeDots(role_name));
+        role->setName(getNameFromConfigKey(role_name));
 
         const auto grants_config = role_config + ".grants";
         if (config.has(grants_config))
@@ -730,7 +745,7 @@ namespace
 
         String quota_config = "quotas." + quota_name;
 
-        quota->setName(unescapeDots(quota_name));
+        quota->setName(getNameFromConfigKey(quota_name));
         if (config.has(quota_config + ".keyed_by_ip"))
         {
             quota->key_type = QuotaKeyType::IP_ADDRESS;
@@ -900,7 +915,7 @@ namespace
         auto profile = std::make_shared<SettingsProfile>();
         String profile_config = "profiles." + profile_name;
 
-        profile->setName(unescapeDots(profile_name));
+        profile->setName(getNameFromConfigKey(profile_name));
 
         Poco::Util::AbstractConfiguration::Keys keys;
         config.keys(profile_config, keys);
@@ -950,11 +965,11 @@ UUID UsersConfigParser::generateID(AccessEntityType type, const String & name)
     Poco::MD5Engine md5;
     if (type == AccessEntityType::ROLE || type == AccessEntityType::QUOTA || type == AccessEntityType::SETTINGS_PROFILE)
     {
-        /// Roles, quotas, and settings profiles from `users.xml` used to be stored under their escaped config keys
-        /// (e.g. `my\.role`), and their IDs were generated from these keys. Keep generating the IDs from the escaped
-        /// spelling, so that the references to these entities persisted in other access storages (by ID) still resolve.
-        /// The names of users have been un-escaped earlier, and their IDs are generated from the un-escaped names.
-        md5.update(Poco::replace(name, ".", "\\."));
+        /// Roles, quotas, and settings profiles from `users.xml` used to be stored under their old names
+        /// (e.g. `my\.role`, see `getLegacyName`), and their IDs were generated from these names. Keep generating
+        /// the IDs from the very same strings, so that the references to these entities persisted in other access storages
+        /// (by ID) still resolve. The names of users have been un-escaped earlier, and their IDs are generated from the names.
+        md5.update(getLegacyName(name));
     }
     else
     {
@@ -970,6 +985,20 @@ UUID UsersConfigParser::generateID(AccessEntityType type, const String & name)
 }
 
 UUID UsersConfigParser::generateID(const IAccessEntity & entity) { return generateID(entity.getType(), entity.getName()); }
+
+String UsersConfigParser::getLegacyName(const String & name)
+{
+    return Poco::replace(name, ".", "\\.");
+}
+
+std::optional<String> UsersConfigParser::tryGetNameFromLegacyName(const String & legacy_name)
+{
+    /// The inverse of `getLegacyName`: an old name has a backslash before every dot.
+    String name = Poco::replace(legacy_name, "\\.", ".");
+    if (name == legacy_name || getLegacyName(name) != legacy_name)
+        return {};
+    return name;
+}
 
 
 std::vector<AccessEntityPtr> UsersConfigParser::parseUsers(
@@ -1029,18 +1058,21 @@ std::vector<AccessEntityPtr> UsersConfigParser::parseRoles(
 
 std::vector<AccessEntityPtr> UsersConfigParser::parseQuotas(const Poco::Util::AbstractConfiguration & config) const
 {
+    const auto quota_ids = getAllowedIDs(config, "quotas", AccessEntityType::QUOTA);
+
     Poco::Util::AbstractConfiguration::Keys user_names;
     config.keys("users", user_names);
-    std::unordered_map<String, std::vector<UUID>> quota_to_user_ids;
+    std::unordered_map<UUID, std::vector<UUID>> quota_to_user_ids;
     for (const auto & user_name : user_names)
     {
         if (config.has("users." + user_name + ".quota"))
         {
-            /// The `<quota>` value is a plain text reference to a quota name. Canonicalize it with `unescapeDots`
-            /// so that both the natural dotted spelling and the old escaped work-around spelling (e.g.
-            /// `<quota>my\.quota</quota>`) map to the same un-escaped key the quota is later looked up by.
-            String quota_name = unescapeDots(config.getString("users." + user_name + ".quota"));
-            quota_to_user_ids[quota_name].push_back(generateID(AccessEntityType::USER, unescapeDots(user_name)));
+            /// The `<quota>` value is a plain text reference to a quota by its name. It is resolved the same way as
+            /// a reference to a settings profile or a role: both the name and the old name used as a work-around
+            /// (e.g. `<quota>my\.quota</quota>`) refer to the quota.
+            String quota_name = config.getString("users." + user_name + ".quota");
+            if (auto quota_id = resolveIDFromUsersConfig(AccessEntityType::QUOTA, quota_name, quota_ids))
+                quota_to_user_ids[*quota_id].push_back(generateID(AccessEntityType::USER, getNameFromConfigKey(user_name)));
         }
     }
 
@@ -1054,10 +1086,8 @@ std::vector<AccessEntityPtr> UsersConfigParser::parseQuotas(const Poco::Util::Ab
     {
         try
         {
-            /// `quota_name` is a config key with dots escaped; `quota_to_user_ids` is keyed by the un-escaped
-            /// quota name. Both spellings of a `<quota>` reference were already canonicalized on insertion, so
-            /// a single un-escaped lookup matches users that referenced the quota with either spelling.
-            auto it = quota_to_user_ids.find(unescapeDots(quota_name));
+            /// `quota_name` is a config key, while `quota_to_user_ids` is keyed by the ID of the quota.
+            auto it = quota_to_user_ids.find(generateID(AccessEntityType::QUOTA, getNameFromConfigKey(quota_name)));
             const std::vector<UUID> & quota_users = (it != quota_to_user_ids.end()) ? std::move(it->second) : std::vector<UUID>{};
             quotas.push_back(parseQuota(config, quota_name, quota_users));
         }
@@ -1096,10 +1126,8 @@ std::vector<AccessEntityPtr> UsersConfigParser::parseRowPolicies(const Poco::Uti
                 String database_name;
                 if (((database_key == "database") || (database_key.starts_with("database["))) && config.has(database_config + "[@name]"))
                     database_name = config.getString(database_config + "[@name]");
-                else if (size_t bracket_pos = database_key.find('['); bracket_pos != std::string::npos)
-                    database_name = unescapeDots(database_key.substr(0, bracket_pos));
                 else
-                    database_name = unescapeDots(database_key);
+                    database_name = getNameFromConfigKey(removeIndexFromConfigKey(database_key));
 
                 Poco::Util::AbstractConfiguration::Keys table_keys;
                 config.keys(database_config, table_keys);
@@ -1111,10 +1139,8 @@ std::vector<AccessEntityPtr> UsersConfigParser::parseRowPolicies(const Poco::Uti
                     String table_name;
                     if (((table_key == "table") || (table_key.starts_with("table["))) && config.has(table_config + "[@name]"))
                         table_name = config.getString(table_config + "[@name]");
-                    else if (size_t bracket_pos = table_key.find('['); bracket_pos != std::string::npos)
-                        table_name = unescapeDots(table_key.substr(0, bracket_pos));
                     else
-                        table_name = unescapeDots(table_key);
+                        table_name = getNameFromConfigKey(removeIndexFromConfigKey(table_key));
 
                     String filter_config = table_config + ".filter";
                     all_filters_map[{database_name, table_name}][user_name] = config.getString(filter_config);
@@ -1142,9 +1168,9 @@ std::vector<AccessEntityPtr> UsersConfigParser::parseRowPolicies(const Poco::Uti
                 filter = "1";
             }
 
-            /// The user name comes from a config key, so any dot in the name is escaped with a backslash.
+            /// The user name comes from a config key, so it is escaped.
             /// The user entity is stored under the un-escaped name, so we must use the un-escaped name here as well.
-            String unescaped_user_name = unescapeDots(user_name);
+            String unescaped_user_name = getNameFromConfigKey(user_name);
 
             auto policy = std::make_shared<RowPolicy>();
             policy->setFullName(unescaped_user_name, database, table_name);
@@ -1192,7 +1218,7 @@ std::unordered_set<UUID> UsersConfigParser::getAllowedIDs(
     config.keys(configuration_key, keys);
     std::unordered_set<UUID> ids;
     for (const auto & key : keys)
-        ids.emplace(generateID(type, unescapeDots(key)));
+        ids.emplace(generateID(type, getNameFromConfigKey(key)));
     return ids;
 }
 }
