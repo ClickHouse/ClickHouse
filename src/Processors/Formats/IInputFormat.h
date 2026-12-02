@@ -154,6 +154,11 @@ public:
 
     ReadBuffer & wrapReadBufferForBOMIfNeeded(ReadBuffer & in_);
 
+protected:
+    void setReadBufferWithoutBOMWrapping(ReadBuffer & in_) { in = &in_; }
+
+public:
+
     virtual const BlockMissingValues * getMissingValues() const { return nullptr; }
 
     /// Must be called from ParallelParsingInputFormat after readSuffix

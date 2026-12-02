@@ -441,6 +441,13 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBuffer(ReadBuffer
     format_reader->setReadBuffer(*in);
 }
 
+template <typename FormatReaderImpl>
+void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBufferWithoutBOMWrapping(ReadBuffer & in_)
+{
+    IInputFormat::setReadBufferWithoutBOMWrapping(in_);
+    format_reader->setReadBuffer(*in);
+}
+
 FormatWithNamesAndTypesSchemaReader::FormatWithNamesAndTypesSchemaReader(
     ReadBuffer & in_,
     const FormatSettings & format_settings_,

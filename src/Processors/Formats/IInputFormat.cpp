@@ -2,7 +2,6 @@
 #include <Processors/Formats/IInputFormat.h>
 #include <IO/ReadBuffer.h>
 #include <IO/UTFConvertingReadBuffer.h>
-#include <IO/PeekableReadBuffer.h>
 #include <IO/WithFileName.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
