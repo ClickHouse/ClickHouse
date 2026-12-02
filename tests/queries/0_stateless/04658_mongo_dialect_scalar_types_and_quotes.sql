@@ -15,6 +15,7 @@ SET dialect='clickhouse';
 -- Force a single thread so the Memory-engine read order is deterministic:
 -- the `find` queries below translate to `SELECT`s without an `ORDER BY`.
 SET max_threads = 1;
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS users;
 CREATE TABLE users (id Int32, active Bool, score Float64, big Int64, name String) ENGINE = Memory;

@@ -23,7 +23,7 @@ ${CLICKHOUSE_CLIENT} --query "
 "
 
 run() {
-    ${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --query "$1"
+    ${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --force_primary_key_reverse_order 0 --query "$1"
 }
 
 # Prints the error of a query without the parenthesised error name and the stack trace, so that the

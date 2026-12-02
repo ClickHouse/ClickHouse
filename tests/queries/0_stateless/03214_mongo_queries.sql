@@ -6,6 +6,7 @@ SET dialect='clickhouse';
 -- `$regex` is a regular expression, so the pattern that selects the values containing an `a` is
 -- `a` and not the `LIKE` pattern `%a%`.
 SET max_threads = 1;
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS test;
 CREATE TABLE test

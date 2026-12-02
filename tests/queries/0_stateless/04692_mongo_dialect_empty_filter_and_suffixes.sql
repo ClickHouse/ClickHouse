@@ -23,6 +23,7 @@ SET dialect='clickhouse';
 -- A single thread makes the read order deterministic: a `find` has no `ORDER BY`. An update and a
 -- delete are mutations, so both are awaited with `mutations_sync` before the result is read back.
 SET max_threads = 1;
+SET force_primary_key_reverse_order = 0;
 SET mutations_sync = 2;
 
 DROP TABLE IF EXISTS docs;

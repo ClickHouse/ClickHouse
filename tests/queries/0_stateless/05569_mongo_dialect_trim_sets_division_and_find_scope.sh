@@ -22,7 +22,7 @@ ${CLICKHOUSE_CLIENT} --query "
     INSERT INTO mongo_review_t VALUES (1, 1, concat(char(9), ' x', char(10), unhex('C2A0')), [1, NULL]), (2, 2, '¢y¢', []);
 "
 
-MONGO_CLIENT="${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1"
+MONGO_CLIENT="${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --force_primary_key_reverse_order 0"
 
 run() {
     ${MONGO_CLIENT} "$@" 2>&1 >/dev/null \

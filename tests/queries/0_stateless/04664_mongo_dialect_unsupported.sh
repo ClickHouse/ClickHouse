@@ -90,6 +90,6 @@ run 'db.docs.updateMany({"id" : 1}, {"$set" : {"id" : 1}, "$inc" : {"id" : 1}});
 run 'db.docs.updateMany({"id" : 1}, {"$rename" : {"name" : "other"}, "$unset" : {"other" : ""}});'
 
 echo '-- the server is still healthy'
-${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --query 'db.docs.find({"id" : 1});'
+${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --force_primary_key_reverse_order 0 --query 'db.docs.find({"id" : 1});'
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE docs"

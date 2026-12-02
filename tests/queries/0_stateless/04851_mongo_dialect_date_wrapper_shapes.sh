@@ -31,8 +31,8 @@ run 'db.dates.find({"ts" : {"$date" : {"oops" : 1}}});'
 run 'db.dates.find({"ts" : {"$date" : {"$numberLong" : "0", "extra" : 1}}});'
 
 echo '-- the canonical form, the legacy number and the relaxed string'
-${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --query 'db.dates.find({"ts" : {"$date" : {"$numberLong" : "0"}}});'
-${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --query 'db.dates.find({"ts" : {"$date" : 1546300800000}});'
-${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --query 'db.dates.find({"ts" : {"$date" : "2019-01-01"}});'
+${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --force_primary_key_reverse_order 0 --query 'db.dates.find({"ts" : {"$date" : {"$numberLong" : "0"}}});'
+${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --force_primary_key_reverse_order 0 --query 'db.dates.find({"ts" : {"$date" : 1546300800000}});'
+${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --force_primary_key_reverse_order 0 --query 'db.dates.find({"ts" : {"$date" : "2019-01-01"}});'
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE dates"

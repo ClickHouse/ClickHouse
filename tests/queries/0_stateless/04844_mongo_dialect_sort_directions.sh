@@ -33,7 +33,7 @@ run 'db.docs.find({}).sort({"id" : "asc"});'
 run 'db.docs.find({}).sort({"name" : 1, "id" : -2});'
 
 echo '-- the directions a sort takes'
-${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --query 'db.docs.find({}).sort({"id" : -1});'
-${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --query 'db.docs.find({}).sort({"name" : 1});'
+${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --force_primary_key_reverse_order 0 --query 'db.docs.find({}).sort({"id" : -1});'
+${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --force_primary_key_reverse_order 0 --query 'db.docs.find({}).sort({"name" : 1});'
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE docs"

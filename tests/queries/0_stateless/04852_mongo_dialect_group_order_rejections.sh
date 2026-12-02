@@ -34,11 +34,11 @@ echo '-- a stage in between builds documents that do not have the sort key'
 run 'db.group_order_rejections.aggregate([{"$sort" : {"ts" : 1}}, {"$project" : {"k" : 1, "v" : 1}}, {"$group" : {"_id" : "$k", "first" : {"$first" : "$v"}}}]);'
 
 echo '-- an accumulator that does not depend on the order is unaffected'
-${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 \
+${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --force_primary_key_reverse_order 0 \
     --query 'db.group_order_rejections.aggregate([{"$sort" : {"k" : 1, "ts" : -1}}, {"$group" : {"_id" : "$k", "n" : {"$sum" : 1}}}, {"$sort" : {"_id" : 1}}]);'
 
 echo '-- and so is a group that no sort precedes'
-${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 \
+${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --force_primary_key_reverse_order 0 \
     --query 'db.group_order_rejections.aggregate([{"$group" : {"_id" : "$k", "n" : {"$sum" : 1}}}, {"$sort" : {"_id" : 1}}]);'
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE group_order_rejections"

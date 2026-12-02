@@ -16,6 +16,7 @@ SET dialect='clickhouse';
 
 -- A single thread makes the Memory-engine read order deterministic: a `find` has no `ORDER BY`.
 SET max_threads = 1;
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS docs;
 CREATE TABLE docs (id Int32, name String, score Nullable(Int32), flags UInt32, tags Array(String), sizes Array(Int32)) ENGINE = Memory;
