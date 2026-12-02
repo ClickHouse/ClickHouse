@@ -77,7 +77,8 @@ void ZlibDeflatingWriteBuffer::writeTrailer()
 
 void ZlibDeflatingWriteBuffer::nextImpl()
 {
-    if (!offset())
+    /// After a failure the output is already broken, so the remaining data is discarded.
+    if (!offset() || compression_failed)
         return;
 
     try
@@ -88,12 +89,6 @@ void ZlibDeflatingWriteBuffer::nextImpl()
         const char * data = working_buffer.begin();
         const size_t size = offset();
 
-        if (method == CompressionMethod::Gzip)
-            checksum = Deflate::crc32(checksum, data, size);
-        else
-            checksum = Deflate::adler32(checksum, data, size);
-        total_in += size;
-
         const size_t bound = Deflate::Compressor::compressChunkBound(size);
         if (scratch.size() < bound)
             scratch.resize(bound);
@@ -103,10 +98,19 @@ void ZlibDeflatingWriteBuffer::nextImpl()
             throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "Cannot compress a chunk of {} bytes", size);
 
         out->write(scratch.data(), written);
+
+        /// The state of the trailer is advanced only after the chunk has been written.
+        if (method == CompressionMethod::Gzip)
+            checksum = Deflate::crc32(checksum, data, size);
+        else
+            checksum = Deflate::adler32(checksum, data, size);
+        total_in += size;
     }
     catch (...)
     {
-        /// Do not try to write next time after an exception.
+        /// Do not try to write next time after an exception, and do not finish the stream with a trailer:
+        /// the output may contain a part of the chunk, so it is already broken.
+        compression_failed = true;
         position() = working_buffer.begin();
         throw;
     }
@@ -115,6 +119,11 @@ void ZlibDeflatingWriteBuffer::nextImpl()
 void ZlibDeflatingWriteBuffer::finalFlushBefore()
 {
     next();
+
+    /// A chunk has failed: do not emit the final block and the trailer, because the trailer would advertise
+    /// the data that was never written. A truncated stream is detected by any decompressor.
+    if (compression_failed)
+        return;
 
     /// No data was ever written: maybe an empty stream is not needed.
     if (!header_written)

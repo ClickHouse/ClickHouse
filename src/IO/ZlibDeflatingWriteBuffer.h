@@ -55,6 +55,8 @@ private:
     UInt32 checksum = 0;
     UInt64 total_in = 0;
     bool header_written = false;
+    /// Writing of a chunk has failed, the output is broken.
+    bool compression_failed = false;
     bool compress_empty = true;
     Memory<> scratch;
 };
