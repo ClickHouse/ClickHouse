@@ -304,6 +304,7 @@ private:
     const double keep_current_elements_to_max_ratio;
     const size_t keep_up_free_space_remove_batch;
     const size_t keep_up_free_space_eviction_threads;
+    std::atomic<size_t> keep_up_free_space_state_lock_timeout_ms;
 
     /// Removes (deletes from filesystem) eviction candidate batches without holding the cache lock.
     /// Fed by `keep_up_free_space_ratio_task`, which collects candidates and frees their queue entries.

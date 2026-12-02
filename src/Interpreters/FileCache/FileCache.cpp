@@ -121,6 +121,7 @@ namespace FileCacheSetting
     extern const FileCacheSettingsDouble keep_free_space_elements_ratio;
     extern const FileCacheSettingsUInt64 keep_free_space_remove_batch;
     extern const FileCacheSettingsNonZeroUInt64 keep_free_space_eviction_threads;
+    extern const FileCacheSettingsUInt64 keep_free_space_state_lock_timeout_ms;
     extern const FileCacheSettingsBool enable_bypass_cache_with_threshold;
     extern const FileCacheSettingsUInt64 bypass_cache_threshold;
     extern const FileCacheSettingsUInt64 cache_hits_threshold;
@@ -313,6 +314,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , keep_current_elements_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_elements_ratio])
     , keep_up_free_space_remove_batch(settings[FileCacheSetting::keep_free_space_remove_batch])
     , keep_up_free_space_eviction_threads(settings[FileCacheSetting::keep_free_space_eviction_threads])
+    , keep_up_free_space_state_lock_timeout_ms(settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms])
     , drop_cache_threads(settings[FileCacheSetting::drop_cache_threads])
     , maintenance_task(*Context::getGlobalContextInstance()->getSchedulePool(), "FileCacheBackgroundMaintenance")
     , idle_client_ttl_sec(settings[FileCacheSetting::idle_client_ttl_sec])
@@ -1583,10 +1585,9 @@ bool FileCache::doEviction(
 
 namespace
 {
-/// Reschedule delays (ms) and the state-lock acquire timeout for background free-space keeping.
+/// Reschedule delays for background free-space keeping.
 constexpr size_t free_space_keeping_reschedule_ms = 5000;
 constexpr size_t free_space_keeping_retry_reschedule_ms = 1000;
-constexpr size_t free_space_keeping_state_lock_timeout_ms = 1000;
 
 /// A batch handed to a remover: file segments to delete.
 struct EvictionBatch
@@ -1666,7 +1667,7 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     /// Kept and reused for the first loop iteration below instead of being recomputed.
     std::unique_ptr<EvictionInfo> eviction_info;
     {
-        auto lock = cache_state_guard.tryLockFor(std::chrono::milliseconds(free_space_keeping_state_lock_timeout_ms));
+        auto lock = cache_state_guard.tryLockFor(std::chrono::milliseconds(keep_up_free_space_state_lock_timeout_ms.load(std::memory_order_relaxed)));
         if (!lock)
         {
             reschedule_ms = free_space_keeping_retry_reschedule_ms;
@@ -1789,7 +1790,7 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
                 /// Finalize what the removers have deleted, then re-evaluate against the live size.
                 finalize_removed(/* blocking */false);
 
-                auto lock = cache_state_guard.tryLockFor(std::chrono::milliseconds(free_space_keeping_state_lock_timeout_ms));
+                auto lock = cache_state_guard.tryLockFor(std::chrono::milliseconds(keep_up_free_space_state_lock_timeout_ms.load(std::memory_order_relaxed)));
                 if (!lock)
                 {
                     reschedule_ms = free_space_keeping_retry_reschedule_ms;
@@ -2978,6 +2979,17 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
         /// The job waits for a time computed from the old interval; wake it so that the new interval applies now.
         if (client_tracking_possible)
             idle_client_eviction_job.wake();
+    }
+
+    if (new_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms] != actual_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms])
+    {
+        keep_up_free_space_state_lock_timeout_ms.store(new_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms], std::memory_order_relaxed);
+
+        LOG_INFO(log, "Changed keep_free_space_state_lock_timeout_ms from {} to {}",
+                 actual_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms].value,
+                 new_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms].value);
+
+        actual_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms] = new_settings[FileCacheSetting::keep_free_space_state_lock_timeout_ms];
     }
 
     if (new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold]

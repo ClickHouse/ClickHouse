@@ -2124,6 +2124,7 @@ cache_dynamic_settings_config = """
                 <background_download_max_file_segment_size>{background_download_max_file_segment_size}</background_download_max_file_segment_size>
                 <idle_client_ttl_sec>{idle_client_ttl_sec}</idle_client_ttl_sec>
                 <idle_client_check_interval_sec>{idle_client_check_interval_sec}</idle_client_check_interval_sec>
+                <keep_free_space_state_lock_timeout_ms>{keep_free_space_state_lock_timeout_ms}</keep_free_space_state_lock_timeout_ms>
                 <expose_prometheus_eviction_metrics>{expose_prometheus_eviction_metrics}</expose_prometheus_eviction_metrics>
                 <expose_prometheus_eviction_metrics_per_user>{expose_prometheus_eviction_metrics_per_user}</expose_prometheus_eviction_metrics_per_user>
                 <invalidated_entries_cleanup_threshold>{invalidated_entries_cleanup_threshold}</invalidated_entries_cleanup_threshold>
@@ -2158,6 +2159,7 @@ DYNAMIC_SETTINGS_BASELINE = {
     "background_download_max_file_segment_size": 4194304,
     "idle_client_ttl_sec": 604800,
     "idle_client_check_interval_sec": 0,
+    "keep_free_space_state_lock_timeout_ms": 1000,
     "expose_prometheus_eviction_metrics": 0,
     "expose_prometheus_eviction_metrics_per_user": 0,
     "invalidated_entries_cleanup_threshold": 1000,
@@ -2173,6 +2175,7 @@ DYNAMIC_SETTINGS_CHANGED = {
     "background_download_max_file_segment_size": 1048576,
     "idle_client_ttl_sec": 120,
     "idle_client_check_interval_sec": 7,
+    "keep_free_space_state_lock_timeout_ms": 250,
     "expose_prometheus_eviction_metrics": 1,
     "expose_prometheus_eviction_metrics_per_user": 1,
     "invalidated_entries_cleanup_threshold": 500,
@@ -2205,6 +2208,7 @@ def test_dynamic_settings_apply(cluster):
         "background_download_max_file_segment_size",
         "idle_client_ttl_sec",
         "idle_client_check_interval_sec",
+        "keep_free_space_state_lock_timeout_ms",
     ]
 
     def assert_logged(before, after):
