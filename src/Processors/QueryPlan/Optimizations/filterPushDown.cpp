@@ -485,6 +485,12 @@ static bool canComputeJoinKeyTwice(const JoinActionRef & key)
     }
     return true;
 }
+static const ActionsDAG::Node * skipAliases(const ActionsDAG::Node * node)
+{
+    while (node && node->type == ActionsDAG::ActionType::ALIAS && !node->children.empty())
+        node = node->children[0];
+    return node;
+}
 
 /// A JOIN key that is an expression, such as `toDate(l.ts)`, is not an input of the filter above the JOIN:
 /// the filter computes it again, so no input has the key's name. Returns the nodes of `filter_dag` that
