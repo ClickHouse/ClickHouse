@@ -46,15 +46,14 @@ target_include_directories(_ch_wasmtime SYSTEM INTERFACE ${WASMTIME_HEADER_DST})
 configure_file("${WASMTIME_HEADER_SRC}/wasmtime/conf.h.in" "${WASMTIME_HEADER_DST}/wasmtime/conf.h" NEWLINE_STYLE CRLF)
 file(COPY "${WASMTIME_HEADER_SRC}/" DESTINATION "${WASMTIME_HEADER_DST}" FILES_MATCHING REGEX "\\.hh?$")
 
-clickhouse_import_crate(MANIFEST_PATH "${RUST_CONTRIB_WORKSPACE_MANIFEST}" CRATES _ch_rust_wasmtime)
-clickhouse_config_crate_flags(_ch_rust_wasmtime)
+clickhouse_add_rust_member(_ch_rust_wasmtime FEATURE wasmtime)
 
 target_link_libraries(_ch_wasmtime INTERFACE _ch_rust_wasmtime)
 
 # wasmtime defines the GDB JIT interface hook __jit_debug_register_code, an empty function on which
 # lldb puts a breakpoint (plugin.jit-loader.gdb.enable, default ON). ICF folds it with every other
 # empty function, so the breakpoint fires on each of their calls and the binary crawls under lldb.
-if (OS_LINUX AND LINKER_NAME MATCHES "lld")
+if (OS_LINUX AND LINKER_IS_LLD)
     target_link_options(_ch_wasmtime INTERFACE "-Wl,--keep-unique=__jit_debug_register_code")
 endif()
 

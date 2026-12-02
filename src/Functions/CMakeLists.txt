@@ -100,7 +100,6 @@ list (APPEND PRIVATE_LIBS
         boost::filesystem
         ch_contrib::libdivide
         ch_contrib::xxHash
-        ch_contrib::stringzilla
 )
 
 if (TARGET OpenSSL::Crypto)
@@ -161,10 +160,6 @@ endif()
 
 if (TARGET ch_contrib::pocketfft)
     list (APPEND PRIVATE_LIBS ch_contrib::pocketfft)
-endif()
-
-if (TARGET ch_contrib::ipcrypt2)
-    list (APPEND PRIVATE_LIBS ch_contrib::ipcrypt2)
 endif()
 
 if (TARGET ch_contrib::crc32-vpmsum)
