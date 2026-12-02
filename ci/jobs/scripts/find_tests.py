@@ -31,7 +31,7 @@ from ci.jobs.scripts.test_selection_config import (
     SELECTION_CONFIG,
 )
 
-from ci.praktika.cidb import CIDB
+from ci.praktika.cidb import CIDB, CIDBTimeoutError
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.utils import Shell
@@ -76,8 +76,8 @@ FAILED_TESTS_QUERY = """ \
 
 class GitHubUnavailableError(RuntimeError):
     """A GitHub API read of the test selection kept failing for a reason outside
-    the pull request: a server or network error, a rate limit, or a diff that
-    GitHub was still generating."""
+    the pull request: a server or network error, a rate limit, a diff that
+    GitHub was still generating, or a pull request that GitHub did not show."""
 
 
 class Targeting:
@@ -119,6 +119,7 @@ class Targeting:
                 url=conn.get("url"),
                 user=conn.get("user"),
                 passwd=conn.get("password"),
+                refused_retry_sec=self.config.cidb_refused_retry_sec,
             )
         return self._cidb
 
@@ -709,9 +710,12 @@ class Targeting:
                 ):
                     # GitHub asks not to retry before the limit resets.
                     raise GitHubUnavailableError(f"GitHub API {ex}") from ex
-                # GitHub generates a large diff in the background for a later request.
+                # GitHub generates a large diff in the background for a later request,
+                # and answers 404 while it hides the pull request or a replica lags.
                 if not (
-                    status >= 500 or (status == 422 and "too long to generate" in body)
+                    status >= 500
+                    or status == 404
+                    or (status == 422 and "too long to generate" in body)
                 ):
                     raise
             except (
@@ -919,8 +923,8 @@ class Targeting:
             tests = self.get_previously_failed_tests()
         except Exception as e:
             if strict:
-                # The targeted jobs skip when GitHub is unavailable.
-                if isinstance(e, GitHubUnavailableError):
+                # The targeted jobs skip when CIDB or GitHub is unavailable.
+                if isinstance(e, (CIDBTimeoutError, GitHubUnavailableError)):
                     raise
                 raise RuntimeError(
                     "Failed to get previously failed tests required for test selection"
