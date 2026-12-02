@@ -5,4 +5,5 @@ Materialized view
 2
 Partitions between tables
 0
+RENAME DATABASE
 UNDROP

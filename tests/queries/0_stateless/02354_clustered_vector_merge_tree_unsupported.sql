@@ -49,6 +49,15 @@ ALTER TABLE tab MOVE PARTITION tuple() TO TABLE tab_other; -- { serverError NOT_
 ALTER TABLE plain ATTACH PARTITION tuple() FROM tab; -- { serverError NOT_IMPLEMENTED }
 SELECT count() FROM tab_other;
 
+SELECT 'RENAME DATABASE';
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.samples VALUES ([0, 0]), ([100, 100]);
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab (id UInt64, vec Array(Float32))
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id FORMAT Null;
+RENAME DATABASE {CLICKHOUSE_DATABASE_1:Identifier} TO {CLICKHOUSE_DATABASE_2:Identifier} SETTINGS check_table_dependencies = 0; -- { serverError NOT_IMPLEMENTED }
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+
 SELECT 'UNDROP';
 DROP TABLE mv_to;
 DROP TABLE tab;

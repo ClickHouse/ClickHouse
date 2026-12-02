@@ -15179,6 +15179,15 @@ void MergeTreeData::checkTableCanBeRenamed(const StorageID & new_name) const
             "ClusteredVectorMergeTree table {} can not be moved to another database", getStorageID().getNameForLogs());
 }
 
+void MergeTreeData::checkTableCanBeRenamedByDatabaseRename(const String & /*new_database_name*/) const
+{
+    /// The cluster id column refers to the centroids dictionary by a name qualified with the database (see __ivfAssign).
+    const auto metadata = getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ false);
+    if (metadata->hasOrganization())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The database of ClusteredVectorMergeTree table {} can not be renamed", getStorageID().getNameForLogs());
+}
+
 void MergeTreeData::checkTableCanBeDropped(ContextPtr query_context) const
 {
     checkTableSizeBelowDropLimit(query_context);
