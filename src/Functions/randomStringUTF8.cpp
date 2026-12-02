@@ -109,8 +109,7 @@ public:
             return code_point;
         };
 
-        /// Writes a code point of 0x800 or above with one 4-byte store and no branch on its length, which is 3 or 4 bytes at
-        /// random. 4 bytes per code point are reserved above, so the store stays inside the buffer.
+        /// Stores 4 bytes for any code point of 0x800 or above, also a 3-byte one: 4 bytes per code point are reserved above.
         const auto write_code_point = [](UInt32 code_point, UInt8 * pos) -> size_t
         {
             if (code_point < 0x800) [[unlikely]]
