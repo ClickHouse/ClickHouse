@@ -33,6 +33,12 @@ constexpr UInt64 SPACES = maskOf(' ') | maskOf('\n') | maskOf('\t') | maskOf('\r
 /// Each of these characters is a token.
 constexpr UInt64 PUNCTUATION = maskOf(',') | maskOf('(') | maskOf(')');
 
+/// What a number can start with after its signs.
+inline bool startsNumber(char c)
+{
+    return (c >= '0' && c <= '9') || c == '.';
+}
+
 /// `mask` is a set of characters with codes below 64.
 inline bool isOneOf(char c, UInt64 mask)
 {
@@ -606,11 +612,28 @@ private:
             return 0;
 
         /// The usual case: a decimal number that is the whole token. Everything else is in `readOtherNumber`.
-        Float64 value = 0;
-        auto [number_end, error] = fast_float::from_chars(pos, end, value,
-            fast_float::chars_format::general | fast_float::chars_format::allow_leading_plus | fast_float::chars_format::no_infnan);
+        /// The number may start with a plus, and "inf" and "nan" are not numbers here. Both are checked before
+        /// the parser is called, so that it gets its plain format: a number after the signs starts with a digit
+        /// or with the decimal point (this is also what the parser requires after a sign).
+        const char * number_begin = pos;
+        if (*number_begin == '+' && number_begin + 1 != end && startsNumber(number_begin[1]))
+            ++number_begin;
 
-        bool in_range = error == std::errc();
+        const char * first_digit = number_begin;
+        if (*first_digit == '-')
+            ++first_digit;
+
+        Float64 value = 0;
+        const char * number_end = pos;
+        bool in_range = false;
+        if (first_digit != end && startsNumber(*first_digit))
+        {
+            auto [parsed_end, error] = fast_float::from_chars(number_begin, end, value, fast_float::chars_format::general);
+            /// If nothing is parsed, the parser is where it started, and the token starts where it starts.
+            if (parsed_end != number_begin)
+                number_end = parsed_end;
+            in_range = error == std::errc();
+        }
         if (in_range
             && (number_end == end || isOneOf(*number_end, SPACES | PUNCTUATION))
             && (std::fabs(value) >= MIN_NORMAL || value == 0)) [[likely]]
