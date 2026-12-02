@@ -214,9 +214,7 @@ static bool readThreadComm(char (&comm)[THREAD_COMM_SIZE])
     // Emscripten has no `pthread_getname_np`; the cached thread-local name is all there is.
     return false;
 #elif defined(OS_FREEBSD)
-// TODO: make test. freebsd will have this function soon https://freshbsd.org/commit/freebsd/r337983
-//    if (pthread_get_name_np(pthread_self(), comm, THREAD_NAME_SIZE))
-//        throw DB::Exception(DB::ErrorCodes::PTHREAD_ERROR, "Cannot get thread name with pthread_get_name_np()");
+    // TODO: use `pthread_get_name_np` when FreeBSD has it: https://freshbsd.org/commit/freebsd/r337983
     return false;
 #else
     if (0 != prctl(PR_GET_NAME, comm, 0, 0, 0))
