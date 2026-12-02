@@ -6,7 +6,7 @@
 #   limit; when it is reached, the server logs `CANNOT_CREATE_TIMER` and does not profile the affected threads;
 # - threads: the server warns if the limit is lower than 30000;
 # - the size of a core dump, which the server sets to `core_dump.size_limit`;
-# - open files, if `max_open_files` asks for more than the hard limit.
+# - open files, if `max_open_files` is set: it can ask for more than the hard limit.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -29,9 +29,9 @@ chCli() {
   docker exec "$cid" clickhouse-client --query "$*"
 }
 
-# Starts a server with the given `docker run` arguments and waits for it.
+# Starts a server with the given `docker run` arguments, the image and the arguments of the server, and waits for it.
 startServer() {
-  cid="$(docker run -d --name "$(cname)" "$@" "$image")"
+  cid="$(docker run -d --name "$(cname)" "$@")"
   cids+=("$cid")
 
   # shellcheck source=../../../../../tmp/docker-library/official-images/test/retry.sh
@@ -53,22 +53,23 @@ serverLimit() {
 }
 
 # Without privileges, the soft limit of pending signals is raised up to the hard one.
-startServer --ulimit sigpending=100:100000
+startServer --ulimit sigpending=100:100000 "$image"
 [ "$(serverLimit 'Max pending signals')" = '100000 100000' ]
 
 # With the `SYS_RESOURCE` capability, the hard limits are raised as well, while the server itself still runs as an
-# unprivileged user. The server sets the soft limit of the core dump size from its configuration.
+# unprivileged user. The server sets the soft limits of the core dump size and of open files from its configuration:
+# `max_open_files` is given the way only the server parses, in its arguments and with a suffix.
 startServer \
   --cap-add=SYS_RESOURCE \
   --ulimit sigpending=100:200 \
   --ulimit nproc=20000:25000 \
   --ulimit core=0:0 \
   --ulimit nofile=2048:4096 \
-  -v "$dir/max_open_files.xml":/etc/clickhouse-server/config.d/max_open_files.xml:ro
+  "$image" -- --max_open_files=100K
 [ "$(serverLimit 'Max pending signals')" = 'unlimited unlimited' ]
 [ "$(serverLimit 'Max processes')" = 'unlimited unlimited' ]
 [[ "$(serverLimit 'Max core file size')" == *' unlimited' ]]
-[ "$(serverLimit 'Max open files')" = '100000 100000' ]
+[[ "$(serverLimit 'Max open files')" == '100000 '* ]]
 server_uid="$(serverUid "$cid")"
 [ -n "$server_uid" ]
 [ "$server_uid" != 0 ]

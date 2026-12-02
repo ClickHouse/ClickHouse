@@ -113,8 +113,8 @@ bool trySetResourceLimit(int resource, rlim_t soft, rlim_t hard)
 /// --cap-add=SYS_RESOURCE`), and the server does not have it after `clickhouse su` switches the user, even if the
 /// container does. The limits are inherited, so they are raised here, as far as this process is permitted to: without
 /// the capability the hard limits stay as they are. The same as `raise_resource_limits` in entrypoint.sh.
-/// `max_open_files` is the value from the configuration of the server, empty if it is not set.
-void raiseResourceLimits([[maybe_unused]] const std::string & max_open_files)
+/// `has_max_open_files` tells if `max_open_files` is set in the configuration or in the arguments of the server.
+void raiseResourceLimits([[maybe_unused]] bool has_max_open_files)
 {
 #if defined(OS_LINUX)
     struct rlimit limit{};
@@ -142,13 +142,16 @@ void raiseResourceLimits([[maybe_unused]] const std::string & max_open_files)
         trySetResourceLimit(RLIMIT_CORE, limit.rlim_cur, RLIM_INFINITY);
 
     /// Open files (`ulimit -n`). The server raises the soft limit to `max_open_files`, or up to the hard limit if it
-    /// is not configured, so the hard limit is raised only if `max_open_files` asks for more.
-    rlim_t wanted_open_files = 0;
-    const char * max_open_files_end = max_open_files.data() + max_open_files.size();
-    auto [parsed_end, parse_error] = std::from_chars(max_open_files.data(), max_open_files_end, wanted_open_files);
-    if (parse_error == std::errc() && parsed_end == max_open_files_end
-        && getrlimit(RLIMIT_NOFILE, &limit) == 0 && wanted_open_files > limit.rlim_max)
-        trySetResourceLimit(RLIMIT_NOFILE, limit.rlim_cur, wanted_open_files);
+    /// is not set. So the hard limit is lifted only if `max_open_files` is set, and it is lifted up to the system
+    /// maximum: the value is for the server to parse (e.g. `100K`). Without `max_open_files` the server would raise
+    /// its soft limit up to that maximum as well, and the maximum can be two billion.
+    if (has_max_open_files && getrlimit(RLIMIT_NOFILE, &limit) == 0)
+    {
+        rlim_t system_maximum = 0;
+        std::ifstream nr_open("/proc/sys/fs/nr_open");
+        if (nr_open >> system_maximum && system_maximum > limit.rlim_max)
+            trySetResourceLimit(RLIMIT_NOFILE, limit.rlim_cur, system_maximum);
+    }
 #endif
 }
 
@@ -1513,7 +1516,7 @@ int mainImpl(int argc, char ** argv)
     }
 
     /// First of all: everything started below inherits the limits, including the temporary server of the initialization.
-    raiseResourceLimits(getEffectiveConfigValue(extra_args, config_file, "max_open_files"));
+    raiseResourceLimits(!getEffectiveConfigValue(extra_args, config_file, "max_open_files").empty());
 
     /// Extract all relevant paths as the server takes them: from the server arguments if they set them (e.g.
     /// `-- --path=/mnt/clickhouse/`), else from the configuration file. The data path also decides whether the

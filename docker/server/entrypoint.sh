@@ -280,12 +280,20 @@ function raise_resource_limits() {
     ulimit -H -c unlimited 2> /dev/null || true
 
     # Open files (`ulimit -n`). The server raises the soft limit to `max_open_files`, or up to the hard limit if it
-    # is not configured, so the hard limit is raised only if `max_open_files` asks for more.
-    local max_open_files hard_open_files
+    # is not set. So the hard limit is lifted only if `max_open_files` is set, in the configuration file or in the
+    # arguments of the server, and it is lifted up to the system maximum: the value is for the server to parse
+    # (e.g. `100K`). Without `max_open_files` the server would raise its soft limit up to that maximum as well, and
+    # the maximum can be two billion.
+    local max_open_files arg
     max_open_files="$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key=max_open_files --try || true)"
-    hard_open_files="$(ulimit -H -n)"
-    if [[ "$max_open_files" =~ ^[0-9]+$ && "$hard_open_files" =~ ^[0-9]+$ ]] && [ "$max_open_files" -gt "$hard_open_files" ]; then
-        ulimit -H -n "$max_open_files" 2> /dev/null || true
+    for arg in "$@"; do
+        # The server takes it as `--max_open_files=100K` or `--max_open_files 100K`, with any number of dashes.
+        if [[ "$arg" =~ ^-+max_open_files(=|$) ]]; then
+            max_open_files="$arg"
+        fi
+    done
+    if [ -n "$max_open_files" ] && [ -r /proc/sys/fs/nr_open ]; then
+        ulimit -H -n "$(< /proc/sys/fs/nr_open)" 2> /dev/null || true
     fi
 }
 
@@ -297,7 +305,7 @@ if [[ $# -lt 1 ]] || [[ "$1" == "--"* ]]; then
     export CLICKHOUSE_WATCHDOG_ENABLE
 
     # First of all: everything started below inherits the limits, including the temporary server of the initialization.
-    raise_resource_limits
+    raise_resource_limits "$@"
 
     create_directory_and_do_chown "$DATA_DIR"
 

@@ -1,3 +1,0 @@
-<clickhouse>
-    <max_open_files>100000</max_open_files>
-</clickhouse>
