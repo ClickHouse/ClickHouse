@@ -386,11 +386,13 @@ void IcebergWriteSession::readLatestMetadata()
         persistent_table_components.table_uuid));
     metadata_compression_method = compression_method;
 
-    if (!is_retry)
+    if (is_retry)
+        filename_generator.setCompressionMethod(compression_method);
+    else
         filename_generator = FileNamesGenerator(
             persistent_table_components.path_resolver.getTableLocation(),
             /* use_uuid_in_metadata */ catalog != nullptr, metadata_compression_method, write_format);
-    filename_generator.setBaseMetadataFile(last_version, metadata_path);
+    filename_generator.setVersion(last_version + 1);
 
     /// A change of the schema between the attempts conflicts with this insert.
     const auto schema_id = metadata->getValue<Int64>(Iceberg::f_current_schema_id);
