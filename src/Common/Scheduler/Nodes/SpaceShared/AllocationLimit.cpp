@@ -98,9 +98,7 @@ ISchedulerNode * AllocationLimit::getChild(const String & child_name)
 
 ResourceAllocation * AllocationLimit::selectSelfKill(IncreaseRequest & killer, ResourceCost limit, String & details)
 {
-    // The ordering key is the requester's allocated size plus its pending increase minus outstanding spill requests,
-    // so a key above `limit` cannot fit even with the whole subtree freed. Query threads update the key under the
-    // queue lock (e.g. on spill settlement), so read a locked snapshot.
+    // A locked snapshot: query threads update the key, e.g. on spill settlement.
     if (killer.allocation.queue.getFairKey(killer.allocation) <= limit)
         return nullptr;
     details = fmt::format("Evicting allocation (eviction_score {}) to satisfy its own increase, its reservation exceeds the limit", killer.allocation.eviction_score);
@@ -109,10 +107,7 @@ ResourceAllocation * AllocationLimit::selectSelfKill(IncreaseRequest & killer, R
 
 ResourceAllocation * AllocationLimit::selectAllocationToKill(IncreaseRequest & killer, ResourceCost limit, String & details)
 {
-    // If the requester's own reservation would exceed the limit, no eviction anywhere in the subtree can make
-    // it admissible. Fail its own request here instead of descending into a (possibly lower-precedence)
-    // sibling workload — and, for a `reserve_memory = 0` first grow that is not yet a running child, instead
-    // of leaving the increase blocked forever.
+    // Before descending, so no sibling workload is evicted for a grow that cannot fit.
     if (ResourceAllocation * self = selectSelfKill(killer, limit, details))
         return self;
     if (!child)

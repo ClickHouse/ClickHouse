@@ -75,12 +75,8 @@ void AllocationQueue::insertAllocation(ResourceAllocation & allocation, Resource
     }
     else // Zero-cost allocations are not blocked - they are admitted on the scheduler thread
     {
-        // A zero-size allocation adds no resource cost, so it can never violate a limit and is admitted
-        // unconditionally. The hierarchy `allocations` counters are scheduler-thread-only, so we must not
-        // count it here (this runs on a query thread). Park it in `admitting_allocations` and let
-        // `processActivation` promote it into `running_allocations` and propagate the admission count up the
-        // tree. This preserves the invariant: an allocation is in `running_allocations` only after it has been
-        // counted at the leaf and every ancestor.
+        // Never violates a limit. `processActivation` promotes it into `running_allocations` and counts it in the
+        // hierarchy: the counters are scheduler-thread-only.
         allocation.fair_key = 0;
         admitting_allocations.push_back(allocation);
         if (&allocation == &*admitting_allocations.begin())
@@ -96,18 +92,15 @@ void AllocationQueue::increaseAllocation(ResourceAllocation & allocation, Resour
     ensureUsable();
 
     chassert(!allocation.increasing_hook.is_linked());
-    // A growing allocation is either already running or still awaiting its zero-size admission (parked in
-    // `admitting_allocations`, not yet promoted by the scheduler thread).
+    // Running, or admitted at zero size and not yet promoted by `processActivation`.
     chassert(allocation.running_hook.is_linked() || allocation.admitting_hook.is_linked());
 
     updateFairKey(allocation, allocation.allocated + increase_size - allocation.reclaiming);
 
-    // Every grow of a running (or soon-to-be-running) allocation is `Regular`; the only non-regular increase is
-    // the first grow of a `Pending` allocation, set in `insertAllocation`.
+    // Only the first grow of a `Pending` allocation is not `Regular`, see `insertAllocation`.
     allocation.increase.prepare(increase_size, IncreaseRequest::Kind::Regular);
 
-    // The grow of an admitting allocation must not be published before its admission, so it is held back until
-    // `processActivation` promotes the allocation (that activation is already scheduled).
+    // Published together with the admission by `processActivation`.
     if (allocation.admitting_hook.is_linked())
         return;
 
@@ -135,8 +128,7 @@ void AllocationQueue::updateFairKey(ResourceAllocation & allocation, ResourceCos
 {
     if (allocation.fair_key == new_key)
         return;
-    // An admitting allocation is not a member of `running_allocations` yet; its promotion in
-    // `processActivation` inserts it with the already-updated `fair_key`.
+    // An admitting allocation is inserted with this key when `processActivation` promotes it.
     bool is_running = allocation.running_hook.is_linked();
     if (is_running)
         running_allocations.erase(running_allocations.iterator_to(allocation));
@@ -367,14 +359,12 @@ void AllocationQueue::updateMinMaxAllocated(ResourceCost new_value)
     if (setIncrease() && parent)
         update.setIncrease(increase);
 
-    // A queued decrease may not be published yet (its activation can run after this callback). Publish it with
-    // the increase, so the limit does not evict for a grow that the queued release would satisfy. Only when
-    // propagating: a locally advanced `decrease` would otherwise never be published by `processActivation`.
+    // Publish a queued decrease with the increase, so the limit does not evict for a grow the release satisfies.
+    // Only when propagating: `processActivation` would not publish a locally advanced `decrease`.
     if (update && setDecrease())
         update.setDecrease(decrease);
 
-    // Propagate after releasing the lock: propagation can re-enter this queue's
-    // `selectAllocationToKill` (which locks `mutex`) and self-deadlock. See `processActivation`.
+    // Propagate outside the lock, see `mutex`.
     lock.unlock();
     if (update)
         propagate(std::move(update));
@@ -431,14 +421,11 @@ void AllocationQueue::approveDecrease()
 
     setDecrease();
 
-    // Ancestors cleared their decrease while descending into this approval. A reselected increase must be
-    // published together with the next decrease, so the limit does not evict for a grow that a queued
-    // release would satisfy.
+    // Ancestors cleared their decrease while descending here: publish the next one with the reselected increase.
     if (update)
         update.setDecrease(decrease);
 
-    // Propagate after releasing the lock: propagation can re-enter this queue's
-    // `selectAllocationToKill` (which locks `mutex`) and self-deadlock. See `processActivation`.
+    // Propagate outside the lock, see `mutex`.
     lock.unlock();
     if (update)
         propagate(std::move(update));
@@ -492,14 +479,10 @@ ResourceAllocation * AllocationQueue::selectAllocationToKill(IncreaseRequest & k
     if (running_allocations.empty())
         return nullptr;
 
-    // The impossible-grow self-kill (the requester's own reservation exceeds the limit, so no eviction can
-    // make it fit) is handled by `AllocationLimit` before it descends to a victim, so it also covers a
-    // cross-workload least common ancestor. Nothing to decide from `limit` at the leaf.
+    // A requester that cannot fit even with everything freed is failed by `AllocationLimit` before descending.
     UNUSED(limit);
 
-    // The victim is the last allocation by `ByKey` (`rbegin()`): the highest
-    // `eviction_score`, then the largest `fair_key`, then `unique_id`. Pending and admitting allocations are not
-    // members of `running_allocations`, so they are never selected as victims.
+    // The last by `ByKey`: the highest `eviction_score`, then the largest `fair_key`.
     ResourceAllocation & victim = *running_allocations.rbegin();
 
     // If this is the least common ancestor of killer and victim - add details
@@ -541,11 +524,8 @@ void AllocationQueue::processActivation()
     {
         std::lock_guard lock(mutex);
 
-        // Promote zero-size admitting allocations into `running_allocations` and count them in the hierarchy.
-        // Done first so that any removal or request published below sees them as running, and so the invariant
-        // "a member of `running_allocations` has been counted at the leaf and every ancestor" holds before any
-        // victim can be selected against this queue. `apply(update)` below counts them at this leaf and
-        // `propagate` carries the count to every ancestor, in the same update as any grow they requested.
+        // Promote admitting allocations first, so everything published below sees them running and counted.
+        // `apply` and `propagate` count them in the hierarchy, together with any grow they requested.
         size_t admitted_count = 0;
         while (!admitting_allocations.empty())
         {
@@ -662,14 +642,12 @@ void AllocationQueue::updateQueueLimit(Int64 value)
     if (setIncrease() && parent)
         update.setIncrease(increase);
 
-    // A queued decrease may not be published yet (its activation can run after this callback). Publish it with
-    // the increase, so the limit does not evict for a grow that the queued release would satisfy. Only when
-    // propagating: a locally advanced `decrease` would otherwise never be published by `processActivation`.
+    // Publish a queued decrease with the increase, so the limit does not evict for a grow the release satisfies.
+    // Only when propagating: `processActivation` would not publish a locally advanced `decrease`.
     if (update && setDecrease())
         update.setDecrease(decrease);
 
-    // Propagate after releasing the lock: propagation can re-enter this queue's
-    // `selectAllocationToKill` (which locks `mutex`) and self-deadlock. See `processActivation`.
+    // Propagate outside the lock, see `mutex`.
     lock.unlock();
     if (update)
         propagate(std::move(update));
