@@ -7,7 +7,7 @@
 #include <limits>
 #include <memory>
 #include <cerrno>
-#include <time.h>
+#include <base/time.h> // IWYU pragma: keep
 
 
 /// From clock_getres(2):

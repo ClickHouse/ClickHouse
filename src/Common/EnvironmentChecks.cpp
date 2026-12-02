@@ -2,6 +2,7 @@
 #include "config.h"
 #include <fmt/ranges.h>
 #include <vector>
+#include <unistd.h>
 #include <string_view>
 #include <string>
 #include <fmt/format.h>

@@ -1,5 +1,4 @@
 #include <Server.h>
-#include <linux/capability.h>
 #include <Server/TCPProtocolStackFactory.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
@@ -173,6 +172,7 @@
 #    include <sys/un.h>
 #    include <sys/mman.h>
 #    include <Common/hasLinuxCapability.h>
+#    include <linux/capability.h>
 #endif
 
 #if USE_SSL

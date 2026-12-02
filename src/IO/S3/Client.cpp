@@ -1,5 +1,6 @@
 #include <IO/S3/Client.h>
 #include <IO/S3/AwsFormat.h>
+#include <base/scope_guard.h>
 
 
 #include <IO/ConnectionTimeouts.h>

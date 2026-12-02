@@ -17,6 +17,7 @@
 #if defined(__clang__)
 #pragma clang attribute push([[gnu::always_inline]], apply_to = function)
 #endif
+#include <morton-nd/mortonND_LUT.h>
 #if defined(__BMI2__)
 #include <morton-nd/mortonND_BMI2.h>
 #endif

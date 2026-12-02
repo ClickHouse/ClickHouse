@@ -3,6 +3,7 @@
 
 #include <Storages/FileLog/FileLogDirectoryWatcher.h>
 #include <Storages/FileLog/DirectoryWatchReactor.h>
+#include <Storages/FileLog/FileLogSettings.h>
 #include <Storages/FileLog/StorageFileLog.h>
 
 #include <Interpreters/Context.h>

@@ -1,5 +1,6 @@
 #include <filesystem>
 #include <Common/quoteString.h>
+#include <base/scope_guard.h>
 #include <thread>
 #include <Core/Settings.h>
 #include <Core/UUID.h>

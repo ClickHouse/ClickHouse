@@ -1,9 +1,9 @@
 #include <Common/ThreadProfileEvents.h>
 
 
-#include <linux/capability.h>
-
 #if defined(OS_LINUX)
+
+#include <linux/capability.h>
 
 #include <Common/FailPoint.h>
 #include <Common/Exception.h>

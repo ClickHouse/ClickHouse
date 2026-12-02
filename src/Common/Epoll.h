@@ -2,7 +2,7 @@
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
 #if defined(OS_LINUX)
-#include <sys/epoll.h>
+#include <sys/epoll.h> // IWYU pragma: export
 #else
 /// macOS has no epoll. We provide a minimal `epoll_event` / `EPOLL*` compatibility
 /// surface here and implement `Epoll` on top of kqueue in Epoll.cpp, so that the

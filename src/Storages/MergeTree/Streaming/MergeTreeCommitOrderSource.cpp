@@ -30,7 +30,6 @@
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/Epoll.h>
-#include <sys/epoll.h>
 
 #include <base/defines.h>
 
