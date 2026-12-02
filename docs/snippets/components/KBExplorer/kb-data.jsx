@@ -285,8 +285,8 @@ export const kbIndex = {
     },
     {
       "id": "general-faqs/cost-based",
-      "title": "Does ClickHouse have a cost-based optimizer",
-      "description": "ClickHouse has certain cost-based optimization mechanics",
+      "title": "Does ClickHouse have a cost-based optimizer?",
+      "description": "ClickHouse has a cost-based optimizer for JOIN order, JOIN build side, and PREWHERE condition order, driven by automatically collected column statistics",
       "href": "/resources/support-center/knowledge-base/general-faqs/cost-based",
       "category": "General & FAQs",
       "tags": []
@@ -372,7 +372,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/fix-developer-verification-error-in-macos",
       "title": "Fix the developer verification error in macOS",
-      "description": "Learn how to resolve the MacOS developer verification error when running ClickHouse commands, using either System Settings or the terminal.",
+      "description": "Learn how to resolve the macOS developer verification error when running ClickHouse commands, using either System Settings or the terminal.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -811,7 +811,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "How to restore a replica after storage failure",
-      "description": "This article explains how to recover data when using replicated tables in atomic databases in ClickHouse and disks/storage on one of the replica is lost/currupted.",
+      "description": "This article explains how to recover data when using replicated tables in atomic databases in ClickHouse and disks/storage on one of the replicas is lost/corrupted.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -1231,6 +1231,16 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/general-faqs/dependencies",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "general-faqs/distributed-consensus",
+      "title": "What distributed consensus implementation does ClickHouse use?",
+      "description": "ClickHouse uses the Raft consensus algorithm, implemented in ClickHouse Keeper on top of a heavily modified fork of the NuRaft library. This page lists every patch in the fork and the bug it fixed.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/distributed-consensus",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts"
+      ]
     },
     {
       "id": "general-faqs/dbms-naming",
