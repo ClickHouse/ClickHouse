@@ -131,6 +131,9 @@ struct QueryEvent
     UInt16 error_code = 0;
     /// The identifier of the collation of `character_set_client` of the session, 0 if it is not in the event.
     UInt16 client_charset = 0;
+    /// The identifier of `collation_server` of the session, 0 if it is not in the event:
+    /// a database which is created without a character set gets the one of this collation.
+    UInt16 server_collation = 0;
     UInt64 sql_mode = 0;
 
     /// Set if `query` does not refer to the buffer of the event (the compressed events of MariaDB).

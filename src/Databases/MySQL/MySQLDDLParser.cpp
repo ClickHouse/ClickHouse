@@ -1663,6 +1663,66 @@ void parseAlterClause(TokenStream & tokens, Statement & statement)
     throw Exception(ErrorCodes::MYSQL_SYNTAX_ERROR, "Unknown clause of ALTER TABLE which begins with {}", tokens.describeCurrent());
 }
 
+/// The table whose rows a statement changes, if the statement names exactly one such table:
+/// `INSERT` and `REPLACE`, `UPDATE` and `DELETE` of one table. The forms with several tables are left without a table.
+void parseChangedTable(TokenStream & tokens, Statement & statement)
+{
+    auto skip_modifiers = [&](std::initializer_list<std::string_view> modifiers)
+    {
+        while (std::ranges::any_of(modifiers, [&](std::string_view modifier) { return tokens.accept(modifier); }))
+            ;
+    };
+
+    /// After the name of the only table of an `UPDATE` or of a `DELETE` there is an alias or nothing, and then
+    /// one of the given words or the end of the statement. Anything else is a list or a join of several tables.
+    auto skip_alias_before = [&](std::initializer_list<std::string_view> next_words)
+    {
+        auto is_end_of_table = [&]
+        {
+            return tokens.eof() || tokens.isSymbol(';')
+                || std::ranges::any_of(next_words, [&](std::string_view word) { return tokens.isWord(word); });
+        };
+
+        if (is_end_of_table())
+            return true;
+
+        const bool has_as = tokens.accept("AS");
+        const auto type = tokens.peek().type;
+        if (type != Token::Type::Word && type != Token::Type::QuotedIdentifier)
+            return false;
+
+        static constexpr std::string_view join_words[] = {"JOIN", "INNER", "LEFT", "RIGHT", "CROSS", "NATURAL", "STRAIGHT_JOIN", "USING"};
+        if (!has_as && std::ranges::any_of(join_words, [&](std::string_view word) { return tokens.isWord(word); }))
+            return false;
+
+        tokens.next();
+        return is_end_of_table();
+    };
+
+    if (tokens.accept("INSERT") || tokens.accept("REPLACE"))
+    {
+        skip_modifiers({"LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY", "IGNORE"});
+        tokens.accept("INTO");
+        statement.tables.push_back(tokens.parseTableName());
+    }
+    else if (tokens.accept("UPDATE"))
+    {
+        skip_modifiers({"LOW_PRIORITY", "IGNORE"});
+        TableName table = tokens.parseTableName();
+        if (skip_alias_before({"SET"}) && tokens.isWord("SET"))
+            statement.tables.push_back(std::move(table));
+    }
+    else if (tokens.accept("DELETE"))
+    {
+        skip_modifiers({"LOW_PRIORITY", "QUICK", "IGNORE"});
+        if (!tokens.accept("FROM"))
+            return;
+        TableName table = tokens.parseTableName();
+        if (skip_alias_before({"WHERE", "ORDER", "LIMIT", "PARTITION"}))
+            statement.tables.push_back(std::move(table));
+    }
+}
+
 void parseAlterTable(TokenStream & tokens, Statement & statement)
 {
     acceptIfExists(tokens);
@@ -1790,7 +1850,18 @@ Statement parseStatement(std::string_view query, UInt64 sql_mode)
         }
         res.temporary = tokens.accept("TEMPORARY");
 
-        if (tokens.accept("TABLE"))
+        if (tokens.accept("DATABASE") || tokens.accept("SCHEMA"))
+        {
+            res.kind = Statement::Kind::CreateDatabase;
+            res.if_not_exists = acceptIfNotExists(tokens);
+            res.database = tokens.parseIdentifier("a database");
+            while (!tokens.eof())
+            {
+                if (!tryParseDefaultCharset(tokens, res.charset))
+                    tokens.next();
+            }
+        }
+        else if (tokens.accept("TABLE"))
         {
             try
             {
@@ -1915,6 +1986,15 @@ Statement parseStatement(std::string_view query, UInt64 sql_mode)
         || tokens.isWord("LOAD"))
     {
         res.kind = Statement::Kind::ChangeData;
+        try
+        {
+            parseChangedTable(tokens, res);
+        }
+        catch (const Exception &)
+        {
+            /// The statement is not one which names its table in a way which is understood here.
+            res.tables.clear();
+        }
     }
 
     return res;

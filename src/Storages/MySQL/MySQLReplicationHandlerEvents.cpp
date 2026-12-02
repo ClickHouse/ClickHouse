@@ -635,17 +635,55 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
             String database_name = statement.database;
             if (server_info.lower_case_table_names)
                 database_name = Poco::toLower(database_name);
-            if (database_name == our_database && !state.tables.empty())
+            if (database_name == our_database)
             {
-                flush();
-                LOG_INFO(log, "The database {} is dropped in MySQL: all its tables are dropped", connection_parameters.database);
-                Names tables;
-                for (const auto & [table, _] : state.tables)
-                    tables.push_back(table);
-                for (const auto & table : tables)
+                if (!state.tables.empty())
                 {
-                    dropNestedTable(table);
-                    forgetTable(table);
+                    flush();
+                    LOG_INFO(log, "The database {} is dropped in MySQL: all its tables are dropped", connection_parameters.database);
+                    Names tables;
+                    for (const auto & [table, _] : state.tables)
+                        tables.push_back(table);
+                    for (const auto & table : tables)
+                    {
+                        dropNestedTable(table);
+                        forgetTable(table);
+                    }
+                }
+
+                /// There is no database and no default character set of it until it is created again.
+                state.database_charset.clear();
+                state_is_changed = true;
+            }
+            break;
+        }
+        case Statement::Kind::CreateDatabase:
+        {
+            String database_name = statement.database;
+            if (server_info.lower_case_table_names)
+                database_name = Poco::toLower(database_name);
+
+            /// `CREATE DATABASE IF NOT EXISTS` of a database which exists changes nothing.
+            if (database_name == our_database && !(statement.if_not_exists && !state.database_charset.empty()))
+            {
+                String charset = statement.charset;
+                if (charset.empty())
+                {
+                    /// The character set of the server, as the session which has created the database had it.
+                    if (auto it = server_info.collations.find(event.server_collation); it != server_info.collations.end())
+                        charset = it->second;
+                }
+                if (charset.empty())
+                {
+                    Connection connection(connection_parameters);
+                    charset = connection.getDatabaseCharset();
+                }
+
+                if (charset != state.database_charset)
+                {
+                    LOG_INFO(log, "The database {} is created in MySQL with the default character set {}", connection_parameters.database, charset);
+                    state.database_charset = charset;
+                    state_is_changed = true;
                 }
             }
             break;
@@ -664,18 +702,46 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
         }
         case Statement::Kind::ChangeData:
         {
-            String database_name = event.schema;
-            if (server_info.lower_case_table_names)
-                database_name = Poco::toLower(database_name);
-            if (database_name == our_database)
+            /// The statement has changed some rows, and it is not known which ones: the changes are not in the binary log.
+            auto normalize_database = [&](String database_name)
             {
-                /// The statement has changed some rows, and it is not known which ones.
+                if (server_info.lower_case_table_names)
+                    database_name = Poco::toLower(database_name);
+                return database_name;
+            };
+
+            if (statement.tables.empty())
+            {
+                /// It is not known which table it is about either.
+                if (normalize_database(event.schema) == our_database)
+                {
+                    ++ignored_statements;
+                    if (ignored_statements <= 10 || ignored_statements % 1000 == 0)
+                        LOG_WARNING(log,
+                            "A statement which changes the rows is in the binary log as a statement, not as the changed rows: "
+                            "its session did not have `binlog_format = ROW`. The changes which it has made are not replicated. "
+                            "The statement: {}", query);
+                }
+                break;
+            }
+
+            for (const auto & changed : statement.tables)
+            {
+                if (normalize_database(changed.database.empty() ? event.schema : changed.database) != our_database)
+                    continue;
+
+                /// The table does not have what MySQL has anymore, and it must not look as if it did.
+                const String table = normalizeTableName(changed.table);
+                auto it = state.tables.find(table);
+                if (it == state.tables.end()
+                    || (it->second.status != TableState::Status::Replicating && it->second.status != TableState::Status::Snapshot))
+                    continue;
+
                 ++ignored_statements;
-                if (ignored_statements <= 10 || ignored_statements % 1000 == 0)
-                    LOG_WARNING(log,
-                        "A statement which changes the rows is in the binary log as a statement, not as the changed rows: "
-                        "its session did not have `binlog_format = ROW`. The changes which it has made are not replicated. "
-                        "The statement: {}", query);
+                markTableBroken(table, fmt::format(
+                    "its rows are changed by a statement which is in the binary log as a statement, not as the changed rows "
+                    "(the session did not have `binlog_format = ROW`), so the changes are not known. The statement: {}", query));
+                updateInfo();
             }
             break;
         }

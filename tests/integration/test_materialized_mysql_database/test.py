@@ -291,6 +291,26 @@ def test_restarts_and_commands(started_cluster, mysql):
         == "1\n"
     )
 
+    # A change which is in the binary log as a statement and not as the changed rows cannot be applied:
+    # the replication of its table stops, and it is told instead of the stale data being shown as up to date.
+    mysql.query(
+        "SET SESSION binlog_format = 'STATEMENT'",
+        f"UPDATE {db}.t SET v = 100 WHERE id = 1",
+        "SET SESSION binlog_format = 'ROW'",
+    )
+    assert "has stopped" in node.query_and_get_error(
+        f"SYSTEM SYNC DATABASE REPLICA {db}", settings={"receive_timeout": 120}
+    )
+    assert (
+        node.query(
+            f"SELECT status, message LIKE '%as a statement%' FROM system.materialized_mysql_tables WHERE database = '{db}' AND table = 't'"
+        )
+        == "broken\t1\n"
+    )
+    node.query(f"SYSTEM RESTART REPLICA {db}.t")
+    sync(db)
+    assert node.query(f"SELECT * FROM {db}.t ORDER BY id") == "1\t100\n3\t3\n"
+
     # A table which is detached permanently is not replicated anymore.
     node.query(f"DETACH TABLE {db}.other PERMANENTLY")
     mysql.query(f"INSERT INTO {db}.other VALUES (2)")

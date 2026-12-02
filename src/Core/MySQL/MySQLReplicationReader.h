@@ -136,8 +136,9 @@ public:
     /// The signed variant: the sign is in the lowest bit.
     Int64 readSerializedInt()
     {
-        UInt64 value = readSerializedUInt();
-        return static_cast<Int64>((value >> 1) ^ (~(value & 1) + 1));
+        const UInt64 value = readSerializedUInt();
+        const UInt64 magnitude = value >> 1;
+        return static_cast<Int64>((value & 1) ? ~magnitude : magnitude);
     }
 
 private:

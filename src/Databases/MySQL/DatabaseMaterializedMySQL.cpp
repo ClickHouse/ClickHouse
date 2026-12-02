@@ -606,7 +606,7 @@ The changes of a transaction of MySQL are applied when the transaction is commit
 
 The XA transactions are supported: the changes are applied when the transaction is committed.
 
-The statements which change the data and are written to the binary log as statements (when a session has changed its `binlog_format`) are not replicated: they are counted in the `ignored_statements` column of the `system.materialized_mysql_databases` table.
+The statements which change the data and are written to the binary log as statements (when a session has changed its `binlog_format`) cannot be replicated: the binary log does not have the rows which they have changed. If such a statement names the table which it changes (`INSERT`, `REPLACE`, `UPDATE` and `DELETE` of one table), the replication of that table stops, as for any change which cannot be applied, and `SYSTEM RESTART REPLICA` reads the table again. The other statements of this kind are only counted, together with the former, in the `ignored_statements` column of the `system.materialized_mysql_databases` table.
 
 ## Settings {#settings}
 
@@ -695,7 +695,7 @@ TLS is used if the MySQL server offers it. The certificates and the key can be s
 
 - The `system.materialized_mysql_databases` table shows the status of the replication of every database: the position, the time of the last change which is applied, the counters and the last error.
 - The `system.materialized_mysql_tables` table shows the status of every table, and how many rows are read while a table is read from MySQL as a whole.
-- `SYSTEM SYNC DATABASE REPLICA db` waits until everything which is committed in MySQL at the moment of the query is in the tables.
+- `SYSTEM SYNC DATABASE REPLICA db` waits until everything which is committed in MySQL at the moment of the query is in the tables. It throws an exception if the replication of some tables has stopped: these tables do not have what MySQL has.
 
 ## Backup and restore {#backup-and-restore}
 

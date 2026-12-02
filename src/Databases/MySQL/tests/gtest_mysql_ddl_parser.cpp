@@ -99,7 +99,6 @@ TEST(MySQLDDLParser, StatementsWhichDoNotMatter)
         "OPTIMIZE TABLE t",
         "GRANT SELECT ON db.* TO 'user'@'%'",
         "CREATE USER 'user'@'%' IDENTIFIED WITH 'caching_sha2_password' AS '$A$005$abc'",
-        "CREATE DATABASE IF NOT EXISTS other_db",
         "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v` AS select 1 AS `1`",
         "CREATE OR REPLACE VIEW v AS SELECT * FROM t",
         "DROP VIEW v",
@@ -119,6 +118,45 @@ TEST(MySQLDDLParser, StatementsWhichDoNotMatter)
     EXPECT_EQ(parseStatement("INSERT INTO t VALUES (1)").kind, Kind::ChangeData);
     EXPECT_EQ(parseStatement("update t set a = 1").kind, Kind::ChangeData);
     EXPECT_EQ(parseStatement("DELETE FROM t").kind, Kind::ChangeData);
+}
+
+TEST(MySQLDDLParser, ChangedTable)
+{
+    /// The statements which name the only table whose rows they change.
+    for (const char * query : {
+        "INSERT INTO db.t VALUES (1)",
+        "insert low_priority ignore into `db`.`t` (a, b) select a, b from other",
+        "INSERT db.t SET a = 1 ON DUPLICATE KEY UPDATE a = 2",
+        "REPLACE INTO db.t VALUES (1)",
+        "UPDATE db.t SET a = 1 WHERE b IN (SELECT b FROM other)",
+        "UPDATE IGNORE db.t AS x SET x.a = 1",
+        "UPDATE db.t x SET x.a = 1",
+        "DELETE FROM db.t",
+        "DELETE QUICK FROM db.t WHERE a = 1 ORDER BY a LIMIT 5",
+        "DELETE FROM db.t AS x WHERE x.a = 1",
+        "DELETE FROM db.t PARTITION (p0) WHERE a = 1"})
+    {
+        const auto statement = parseStatement(query);
+        EXPECT_EQ(statement.kind, Kind::ChangeData) << query;
+        ASSERT_EQ(statement.tables.size(), 1) << query;
+        EXPECT_EQ(statement.tables[0].database, "db") << query;
+        EXPECT_EQ(statement.tables[0].table, "t") << query;
+    }
+
+    /// The statements with several tables: it is not told here which of them are changed.
+    for (const char * query : {
+        "UPDATE t1, t2 SET t1.a = t2.a WHERE t1.id = t2.id",
+        "UPDATE t1 JOIN t2 ON t1.id = t2.id SET t1.a = t2.a",
+        "UPDATE t1 x INNER JOIN t2 y USING (id) SET x.a = y.a",
+        "DELETE t1 FROM t1 JOIN t2 ON t1.id = t2.id",
+        "DELETE FROM t1, t2 USING t1 JOIN t2 ON t1.id = t2.id",
+        "DELETE FROM t1 USING t1 JOIN t2 ON t1.id = t2.id",
+        "LOAD DATA INFILE 'file' INTO TABLE t"})
+    {
+        const auto statement = parseStatement(query);
+        EXPECT_EQ(statement.kind, Kind::ChangeData) << query;
+        EXPECT_TRUE(statement.tables.empty()) << query;
+    }
 }
 
 TEST(MySQLDDLParser, CreateTable)
@@ -395,6 +433,22 @@ TEST(MySQLDDLParser, DropRenameTruncate)
         EXPECT_EQ(statement.database, "db");
         EXPECT_EQ(statement.charset, "latin1");
     }
+    {
+        const auto statement = parseStatement("CREATE DATABASE IF NOT EXISTS `my-db` DEFAULT CHARACTER SET latin1 COLLATE latin1_swedish_ci");
+        EXPECT_EQ(statement.kind, Kind::CreateDatabase);
+        EXPECT_EQ(statement.database, "my-db");
+        EXPECT_EQ(statement.charset, "latin1");
+        EXPECT_TRUE(statement.if_not_exists);
+    }
+    {
+        /// The character set is the one of the server.
+        const auto statement = parseStatement("create schema db");
+        EXPECT_EQ(statement.kind, Kind::CreateDatabase);
+        EXPECT_EQ(statement.database, "db");
+        EXPECT_EQ(statement.charset, "");
+        EXPECT_FALSE(statement.if_not_exists);
+    }
+    EXPECT_EQ(parseStatement("CREATE DATABASE db COLLATE utf8mb4_0900_ai_ci").charset, "utf8mb4");
 }
 
 TEST(MySQLDDLParser, DataTypes)

@@ -60,12 +60,15 @@ struct Temporal
 /// The number of days since 1970-01-01 in the proleptic Gregorian calendar.
 Int64 getDayNumber(Int64 year, UInt32 month, UInt32 day)
 {
+    /// The year begins in March here, so that the day of a leap year is the last one. All the numbers are signed:
+    /// the month is shifted back.
     year -= month <= 2;
     const Int64 era = (year >= 0 ? year : year - 399) / 400;
-    const UInt32 year_of_era = static_cast<UInt32>(year - era * 400);
-    const UInt32 day_of_year = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
-    const UInt32 day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    return era * 146097 + static_cast<Int64>(day_of_era) - 719468;
+    const Int64 year_of_era = year - era * 400;
+    const Int64 shifted_month = static_cast<Int64>(month) + (month > 2 ? -3 : 9);
+    const Int64 day_of_year = (153 * shifted_month + 2) / 5 + static_cast<Int64>(day) - 1;
+    const Int64 day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    return era * 146097 + day_of_era - 719468;
 }
 
 /// A date of MySQL can have a zero month and a zero day: they are taken as the first ones.

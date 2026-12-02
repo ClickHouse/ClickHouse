@@ -526,7 +526,8 @@ QueryEvent EventParser::parseQuery(std::string_view body, bool compressed) const
                 break;
             case 4: /// Q_CHARSET_CODE: the collations of the client, of the connection and of the server.
                 res.client_charset = variables.readUInt16();
-                variables.skip(4);
+                variables.skip(2);
+                res.server_collation = variables.readUInt16();
                 break;
             case 5: /// Q_TIME_ZONE_CODE
             case 6: /// Q_CATALOG_NZ_CODE

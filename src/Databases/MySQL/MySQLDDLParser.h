@@ -132,11 +132,13 @@ struct Statement
         RenameTable,
         TruncateTable,
 
+        CreateDatabase,
         DropDatabase,
         AlterDatabase,
 
         /// A statement which changes the rows (`INSERT`, `UPDATE` and so on). It is in the binary log
-        /// if the format of the binary log of its session was not `ROW`.
+        /// if the format of the binary log of its session was not `ROW`. If the statement names one table
+        /// whose rows it changes, the table is in `tables`.
         ChangeData,
     };
 
@@ -172,14 +174,15 @@ struct Statement
     /// `AlterTable`
     VectorWithMemoryTracking<AlterAction> actions;
 
-    /// `DropTable`
+    /// `DropTable`, `ChangeData`
     VectorWithMemoryTracking<TableName> tables;
     bool if_exists = false;
 
     /// `RenameTable`: the pairs of the old and the new names, in the order of the statement.
     VectorWithMemoryTracking<std::pair<TableName, TableName>> renames;
 
-    /// `DropDatabase`, `AlterDatabase`
+    /// `CreateDatabase`, `DropDatabase`, `AlterDatabase`. `charset` is the default character set of the database,
+    /// if the statement has it; `if_not_exists` is set for `CREATE DATABASE IF NOT EXISTS`.
     String database;
 };
 

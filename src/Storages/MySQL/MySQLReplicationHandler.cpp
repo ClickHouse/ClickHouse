@@ -1295,6 +1295,19 @@ void MySQLReplicationHandler::waitUntilSynchronized(UInt64 timeout_ms)
             "the position of MySQL is {}{}",
             getDatabaseName(), timeout_ms, info.status, synchronized_position.toString(use_gtid), target.toString(use_gtid),
             info.last_error.empty() ? "" : ", the last error: " + info.last_error);
+
+    /// The binary log is read up to the position, but the tables whose replication has stopped do not have the changes.
+    Names broken;
+    for (const auto & table : info.tables)
+        if (table.status == TableState::statusToString(TableState::Status::Broken))
+            broken.push_back(backQuote(table.name));
+
+    if (!broken.empty())
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The database {} has read the binary log of MySQL up to its current position, but the replication of {} of its tables "
+            "has stopped, and they do not have what MySQL has: {}. The reasons are in the `system.materialized_mysql_tables` table. "
+            "`SYSTEM RESTART REPLICA {}.table` reads a table from MySQL again, `DETACH TABLE {}.table PERMANENTLY` excludes it",
+            getDatabaseName(), broken.size(), fmt::join(broken, ", "), backQuote(getDatabaseName()), backQuote(getDatabaseName()));
 }
 
 void MySQLReplicationHandler::applySettings(const MaterializedMySQLSettings & new_settings)
