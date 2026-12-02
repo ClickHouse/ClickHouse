@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-darwin
+# no-darwin: in the Tart VM, `socket.getfqdn("127.0.0.1")` of the Python HTTP server takes 35 s, longer than the wait for its port file.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -19,12 +19,6 @@ REPO = Path.cwd()
 DIAGNOSTIC_REPORTS = "/Library/Logs/DiagnosticReports"
 # Host-specific variables; everything else (praktika's job context, secrets) is forwarded.
 NOT_FORWARDED = {"HOME", "USER", "LOGNAME", "SHELL", "PATH", "PWD", "OLDPWD", "TMPDIR", "TART_HOME"}
-# Their Python HTTP server writes its port file after `socket.getfqdn("127.0.0.1")`, which takes 35 s in the VM.
-SKIPPED_TESTS = [
-    "05044_url_glob_schema_cache_after_first_batch",
-    "05232_url_function_parquet_soft_cancel",
-    "05404_http_error_body_presigned_credentials_scrubbed",
-]
 
 
 def sanitize(result):
@@ -53,8 +47,7 @@ def main():
     guest.ssh(f"sudo rm -rf {DIAGNOSTIC_REPORTS}/*")
     darwin_tart.log("copying the checkout and job inputs into the VM")
     guest.rsync(f"{REPO}/", str(REPO), excludes=["ci/tmp/run*", "ci/tmp/job.log"])
-    args = shlex.join(["--skip", *SKIPPED_TESTS, *sys.argv[1:]])
-    rc = guest.ssh(f"set -e\n{guest_env()}\ncd {shlex.quote(str(REPO))}\n./ci/jobs/scripts/fast_test_darwin.sh {args}\n", check=False)
+    rc = guest.ssh(f"set -e\n{guest_env()}\ncd {shlex.quote(str(REPO))}\n./ci/jobs/scripts/fast_test_darwin.sh {shlex.join(sys.argv[1:])}\n", check=False)
     darwin_tart.log(f"fast test in the VM exited with {rc}; copying ci/tmp back")
     guest.rsync(f"{REPO}/ci/tmp/", f"{REPO}/ci/tmp", to_guest=False, excludes=["run*", "job.log", "clickhouse_test_group_pid.*", "var/lib/clickhouse"])
     guest.rsync(f"{DIAGNOSTIC_REPORTS}/", f"{REPO}/ci/tmp/diagnostic_reports", to_guest=False, includes=["*.ips"], excludes=["*"])
