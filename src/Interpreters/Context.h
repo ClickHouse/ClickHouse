@@ -279,7 +279,6 @@ struct NamedSession;
 struct BackgroundTaskSchedulingSettings;
 
 #if USE_NLP
-    class SynonymsExtensions;
     class Lemmatizers;
 #endif
 
@@ -1239,6 +1238,8 @@ public:
     /// Mapping between identifiers and time series tags collected in the context of the currently executed query.
     std::shared_ptr<const ContextTimeSeriesTagsCollector> getTimeSeriesTagsCollector() const;
     std::shared_ptr<ContextTimeSeriesTagsCollector> getTimeSeriesTagsCollector();
+    /// Whether a function of the query took the collector: the functions over time series tags do so when they are built.
+    bool hasTimeSeriesTagsCollector() const;
 
     const QueryAccessInfo & getQueryAccessInfo() const { return *getQueryAccessInfoPtr(); }
     QueryAccessInfoPtr getQueryAccessInfoPtr() const { return query_access_info; }
@@ -1481,7 +1482,6 @@ public:
     WasmModuleManager & getWasmModuleManager() const;
 
 #if USE_NLP
-    SynonymsExtensions & getSynonymsExtensions() const;
     Lemmatizers & getLemmatizers() const;
 #endif
 
