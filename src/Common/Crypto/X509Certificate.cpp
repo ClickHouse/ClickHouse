@@ -213,11 +213,11 @@ static std::string extractNameEntry(const X509_NAME * name, uint nid)
         return {};
 
     const unsigned char * bytes = ASN1_STRING_get0_data(data);
-    const int length = ASN1_STRING_length(data);
-    if (!bytes || length < 0)
+    const size_t length = ASN1_STRING_get_length(data);
+    if (!bytes)
         return {};
 
-    return std::string(reinterpret_cast<const char *>(bytes), static_cast<size_t>(length));
+    return std::string(reinterpret_cast<const char *>(bytes), length);
 }
 
 std::string X509Certificate::issuerName(uint nid) const
@@ -259,11 +259,11 @@ static std::string asn1StringToString(const ASN1_STRING * str)
         return {};
 
     const unsigned char * bytes = ASN1_STRING_get0_data(str);
-    const int length = ASN1_STRING_length(str);
-    if (!bytes || length < 0)
+    const size_t length = ASN1_STRING_get_length(str);
+    if (!bytes)
         return {};
 
-    return std::string(reinterpret_cast<const char *>(bytes), static_cast<size_t>(length));
+    return std::string(reinterpret_cast<const char *>(bytes), length);
 }
 
 std::string X509Certificate::validFrom() const
@@ -383,7 +383,7 @@ X509Certificate::Subjects X509Certificate::extractAllSubjects() const
         {
             const ASN1_IA5STRING * ia5 = name->d.ia5;
             const char * data = reinterpret_cast<const char *>(ASN1_STRING_get0_data(ia5));
-            std::size_t len = ASN1_STRING_length(ia5);
+            std::size_t len = ASN1_STRING_get_length(ia5);
             if (data && len > 0)
             {
                 std::string prefix = (name->type == GEN_DNS) ? "DNS:" : "URI:";

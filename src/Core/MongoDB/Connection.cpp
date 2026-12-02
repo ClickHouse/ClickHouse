@@ -385,22 +385,12 @@ int verifyCertificateStatus(SSL * ssl, void * /*argument*/)
 
 #pragma clang diagnostic pop
 
-/// Whether the certificate is issued for the host. An IP address has to be among the IP addresses of
-/// the certificate, and a name has to be among its names: an address is not accepted as a name, so that
-/// a certificate with the name `127.0.0.1` says nothing about the server at this address.
-/// A wildcard has to be a whole label of the name.
-bool isCertificateForHost(X509 * certificate, const String & host)
-{
-    Poco::Net::IPAddress address;
-    if (Poco::Net::IPAddress::tryParse(host, address))
-        return X509_check_ip_asc(certificate, host.c_str(), 0) == 1;
-
-    return X509_check_host(certificate, host.data(), host.size(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1;
-}
-
-/// Makes OpenSSL check, with the same rules, that the certificate is issued for the host, as a part of
-/// the verification of the certificate. A server with a certificate for another host is then refused
-/// in the middle of the handshake, before the certificate of the client is sent to it.
+/// Makes OpenSSL check that the certificate is issued for the host, as a part of the verification of the
+/// certificate. An IP address has to be among the IP addresses of the certificate, and a name has to be
+/// among its names: an address is not accepted as a name, so that a certificate with the name `127.0.0.1`
+/// says nothing about the server at this address. A wildcard has to be a whole label of the name.
+/// A server with a certificate for another host is refused in the middle of the handshake, before the
+/// certificate of the client is sent to it.
 bool expectCertificateForHost(SSL * ssl, const String & host)
 {
     Poco::Net::IPAddress address;
@@ -645,13 +635,15 @@ void Connection::connect()
                 certificate_failure.empty() ? "" : " (" + certificate_failure + ")");
         }
 
-        /// The same check once more, on the certificate that the handshake has ended up with: nothing is
-        /// sent to a server whose certificate is issued for another host, whether the chain is verified or not.
+        /// Make sure that the handshake has ended up with a certificate that was verified for the host: nothing
+        /// is sent to a server whose certificate is issued for another host, whether the chain is verified or not.
+        /// `verifyOnlyHost` lets every other error of the chain through, so only the host is left to fail.
         if (!uri.tls_allow_invalid_hostnames)
         {
+            SSL * ssl = static_cast<Poco::Net::SecureStreamSocketImpl *>(secure_socket.impl())->ssl();
             X509 * certificate = secure_socket.peerCertificate();
             SCOPE_EXIT({ X509_free(certificate); });
-            if (!certificate || !isCertificateForHost(certificate, address.host))
+            if (!certificate || SSL_get_verify_result(ssl) != X509_V_OK)
                 throw NetException(
                     ErrorCodes::NETWORK_ERROR, "The certificate of MongoDB server {} is not issued for the host {}",
                     address.toString(), address.host);
