@@ -161,6 +161,11 @@ public:
     void alter(const AlterCommands & commands, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     void mutate(const MutationCommands & commands, ContextPtr context) override;
+
+    /// Lightweight updates (patch parts) are not supported yet. The queries that can choose between a lightweight update
+    /// and a mutation (`ALTER TABLE ... UPDATE`, `DELETE`) are executed as mutations.
+    std::expected<void, PreformattedMessage> supportsLightweightUpdate() const override;
+
     void waitForMutation(const String & mutation_id, bool wait_for_another_mutation) override;
     std::vector<MergeTreeMutationStatus> getMutationsStatus() const override;
     CancellationCode killMutation(const String & mutation_id) override;

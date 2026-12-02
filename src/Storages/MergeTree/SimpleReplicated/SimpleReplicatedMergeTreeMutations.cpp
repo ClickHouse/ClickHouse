@@ -392,6 +392,11 @@ void StorageSimpleReplicatedMergeTree::updateMutationEntriesErrors(
 /// Mutations
 /// ---------------------------------------------------------------------------------------------------------------------
 
+std::expected<void, PreformattedMessage> StorageSimpleReplicatedMergeTree::supportsLightweightUpdate() const
+{
+    return std::unexpected(PreformattedMessage::create("Lightweight updates are not supported for tables with {} engine yet", getName()));
+}
+
 void StorageSimpleReplicatedMergeTree::mutate(const MutationCommands & commands, ContextPtr query_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::mutate");
