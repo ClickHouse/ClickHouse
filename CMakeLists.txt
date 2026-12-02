@@ -150,14 +150,24 @@ endif ()
 include (cmake/add_warning.cmake)
 
 # A compiler without zlib accepts -gz but only warns, so -Werror on that warning makes the check fail.
-include (CheckCompilerFlag)
-set (CMAKE_REQUIRED_FLAGS "-Werror=debug-compression-unavailable")
-check_compiler_flag (C   "-gz=zlib" C_COMPILER_SUPPORTS_GZ_ZLIB)
-check_compiler_flag (CXX "-gz=zlib" CXX_COMPILER_SUPPORTS_GZ_ZLIB)
-unset (CMAKE_REQUIRED_FLAGS)
-set (COMPILER_SUPPORTS_GZ_ZLIB OFF)
-if (C_COMPILER_SUPPORTS_GZ_ZLIB AND CXX_COMPILER_SUPPORTS_GZ_ZLIB)
-    set (COMPILER_SUPPORTS_GZ_ZLIB ON)
+# The C and C++ compilers can differ in zlib linkage, so both are checked. They compile a trivial file directly,
+# at the same time: the commands of one `execute_process` run as a pipeline. It is several times faster than
+# `check_compiler_flag`, which configures and builds a project with `try_compile` for each language.
+if (NOT DEFINED CACHE{COMPILER_SUPPORTS_GZ_ZLIB})
+    set (GZ_PROBE_SOURCE "${CMAKE_BINARY_DIR}/CMakeFiles/gz_probe.c")
+    file (WRITE "${GZ_PROBE_SOURCE}" "int main(void) { return 0; }\n")
+    execute_process (
+        COMMAND ${CMAKE_C_COMPILER} -gz=zlib -Werror=debug-compression-unavailable -c -o /dev/null -x c "${GZ_PROBE_SOURCE}"
+        COMMAND ${CMAKE_CXX_COMPILER} -gz=zlib -Werror=debug-compression-unavailable -c -o /dev/null -x c++ "${GZ_PROBE_SOURCE}"
+        RESULTS_VARIABLE GZ_PROBE_RESULTS
+        OUTPUT_QUIET ERROR_QUIET)
+    file (REMOVE "${GZ_PROBE_SOURCE}")
+    set (COMPILER_SUPPORTS_GZ_ZLIB OFF)
+    if (GZ_PROBE_RESULTS STREQUAL "0;0")
+        set (COMPILER_SUPPORTS_GZ_ZLIB ON)
+    endif ()
+    message (STATUS "Compilers support -gz=zlib: ${COMPILER_SUPPORTS_GZ_ZLIB}")
+    set (COMPILER_SUPPORTS_GZ_ZLIB ${COMPILER_SUPPORTS_GZ_ZLIB} CACHE INTERNAL "The C and C++ compilers support -gz=zlib")
 endif ()
 
 # Has to precede block_build_time_checks.cmake. `enable_language(CUDA)` runs CMake's own
