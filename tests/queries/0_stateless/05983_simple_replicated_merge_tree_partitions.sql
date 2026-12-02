@@ -30,8 +30,8 @@ SELECT 'r1', * FROM r1 WHERE p = 1 ORDER BY key;
 
 SELECT 'DROP PART';
 SELECT 'r2', name FROM system.parts WHERE database = currentDatabase() AND table = 'r2' AND active AND partition = '0' ORDER BY name;
-ALTER TABLE r2 DROP PART '0_1_1_0' SETTINGS alter_sync = 2;
-ALTER TABLE r2 DROP PART '0_1_1_0'; -- { serverError NO_SUCH_DATA_PART }
+ALTER TABLE r2 DROP PART '0_0_0_0' SETTINGS alter_sync = 2;
+ALTER TABLE r2 DROP PART '0_0_0_0'; -- { serverError NO_SUCH_DATA_PART }
 SELECT 'r1', * FROM r1 WHERE p = 0 ORDER BY key;
 SELECT 'r2', * FROM r2 WHERE p = 0 ORDER BY key;
 
@@ -51,9 +51,9 @@ SELECT 'r2', * FROM r2 WHERE p = 2 ORDER BY key;
 
 SELECT 'DETACH PART and ATTACH PART';
 SELECT 'r1', name FROM system.parts WHERE database = currentDatabase() AND table = 'r1' AND active AND partition = '1' ORDER BY name;
-ALTER TABLE r1 DETACH PART '1_8_8_0' SETTINGS alter_sync = 2;
+ALTER TABLE r1 DETACH PART '1_7_7_0' SETTINGS alter_sync = 2;
 SELECT 'r2', count() FROM r2 WHERE p = 1;
-ALTER TABLE r1 ATTACH PART '1_8_8_0';
+ALTER TABLE r1 ATTACH PART '1_7_7_0';
 SYSTEM SYNC REPLICA r2;
 SELECT 'r2', * FROM r2 WHERE p = 1 ORDER BY key;
 

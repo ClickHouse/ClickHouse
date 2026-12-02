@@ -33,7 +33,7 @@ function insert_thread()
     while [ $SECONDS -lt $end ]; do
         local replica=$((RANDOM % 3 + 1))
         # The keys are unique, so the number of rows in the table is known.
-        $CH --insert_deduplicate 0 -q "INSERT INTO r$replica (key, value, p) SELECT $id * 1000000 + $n * 100 + number, toString(number), number % 3 FROM numbers(10)" \
+        $CH --deduplicate_insert disable -q "INSERT INTO r$replica (key, value, p) SELECT $id * 1000000 + $n * 100 + number, toString(number), number % 3 FROM numbers(10)" \
             && echo 10 >> "${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.rows"
         n=$((n + 1))
     done

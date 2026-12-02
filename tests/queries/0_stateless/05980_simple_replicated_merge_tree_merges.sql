@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-shared-merge-tree
+-- Tags: zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test prints the names of the table engines, and `SimpleReplicated` is replaced with `Replicated` in the output of the tests
 -- no-shared-merge-tree: the test is about another table engine.
 
 SET enable_simple_replicated_merge_tree = 1;
@@ -38,7 +39,7 @@ SELECT 'r1', partition, count(), sum(rows) FROM system.parts WHERE database = cu
 SELECT 'r2', partition, count(), sum(rows) FROM system.parts WHERE database = currentDatabase() AND table = 'r2' AND active GROUP BY partition ORDER BY partition;
 
 SELECT 'OPTIMIZE DEDUPLICATE';
-INSERT INTO r1 SETTINGS insert_deduplicate = 0 SELECT number + 50, number, 1 FROM numbers(10);
+INSERT INTO r1 SETTINGS deduplicate_insert = 'disable' SELECT number + 50, number, 1 FROM numbers(10);
 SYSTEM SYNC REPLICA r2;
 SELECT 'r2', count() FROM r2;
 OPTIMIZE TABLE r2 PARTITION 1 FINAL DEDUPLICATE;

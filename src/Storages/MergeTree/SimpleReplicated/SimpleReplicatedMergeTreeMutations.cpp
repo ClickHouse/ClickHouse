@@ -265,7 +265,8 @@ void StorageSimpleReplicatedMergeTree::updateMutationsState(const zkutil::ZooKee
             return;
 
         /// A mutation is done on the replica when the data versions of all its parts and of all parts that it has to obtain
-        /// are not less than the version of the mutation (the data version of a mutated part is the version of the mutation).
+        /// are not less than the version of the mutation (the data version of a mutated part is the version of the mutation),
+        /// and the replica has the rows that were in the table when the mutation was created.
         Int64 min_data_version = std::numeric_limits<Int64>::max();
 
         for (const auto & part : getDataPartsVectorForInternalUsage())
@@ -276,10 +277,18 @@ void StorageSimpleReplicatedMergeTree::updateMutationsState(const zkutil::ZooKee
                 if (!isDropMarker(info))
                     min_data_version = std::min(min_data_version, info.getDataVersion());
 
+        /// The version of a mutation is a block number: a part with a smaller block number has the rows that are older than the mutation.
+        /// If the replica has neither such a part nor its source parts (the part was mutated by another replica and is not fetched yet),
+        /// a query on this replica would not see the mutated rows, so the mutation is not done here.
+        Int64 min_block_of_missing_rows = std::numeric_limits<Int64>::max();
+        for (const auto & [part_name, missing_part] : missing_parts)
+            if (!missing_part.has_source_parts)
+                min_block_of_missing_rows = std::min(min_block_of_missing_rows, missing_part.info.min_block);
+
         bool changed = false;
         for (auto & [version, mutation] : mutations)
         {
-            if (version > min_data_version || !mutation.parts_are_synced)
+            if (version > min_data_version || version > min_block_of_missing_rows || !mutation.parts_are_synced)
                 break;
 
             if (!mutation.is_done)
@@ -530,7 +539,8 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
     if (mutations_sync < 2)
         return;
 
-    /// Wait for other replicas.
+    /// Wait for other replicas: for all of them, or only for the active ones.
+    const bool only_active = mutations_sync == 3;
     auto zookeeper = getZooKeeper();
     const Int64 inactive_timeout_seconds = query_context->getSettingsRef()[Setting::replication_wait_for_inactive_replica_timeout];
     Stopwatch watch;
@@ -567,6 +577,10 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
         }
 
         if (unfinished_replicas.empty() && unfinished_inactive_replicas.empty())
+            return;
+
+        /// The inactive replicas apply the mutation when they become active.
+        if (unfinished_replicas.empty() && only_active)
             return;
 
         if (unfinished_replicas.empty() && inactive_timeout_seconds >= 0 && watch.elapsedSeconds() >= static_cast<double>(inactive_timeout_seconds))
@@ -784,13 +798,24 @@ MergeTreeData::MutationsSnapshotPtr StorageSimpleReplicatedMergeTree::getMutatio
 
     std::lock_guard lock(state_mutex);
 
-    if (!params.need_data_mutations && !params.need_alter_mutations && mutation_counters.num_metadata <= 0)
+    /// The commands of an ALTER of metadata are applied on the fly to the parts that are written with the older metadata.
+    /// It is needed even if the mutation of the ALTER is finished: a part with the older metadata can be attached after that.
+    const bool need_metadata_mutations = params.min_part_metadata_version < params.metadata_version;
+
+    if (!params.need_data_mutations && !params.need_alter_mutations && !need_metadata_mutations)
         return std::make_shared<MutationsSnapshot>(params, std::move(snapshot_counters), std::move(snapshot_mutations));
 
     for (const auto & [version, mutation] : mutations)
     {
-        if (mutation.is_done)
+        if (mutation.alter_version != -1)
+        {
+            if (mutation.alter_version > params.metadata_version || mutation.alter_version <= params.min_part_metadata_version)
+                continue;
+        }
+        else if (mutation.is_done)
+        {
             continue;
+        }
 
         if (IMutationsSnapshot::needIncludeMutationToSnapshot(params, *mutation.commands))
         {
@@ -1007,7 +1032,8 @@ void StorageSimpleReplicatedMergeTree::alter(
 
     /// The parts that are written with the previous metadata cannot be added to the table after the ALTER if it drops or renames something:
     /// the mutation of the ALTER would not be applied to them. The inserts check the version of this node.
-    if (std::ranges::any_of(mutation_commands, [](const MutationCommand & command) { return command.isDropOrRename(); }))
+    /// It is not about the commands like `CLEAR COLUMN`: they do not change the metadata.
+    if (std::ranges::any_of(mutation_commands, [](const MutationCommand & command) { return command.isDropOrRename() && !command.clear; }))
         metadata_ops.emplace_back(zkutil::makeSetRequest(fs::path(zookeeper_path) / "incompatible_alter", toString(new_metadata_version), -1));
 
     if (auto txn = query_context->getZooKeeperMetadataTransaction())
@@ -1102,7 +1128,7 @@ void StorageSimpleReplicatedMergeTree::alter(
     const UInt64 alter_sync = query_settings[Setting::alter_sync];
 
     if (alter_sync >= 2)
-        waitForMetadataVersionOnReplicas(new_metadata_version, query_context);
+        waitForMetadataVersionOnReplicas(new_metadata_version, /*only_active=*/ alter_sync == 3, query_context);
 
     if (mutation_version && alter_sync > 0)
     {
@@ -1130,6 +1156,7 @@ bool StorageSimpleReplicatedMergeTree::syncMetadataWithKeeper(const zkutil::ZooK
         auto current_metadata = getInMemoryMetadataPtr(getContext(), false);
         if (stat.version <= current_metadata->getMetadataVersion())
         {
+            reportAppliedMetadataVersion(zookeeper);
             loadIncompatibleAlterVersion(zookeeper);
             return true;
         }
@@ -1157,6 +1184,21 @@ bool StorageSimpleReplicatedMergeTree::syncMetadataWithKeeper(const zkutil::ZooK
 
     loadIncompatibleAlterVersion(zookeeper);
     return true;
+}
+
+void StorageSimpleReplicatedMergeTree::reportAppliedMetadataVersion(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    /// The metadata is not applied concurrently, see `applyMetadataFromKeeper`.
+    std::lock_guard lock(reported_metadata_version_mutex);
+
+    auto current_metadata = getInMemoryMetadataPtr(getContext(), false);
+    const Int32 version = current_metadata->getMetadataVersion();
+    if (reported_metadata_version >= version)
+        return;
+
+    LOG_INFO(log, "The metadata of version {} is applied but its version is not written to Keeper yet, writing it", version);
+    zookeeper->set(fs::path(replica_path) / "metadata_version", toString(version));
+    reported_metadata_version = version;
 }
 
 void StorageSimpleReplicatedMergeTree::loadIncompatibleAlterVersion(const zkutil::ZooKeeperPtr & zookeeper)
@@ -1273,19 +1315,43 @@ bool StorageSimpleReplicatedMergeTree::applyMetadataFromKeeper(
     checkTTLExpressions(new_metadata, old_metadata);
     setPropertiesAndResetSerializationHints(new_metadata, old_metadata);
 
-    try
     {
-        database->alterTable(alter_context, table_id, new_metadata, /*validate_new_create_query=*/ false);
-    }
-    catch (...)
-    {
-        LOG_ERROR(log, "Failed to apply the metadata of version {}, reverting the changes", version);
-        setPropertiesAndResetSerializationHints(old_metadata, new_metadata);
-        throw;
-    }
+        /// The version in memory and the version in Keeper are changed together with respect to `reportAppliedMetadataVersion`.
+        std::lock_guard report_lock(reported_metadata_version_mutex);
 
-    if (!replica_ops.empty())
-        zookeeper->multi(replica_ops);
+        try
+        {
+            database->alterTable(alter_context, table_id, new_metadata, /*validate_new_create_query=*/ false);
+        }
+        catch (...)
+        {
+            LOG_ERROR(log, "Failed to apply the metadata of version {}, reverting the changes", version);
+            setPropertiesAndResetSerializationHints(old_metadata, new_metadata);
+            throw;
+        }
+
+        if (!replica_ops.empty())
+        {
+            try
+            {
+                zookeeper->multi(replica_ops);
+            }
+            catch (...)
+            {
+                /// The metadata is applied on this replica, but the other replicas do not know about it:
+                /// an ALTER that waits for this replica would wait until the server is restarted.
+                /// The version is written to Keeper by the next synchronization, see `syncMetadataWithKeeper`.
+                {
+                    std::lock_guard lock(changes_in_keeper->mutex);
+                    changes_in_keeper->metadata = true;
+                }
+                sync_task->schedule();
+                throw;
+            }
+        }
+
+        reported_metadata_version = version;
+    }
 
     LOG_INFO(log, "Applied the metadata of version {}", version);
 
@@ -1299,7 +1365,7 @@ bool StorageSimpleReplicatedMergeTree::applyMetadataFromKeeper(
     return true;
 }
 
-void StorageSimpleReplicatedMergeTree::waitForMetadataVersionOnReplicas(Int32 version, ContextPtr query_context)
+void StorageSimpleReplicatedMergeTree::waitForMetadataVersionOnReplicas(Int32 version, bool only_active, ContextPtr query_context)
 {
     auto zookeeper = getZooKeeper();
     const Int64 inactive_timeout_seconds = query_context->getSettingsRef()[Setting::replication_wait_for_inactive_replica_timeout];
@@ -1327,6 +1393,9 @@ void StorageSimpleReplicatedMergeTree::waitForMetadataVersionOnReplicas(Int32 ve
         }
 
         if (unfinished_replicas.empty() && unfinished_inactive_replicas.empty())
+            return;
+
+        if (unfinished_replicas.empty() && only_active)
             return;
 
         if (unfinished_replicas.empty() && inactive_timeout_seconds >= 0 && watch.elapsedSeconds() >= static_cast<double>(inactive_timeout_seconds))

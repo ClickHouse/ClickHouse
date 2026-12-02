@@ -18,6 +18,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
+#include <base/sleep.h>
 
 #include <filesystem>
 
@@ -34,14 +35,18 @@ namespace Setting
     extern const SettingsBool optimize_skip_merged_partitions;
     extern const SettingsBool optimize_throw_if_noop;
     extern const SettingsSeconds receive_timeout;
+    extern const SettingsInt64 replication_wait_for_inactive_replica_timeout;
 }
 
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool allow_experimental_replacing_merge_with_cleanup;
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
+    extern const MergeTreeSettingsBool enable_replacing_merge_with_cleanup_for_min_age_to_force_merge;
     extern const MergeTreeSettingsSeconds lock_acquire_timeout_for_background_operations;
     extern const MergeTreeSettingsUInt64 max_number_of_merges_with_ttl_in_pool;
+    extern const MergeTreeSettingsBool min_age_to_force_merge_on_partition_only;
+    extern const MergeTreeSettingsUInt64 min_age_to_force_merge_seconds;
 }
 
 namespace ErrorCodes
@@ -313,7 +318,15 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
     entry.merge_type = future_part->merge_type;
     entry.deduplicate = deduplicate;
     entry.deduplicate_by_columns = deduplicate_by_columns;
-    entry.cleanup = cleanup;
+
+    /// A merge of a whole partition that is selected by its age removes the deleted rows of `ReplacingMergeTree` if it is allowed.
+    const auto storage_settings = getSettings();
+    entry.cleanup = cleanup
+        || (future_part->final
+            && (*storage_settings)[MergeTreeSetting::allow_experimental_replacing_merge_with_cleanup]
+            && (*storage_settings)[MergeTreeSetting::enable_replacing_merge_with_cleanup_for_min_age_to_force_merge]
+            && (*storage_settings)[MergeTreeSetting::min_age_to_force_merge_seconds]
+            && (*storage_settings)[MergeTreeSetting::min_age_to_force_merge_on_partition_only]);
     entry.part_type = future_part->part_format.part_type.toString();
     entry.storage_type = future_part->part_format.storage_type.toString();
     for (const auto & part : future_part->parts)
@@ -323,17 +336,19 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
     const String new_partition_id = future_part->part_info.getPartitionId();
 
     /// Replace the source parts with the result part in the common set of parts.
-    /// It fails if some of the source parts was replaced or removed by another replica.
+    /// It fails if some of the source parts was changed, replaced or removed by another replica.
     Coordination::Requests ops;
-    for (const auto & source_part_name : entry.source_parts)
-        ops.emplace_back(zkutil::makeRemoveRequest(getPartPath(new_partition_id, source_part_name), -1));
-    ops.emplace_back(zkutil::makeCreateRequest(getPartPath(new_partition_id, new_part_name), entry.toString(), zkutil::CreateMode::Persistent));
-    /// All mutations with versions less than the data versions of the parts must be known,
-    /// otherwise the parts with different sets of applied mutations could be merged.
-    ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "mutations", mutations_version));
+    auto code = Coordination::Error::ZNONODE;
+    if (prepareReplacementOfSourceParts(zookeeper, new_partition_id, entry.source_parts, ops, entry.replicas_with_sources))
+    {
+        ops.emplace_back(zkutil::makeCreateRequest(getPartPath(new_partition_id, new_part_name), entry.toString(), zkutil::CreateMode::Persistent));
+        /// All mutations with versions less than the data versions of the parts must be known,
+        /// otherwise the parts with different sets of applied mutations could be merged.
+        ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "mutations", mutations_version));
 
-    Coordination::Responses responses;
-    auto code = zookeeper->tryMulti(ops, responses);
+        Coordination::Responses responses;
+        code = zookeeper->tryMulti(ops, responses);
+    }
 
     if (code != Coordination::Error::ZOK)
     {
@@ -476,16 +491,19 @@ std::optional<String> StorageSimpleReplicatedMergeTree::selectAndAssignMutation(
     entry.mutations_version = mutations_version;
 
     Coordination::Requests ops;
-    ops.emplace_back(zkutil::makeRemoveRequest(getPartPath(partition_id, source_part->name), -1));
-    ops.emplace_back(zkutil::makeCreateRequest(getPartPath(partition_id, new_part_name), entry.toString(), zkutil::CreateMode::Persistent));
-    /// The mutations that this replica knows must be exactly the mutations that exist: the result part gets the version
-    /// of the last of them, so no mutation with a lesser version can be applied to it later. In particular, the replica could
-    /// have created a mutation without knowing about a mutation that was created by another replica just before it.
-    /// The version is written to the entry, so other replicas produce the part only when they know these mutations as well.
-    ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "mutations", mutations_version));
+    auto code = Coordination::Error::ZNONODE;
+    if (prepareReplacementOfSourceParts(zookeeper, partition_id, entry.source_parts, ops, entry.replicas_with_sources))
+    {
+        ops.emplace_back(zkutil::makeCreateRequest(getPartPath(partition_id, new_part_name), entry.toString(), zkutil::CreateMode::Persistent));
+        /// The mutations that this replica knows must be exactly the mutations that exist: the result part gets the version
+        /// of the last of them, so no mutation with a lesser version can be applied to it later. In particular, the replica could
+        /// have created a mutation without knowing about a mutation that was created by another replica just before it.
+        /// The version is written to the entry, so other replicas produce the part only when they know these mutations as well.
+        ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "mutations", mutations_version));
 
-    Coordination::Responses responses;
-    auto code = zookeeper->tryMulti(ops, responses);
+        Coordination::Responses responses;
+        code = zookeeper->tryMulti(ops, responses);
+    }
 
     if (code != Coordination::Error::ZOK)
     {
@@ -540,7 +558,8 @@ void StorageSimpleReplicatedMergeTree::waitForPart(const String & part_name, Con
             if (!hasCommonPart(info, part_name))
                 return;
         }
-        else if (!it->second.is_processing && it->second.num_tries > 0 && !it->second.last_exception.empty())
+        else if (!it->second.is_processing && it->second.num_tries > 0 && !it->second.last_exception.empty()
+            && !it->second.last_failure_is_mismatch)
         {
             throw Exception(ErrorCodes::UNFINISHED,
                 "Part {} is not produced yet, the last attempt has failed: {}. It will be tried again in background",
@@ -552,6 +571,81 @@ void StorageSimpleReplicatedMergeTree::waitForPart(const String & part_name, Con
                 "Timeout exceeded while waiting for the part {} to be produced by the replica. It will be produced in background", part_name);
 
         state_changed.wait_for(lock, std::chrono::milliseconds(200));
+    }
+}
+
+void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & part_names, bool only_active, ContextPtr query_context)
+{
+    auto zookeeper = getZooKeeper();
+    const Int64 inactive_timeout_seconds = query_context->getSettingsRef()[Setting::replication_wait_for_inactive_replica_timeout];
+
+    std::vector<MergeTreePartInfo> infos;
+    for (const auto & part_name : part_names)
+        infos.push_back(MergeTreePartInfo::fromPartName(part_name, format_version));
+
+    Stopwatch watch;
+    while (true)
+    {
+        checkCanContinueWaiting(query_context);
+
+        const Strings replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
+        NameSet unfinished_replicas;
+
+        for (const auto & info : infos)
+        {
+            const String partition_path = getPartitionPath(info.getPartitionId());
+
+            Strings names_in_partition;
+            if (zookeeper->tryGetChildren(partition_path, names_in_partition) != Coordination::Error::ZOK)
+                continue;
+
+            /// The part can be merged, mutated or removed while we are waiting, then the part that contains it is checked.
+            String containing_part;
+            for (const auto & name : names_in_partition)
+            {
+                auto common_info = MergeTreePartInfo::tryParsePartName(name, format_version);
+                if (common_info && containsPart(*common_info, info))
+                {
+                    containing_part = name;
+                    break;
+                }
+            }
+
+            if (containing_part.empty())
+                continue;
+
+            String data;
+            if (!zookeeper->tryGet(fs::path(partition_path) / containing_part, data))
+            {
+                /// It was replaced just now, look again.
+                unfinished_replicas.insert(replicas.begin(), replicas.end());
+                continue;
+            }
+
+            /// For a marker of a removed range: the replicas that have removed the parts.
+            auto entry = PartEntry::parse(data);
+            for (const auto & replica : replicas)
+                if (!entry.hasReplica(replica))
+                    unfinished_replicas.insert(replica);
+        }
+
+        if (unfinished_replicas.empty())
+            return;
+
+        bool has_active_unfinished_replica = false;
+        for (const auto & replica : unfinished_replicas)
+            if (zookeeper->exists(fs::path(zookeeper_path) / "replicas" / replica / "is_active"))
+                has_active_unfinished_replica = true;
+
+        if (!has_active_unfinished_replica && only_active)
+            return;
+
+        if (!has_active_unfinished_replica && inactive_timeout_seconds >= 0 && watch.elapsedSeconds() >= static_cast<double>(inactive_timeout_seconds))
+            throw Exception(ErrorCodes::UNFINISHED,
+                "The parts are produced by this replica, but some replicas are inactive right now: {}. They will obtain the parts when they become active",
+                fmt::join(unfinished_replicas, ", "));
+
+        sleepForMilliseconds(100);
     }
 }
 
@@ -688,6 +782,9 @@ bool StorageSimpleReplicatedMergeTree::optimize(
         for (const auto & part_name : assigned_parts)
             waitForPart(part_name, query_context);
     }
+
+    if (query_settings[Setting::alter_sync] >= 2)
+        waitForPartsOnReplicas(assigned_parts, /*only_active=*/ query_settings[Setting::alter_sync] == 3, query_context);
 
     return true;
 }

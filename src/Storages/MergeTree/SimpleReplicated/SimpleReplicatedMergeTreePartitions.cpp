@@ -7,7 +7,9 @@
 #include <Parsers/ASTPartition.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/PartitionCommands.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/FailPoint.h>
+#include <Common/ProfileEvents.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -18,6 +20,13 @@
 
 
 namespace fs = std::filesystem;
+
+namespace ProfileEvents
+{
+    extern const Event QuorumParts;
+    extern const Event QuorumWaitMicroseconds;
+    extern const Event QuorumFailedInserts;
+}
 
 namespace DB
 {
@@ -252,6 +261,30 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(std::vecto
             if (!ensureDuplicatesAreNotLost(zookeeper, parts, headers, conflicts, query_context))
                 return commitNewParts(parts, metadata_version_to_check, query_context);
 
+            if (quorum > 1)
+            {
+                /// A repeated INSERT does not succeed until the data of the earlier INSERT is on the requested number of replicas:
+                /// the earlier INSERT could have failed while it was waiting for the quorum.
+                std::vector<String> block_paths;
+                for (const auto & block_ids : conflicts)
+                    for (const auto & block_id : block_ids)
+                        block_paths.push_back(fs::path(zookeeper_path) / "blocks" / block_id);
+
+                /// The value of the node of a block is the name of the part that was inserted with it.
+                Strings existing_parts;
+                auto block_responses = zookeeper->tryGet(block_paths);
+                for (size_t i = 0; i < block_paths.size(); ++i)
+                {
+                    const auto & response = block_responses[i];
+                    if (response.error == Coordination::Error::ZOK && !response.data.empty()
+                        && std::ranges::find(existing_parts, response.data) == existing_parts.end())
+                        existing_parts.push_back(response.data);
+                }
+
+                if (!existing_parts.empty())
+                    waitForQuorum(zookeeper, existing_parts, quorum, query_settings[Setting::insert_quorum_timeout].totalMilliseconds(), query_context);
+            }
+
             return conflicts;
         }
 
@@ -405,6 +438,10 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
 
                 if (!is_being_obtained)
                 {
+                    /// The part can be already written by another replica to the storage of this replica.
+                    if (tryUseExistingLocalPart(zookeeper, existing_info, existing_part_name))
+                        continue;
+
                     const bool nobody_else_is_registered = std::ranges::all_of(entry.replicas, [&](const String & replica) { return replica == replica_name; });
 
                     if (entry.creator == replica_name && nobody_else_is_registered)
@@ -496,6 +533,9 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
 {
     LOG_DEBUG(log, "Waiting for {} replicas to have the parts {}", quorum, fmt::join(part_names, ", "));
 
+    ProfileEvents::increment(ProfileEvents::QuorumParts, part_names.size());
+    ProfileEventTimeIncrement<Microseconds> quorum_wait_elapsed(ProfileEvents::QuorumWaitMicroseconds);
+
     std::vector<MergeTreePartInfo> infos;
     for (const auto & part_name : part_names)
         infos.push_back(MergeTreePartInfo::fromPartName(part_name, format_version));
@@ -545,12 +585,17 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
             if (entry.type == PartEntry::Type::Drop)
                 continue;
 
-            size_t replicas_with_part = static_cast<size_t>(std::ranges::count_if(entry.replicas, [&](const String & replica)
+            /// If the inserted part was merged or mutated in the meantime, the replicas that had it at that moment are counted as well:
+            /// they have the inserted rows even if they do not have the result of the merge yet.
+            /// A replica that has obtained the inserted part but has not registered itself as its owner before the merge was assigned
+            /// is counted only when it has the result of the merge.
+            const Strings replicas_with_data = entry.getReplicasWithData();
+            size_t num_replicas_with_data = static_cast<size_t>(std::ranges::count_if(replicas_with_data, [&](const String & replica)
             {
                 return std::ranges::find(existing_replicas, replica) != existing_replicas.end();
             }));
 
-            if (!entry.isProduced() || replicas_with_part < quorum)
+            if (num_replicas_with_data < quorum)
                 satisfied = false;
         }
 
@@ -558,9 +603,12 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
             return;
 
         if (watch.elapsedMilliseconds() >= timeout_ms)
+        {
+            ProfileEvents::increment(ProfileEvents::QuorumFailedInserts);
             throw Exception(ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
                 "The data is inserted, but the quorum of {} replicas was not reached in {} ms. The other replicas will get the data later",
                 quorum, timeout_ms);
+        }
 
         sleepForMilliseconds(50);
     }
@@ -755,7 +803,7 @@ void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<S
 
                 /// The marker covers all blocks of the partition that are allocated to this moment.
                 MergeTreePartInfo marker_info(partition_id, 0, block_number, MergeTreePartInfo::MAX_LEVEL, MergeTreePartInfo::MAX_BLOCK_NUMBER);
-                String marker = marker_info.getPartNameAndCheckFormat(format_version);
+                String marker = getDropMarkerName(marker_info);
 
                 for (const auto & name : names)
                     ops.emplace_back(zkutil::makeRemoveRequest(getPartPath(partition_id, name), -1));
@@ -774,7 +822,7 @@ void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<S
 
             MergeTreePartInfo marker_info(marker_infos[0].getPartitionId(), 0, block_number, MergeTreePartInfo::MAX_LEVEL, MergeTreePartInfo::MAX_BLOCK_NUMBER);
             String data;
-            return keeper->tryGet(getPartPath(marker_info, marker_info.getPartNameAndCheckFormat(format_version)), data)
+            return keeper->tryGet(getPartPath(marker_info, getDropMarkerName(marker_info)), data)
                 && PartEntry::parse(data).creator == replica_name;
         };
 
@@ -863,7 +911,7 @@ void StorageSimpleReplicatedMergeTree::dropPartImpl(const String & part_name, bo
 
     /// The marker covers exactly the blocks of the part.
     MergeTreePartInfo marker_info(info.getPartitionId(), info.min_block, info.max_block, MergeTreePartInfo::MAX_LEVEL, MergeTreePartInfo::MAX_BLOCK_NUMBER);
-    const String marker = marker_info.getPartNameAndCheckFormat(format_version);
+    const String marker = getDropMarkerName(marker_info);
 
     PartEntry entry;
     entry.type = PartEntry::Type::Drop;
@@ -935,7 +983,8 @@ void StorageSimpleReplicatedMergeTree::processDropMarkers(const zkutil::ZooKeepe
 
             /// If the replica is already registered in the marker, it has processed the marker before it was restarted,
             /// and the parts are already copied. They are in the working set again, because they were not deleted from disk yet.
-            if (entry.detach && !entry.hasReplica(replica_name))
+            /// A replica on read-only disks does not copy the parts: the replica that writes to the same storage does it.
+            if (entry.detach && !entry.hasReplica(replica_name) && !isStaticStorage())
                 parts_to_detach = get_parts_inside_range();
         }
 

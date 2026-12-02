@@ -1,9 +1,13 @@
--- Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+-- Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test prints the names of the table engines, and `SimpleReplicated` is replaced with `Replicated` in the output of the tests
 -- no-shared-merge-tree: the test is about another table engine.
 -- no-replicated-database: the test looks at the nodes of the table in Keeper.
 
 DROP TABLE IF EXISTS r1 SYNC;
 DROP TABLE IF EXISTS r2 SYNC;
+
+-- The engine is experimental. The settings can be enabled in the profile if the tests of `ReplicatedMergeTree` are run with this engine.
+SET enable_simple_replicated_merge_tree = 0, replace_replicated_merge_tree_with_simple_replicated_merge_tree = 0;
 
 CREATE TABLE r1 (key UInt64, value String, p UInt8) ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r1') PARTITION BY p ORDER BY key; -- { serverError SUPPORT_IS_DISABLED }
 
@@ -42,7 +46,7 @@ SELECT 'Deduplication of blocks';
 INSERT INTO r1 VALUES (1, 'a', 0);
 INSERT INTO r2 VALUES (1, 'a', 0);
 INSERT INTO r2 VALUES (3, 'c', 0), (4, 'd', 1), (5, 'e', 2);
-INSERT INTO r2 SETTINGS insert_deduplicate = 0 VALUES (2, 'b', 0);
+INSERT INTO r2 SETTINGS deduplicate_insert = 'disable' VALUES (2, 'b', 0);
 
 SYSTEM SYNC REPLICA r1;
 SYSTEM SYNC REPLICA r2;
@@ -64,7 +68,7 @@ SELECT
     extract(value, 'type: (\\w+)') AS type,
     extract(value, 'creator: (\\w+)') AS creator,
     arraySort(arrayFilter(x -> x IN ('r1', 'r2'), splitByChar('\n', substring(value, position(value, 'replicas: '))))) AS replicas
-FROM system.zookeeper WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t/parts/0' AND name = '0_2_2_0';
+FROM system.zookeeper WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t/parts/0' AND name = '0_1_1_0';
 
 DROP TABLE r1 SYNC;
 DROP TABLE r2 SYNC;

@@ -92,6 +92,9 @@ String SimpleReplicatedPartEntry::toString() const
     out << "replicas: ";
     writeStrings(out, replicas);
 
+    out << "replicas with sources: ";
+    writeStrings(out, replicas_with_sources);
+
     return out.str();
 }
 
@@ -148,6 +151,9 @@ SimpleReplicatedPartEntry SimpleReplicatedPartEntry::parse(const String & str)
     in >> "replicas: ";
     res.replicas = readStrings(in);
 
+    in >> "replicas with sources: ";
+    res.replicas_with_sources = readStrings(in);
+
     assertEOF(in);
     return res;
 }
@@ -166,6 +172,17 @@ void SimpleReplicatedPartEntry::addReplica(const String & replica)
 void SimpleReplicatedPartEntry::removeReplica(const String & replica)
 {
     std::erase(replicas, replica);
+    /// The replica has lost the part or could not use it: do not count on its source parts as well.
+    std::erase(replicas_with_sources, replica);
+}
+
+Strings SimpleReplicatedPartEntry::getReplicasWithData() const
+{
+    Strings res = replicas;
+    for (const auto & replica : replicas_with_sources)
+        if (std::ranges::find(res, replica) == res.end())
+            res.push_back(replica);
+    return res;
 }
 
 }

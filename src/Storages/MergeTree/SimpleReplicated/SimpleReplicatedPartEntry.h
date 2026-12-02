@@ -78,12 +78,21 @@ struct SimpleReplicatedPartEntry
     /// For `Drop`: the replicas that have removed the parts covered by the entry.
     Strings replicas;
 
+    /// The replicas that had the data of all source parts at the moment when the entry was created (for `Merge` and `Mutate`):
+    /// every source part was either on the replica or was itself made of the parts that were on the replica.
+    /// These replicas have the rows of the part although they may not have the part yet.
+    /// It is needed for the inserts with a quorum: a part can be merged before the insert has found out that the quorum is reached.
+    Strings replicas_with_sources;
+
     [[nodiscard]] String toString() const;
     static SimpleReplicatedPartEntry parse(const String & str);
 
     [[nodiscard]] bool hasReplica(const String & replica) const;
     void addReplica(const String & replica);
     void removeReplica(const String & replica);
+
+    /// The replicas that have the rows of the part: as the part itself or as the parts it is made of.
+    [[nodiscard]] Strings getReplicasWithData() const;
 
     /// Whether some replica has the part, so it can be fetched.
     [[nodiscard]] bool isProduced() const { return type != Type::Drop && !part_header.empty() && !replicas.empty(); }

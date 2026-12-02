@@ -18,7 +18,9 @@
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/MergeTreeMutationStatus.h>
+#include <Storages/MergeTree/ReplicatedTableStatus.h>
 #include <Storages/MergeTree/SimpleReplicated/SimpleReplicatedPartEntry.h>
+#include <Parsers/SyncReplicaMode.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/TableZnodeInfo.h>
 #include <Common/ActionBlocker.h>
@@ -58,8 +60,8 @@ namespace DB
   *                                    (a column, an index, a projection). A part that is written with the older metadata
   *                                    cannot be added to the table after such ALTER: the mutation of the ALTER would not be applied to it.
   *                                    So an INSERT checks that the version of this node did not change while the data was being written.
-  *  {table_path}/block_number       - the last allocated block number. Block numbers are common for all partitions of the table,
-  *                                    as in a non-replicated `MergeTree` table. A block number is allocated by updating the node
+  *  {table_path}/block_number       - the last allocated block number, -1 if there were none. Block numbers are common for all partitions
+  *                                    of the table, as in a non-replicated `MergeTree` table. A block number is allocated by updating the node
   *                                    with a check of its version, in the same transaction that adds what the number is allocated for:
   *                                    the parts of an INSERT, a mutation or a marker of a removed range.
   *  {table_path}/parts/{partition_id}/{part_name}
@@ -94,6 +96,12 @@ namespace DB
   * That version of the node is written to the entry of the part, and another replica produces the part only when it has loaded
   * the mutations of that version or of a newer one. Then it applies the same mutations, except for the ones that were killed
   * in the meantime (if the results differ because of it, the replica fetches the part from the replica that was the first).
+  *
+  * There is a rudimentary support for replicas that keep their data on the same storage. When a replica needs a part of the common set,
+  * it looks for the directory of the part on its disks first: if another replica has already written the part there, the part is loaded
+  * from the disk instead of being fetched or produced, see `tryUseExistingLocalPart`. A replica whose disks are read-only obtains parts
+  * only this way, and it never writes to its disks or removes anything from them. The operations of several replicas that write
+  * to the same storage are not coordinated (temporary directories, removal of old parts, removal of the data of a dropped table).
   */
 class StorageSimpleReplicatedMergeTree final : public MergeTreeData
 {
@@ -172,9 +180,20 @@ public:
     /// The hook of `DataPartsExchange`.
     ThrottlerPtr getSendsThrottler() const override { return replicated_sends_throttler; }
 
-    /// Wait until the replica has the data of all parts that are in the common set of parts at the moment of the call
+    /// Wait until the replica has all parts that are in the common set of parts at the moment of the call
     /// (this is what `SYSTEM SYNC REPLICA` does). Returns false on timeout.
-    bool waitForReplicaToSync(UInt64 timeout_milliseconds, ContextPtr query_context);
+    /// There is no replication log and no queue, so the modes of the query mean the following:
+    /// - `PULL`: only update what the replica knows about the common set of parts, without waiting for the parts;
+    /// - `LIGHTWEIGHT`: wait until the replica has the rows of all parts, but not for the merges and mutations
+    ///   of the parts that the replica has;
+    /// - `STRICT`: the same as the default mode.
+    /// If `source_replicas` is not empty (the `FROM` modifier), only the parts whose data these replicas have are waited for:
+    /// after that, these replicas can be dropped without a loss of data.
+    bool waitForReplicaToSync(
+        SyncReplicaMode sync_mode, const std::unordered_set<String> & source_replicas, UInt64 timeout_milliseconds, ContextPtr query_context);
+
+    /// Allow the next attempt to obtain the parts that are postponed after a failure.
+    void retryPostponedPartsNow();
 
     /// Remove the information about a replica that does not work anymore from Keeper (`SYSTEM DROP REPLICA`).
     static void dropReplica(const zkutil::ZooKeeperPtr & zookeeper, const String & table_path, const String & replica, LoggerPtr logger);
@@ -184,6 +203,21 @@ public:
     const String & getReplicaName() const { return replica_name; }
 
     bool isReadonly() const { return is_readonly; }
+
+    /// The status of the replica for the `system.replicas` table. There is no replication queue:
+    /// the parts of the common set that the replica has to obtain are reported in its place.
+    using ReplicatedStatus = ReplicatedTableStatus;
+    void getStatus(ReplicatedStatus & res, bool with_zk_fields = true);
+
+    /// For how long the replica does not have the rows of the oldest part of the common set that it has to obtain, in seconds.
+    /// A merged or mutated part does not count if the replica has its source parts.
+    time_t getAbsoluteDelay() const;
+    /// The replicas do not publish their delays, so the delay relative to the other replicas is not known: it is reported as zero.
+    void getReplicaDelays(time_t & out_absolute_delay, time_t & out_relative_delay) const;
+
+    /// The parts are checked against their checksums. A broken part is only reported: it is not removed and not fetched again.
+    DataValidationTasksPtr getCheckTaskList(const CheckTaskFilter & check_task_filter, ContextPtr query_context) override;
+    std::optional<CheckResult> checkDataNext(DataValidationTasksPtr & check_task_list) override;
 
 private:
     friend class SimpleReplicatedMergeTreeSink;
@@ -221,11 +255,44 @@ private:
         static MutationEntry parse(const String & str, Int64 version);
     };
 
+    /// The parts to check by `CHECK TABLE`.
+    struct DataValidationTasks : public IStorage::DataValidationTasksBase
+    {
+        DataValidationTasks(DataPartsVector && parts_, ContextPtr context_)
+            : parts(std::move(parts_)), it(parts.begin()), context(std::move(context_))
+        {
+        }
+
+        DataPartPtr next()
+        {
+            std::lock_guard lock(mutex);
+            if (it == parts.end())
+                return nullptr;
+            return *(it++);
+        }
+
+        size_t size() const override
+        {
+            std::lock_guard lock(mutex);
+            return std::distance(it, parts.end());
+        }
+
+        mutable std::mutex mutex;
+        DataPartsVector parts;
+        DataPartsVector::const_iterator it;
+        ContextPtr context;
+    };
+
     /// A part of the common set that the replica does not have.
     struct MissingPart
     {
         MergeTreePartInfo info;
         time_t first_seen_time = 0;
+        /// How the part was created. It is known since the first attempt to obtain the part.
+        std::optional<PartEntry::Type> type;
+        /// The replica has all source parts of the merge or of the mutation:
+        /// it has the rows of the part, and only the form of the data is behind.
+        bool has_source_parts = false;
         size_t num_tries = 0;
         time_t last_try_time = 0;
         /// Do not try to obtain the part until this moment (in milliseconds of the monotonic clock).
@@ -235,6 +302,8 @@ private:
         bool is_processing = false;
         /// The result of a local merge or mutation differed from what another replica had produced.
         bool must_fetch = false;
+        /// The last attempt has failed for that reason. The part will be fetched: it is not an error for a query that waits for the part.
+        bool last_failure_is_mismatch = false;
 
         /// The kind of the last task that was selected for the part. If there are no free threads for the tasks of some kind,
         /// the parts that need such tasks are skipped, so they do not block the tasks of the other kind.
@@ -329,6 +398,8 @@ private:
     /// The replica does not accept writes and does not do background work
     /// while it has no session with Keeper or has not synchronized its state yet.
     std::atomic<bool> is_readonly {true};
+    /// When the replica became read-only, zero if it is not read-only. The replica is read-only until it is activated.
+    std::atomic<UInt32> readonly_start_time {static_cast<UInt32>(time(nullptr))};
     /// The first synchronization with Keeper after the start of the table is done.
     std::atomic<bool> is_initialized {false};
     std::atomic<bool> shutdown_called {false};
@@ -376,6 +447,7 @@ private:
     /// Incremented when the state is synchronized with Keeper.
     UInt64 sync_generation = 0;
     String last_sync_exception;
+    time_t last_sync_time = 0;
     /// The parts that are being added to the common set by the queries on this replica
     /// and are not added to the working set of the replica yet.
     std::multiset<String> parts_being_committed;
@@ -401,6 +473,15 @@ private:
     /// The creation times of the nodes in `blocks`. It is used only by the cleanup task.
     std::map<String, Int64> cached_block_creation_times;
 
+    /// The version of the metadata that this replica has written to `replicas/{replica}/metadata_version` in Keeper.
+    /// It is less than the version of the metadata in memory if the request to Keeper has failed after the metadata was applied,
+    /// then the version is written by the next synchronization. The mutex is also held while the metadata is being applied.
+    std::mutex reported_metadata_version_mutex;
+    Int32 reported_metadata_version TSA_GUARDED_BY(reported_metadata_version_mutex) = -1;
+
+    /// Writes the version of the metadata in memory to Keeper if it is not written yet.
+    void reportAppliedMetadataVersion(const zkutil::ZooKeeperPtr & zookeeper);
+
     std::mutex metadata_apply_mutex;
     std::condition_variable metadata_applied;
 
@@ -421,7 +502,8 @@ private:
 
     /// Create the nodes of the table if they do not exist, and the nodes of the replica.
     /// If the table already exists, check that its structure is the same.
-    void createTableAndReplicaInKeeper(const zkutil::ZooKeeperPtr & zookeeper);
+    /// If the replica has data parts (`has_local_parts`), the table must already exist: the parts are compared with its common set of parts.
+    void createTableAndReplicaInKeeper(const zkutil::ZooKeeperPtr & zookeeper, bool has_local_parts);
     static void removeTableFromKeeperIfNoReplicas(const zkutil::ZooKeeperPtr & zookeeper, const String & table_path, LoggerPtr logger);
 
     /// --- The tasks ---
@@ -466,6 +548,8 @@ private:
     bool areAdjacentInCommonSet(const MergeTreePartInfo & left, const MergeTreePartInfo & right) const;
 
     static bool isDropMarker(const MergeTreePartInfo & info);
+    /// The name of a marker of a removed range. A name in the old format contains a range of dates: the whole month is used.
+    String getDropMarkerName(const MergeTreePartInfo & marker_info) const;
     /// Whether a part of the common set covers the part. A marker of a removed range covers the parts by their block numbers only.
     static bool containsPart(const MergeTreePartInfo & common_info, const MergeTreePartInfo & info);
 
@@ -482,6 +566,14 @@ private:
     void unregisterReplicaForPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name);
     /// Removes an inserted part that no replica has from the common set of parts along with its blocks for deduplication,
     /// by one transaction. Returns false if the node of the part was changed in the meantime (`version` is its version).
+    /// Prepares the replacement of the parts of the common set with the result of their merge or mutation:
+    /// adds the requests that remove the entries of the source parts if they are not changed,
+    /// and finds the replicas that have the data of all source parts, see `PartEntry::replicas_with_sources`.
+    /// Returns false if some of the source parts is not in the common set anymore.
+    bool prepareReplacementOfSourceParts(
+        const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, const Strings & source_part_names,
+        Coordination::Requests & ops, Strings & replicas_with_sources) const;
+
     bool removeLostInsertedPart(
         const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const PartEntry & entry, Int32 version);
 
@@ -513,7 +605,20 @@ private:
     bool commitProducedPart(MutableDataPartPtr & part, const String & part_name, Transaction & transaction);
 
     /// Add the part to the working set if it is still a part of the common set and is not inside a removed range.
-    bool addPartToWorkingSetIfNeeded(MutableDataPartPtr & part, Transaction & transaction, bool check_common_set, DataPartsVector * replaced_parts = nullptr);
+    /// If `is_in_place`, the directory of the part already has its final name, otherwise it is a temporary directory that is renamed.
+    bool addPartToWorkingSetIfNeeded(
+        MutableDataPartPtr & part, Transaction & transaction, bool check_common_set, DataPartsVector * replaced_parts = nullptr, bool is_in_place = false);
+
+    /// Rudimentary support of a storage that is shared between replicas (the same directory of a shared file system
+    /// or the same location in an object storage). If the directory of a part of the common set already exists on a disk of the table,
+    /// another replica has written the part there. The part is loaded from it and added to the working set,
+    /// so the replica does not fetch the part and does not produce it by a merge or a mutation.
+    /// Returns true if the replica has got the part this way.
+    bool tryUseExistingLocalPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & part_info, const String & part_name);
+
+    /// Load the marks, the primary index and the statistics of a part that was not written by this replica
+    /// (it was fetched or found on a shared storage) into the caches, according to the settings of the table.
+    void prewarmCachesForObtainedPart(const DataPartPtr & part) const;
 
     /// --- Merges and mutations ---
 
@@ -555,13 +660,15 @@ private:
 
     /// Wait for the part of the common set to appear on this replica.
     void waitForPart(const String & part_name, ContextPtr query_context);
+    /// Wait for the parts of the common set, or for the parts that have replaced them, to appear on all replicas.
+    void waitForPartsOnReplicas(const Strings & part_names, bool only_active, ContextPtr query_context);
 
     /// --- Metadata ---
 
     /// Returns false if the locks of the table cannot be acquired right now (only if `alter_lock_is_held` is not set).
     bool applyMetadataFromKeeper(
         const zkutil::ZooKeeperPtr & zookeeper, const String & metadata_str, const String & columns_str, Int32 version, bool alter_lock_is_held);
-    void waitForMetadataVersionOnReplicas(Int32 version, ContextPtr query_context);
+    void waitForMetadataVersionOnReplicas(Int32 version, bool only_active, ContextPtr query_context);
     void loadIncompatibleAlterVersion(const zkutil::ZooKeeperPtr & zookeeper);
 
     /// --- Adding and removal of data ---

@@ -14,6 +14,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageSimpleReplicatedMergeTree.h>
 #include <Common/typeid_cast.h>
 
 #include <Poco/Net/HTTPRequestHandlerFactory.h>
@@ -82,13 +83,16 @@ void ReplicasStatusHandler::handleRequest(HTTPServerRequest & request, HTTPServe
             for (auto iterator = db.second->getTablesIterator(getContext(), {}, true); iterator->isValid(); iterator->next())
             {
                 auto table_replicated = castStorage<StorageReplicatedMergeTree>(iterator->table(), DeferredTable::Skip);
-                if (!table_replicated)
+                auto table_simple_replicated = table_replicated
+                    ? nullptr
+                    : castStorage<StorageSimpleReplicatedMergeTree>(iterator->table(), DeferredTable::Skip);
+                if (!table_replicated && !table_simple_replicated)
                     continue;
 
                 time_t absolute_delay = 0;
                 time_t relative_delay = 0;
 
-                bool is_readonly = table_replicated->isTableReadOnly();
+                bool is_readonly = table_replicated ? table_replicated->isTableReadOnly() : table_simple_replicated->isReadonly();
                 if (!is_readonly)
                 {
                     try
@@ -98,7 +102,10 @@ void ReplicasStatusHandler::handleRequest(HTTPServerRequest & request, HTTPServe
                         {
                             throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (failpoint)");
                         });
-                        table_replicated->getReplicaDelays(absolute_delay, relative_delay);
+                        if (table_replicated)
+                            table_replicated->getReplicaDelays(absolute_delay, relative_delay);
+                        else
+                            table_simple_replicated->getReplicaDelays(absolute_delay, relative_delay);
                     }
                     catch (const Exception & e)
                     {

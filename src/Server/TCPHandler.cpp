@@ -43,6 +43,7 @@
 #include <Server/TCPServer.h>
 #include <Storages/ObjectStorage/StorageObjectStorageCluster.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageSimpleReplicatedMergeTree.h>
 #include <base/defines.h>
 #include <base/scope_guard.h>
 #include <Poco/Net/SocketAddress.h>
@@ -1941,6 +1942,12 @@ void TCPHandler::processTablesStatusRequest()
             status.is_replicated = true;
             status.absolute_delay = static_cast<UInt32>(replicated_table->getAbsoluteDelay());
             status.is_readonly = replicated_table->isTableReadOnly();
+        }
+        else if (auto * simple_replicated_table = castStorage<StorageSimpleReplicatedMergeTree>(table, DeferredTable::Load).get())
+        {
+            status.is_replicated = true;
+            status.absolute_delay = static_cast<UInt32>(simple_replicated_table->getAbsoluteDelay());
+            status.is_readonly = simple_replicated_table->isReadonly();
         }
         else
             status.is_replicated = false;

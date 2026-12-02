@@ -11,6 +11,7 @@ class Context;
 template <typename T, typename ...Ts>
 class StatusRequestsPools;
 class StorageReplicatedMergeTree;
+class StorageSimpleReplicatedMergeTree;
 #if CLICKHOUSE_CLOUD
 class StorageSharedMergeTree;
 #endif
@@ -21,9 +22,9 @@ class StorageSystemReplicas final : public StorageWithCommonVirtualColumns
 {
 public:
 #if CLICKHOUSE_CLOUD
-    using TPools = StatusRequestsPools<StorageReplicatedMergeTree, StorageSharedMergeTree>;
+    using TPools = StatusRequestsPools<StorageReplicatedMergeTree, StorageSimpleReplicatedMergeTree, StorageSharedMergeTree>;
 #else
-    using TPools = StatusRequestsPools<StorageReplicatedMergeTree>;
+    using TPools = StatusRequestsPools<StorageReplicatedMergeTree, StorageSimpleReplicatedMergeTree>;
 #endif
 
     explicit StorageSystemReplicas(const StorageID & table_id_);

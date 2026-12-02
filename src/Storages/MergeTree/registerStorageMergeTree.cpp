@@ -56,6 +56,7 @@ namespace Setting
 {
     extern const SettingsBool allow_deprecated_syntax_for_merge_tree;
     extern const SettingsBool enable_simple_replicated_merge_tree;
+    extern const SettingsBool replace_replicated_merge_tree_with_simple_replicated_merge_tree;
     extern const SettingsBool enable_unique_key;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsBool allow_suspicious_ttl_expressions;
@@ -375,7 +376,7 @@ std::optional<TableZnodeInfo> extractZnodeInfoFromReplicatedTableDef(
         return {};
 
     const String & engine_name = query.storage->engine->name;
-    if (!isReplicated(engine_name))
+    if (!isReplicated(engine_name) && !isSimpleReplicated(engine_name))
         return {};
 
     ASTs engine_args;
@@ -392,6 +393,11 @@ std::optional<TableZnodeInfo> extractZnodeInfoFromReplicatedTableDef(
 /// Extracts a zookeeper path from a specified CREATE TABLE query.
 std::optional<String> extractZooKeeperPathFromReplicatedTableDef(const ASTCreateQuery & query, const ContextPtr & local_context)
 {
+    /// The path is used to coordinate the backup of the replicas of a `ReplicatedMergeTree` table.
+    /// The replicas of a `SimpleReplicatedMergeTree` table are backed up independently.
+    if (!query.storage || !query.storage->engine || !isReplicated(query.storage->engine->name))
+        return {};
+
     try
     {
         /// This only reads back the path of an already-created table, so it must never reject it:
@@ -469,7 +475,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     const bool replicated = isReplicated(args.engine_name) || simple_replicated;
     std::string_view name_part = getNamePart(args.engine_name);
 
-    if (simple_replicated && args.mode <= LoadingStrictnessLevel::CREATE && !local_settings[Setting::enable_simple_replicated_merge_tree])
+    if (simple_replicated && args.mode <= LoadingStrictnessLevel::CREATE
+        && !local_settings[Setting::enable_simple_replicated_merge_tree]
+        && !local_settings[Setting::replace_replicated_merge_tree_with_simple_replicated_merge_tree])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "The table engine {} is experimental. Set `enable_simple_replicated_merge_tree` setting to enable it", args.engine_name);
 
@@ -4920,7 +4928,7 @@ A table uses one node in ClickHouse Keeper for every data part, regardless of th
 |------|-------------|
 | `metadata`, `columns` | The structure of the table. The version of the `metadata` node is the version of the metadata. |
 | `incompatible_alter` | The version of the metadata of the last `ALTER` that has dropped or renamed a column, an index or a projection. An `INSERT` fails if such `ALTER` was done while the data was being written. Other `ALTER` queries do not affect running inserts. |
-| `block_number` | The last allocated block number. |
+| `block_number` | The last allocated block number, -1 if there were none. |
 | `parts/{partition_id}/{part_name}` | The common set of data parts. The value tells how the part appeared, its checksums and the replicas that have it. |
 | `blocks/{block_id}` | The identifiers of the recently inserted blocks for deduplication. |
 | `mutations/{version}` | The mutations. |
@@ -4934,17 +4942,67 @@ A table uses one node in ClickHouse Keeper for every data part, regardless of th
 - `ALTER` of the structure of the table. The settings and the comment of a table are not replicated.
 - `DROP PARTITION`, `DETACH PARTITION`, `DROP PART`, `DETACH PART`, `ATTACH PARTITION`, `ATTACH PART`, `TRUNCATE`.
 - `SYSTEM SYNC REPLICA`, `SYSTEM RESTART REPLICA`, `SYSTEM DROP REPLICA`, `SYSTEM STOP MERGES`, `SYSTEM STOP FETCHES`, `SYSTEM STOP REPLICATED SENDS`, `SYSTEM STOP REPLICATION QUEUES`.
+  `SYSTEM SYNC REPLICA` waits until the replica has all parts of the common set. With the `LIGHTWEIGHT` modifier, it waits until the replica has the rows
+  of all parts, but not for the merges and mutations of the parts that the replica has. With the `PULL` modifier, it only updates
+  what the replica knows about the common set of parts. With the `FROM` modifier, it waits only for the parts whose data
+  the specified replicas have, so these replicas can be dropped after that without a loss of data.
+- `CHECK TABLE`: the parts of the replica are checked against their checksums. A broken part is only reported, it is not fetched again.
+- The `system.replicas` table, the `/replicas_status` handler and the `max_replica_delay_for_distributed_queries` setting.
+  The parts of the common set that the replica has to obtain are shown in place of the replication queue, and the columns about the replication log are zeros.
+  The delay of a replica is the time since it has learned about the oldest part whose rows it does not have.
 - All merging modes of the `MergeTree` family: `SimpleReplicatedReplacingMergeTree`, `SimpleReplicatedSummingMergeTree`, etc.
+
+## Shared storage {#shared-storage}
+
+There is a rudimentary support for replicas that keep their data on the same storage, for example, at the same location of an object storage.
+When a replica needs a part of the common set, it looks for the directory of the part on the disks of the table first.
+If the part is already there, because another replica has written it, the replica loads the part from the disk and compares it
+with the checksums of the common set of parts, instead of fetching the part or producing it by a merge or a mutation.
+A new replica of an existing table can be created on a storage that already has the parts of the table.
+
+Only one replica should write to the storage, and the other replicas should use read-only disks.
+A replica on read-only disks does not write and does not remove anything: it uses the parts that the writing replica has stored,
+and forgets the parts that are replaced or removed. `INSERT` into such a replica is not possible.
+For example, with the [table_disk](/reference/settings/merge-tree-settings/table#table_disk) setting:
+
+```sql
+CREATE TABLE writer (key UInt64, value String)
+ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/t', 'writer') ORDER BY key
+SETTINGS table_disk = 1, disk = disk(type = s3_plain_rewritable, endpoint = 'https://bucket.s3.amazonaws.com/t/');
+
+CREATE TABLE reader (key UInt64, value String)
+ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/t', 'reader') ORDER BY key
+SETTINGS table_disk = 1, disk = disk(type = s3_plain_rewritable, endpoint = 'https://bucket.s3.amazonaws.com/t/', read_only = 1);
+```
+
+The operations of the replicas on the storage are not coordinated:
+
+- The writing replica removes the old parts from the storage after [old_parts_lifetime](/reference/settings/merge-tree-settings/other#old_parts_lifetime),
+  even if a query on another replica still reads them.
+- If several replicas write to the same storage, the temporary directories of their inserts, merges and mutations can conflict,
+  every replica removes the old parts by itself, and `DROP TABLE` on one replica removes the data of all of them.
 
 ## Limitations {#limitations}
 
 The following is not supported yet:
 
-- `REPLACE PARTITION`, `ATTACH PARTITION FROM`, `MOVE PARTITION TO TABLE`, `FETCH PARTITION`.
-- Lightweight updates (patch parts), transactions, zero-copy replication.
+- `REPLACE PARTITION`, `ATTACH PARTITION FROM`, `MOVE PARTITION TO TABLE`, `MOVE PARTITION TO SHARD`, `FETCH PARTITION`, `FORGET PARTITION`.
+- Lightweight updates (patch parts), transactions, zero-copy replication, streaming queries.
 - `select_sequential_consistency`.
-- The `system.replicas` and `system.replication_queue` tables do not show tables with this engine.
+- The retries of an `INSERT` when the connection with ClickHouse Keeper is lost (`insert_keeper_max_retries`).
+- `ATTACH TABLE ... AS REPLICATED` and `ATTACH TABLE ... AS NOT REPLICATED`, `SYSTEM RESTORE REPLICA`.
+- The `system.replication_queue` table does not show tables with this engine.
+  There is no replication queue and no replication log. `SYSTEM STOP REPLICATION QUEUES` keeps the replica from obtaining the parts
+  of the common set, but the changes of the structure of the table are applied. The settings that limit the replication queue
+  are used only with the zero values: `max_replicated_merges_in_queue = 0` keeps the replica from assigning merges and mutations,
+  and `max_replicated_mutations_in_queue = 0` keeps it from assigning mutations.
 - Coordinated backups of replicas: every replica is backed up as an independent table.
+
+An `INSERT` that is running while a column, an index or a projection is being dropped or renamed fails with the `METADATA_MISMATCH` exception
+and has to be repeated: the data was written with the previous structure of the table.
+
+Block numbers are common for all partitions of a table, and the identifier of a mutation is its block number,
+so the names of the parts and the identifiers of the mutations are different from the ones in a `ReplicatedMergeTree` table.
 
 `DROP PARTITION`, `DETACH PARTITION`, and `TRUNCATE` remove the nodes of all parts of a partition by one transaction in ClickHouse Keeper,
 so the number of parts in a partition that can be removed at once is limited by the maximum size of a request to ClickHouse Keeper.
@@ -4953,6 +5011,14 @@ If a replica is lost, remove it from ClickHouse Keeper with `SYSTEM DROP REPLICA
 otherwise the markers of the removed ranges will wait for it. The parts that existed only on the lost replica are removed from the table after that.
 If the lost replica has assigned a merge of parts and no other replica has all source parts of this merge, the merge cannot be finished:
 remove its result part with `ALTER TABLE ... DROP PART`.
+
+## Testing {#testing}
+
+With the `replace_replicated_merge_tree_with_simple_replicated_merge_tree` setting, a `CREATE` query creates the tables of the `Replicated*MergeTree` family
+with the corresponding `SimpleReplicated*MergeTree` table engine. It allows running the tests of `ReplicatedMergeTree` on the tables with this engine:
+`clickhouse-test --simple-replicated-merge-tree` runs the tests that mention these engines against a server that has the setting in its profile,
+and skips the tests with the `no-simple-replicated-merge-tree` tag, which depend on what is listed in the limitations above
+or on the internals of `ReplicatedMergeTree`, such as its nodes in ClickHouse Keeper.
 )DOCS_MD",
         .syntax = "ENGINE = SimpleReplicatedMergeTree('zoo_path', 'replica_name') ORDER BY expr",
         .related = {"MergeTree", "ReplicatedMergeTree"}});

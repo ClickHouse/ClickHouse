@@ -3,15 +3,18 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Disks/SingleDiskVolume.h>
 #include <IO/ConnectionTimeouts.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterserverCredentials.h>
+#include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Storages/MergeTree/IExecutableTask.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
+#include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeAddress.h>
 #include <Storages/MergeTree/ReplicatedMergeTreePartHeader.h>
@@ -19,12 +22,16 @@
 #include <Storages/MergeTree/SimpleReplicated/SimpleReplicatedMergeMutateTask.h>
 #include <Storages/MergeTree/SimpleReplicated/SimpleReplicatedMergeTreeSink.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorPromoter.h>
+#include <Storages/MergeTree/checkDataPart.h>
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/EventNotifier.h>
 #include <Common/Hex.h>
 #include <Common/ProfileEventsScope.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
 #include <Common/thread_local_rng.h>
@@ -48,7 +55,6 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsBool insert_deduplicate;
     extern const SettingsUInt64 max_partitions_per_insert_block;
 }
 
@@ -62,7 +68,11 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool enable_the_endpoint_id_with_zookeeper_name_prefix;
     extern const MergeTreeSettingsSeconds lock_acquire_timeout_for_background_operations;
     extern const MergeTreeSettingsUInt64 max_replicated_fetches_network_bandwidth;
+    extern const MergeTreeSettingsUInt64 max_replicated_merges_in_queue;
+    extern const MergeTreeSettingsUInt64 max_replicated_mutations_in_queue;
     extern const MergeTreeSettingsUInt64 max_replicated_sends_network_bandwidth;
+    extern const MergeTreeSettingsSeconds refresh_parts_interval;
+    extern const MergeTreeSettingsBool replicated_can_become_leader;
     extern const MergeTreeSettingsUInt64 replicated_deduplication_window;
     extern const MergeTreeSettingsUInt64 replicated_deduplication_window_seconds;
     extern const MergeTreeSettingsBool table_readonly;
@@ -73,12 +83,14 @@ namespace MergeTreeSetting
 namespace ErrorCodes
 {
     extern const int ABORTED;
+    extern const int BAD_ARGUMENTS;
     extern const int CHECKSUM_DOESNT_MATCH;
     extern const int INCOMPATIBLE_COLUMNS;
     extern const int INCORRECT_DATA;
     extern const int INTERSERVER_SCHEME_DOESNT_MATCH;
     extern const int NOT_IMPLEMENTED;
     extern const int NO_REPLICA_HAS_PART;
+    extern const int NO_SUCH_DATA_PART;
     extern const int NO_ZOOKEEPER;
     extern const int REPLICA_ALREADY_EXISTS;
     extern const int REPLICA_IS_ALREADY_ACTIVE;
@@ -111,6 +123,10 @@ constexpr UInt64 MAX_POSTPONE_MS = 60 * 1000;
 
 /// How many requests to send to Keeper at once.
 constexpr size_t KEEPER_BATCH_SIZE = 100;
+
+/// A read-only disk can cache the list of its files (an object storage). When a part is looked for on such a disk,
+/// the list is updated, but not more frequently than that.
+constexpr UInt64 READ_ONLY_DISK_REFRESH_PERIOD_MS = 1000;
 
 UInt64 nowMilliseconds()
 {
@@ -163,6 +179,10 @@ StorageSimpleReplicatedMergeTree::StorageSimpleReplicatedMergeTree(
     if ((*getSettings())[MergeTreeSetting::table_readonly])
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `table_readonly` setting is not supported for {}", getName());
 
+    /// The set of parts of a replica follows the common set of parts in Keeper instead of the list of directories on disk.
+    if ((*getSettings())[MergeTreeSetting::refresh_parts_interval].totalSeconds() != 0)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `refresh_parts_interval` setting is not supported for {}", getName());
+
     initializeDirectoriesAndFormatVersion(relative_data_path_, LoadingStrictnessLevel::ATTACH <= mode, date_column_name);
 
     /// The tasks are activated when the table starts and when the replica gets a session with Keeper.
@@ -194,15 +214,9 @@ StorageSimpleReplicatedMergeTree::StorageSimpleReplicatedMergeTree(
         /// The table is being created by a query: create it in Keeper right now, so the query fails if it is not possible.
         try
         {
-            if (!getDataPartsForInternalUsage().empty())
-                throw Exception(ErrorCodes::INCORRECT_DATA,
-                    "Data directory for table already contains data parts - probably it was unclean DROP table "
-                    "or manual intervention. You must either clear directory by hand "
-                    "or use ATTACH TABLE instead of CREATE TABLE if you need to use those parts");
-
             auto zookeeper = getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_name);
             setZooKeeper(zookeeper);
-            createTableAndReplicaInKeeper(zookeeper);
+            createTableAndReplicaInKeeper(zookeeper, /*has_local_parts=*/ !getDataPartsForInternalUsage().empty());
         }
         catch (...)
         {
@@ -299,6 +313,20 @@ bool StorageSimpleReplicatedMergeTree::isDropMarker(const MergeTreePartInfo & in
     return info.isFakeDropRangePart();
 }
 
+String StorageSimpleReplicatedMergeTree::getDropMarkerName(const MergeTreePartInfo & marker_info) const
+{
+    if (format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
+    {
+        const auto & date_lut = DateLUT::serverTimezoneInstance();
+        time_t start_time = date_lut.YYYYMMDDToDate(parse<UInt32>(marker_info.getPartitionId() + "01"));
+        DayNum left_date = DayNum(static_cast<DayNum::UnderlyingType>(date_lut.toDayNum(start_time)));
+        DayNum right_date = DayNum(left_date.toUnderType() + date_lut.daysInMonth(start_time) - 1);
+        return marker_info.getPartNameV0(left_date, right_date);
+    }
+
+    return marker_info.getPartNameV1();
+}
+
 bool StorageSimpleReplicatedMergeTree::containsPart(const MergeTreePartInfo & common_info, const MergeTreePartInfo & info)
 {
     /// The mutation version of a part is a block number of the table. It is not limited by the mutation version
@@ -325,10 +353,20 @@ static String getReplicaAddress(const ContextPtr & context, const StorageID & ta
     return address.toString();
 }
 
-void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(const zkutil::ZooKeeperPtr & zookeeper)
+void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(const zkutil::ZooKeeperPtr & zookeeper, bool has_local_parts)
 {
     const auto metadata_snapshot_handle = getInMemoryMetadataPtr(getContext(), false);
     StorageMetadataPtr metadata_snapshot = metadata_snapshot_handle;
+
+    /// A new replica of an existing table can be created on a storage that already has data parts: it is a storage
+    /// that is shared with another replica, or the data remains from a replica that was not dropped completely.
+    /// The parts are compared with the common set of parts when the replica starts, see `checkPartsOnStart`.
+    /// But the first replica of a table defines the common set of parts, and it is empty.
+    if (has_local_parts && !zookeeper->exists(fs::path(zookeeper_path) / "replicas"))
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Data directory for table already contains data parts, and the table does not exist in Keeper at {} - probably it was unclean DROP table "
+            "or manual intervention. You must either clear directory by hand "
+            "or use ATTACH TABLE instead of CREATE TABLE if you need to use those parts", zookeeper_path);
 
     zookeeper->createAncestors(zookeeper_path);
 
@@ -344,7 +382,8 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(const zkuti
         ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "metadata", metadata_str, zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "columns", columns_str, zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "incompatible_alter", "0", zkutil::CreateMode::Persistent));
-        ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "block_number", "0", zkutil::CreateMode::Persistent));
+        /// The first block number is zero, as in `ReplicatedMergeTree`.
+        ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "block_number", "-1", zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "parts", "", zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "blocks", "", zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "mutations", "", zkutil::CreateMode::Persistent));
@@ -500,6 +539,9 @@ void StorageSimpleReplicatedMergeTree::startup()
 
     try
     {
+        /// The outdated parts are loaded in background. They are stopped being loaded by `shutdown`.
+        startOutdatedAndUnexpectedDataPartsLoadingTask();
+
         auto endpoint = std::make_shared<DataPartsExchange::Service>(*this);
         getContext()->getInterserverIOHandler().addEndpoint(endpoint->getId(getEndpointName()), endpoint);
         std::atomic_store(&data_parts_exchange_endpoint, InterserverIOEndpointPtr(endpoint));
@@ -601,7 +643,8 @@ void StorageSimpleReplicatedMergeTree::shutdown(bool)
 
 void StorageSimpleReplicatedMergeTree::partialShutdown()
 {
-    is_readonly = true;
+    if (!is_readonly.exchange(true))
+        readonly_start_time = static_cast<UInt32>(time(nullptr));
 
     sync_task->deactivate();
     cleanup_task->deactivate();
@@ -747,6 +790,9 @@ void StorageSimpleReplicatedMergeTree::tryInitializeReplica()
         auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
         if (metadata_snapshot->getMetadataVersion() != applied_metadata_version)
             setInMemoryMetadata(metadata_snapshot->withMetadataVersion(applied_metadata_version));
+
+        std::lock_guard lock(reported_metadata_version_mutex);
+        reported_metadata_version = applied_metadata_version;
     }
 
     {
@@ -767,6 +813,7 @@ void StorageSimpleReplicatedMergeTree::tryInitializeReplica()
     }
 
     is_readonly = false;
+    readonly_start_time = 0;
     is_activated = true;
 
     sync_task->activateAndSchedule();
@@ -851,6 +898,7 @@ void StorageSimpleReplicatedMergeTree::syncTask()
     {
         std::lock_guard lock(state_mutex);
         last_sync_exception.clear();
+        last_sync_time = time(nullptr);
 
         /// Only the postponed parts are considered. The parts that can be obtained right now are obtained by the background tasks:
         /// they are triggered at the end of every synchronization and when a task finishes.
@@ -1151,15 +1199,32 @@ void StorageSimpleReplicatedMergeTree::checkPartsOnStart(const zkutil::ZooKeeper
         }
     }
 
+    /// If the disks are read-only, the storage belongs to another replica that writes to it (see `tryUseExistingLocalPart`):
+    /// the parts that this replica must not have are the parts that the other replica has not deleted yet. They are only forgotten.
+    const bool is_static_storage = isStaticStorage();
+
+    auto remove_unexpected_part = [&](const DataPartPtr & part)
+    {
+        if (is_static_storage)
+            removePartsFromWorkingSet(NO_TRANSACTION_RAW, {part}, /*clear_without_timeout=*/ true);
+        else
+            forcefullyMovePartToDetachedAndRemoveFromMemory(part, "unexpected");
+    };
+
     for (const auto & part : unexpected_parts)
     {
         /// Check in Keeper directly: maybe the state in memory is not up to date.
         if (zookeeper->exists(getPartPath(part->info, part->name)))
             continue;
 
-        LOG_WARNING(log, "The local part {} is not in the common set of parts and is not covered by its parts. "
-            "It will be moved to the detached directory with the prefix 'unexpected'", part->name);
-        forcefullyMovePartToDetachedAndRemoveFromMemory(part, "unexpected");
+        if (is_static_storage)
+            LOG_INFO(log, "The local part {} is not in the common set of parts and is not covered by its parts. "
+                "The disks of the table are read-only, so the part is only removed from the working set", part->name);
+        else
+            LOG_WARNING(log, "The local part {} is not in the common set of parts and is not covered by its parts. "
+                "It will be moved to the detached directory with the prefix 'unexpected'", part->name);
+
+        remove_unexpected_part(part);
     }
 
     for (size_t batch_begin = 0; batch_begin < parts_to_check.size(); batch_begin += KEEPER_BATCH_SIZE)
@@ -1193,8 +1258,9 @@ void StorageSimpleReplicatedMergeTree::checkPartsOnStart(const zkutil::ZooKeeper
                     throw;
 
                 LOG_ERROR(log, "The local part {} differs from the part of the common set of parts: {}. "
-                    "It will be moved to the detached directory with the prefix 'unexpected' and fetched from another replica", part->name, e.message());
-                forcefullyMovePartToDetachedAndRemoveFromMemory(part, "unexpected");
+                    "It will be {} and obtained again", part->name, e.message(),
+                    is_static_storage ? "removed from the working set" : "moved to the detached directory with the prefix 'unexpected'");
+                remove_unexpected_part(part);
             }
         }
     }
@@ -1395,6 +1461,42 @@ bool StorageSimpleReplicatedMergeTree::registerReplicaForPart(
         if (code != Coordination::Error::ZBADVERSION)
             throw Coordination::Exception::fromPath(code, path);
     }
+}
+
+bool StorageSimpleReplicatedMergeTree::prepareReplacementOfSourceParts(
+    const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, const Strings & source_part_names,
+    Coordination::Requests & ops, Strings & replicas_with_sources) const
+{
+    std::vector<String> paths;
+    paths.reserve(source_part_names.size());
+    for (const auto & source_part_name : source_part_names)
+        paths.push_back(getPartPath(partition_id, source_part_name));
+
+    auto responses = zookeeper->tryGet(paths);
+
+    replicas_with_sources.clear();
+    for (size_t i = 0; i < paths.size(); ++i)
+    {
+        if (responses[i].error == Coordination::Error::ZNONODE)
+            return false;
+        if (responses[i].error != Coordination::Error::ZOK)
+            throw Coordination::Exception::fromPath(responses[i].error, paths[i]);
+
+        /// The entry is removed only if it is not changed: a replica that registers itself as an owner of the source part
+        /// after the entry is read would not be counted, and an insert with a quorum would wait for it in vain.
+        ops.emplace_back(zkutil::makeRemoveRequest(paths[i], responses[i].stat.version));
+
+        Strings replicas_with_data = PartEntry::parse(responses[i].data).getReplicasWithData();
+        if (i == 0)
+            replicas_with_sources = std::move(replicas_with_data);
+        else
+            std::erase_if(replicas_with_sources, [&](const String & replica)
+            {
+                return std::ranges::find(replicas_with_data, replica) == replicas_with_data.end();
+            });
+    }
+
+    return true;
 }
 
 bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
@@ -1644,22 +1746,37 @@ bool StorageSimpleReplicatedMergeTree::scheduleDataProcessingJob(BackgroundJobsA
         if (merger_mutator.merges_blocker.isCancelled() || areMergesDelayedAfterStartup())
             return false;
 
+        /// A replica on read-only disks cannot produce parts, so it does not assign merges and mutations.
+        if (isStaticStorage())
+            return false;
+
         /// Assign a new merge or a mutation of a part.
         auto metadata_snapshot_handle = getInMemoryMetadataPtr(getContext(), false);
         StorageMetadataPtr metadata_snapshot = metadata_snapshot_handle;
 
+        /// There is no replication queue: the replica assigns a merge or a mutation only when it has nothing to obtain.
+        /// But the zero values of the settings that limit the queue of `ReplicatedMergeTree` are respected:
+        /// they are used to keep the replica from assigning merges and mutations, as well as `replicated_can_become_leader`.
+        const auto storage_settings = getSettings();
+        const bool can_assign_merges = (*storage_settings)[MergeTreeSetting::replicated_can_become_leader]
+            && (*storage_settings)[MergeTreeSetting::max_replicated_merges_in_queue] > 0;
+        const bool can_assign_mutations = can_assign_merges && (*storage_settings)[MergeTreeSetting::max_replicated_mutations_in_queue] > 0;
+
         std::optional<String> assigned_part_name;
 
-        auto merge_result = selectAndAssignMerge(
-            zookeeper, metadata_snapshot, /*aggressive=*/ false, /*partition_id=*/ {}, /*final=*/ false,
-            /*deduplicate=*/ false, /*deduplicate_by_columns=*/ {}, /*cleanup=*/ false, /*optimize_skip_merged_partitions=*/ false);
+        if (can_assign_merges)
+        {
+            auto merge_result = selectAndAssignMerge(
+                zookeeper, metadata_snapshot, /*aggressive=*/ false, /*partition_id=*/ {}, /*final=*/ false,
+                /*deduplicate=*/ false, /*deduplicate_by_columns=*/ {}, /*cleanup=*/ false, /*optimize_skip_merged_partitions=*/ false);
 
-        if (merge_result)
-            assigned_part_name = *merge_result;
-        else
-            LOG_TRACE(LogFrequencyLimiter(log.load(), 300), "Didn't assign a merge: {}", merge_result.error().explanation.text);
+            if (merge_result)
+                assigned_part_name = *merge_result;
+            else
+                LOG_TRACE(LogFrequencyLimiter(log.load(), 300), "Didn't assign a merge: {}", merge_result.error().explanation.text);
+        }
 
-        if (!assigned_part_name)
+        if (!assigned_part_name && can_assign_mutations)
             assigned_part_name = selectAndAssignMutation(zookeeper);
 
         if (!assigned_part_name)
@@ -1705,7 +1822,24 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
 
     const bool merges_are_blocked = merger_mutator.merges_blocker.isCancelled();
     const bool fetches_are_blocked = fetcher.blocker.isCancelled();
+    const bool is_static_storage = isStaticStorage();
     const auto settings = getSettings();
+
+    /// Nothing can be done for the part right now, look at it later.
+    auto postpone = [&](const String & part_name, const String & reason, UInt64 min_delay_ms = 0)
+    {
+        std::lock_guard lock(state_mutex);
+        auto it = missing_parts.find(part_name);
+        if (it == missing_parts.end() || it->second.is_processing)
+            return;
+
+        auto & part_state = it->second;
+        ++part_state.num_tries;
+        part_state.last_try_time = time(nullptr);
+        UInt64 delay_ms = std::min(MAX_POSTPONE_MS, MIN_POSTPONE_MS << std::min<size_t>(part_state.num_tries, 16));
+        part_state.postpone_until_ms = nowMilliseconds() + std::max(delay_ms, min_delay_ms);
+        part_state.last_exception = reason;
+    };
 
     /// The replicas of the table, they are requested when they are needed.
     std::optional<Strings> existing_replicas;
@@ -1734,6 +1868,28 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
         if (getPartIfExists(info, {DataPartState::PreActive, DataPartState::Active}))
             continue;
 
+        /// For the status of the replica and of the mutations on it.
+        {
+            bool has_source_parts = entry.type == PartEntry::Type::Merge || entry.type == PartEntry::Type::Mutate;
+            for (const auto & source_part_name : entry.source_parts)
+                has_source_parts = has_source_parts && getPartIfExists(source_part_name, {DataPartState::Active});
+
+            bool rows_are_found = false;
+            {
+                std::lock_guard lock(state_mutex);
+                if (auto it = missing_parts.find(part_name); it != missing_parts.end())
+                {
+                    rows_are_found = has_source_parts && !it->second.has_source_parts;
+                    it->second.type = entry.type;
+                    it->second.has_source_parts = has_source_parts;
+                }
+            }
+
+            /// A mutation can be done on the replica now, see `updateMutationsState`.
+            if (rows_are_found)
+                sync_task->schedule();
+        }
+
         if (entry.hasReplica(replica_name))
         {
             /// The replica is registered as having the part, but it does not have it:
@@ -1761,6 +1917,30 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             LOG_WARNING(log, "The replica is registered as having the part {}, but it does not have it. The part will be obtained again", part_name);
             unregisterReplicaForPart(zookeeper, info, part_name);
             entry.removeReplica(replica_name);
+        }
+
+        /// If another replica has already written the part to the storage of this replica, there is nothing to do.
+        if (tryUseExistingLocalPart(zookeeper, info, part_name))
+        {
+            {
+                std::lock_guard lock(state_mutex);
+                auto it = missing_parts.find(part_name);
+                if (it != missing_parts.end() && !it->second.is_processing)
+                    missing_parts.erase(it);
+                state_changed.notify_all();
+            }
+
+            /// The state of the mutations on the replica could change.
+            sync_task->schedule();
+            continue;
+        }
+
+        if (is_static_storage)
+        {
+            /// The replica cannot write to its disks: it waits until the part is written by the replica that writes to the same storage.
+            /// There is no reason to look for the part before the list of files of the disks can be updated again.
+            postpone(part_name, "The part is not found on the disks of the table, and the disks are read-only", READ_ONLY_DISK_REFRESH_PERIOD_MS);
+            continue;
         }
 
         Strings other_replicas;
@@ -1873,26 +2053,21 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             task->source_replicas = other_replicas;
         }
 
+        if (!task || (task->type == PartTask::Type::Fetch && task->source_replicas.empty()))
+        {
+            if (entry.type == PartEntry::Type::Insert && !entry.isProduced())
+                postpone(part_name, "No replica has the part");
+            else if (merges_are_blocked || fetches_are_blocked)
+                postpone(part_name, "Merges or fetches are stopped");
+            else
+                postpone(part_name, "The part is not produced by any replica yet and this replica cannot produce it");
+            continue;
+        }
+
         std::lock_guard lock(state_mutex);
         auto it = missing_parts.find(part_name);
         if (it == missing_parts.end() || it->second.is_processing)
             continue;
-
-        if (!task || (task->type == PartTask::Type::Fetch && task->source_replicas.empty()))
-        {
-            /// Nothing can be done right now, look at the part later.
-            auto & part_state = it->second;
-            ++part_state.num_tries;
-            part_state.last_try_time = time(nullptr);
-            part_state.postpone_until_ms = nowMilliseconds() + std::min(MAX_POSTPONE_MS, MIN_POSTPONE_MS << std::min<size_t>(part_state.num_tries, 16));
-            if (entry.type == PartEntry::Type::Insert && !entry.isProduced())
-                part_state.last_exception = "No replica has the part";
-            else if (merges_are_blocked || fetches_are_blocked)
-                part_state.last_exception = "Merges or fetches are stopped";
-            else
-                part_state.last_exception = "The part is not produced by any replica yet and this replica cannot produce it";
-            continue;
-        }
 
         const auto task_kind = task->type == PartTask::Type::Fetch ? MissingPart::TaskKind::Fetch : MissingPart::TaskKind::MergeOrMutation;
         it->second.last_task_kind = task_kind;
@@ -1990,14 +2165,16 @@ void StorageSimpleReplicatedMergeTree::finishPartTask(const String & target_part
                 part_state.last_exception = exception_message;
                 part_state.postpone_until_ms = nowMilliseconds() + std::min(MAX_POSTPONE_MS, MIN_POSTPONE_MS << std::min<size_t>(part_state.num_tries - 1, 16));
                 part_state.must_fetch |= must_fetch;
+                part_state.last_failure_is_mismatch = must_fetch;
             }
         }
 
         state_changed.notify_all();
     }
 
-    /// The task calculates when to wake up to try again.
-    if (!success && !shutdown_called)
+    /// If the task has failed, the synchronization task calculates when to wake up to try again.
+    /// If the part is obtained, the state of the mutations on the replica could change.
+    if (!shutdown_called)
         sync_task->schedule();
 }
 
@@ -2019,6 +2196,10 @@ bool StorageSimpleReplicatedMergeTree::fetchPart(const String & part_name, const
         cleanup_task->schedule();
         return false;
     }
+
+    /// Another replica could have written the part to the storage of this replica while the task was waiting for a thread.
+    if (is_part_of_common_set && tryUseExistingLocalPart(zookeeper, part_info, part_name))
+        return true;
 
     {
         std::lock_guard lock(state_mutex);
@@ -2150,6 +2331,8 @@ bool StorageSimpleReplicatedMergeTree::fetchPart(const String & part_name, const
             return false;
         }
 
+        prewarmCachesForObtainedPart(part);
+
         write_part_log({});
     }
     catch (...)
@@ -2167,7 +2350,7 @@ bool StorageSimpleReplicatedMergeTree::fetchPart(const String & part_name, const
 }
 
 bool StorageSimpleReplicatedMergeTree::addPartToWorkingSetIfNeeded(
-    MutableDataPartPtr & part, Transaction & transaction, bool check_common_set, DataPartsVector * replaced_parts)
+    MutableDataPartPtr & part, Transaction & transaction, bool check_common_set, DataPartsVector * replaced_parts, bool is_in_place)
 {
     /// The mutex is locked while the part is being added, so the part cannot be added
     /// after the removal of its range was processed, see `processDropMarkers`.
@@ -2189,14 +2372,141 @@ bool StorageSimpleReplicatedMergeTree::addPartToWorkingSetIfNeeded(
     auto parts_lock = lockParts();
 
     /// The limits on the size of the table are not checked: the part is already accepted to the common set of parts.
-    if (!renameTempPartAndReplaceUnlocked(part, transaction, parts_lock, /*rename_in_transaction=*/ false, /*check_table_size_limits=*/ false))
+    if (is_in_place)
+    {
+        /// Nothing is renamed. The transaction is committed right after that, so it does not remove the part.
+        if (!addTempPart(part, transaction, parts_lock, /*out_covered_parts=*/ nullptr))
+            return false;
+    }
+    else if (!renameTempPartAndReplaceUnlocked(part, transaction, parts_lock, /*rename_in_transaction=*/ false, /*check_table_size_limits=*/ false))
+    {
         return false;
+    }
 
     auto covered_parts = transaction.commit(parts_lock);
     if (replaced_parts)
         *replaced_parts = std::move(covered_parts);
 
     return true;
+}
+
+bool StorageSimpleReplicatedMergeTree::tryUseExistingLocalPart(
+    const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & part_info, const String & part_name)
+{
+    static constexpr std::initializer_list<DataPartState> all_states
+        = {DataPartState::PreActive, DataPartState::Active, DataPartState::Outdated, DataPartState::Deleting, DataPartState::DeleteOnDestroy};
+
+    /// A directory of a part that this replica knows in some state is not what we are looking for:
+    /// for example, it is an old part that the replica is going to delete.
+    if (getPartIfExists(part_info, all_states))
+        return false;
+
+    const String part_path = fs::path(relative_data_path) / part_name;
+
+    DiskPtr part_disk;
+    for (const auto & disk : getStoragePolicy()->getDisks())
+    {
+        if (disk->isBroken())
+            continue;
+
+        if (disk->isReadOnly())
+            disk->refresh(READ_ONLY_DISK_REFRESH_PERIOD_MS);
+
+        if (disk->existsDirectory(part_path))
+        {
+            part_disk = disk;
+            break;
+        }
+    }
+
+    if (!part_disk)
+        return false;
+
+    /// The part must not be obtained by a query or by another task of this replica at the same time.
+    {
+        std::lock_guard lock(state_mutex);
+        if (parts_being_committed.contains(part_name) || !currently_fetching_parts.insert(part_name).second)
+            return false;
+    }
+
+    SCOPE_EXIT({
+        std::lock_guard lock(state_mutex);
+        currently_fetching_parts.erase(part_name);
+    });
+
+    if (getPartIfExists(part_info, all_states))
+        return false;
+
+    LOG_DEBUG(log, "The part {} of the common set of parts already exists on disk {}: "
+        "another replica has written it to the same storage. The part will be loaded from it", part_name, part_disk->getName());
+
+    MutableDataPartPtr part;
+    try
+    {
+        auto volume = std::make_shared<SingleDiskVolume>("volume_" + part_name, part_disk, 0);
+        part = getDataPartBuilder(part_name, volume, part_name, getReadSettings(), PartDirIntent::OpenExisting)
+            .withPartInfo(part_info)
+            .withPartFormatFromDisk()
+            .build();
+
+        part->loadColumnsChecksumsIndexes(/*require_columns_checksums=*/ true, /*check_consistency=*/ !part_disk->isReadOnly());
+        part->modification_time = part_disk->getLastModified(part_path).epochTime();
+        part->version->loadAndUpdateMetadata();
+    }
+    catch (...)
+    {
+        /// For example, another replica is writing or removing the directory right now. The replica will look at it again.
+        LOG_INFO(log, "Cannot load the part {} that exists on disk {}: {}", part_name, part_disk->getName(), getCurrentExceptionMessage(false));
+        return false;
+    }
+
+    /// The part is compared with the checksums of the common set of parts, and the replica is registered as having it.
+    try
+    {
+        if (!registerReplicaForPart(zookeeper, part_info, part_name, getPartHeader(part)))
+            return false;
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::CHECKSUM_DOESNT_MATCH)
+            throw;
+
+        LOG_WARNING(log, "The part {} on disk {} differs from the part of the common set of parts, it will not be used: {}",
+            part_name, part_disk->getName(), e.message());
+        return false;
+    }
+
+    Transaction transaction(*this, NO_TRANSACTION_RAW);
+    if (!addPartToWorkingSetIfNeeded(part, transaction, /*check_common_set=*/ false, /*replaced_parts=*/ nullptr, /*is_in_place=*/ true))
+    {
+        unregisterReplicaForPart(zookeeper, part_info, part_name);
+        return false;
+    }
+
+    prewarmCachesForObtainedPart(part);
+
+    LOG_INFO(log, "Loaded the part {} from disk {}: it was written by another replica to the same storage", part_name, part_disk->getName());
+    return true;
+}
+
+void StorageSimpleReplicatedMergeTree::prewarmCachesForObtainedPart(const DataPartPtr & part) const
+{
+    auto prewarm_caches = getCachesToPrewarm(part->getBytesUncompressedOnDisk());
+
+    if (prewarm_caches.mark_cache)
+    {
+        auto column_names = getColumnsToPrewarmMarks(*getSettings(), part->getColumns());
+        part->loadMarksToCache(column_names, prewarm_caches.mark_cache.get());
+    }
+
+    if (prewarm_caches.index_mark_cache)
+        part->loadIndexMarksToCache(prewarm_caches.index_mark_cache.get());
+
+    if (prewarm_caches.primary_index_cache)
+        part->loadIndexToCache(*prewarm_caches.primary_index_cache);
+
+    if (prewarm_caches.statistics_cache)
+        part->loadStatisticsToCache(*prewarm_caches.statistics_cache);
 }
 
 bool StorageSimpleReplicatedMergeTree::commitProducedPart(MutableDataPartPtr & part, const String & part_name, Transaction & transaction)
@@ -2220,11 +2530,24 @@ bool StorageSimpleReplicatedMergeTree::commitProducedPart(MutableDataPartPtr & p
     return true;
 }
 
-bool StorageSimpleReplicatedMergeTree::waitForReplicaToSync(UInt64 timeout_milliseconds, ContextPtr query_context)
+bool StorageSimpleReplicatedMergeTree::waitForReplicaToSync(
+    SyncReplicaMode sync_mode, const std::unordered_set<String> & source_replicas, UInt64 timeout_milliseconds, ContextPtr query_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::waitForReplicaToSync");
     assertNotReadonly();
     auto zookeeper = getZooKeeper();
+
+    if (!source_replicas.empty())
+    {
+        const Strings existing_replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
+        for (const auto & source_replica : source_replicas)
+        {
+            if (std::ranges::find(existing_replicas, source_replica) == existing_replicas.end())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "SYSTEM SYNC REPLICA FROM '{}' failed: replica does not exist. Available replicas at '{}/replicas': {}",
+                    source_replica, zookeeper_path, fmt::join(existing_replicas, ", "));
+        }
+    }
 
     {
         std::lock_guard lock(changes_in_keeper->mutex);
@@ -2233,26 +2556,66 @@ bool StorageSimpleReplicatedMergeTree::waitForReplicaToSync(UInt64 timeout_milli
 
     syncWithKeeper(zookeeper);
 
+    if (sync_mode == SyncReplicaMode::PULL)
+        return true;
+
+    /// In the lightweight mode, a part is not waited for if the replica has its source parts:
+    /// the replica has the rows of the part, and the merge or the mutation is done in background.
+    /// It is known after the first attempt to obtain the part.
+    const bool lightweight = sync_mode == SyncReplicaMode::LIGHTWEIGHT;
+
     /// Wait for the data of the parts that are in the common set right now.
     /// The parts can be replaced by other parts while we are waiting, so we wait for all parts that intersect them.
     std::vector<MergeTreePartInfo> parts_to_wait;
+    Strings paths_of_parts_to_wait;
     {
         std::lock_guard lock(state_mutex);
         for (const auto & [part_name, missing_part] : missing_parts)
+        {
             parts_to_wait.push_back(missing_part.info);
+            paths_of_parts_to_wait.push_back(getPartPath(missing_part.info, part_name));
+        }
+    }
+
+    if (!source_replicas.empty() && !parts_to_wait.empty())
+    {
+        /// Wait only for the parts whose data the specified replicas have.
+        /// A part that is not in the common set anymore is waited for as well: the part that has replaced it can have this data.
+        auto entries = zookeeper->tryGet(paths_of_parts_to_wait);
+
+        std::vector<MergeTreePartInfo> parts_of_source_replicas;
+        for (size_t i = 0; i < parts_to_wait.size(); ++i)
+        {
+            bool is_needed = entries[i].error == Coordination::Error::ZNONODE;
+            if (!is_needed)
+            {
+                const Strings replicas_with_data = PartEntry::parse(entries[i].data).getReplicasWithData();
+                is_needed = std::ranges::any_of(replicas_with_data, [&](const String & replica) { return source_replicas.contains(replica); });
+            }
+
+            if (is_needed)
+                parts_of_source_replicas.push_back(parts_to_wait[i]);
+        }
+        parts_to_wait = std::move(parts_of_source_replicas);
     }
 
     if (parts_to_wait.empty())
         return true;
 
-    background_operations_assignee.trigger();
+    /// The query asks to obtain the parts now: do not wait for the next attempt after the previous failures.
+    retryPostponedPartsNow();
 
     auto is_synced = [&]
     {
         for (const auto & [part_name, missing_part] : missing_parts)
+        {
+            if (lightweight && missing_part.has_source_parts)
+                continue;
+
             for (const auto & info : parts_to_wait)
                 if (!missing_part.info.isDisjoint(info))
                     return false;
+        }
         return true;
     };
 
@@ -2269,6 +2632,172 @@ bool StorageSimpleReplicatedMergeTree::waitForReplicaToSync(UInt64 timeout_milli
     }
 
     return true;
+}
+
+
+void StorageSimpleReplicatedMergeTree::getStatus(ReplicatedStatus & res, bool with_zk_fields)
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::getStatus");
+    auto zookeeper = tryGetZooKeeper();
+
+    /// Every replica that is not read-only assigns merges and mutations, unless it is forbidden by the setting.
+    res.can_become_leader = (*getSettings())[MergeTreeSetting::replicated_can_become_leader];
+    res.is_leader = !is_readonly && res.can_become_leader;
+    res.is_readonly = is_readonly;
+    res.is_session_expired = !zookeeper || zookeeper->expired();
+    res.readonly_start_time = readonly_start_time.load(std::memory_order_relaxed);
+
+    {
+        std::lock_guard lock(state_mutex);
+
+        auto & queue = res.queue;
+        queue.queue_size = static_cast<UInt32>(missing_parts.size());
+        queue.future_parts = queue.queue_size;
+        queue.last_queue_update = static_cast<UInt32>(last_sync_time);
+
+        auto account = [](const String & part_name, UInt32 time, UInt32 & count, UInt32 & oldest_time, String & oldest_part)
+        {
+            ++count;
+            if (!oldest_time || time < oldest_time)
+            {
+                oldest_time = time;
+                oldest_part = part_name;
+            }
+        };
+
+        for (const auto & [part_name, missing_part] : missing_parts)
+        {
+            const auto time = static_cast<UInt32>(missing_part.first_seen_time);
+            if (!queue.queue_oldest_time || time < queue.queue_oldest_time)
+                queue.queue_oldest_time = time;
+
+            if (missing_part.type == PartEntry::Type::Merge)
+                account(part_name, time, queue.merges_in_queue, queue.merges_oldest_time, queue.oldest_part_to_merge_to);
+            else if (missing_part.type == PartEntry::Type::Mutate)
+                account(part_name, time, queue.part_mutations_in_queue, queue.part_mutations_oldest_time, queue.oldest_part_to_mutate_to);
+            else
+                account(part_name, time, queue.inserts_in_queue, queue.inserts_oldest_time, queue.oldest_part_to_get);
+        }
+
+        res.last_queue_update_exception = last_sync_exception;
+    }
+
+    res.absolute_delay = getAbsoluteDelay();
+    res.parts_to_check = 0;
+    res.zookeeper_info = zookeeper_info;
+    res.replica_path = replica_path;
+    auto current_metadata = getInMemoryMetadataPtr(getContext(), false);
+    res.columns_version = current_metadata->getMetadataVersion();
+
+    /// There is no replication log.
+    res.log_max_index = 0;
+    res.log_pointer = 0;
+    res.total_replicas = 0;
+    res.active_replicas = 0;
+    res.lost_part_count = 0;
+
+    if (with_zk_fields && !res.is_session_expired)
+    {
+        try
+        {
+            const Strings all_replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
+
+            std::vector<String> paths;
+            for (const auto & replica : all_replicas)
+                paths.push_back(fs::path(zookeeper_path) / "replicas" / replica / "is_active");
+
+            auto get_result = zookeeper->tryGet(paths);
+
+            res.total_replicas = static_cast<UInt32>(all_replicas.size());
+            for (size_t i = 0; i < all_replicas.size(); ++i)
+            {
+                const bool is_replica_active = get_result[i].error != Coordination::Error::ZNONODE;
+                res.active_replicas += static_cast<UInt32>(is_replica_active);
+                res.replica_is_active.emplace(all_replicas[i], is_replica_active);
+            }
+        }
+        catch (const Coordination::Exception &)
+        {
+            res.zookeeper_exception = getCurrentExceptionMessage(false);
+        }
+    }
+}
+
+time_t StorageSimpleReplicatedMergeTree::getAbsoluteDelay() const
+{
+    time_t oldest_time = 0;
+    {
+        std::lock_guard lock(state_mutex);
+        for (const auto & [part_name, missing_part] : missing_parts)
+        {
+            if (missing_part.has_source_parts)
+                continue;
+
+            if (!oldest_time || missing_part.first_seen_time < oldest_time)
+                oldest_time = missing_part.first_seen_time;
+        }
+    }
+
+    if (!oldest_time)
+        return 0;
+
+    const time_t now = time(nullptr);
+    return now > oldest_time ? now - oldest_time : 0;
+}
+
+void StorageSimpleReplicatedMergeTree::getReplicaDelays(time_t & out_absolute_delay, time_t & out_relative_delay) const
+{
+    out_absolute_delay = getAbsoluteDelay();
+    out_relative_delay = 0;
+}
+
+IStorage::DataValidationTasksPtr StorageSimpleReplicatedMergeTree::getCheckTaskList(
+    const CheckTaskFilter & check_task_filter, ContextPtr query_context)
+{
+    DataPartsVector data_parts;
+    if (const auto * partition = std::get_if<ASTPtr>(&check_task_filter))
+    {
+        const String partition_id = getPartitionIDFromQuery(*partition, query_context);
+        data_parts = getVisibleDataPartsVectorInPartition(query_context, partition_id);
+    }
+    else if (const auto * part_name = std::get_if<String>(&check_task_filter))
+    {
+        auto part = getPartIfExists(*part_name, {DataPartState::Active, DataPartState::Outdated});
+        if (!part)
+            throw Exception(ErrorCodes::NO_SUCH_DATA_PART, "No such data part '{}' to check in table '{}'",
+                *part_name, getStorageID().getFullTableName());
+        data_parts.emplace_back(std::move(part));
+    }
+    else
+    {
+        data_parts = getVisibleDataPartsVector(query_context);
+    }
+
+    return std::make_unique<DataValidationTasks>(std::move(data_parts), query_context);
+}
+
+std::optional<CheckResult> StorageSimpleReplicatedMergeTree::checkDataNext(DataValidationTasksPtr & check_task_list)
+{
+    auto * data_validation_tasks = assert_cast<DataValidationTasks *>(check_task_list.get());
+
+    auto part = data_validation_tasks->next();
+    if (!part)
+        return {};
+
+    try
+    {
+        bool noop = false;
+        checkDataPart(part, /*require_checksums=*/ true, noop, /*is_cancelled=*/ [] { return false; }, /*throw_on_broken_projection=*/ true);
+        return CheckResult(part->name, true, "");
+    }
+    catch (...)
+    {
+        if (isRetryableException(std::current_exception()))
+            throw;
+
+        tryLogCurrentException(log, fmt::format("The part {} is broken", part->name));
+        return CheckResult(part->name, false, getCurrentExceptionMessage(false));
+    }
 }
 
 
@@ -2360,10 +2889,16 @@ SinkToStoragePtr StorageSimpleReplicatedMergeTree::write(
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{} (table {}) does not support transactions", getName(), getStorageID().getNameForLogs());
 
     assertNotReadonly();
+
+    if (isStaticStorage())
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode due to static storage");
+
     stopDelayingMergesAfterStartup();
 
+    /// Whether the blocks of this INSERT are deduplicated is told by the deduplication info of the chunks,
+    /// see `isDeduplicationEnabledForInsert`.
     const auto & query_settings = local_context->getSettingsRef();
-    bool deduplicate = query_settings[Setting::insert_deduplicate] && (*getSettings())[MergeTreeSetting::replicated_deduplication_window] != 0;
+    bool deduplicate = (*getSettings())[MergeTreeSetting::replicated_deduplication_window] != 0;
 
     return std::make_shared<SimpleReplicatedMergeTreeSink>(
         *this, metadata_snapshot, query_settings[Setting::max_partitions_per_insert_block], deduplicate, local_context);
@@ -2400,12 +2935,23 @@ ActionLock StorageSimpleReplicatedMergeTree::getActionLock(StorageActionBlockTyp
     return {};
 }
 
+void StorageSimpleReplicatedMergeTree::retryPostponedPartsNow()
+{
+    {
+        std::lock_guard lock(state_mutex);
+        for (auto & [part_name, missing_part] : missing_parts)
+            missing_part.postpone_until_ms = 0;
+    }
+    background_operations_assignee.trigger();
+}
+
 void StorageSimpleReplicatedMergeTree::onActionLockRemove(StorageActionBlockType action_type)
 {
+    /// The parts that were postponed because the operations were stopped can be obtained now.
     if (action_type == ActionLocks::PartsMerge || action_type == ActionLocks::PartsTTLMerge
         || action_type == ActionLocks::PartsFetch || action_type == ActionLocks::PartsSend
         || action_type == ActionLocks::ReplicationQueue)
-        background_operations_assignee.trigger();
+        retryPostponedPartsNow();
     else if (action_type == ActionLocks::PartsMove)
         background_moves_assignee.trigger();
 }
@@ -2449,8 +2995,12 @@ void StorageSimpleReplicatedMergeTree::cleanupTask()
     try
     {
         clearOldPartsFromFilesystem();
-        clearOldTemporaryDirectories((*getSettings())[MergeTreeSetting::temporary_directories_lifetime].totalSeconds());
-        clearEmptyParts();
+
+        if (!isStaticStorage())
+        {
+            clearOldTemporaryDirectories((*getSettings())[MergeTreeSetting::temporary_directories_lifetime].totalSeconds());
+            clearEmptyParts();
+        }
 
         auto zookeeper = getZooKeeper();
         clearProcessedDropMarkers(zookeeper);
@@ -2475,6 +3025,15 @@ void StorageSimpleReplicatedMergeTree::clearOldPartsFromFilesystem(bool force)
     DataPartsVector parts_to_remove = grabOldParts(force);
     if (parts_to_remove.empty())
         return;
+
+    if (isStaticStorage())
+    {
+        /// The disks are read-only: the parts are deleted by the replica that writes to the storage, and this replica only forgets them.
+        for (const auto & part : parts_to_remove)
+            asMutableDeletingPart(part)->clearCaches();
+        removePartsFinally(parts_to_remove);
+        return;
+    }
 
     clearPartsFromFilesystemAndRollbackIfError(parts_to_remove, "old");
 

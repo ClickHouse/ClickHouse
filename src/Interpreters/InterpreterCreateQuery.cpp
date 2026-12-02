@@ -171,6 +171,7 @@ namespace Setting
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_temporary_tables;
+    extern const SettingsBool replace_replicated_merge_tree_with_simple_replicated_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
     extern const SettingsBool restore_replace_external_table_functions_to_null;
     extern const SettingsBool restore_replace_external_dictionary_source_to_null;
@@ -229,6 +230,28 @@ namespace fs = std::filesystem;
 
 namespace
 {
+
+/// The table engines of the `Replicated*MergeTree` family are replaced with the corresponding `SimpleReplicated*MergeTree` table engines.
+/// They have the same arguments.
+void replaceReplicatedMergeTreeWithSimpleReplicatedMergeTree(ASTCreateQuery & create)
+{
+    auto replace = [](ASTStorage * storage)
+    {
+        if (!storage || !storage->engine)
+            return;
+
+        String & engine_name = storage->engine->name;
+        if (engine_name.starts_with("Replicated") && engine_name.ends_with("MergeTree"))
+            engine_name = "Simple" + engine_name;
+    };
+
+    replace(create.storage);
+
+    /// The inner tables of materialized views and of `TimeSeries` tables.
+    if (create.targets)
+        for (const auto & target : create.targets->targets)
+            replace(target.inner_engine ? target.inner_engine->as<ASTStorage>() : nullptr);
+}
 
 /// Returns the named collection that the source of a dictionary refers to with the key `name`, if any.
 /// The constant expressions of the source must be already evaluated.
@@ -1174,6 +1197,11 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     /// Set the table engine if it was not specified explicitly.
     setEngine(create);
+
+    /// Only for new tables: the definitions of the existing tables are not changed.
+    if (mode <= LoadingStrictnessLevel::CREATE && !create.attach
+        && getContext()->getSettingsRef()[Setting::replace_replicated_merge_tree_with_simple_replicated_merge_tree])
+        replaceReplicatedMergeTreeWithSimpleReplicatedMergeTree(create);
 
     /// We have to check access rights again (in case engine was changed).
     if (create.storage && create.storage->engine)
@@ -2257,7 +2285,7 @@ bool isReplicated(const ASTStorage & storage)
     if (!storage.engine)
         return false;
     const auto & storage_name = storage.engine->name;
-    return storage_name.starts_with("Replicated") || storage_name.starts_with("Shared");
+    return storage_name.starts_with("Replicated") || storage_name.starts_with("Shared") || storage_name.starts_with("SimpleReplicated");
 }
 
 /// Blocks dictionary creation in case `enable_xgboost` is disabled, or when ClickHouse wasn't built
@@ -3372,7 +3400,7 @@ void InterpreterCreateQuery::throwIfTooManyEntities(ASTCreateQuery & create) con
     };
 
     String engine_name = create.storage && create.storage->engine ? create.storage->engine->name : "";
-    bool is_replicated = engine_name.starts_with("Replicated") && engine_name.ends_with("MergeTree");
+    bool is_replicated = (engine_name.starts_with("Replicated") || engine_name.starts_with("SimpleReplicated")) && engine_name.ends_with("MergeTree");
 
     auto global_context = getContext()->getGlobalContext();
     if (create.is_dictionary)
@@ -4697,10 +4725,15 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
             "Table engine conversion is supported only for MergeTree family engines");
 
     String engine_name = create.storage->engine->name;
-    if (engine_name.starts_with("Replicated"))
+    const bool is_simple_replicated = engine_name.starts_with("SimpleReplicated");
+    if (engine_name.starts_with("Replicated") || is_simple_replicated)
     {
         if (to_replicated)
             throw Exception(ErrorCodes::INCORRECT_QUERY, "Can not attach table as replicated, table is already replicated");
+
+        if (is_simple_replicated)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Table engine conversion is not supported for the engines of the SimpleReplicatedMergeTree family");
     }
     else if (!to_replicated)
        throw Exception(ErrorCodes::INCORRECT_QUERY, "Can not attach table as not replicated, table is already not replicated");

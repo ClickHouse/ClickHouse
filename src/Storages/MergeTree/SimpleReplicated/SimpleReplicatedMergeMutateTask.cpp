@@ -3,6 +3,7 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/Compaction/CompactionStatistics.h>
+#include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Common/ErrorCodes.h>
 #include <Common/ProfileEvents.h>
@@ -151,6 +152,16 @@ bool SimpleReplicatedMergeMutateTask::executeImpl()
     {
         case State::NEED_PREPARE:
         {
+            /// Another replica could have written the part to the storage of this replica while the task was waiting for a thread.
+            if (storage.tryUseExistingLocalPart(
+                    storage.getZooKeeper(), MergeTreePartInfo::fromPartName(task.part_name, storage.format_version), task.part_name))
+            {
+                state = State::SUCCESS;
+                storage.finishPartTask(task.target_part_name, true, "");
+                storage.sync_task->schedule();
+                return false;
+            }
+
             prepare();
             state = State::NEED_EXECUTE;
             return true;
@@ -323,10 +334,20 @@ void SimpleReplicatedMergeMutateTask::prepare()
 
 void SimpleReplicatedMergeMutateTask::finalize()
 {
+    /// The marks that were collected while the part was being written, to put them into the caches.
+    PlainMarksByName cached_marks;
+    PlainMarksByName cached_index_marks;
+
     if (isMerge())
+    {
         new_part = merge_task->takeResultPart();
+        cached_marks = merge_task->releaseCachedMarks();
+        cached_index_marks = merge_task->releaseCachedIndexMarks();
+    }
     else
+    {
         new_part = mutate_task->takeResultPart();
+    }
 
     auto & data_part_storage = new_part->getDataPartStorage();
     if (data_part_storage.hasActiveTransaction())
@@ -342,7 +363,24 @@ void SimpleReplicatedMergeMutateTask::finalize()
         LOG_INFO(log, "Part {} is produced, but it is not needed anymore: it was removed from the common set of parts", task.part_name);
         new_part.reset();
     }
-    else if (!isMerge())
+    else if (isMerge())
+    {
+        auto prewarm_caches = storage.getCachesToPrewarm(new_part->getBytesUncompressedOnDisk());
+
+        if (prewarm_caches.mark_cache)
+            addMarksToCache(*new_part, cached_marks, prewarm_caches.mark_cache.get());
+
+        if (prewarm_caches.index_mark_cache)
+            addMarksToCache(*new_part, cached_index_marks, prewarm_caches.index_mark_cache.get());
+
+        /// The index is moved to the cache here, because the key of the cache entry needs the name of the part after the rename.
+        if (prewarm_caches.primary_index_cache)
+            new_part->moveIndexToCache(*prewarm_caches.primary_index_cache);
+
+        if (prewarm_caches.statistics_cache)
+            new_part->loadStatisticsToCache(*prewarm_caches.statistics_cache);
+    }
+    else
     {
         mutate_task->updateProfileEvents();
     }

@@ -1878,6 +1878,12 @@ void InterpreterSystemQuery::dropReplica(ASTSystemQuery & query)
                     local_replica_name = storage_replicated->getReplicaName();
                     local_zookeeper_name = storage_replicated->getZooKeeperName();
                 }
+                else if (auto * storage_simple_replicated = castStorage<StorageSimpleReplicatedMergeTree>(table, DeferredTable::Skip).get())
+                {
+                    local_zookeeper_path = storage_simple_replicated->getZooKeeperPath();
+                    local_replica_name = storage_simple_replicated->getReplicaName();
+                    local_zookeeper_name = storage_simple_replicated->getZooKeeperName();
+                }
                 else
                 {
                     continue;
@@ -2385,7 +2391,7 @@ bool InterpreterSystemQuery::trySyncReplica(StoragePtr table, SyncReplicaMode sy
         LOG_TRACE(log, "Waiting for the replica to obtain all parts of the common set of parts");
         auto sync_timeout = context_->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
         context_->onQueryExecutionStarted();
-        if (!storage_simple_replicated->waitForReplicaToSync(sync_timeout, context_))
+        if (!storage_simple_replicated->waitForReplicaToSync(sync_replica_mode, src_replicas, sync_timeout, context_))
         {
             LOG_ERROR(log, "SYNC REPLICA {}: Timed out.", table_id_.getNameForLogs());
             throw Exception(

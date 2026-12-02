@@ -22,6 +22,11 @@ namespace ProfileEvents
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsUInt64 max_insert_delayed_streams_for_parallel_write;
+}
+
 namespace ErrorCodes
 {
     extern const int INSERT_WAS_DEDUPLICATED;
@@ -102,6 +107,10 @@ void SimpleReplicatedMergeTreeSink::consume(Chunk & chunk)
     std::vector<Partition> partitions;
     auto process_list_element = context->getProcessListElement();
 
+    const Settings & settings = context->getSettingsRef();
+    size_t total_streams = 0;
+    bool support_parallel_write = false;
+
     if (deduplication_info && deduplicate && !deduplication_info->isDisabled())
     {
         if (process_list_element)
@@ -160,6 +169,33 @@ void SimpleReplicatedMergeTreeSink::consume(Chunk & chunk)
         /// partition_scope must be reset before part_counters is moved
         partition_scope.reset();
 
+        if (!support_parallel_write && temp_part->part->getDataPartStorage().supportParallelWrite())
+            support_parallel_write = true;
+
+        size_t max_insert_delayed_streams_for_parallel_write = 0;
+        if (settings[Setting::max_insert_delayed_streams_for_parallel_write].changed)
+            max_insert_delayed_streams_for_parallel_write = settings[Setting::max_insert_delayed_streams_for_parallel_write];
+        else if (support_parallel_write)
+            max_insert_delayed_streams_for_parallel_write = DEFAULT_DELAYED_STREAMS_FOR_PARALLEL_WRITE;
+
+        size_t current_streams = 0;
+        for (const auto & stream : temp_part->streams)
+            current_streams += stream.stream->getNumberOfOpenStreams();
+
+        if (total_streams + current_streams > max_insert_delayed_streams_for_parallel_write)
+        {
+            /// Too many streams are open, and every stream has buffers in memory: for example, if the block has many columns
+            /// or belongs to many partitions. The previous chunk is committed, and the parts of this chunk that are written so far
+            /// are flushed: they are added to the table along with the rest of the parts of the chunk.
+            finishDelayedChunk();
+            finalizePartitions(partitions);
+
+            total_streams = 0;
+            support_parallel_write = false;
+        }
+
+        total_streams += current_streams;
+
         partitions.emplace_back(Partition{
             .block_with_partition = std::move(current_block),
             .deduplication_info = std::move(current_deduplication_info),
@@ -177,6 +213,28 @@ void SimpleReplicatedMergeTreeSink::consume(Chunk & chunk)
     delayed_chunk->partitions = std::move(partitions);
 
     ++num_blocks_processed;
+}
+
+void SimpleReplicatedMergeTreeSink::finalizePartitions(std::vector<Partition> & partitions)
+{
+    for (auto & partition : partitions)
+    {
+        if (partition.is_finalized)
+            continue;
+
+        ProfileEventsScope profile_events_scope(&partition.part_counters);
+        partition.temp_part->finalize();
+        partition.temp_part->part->getDataPartStorage().commitTransaction();
+        partition.is_finalized = true;
+
+        /// The parts of a chunk are added to the table together, and a chunk can have parts in many partitions.
+        /// The streams keep their buffers in memory after they are finalized: release them, and keep only the marks for the caches.
+        auto & temp_part = *partition.temp_part;
+        for (auto & stream : temp_part.streams)
+            temp_part.released_projection_marks.push_back(
+                {stream.projection_name, stream.stream->releaseCachedMarks(), stream.stream->releaseCachedIndexMarks()});
+        temp_part.streams.clear();
+    }
 }
 
 void SimpleReplicatedMergeTreeSink::finishDelayedChunk()
@@ -198,16 +256,10 @@ void SimpleReplicatedMergeTreeSink::finishDelayedChunk()
         std::vector<StorageSimpleReplicatedMergeTree::NewPart> new_parts;
         std::vector<std::vector<DeduplicationHash>> deduplication_hashes;
 
+        finalizePartitions(partitions);
+
         for (auto & partition : partitions)
         {
-            if (!partition.is_finalized)
-            {
-                ProfileEventsScope profile_events_scope(&partition.part_counters);
-                partition.temp_part->finalize();
-                partition.temp_part->part->getDataPartStorage().commitTransaction();
-                partition.is_finalized = true;
-            }
-
             auto & part = partition.temp_part->part;
             auto hashes = partition.deduplication_info->getDeduplicationHashes(part->info.getPartitionId(), deduplicate);
 

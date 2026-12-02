@@ -59,6 +59,8 @@ private:
     };
 
     void finishDelayedChunk();
+    /// Flushes the data of the parts to the disk and closes their streams. The parts are not added to the table.
+    static void finalizePartitions(std::vector<Partition> & partitions);
 
     StorageSimpleReplicatedMergeTree & storage;
     StorageMetadataPtr metadata_snapshot;
