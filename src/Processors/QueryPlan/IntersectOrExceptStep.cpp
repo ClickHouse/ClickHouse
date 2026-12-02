@@ -38,7 +38,7 @@ static SharedHeader checkHeaders(const SharedHeaders & input_headers)
     /// column in one branch but not its sibling. Tolerate exactly that: compare with the
     /// top-level Const stripped, which keeps the check otherwise strict (different types
     /// and divergent Sparse/Replicated wrappers are still rejected). The strip is guarded
-    /// by isColumnConst because convertToFullColumnIfConst is broader for some columns
+    /// by &isConstArgumentColumn because convertToFullColumnIfConst is broader for some columns
     /// (e.g. ColumnArray materializes const nested data too), and the conversion path at
     /// execution time only reconciles a top-level Const. Header columns may legitimately
     /// have a null column pointer (e.g. __grouping_set from WithMergeableState); leave
