@@ -1,0 +1,47 @@
+-- `dateDiff('week', ...)` and `age('week', ...)` of values before 1970 inside the lookup table (1900-2299): the week
+-- before the one that contains 1970-01-01 had the same relative week number as that week, so an interval across them
+-- counted a week less, and one from before 1900 counted a week more.
+-- https://github.com/ClickHouse/ClickHouse/issues/119583
+
+SET session_timezone = 'UTC';
+
+SELECT 'Monday';
+SELECT dateDiff('week', toDate32('1969-12-28'), toDate32('1969-12-29')); -- Sunday to Monday: 1
+SELECT dateDiff('week', toDate32('1969-12-25'), toDate32('1970-01-05')); -- 2
+SELECT dateDiff('week', toDate32('1969-12-01'), toDate32('1970-02-01')); -- 8
+SELECT dateDiff('week', toDate32('1960-01-04'), toDate32('1980-01-07')); -- 7308 days: 1044
+SELECT dateDiff('week', toDate32('1899-12-31'), toDate32('1900-01-08')); -- 2
+SELECT dateDiff('week', toDateTime64('1969-12-28 12:00:00', 3), toDateTime64('1970-01-01 12:00:00', 3)); -- 1
+-- 1900-01-01 and 1900-01-03 are in the same week, the first of the lookup table.
+SELECT dateDiff('week', toDateTime64('1900-01-01 00:00:00', 3), toDateTime64('1900-01-03 00:00:00', 3)); -- 0
+SELECT dateDiff('week', toDateTime64('1899-12-31 00:00:00', 3), toDateTime64('1900-01-08 00:00:00', 3)); -- 2
+SELECT age('week', toDate32('1969-12-28'), toDate32('1970-01-05')); -- 8 days: 1
+SELECT age('week', toDate32('1960-01-04'), toDate32('1980-01-07')); -- 1044
+
+SELECT 'Other first days';
+SELECT dateDiff('week', toDate32('1969-12-30'), toDate32('1969-12-31')) SETTINGS week_functions_starting_day = 'wednesday'; -- 1
+SELECT dateDiff('week', toDate32('1969-12-31'), toDate32('1970-01-01')) SETTINGS week_functions_starting_day = 'thursday'; -- 1
+SELECT dateDiff('week', toDate32('1969-12-26'), toDate32('1969-12-27')) SETTINGS week_functions_starting_day = 'saturday'; -- 1
+SELECT dateDiff('week', toDate32('1969-12-27'), toDate32('1969-12-28')) SETTINGS week_functions_starting_day = 'sunday'; -- 1
+
+-- All pairs of days in four spans of three weeks: across 1900-01-01, the start of the lookup table, from 1900-01-01,
+-- across 1969-12-29, the Monday of the week that contains 1970-01-01, and after that week. The difference in weeks
+-- must be the distance between the first days of their weeks divided by 7.
+SELECT 'All pairs, first day, mismatches of Date32 and DateTime64';
+DROP TABLE IF EXISTS days_05841;
+CREATE TABLE days_05841 (d Date32) ENGINE = Memory;
+INSERT INTO days_05841 SELECT start + number FROM numbers(21)
+    ARRAY JOIN [toDate32('1899-12-20'), toDate32('1900-01-01'), toDate32('1969-12-15'), toDate32('1970-01-05')] AS start;
+
+{% for day in ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] -%}
+SELECT
+    count(),
+    '{{ day }}',
+    countIf(dateDiff('week', a.d, b.d)
+        != intDiv((toInt32(b.d) - toDayOfWeek(b.d)) - (toInt32(a.d) - toDayOfWeek(a.d)), 7)),
+    countIf(dateDiff('week', toDateTime64(a.d, 3) + INTERVAL 13 HOUR, toDateTime64(b.d, 3) + INTERVAL 5 HOUR)
+        != intDiv((toInt32(b.d) - toDayOfWeek(b.d)) - (toInt32(a.d) - toDayOfWeek(a.d)), 7))
+FROM days_05841 AS a CROSS JOIN days_05841 AS b
+SETTINGS week_functions_starting_day = '{{ day }}';
+{% endfor %}
+DROP TABLE days_05841;

@@ -1221,24 +1221,21 @@ public:
         if constexpr (may_be_out_of_lut_range<DateOrTime>)
             if (unlikely(isOutOfLUTRange(v)))
             {
-                /// The in-range formula, `(toDayNum(i) + 7 - days_since_start) / 7`, with floor division so that a
-                /// pre-epoch week number rounds towards -inf; otherwise `dateDiff('week', ...)` undercounts.
+                /// The day number of the start of the next week divided by 7, rounded towards negative infinity as below.
                 const Int64 day_index = outOfRangeDayIndex(v);
                 const UInt8 days_since_start = daysSinceStartOfWeek(outOfRangeValues(v).day_of_week, first_weekday);
                 const Int64 shifted = day_index + (7 - days_since_start) - daynum_offset_epoch;
                 return static_cast<Int32>(shifted >= 0 ? shifted / 7 : -((-shifted + 6) / 7));
             }
 
-        /// The day number of the start of the next week divided by 7, truncated towards zero as `/` truncates. The
-        /// weeks start on the days `anchor + 7 * n`, where `anchor` is the first `first_weekday` on or after 1970-01-01
-        /// (day 0, a Thursday): day 4 for Monday, day 3 for Sunday. The next week starts on day `7 * next_week + anchor`,
-        /// and dividing that by 7 gives `next_week`, or `next_week + 1` for a negative day with a nonzero `anchor`.
-        /// It is computed from the `LUTIndex`, which is not negative: index 0 is day -25567 = 4 - 7 * 3653. This needs
-        /// neither the day of the week from the lookup table nor arithmetic on it with a `first_weekday` that is not a
-        /// constant at compile time, as it is not when it comes from `week_functions_starting_day`.
+        /// The day number of the start of the next week, divided by 7 and rounded down, without finding the day of the week:
+        /// 1. `anchor` is the first `first_weekday` on or after 1970-01-01, a Thursday. Weeks start on `anchor + 7 * week_num`.
+        /// 2. Days are shifted forward by whole weeks, so that days are positive and `/` consistently rounds down the week numbers.
+        /// 3. The result counts weeks from the anchor's week to the next week of the day, with the shift taken back.
         const UInt32 anchor = (first_weekday + 3) % 7;
-        const Int32 next_week = static_cast<Int32>((toLUTIndex(v).toUnderType() + 11 - anchor) / 7) - 3653;
-        return next_week < 0 && anchor != 0 ? next_week + 1 : next_week;
+        constexpr UInt32 shift_weeks = (daynum_offset_epoch + 6) / 7;
+        const UInt32 shifted_day = toLUTIndex(v).toUnderType() + (7 * shift_weeks - daynum_offset_epoch);
+        return static_cast<Int32>((shifted_day + 7 - anchor) / 7) - static_cast<Int32>(shift_weeks);
     }
 
     /// Get year that contains most of the current week. Week begins at monday.
