@@ -39,7 +39,8 @@ class FillingRow
     void initNarrowingTypes() const;
 
     /// The value the fill column stores for `value`: `value` itself, or its narrowed copy in `narrowed`.
-    const Field & storedValue(const Field & value, size_t column_ind, Field & narrowed) const;
+    const Field & storedValue(
+        const Field & value [[clang::lifetimebound]], size_t column_ind, Field & narrowed [[clang::lifetimebound]]) const;
 
     /// `next_value` is one step from the cursor; moves it to the first step that changes the stored value.
     void skipStepsNotChangingStoredValue(Field & next_value, size_t column_ind);
