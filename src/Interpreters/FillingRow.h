@@ -25,8 +25,24 @@ std::pair<Field, Field> fillRepresentableRangeOfColumnType(const IDataType & typ
  */
 class FillingRow
 {
-    /// finds last value <= to
+    /// finds the last value whose stored value is <= to
     Field doLongJump(const FillColumnDescription & descr, size_t column_ind, const Field & to);
+
+    /// `Float32` or `BFloat16` for a column of that type, which narrows the Float64 values of the filling, else `Nothing`.
+    TypeIndex narrowingType(size_t column_ind) const
+    {
+        if (narrowing_types.empty()) [[unlikely]]
+            initNarrowingTypes();
+        return narrowing_types[column_ind];
+    }
+    void initNarrowingTypes() const;
+
+    /// The value the fill column stores for `value`: `value` itself, or its narrowed copy in `narrowed`.
+    const Field & storedValue(const Field & value, size_t column_ind, Field & narrowed) const;
+
+    /// Advances `next_value`, one step from the cursor of a Float32 or BFloat16 column, to the first step that changes
+    /// the value the column stores.
+    void skipStepsNotChangingStoredValue(Field & next_value, size_t column_ind);
 
     /// Resets the keys after `pos` to FROM, or to `next_original_row` without FROM. Returns whether the row goes before it:
     /// never if equal to it in all keys, or up to `pos` with a first differing later key (neither NULL nor NaN) that is not less.
@@ -82,6 +98,8 @@ private:
     /// by `checkFillingTowardsConstraintFitsColumnType`, so that the check runs once per walk, not once per step.
     Row checked_walk_cursor;
     Row checked_walk_constraint;
+    /// `narrowingType` by column, computed on the first use: the column types are set after the construction.
+    mutable std::vector<TypeIndex> narrowing_types;
     SortDescription sort_description;
 };
 
