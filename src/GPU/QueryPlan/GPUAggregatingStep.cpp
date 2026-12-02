@@ -180,25 +180,24 @@ GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElement
             {
                 auto values = std::make_shared<GPU::DeviceBuffer>(own);
                 values->append(GPU::rawValuesOf(*row[i], 1, GPU::sizeOf(types[i])));
-                device_batch->addColumn(GPU::DeviceFixedColumn{.element_type = types[i], .data = values->data(), .rows = 1});
-                device_batch->holdMemory(std::move(values));
+                const GPU::DeviceFixedColumn column{.element_type = types[i], .data = values->data(), .rows = 1};
+                device_batch->addColumn(column, std::move(values));
                 continue;
             }
 
             const std::string_view value = row[i]->getDataAt(0);
+            /// The offsets, then the bytes of the string, in one buffer.
             const std::array<UInt64, 2> offsets{0, value.size()};
-            auto offsets_memory = std::make_shared<GPU::DeviceBuffer>(own);
-            offsets_memory->append(std::string_view(reinterpret_cast<const char *>(offsets.data()), sizeof(offsets)));
-            auto chars = std::make_shared<GPU::DeviceBuffer>(own);
-            chars->append(value);
-            device_batch->addColumn(GPU::DeviceVariableColumn{
-                .offsets = reinterpret_cast<const uint64_t *>(offsets_memory->data()),
-                .chars = chars->data(),
+            auto memory = std::make_shared<GPU::DeviceBuffer>(own);
+            memory->append(std::string_view(reinterpret_cast<const char *>(offsets.data()), sizeof(offsets)));
+            memory->append(value);
+            const GPU::DeviceVariableColumn column{
+                .offsets = reinterpret_cast<const uint64_t *>(memory->data()),
+                .chars = memory->data() + sizeof(offsets),
                 .rows = 1,
                 .chars_bytes = value.size(),
-            });
-            device_batch->holdMemory(std::move(offsets_memory));
-            device_batch->holdMemory(std::move(chars));
+            };
+            device_batch->addColumn(column, std::move(memory));
         }
         GPU::synchronizeStream(own);
     });
@@ -248,10 +247,9 @@ protected:
 
         auto device_batch = std::make_shared<GPUChunk>(merged->stream, num_groups);
         for (size_t i = 0; i < layout.key_positions.size(); ++i)
-            device_batch->addColumn(merged->group_by.key(i));
+            device_batch->addColumn(merged->group_by.key(i), merged);
         for (size_t i = 0; i < layout.aggregates.size(); ++i)
-            device_batch->addColumn(merged->group_by.value(i));
-        device_batch->holdMemory(merged);
+            device_batch->addColumn(merged->group_by.value(i), merged);
         chunk = toChunk(std::move(device_batch));
     }
 

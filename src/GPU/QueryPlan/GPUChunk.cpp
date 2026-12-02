@@ -23,6 +23,13 @@ namespace ErrorCodes
 namespace
 {
 
+/// What the columns a filter keeps view: its own, or where it keeps every row, those of the chunk it filtered.
+struct KeptRows
+{
+    std::shared_ptr<const GPU::CudfRowFilter> filter;
+    std::shared_ptr<const GPUChunk> source;
+};
+
 struct GPUChunkInfo : public ChunkInfoCloneable<GPUChunkInfo>
 {
     explicit GPUChunkInfo(GPUChunkPtr chunk_) : chunk(std::move(chunk_)) { }
@@ -53,8 +60,8 @@ GPUChunk::~GPUChunk()
         }
     }
 
-    while (!held.empty())
-        held.pop_back();
+    while (!memory_of_columns.empty())
+        memory_of_columns.pop_back();
 }
 
 const GPU::DeviceColumnView & GPUChunk::column(size_t position) const
@@ -64,20 +71,24 @@ const GPU::DeviceColumnView & GPUChunk::column(size_t position) const
     return device_columns[position];
 }
 
-void GPUChunk::addColumn(const GPU::DeviceColumnView & column)
+void GPUChunk::addColumn(const GPU::DeviceColumnView & column, std::shared_ptr<const void> memory)
 {
     if (column.rows() != num_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A column of {} rows among {} rows on the GPU", column.rows(), num_rows);
+    if (!memory)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A column on the GPU of no memory");
     device_columns.push_back(column);
+    memory_of_columns.push_back(std::move(memory));
 }
 
-void GPUChunk::applyFilter(GPU::DeviceBitmask mask)
+void GPUChunk::applyFilter(GPU::DeviceBitmask mask, std::shared_ptr<const void> memory)
 {
     if (!filter_mask.keepsAll())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU filtered twice");
     if (!mask.keepsAll() && mask.rows != num_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A filter of {} rows over {} rows on the GPU", mask.rows, num_rows);
     filter_mask = mask;
+    memory_of_columns.push_back(std::move(memory));
 }
 
 GPUChunkPtr GPUChunk::filtered() const
@@ -94,16 +105,10 @@ GPUChunkPtr GPUChunk::filtered() const
         return nullptr;
 
     auto result = std::make_shared<GPUChunk>(current_stream, kept_rows);
+    const auto memory = std::make_shared<const KeptRows>(KeptRows{.filter = kept, .source = shared_from_this()});
     for (size_t i = 0; i < types.size(); ++i)
-        result->addColumn(kept->value(i));
-    result->holdMemory(shared_from_this());
-    result->holdMemory(std::move(kept));
+        result->addColumn(kept->value(i), memory);
     return result;
-}
-
-void GPUChunk::holdMemory(std::shared_ptr<const void> memory)
-{
-    held.push_back(std::move(memory));
 }
 
 void GPUChunk::switchStream(std::shared_ptr<GPU::StreamPtr> to)
