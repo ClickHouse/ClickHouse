@@ -16,6 +16,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/productQuantization.h>
 #include <Functions/vectorQuantization.h>
+#include <IO/ReadSettings.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
@@ -30,6 +31,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
 #include <limits>
@@ -360,12 +362,22 @@ bool rewriteToShortlist(
     auto are_wide_columns = [&](const Names & columns)
     {
         static constexpr size_t min_uncompressed_bytes_per_row = 64;
+        /// Without a cache, that round waits for object storage requests, which narrower columns do not pay back.
+        static constexpr size_t min_uncompressed_bytes_per_row_without_cache = 1000;
+
+        const auto read_settings = context->getReadSettings();
+        bool any_part_without_cache = false;
 
         /// Compact parts do not know their column sizes from memory, so only the other parts are measured.
         size_t rows = 0;
         size_t bytes = 0;
         for (const auto & part : read_step->getParts())
         {
+            const auto & storage = part.data_part->getDataPartStorage();
+            if (storage.isStoredOnRemoteDisk() && !read_settings.read_through_distributed_cache
+                && !(read_settings.enable_filesystem_cache && storage.getCacheName().has_value()))
+                any_part_without_cache = true;
+
             const auto sizes = part.data_part->getColumnAndSubcolumnSizes(columns, /*with_columns=*/ true, /*only_from_memory=*/ true);
             if (!sizes)
                 continue;
@@ -379,7 +391,7 @@ bool rewriteToShortlist(
         }
         if (rows == 0)
             return false;
-        return bytes >= min_uncompressed_bytes_per_row * rows;
+        return bytes >= (any_part_without_cache ? min_uncompressed_bytes_per_row_without_cache : min_uncompressed_bytes_per_row) * rows;
     };
 
     auto headers_have_row_index_name = [&]

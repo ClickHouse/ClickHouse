@@ -1,6 +1,8 @@
 -- Tags: no-parallel, no-parallel-replicas
 -- Tag no-parallel: asserts a hit in the instance-wide query condition cache, which parallel tests clear.
 -- (the two-stage codes rewrite is disabled under parallel replicas, so the plan-shape assertion cannot hold there.)
+-- Random settings limits: enable_filesystem_cache=(1, None)
+-- (in the jobs that store tables on object storage, a read without the cache needs wider columns for the split.)
 -- The split of the quantized shortlist at the final LIMIT rebuilds the filter, which then needs the key of the
 -- query condition cache again. `text` is selected because the split is made for wide returned columns only.
 

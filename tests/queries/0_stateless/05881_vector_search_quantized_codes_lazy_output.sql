@@ -1,5 +1,7 @@
 -- Tags: no-parallel-replicas
 -- (the two-stage codes rewrite is disabled under parallel replicas, so the plan-shape assertions cannot hold there.)
+-- Random settings limits: enable_filesystem_cache=(1, None)
+-- (in the jobs that store tables on object storage, a read without the cache needs wider columns for the split.)
 -- With `vector_search_use_quantized_codes`, the shortlist reads the vector for its rows, and the other columns the query
 -- returns are read for the final LIMIT rows only (`vector_search_lazy_materialization_after_rescoring`).
 
