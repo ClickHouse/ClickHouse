@@ -6168,6 +6168,8 @@ void StorageReplicatedMergeTree::startupImpl(bool from_attach_thread, const ZooK
         if (!std::atomic_load(&data_parts_exchange_endpoint))
         {
             InterserverIOEndpointPtr data_parts_exchange_ptr = std::make_shared<DataPartsExchange::Service>(*this);
+            /// Shares the counter, so that a `SYSTEM STOP REPLICATED SENDS` taken before the endpoint existed applies to it.
+            data_parts_exchange_ptr->blocker = parts_send_blocker;
 
             /// The endpoint id:
             ///     old format: DataPartsExchange:/clickhouse/tables/default/t1/{shard}/{replica}
@@ -10888,10 +10890,7 @@ ActionLock StorageReplicatedMergeTree::getActionLock(StorageActionBlockType acti
         return fetcher.blocker.cancel();
 
     if (action_type == ActionLocks::PartsSend)
-    {
-        auto data_parts_exchange_ptr = std::atomic_load(&data_parts_exchange_endpoint);
-        return data_parts_exchange_ptr ? data_parts_exchange_ptr->blocker.cancel() : ActionLock();
-    }
+        return parts_send_blocker.cancel();
 
     if (action_type == ActionLocks::ReplicationQueue)
         return queue.actions_blocker.cancel();

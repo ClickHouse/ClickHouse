@@ -452,6 +452,10 @@ private:
     std::atomic<bool> is_leader {false};
 
     InterserverIOEndpointPtr data_parts_exchange_endpoint;
+    /// The blocker of `data_parts_exchange_endpoint`, which only exists after `startup`. It is kept here as well, so that
+    /// `SYSTEM STOP REPLICATED SENDS` taken before `startup` (e.g. for a table of a database with `lazy_load_tables`
+    /// that is loaded later, or for a table that is not started yet) applies to the endpoint once it is created.
+    ActionBlocker parts_send_blocker;
 
     MergeTreeDataWriter writer;
     MergeTreeDataMergerMutator merger_mutator;
