@@ -594,6 +594,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int CLUSTER_DOESNT_EXIST;
     extern const int SW_TENANT_CLIENT_DISABLED;
     extern const int SW_TENANT_MISCONFIGURED;
     extern const int SW_SERVER_MISCONFIGURED;
@@ -667,7 +668,7 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
     EXPECT_EQ(plan_nodes("", 5), 1u);
     EXPECT_EQ(plan_nodes("stat", 5), 1u);
     EXPECT_EQ(plan_nodes("pair", 5), 2u);
-    expect_rejected("nope", DB::ErrorCodes::SW_TENANT_MISCONFIGURED);       /// unknown cluster
+    expect_rejected("nope", DB::ErrorCodes::CLUSTER_DOESNT_EXIST);          /// unknown cluster
     expect_rejected("sourceless", DB::ErrorCodes::SW_TENANT_MISCONFIGURED); /// configured but names no worker source
 
     /// Planning resolves the cluster from the query-level context, not the ambient (subquery) one, so a

@@ -10,6 +10,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int CLUSTER_DOESNT_EXIST;
     extern const int LOGICAL_ERROR;
     extern const int SW_TENANT_CLIENT_DISABLED;
     extern const int SW_TENANT_MISCONFIGURED;
@@ -73,7 +74,7 @@ String StatelessWorkersProviderRegistry::canonicalizeClusterName(
     /// A named cluster must exist under `clusters` and name a worker source of its own.
     const String prefix = "stateless_worker_client.clusters." + worker_cluster;
     if (!config.has(prefix))
-        throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
+        throw Exception(ErrorCodes::CLUSTER_DOESNT_EXIST,
             "Stateless worker cluster '{}' is not configured", worker_cluster);
     const Strings sources = getWorkerSources(config, prefix);
     if (sources.empty())
