@@ -97,6 +97,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsTextIndexPostingListCodec text_index_posting_list_codec;
     extern const MergeTreeSettingsMergeTreeTextIndexSerializationVersion text_index_serialization_version;
     extern const MergeTreeSettingsBool allow_experimental_text_index_phrase_search;
+    extern const MergeTreeSettingsBool allow_experimental_text_index_dictionary_ngram_filter;
 }
 
 namespace Setting
@@ -2797,6 +2798,7 @@ static const String ARGUMENT_DICTIONARY_BLOCK_SIZE = "dictionary_block_size";
 static const String ARGUMENT_POSTING_LIST_CODEC = "posting_list_codec";
 static const String ARGUMENT_POSITIONS = "support_phrase_search";
 static const String ARGUMENT_POSITION_INCREMENT_GAP = "position_increment_gap";
+static const String ARGUMENT_DICTIONARY_NGRAM_FILTER = "dictionary_ngram_filter";
 
 namespace
 {
@@ -2908,6 +2910,8 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
     if (!enable_positions || !isArray(index.data_types[0]) || tokenizer->getType() == ITokenizer::Type::Array)
         position_increment_gap = 0;
 
+    const UInt64 dictionary_ngram_filter = extractFieldOption<UInt64>(options, ARGUMENT_DICTIONARY_NGRAM_FILTER).value_or(0);
+
     String posting_list_codec_name = extractFieldOption<String>(options, ARGUMENT_POSTING_LIST_CODEC)
         .value_or(settings[MergeTreeSetting::text_index_posting_list_codec].toString());
 
@@ -2938,7 +2942,8 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
         static_cast<UInt8>(position_increment_gap),
         std::move(preprocessor_ast),
         std::move(postprocessor_ast),
-        serialization_version};
+        serialization_version,
+        static_cast<UInt8>(dictionary_ngram_filter)};
 
     if (!options.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected text index arguments: {}", fmt::join(std::views::keys(options), ", "));
@@ -2981,6 +2986,18 @@ void textIndexValidator(const IndexDescription & index, bool /*attach*/, const M
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Text index argument '{}' is experimental. Enable it with the MergeTree setting "
             "`allow_experimental_text_index_phrase_search = 1`.", ARGUMENT_POSITIONS);
+
+    if (auto dictionary_ngram_filter = extractFieldOption<UInt64>(options, ARGUMENT_DICTIONARY_NGRAM_FILTER))
+    {
+        if (*dictionary_ngram_filter < TextIndexNgramFilter::MIN_NGRAM_SIZE || *dictionary_ngram_filter > TextIndexNgramFilter::MAX_NGRAM_SIZE)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' is the n-gram size and must be between {} and {}, but got {}",
+                ARGUMENT_DICTIONARY_NGRAM_FILTER, TextIndexNgramFilter::MIN_NGRAM_SIZE, TextIndexNgramFilter::MAX_NGRAM_SIZE, *dictionary_ngram_filter);
+
+        if (!settings[MergeTreeSetting::allow_experimental_text_index_dictionary_ngram_filter])
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Text index argument '{}' is experimental. Enable it with the MergeTree setting "
+                "`allow_experimental_text_index_dictionary_ngram_filter = 1`.", ARGUMENT_DICTIONARY_NGRAM_FILTER);
+    }
 
     if (auto position_increment_gap = extractFieldOption<UInt64>(options, ARGUMENT_POSITION_INCREMENT_GAP))
     {

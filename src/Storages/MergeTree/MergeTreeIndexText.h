@@ -104,6 +104,8 @@ struct MergeTreeIndexTextParams
     ASTPtr preprocessor;
     ASTPtr postprocessor;
     MergeTreeTextIndexSerializationVersion serialization_version = MergeTreeTextIndexSerializationVersion::V0_Initial;
+    /// The n-gram size of the `TextIndexNgramFilter` stored in the header, 0 for none.
+    UInt8 dictionary_ngram_filter = 0;
 };
 
 using PostingList = roaring::Roaring;

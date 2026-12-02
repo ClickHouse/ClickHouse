@@ -934,6 +934,12 @@ Allow creating text indexes with the experimental `support_phrase_search` argume
 which stores token positions to support exact phrase matching.
 )", EXPERIMENTAL, \
         {"26.7", false, false, "New setting"}) \
+    DECLARE(Bool, allow_experimental_text_index_dictionary_ngram_filter, false, R"(
+Allow creating text indexes with the experimental `dictionary_ngram_filter` argument, which stores a map from the n-grams
+of the dictionary tokens to the dictionary blocks holding them, so that `LIKE '%needle%'` reads only the dictionary blocks
+that can hold the needle.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting"}) \
     DECLARE(MergeTreeTextIndexSerializationVersion, text_index_serialization_version, MergeTreeTextIndexSerializationVersion::V2_WithPositions, R"(
 The preferred on-disk serialization format version for writing text indexes.
 
