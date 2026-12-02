@@ -1332,10 +1332,17 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateWarehouse(const Strin
     IcebergRESTCatalogWarehouseDefinition::validateName(name);
     const auto definition = IcebergRESTCatalogWarehouseDefinition::fromJSON(*json);
 
-    if (!warehouses->create(name, definition))
-        return makeConflictError("AlreadyExistsException", fmt::format("Warehouse already exists: {}", name));
-
-    return makeJSON(*definition.toJSON(name), Poco::Net::HTTPResponse::HTTP_OK);
+    using Result = IcebergRESTCatalogWarehouseRegistry::CreateResult;
+    switch (warehouses->create(name, definition))
+    {
+        case Result::Created:
+            return makeJSON(*definition.toJSON(name), Poco::Net::HTTPResponse::HTTP_OK);
+        case Result::AlreadyExists:
+            return makeConflictError("AlreadyExistsException", fmt::format("Warehouse already exists: {}", name));
+        case Result::Conflict:
+            return makeConflictError("CommitFailedException", "Another warehouse was created concurrently, retry");
+    }
+    UNREACHABLE();
 }
 
 IcebergRESTResponse IcebergRESTCatalogService::handleListWarehouses(const Context & user_context) const

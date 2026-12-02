@@ -18,6 +18,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int CONCURRENT_ACCESS_NOT_SUPPORTED;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -80,11 +81,21 @@ BlockIO InterpreterCreateIcebergWarehouseQuery::execute()
     IcebergRESTCatalogWarehouseDefinition::validateName(query.warehouse_name);
     auto definition = definitionFromSettings(query.changes);
 
+    using Result = IcebergRESTCatalogWarehouseRegistry::CreateResult;
     auto registry = createRegistry(getContext());
-    if (!registry.create(query.warehouse_name, std::move(definition)) && !query.if_not_exists)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg warehouse {} already exists", backQuote(query.warehouse_name));
-
-    return {};
+    switch (registry.create(query.warehouse_name, std::move(definition)))
+    {
+        case Result::Created:
+            return {};
+        case Result::AlreadyExists:
+            if (query.if_not_exists)
+                return {};
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg warehouse {} already exists", backQuote(query.warehouse_name));
+        case Result::Conflict:
+            throw Exception(
+                ErrorCodes::CONCURRENT_ACCESS_NOT_SUPPORTED, "Another Iceberg warehouse was created concurrently. Retry the query");
+    }
+    UNREACHABLE();
 }
 
 BlockIO InterpreterDropIcebergWarehouseQuery::execute()
