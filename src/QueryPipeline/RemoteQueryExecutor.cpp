@@ -5,6 +5,7 @@
 #include <QueryPipeline/UnavailableShardTracker.h>
 
 #include <Columns/ColumnConst.h>
+#include <Common/AsyncTaskExecutor.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/Logger.h>
@@ -314,7 +315,8 @@ RemoteQueryExecutor::RemoteQueryExecutor(
         auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(current_settings);
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-        if (current_settings[Setting::use_hedged_requests])
+        /// `HedgedConnections` reads in coroutines, which are resumed by whichever thread calls it.
+        if (can_resume_async_tasks_on_another_thread && current_settings[Setting::use_hedged_requests])
         {
             std::shared_ptr<QualifiedTableName> table_to_check = nullptr;
             if (main_table)

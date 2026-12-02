@@ -135,6 +135,10 @@ namespace FailPoints
     extern const char merge_tree_leader_election_stale_epoch_before_detached_clone[];
     extern const char merge_tree_leader_election_stale_lease_cleanup[];
     extern const char merge_tree_leader_election_stale_lease_before_clear_empty[];
+    /// Deterministically simulates a leadership lease that goes stale in the MIDDLE of dropping
+    /// a batch of empty (or unused patch) parts: the first part is dropped and the per-part
+    /// freshness re-check leaves the rest to the current leader.
+    extern const char merge_tree_leader_election_stale_lease_mid_clear_empty_parts[];
     extern const char merge_tree_leader_election_stale_lease_between_move_publishes[];
     extern const char merge_tree_leader_election_stale_lease_between_move_commits[];
 }
@@ -1811,6 +1815,7 @@ void CurrentlyMergingPartsTagger::finalize()
             std::terminate();
         storage.currently_merging_mutating_parts.erase(part);
         storage.currently_mutating_part_future_versions.erase(part);
+        storage.current_parts_postpone_reasons.erase(part->name);
     }
 
     storage.currently_processing_in_background_condition.notify_all();
@@ -2585,7 +2590,7 @@ std::vector<MergeTreeMutationStatus> StorageMergeTree::getMutationsStatus() cons
                 else
                 {
                     auto part_info = MergeTreePartInfo::fromPartName(part_name, format_version);
-                    if (part_info.getDataVersion() < mutation_version)
+                    if (part_info.getDataVersion() < mutation_version && !std::ranges::contains(parts_in_progress_names, part_name))
                         parts_postpone_reasons_map[part_name] = postpone_reason;
                 }
             }
@@ -2758,7 +2763,7 @@ void StorageMergeTree::loadDeduplicationLog()
         /// refresh). For a range that was already reconciled the map holds no covered
         /// entries and nothing is written.
         ///
-        /// The removal must be durable: otherwise the tombstone cleanup (`dropPartNoWaitNoThrow`) could remove the covering
+        /// The removal must be durable: otherwise the tombstone cleanup (`dropPartsSelectedByCleanup`) could remove the covering
         /// part while the `DROP` records are lost, and the next leader would load the surviving `ADD` records with nothing
         /// left to reconcile them against. A failure aborts the takeover, which is retried on the next heartbeat.
         if ((*settings)[MergeTreeSetting::leader_election])
@@ -3553,7 +3558,12 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
     for (const auto & part : getDataPartsVectorForInternalUsage())
     {
         if (currently_merging_mutating_parts.contains(part))
+        {
+            current_parts_postpone_reasons[part->name] = currently_mutating_part_future_versions.contains(part)
+                ? PostponeReasons::PART_IS_BEING_MUTATED
+                : PostponeReasons::PART_IS_BEING_MERGED;
             continue;
+        }
 
         /// Skip parts in partitions where merges/mutations are blocked (e.g. by REPLACE PARTITION).
         /// This check must be inside selectPartsToMutate (under currently_processing_in_background_mutex)
@@ -3862,6 +3872,10 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
     MergeTreeTransactionPtr txn;
     if (transactions_enabled.load(std::memory_order_relaxed))
     {
+        /// A transactional commit also removes the outdated parts covered by its new part, so it must not miss unloaded ones.
+        if (!outdated_data_parts_loading_finished)
+            return false;
+
         /// TODO Transactions: avoid beginning transaction if there is nothing to merge.
         txn = TransactionManager::instance().beginTransaction();
         transaction_for_merge = MergeTreeTransactionHolder{txn, /* autocommit = */ false};
@@ -3982,7 +3996,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
     }
     if (mutate_entry)
     {
-        if (is_cancelled(mutate_entry))
+        if (is_cancelled(mutate_entry) || (mutate_entry->txn && !outdated_data_parts_loading_finished))
             return false;
 
         /// We take new metadata snapshot here. It's because mutation commands can be executed only with metadata snapshot
@@ -4487,6 +4501,10 @@ bool StorageMergeTree::optimize(
     /// The merges run for this query, so it gets their counters.
     const ThreadGroupPtr query_thread_group = CurrentThread::getGroup();
 
+    /// See `scheduleDataProcessingJob`.
+    if (txn)
+        waitForOutdatedPartsToBeLoaded();
+
     PreformattedMessage disable_reason;
     auto merge_mutate_executor = getContext()->getMergeMutateExecutor();
 
@@ -4780,53 +4798,124 @@ void StorageMergeTree::detachPartAfterFailedFsync(const DataPartPtr & part)
     forcefullyMovePartToDetachedAndRemoveFromMemory(part, "fsync-failed");
 }
 
-void StorageMergeTree::dropPartNoWaitNoThrow(const String & part_name)
+void StorageMergeTree::dropPartsNoWaitNoThrow(const Strings & part_names)
 {
-    /// Under `leader_election`, update the shared deduplication log BEFORE retiring the part.
-    /// This path drops only empty covering parts and unused patch parts, so the covered block
-    /// ids always refer to data that is already gone and dropping them early is consistent.
-    /// The reverse order has a failover hole: once the part is outdated, the background cleanup
-    /// eventually removes it from shared storage even when the deduplication-log write below
-    /// failed its lease re-check, and with the covering part gone the next leader's post-`load`
-    /// reconciliation can no longer see that the surviving block ids belong to dropped data.
-    /// Writing the records first fails closed instead: if the lease re-check inside `dropPart`
-    /// throws, the part stays active and this cleanup is simply retried later.
+    /// A leadership reacquisition under `leader_election` can replace `deduplication_log` concurrently.
     auto current_deduplication_log = getDeduplicationLog();
-    if (hasLeaderElection() && current_deduplication_log)
-    {
-        auto part = getPartIfExists(part_name, {MergeTreeDataPartState::Active});
-        if (!part)
-            return;
 
-        /// Durably: the part is the tombstone that lets the next leader reconcile `ADD` records whose `DROP` records were
-        /// lost, so it is removed only once the removal is known to be on storage. If some records of the log may be lost,
-        /// the tombstone stays until a later leadership epoch reloads and reconciles the log.
-        try
+    bool outdated_any = false;
+    for (const auto & part_name : part_names)
+    {
+        if (auto part = outdatePart(NO_TRANSACTION_RAW, part_name, /*force=*/ false, /*clear_without_timeout=*/ false))
         {
-            current_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
+            if (current_deduplication_log)
+                current_deduplication_log->dropPart(part->info);
+            outdated_any = true;
         }
-        catch (...)
-        {
-            tryLogCurrentException(log, fmt::format(
-                "Cannot update the deduplication log before dropping part {}; leaving the part to a later cleanup", part_name));
-            return;
-        }
+        /// Else nothing to do, part was removed in some different way
     }
 
-    if (auto part = outdatePart(NO_TRANSACTION_RAW, part_name, /*force=*/ false, /*clear_without_timeout=*/ false))
-    {
-        if (current_deduplication_log && !hasLeaderElection())
-        {
-            current_deduplication_log->dropPart(part->info);
-        }
-
-        /// Need to destroy part objects before clearing them from filesystem.
-        part.reset();
-
+    /// Once per batch: each call scans all outdated parts.
+    if (outdated_any)
         clearOldPartsFromFilesystem();
+}
+
+size_t StorageMergeTree::dropPartsSelectedByCleanup(const Strings & part_names, UInt64 cleanup_epoch, bool only_empty)
+{
+    if (!leader_election_ptr)
+        return MergeTreeData::dropPartsSelectedByCleanup(part_names, cleanup_epoch, only_empty);
+
+    auto current_deduplication_log = getDeduplicationLog();
+
+    /// Each drop below persists removal metadata and a dedup-log `DROP` record before the
+    /// filesystem cleanup at the end re-checks the lease, so the freshness must be re-checked per
+    /// part: a lease that goes stale in the middle of the loop must leave the remaining parts to
+    /// the current leader instead of mutating shared metadata under the stale lease. `dropped`
+    /// gates the test hook so that the simulated staleness fires only after the first part was
+    /// actually dropped (the failpoint is global, but must only fire for the table under test).
+    size_t dropped = 0;
+    for (const auto & part_name : part_names)
+    {
+        bool lease_went_stale = !canRunDestructiveCleanup() || currentLeadershipEpoch() != cleanup_epoch;
+        if (dropped > 0)
+            fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_mid_clear_empty_parts, { lease_went_stale = true; });
+        if (lease_went_stale)
+        {
+            LOG_INFO(log, "Stopping the removal of {} parts after {} of {}: the leadership lease went stale, "
+                "or the leadership epoch changed since they were selected; the remaining parts are left to the current leader "
+                "(leader_election)", only_empty ? "empty" : "unused patch", dropped, part_names.size());
+            break;
+        }
+
+        if (only_empty)
+        {
+            /// First remove all covered parts, then remove the covering empty part. Under
+            /// `leader_election` the active empty covering part is the durable tombstone
+            /// for the outdated parts it covers: if some covered part is still on the shared
+            /// storage (for example, a reader still holds it, or its delete rolled back after
+            /// an I/O error), dropping the covering part now would let the old part be loaded
+            /// again on the next ATTACH or leader takeover — undoing the TRUNCATE /
+            /// DROP PARTITION / REPLACE PARTITION that produced the empty part. This mirrors
+            /// the `EMPTY_PART_COVERS_OTHER_PARTS` invariant in `grabOldParts`; the skipped
+            /// parts are retried on the next cleanup round. Dropping the covering part once the
+            /// covered parts are gone is safe for the other replicas: `loadNewlyAppearedParts`
+            /// retires active parts that vanished from the shared storage
+            /// (`retirePartsVanishedFromStorage`), so the retirement converges without the
+            /// tombstone. Without `leader_election` the
+            /// empty part is dropped right away, as before: keeping it active until the
+            /// covered parts are gone would change the long-standing visible behavior of
+            /// ordinary tables (an extra active part lingering after TRUNCATE or DETACH).
+            auto parts_lock = lockParts();
+            auto part = getPartIfExistsUnlocked(part_name, {DataPartState::Active}, parts_lock);
+            if (!part || part->rows_count != 0)
+                continue;
+            if (hasCoveredRetiredParts(part, parts_lock))
+            {
+                LOG_TRACE(log, "Not dropping empty part {}: it still covers outdated parts that were not removed yet", part_name);
+                continue;
+            }
+        }
+
+        /// Update the shared deduplication log BEFORE retiring the part.
+        /// This path drops only empty covering parts and unused patch parts, so the covered block
+        /// ids always refer to data that is already gone and dropping them early is consistent.
+        /// The reverse order has a failover hole: once the part is outdated, the background cleanup
+        /// eventually removes it from shared storage even when the deduplication-log write below
+        /// failed its lease re-check, and with the covering part gone the next leader's post-`load`
+        /// reconciliation can no longer see that the surviving block ids belong to dropped data.
+        /// Writing the records first fails closed instead: if the lease re-check inside `dropPart`
+        /// throws, the part stays active and this cleanup is simply retried later.
+        if (current_deduplication_log)
+        {
+            auto part = getPartIfExists(part_name, {MergeTreeDataPartState::Active});
+            if (!part)
+                continue;
+
+            /// Durably: the part is the tombstone that lets the next leader reconcile `ADD` records whose `DROP` records were
+            /// lost, so it is removed only once the removal is known to be on storage. If some records of the log may be lost,
+            /// the tombstone stays until a later leadership epoch reloads and reconciles the log.
+            try
+            {
+                current_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format(
+                    "Cannot update the deduplication log before dropping part {}; leaving the part to a later cleanup", part_name));
+                continue;
+            }
+        }
+
+        /// Counted like before the drops were batched: the part is handed to the drop, whether or not it was still there.
+        outdatePart(NO_TRANSACTION_RAW, part_name, /*force=*/ false, /*clear_without_timeout=*/ false);
+        ++dropped;
     }
 
-    /// Else nothing to do, part was removed in some different way
+    /// Once per batch: each call scans all outdated parts.
+    if (dropped)
+        clearOldPartsFromFilesystem();
+
+    return dropped;
 }
 
 struct FutureNewEmptyPart
@@ -5177,6 +5266,8 @@ void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, Conte
 
 void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr query_context, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::truncate");
+
     /// Capture the leadership epoch before the admission gate (same ordering as `write`); it is
     /// re-checked immediately before the covering empty parts are published.
     const UInt64 admission_epoch = currentLeadershipEpoch();
@@ -5661,8 +5752,9 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
                 if (isPatchForPartition(patch_part->info, src_partition_id))
                     partition_patches.push_back(patch_part);
 
-            src_data.assertNoPatchesForParts(partition_parts, partition_patches,
-                fmt::format("{} PARTITION {} FROM", replace ? "REPLACE" : "ATTACH", src_partition_id));
+            auto command_name = fmt::format("{} PARTITION {} FROM", replace ? "REPLACE" : "ATTACH", src_partition_id);
+            src_data.assertNoPatchesForParts(partition_parts, partition_patches, command_name);
+            src_data.assertNoUnappliedMetadataMutationsForParts(partition_parts, source_metadata_snapshot, command_name);
         }
     }
 
@@ -6024,6 +6116,7 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
     }
 
     src_data.assertNoPatchesForParts(src_parts, src_patch_parts, "MOVE PARTITION " + partition_id);
+    src_data.assertNoUnappliedMetadataMutationsForParts(src_parts, metadata_snapshot, "MOVE PARTITION " + partition_id);
 
     if (src_parts.size() > settings[Setting::max_parts_to_move])
     {

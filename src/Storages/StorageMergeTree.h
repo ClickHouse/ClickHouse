@@ -526,7 +526,8 @@ private:
     void onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point view_time, Names parts_to_keep) override;
 
     // Partition helpers
-    void dropPartNoWaitNoThrow(const String & part_name) override;
+    void dropPartsNoWaitNoThrow(const Strings & part_names) override;
+    size_t dropPartsSelectedByCleanup(const Strings & part_names, UInt64 cleanup_epoch, bool only_empty) override;
     void dropPart(const String & part_name, bool detach, ContextPtr context) override;
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) override;
     void dropPartsImpl(DataPartsVector && parts_to_remove, bool detach, ContextPtr context, UInt64 admission_epoch);

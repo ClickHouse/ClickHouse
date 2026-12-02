@@ -250,6 +250,18 @@ public:
         return storage->write(query, nested_metadata, context, async_insert);
     }
 
+    StorageWriteSessionPtr beginWrite(
+        const ASTPtr & query,
+        const StorageMetadataPtr & /*metadata_snapshot*/,
+        ContextPtr context,
+        bool async_insert) override
+    {
+        /// The same metadata as in `write`.
+        auto storage = getNested();
+        auto nested_metadata = storage->getInMemoryMetadataPtr(context, false);
+        return storage->beginWrite(query, nested_metadata, context, async_insert);
+    }
+
     /// Not under `nested_mutex`: `DatabaseAtomic::renameTable` calls this while holding the database mutex,
     /// and `getNested` holds `nested_mutex` while loading the table, which may lock the database mutex.
     void renameInMemory(const StorageID & new_table_id) override
