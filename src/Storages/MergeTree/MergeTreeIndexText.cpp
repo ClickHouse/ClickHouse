@@ -1596,6 +1596,13 @@ void TextIndexSerialization::serializeHeader(const TextIndexHeader & header, Wri
     if (header.has_positions && header.version < MergeTreeTextIndexSerializationVersion::V2_WithPositions)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index version {} does not support positions", static_cast<UInt64>(header.version));
 
+    if (header.ngram_filter_size != (header.ngram_filter ? header.ngram_filter->ngramSize() : 0))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index header n-gram filter size {} does not match the filter",
+            static_cast<UInt64>(header.ngram_filter_size));
+
+    if (header.ngram_filter_size && header.version < MergeTreeTextIndexSerializationVersion::V3_WithNgramFilter)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index version {} does not support an n-gram filter", static_cast<UInt64>(header.version));
+
     writeVarUInt(static_cast<UInt64>(header.version), ostr);
 
     if (header.version >= MergeTreeTextIndexSerializationVersion::V1_WithCodec)
@@ -1613,6 +1620,9 @@ void TextIndexSerialization::serializeHeader(const TextIndexHeader & header, Wri
         }
     }
 
+    if (header.version >= MergeTreeTextIndexSerializationVersion::V3_WithNgramFilter)
+        writeVarUInt(static_cast<UInt64>(header.ngram_filter_size), ostr);
+
     /// Sparse indexes are created with raw columns and bit-packed only by optimize.
     /// The write path never calls optimize, so expect the raw columns here.
     auto tokens_column = header.sparse_index.getTokensColumn();
@@ -1625,6 +1635,14 @@ void TextIndexSerialization::serializeHeader(const TextIndexHeader & header, Wri
     writeVarUInt(tokens_column->size(), ostr);
     serialization_string->serializeBinaryBulk(*tokens_column, ostr, 0, tokens_column->size());
     serialization_number->serializeBinaryBulk(*offsets_column, ostr, 0, offsets_column->size());
+
+    if (header.ngram_filter)
+    {
+        if (header.ngram_filter->numBlocks() != tokens_column->size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index n-gram filter covers {} dictionary blocks, but the dictionary has {}",
+                header.ngram_filter->numBlocks(), tokens_column->size());
+        header.ngram_filter->serialize(ostr);
+    }
 }
 
 TextIndexHeader TextIndexSerialization::deserializeHeaderPrefix(ReadBuffer & istr)
@@ -1632,7 +1650,7 @@ TextIndexHeader TextIndexSerialization::deserializeHeaderPrefix(ReadBuffer & ist
     UInt64 version = 0;
     readVarUInt(version, istr);
 
-    if (version > static_cast<UInt64>(MergeTreeTextIndexSerializationVersion::V2_WithPositions))
+    if (version > static_cast<UInt64>(MergeTreeTextIndexSerializationVersion::V3_WithNgramFilter))
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Unsupported version of sparse index ({})", version);
 
     TextIndexHeader header;
@@ -1680,6 +1698,15 @@ TextIndexHeader TextIndexSerialization::deserializeHeaderPrefix(ReadBuffer & ist
         }
     }
 
+    if (header.version >= MergeTreeTextIndexSerializationVersion::V3_WithNgramFilter)
+    {
+        UInt64 ngram_filter_size = 0;
+        readVarUInt(ngram_filter_size, istr);
+        if (ngram_filter_size != 0 && (ngram_filter_size < TextIndexNgramFilter::MIN_NGRAM_SIZE || ngram_filter_size > TextIndexNgramFilter::MAX_NGRAM_SIZE))
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid n-gram filter size {} in text index header", ngram_filter_size);
+        header.ngram_filter_size = static_cast<UInt8>(ngram_filter_size);
+    }
+
     return header;
 }
 
@@ -1706,6 +1733,10 @@ TextIndexHeader TextIndexSerialization::deserializeHeader(ReadBuffer & istr)
     auto serialization_number = SerializationNumber<UInt64>::create();
     serialization_number->deserializeBinaryBulk(*offsets, istr, num_sparse_index_tokens, 0.0);
     header.sparse_index = DictionarySparseIndex(std::move(tokens), std::move(offsets));
+
+    if (header.ngram_filter_size)
+        header.ngram_filter = TextIndexNgramFilter::deserialize(istr, header.ngram_filter_size, header.sparse_index.size());
+
     return header;
 }
 
@@ -2923,13 +2954,16 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
     /// If the setting contradicts the index features on the current version, the index features take precedence.
     using enum MergeTreeTextIndexSerializationVersion;
     MergeTreeTextIndexSerializationVersion min_version = V0_Initial;
-    MergeTreeTextIndexSerializationVersion max_version = V2_WithPositions;
+    MergeTreeTextIndexSerializationVersion max_version = V3_WithNgramFilter;
 
     if (has_codec)
         min_version = V1_WithCodec;
 
     if (enable_positions)
         min_version = V2_WithPositions;
+
+    if (dictionary_ngram_filter)
+        min_version = V3_WithNgramFilter;
 
     const MergeTreeTextIndexSerializationVersion version_setting = settings[MergeTreeSetting::text_index_serialization_version];
     MergeTreeTextIndexSerializationVersion serialization_version = std::clamp(version_setting, min_version, max_version);

@@ -14,6 +14,7 @@
 #include <Common/logger_useful.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexPositionCodec.h>
+#include <Storages/MergeTree/TextIndexNgramFilter.h>
 #include <Formats/MarkInCompressedFile.h>
 
 #include <absl/container/btree_map.h>
@@ -25,6 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <optional>
 #include <span>
 #include <variant>
 #include <vector>
@@ -348,7 +350,10 @@ struct TextIndexHeader
     UInt8 positions_codec = 0;
     UInt8 position_increment_gap = 0;
     UInt64 positions_block_size = TextIndexBlockedPositionsCodec::BLOCK_SIZE;
+    /// Persisted for version >= V3_WithNgramFilter, 0 for none; the filter follows the sparse index.
+    UInt8 ngram_filter_size = 0;
     DictionarySparseIndex sparse_index;
+    std::optional<TextIndexNgramFilter> ngram_filter = std::nullopt;
 };
 
 struct TextIndexSerialization
