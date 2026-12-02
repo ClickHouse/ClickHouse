@@ -852,8 +852,10 @@ Also lowered automatically when merging that many parts of this table would not 
 )", 0) \
     DECLARE(UInt64, merge_memory_estimate_per_source_part_column, 4096, R"(
 Estimated memory, in bytes, that a merge needs per (source part, column) regardless of how much data the
-parts hold, used to lower `max_parts_to_merge_at_once` so that one merge takes at most a sixteenth of the
-server's memory limit (`max_server_memory_usage`).
+parts hold, used to lower `max_parts_to_merge_at_once` so that this estimated fixed cost of one merge takes
+at most a sixteenth of the server's memory limit (`max_server_memory_usage`). It is not a bound on the peak
+memory of a merge: the memory for the rows being read and written comes on top of it, and a merge is never
+narrowed below two parts, even when the estimated fixed cost of two parts is above that share.
 
 A merge keeps one block from every source part alive at the same time, and every column of every one of
 those blocks costs at least a minimum allocation even when the block holds a handful of rows. For a table
@@ -866,7 +868,8 @@ The estimate counts every physical column of the table (or of its widest project
 holds all of them at once. A vertical merge (see `enable_vertical_merge_algorithm`) holds only the key
 columns, so it is narrowed more than it needs to be. The estimate applies to the regular merges selected
 by the `Simple`, `StochasticSimple` and `Trivial` merge selectors, not to the merges that apply TTL, and
-not to `OPTIMIZE ... FINAL`.
+not to `OPTIMIZE ... FINAL`. A partition with more parts than the lowered limit is not merged entirely by
+`min_age_to_force_merge_on_partition_only`; its parts are merged by the regular merges instead.
 
 Set to `0` to disable this and select merges by `max_parts_to_merge_at_once` alone.
 )", 0, \

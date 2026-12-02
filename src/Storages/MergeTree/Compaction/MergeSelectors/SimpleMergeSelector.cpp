@@ -61,9 +61,15 @@ public:
                 || std::cmp_less(min_age, settings.merge_selector_min_age_to_disable_right_tail_heuristic));
         if (should_remove_small_parts_at_right)
         {
+            /// Normally a range trimmed below a minimum is rejected below. When the minimums were lowered to the
+            /// width cap, stop trimming at them instead, otherwise the only candidates may all be rejected.
+            size_t min_parts_after_trim = 2;
+            if (settings.keep_minimum_parts_when_removing_small_parts_at_right)
+                min_parts_after_trim = std::max({min_parts_after_trim, settings.min_parts_to_merge_at_once, settings.small_parts_min_count});
+
             size_t size_delta = 0;
             size_t rows_delta = 0;
-            while (end >= begin + 3 && static_cast<double>((end - 1)->size) < settings.heuristic_to_remove_small_parts_at_right_max_ratio * static_cast<double>(sum_size))
+            while (std::cmp_greater(end - begin, min_parts_after_trim) && static_cast<double>((end - 1)->size) < settings.heuristic_to_remove_small_parts_at_right_max_ratio * static_cast<double>(sum_size))
             {
                 size_delta += (end - 1)->size;
                 rows_delta += (end - 1)->rows;
@@ -484,6 +490,7 @@ PartsRanges SimpleMergeSelector::select(
         narrowed_settings.emplace(settings);
         narrowed_settings->min_parts_to_merge_at_once = std::min(narrowed_settings->min_parts_to_merge_at_once, max_parts);
         narrowed_settings->small_parts_min_count = std::min(narrowed_settings->small_parts_min_count, max_parts);
+        narrowed_settings->keep_minimum_parts_when_removing_small_parts_at_right = true;
     }
     const Settings & effective_settings = narrowed_settings ? *narrowed_settings : settings;
 

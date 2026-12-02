@@ -18,8 +18,10 @@ run_cap()
 {
     local cap=$1
     local table="t_merge_width_bg_$cap"
-    # The cap is `memory_limit / 16 / columns / estimate`, and the table has two columns.
-    local estimate=$(( memory_limit / 32 / cap ))
+    # The cap is `memory_limit / 16 / columns / estimate`, and the table has two columns. Aim at the middle of
+    # the interval of estimates that give this cap (`memory_limit / 32 / estimate` = cap + 0.5), so that the
+    # cap stays the same when the memory worker moves the limit of the server by a few percent at runtime.
+    local estimate=$(( memory_limit / (32 * cap + 16) ))
 
     $CLICKHOUSE_CLIENT -q "
         DROP TABLE IF EXISTS $table;
