@@ -46,6 +46,8 @@ CREATE TABLE oracle_table (ID Int64) ENGINE = Oracle('127.0.0.1:1', 'service', '
 -- The result of a query is read-only.
 CREATE TABLE oracle_table (X Int64) ENGINE = Oracle('127.0.0.1:1', 'service', query('SELECT 1 AS x FROM dual'), 'user', 'password');
 INSERT INTO oracle_table VALUES (1); -- { serverError INCORRECT_QUERY }
+-- A filter that cannot be added to the query is refused in the strict mode before a connection is made.
+SELECT * FROM oracle_table WHERE X = 1 SETTINGS external_table_strict_query = 1; -- { serverError INCORRECT_QUERY }
 DROP TABLE oracle_table;
 
 -- A table that is created from the table function with a query is read (it gets as far as connecting), and is read-only.

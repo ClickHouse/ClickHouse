@@ -2129,9 +2129,10 @@ ColumnInfos Connection::describe(const String & query)
     if (open_cursor)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Another query is open on the connection to Oracle");
 
-    /// A description is requested while a query is planned, where nobody can interrupt it: limit it as a whole.
-    /// If it fails in the middle, the connection is not used again.
-    transport.setDeadline(settings.read_write_timeout, "the description of a query");
+    /// A description is requested while a query is planned, where nobody can interrupt it: limit it as a whole,
+    /// and with the short timeout, because Oracle only parses the query. If it fails in the middle, the connection
+    /// is not used again.
+    transport.setDeadline(std::min(settings.connect_timeout, settings.read_write_timeout), "the description of a query");
 
     CallOptions options;
     options.sql = query;

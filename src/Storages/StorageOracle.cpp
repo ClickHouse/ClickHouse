@@ -474,15 +474,19 @@ public:
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
-        auto connection = pool->get();
         const NamesAndTypesList physical_columns = storage_snapshot->metadata->getColumns().getAllPhysical();
+
+        /// The query of the user is passed to Oracle as is, and no filter of the outer query is added to it.
+        /// A query that is refused for that reason is refused before a connection is made.
+        if (remote_table_or_query.isQuery())
+            rejectOuterFilterForQueryBackedExternalSourceIfStrict(
+                query_info, physical_columns, context, storage_snapshot->storage.getStorageID(), local_only_columns);
+
+        auto connection = pool->get();
 
         String query;
         if (remote_table_or_query.isQuery())
         {
-            /// The query of the user is passed to Oracle as is, and no filter of the outer query is added to it.
-            rejectOuterFilterForQueryBackedExternalSourceIfStrict(
-                query_info, physical_columns, context, storage_snapshot->storage.getStorageID(), local_only_columns);
             query = buildQueryOverUserQuery(remote_table_or_query.getQuery(), required_source_columns);
         }
         else
@@ -1097,8 +1101,8 @@ The settings are specified in the `SETTINGS` clause of the table, or as keys of 
 | Setting | Default | Description |
 |---|---|---|
 | `connection_pool_size` | `16` | The maximum number of idle connections that are kept for reuse. The number of connections in use is not limited. |
-| `connect_timeout` | `10` | The time in seconds for establishing a connection as a whole: the attempts to connect to all the addresses of the host (the time that is left is divided between the addresses that are not tried yet), the TLS handshake, the authentication, and the same again if the listener redirects to another address. The resolution of the host name is not included. A server that does not confirm the cancellation of a query in this time is disconnected. |
-| `read_write_timeout` | `300` | The timeout in seconds of a wait for a response of the server. A query that Oracle executes longer before it returns the first rows needs a larger value. The requests for the description of a table or of a query, which are sent while a query is planned, are limited by this time as a whole. |
+| `connect_timeout` | `10` | The time in seconds for establishing a connection as a whole: the attempts to connect to all the addresses of the host (the time that is left is divided between the addresses that are not tried yet), the TLS handshake, the authentication, and the same again if the listener redirects to another address. The resolution of the host name is not included. A server that does not confirm the cancellation of a query in this time is disconnected. The requests for the description of a table or of a query, which Oracle answers without executing anything, are limited by this time as a whole as well: they are sent while a query is planned, where the query cannot be cancelled yet. |
+| `read_write_timeout` | `300` | The timeout in seconds of a wait for a response of the server. A query that Oracle executes longer before it returns the first rows needs a larger value. |
 | `fetch_size` | `8192` | The maximum number of rows that are requested from the server in one round trip. |
 | `insert_batch_size` | `8192` | The maximum number of rows that are sent to the server in one round trip on `INSERT`. |
 | `secure` | `0` | Connect with TLS (the `TCPS` protocol of Oracle Net). The address must be the one of a TCPS listener. |

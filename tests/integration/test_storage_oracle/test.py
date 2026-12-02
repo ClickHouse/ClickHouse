@@ -58,6 +58,10 @@ SELECT id, grp, val, name, created,
     1 / (CASE WHEN id > 29000 AND grp IN (1, 2) AND val < 44000 AND created >= DATE '2027-05-01' THEN 1 ELSE 0 END) AS guard
 FROM numbers_table;
 
+CREATE TABLE iot_table (id NUMBER(10) PRIMARY KEY, v VARCHAR2(10)) ORGANIZATION INDEX;
+INSERT INTO iot_table VALUES (1, 'a');
+INSERT INTO iot_table VALUES (2, 'b');
+
 CREATE TABLE insert_table (id NUMBER(10), i64 NUMBER(19), dec NUMBER(20, 5), f BINARY_DOUBLE, s VARCHAR2(200), d DATE, ts TIMESTAMP(6), big CLOB);
 COMMIT;
 """
@@ -182,6 +186,34 @@ def test_types(started_cluster):
     )
     cluster.run_oracle_sql("DELETE FROM types_table WHERE id = 6;\nCOMMIT;\n")
     node.query("DROP TABLE oracle_tokyo")
+
+    # Row identifiers, alone and next to a large object, which makes the columns be defined before the fetch:
+    # the physical ROWID of a heap table and the universal one (UROWID) of an index-organized table.
+    # The column after the identifier shows that the row is read to its end.
+    for source, large_object in [
+        ("SELECT ROWID AS r, ROWID || NULL AS rc, id FROM types_table", ""),
+        ("SELECT ROWID AS r, ROWID || NULL AS rc, id, cl FROM types_table", ", max(length(CL)) > 0"),
+        ("SELECT ROWID AS r, ROWID || NULL AS rc, id FROM iot_table", ""),
+        (
+            "SELECT i.ROWID AS r, i.ROWID || NULL AS rc, i.id, t.cl FROM iot_table i, types_table t WHERE t.id = 1",
+            ", max(length(CL)) > 0",
+        ),
+    ]:
+        rows = oracle(f"query('{source}')")
+        expected = "1\t1\t1\t1\t1\n" if large_object else "1\t1\t1\t1\n"
+        assert (
+            node.query(f"SELECT count() > 1, count() = countIf(R = RC), min(length(R)) > 0, sum(ID) > 2{large_object} FROM {rows}") == expected
+        ), source
+
+    # Bool is UInt8 with another name: a number from Oracle is 0 or 1 in it, and a condition on it is executed by ClickHouse.
+    node.query("DROP TABLE IF EXISTS oracle_bool")
+    node.query(
+        f"CREATE TABLE oracle_bool (ID Int64, GRP Nullable(Bool)) ENGINE = Oracle"
+        f"('{cluster.oracle_host}:{cluster.oracle_port}', '{cluster.oracle_service_name}', 'numbers_table', '{cluster.oracle_user}', '{cluster.oracle_password}')"
+    )
+    assert node.query("SELECT ID, GRP, toUInt8(GRP), GRP = true FROM oracle_bool WHERE ID IN (5, 7) ORDER BY ID") == "5\ttrue\t1\t1\n7\tfalse\t0\t0\n"
+    assert node.query("SELECT count() FROM oracle_bool WHERE GRP = true") == "25715\n"
+    node.query("DROP TABLE oracle_bool")
 
     # A numeric expression has no declared precision, like an unconstrained NUMBER, and its values may have a fraction.
     expression = oracle("query('SELECT 1 / 8 AS x, COUNT(*) AS c, 2 * id AS y FROM types_table WHERE id = 3 GROUP BY id')")

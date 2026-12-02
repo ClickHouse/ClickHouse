@@ -658,7 +658,32 @@ DataTypePtr getDefaultDataType(const ColumnInfo & column, bool use_nulls)
 }
 
 
+namespace
+{
+ValueReader createValueReaderImpl(const ColumnInfo & column, const DataTypePtr & type, UInt16 national_charset);
+}
+
 ValueReader createValueReader(const ColumnInfo & column, const DataTypePtr & type, UInt16 national_charset)
+{
+    ValueReader reader = createValueReaderImpl(column, type, national_charset);
+
+    /// `Bool` is `UInt8` with another name, and its values are 0 and 1 only: a number that is not zero is `true`,
+    /// like in a conversion of a number to `Bool`. The raw number would print as `true` and compare as itself.
+    if (isBool(type))
+        return [nested_reader = std::move(reader)](IColumn & destination, std::string_view value)
+        {
+            nested_reader(destination, value);
+            auto & data = assert_cast<ColumnUInt8 &>(destination).getData();
+            data.back() = data.back() != 0;
+        };
+
+    return reader;
+}
+
+namespace
+{
+
+ValueReader createValueReaderImpl(const ColumnInfo & column, const DataTypePtr & type, UInt16 national_charset)
 {
     const WhichDataType which(type);
 
@@ -786,8 +811,14 @@ ValueReader createValueReader(const ColumnInfo & column, const DataTypePtr & typ
 }
 
 
+}
+
 bool isPushdownSafe(const ColumnInfo & column, const DataTypePtr & type, const DateLUTImpl & session_time_zone)
 {
+    /// The values of a `Bool` column are 0 and 1, whatever the numbers in Oracle are.
+    if (isBool(removeNullable(type)))
+        return false;
+
     /// A `NULL` read into a column that is not `Nullable` becomes a default value, which compares differently.
     if (column.nullable && !type->isNullable())
         return false;
