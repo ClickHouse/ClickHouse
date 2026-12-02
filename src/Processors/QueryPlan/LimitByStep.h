@@ -28,12 +28,15 @@ public:
         String temporary_files_codec = "LZ4";
         UInt64 temporary_files_buffer_size = DBMS_DEFAULT_BUFFER_SIZE;
 
-        /// Leaves both thresholds at zero for internal steps that do not use query settings, such as the
-        /// `LIMIT BY` of a decorrelated subquery. The memory scheduler can still make such a step spill,
-        /// which keeps the same rows of each group as processing in memory.
         Settings() = default;
         explicit Settings(const DB::Settings & settings_);
         explicit Settings(const QueryPlanSerializationSettings & settings_);
+
+        /// For an internal step that the query did not write, such as the `LIMIT BY` of a decorrelated
+        /// subquery: both thresholds stay at zero, but the block sizes and the temporary file settings come
+        /// from the query, because the memory scheduler can still make such a step spill. A spill keeps the
+        /// same rows of each group as processing in memory.
+        static Settings forInternalStep(const DB::Settings & settings_);
 
         void updatePlanSettings(QueryPlanSerializationSettings & plan_settings, UInt64 version) const;
     };

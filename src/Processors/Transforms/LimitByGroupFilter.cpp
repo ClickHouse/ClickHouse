@@ -120,6 +120,15 @@ public:
         seen_rows->getData().insert(counts.data() + position, counts.data() + position + rows);
         position += rows;
 
+        /// The batch owns copies of the last groups, so the vectors are released before the caller sorts and
+        /// writes it.
+        if (position == fingerprints.size())
+        {
+            VectorWithMemoryTracking<UInt128>().swap(fingerprints);
+            VectorWithMemoryTracking<UInt64>().swap(counts);
+            position = 0;
+        }
+
         MutableColumns columns;
         columns.push_back(std::move(keys));
         return {.keys = std::move(columns), .seen_rows = std::move(seen_rows)};
@@ -131,8 +140,9 @@ public:
     }
 
 private:
-    const VectorWithMemoryTracking<UInt128> fingerprints;
-    const VectorWithMemoryTracking<UInt64> counts;
+    /// Released after the last batch.
+    VectorWithMemoryTracking<UInt128> fingerprints;
+    VectorWithMemoryTracking<UInt64> counts;
     size_t position = 0;
 };
 
@@ -329,9 +339,13 @@ public:
         if (has_room())
             exhausted = traversal.visit(add_group);
 
-        /// Returned columns own their values, including keys extracted from the arena.
+        /// Returned columns own their values, including keys extracted from the arena, so the table and the
+        /// counts are released before the caller sorts and writes the last batch.
         if (exhausted)
+        {
             data.reset();
+            VectorWithMemoryTracking<UInt64>().swap(group_counts);
+        }
 
         if (counts.empty())
             return {};
@@ -347,7 +361,8 @@ public:
 private:
     Method & method;
     std::unique_ptr<AggregatedDataVariants> data;
-    const VectorWithMemoryTracking<UInt64> group_counts;
+    /// Released with `data` after the last group.
+    VectorWithMemoryTracking<UInt64> group_counts;
     const DataTypes key_types;
     const Sizes key_sizes;
     /// `LIMIT BY` serializes keys with default settings, so the extracted keys are deserialized the same way.

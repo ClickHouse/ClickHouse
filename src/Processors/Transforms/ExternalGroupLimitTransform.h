@@ -336,6 +336,9 @@ private:
     size_t estimated_file_read_memory = 0;
     /// Largest average row width observed before or after the group limit, including the seen count.
     size_t max_average_row_bytes = 0;
+    /// Largest block written to a run. The final merge can forward such a block whole while its reader
+    /// decodes the next one.
+    size_t max_run_block_bytes = 0;
 
     /// Counts accepted input rows and provides the next arrival number.
     UInt64 consumed_rows = 0;

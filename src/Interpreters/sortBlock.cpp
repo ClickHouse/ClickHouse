@@ -418,6 +418,13 @@ void sortBlockAndLimitGroupRows(
 #ifndef NDEBUG
     block.checkNumberOfRows();
 #endif
+    /// No group can hold more rows than the whole block, so no equal ranges are needed.
+    if (group_limit >= block.rows())
+    {
+        sortBlock(block, description, /*limit=*/ 0, stability);
+        return;
+    }
+
     IColumn::Permutation permutation;
     EqualRanges equal_ranges;
     getBlockSortPermutationImpl(block, description, stability, /*limit=*/ 0, permutation, &equal_ranges);

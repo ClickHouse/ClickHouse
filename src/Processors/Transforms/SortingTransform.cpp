@@ -115,7 +115,8 @@ Chunk MergeSorter::read()
 
     Chunk result = queue_variants.callOnBatchVariant([&](auto & queue)
     {
-        if (mode == Mode::LimitGroupRows)
+        /// No group can hold more rows than the whole input.
+        if (mode == Mode::LimitGroupRows && group_limit < total_input_rows)
             return mergeBatchImpl<Mode::LimitGroupRows>(queue);
         return mergeBatchImpl<Mode::PreserveRows>(queue);
     });

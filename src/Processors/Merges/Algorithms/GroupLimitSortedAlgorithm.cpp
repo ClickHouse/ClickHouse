@@ -122,7 +122,9 @@ void GroupLimitSortedAlgorithm::initialize(Inputs inputs)
             {
                 for (size_t i = 0; i < source.output_positions.size(); ++i)
                     source.output_columns[i] = cursor.all_columns[source.output_positions[i]];
-                source.average_row_bytes = averageRowBytes(source.output_columns, chunk.getNumRows());
+                /// The estimate sizes output blocks only under a byte target.
+                if (max_block_size_bytes)
+                    source.average_row_bytes = averageRowBytes(source.output_columns, chunk.getNumRows());
                 output_inputs[source_num].chunk = projectOutput(chunk.clone(), source_num);
             }
         }
@@ -145,7 +147,8 @@ void GroupLimitSortedAlgorithm::consume(Input & input, size_t source_num)
     chassert(source.holds_seen_rows == (seenRows(cursor, 0) != 0));
     for (size_t i = 0; i < source.output_positions.size(); ++i)
         source.output_columns[i] = cursor.all_columns[source.output_positions[i]];
-    source.average_row_bytes = averageRowBytes(source.output_columns, chunk.getNumRows());
+    if (max_block_size_bytes)
+        source.average_row_bytes = averageRowBytes(source.output_columns, chunk.getNumRows());
     queue.push(cursor);
 }
 

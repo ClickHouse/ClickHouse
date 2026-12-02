@@ -963,6 +963,7 @@ void ExternalGroupLimitTransform<Traits>::readRun(RunWriteProgress & progress)
 
     estimated_file_read_memory += estimateRunReadMemory(
         progress.max_block_bytes, tmp_data->getSettings().buffer_size);
+    max_run_block_bytes = std::max(max_run_block_bytes, progress.max_block_bytes);
     progress.merger.reset();
 }
 
@@ -993,7 +994,15 @@ size_t ExternalGroupLimitTransform<Traits>::selectTailSpillPrefix(const Collecti
     /// Input blocks and the tail are already charged. Reserve output columns and copies across
     /// processor ports separately from file readers. Average row sizes are rounded upward, and the
     /// multiplier allows allocation growth; this remains an estimate for uneven and oversized values.
-    const size_t output_memory = 4 * max_average_row_bytes * max_block_size_rows;
+    /// The merger ends a block at `max_block_size_rows` rows or, under a byte target, once the block holds
+    /// at least `MIN_BYTE_SIZED_BLOCK_ROWS` rows and reaches `preferred_block_bytes`, so the last row can
+    /// cross the target. A block that the merger forwards whole keeps its size instead: a tail chunk is
+    /// already charged, and a run block is counted once more besides its reader.
+    size_t merged_block_bytes = max_average_row_bytes * max_block_size_rows;
+    if (preferred_block_bytes)
+        merged_block_bytes = std::min(merged_block_bytes,
+            std::max(preferred_block_bytes + max_average_row_bytes, MergeSorter::MIN_BYTE_SIZED_BLOCK_ROWS * max_average_row_bytes));
+    const size_t output_memory = 4 * merged_block_bytes + max_run_block_bytes;
     const size_t merge_memory = estimated_file_read_memory + output_memory;
     if (query_memory + merge_memory <= max_bytes_before_external)
         return 0;

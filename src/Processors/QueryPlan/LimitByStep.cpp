@@ -89,6 +89,14 @@ LimitByStep::Settings::Settings(const DB::Settings & settings_)
     temporary_files_buffer_size = settings_[Setting::temporary_files_buffer_size];
 }
 
+LimitByStep::Settings LimitByStep::Settings::forInternalStep(const DB::Settings & settings_)
+{
+    Settings result(settings_);
+    result.max_bytes_before_external_limit_by = 0;
+    result.max_bytes_ratio_before_external_limit_by = 0.;
+    return result;
+}
+
 LimitByStep::Settings::Settings(const QueryPlanSerializationSettings & settings_)
 {
     max_block_size = settings_[QueryPlanSerializationSetting::max_block_size];
