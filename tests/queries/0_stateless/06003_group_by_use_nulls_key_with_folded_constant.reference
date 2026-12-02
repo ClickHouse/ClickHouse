@@ -1,0 +1,253 @@
+ROLLUP
+0	other	2
+1	one	2
+2	other	2
+\N	one	2
+\N	other	4
+\N	\N	6
+GROUPING SETS
+0	\N	2
+1	\N	2
+2	\N	2
+\N	one	2
+\N	other	4
+CUBE
+0	other	2
+0	\N	2
+1	one	2
+1	\N	2
+2	other	2
+2	\N	2
+\N	one	2
+\N	other	4
+\N	\N	6
+GROUP BY ALL
+0	other	2
+0	\N	2
+1	one	2
+1	\N	2
+2	other	2
+2	\N	2
+\N	\N	6
+a constant with another value after the aggregation
+0	UInt8-0	2
+1	UInt8-1	2
+2	UInt8-0	2
+\N	UInt8-0	4
+\N	UInt8-1	2
+\N	\N	6
+0	0	Nullable(UInt16)	2
+1	1	Nullable(UInt16)	2
+2	2	Nullable(UInt16)	2
+\N	0	Nullable(UInt16)	2
+\N	1	Nullable(UInt16)	2
+\N	2	Nullable(UInt16)	2
+\N	\N	Nullable(UInt16)	6
+the constant is in a lambda
+0	[0]	Array(UInt16)	2
+1	[1]	Array(UInt16)	2
+2	[2]	Array(UInt16)	2
+\N	[]	Array(UInt16)	6
+\N	[0]	Array(UInt16)	2
+\N	[1]	Array(UInt16)	2
+\N	[2]	Array(UInt16)	2
+the constant is calculated from the argument of a lambda
+0	0	Nullable(UInt8)	1
+1	0	Nullable(UInt8)	1
+\N	0	Nullable(UInt8)	2
+\N	\N	Nullable(UInt8)	2
+0	0	Nullable(UInt8)	1
+0	\N	Nullable(UInt8)	1
+1	0	Nullable(UInt8)	1
+1	\N	Nullable(UInt8)	1
+\N	0	Nullable(UInt8)	2
+\N	\N	Nullable(UInt8)	2
+0	0	Nullable(UInt8)	1
+1	0	Nullable(UInt8)	1
+\N	0	Nullable(UInt8)	2
+\N	\N	Nullable(UInt8)	2
+0	0	Nullable(UInt8)	1
+0	\N	Nullable(UInt8)	1
+1	0	Nullable(UInt8)	1
+1	\N	Nullable(UInt8)	1
+\N	\N	Nullable(UInt8)	2
+0	0	Nullable(UInt8)	1
+1	0	Nullable(UInt8)	1
+\N	0	Nullable(UInt8)	2
+\N	\N	Nullable(UInt8)	2
+0	0	[0,0]	Array(UInt8)	1
+0	1	[0,1]	Array(UInt8)	1
+0	2	[0,2]	Array(UInt8)	1
+0	\N	[0,0]	Array(UInt8)	1
+0	\N	[0,1]	Array(UInt8)	1
+0	\N	[0,2]	Array(UInt8)	1
+1	0	[1,0]	Array(UInt8)	1
+1	1	[1,1]	Array(UInt8)	1
+1	2	[1,2]	Array(UInt8)	1
+1	\N	[1,0]	Array(UInt8)	1
+1	\N	[1,1]	Array(UInt8)	1
+1	\N	[1,2]	Array(UInt8)	1
+\N	\N	[]	Array(UInt8)	6
+\N	\N	[0,0]	Array(UInt8)	1
+\N	\N	[0,1]	Array(UInt8)	1
+\N	\N	[0,2]	Array(UInt8)	1
+\N	\N	[1,0]	Array(UInt8)	1
+\N	\N	[1,1]	Array(UInt8)	1
+\N	\N	[1,2]	Array(UInt8)	1
+0	[(0,'UInt8','UInt8')]	Array(Tuple(UInt8, String, String))	2
+1	[(1,'UInt8','UInt8')]	Array(Tuple(UInt8, String, String))	2
+2	[(2,'UInt8','UInt8')]	Array(Tuple(UInt8, String, String))	2
+\N	[]	Array(Tuple(UInt8, String, String))	6
+\N	[(0,'UInt8','UInt8')]	Array(Tuple(UInt8, String, String))	2
+\N	[(1,'UInt8','UInt8')]	Array(Tuple(UInt8, String, String))	2
+\N	[(2,'UInt8','UInt8')]	Array(Tuple(UInt8, String, String))	2
+0	[(0,0,1)]	Array(Tuple(UInt8, UInt8, UInt32))	2
+1	[(0,0,3)]	Array(Tuple(UInt8, UInt8, UInt32))	2
+2	[(0,0,5)]	Array(Tuple(UInt8, UInt8, UInt32))	2
+\N	[]	Array(Tuple(UInt8, UInt8, UInt32))	6
+\N	[(0,0,1)]	Array(Tuple(UInt8, UInt8, UInt32))	2
+\N	[(0,0,3)]	Array(Tuple(UInt8, UInt8, UInt32))	2
+\N	[(0,0,5)]	Array(Tuple(UInt8, UInt8, UInt32))	2
+lambda in a lambda
+0	[[('UInt8','UInt8',0)]]	Array(Array(Tuple(String, String, UInt8)))	2
+1	[[('UInt8','UInt8',1)]]	Array(Array(Tuple(String, String, UInt8)))	2
+2	[[('UInt8','UInt8',2)]]	Array(Array(Tuple(String, String, UInt8)))	2
+\N	[]	Array(Array(Tuple(String, String, UInt8)))	6
+\N	[[('UInt8','UInt8',0)]]	Array(Array(Tuple(String, String, UInt8)))	2
+\N	[[('UInt8','UInt8',1)]]	Array(Array(Tuple(String, String, UInt8)))	2
+\N	[[('UInt8','UInt8',2)]]	Array(Array(Tuple(String, String, UInt8)))	2
+arguments of two lambdas with the same name
+0	[(['String'],'UInt8')]	Array(Tuple(Array(String), String))	2
+1	[(['String'],'UInt8')]	Array(Tuple(Array(String), String))	2
+2	[(['String'],'UInt8')]	Array(Tuple(Array(String), String))	2
+\N	[]	Array(Tuple(Array(String), String))	6
+\N	[(['String'],'UInt8')]	Array(Tuple(Array(String), String))	6
+the key is a call of a lambda
+0	0	Nullable(UInt16)	2
+1	1	Nullable(UInt16)	2
+2	2	Nullable(UInt16)	2
+\N	0	Nullable(UInt16)	2
+\N	1	Nullable(UInt16)	2
+\N	2	Nullable(UInt16)	2
+\N	\N	Nullable(UInt16)	6
+0	[(0,0,'UInt8')]	Array(Tuple(UInt8, UInt8, String))	2
+1	[(1,0,'UInt8')]	Array(Tuple(UInt8, UInt8, String))	2
+2	[(2,0,'UInt8')]	Array(Tuple(UInt8, UInt8, String))	2
+\N	[]	Array(Tuple(UInt8, UInt8, String))	6
+\N	[(0,0,'UInt8')]	Array(Tuple(UInt8, UInt8, String))	2
+\N	[(1,0,'UInt8')]	Array(Tuple(UInt8, UInt8, String))	2
+\N	[(2,0,'UInt8')]	Array(Tuple(UInt8, UInt8, String))	2
+the constant is next to a scalar subquery
+0	1	Nullable(UInt32)	2
+1	2	Nullable(UInt32)	2
+2	3	Nullable(UInt32)	2
+\N	1	Nullable(UInt32)	2
+\N	2	Nullable(UInt32)	2
+\N	3	Nullable(UInt32)	2
+\N	\N	Nullable(UInt32)	6
+the key is used in other expressions, in an aggregate function, in grouping and in HAVING
+0	0not null	0not null!	2
+1	1not null	1not null!	2
+2	2not null	2not null!	2
+\N	0not null	0not null!	2
+\N	1not null	1not null!	2
+\N	2not null	2not null!	2
+\N	\N	\N	6
+0	0	1	0	2
+1	1	2	2	2
+2	2	3	4	2
+\N	0	1	0	2
+\N	1	2	2	2
+\N	2	3	4	2
+\N	\N	\N	6	6
+0	[(0,'UInt8')]	[(0,'UInt8')]	2
+1	[(1,'UInt8')]	[(1,'UInt8')]	2
+2	[(2,'UInt8')]	[(2,'UInt8')]	2
+\N	[]	[(2,'UInt8')]	6
+\N	[(0,'UInt8')]	[(0,'UInt8')]	2
+\N	[(1,'UInt8')]	[(1,'UInt8')]	2
+\N	[(2,'UInt8')]	[(2,'UInt8')]	2
+0	0	0	0	2
+1	1	0	0	2
+2	2	0	0	2
+\N	0	0	1	2
+\N	1	0	1	2
+\N	2	0	1	2
+\N	\N	1	1	6
+0	0	2
+1	1	2
+2	2	2
+\N	0	2
+\N	1	2
+\N	2	2
+the key is written in every section
+0	0	2
+\N	0	2
+1	1	2
+\N	1	2
+2	2	2
+\N	2	2
+\N	\N	6
+WITH TOTALS
+0	0	2
+1	1	2
+2	2	2
+\N	0	2
+\N	1	2
+\N	2	2
+\N	\N	6
+
+0	0	6
+a distributed query
+0	0	4
+1	1	4
+2	2	4
+\N	0	4
+\N	1	4
+\N	2	4
+\N	\N	12
+a Nullable key inside: it was not a constant
+1	1	2
+2	2	2
+\N	1	2
+\N	2	2
+\N	n/a	2
+\N	n/a	2
+\N	\N	6
+constants that do not depend on a key
+0	2	Nullable(UInt32)	2
+1	3	Nullable(UInt32)	2
+2	4	Nullable(UInt32)	2
+\N	2	Nullable(UInt32)	2
+\N	3	Nullable(UInt32)	2
+\N	4	Nullable(UInt32)	2
+\N	\N	Nullable(UInt32)	6
+0	2	Nullable(UInt32)	2
+1	3	Nullable(UInt32)	2
+2	4	Nullable(UInt32)	2
+\N	2	Nullable(UInt32)	2
+\N	3	Nullable(UInt32)	2
+\N	4	Nullable(UInt32)	2
+\N	\N	Nullable(UInt32)	6
+0	1	Nullable(UInt16)	2
+1	2	Nullable(UInt16)	2
+2	3	Nullable(UInt16)	2
+\N	1	Nullable(UInt16)	2
+\N	2	Nullable(UInt16)	2
+\N	3	Nullable(UInt16)	2
+\N	\N	Nullable(UInt16)	6
+0	0	Nullable(UInt16)	2
+1	1	Nullable(UInt16)	2
+2	2	Nullable(UInt16)	2
+\N	0	Nullable(UInt16)	2
+\N	1	Nullable(UInt16)	2
+\N	2	Nullable(UInt16)	2
+\N	\N	Nullable(UInt16)	6
+without the setting
+0		6
+0	0	2
+0	0	2
+0	1	2
+0	2	2
+1	1	2
+2	2	2

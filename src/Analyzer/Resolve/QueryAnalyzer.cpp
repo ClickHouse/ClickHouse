@@ -43,6 +43,7 @@
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Settings.h>
@@ -5253,6 +5254,65 @@ size_t getTreeSize(const QueryTreeNodePtr & root)
     return size;
 }
 
+/** Returns a copy of the expression where the constants that are calculated from functions are replaced
+  * with these functions, so that they are calculated again.
+  * A function of a GROUP BY key can be a constant only before the aggregation, or have another value after it:
+  * `isNull(x)` and `toTypeName(x)`, where `x` is a key that is not Nullable.
+  * Subqueries are left as they are: they are not resolved again.
+  *
+  * The function that a constant is calculated from is not a child of the constant, so it is not copied with the tree,
+  * and an argument of a lambda in it refers to the lambda of the original tree. It is pointed to the copy of the lambda.
+  */
+QueryTreeNodePtr cloneWithConstantsReplacedBySourceFunctions(const QueryTreeNodePtr & expression)
+{
+    auto result = expression->clone();
+
+    /// The arguments of a lambda of the original tree -> the arguments of its copy.
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, TableExpressionNodePtr> lambda_arguments_copies;
+
+    /// A node of the copy and the node that it is a copy of.
+    VectorWithMemoryTracking<std::pair<QueryTreeNodePtr *, const IQueryTreeNode *>> nodes_to_visit;
+    nodes_to_visit.emplace_back(&result, expression.get());
+
+    while (!nodes_to_visit.empty())
+    {
+        auto [node_ptr, original_node] = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+        auto & node = *node_ptr;
+
+        if (const auto * constant_node = original_node->as<ConstantNode>())
+        {
+            if (!constant_node->hasSourceExpression() || !constant_node->getSourceExpression()->as<FunctionNode>())
+                continue;
+
+            original_node = constant_node->getSourceExpression().get();
+            node = original_node->clone();
+        }
+
+        if (auto * column_node = node->as<ColumnNode>())
+        {
+            auto lambda_arguments_it = lambda_arguments_copies.find(column_node->getColumnSourceOrNull().get());
+            if (lambda_arguments_it != lambda_arguments_copies.end())
+                column_node->setColumnSource(lambda_arguments_it->second);
+            continue;
+        }
+
+        auto node_type = node->getNodeType();
+        if (node_type == QueryTreeNodeType::LAMBDA)
+            lambda_arguments_copies.emplace(&original_node->as<const LambdaNode &>().getArguments(), node->as<LambdaNode &>().getArgumentsTyped());
+        else if (node_type != QueryTreeNodeType::FUNCTION && node_type != QueryTreeNodeType::LIST)
+            continue;
+
+        auto & children = node->getChildren();
+        const auto & original_children = original_node->getChildren();
+        for (size_t i = 0; i < children.size(); ++i)
+            if (children[i])
+                nodes_to_visit.emplace_back(&children[i], original_children[i].get());
+    }
+
+    return result;
+}
+
 /// The columns `IfConstantConditionPass` may collapse `node` to: the branches of nested `if`/`multiIf`, whatever their conditions.
 void registerConstantConditionBranchColumns(const QueryTreeNodePtr & node, IdentifierResolveScope & scope)
 {
@@ -5308,7 +5368,7 @@ void QueryAnalyzer::registerNullableGroupByKeys(QueryTreeNodes group_by_keys, Id
         if (key->as<FunctionNode>())
         {
             /// The same code resolves an expression equal to the key later, so the two are equal whatever the key is.
-            auto key_after_aggregation = key->clone();
+            auto key_after_aggregation = cloneWithConstantsReplacedBySourceFunctions(key);
             resolveExpressionNode(key_after_aggregation, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
             scope.nullable_group_by_keys.emplace(std::move(key_after_aggregation), key);
         }
