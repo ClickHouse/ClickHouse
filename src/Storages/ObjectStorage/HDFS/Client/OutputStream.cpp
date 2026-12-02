@@ -652,8 +652,8 @@ protected:
         registered = false;
     }
 
-    /// After an error, the state of the pipelines is unknown, so the stream cannot be used, the same as with libhdfs3:
-    /// the file is left incomplete, and the namenode closes it after the lease expires.
+    /// After an error, the state of the pipelines is unknown, so the stream cannot be used, the same as with libhdfs3.
+    /// The file is closed with `recoverLease`, as its lease is the one of the client, which its other files keep renewing.
     template <typename F>
     void run(F && operation)
     {
@@ -667,6 +667,15 @@ protected:
         catch (...)
         {
             failed = true;
+            /// Ok: the error of closing the file is logged, and the error of the write is rethrown.
+            try
+            {
+                client->getNameNode().recoverLease(path, client->getClientName());
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("Cannot close the HDFS file {} after a failed write", path));
+            }
             throw;
         }
     }

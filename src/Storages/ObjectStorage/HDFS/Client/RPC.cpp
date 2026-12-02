@@ -5,6 +5,7 @@
 #include <Common/DNSResolver.h>
 #include <Common/NetException.h>
 #include <Common/logger_useful.h>
+#include <Common/thread_local_rng.h>
 #include <IO/ReadBufferFromPocoSocket.h>
 #include <IO/ReadHelpers.h>
 #include <IO/SocketPeerClosed.h>
@@ -26,6 +27,7 @@
 #include <boost/algorithm/string/split.hpp>
 
 #include <atomic>
+#include <random>
 
 #include "config.h"
 
@@ -43,6 +45,8 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
+    extern const int BAD_ARGUMENTS;
     extern const int HDFS_ERROR;
     extern const int NETWORK_ERROR;
     extern const int INCORRECT_DATA;
@@ -378,7 +382,7 @@ public:
         /// The same as `SaslRpcClient.getServerPrincipal` in Hadoop.
         const String advertised = protocol + "/" + server_id;
         if (expected_principal.substr(0, expected_principal.find('@')) != advertised)
-            throw Exception(ErrorCodes::KERBEROS_ERROR, "HDFS has the Kerberos principal {}, expected {}", advertised, expected_principal);
+            throw Exception(ErrorCodes::ACCESS_DENIED, "HDFS has the Kerberos principal {}, expected {}", advertised, expected_principal);
 
         gss_buffer_desc name_buffer{expected_principal.size(), const_cast<char *>(expected_principal.data())};
         OM_uint32 minor = 0;
@@ -598,7 +602,7 @@ private:
             }
             /// The server does not use security: connect again without SASL. The same as `Client.Connection.setupIOstreams` in Hadoop.
             if (client.credentials.use_kerberos && !client.settings->fallback_to_simple_auth_allowed)
-                throw Exception(ErrorCodes::KERBEROS_ERROR,
+                throw Exception(ErrorCodes::ACCESS_DENIED,
                     "HDFS {} asks to fall back to the simple authentication, but Kerberos is configured. "
                     "Set ipc.client.fallback-to-simple-auth-allowed to allow it", client.getAddress());
             LOG_DEBUG(client.log, "HDFS {} uses the simple authentication, connecting again without SASL", client.getAddress());
@@ -791,6 +795,8 @@ private:
 
 /// The same limit as for the idle connections of the Cassandra client.
 constexpr size_t MAX_IDLE_CONNECTIONS = 16;
+/// The same as `Client.Connection.handleSaslConnectionFailure` in Hadoop.
+constexpr size_t MAX_AUTHENTICATION_RETRIES = 5;
 
 RPCClient::RPCClient(
     String host_,
@@ -829,7 +835,7 @@ String RPCClient::getExpectedServerPrincipal(const Poco::Net::IPAddress & server
     String principal = datanode ? settings->datanode_kerberos_principal : settings->namenode_kerberos_principal;
     /// The same as in Hadoop: without it, any service of the realm could authenticate as the server.
     if (principal.empty())
-        throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos principal of HDFS {} is not configured: set {}",
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The Kerberos principal of HDFS {} is not configured: set {}",
             getAddress(), datanode ? "dfs.datanode.kerberos.principal" : "dfs.namenode.kerberos.principal");
     if (!principal.contains("_HOST"))
         return principal;
@@ -960,30 +966,43 @@ RPCClient::ConnectionPtr RPCClient::connect()
 
         for (const auto & address : addresses)
         {
-            try
+            for (size_t authentication_attempt = 0;; ++authentication_attempt)
             {
-                return std::make_unique<Connection>(address, *this);
-            }
-            catch (const Exception & e)
-            {
-                /// The server refused the credentials, or there are no valid credentials:
-                /// a Kerberos ticket may have expired, renew it once.
-                const bool authentication_error = dynamic_cast<const RemoteException *>(&e) || e.code() == ErrorCodes::KERBEROS_ERROR;
-                if (authentication_error && credentials.refresh_kerberos_ticket && !refreshed_ticket)
+                try
                 {
-                    refreshed_ticket = true;
-                    LOG_DEBUG(log, "Authentication to HDFS {} failed, renewing the Kerberos ticket: {}", getAddress(), e.message());
-                    credentials.refresh_kerberos_ticket();
                     return std::make_unique<Connection>(address, *this);
                 }
-                /// These errors do not depend on the network, another attempt would fail the same.
-                if (authentication_error || e.code() == ErrorCodes::SUPPORT_IS_DISABLED || e.code() == ErrorCodes::INCORRECT_DATA)
-                    throw;
-                last_error = fmt::format("{}: {}", address.toString(), e.message());
-            }
-            catch (const Poco::Exception & e)
-            {
-                last_error = fmt::format("{}: {}", address.toString(), e.displayText());
+                catch (const Exception & e)
+                {
+                    /// The server refused the credentials, or the Kerberos handshake failed. It may be transient, for example,
+                    /// "Request is a replay", or the ticket expired. The same as `Client.Connection.handleSaslConnectionFailure`
+                    /// in Hadoop: it is retried with a random pause, after renewing the ticket.
+                    const bool authentication_error = dynamic_cast<const RemoteException *>(&e) || e.code() == ErrorCodes::KERBEROS_ERROR;
+                    if (authentication_error && credentials.use_kerberos && authentication_attempt < MAX_AUTHENTICATION_RETRIES)
+                    {
+                        LOG_DEBUG(log, "Authentication to HDFS {} failed, retrying: {}", getAddress(), e.message());
+                        if (credentials.refresh_kerberos_ticket && !refreshed_ticket)
+                        {
+                            refreshed_ticket = true;
+                            credentials.refresh_kerberos_ticket();
+                        }
+                        else
+                        {
+                            sleepForMilliseconds(std::uniform_int_distribution<UInt64>(1, 5000)(thread_local_rng));
+                        }
+                        continue;
+                    }
+                    /// These errors do not depend on the network, another attempt would fail the same.
+                    if (authentication_error || e.code() == ErrorCodes::SUPPORT_IS_DISABLED || e.code() == ErrorCodes::INCORRECT_DATA
+                        || e.code() == ErrorCodes::ACCESS_DENIED || e.code() == ErrorCodes::BAD_ARGUMENTS)
+                        throw;
+                    last_error = fmt::format("{}: {}", address.toString(), e.message());
+                }
+                catch (const Poco::Exception & e)
+                {
+                    last_error = fmt::format("{}: {}", address.toString(), e.displayText());
+                }
+                break;
             }
             LOG_DEBUG(log, "Cannot connect to HDFS {}: {}", getAddress(), last_error);
         }

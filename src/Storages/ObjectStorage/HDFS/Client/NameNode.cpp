@@ -1,9 +1,12 @@
 #include <Storages/ObjectStorage/HDFS/Client/NameNode.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <base/defines.h>
 #include <base/sleep.h>
 
+#include <mutex>
 #include <random>
 
 
@@ -23,6 +26,25 @@ namespace HDFS
 
 static constexpr auto NAMENODE_PROTOCOL = "org.apache.hadoop.hdfs.protocol.ClientProtocol";
 
+namespace
+{
+
+/// The namenode that answered last, for each set of namenodes in the process, so a new client does not start with a namenode
+/// that is down. libhdfs3 kept it in a file for the same reason.
+struct ActiveNameNodes
+{
+    std::mutex mutex;
+    UnorderedMapWithMemoryTracking<String, size_t> indices TSA_GUARDED_BY(mutex);
+};
+
+ActiveNameNodes & activeNameNodes()
+{
+    static ActiveNameNodes instance;
+    return instance;
+}
+
+}
+
 NameNode::NameNode(const VectorWithMemoryTracking<std::pair<String, UInt16>> & addresses, const Credentials & credentials, std::shared_ptr<const ClientSettings> settings_)
     : settings(std::move(settings_))
     , log(getLogger("HDFSNameNode"))
@@ -35,6 +57,15 @@ NameNode::NameNode(const VectorWithMemoryTracking<std::pair<String, UInt16>> & a
     for (const auto & [host, port] : addresses)
     {
         namenodes.push_back(std::make_shared<RPCClient>(host, port, NAMENODE_PROTOCOL, credentials, settings, std::nullopt, connect_attempts));
+        active_key += fmt::format("{}:{},", host, port);
+    }
+
+    if (namenodes.size() > 1)
+    {
+        auto & registry = activeNameNodes();
+        std::lock_guard lock(registry.mutex);
+        if (auto it = registry.indices.find(active_key); it != registry.indices.end() && it->second < namenodes.size())
+            active = it->second;
     }
 }
 
@@ -103,7 +134,12 @@ void NameNode::failOver(size_t index)
 {
     /// Another thread may have failed over already.
     size_t expected = index;
-    active.compare_exchange_strong(expected, (index + 1) % namenodes.size());
+    const size_t next = (index + 1) % namenodes.size();
+    if (!active.compare_exchange_strong(expected, next))
+        return;
+    auto & registry = activeNameNodes();
+    std::lock_guard lock(registry.mutex);
+    registry.indices[active_key] = next;
 }
 
 
@@ -359,6 +395,16 @@ void NameNode::renewLease(const String & client_name)
     ProtobufWireWriter writer(request);
     writer.writeBytes(1, client_name); /// clientName
     call("renewLease", request, true);
+}
+
+void NameNode::recoverLease(const String & path, const String & client_name)
+{
+    /// `RecoverLeaseRequestProto` of `ClientNamenodeProtocol.proto`.
+    String request;
+    ProtobufWireWriter writer(request);
+    writer.writeBytes(1, path); /// src
+    writer.writeBytes(2, client_name); /// clientName
+    call("recoverLease", request, true);
 }
 
 LocatedBlock NameNode::getAdditionalDatanode(const String & path, const ExtendedBlock & block, const VectorWithMemoryTracking<DatanodeInfo> & existing,
