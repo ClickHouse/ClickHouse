@@ -230,6 +230,11 @@ struct PatternRejection
 {
     String pattern;
     String message;
+
+    [[noreturn]] void throwException() const
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Pattern '{}' failed with error '{}'", pattern, message);
+    }
 };
 
 using RegexpsOrRejection = std::variant<Regexps, PatternRejection>;
@@ -241,8 +246,7 @@ public:
         : constructor(std::move(constructor_))
     {}
 
-    /// Returns nullptr if Vectorscan rejects a pattern, and then fills `rejection` if given. A rejection is not kept:
-    /// Vectorscan reports a failure to allocate memory the same way, so the next call compiles again.
+    /// Returns nullptr if Vectorscan rejects a pattern, and then fills `rejection` if given. Only a compiled set is kept.
     Regexps * tryGet(PatternRejection * rejection = nullptr)
     {
         std::lock_guard lock(mutex);
@@ -264,7 +268,7 @@ public:
         PatternRejection rejection;
         if (Regexps * result = tryGet(&rejection))
             return result;
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Pattern '{}' failed with error '{}'", rejection.pattern, rejection.message);
+        rejection.throwException();
     }
 
 private:
@@ -361,7 +365,12 @@ inline RegexpsOrRejection constructRegexps(const VectorWithMemoryTracking<String
 
         if (error->expression < 0)
             throw Exception::createRuntime(ErrorCodes::LOGICAL_ERROR, String(error->message));
-        return PatternRejection{str_patterns[error->expression], String(error->message)};
+        PatternRejection rejection{str_patterns[error->expression], String(error->message)};
+        /// Errors that hs_compile.h documents as not about the patterns: a failed allocation or an exception inside the compile.
+        if (rejection.message == "Unable to allocate memory." || rejection.message == "Allocator returned misaligned memory."
+            || rejection.message == "Internal error.")
+            rejection.throwException();
+        return rejection;
     }
 
     ProfileEvents::increment(ProfileEvents::RegexpWithMultipleNeedlesCreated);

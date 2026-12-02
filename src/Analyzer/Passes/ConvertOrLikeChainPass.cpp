@@ -538,7 +538,8 @@ public:
                 /// contain an embedded NUL off it (Vectorscan truncates at the first NUL, matching a broader
                 /// set than the length-aware RE2 of the original `like`/`ilike`), and `allRegexpsHaveNoEndAnchor`
                 /// keeps end-anchored chains off it (Vectorscan matches `$` before a final newline, again a
-                /// broader set). A group that fails any of these checks keeps its original branches (below).
+                /// broader set), and `compilesWithVectorscan` keeps a set Vectorscan does not compile off it. A group
+                /// that fails any of these checks keeps its original branches (below).
                 match_function = std::make_shared<FunctionNode>("multiMatchAny");
                 match_function->getArguments().getNodes().push_back(key_data.key);
                 match_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(Field{info.getRegexps()}));
