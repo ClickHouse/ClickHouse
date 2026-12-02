@@ -46,12 +46,8 @@ def download_packages(
         reasons = []
         for source in sources:
             try:
-                # Both sources serve the same file, so its size is known in advance.
                 download_build_with_progress(
-                    source,
-                    pkg_name,
-                    retries=RELEASE_PACKAGE_DOWNLOAD_RETRIES,
-                    expected_size=release.asset_sizes.get(pkg),
+                    source, pkg_name, retries=RELEASE_PACKAGE_DOWNLOAD_RETRIES
                 )
                 break
             except DownloadException as e:
