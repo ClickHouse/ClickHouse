@@ -1,9 +1,11 @@
-With -mllvm -lowertypetests-aarch64-absolute-symbols, export the CFI type test constants (alignment, size, bit mask,
-inline bits) as absolute symbols on AArch64 ELF too, as LowerTypeTests does on x86-64 ELF, so that they are not in the
-ThinLTO summary that lld hashes into the cache key of every module that checks the type. The AArch64 backend
-materializes such a symbol with MOVZ/MOVK, which the linker resolves in a position-independent executable too.
-GlobalISel and FastISel, which select `optnone` functions, leave such a symbol to SelectionDAG.
-Carried until LLVM has an equivalent upstream.
+Export the CFI type test constants (size, bit mask, inline bits) as absolute symbols on AArch64 ELF too, as
+LowerTypeTests does on x86-64 ELF, so that they are not in the ThinLTO summary that lld hashes into the cache key of
+every module that checks the type. The alignment stays in the summary: AArch64 has no relocation for a rotate amount.
+The AArch64 backend materializes such a symbol with MOVZ/MOVK, which the linker resolves in a position-independent
+executable too. GlobalISel and FastISel, which select `optnone` functions, leave such a symbol to SelectionDAG.
+-mllvm -lowertypetests-aarch64-absolute-constants=0 restores the stock code.
+Carried until LLVM has an equivalent upstream, which also needs the AArch64 checks of
+llvm/test/Transforms/LowerTypeTests/{export-allones,export-bytearray,export-inline,import}.ll updated.
 
 diff --git a/llvm/lib/Target/AArch64/AArch64FastISel.cpp b/llvm/lib/Target/AArch64/AArch64FastISel.cpp
 index caa0983..a7b50a7 100644
@@ -97,33 +99,61 @@ index b076f38..f6e1248 100644
    unsigned OpFlags = ST->ClassifyGlobalReference(GV, TM);
  
 diff --git a/llvm/lib/Transforms/IPO/LowerTypeTests.cpp b/llvm/lib/Transforms/IPO/LowerTypeTests.cpp
-index 7c045c9..c9dba3f 100644
+index 7c045c9..c05773f 100644
 --- a/llvm/lib/Transforms/IPO/LowerTypeTests.cpp
 +++ b/llvm/lib/Transforms/IPO/LowerTypeTests.cpp
 @@ -100,6 +100,11 @@ STATISTIC(NumByteArraysCreated, "Number of byte arrays created");
  STATISTIC(NumTypeTestCallsLowered, "Number of type test calls lowered");
  STATISTIC(NumTypeIdDisjointSets, "Number of disjoint sets of type identifiers");
  
-+static cl::opt<bool> ClAArch64AbsoluteSymbols(
-+    "lowertypetests-aarch64-absolute-symbols", cl::Hidden, cl::init(false),
++static cl::opt<bool> ClAArch64AbsoluteConstants(
++    "lowertypetests-aarch64-absolute-constants", cl::Hidden, cl::init(true),
 +    cl::desc("Export type test constants as absolute symbols on AArch64 ELF, "
 +             "as on x86, instead of in the summary"));
 +
  static cl::opt<bool> AvoidReuse(
      "lowertypetests-avoid-reuse",
      cl::desc("Try to avoid reuse of byte array addresses using aliases"),
-@@ -891,7 +896,9 @@ void LowerTypeTestsModule::buildBitSetsFromGlobalVariables(
+@@ -498,6 +503,7 @@ class LowerTypeTestsModule {
+   bool CrossDsoCfi = M.getModuleFlag("Cross-DSO CFI") != nullptr;
+ 
+   bool shouldExportConstantsAsAbsoluteSymbols();
++  bool shouldExportConstantAsAbsoluteSymbol(StringRef Name);
+   uint8_t *exportTypeId(StringRef TypeId, const TypeIdLowering &TIL);
+   TypeIdLowering importTypeId(StringRef TypeId);
+   void importTypeTest(CallInst *CI);
+@@ -891,10 +897,20 @@ void LowerTypeTestsModule::buildBitSetsFromGlobalVariables(
  }
  
  bool LowerTypeTestsModule::shouldExportConstantsAsAbsoluteSymbols() {
 -  return (Arch == Triple::x86 || Arch == Triple::x86_64) &&
 +  return (Arch == Triple::x86 || Arch == Triple::x86_64 ||
-+          (ClAArch64AbsoluteSymbols &&
++          (ClAArch64AbsoluteConstants &&
 +           (Arch == Triple::aarch64 || Arch == Triple::aarch64_be))) &&
           ObjectFormat == Triple::ELF;
  }
  
-@@ -935,8 +942,14 @@ uint8_t *LowerTypeTestsModule::exportTypeId(StringRef TypeId,
++bool LowerTypeTestsModule::shouldExportConstantAsAbsoluteSymbol(
++    StringRef Name) {
++  // AArch64 has no relocation for the rotate amount of ROR.
++  return shouldExportConstantsAsAbsoluteSymbols() &&
++         !(Name == "align" &&
++           (Arch == Triple::aarch64 || Arch == Triple::aarch64_be));
++}
++
+ /// Export the given type identifier so that ThinLTO backends may import it.
+ /// Type identifiers are exported by adding coarse-grained information about how
+ /// to test the type identifier to the summary, and creating symbols in the
+@@ -917,7 +933,7 @@ uint8_t *LowerTypeTestsModule::exportTypeId(StringRef TypeId,
+   };
+ 
+   auto ExportConstant = [&](StringRef Name, uint64_t &Storage, Constant *C) {
+-    if (shouldExportConstantsAsAbsoluteSymbols())
++    if (shouldExportConstantAsAbsoluteSymbol(Name))
+       ExportGlobal(Name, ConstantExpr::getIntToPtr(C, PtrTy));
+     else
+       Storage = cast<ConstantInt>(C)->getZExtValue();
+@@ -935,8 +951,14 @@ uint8_t *LowerTypeTestsModule::exportTypeId(StringRef TypeId,
      uint64_t BitSize = cast<ConstantInt>(TIL.SizeM1)->getZExtValue() + 1;
      if (TIL.TheKind == TypeTestResolution::Inline)
        TTRes.SizeM1BitWidth = (BitSize <= 32) ? 5 : 6;
@@ -139,3 +169,12 @@ index 7c045c9..c9dba3f 100644
    }
  
    if (TIL.TheKind == TypeTestResolution::ByteArray) {
+@@ -974,7 +996,7 @@ LowerTypeTestsModule::importTypeId(StringRef TypeId) {
+ 
+   auto ImportConstant = [&](StringRef Name, uint64_t Const, unsigned AbsWidth,
+                             Type *Ty) {
+-    if (!shouldExportConstantsAsAbsoluteSymbols()) {
++    if (!shouldExportConstantAsAbsoluteSymbol(Name)) {
+       Constant *C =
+           ConstantInt::get(isa<IntegerType>(Ty) ? Ty : Int64Ty, Const);
+       if (!isa<IntegerType>(Ty))
