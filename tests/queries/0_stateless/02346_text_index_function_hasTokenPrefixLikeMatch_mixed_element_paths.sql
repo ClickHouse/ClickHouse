@@ -167,6 +167,26 @@ SELECT 'tuple map expression t.1[k] hasTokenMatch',
     (SELECT count() FROM tab WHERE hasTokenMatch(t.1['k'], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0),
     (SELECT count() FROM tab WHERE hasTokenMatch(t.1['k'], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1);
 
+-- Through a Merge table the setting reads the index expression itself as `t.n.key_k`.
+CREATE TABLE tab_merge AS tab ENGINE = Merge(currentDatabase(), '^tab$');
+
+SELECT 'tuple map expression merge tupleElement(t, n)[k] hasTokenPrefix',
+    (SELECT count() FROM tab_merge WHERE hasTokenPrefix(tupleElement(t, 'n')['k'], 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0),
+    (SELECT count() FROM tab_merge WHERE hasTokenPrefix(tupleElement(t, 'n')['k'], 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1),
+    (SELECT count() FROM tab_merge WHERE hasTokenPrefix(tupleElement(t, 'n')['k'], 'env:prod') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0),
+    (SELECT count() FROM tab_merge WHERE hasTokenPrefix(tupleElement(t, 'n')['k'], 'env:prod') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1);
+SELECT 'tuple map expression merge tupleElement(t, n)[k] hasTokenLike',
+    (SELECT count() FROM tab_merge WHERE hasTokenLike(tupleElement(t, 'n')['k'], 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0),
+    (SELECT count() FROM tab_merge WHERE hasTokenLike(tupleElement(t, 'n')['k'], 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1),
+    (SELECT count() FROM tab_merge WHERE hasTokenLike(tupleElement(t, 'n')['k'], 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0),
+    (SELECT count() FROM tab_merge WHERE hasTokenLike(tupleElement(t, 'n')['k'], 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1);
+SELECT 'tuple map expression merge tupleElement(t, n)[k] hasTokenMatch',
+    (SELECT count() FROM tab_merge WHERE hasTokenMatch(tupleElement(t, 'n')['k'], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0),
+    (SELECT count() FROM tab_merge WHERE hasTokenMatch(tupleElement(t, 'n')['k'], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1),
+    (SELECT count() FROM tab_merge WHERE hasTokenMatch(tupleElement(t, 'n')['k'], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0),
+    (SELECT count() FROM tab_merge WHERE hasTokenMatch(tupleElement(t, 'n')['k'], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1);
+
+DROP TABLE tab_merge;
 DROP TABLE tab;
 
 -- The same for a map in a nested tuple.

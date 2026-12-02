@@ -21,6 +21,9 @@ tuple map expression t.n[k] hasTokenMatch	16	16	16	16
 tuple map expression t.1[k] hasTokenPrefix	16	16	16	16
 tuple map expression t.1[k] hasTokenLike	16	16	16	16
 tuple map expression t.1[k] hasTokenMatch	16	16	16	16
+tuple map expression merge tupleElement(t, n)[k] hasTokenPrefix	16	16	16	16
+tuple map expression merge tupleElement(t, n)[k] hasTokenLike	16	16	16	16
+tuple map expression merge tupleElement(t, n)[k] hasTokenMatch	16	16	16	16
 nested tuple map tupleElement(tupleElement(t, n), m)[k] hasTokenPrefix	16	16	16	16
 nested tuple map tupleElement(tupleElement(t, n), m)[k] hasTokenLike	16	16	16	16
 nested tuple map tupleElement(tupleElement(t, n), m)[k] hasTokenMatch	16	16	16	16
