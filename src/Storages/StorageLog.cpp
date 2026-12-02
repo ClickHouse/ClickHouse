@@ -7,6 +7,8 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/assert_cast.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
@@ -17,7 +19,9 @@
 
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
+#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/CompressionFactory.h>
+#include <Compression/CompressionInfo.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
@@ -28,6 +32,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <DataTypes/TypeTree.h>
 
 #include <Interpreters/Context.h>
@@ -225,6 +230,7 @@ String LogSource::getCacheKey(const NameAndTypePair & name_and_type_on_disk) con
 
 Chunk LogSource::generate()
 {
+    auto component_guard = Coordination::setCurrentComponent("LogSource::generate");
     if (isFinished())
     {
         /// Close the files (before destroying the object).
@@ -449,11 +455,18 @@ public:
 
     ~LogSink() override
     {
+        auto component_guard = Coordination::setCurrentComponent("LogSink::~LogSink");
         try
         {
             if (!done)
             {
                 /// Rollback partial writes.
+                /// It must not be interrupted by the memory limit: otherwise the table is left with
+                /// the in-memory marks out of sync, and the next `INSERT` fails with a logical error.
+                LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+                /// Remove excessive marks first: it cannot fail, unlike the truncation of files below.
+                storage.removeUnsavedMarks(lock);
 
                 /// No more writing.
                 for (auto & [_, stream] : streams)
@@ -464,9 +477,6 @@ public:
 
                 /// Truncate files to the older sizes.
                 storage.file_checker.repair();
-
-                /// Remove excessive marks.
-                storage.removeUnsavedMarks(lock);
             }
         }
         catch (...)
@@ -536,6 +546,7 @@ private:
 
 void LogSink::consume(Chunk & chunk)
 {
+    auto component_guard = Coordination::setCurrentComponent("LogSink::consume");
     auto block = getHeader().cloneWithColumns(chunk.getColumns());
     metadata_snapshot->check(block, true);
 
@@ -552,6 +563,7 @@ void LogSink::consume(Chunk & chunk)
 
 void LogSink::onFinish()
 {
+    auto component_guard = Coordination::setCurrentComponent("LogSink::onFinish");
     if (done)
         return;
 
@@ -589,7 +601,7 @@ void LogSink::onFinish()
 
 ISerialization::OutputStreamGetter LogSink::createStreamGetter(const NameAndTypePair & name_and_type)
 {
-    return [&] (const ISerialization::SubstreamPath & path) -> WriteBuffer *
+    return [this, name_and_type] (const ISerialization::SubstreamPath & path) -> WriteBuffer *
     {
         String data_file_name = ISerialization::getFileNameForStream(name_and_type, path, {});
         auto it = streams.find(data_file_name);
@@ -616,7 +628,7 @@ CompressionCodecPtr LogSink::getCodecOrDefault(const String & column_name, const
         /// `FirstApplicable` selects the codec for the data type of every substream, as in `MergeTree`: the structural
         /// substreams (e.g. the sizes of an array) keep only generic codecs. Other codecs keep applying to the whole
         /// column type here, so that the data written by the previous versions does not change.
-        if (CompressionCodecFactory::hasFirstApplicable(column_desc.codec))
+        if (CompressionCodecFirstApplicable::isInChain(column_desc.codec))
         {
             const bool is_data_substream = ISerialization::isSpecialCompressionAllowed(substream_path);
             return CompressionCodecFactory::instance().get(
@@ -771,7 +783,8 @@ StorageLog::StorageLog(
     , use_marks_file(engine_name == "Log")
     , marks_file_path(table_path + DBMS_STORAGE_LOG_MARKS_FILE_NAME)
     , file_checker(disk, table_path + "sizes.json")
-    , max_compress_block_size(context_->getSettingsRef()[Setting::max_compress_block_size])
+    /// It also sizes the file write buffer, so it is limited like the compressed block (see `CompressedWriteBuffer`).
+    , max_compress_block_size(std::min<size_t>(context_->getSettingsRef()[Setting::max_compress_block_size], DBMS_MAX_DECOMPRESSED_SIZE))
 {
     checkSupportedDataTypes(columns_, getName());
     StorageInMemoryMetadata storage_metadata;
@@ -1011,6 +1024,7 @@ static std::chrono::seconds getLockTimeout(ContextPtr context)
 
 size_t StorageLog::getMaxReadStreams(size_t num_streams, ContextPtr local_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::getMaxReadStreams");
     if (!use_marks_file)
         return 1;
 
@@ -1027,11 +1041,13 @@ size_t StorageLog::getMaxReadStreams(size_t num_streams, ContextPtr local_contex
 
 void StorageLog::drop()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::drop");
     disk->removeRecursive(table_path);
 }
 
 void StorageLog::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::truncate");
     WriteLock lock{rwlock, getLockTimeout(local_context)};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -1072,6 +1088,7 @@ Pipe StorageLog::createReadingPipe(
     size_t num_streams
 )
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::createReadingPipe");
     auto lock_timeout = getLockTimeout(local_context);
     loadMarks(lock_timeout);
 
@@ -1160,6 +1177,7 @@ void StorageLog::readImpl(
 
 SinkToStoragePtr StorageLog::write(const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::write");
     WriteLock lock{rwlock, getLockTimeout(local_context)};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -1182,6 +1200,7 @@ IStorage::DataValidationTasksPtr StorageLog::getCheckTaskList(
 
 std::optional<CheckResult> StorageLog::checkDataNext(DataValidationTasksPtr & check_task_list)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::checkDataNext");
     return file_checker.checkNextEntry(assert_cast<DataValidationTasks *>(check_task_list.get())->file_checker_tasks);
 }
 
@@ -1262,6 +1281,7 @@ std::optional<UInt64> StorageLog::totalBytes(ContextPtr) const
 
 void StorageLog::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::backupData");
     auto lock_timeout = getLockTimeout(backup_entries_collector.getContext());
 
     loadMarks(lock_timeout);
@@ -1349,6 +1369,7 @@ void StorageLog::restoreDataFromBackup(RestorerFromBackup & restorer, const Stri
 
 void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageLog::restoreDataImpl");
     WriteLock lock{rwlock, lock_timeout};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -1459,18 +1480,23 @@ void registerStorageLog(StorageFactory & factory)
     StorageFactory::StorageFeatures features{
         .supports_settings = true,
         .has_builtin_setting_fn = StorageLogSettings::hasBuiltin,
+        .stores_data_on_disk = true,
+        .supports_temporary = true,
     };
 
     auto create_fn = [](const StorageFactory::Arguments & args)
     {
+        auto component_guard = Coordination::setCurrentComponent("registerStorageLog");
         checkStorageSettingNames(args);
+        if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
+            checkNoQuantizedCodec(args.columns.getAll(), args.engine_name);
 
         if (!args.engine_args.empty())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Engine {} doesn't support any arguments ({} given)",
                 args.engine_name, args.engine_args.size());
 
         String disk_name = getDiskName(*args.storage_def, args.getContext());
-        DiskPtr disk = args.getContext()->getDisk(disk_name);
+        DiskPtr disk = args.getDisk(disk_name);
 
         return std::make_shared<StorageLog>(
             args.engine_name,
@@ -1486,8 +1512,6 @@ void registerStorageLog(StorageFactory & factory)
 
     factory.registerStorage("Log", create_fn, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # Log table engine
 
 <CloudNotSupportedBadge/>
@@ -1588,8 +1612,6 @@ SELECT * FROM log_table ORDER BY timestamp
 
     factory.registerStorage("TinyLog", create_fn, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # TinyLog table engine
 
 <CloudNotSupportedBadge/>
