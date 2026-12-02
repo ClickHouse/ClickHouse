@@ -257,7 +257,7 @@ public:
 
     Strings src_replicas;
 
-    std::vector<std::pair<String, String>> tables; /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `SystemLogs::flush`
+    VectorWithMemoryTracking<std::pair<String, String>> tables;
 
     ServerType server_type;
 
@@ -268,7 +268,7 @@ public:
     String instrumentation_handler_name;
     Instrumentation::EntryType instrumentation_entry_type{};
     std::optional<std::variant<UInt64, Instrumentation::All, String>> instrumentation_point;
-    std::vector<InstrumentArgument> instrumentation_arguments; /// STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `InstrumentationManager::patchFunction`
+    VectorWithMemoryTracking<InstrumentArgument> instrumentation_arguments;
     String instrumentation_subquery;
 #endif
 

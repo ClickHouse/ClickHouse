@@ -82,7 +82,7 @@ static Float64 validateSleepArgumentValue(const InstrumentationManager::Instrume
     return value;
 }
 
-static void validateSleepArguments(const std::vector<InstrumentationManager::InstrumentedArgument> & args)
+static void validateSleepArguments(const VectorWithMemoryTracking<InstrumentationManager::InstrumentedArgument> & args)
 {
     if (args.empty() || args.size() > 2)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected one or two arguments for sleep instrumentation, but got {}", args.size());
@@ -243,7 +243,7 @@ bool InstrumentationManager::shouldPatchFunction(String function_to_patch, Strin
     return false;
 }
 
-void InstrumentationManager::patchFunction(ContextPtr context, const String & function_name, const String & handler_name, Instrumentation::EntryType entry_type, const std::vector<InstrumentedArgument> & arguments)
+void InstrumentationManager::patchFunction(ContextPtr context, const String & function_name, const String & handler_name, Instrumentation::EntryType entry_type, const VectorWithMemoryTracking<InstrumentedArgument> & arguments)
 {
     auto handler_name_lower = Poco::toLower(handler_name);
 
