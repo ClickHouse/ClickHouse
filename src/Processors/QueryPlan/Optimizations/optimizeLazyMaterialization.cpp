@@ -501,7 +501,8 @@ bool optimizeLazyMaterialization2(
     QueryPlan::Nodes & nodes,
     const QueryPlanOptimizationSettings & settings,
     size_t max_limit_for_lazy_materialization,
-    const String & index_column_name)
+    const String & index_column_name,
+    const std::function<bool(const Names &)> & accept_lazily_read_columns)
 {
     if (root.children.size() != 1)
         return false;
@@ -708,6 +709,9 @@ bool optimizeLazyMaterialization2(
                 if (!merging_params.is_deleted_column.empty())
                     required_names.insert(merging_params.is_deleted_column);
             }
+
+            if (accept_lazily_read_columns && !accept_lazily_read_columns(read_from_merge_tree->getLazilyReadColumns(required_names)))
+                return false;
 
             merge_tree_lazy_reading = read_from_merge_tree->keepOnlyRequiredColumnsAndCreateLazyReadStep(required_names);
             if (!merge_tree_lazy_reading)
