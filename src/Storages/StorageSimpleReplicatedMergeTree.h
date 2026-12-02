@@ -612,7 +612,7 @@ private:
     /// --- Obtaining the parts of the common set ---
 
     std::optional<PartTask> selectPartTask(const zkutil::ZooKeeperPtr & zookeeper, bool skip_fetches, bool skip_merges_and_mutations);
-    bool schedulePartTask(BackgroundJobsAssignee & assignee, PartTask && task);
+    bool schedulePartTask(BackgroundJobsAssignee & assignee, const PartTask & task);
     void finishPartTask(const String & target_part_name, bool success, const String & exception_message, bool must_fetch = false);
 
     /// Returns false if the part was not fetched (for example, it is not needed anymore).

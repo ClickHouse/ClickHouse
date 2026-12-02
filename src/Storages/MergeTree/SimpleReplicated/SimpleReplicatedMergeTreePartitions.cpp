@@ -44,12 +44,15 @@ namespace FailPoints
 {
     extern const char simple_replicated_merge_tree_insert_fail_after_commit[];
     extern const char simple_replicated_merge_tree_keeper_error_while_waiting_for_quorum[];
+    extern const char simple_replicated_merge_tree_pause_before_processing_removed_ranges[];
+    extern const char simple_replicated_merge_tree_pause_before_removing_blocks[];
 }
 
 namespace ErrorCodes
 {
     extern const int ABORTED;
     extern const int FAULT_INJECTED;
+    extern const int LOGICAL_ERROR;
     extern const int METADATA_MISMATCH;
     extern const int NOT_IMPLEMENTED;
     extern const int NO_SUCH_DATA_PART;
@@ -83,6 +86,16 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
     auto zookeeper = getZooKeeper();
 
     const auto & query_settings = query_context->getSettingsRef();
+
+    /// The node of a block is created by the transaction once. The callers remove the duplicates inside a query in advance:
+    /// they would look like a conflict with a block that does not exist, see below.
+    {
+        NameSet all_block_ids;
+        for (const auto & new_part : parts)
+            for (const auto & block_id : new_part.block_ids)
+                if (!all_block_ids.insert(block_id).second)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "The block {} is added to the table more than once by the same query", block_id);
+    }
 
     /// The number of replicas that have to confirm that they have the parts.
     size_t quorum = 0;
@@ -418,7 +431,7 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
 
         for (size_t i = 0; i < parts.size(); ++i)
         {
-            if (conflicts[i].empty() || parts[i].is_attach)
+            if (conflicts[i].empty())
                 continue;
 
             std::vector<String> block_paths;
@@ -445,10 +458,8 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                 const auto existing_info = MergeTreePartInfo::fromPartName(existing_part_name, format_version);
                 const String existing_part_path = getPartPath(existing_info, existing_part_name);
 
-                /// The usual case: the replica has the part.
-                if (getActiveContainingPart(existing_info))
-                    continue;
-
+                /// The common set of parts is checked first: the part of the block can be removed from the common set
+                /// while this replica still has it, because the replica has not processed the removal yet.
                 String data;
                 Coordination::Stat stat;
                 if (!zookeeper->tryGet(existing_part_path, data, &stat))
@@ -465,6 +476,15 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                     blocks_of_removed_parts.insert(block_ids_of_existing_part.begin(), block_ids_of_existing_part.end());
                     continue;
                 }
+
+                /// A part is attached by a query once: unlike an INSERT, it is not repeated by a client that has got an exception,
+                /// so there is no data to wait for. The part of the block is in the common set, so the attached part is a duplicate.
+                if (parts[i].is_attach)
+                    continue;
+
+                /// The usual case: the replica has the part.
+                if (getActiveContainingPart(existing_info))
+                    continue;
 
                 auto entry = PartEntry::parse(data);
                 if (entry.type != PartEntry::Type::Insert)
@@ -741,16 +761,25 @@ PartitionCommandsResultInfo StorageSimpleReplicatedMergeTree::attachPartition(
 
     /// The parts that are attached to several replicas are attached to the table only once:
     /// the hash of the part is used as the identifier of the block for deduplication.
+    /// For the same reason, if the query attaches several parts with the same data, only one of them is attached.
     std::vector<NewPart> new_parts;
     std::vector<size_t> indexes;
+    NameSet block_ids;
     for (size_t i = 0; i < loaded_parts.size(); ++i)
     {
+        String block_id = loaded_parts[i]->info.getPartitionId() + "_" + loaded_parts[i]->checksums.getTotalChecksumHex();
+        if (!block_ids.insert(block_id).second)
+        {
+            LOG_INFO(log, "Part {} is not attached, because a part with the same data is attached by the same query", loaded_parts[i]->name);
+            continue;
+        }
+
         /// The version metadata is written on part creation to distinguish the part from the parts that were created by a transaction.
         loaded_parts[i]->version->setAndStoreCreationTID(Tx::NonTransactionalTID, nullptr);
 
         NewPart new_part;
         new_part.part = loaded_parts[i];
-        new_part.block_ids.push_back(loaded_parts[i]->info.getPartitionId() + "_" + loaded_parts[i]->checksums.getTotalChecksumHex());
+        new_part.block_ids.push_back(std::move(block_id));
         new_part.reset_level = true;
         new_part.is_attach = true;
         new_parts.push_back(std::move(new_part));
@@ -841,6 +870,13 @@ void StorageSimpleReplicatedMergeTree::removeBlocksOfRemovedParts(const zkutil::
         }
     }
 
+    /// An INSERT of the removed data can be repeated at this moment. It replaces the block of a removed part
+    /// or creates the block again if it is already removed, and the new block refers to the new part, see `commitNewParts`.
+    /// Such a block must stay. A block is created or replaced only by a transaction that allocates block numbers,
+    /// so the blocks are removed by a transaction that checks that no block numbers were allocated since the blocks were read.
+    const String block_number_path = fs::path(zookeeper_path) / "block_number";
+    constexpr size_t max_tries = 10;
+
     for (size_t batch_begin = 0; batch_begin < candidates.size(); batch_begin += KEEPER_BATCH_SIZE)
     {
         size_t batch_end = std::min(candidates.size(), batch_begin + KEEPER_BATCH_SIZE);
@@ -849,20 +885,50 @@ void StorageSimpleReplicatedMergeTree::removeBlocksOfRemovedParts(const zkutil::
         for (size_t i = batch_begin; i < batch_end; ++i)
             paths.push_back(fs::path(blocks_path) / candidates[i]);
 
-        auto responses = zookeeper->tryGet(paths);
-        for (size_t i = 0; i < paths.size(); ++i)
+        bool removed = false;
+        for (size_t try_no = 0; try_no < max_tries && !removed; ++try_no)
         {
-            if (responses[i].error != Coordination::Error::ZOK)
+            Coordination::Stat block_number_stat;
+            zookeeper->get(block_number_path, &block_number_stat);
+
+            Coordination::Requests ops;
+            ops.emplace_back(zkutil::makeCheckRequest(block_number_path, block_number_stat.version));
+
+            auto responses = zookeeper->tryGet(paths);
+            for (size_t i = 0; i < paths.size(); ++i)
+            {
+                if (responses[i].error != Coordination::Error::ZOK)
+                    continue;
+
+                auto part_info = MergeTreePartInfo::tryParsePartName(responses[i].data, format_version);
+                if (!part_info)
+                    continue;
+
+                bool is_removed = std::ranges::any_of(removed_ranges_infos, [&](const MergeTreePartInfo & range) { return containsPart(range, *part_info); });
+                if (is_removed)
+                    ops.emplace_back(zkutil::makeRemoveRequest(paths[i], -1));
+            }
+
+            /// There is nothing to remove.
+            if (ops.size() == 1)
+                break;
+
+            FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_removing_blocks);
+
+            Coordination::Responses op_responses;
+            auto code = zookeeper->tryMulti(ops, op_responses);
+
+            /// Parts were added to the table, or a block was removed by the cleanup of old blocks in the meantime: read the blocks again.
+            if (code == Coordination::Error::ZBADVERSION || code == Coordination::Error::ZNONODE)
                 continue;
 
-            auto part_info = MergeTreePartInfo::tryParsePartName(responses[i].data, format_version);
-            if (!part_info)
-                continue;
-
-            bool is_removed = std::ranges::any_of(removed_ranges_infos, [&](const MergeTreePartInfo & range) { return containsPart(range, *part_info); });
-            if (is_removed)
-                zookeeper->tryRemove(paths[i]);
+            zkutil::KeeperMultiException::check(code, ops, op_responses);
+            removed = true;
         }
+
+        /// It is not a problem: an INSERT of the same data replaces such a block, and the old blocks are removed by the cleanup.
+        if (!removed)
+            LOG_INFO(log, "Some blocks of the removed parts are not removed, because parts are being added to the table at the same time");
     }
 }
 
@@ -1061,6 +1127,9 @@ void StorageSimpleReplicatedMergeTree::dropPartImpl(const String & part_name, bo
 
 void StorageSimpleReplicatedMergeTree::processDropMarkers(const zkutil::ZooKeeperPtr & zookeeper, const Strings & markers)
 {
+    /// At this moment the parts of the ranges are removed from the common set of parts, and the replica still has them.
+    FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_processing_removed_ranges);
+
     auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
 
     for (const auto & marker : markers)

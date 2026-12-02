@@ -247,8 +247,10 @@ void replaceReplicatedMergeTreeWithSimpleReplicatedMergeTree(ASTCreateQuery & cr
 
     replace(create.storage);
 
-    /// The inner tables of materialized views and of `TimeSeries` tables.
-    if (create.targets)
+    /// The inner tables of materialized views. The inner tables of `TimeSeries` tables are not changed:
+    /// they do not support the `SimpleReplicated*MergeTree` engines yet, see `normalizeTimeSeriesDefinition`
+    /// and `createTimeSeriesInnerTable`.
+    if (create.targets && !create.is_time_series_table)
         for (const auto & target : create.targets->targets)
             replace(target.inner_engine ? target.inner_engine->as<ASTStorage>() : nullptr);
 }

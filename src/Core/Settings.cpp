@@ -11424,7 +11424,7 @@ Allows creating tables with the experimental `SimpleReplicatedMergeTree` family 
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to enable the experimental `SimpleReplicatedMergeTree` table engines."}) \
     DECLARE(Bool, replace_replicated_merge_tree_with_simple_replicated_merge_tree, false, R"(
-Create the tables of the `Replicated*MergeTree` family of table engines with the corresponding experimental `SimpleReplicated*MergeTree` table engine: `ReplicatedMergeTree` is replaced with `SimpleReplicatedMergeTree`, `ReplicatedReplacingMergeTree` is replaced with `SimpleReplicatedReplacingMergeTree`, and so on. The arguments of the table engine remain the same. The setting affects only `CREATE` queries, the existing tables are not changed.
+Create the tables of the `Replicated*MergeTree` family of table engines with the corresponding experimental `SimpleReplicated*MergeTree` table engine: `ReplicatedMergeTree` is replaced with `SimpleReplicatedMergeTree`, `ReplicatedReplacingMergeTree` is replaced with `SimpleReplicatedReplacingMergeTree`, and so on. The arguments of the table engine remain the same. The setting affects only `CREATE` queries, the existing tables are not changed. The engines of the inner tables of `TimeSeries` tables are not replaced.
 
 It is intended for testing the `SimpleReplicatedMergeTree` family of table engines with the tests of `ReplicatedMergeTree`.
 )", EXPERIMENTAL, \

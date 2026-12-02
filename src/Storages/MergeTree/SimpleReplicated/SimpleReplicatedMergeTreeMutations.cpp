@@ -51,6 +51,7 @@ namespace Setting
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool always_fetch_mutated_part;
     extern const MergeTreeSettingsUInt64 finished_mutations_to_keep;
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsBool table_readonly;
@@ -62,6 +63,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_ASSIGN_ALTER;
     extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNFINISHED;
     extern const int UNKNOWN_FORMAT_VERSION;
@@ -399,6 +401,14 @@ void StorageSimpleReplicatedMergeTree::mutate(const MutationCommands & commands,
 
     const auto & query_settings = query_context->getSettingsRef();
 
+    /// See `waitForMutation`. The mutation is not created, so the query can be repeated without the wait.
+    if (query_settings[Setting::mutations_sync] > 0 && (*getSettings())[MergeTreeSetting::always_fetch_mutated_part])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "A synchronous mutation (mutations_sync = {}) is not supported on a replica with the `always_fetch_mutated_part` setting: "
+            "such a replica does not apply mutations, and it does not know about the failures of a mutation on the replicas that apply it, "
+            "so the query would wait forever if the mutation fails. Use mutations_sync = 0, or run the query on a replica that applies mutations",
+            query_settings[Setting::mutations_sync].value);
+
     Int64 version = 0;
     {
         /// The order of mutations and ALTER queries of metadata is important, because they can depend on each other.
@@ -496,6 +506,17 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::waitForMutation");
     const String mutation_id = MutationEntry::znodeName(version);
+
+    /// The failures of a mutation are known only from the replica's own attempts to apply it. A replica that always fetches
+    /// the mutated parts does not apply mutations, so it would wait forever for a mutation that fails on the other replicas.
+    if ((*getSettings())[MergeTreeSetting::always_fetch_mutated_part])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Cannot wait for the mutation {} on a replica with the `always_fetch_mutated_part` setting: such a replica does not apply mutations, "
+            "and it does not know about the failures of a mutation on the replicas that apply it, so the query would wait forever "
+            "if the mutation fails. The mutation is created and it will be applied asynchronously, see the `system.mutations` table. "
+            "Use mutations_sync = 0 (alter_sync = 0 for ALTER queries), or run the query on a replica that applies mutations",
+            mutation_id);
+
     LOG_INFO(log, "Waiting for the mutation {}", mutation_id);
 
     /// Load the current list of mutations: an earlier mutation that has failed on this replica
@@ -549,13 +570,15 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
     {
         checkCanContinueWaiting(query_context);
 
-        /// The mutation was removed: it was done on all replicas or it was killed.
-        if (!zookeeper->exists(fs::path(zookeeper_path) / "mutations" / mutation_id))
+        /// The existence of the mutation is checked before the pointers of the replicas: a mutation is removed
+        /// by the cleanup only after it is done on all replicas, and the pointers do not decrease.
+        const bool mutation_exists = zookeeper->exists(fs::path(zookeeper_path) / "mutations" / mutation_id);
+
+        if (!mutation_exists)
         {
             std::lock_guard lock(state_mutex);
             if (killed_mutations.contains(version))
                 throw Exception(ErrorCodes::UNFINISHED, "Mutation {} was killed", mutation_id);
-            return;
         }
 
         Strings unfinished_replicas;
@@ -578,6 +601,16 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
 
         if (unfinished_replicas.empty() && unfinished_inactive_replicas.empty())
             return;
+
+        /// The mutation was removed while it is not done on some replicas: it was killed. This replica does not know about it
+        /// from its own state if it has finished the mutation before that, see `syncMutationsWithKeeper`.
+        if (!mutation_exists)
+        {
+            Strings replicas_without_mutation = unfinished_replicas;
+            replicas_without_mutation.insert(replicas_without_mutation.end(), unfinished_inactive_replicas.begin(), unfinished_inactive_replicas.end());
+            throw Exception(ErrorCodes::UNFINISHED,
+                "Mutation {} was killed before it was done on replicas: {}", mutation_id, fmt::join(replicas_without_mutation, ", "));
+        }
 
         /// The inactive replicas apply the mutation when they become active.
         if (unfinished_replicas.empty() && only_active)

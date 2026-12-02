@@ -1908,7 +1908,7 @@ bool StorageSimpleReplicatedMergeTree::scheduleDataProcessingJob(BackgroundJobsA
                     return (skip_fetches || skip_merges_and_mutations) ? ScheduleResult::NoFreeThreads : ScheduleResult::NoTasks;
 
                 const bool is_fetch = task->type == PartTask::Type::Fetch;
-                if (schedulePartTask(assignee, std::move(*task)))
+                if (schedulePartTask(assignee, *task))
                     return ScheduleResult::Scheduled;
 
                 if (is_fetch)
@@ -2270,15 +2270,28 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
     return {};
 }
 
-bool StorageSimpleReplicatedMergeTree::schedulePartTask(BackgroundJobsAssignee & assignee, PartTask && task)
+bool StorageSimpleReplicatedMergeTree::schedulePartTask(BackgroundJobsAssignee & assignee, const PartTask & task)
 {
-    const String target_part_name = task.target_part_name;
     bool scheduled = false;
+
+    /// The part is marked as being processed when its task is selected. If the task is not scheduled, because there are
+    /// no free threads in the pool or because of an exception (the job could not be created), the mark is removed.
+    /// Otherwise the part would not be selected again, and the replica would never obtain it.
+    /// The task is copied to the job, so it can be used here.
+    SCOPE_EXIT({
+        if (scheduled)
+            return;
+
+        std::lock_guard lock(state_mutex);
+        auto it = missing_parts.find(task.target_part_name);
+        if (it != missing_parts.end())
+            it->second.is_processing = false;
+    });
 
     if (task.type == PartTask::Type::Fetch)
     {
         auto fetch_task = std::make_shared<ExecutableLambdaAdapter>(
-            [this, fetch = std::move(task)]() -> bool
+            [this, fetch = task]() -> bool
             {
                 auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::fetchPart");
                 bool is_part_of_common_set = fetch.part_name == fetch.target_part_name;
@@ -2302,17 +2315,8 @@ bool StorageSimpleReplicatedMergeTree::schedulePartTask(BackgroundJobsAssignee &
     }
     else
     {
-        auto merge_mutate_task = std::make_shared<SimpleReplicatedMergeMutateTask>(*this, std::move(task), common_assignee_trigger);
+        auto merge_mutate_task = std::make_shared<SimpleReplicatedMergeMutateTask>(*this, PartTask(task), common_assignee_trigger);
         scheduled = assignee.scheduleMergeMutateTask(merge_mutate_task);
-    }
-
-    if (!scheduled)
-    {
-        /// There are no free threads in the pool, try later.
-        std::lock_guard lock(state_mutex);
-        auto it = missing_parts.find(target_part_name);
-        if (it != missing_parts.end())
-            it->second.is_processing = false;
     }
 
     return scheduled;

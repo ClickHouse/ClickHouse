@@ -4990,7 +4990,10 @@ The following is not supported yet:
 
 - `REPLACE PARTITION`, `ATTACH PARTITION FROM`, `MOVE PARTITION TO TABLE`, `MOVE PARTITION TO SHARD`, `FETCH PARTITION`, `FORGET PARTITION`.
 - Lightweight updates (patch parts), transactions, zero-copy replication, streaming queries.
+- The inner tables of `TimeSeries` tables: a definition of a `TimeSeries` table with these engines throws an exception.
 - `select_sequential_consistency`: a query with this setting throws an exception.
+- Waiting for a mutation (`mutations_sync`, `alter_sync`) on a replica with the `always_fetch_mutated_part` setting:
+  such a replica does not apply mutations and does not know about their failures, so the query throws an exception.
 - The retries of an `INSERT` when the connection with ClickHouse Keeper is lost (`insert_keeper_max_retries`).
 - `ATTACH TABLE ... AS REPLICATED` and `ATTACH TABLE ... AS NOT REPLICATED`, `SYSTEM RESTORE REPLICA`.
 - The `system.replication_queue` table does not show tables with this engine.
