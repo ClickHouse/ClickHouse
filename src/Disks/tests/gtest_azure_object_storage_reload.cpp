@@ -50,6 +50,9 @@ TEST(AzureObjectStorageReload, LocationFollowsTheRebuiltClient)
     EXPECT_EQ(storage.getDescription(), "http://b.invalid:10000/acct");
     EXPECT_EQ(storage.getObjectsNamespace(), "contb/pfx");
     EXPECT_EQ(storage.getRootPrefix(), "contb/pfx");
+    const auto source = storage.getClientAndNamespace();
+    EXPECT_EQ(source.objects_namespace, "contb/pfx");
+    EXPECT_EQ(source.client->GetBlobClient("k").GetUrl(), "http://b.invalid:10000/acct/contb/pfx/k");
 }
 
 #endif

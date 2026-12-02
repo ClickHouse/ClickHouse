@@ -109,7 +109,6 @@ DiskObjectStorage::DiskObjectStorage(const DiskObjectStorage & base, MetadataSto
     , log(getLogger("DiskObjectStorage(" + base.name + ", memory metadata)"))
     , cluster(base.cluster)
     , metadata_storage(std::move(metadata_storage_))
-    , zookeeper_name(base.zookeeper_name)
     , object_storages(base.object_storages)
     , blob_killer(base.blob_killer)
     , blob_copier(base.blob_copier)
@@ -117,6 +116,7 @@ DiskObjectStorage::DiskObjectStorage(const DiskObjectStorage & base, MetadataSto
     , enable_distributed_cache(base.enable_distributed_cache.load())
     , wait_blob_removal(base.wait_blob_removal.load())
     , remove_shared_recursive_file_limit(base.remove_shared_recursive_file_limit)
+    , zookeeper_name(base.zookeeper_name)
 {
     std::lock_guard lock(base.resource_mutex);
     read_resource_name_from_sql = base.read_resource_name_from_sql;
@@ -150,7 +150,6 @@ DiskObjectStorage::DiskObjectStorage(
     , log(getLogger("DiskObjectStorage(" + name + ")"))
     , cluster(std::move(cluster_))
     , metadata_storage(std::move(metadata_storage_))
-    , zookeeper_name(metadata_storage->getZooKeeperName())
     , object_storages(std::move(object_storages_))
     , blob_killer(std::make_shared<BlobKillerThread>(name, Context::getGlobalContextInstance(), cluster, metadata_storage, object_storages, wrapped_disk ? wrapped_disk->blob_killer : nullptr))
     , blob_copier(std::make_shared<BlobCopierThread>(name, Context::getGlobalContextInstance(), cluster, metadata_storage, object_storages))
@@ -162,6 +161,7 @@ DiskObjectStorage::DiskObjectStorage(
     , enable_distributed_cache(config.getBool(config_prefix + ".enable_distributed_cache", true))
     , wait_blob_removal(config.getBool(config_prefix + ".wait_for_blob_removal", Context::getGlobalContextInstance()->getServerSettings()[ServerSetting::disk_transaction_wait_for_blob_removal]))
     , remove_shared_recursive_file_limit(config.getUInt64(config_prefix + ".remove_shared_recursive_file_limit", DEFAULT_REMOVE_SHARED_RECURSIVE_FILE_LIMIT))
+    , zookeeper_name(metadata_storage->getZooKeeperName())
 {
     resource_changes_subscription = Context::getGlobalContextInstance()->getWorkloadEntityStoragePtr()->getAllEntitiesAndSubscribe(
         [this] (const std::vector<IWorkloadEntityStorage::Event> & events)

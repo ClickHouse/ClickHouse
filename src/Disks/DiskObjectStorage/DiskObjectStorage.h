@@ -281,9 +281,6 @@ private:
 
     ClusterConfigurationPtr cluster;
     MetadataStoragePtr metadata_storage;
-    /// A disk wrapped with memory metadata keeps the keeper of its base, so that its `DataSourceDescription`
-    /// stays equal to the one of the base (see `copyFile`).
-    const String zookeeper_name;
     ObjectStorageRouterPtr object_storages;
 
     BlobKillerThreadPtr blob_killer;
@@ -313,6 +310,7 @@ private:
 
     std::atomic<bool> wait_blob_removal;
     UInt64 remove_shared_recursive_file_limit;
+    const String zookeeper_name;
 };
 
 using DiskObjectStoragePtr = std::shared_ptr<DiskObjectStorage>;
