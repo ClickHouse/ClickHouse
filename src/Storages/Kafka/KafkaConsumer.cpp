@@ -111,6 +111,11 @@ void KafkaConsumer::createConsumer(cppkafka::Configuration consumer_config)
         // with topics/partitions we were working with before rebalance
         LOG_TRACE(log, "Rebalance initiated. Revoking partitions: {}", topic_partitions);
 
+        if (!topic_partitions.empty())
+        {
+            CurrentMetrics::sub(CurrentMetrics::KafkaConsumersWithAssignment, 1);
+        }
+
         // we can not flush data to target from that point (it is pulled, not pushed)
         // so the best we can now it to
         // 1) repeat last commit in sync mode (async could be still in queue, we need to be sure is is properly committed before rebalance)
@@ -128,7 +133,15 @@ void KafkaConsumer::createConsumer(cppkafka::Configuration consumer_config)
         cleanAssignment();
         waited_for_assignment = 0;
 
-        /// For now we use the slower (but reliable) synchronous commit in the main loop, so there is no need to commit here.
+        // for now we use slower (but reliable) sync commit in main loop, so no need to repeat
+        // try
+        // {
+        //     consumer->commit();
+        // }
+        // catch (cppkafka::HandleException & e)
+        // {
+        //     LOG_WARNING(log, "Commit error: {}", e.what());
+        // }
         num_rebalance_revocations++;
     });
 
@@ -221,11 +234,11 @@ void KafkaConsumer::commit()
         {
             try
             {
-                // See https://github.com/confluentinc/librdkafka/issues/1470
+                // See https://github.com/edenhill/librdkafka/issues/1470
                 // broker may reject commit if during offsets.commit.timeout.ms (5000 by default),
                 // there were not enough replicas available for the __consumer_offsets topic.
                 // also some other temporary issues like client-server connectivity problems are possible
-                consumer->commit(StorageKafkaUtils::COMMIT_TIMEOUT_MS);
+                consumer->commit();
                 committed = true;
                 print_offsets("Committed offset", consumer->get_offsets_committed(consumer->get_assignment()));
                 last_commit_timestamp = timeInSeconds(std::chrono::system_clock::now());
@@ -351,10 +364,6 @@ void KafkaConsumer::cleanUnprocessed()
     offsets_stored = 0;
 }
 
-/// Sole owner of the decrements for `KafkaAssignedPartitions` and `KafkaConsumersWithAssignment`.
-/// Every path that drops an assignment reaches it - the revocation callback, `moveConsumer` and
-/// `KafkaConsumer`'s destructor - so a caller that also decrements on its own makes the gauge drift
-/// by one per rebalance until it passes zero.
 void KafkaConsumer::cleanAssignment()
 {
     if (assignment.has_value())
@@ -413,7 +422,7 @@ void KafkaConsumer::rewindToLastCommitted()
                         tp.set_offset(start.get_offset());
 
             consumer->assign(positions);
-            consumer->commit(block_start_offsets, StorageKafkaUtils::COMMIT_TIMEOUT_MS);
+            consumer->commit(block_start_offsets);
             LOG_TRACE(log, "Aborted in-flight block, rewound to block start: {}", block_start_offsets);
             cleanBlockStartOffsets();
             return;
@@ -624,16 +633,7 @@ KafkaConsumer::Stat KafkaConsumer::getStat() const
 
     if (consumer)
     {
-        try
-        {
-            cpp_assignments = consumer->get_assignment();
-        }
-        catch (const cppkafka::HandleException & e)
-        {
-            /// A consumer with an empty `group.id` has no assignment, librdkafka reports it as an unknown group.
-            if (e.get_error() != RD_KAFKA_RESP_ERR__UNKNOWN_GROUP)
-                throw;
-        }
+        cpp_assignments = consumer->get_assignment();
         cpp_offsets = consumer->get_offsets_position(cpp_assignments);
     }
 

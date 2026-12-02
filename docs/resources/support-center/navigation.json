@@ -79,10 +79,7 @@
             "resources/support-center/knowledge-base/integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
             "resources/support-center/knowledge-base/integrations/python-clickhouse-connect-example",
             "resources/support-center/knowledge-base/integrations/python-http-requests",
-            "resources/support-center/knowledge-base/integrations/terraform-example",
-            "resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size",
-            "resources/support-center/knowledge-base/integrations/python-clickhouse-connect-arrow-stream-chunk-size",
-            "resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps"
+            "resources/support-center/knowledge-base/integrations/terraform-example"
           ]
         },
         {
@@ -98,32 +95,7 @@
             "resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
             "resources/support-center/knowledge-base/troubleshooting/part-intersects-previous-part",
             "resources/support-center/knowledge-base/troubleshooting/recovering-from-corrupt-keeper-snapshot",
-            "resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
-            "resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
-            "resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
-            "resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
-            "resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
-            "resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
-            "resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
-            "resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
-            "resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
-            "resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
-            "resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
-            "resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
-            "resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
-            "resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
-            "resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
-            "resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
-            "resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
-            "resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
-            "resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
-            "resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
-            "resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
-            "resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
-            "resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
-            "resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
-            "resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
-            "resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote"
+            "resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure"
           ]
         },
         {
@@ -159,8 +131,7 @@
             "resources/support-center/knowledge-base/materialized-views/are-materialized-views-inserted-asynchronously",
             "resources/support-center/knowledge-base/materialized-views/how-to-display-queries-using-mv",
             "resources/support-center/knowledge-base/materialized-views/how-to-use-parametrised-views",
-            "resources/support-center/knowledge-base/materialized-views/projection-example",
-            "resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts"
+            "resources/support-center/knowledge-base/materialized-views/projection-example"
           ]
         },
         {
@@ -186,13 +157,7 @@
             "resources/support-center/knowledge-base/security/remove-default-user",
             "resources/support-center/knowledge-base/security/row-column-policy",
             "resources/support-center/knowledge-base/security/set-role-not-persisting-in-sql-console",
-            "resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles",
-            "resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select",
-            "resources/support-center/knowledge-base/security/grants-for-advanced-dashboard",
-            "resources/support-center/knowledge-base/security/create-read-only-user",
-            "resources/support-center/knowledge-base/security/grafana-dashboard-grants",
-            "resources/support-center/knowledge-base/security/remove-default-user-in-cluster-use-secret",
-            "resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings"
+            "resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles"
           ]
         },
         {
@@ -233,7 +198,6 @@
                 "resources/support-center/knowledge-base/general-faqs/datalake",
                 "resources/support-center/knowledge-base/general-faqs/dbms-naming",
                 "resources/support-center/knowledge-base/general-faqs/dependencies",
-                "resources/support-center/knowledge-base/general-faqs/distributed-consensus",
                 "resources/support-center/knowledge-base/general-faqs/distributed-join",
                 "resources/support-center/knowledge-base/general-faqs/federated",
                 "resources/support-center/knowledge-base/general-faqs/how-do-i-contribute-code-to-clickhouse",
@@ -291,5 +255,6 @@
       ]
     }
   ],
+  "icon": "/images/icons/icon-support-center.svg",
   "item": "Support center"
 }
