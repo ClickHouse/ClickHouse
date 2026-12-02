@@ -4,6 +4,7 @@
 #include <Functions/DateTimeTransforms.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/checkFunctionAccess.h>
 
 #include <Common/Exception.h>
 #include <Common/CurrentThread.h>
@@ -178,9 +179,15 @@ FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
             {
                 res = it->second.first(context);
                 canonical_creator = &it->second.first;
+                name = ToTimeWithFixedDateImpl::name;
             }
         }
     }
+
+    /// The `FUNCTION` grant is checked when the function is built, not here: functions are also created only to look
+    /// at their properties. It is required for the function which is returned, which after the replacement above is
+    /// not the requested one.
+    requireFunctionGrantIfListed(*res, context, name);
 
     if (canonical_creator)
         res->setFactoryHandle(canonical_creator);

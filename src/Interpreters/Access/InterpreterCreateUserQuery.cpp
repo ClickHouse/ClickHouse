@@ -372,6 +372,8 @@ BlockIO InterpreterCreateUserQuery::execute()
     {
         for (const auto & authentication_method_ast : query.authentication_methods)
         {
+            if (!query.attach)
+                AccessControl::checkFunctionGrantsAreEnabled(authentication_method_ast->grants);
             authentication_methods.push_back(AuthenticationData::fromAST(*authentication_method_ast, valid_until_context, !query.attach, valid_for_base_time));
         }
     }
