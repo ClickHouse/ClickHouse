@@ -494,6 +494,8 @@ public:
         if (adopted_connection_)
         {
             connection = std::move(adopted_connection_);
+            /// The adopted connection continues the session of the prompt.
+            connections_established_in_session = connection->getNumberOfEstablishedConnections();
             server_revision = adopted_server_revision_;
             server_version = std::move(adopted_server_version_);
             settings_from_server = assert_cast<Connection &>(*connection).settingsFromServer();
@@ -536,6 +538,13 @@ public:
             || cancellation_requested.load(std::memory_order_acquire);
     }
     bool needsResynchronization() const { return connection_needs_resynchronization; }
+#if USE_CLIENT_AI
+    void sampleResultIntoAIContext(std::shared_ptr<QueryContextBuffer> foreground_ai_query_context)
+    {
+        ai_query_context = std::move(foreground_ai_query_context);
+        samples_result_for_ai_context = true;
+    }
+#endif
     ServerConnectionPtr releaseConnection() { return std::move(connection); }
     void flushResultOutput() { std_out->next(); }
     void snapshotFinalMetrics() { snapshotMetrics(); }
@@ -681,6 +690,10 @@ private:
         redirectable_output_stream->detach();
         redirectable_error_stream->detach();
         progress_table_toggle_source = nullptr;
+#if USE_CLIENT_AI
+        /// The prompt takes its AI context back.
+        ai_query_context.reset();
+#endif
         detachment_acknowledged->store(true, std::memory_order_release);
         state_changed->notify_all();
     }
@@ -1015,6 +1028,10 @@ struct BackgroundQueryManager::Impl
                 job->render_progress_table,
                 job->progress_table_toggle_enabled,
                 job->progress_table_toggle_source ? job->progress_table_toggle_source->load(std::memory_order_acquire) : false);
+#if USE_CLIENT_AI
+            if (job->attached)
+                client->sampleResultIntoAIContext(std::move(snapshot->ai_query_context));
+#endif
             snapshot.reset();
 
             {

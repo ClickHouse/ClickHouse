@@ -997,7 +997,7 @@ void ClientBase::onData(Block & block, ASTPtr parsed_query)
 
 #if USE_CLIENT_AI
     /// Sample the result for the context buffer of the AI agent (blocks without rows contribute the header).
-    if (is_interactive && ai_query_context)
+    if ((is_interactive || samples_result_for_ai_context) && ai_query_context)
         ai_query_context->addBlock(block);
 #endif
 
@@ -3497,7 +3497,7 @@ void ClientBase::processParsedSingleQuery(
     /// `resetServerSessionCaches`. An exception leaves the entry open (the error is attached to it
     /// later), but it is not a running query anymore.
     const bool ai_query_context_entry_was_running = ai_query_context_entry_is_running;
-    ai_query_context_entry_is_running = is_interactive && ai_query_context;
+    ai_query_context_entry_is_running = (is_interactive || samples_result_for_ai_context) && ai_query_context;
     SCOPE_EXIT({ ai_query_context_entry_is_running = ai_query_context_entry_was_running; });
 #endif
 
@@ -3884,7 +3884,7 @@ void ClientBase::processParsedSingleQuery(
     }
 
 #if USE_CLIENT_AI
-    if (is_interactive && ai_query_context)
+    if ((is_interactive || samples_result_for_ai_context) && ai_query_context)
         ai_query_context->finishQuery(progress_indication.elapsedSeconds(), cancelled);
 #endif
 }

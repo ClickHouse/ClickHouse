@@ -28,6 +28,7 @@ namespace DB
 {
 
 class WriteBuffer;
+class QueryContextBuffer;
 
 /// Owns client sessions and spooled output retained for interactive background jobs.
 class BackgroundQueryManager
@@ -95,6 +96,8 @@ public:
         bool default_format_is_for_terminal = false;
         QueryProcessingStage::Enum query_processing_stage = QueryProcessingStage::Enum::Complete;
         ClientInfo::QueryKind query_kind = ClientInfo::QueryKind::INITIAL_QUERY;
+        /// The AI context of the prompt: an attached query samples its result there until it is detached.
+        std::shared_ptr<QueryContextBuffer> ai_query_context;
     };
 
     struct JobInfo

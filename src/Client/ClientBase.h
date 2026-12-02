@@ -844,6 +844,8 @@ protected:
     LineReader * ai_line_reader = nullptr;
     /// Recent queries with truncated results and errors: the context of the AI agent
     std::shared_ptr<QueryContextBuffer> ai_query_context;
+    /// Set on the worker of an attached query: it samples the result into the context of the prompt.
+    bool samples_result_for_ai_context = false;
     /// Whether the user has acknowledged AI provider usage
     bool ai_provider_acknowledged = false;
     /// Whether the AI API key was inferred from environment

@@ -637,6 +637,12 @@ bool Client::tryExecuteDetachableQuery(
     /// eligible query as soon as it starts.
     query_detachment_requested.store(false, std::memory_order_release);
 
+#if USE_CLIENT_AI
+    /// A query of the AI agent reports its result and output to the agent in this client.
+    if (ai_running_query)
+        return false;
+#endif
+
     if (!is_interactive
         || insert_query_without_data_length != 0
         || !parsed_query->as<ASTSelectWithUnionQuery>()
@@ -691,6 +697,9 @@ bool Client::tryExecuteDetachableQuery(
         is_interactive,
         query_processing_stage,
         query_kind);
+#if USE_CLIENT_AI
+    snapshot.ai_query_context = ai_query_context;
+#endif
 
     int foreground_tty_fd = -1;
     if (need_render_progress || need_render_progress_table)
