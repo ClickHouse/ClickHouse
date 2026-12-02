@@ -276,10 +276,6 @@ def test_close_after_client_shutdown_answers_late_requests(started_cluster):
         session_id = int_int_long_struct.unpack_from(client.recv(1_000), 4)[2]
         assert session_id > 0
 
-        # Without the other Keepers the Create is not answered before the handler sees the end of the stream.
-        node2.stop_clickhouse(kill=True)
-        node3.stop_clickhouse(kill=True)
-
         create_xid, create_op = 1, 1
         create = int_int_struct.pack(create_xid, create_op)
         create += write_buffer(f"/test_close_late_{uuid.uuid4().hex}".encode())
@@ -287,20 +283,23 @@ def test_close_after_client_shutdown_answers_late_requests(started_cluster):
         create += int_struct.pack(1) + int_struct.pack(31)
         create += write_buffer(b"world") + write_buffer(b"anyone") + int_struct.pack(0)
         close_xid, close_op = 0x7FFFFFFF, -11
-        client.sendall(
-            write_buffer(create)
-            + int_struct.pack(8)
-            + int_int_struct.pack(close_xid, close_op)
-        )
-        client.shutdown(socket.SHUT_WR)
-        node1.wait_for_log_line(
-            f"Client closed connection after close request, session id #{session_id}",
-            timeout=10,
-        )
 
-        node2.start_clickhouse(wait_start=False)
-        node3.start_clickhouse(wait_start=False)
-        client.settimeout(60)
+        # Without the other Keepers the Create is not answered before the handler sees the end of the stream.
+        # Pause them instead of killing them: without a quorum the session is not refreshed, so the quorum
+        # must come back long before the session timeout, and a restart is too slow for that.
+        with cluster.pause_container(node2.name), cluster.pause_container(node3.name):
+            client.sendall(
+                write_buffer(create)
+                + int_struct.pack(8)
+                + int_int_struct.pack(close_xid, close_op)
+            )
+            client.shutdown(socket.SHUT_WR)
+            node1.wait_for_log_line(
+                f"Client closed connection after close request, session id #{session_id}",
+                timeout=5,
+            )
+
+        client.settimeout(20)
         data = b""
         while chunk := client.recv(1_000):
             data += chunk
@@ -309,8 +308,6 @@ def test_close_after_client_shutdown_answers_late_requests(started_cluster):
         assert reply_header_struct.unpack_from(data, int_struct.size)[0] == create_xid
     finally:
         client.close()
-        node2.start_clickhouse()
-        node3.start_clickhouse()
         wait_nodes()
 
 
@@ -324,10 +321,6 @@ def test_shutdown_after_client_shutdown_with_pending_request(started_cluster):
         session_id = int_int_long_struct.unpack_from(client.recv(1_000), 4)[2]
         assert session_id > 0
 
-        # Without the other Keepers the Create is never committed, so the handler keeps waiting for its reply.
-        node2.stop_clickhouse(kill=True)
-        node3.stop_clickhouse(kill=True)
-
         create_xid, create_op = 1, 1
         create = int_int_struct.pack(create_xid, create_op)
         create += write_buffer(f"/test_shutdown_{uuid.uuid4().hex}".encode())
@@ -335,35 +328,48 @@ def test_shutdown_after_client_shutdown_with_pending_request(started_cluster):
         create += int_struct.pack(1) + int_struct.pack(31)
         create += write_buffer(b"world") + write_buffer(b"anyone") + int_struct.pack(0)
         close_xid, close_op = 0x7FFFFFFF, -11
-        client.sendall(
-            write_buffer(create)
-            + int_struct.pack(8)
-            + int_int_struct.pack(close_xid, close_op)
-        )
-        client.shutdown(socket.SHUT_WR)
-        node1.wait_for_log_line(
-            f"Client closed connection after close request, session id #{session_id}",
-            timeout=10,
-        )
-
-        node1.exec_in_container(["bash", "-c", "pkill -15 clickhouse"], user="root")
-        # Without the fix, the handler wakes up only when its poll times out after the session timeout.
-        drain_line = f"Keeper TCP drain started, closing session #{session_id}"
-        node1.wait_for_log_line(drain_line, timeout=60)
 
         def log_time(substring):
-            line = node1.grep_in_log(substring, only_latest=True).splitlines()[-1]
-            return datetime.strptime(line[:26], "%Y.%m.%d %H:%M:%S.%f")
+            lines = node1.grep_in_log(substring, only_latest=True).splitlines()
+            if not lines:
+                return None
+            return datetime.strptime(lines[-1][:26], "%Y.%m.%d %H:%M:%S.%f")
 
-        drain_begin = log_time(
-            "Waiting for current connections to servers for tables to finish"
-        )
-        assert (log_time(drain_line) - drain_begin).total_seconds() < 5
+        # Without the other Keepers the Create is never committed, so the handler keeps waiting for its reply.
+        with cluster.pause_container(node2.name), cluster.pause_container(node3.name):
+            client.sendall(
+                write_buffer(create)
+                + int_struct.pack(8)
+                + int_int_struct.pack(close_xid, close_op)
+            )
+            client.shutdown(socket.SHUT_WR)
+            close_line = f"Client closed connection after close request, session id #{session_id}"
+            node1.wait_for_log_line(close_line, timeout=5)
+            close_time = log_time(close_line)
+
+            node1.exec_in_container(["bash", "-c", "pkill -15 clickhouse"], user="root")
+            # The handler ends at the drain, or earlier if the session expires first: without a quorum the
+            # session is not refreshed, and the shutdown can wait that long for the server's own Keeper client.
+            # Without the fix, the handler wakes up only when its poll times out after the session timeout.
+            drain_line = f"Keeper TCP drain started, closing session #{session_id}$"
+            expired_line = f"Session #{session_id} expired"
+            node1.wait_for_log_line(f"{drain_line}|{expired_line}", timeout=60)
+            handler_end = log_time(drain_line) or log_time(expired_line)
+
+            drain_begin_line = (
+                "Waiting for current connections to servers for tables to finish"
+            )
+            for _ in range(60):
+                drain_begin = log_time(drain_begin_line)
+                if drain_begin is not None and drain_begin > close_time:
+                    break
+                time.sleep(1)
+            else:
+                assert False, "Shutdown did not reach the connection drain"
+            assert (handler_end - drain_begin).total_seconds() < 5
     finally:
         client.close()
         node1.stop_clickhouse()
-        node2.start_clickhouse(wait_start=False)
-        node3.start_clickhouse(wait_start=False)
         node1.start_clickhouse()
         wait_nodes()
 
