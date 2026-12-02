@@ -114,15 +114,17 @@ $CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM plai
     | grep -o -m1 'NOT_IMPLEMENTED'
 $CLICKHOUSE_CLIENT --distributed_product_mode global -q "SELECT count() FROM dist_same WHERE x IN (SELECT x FROM plain_same)"
 
-echo '-- another Distributed table over a table of the same name in another database is replaced by its local table'
+echo '-- another Distributed table over a table of the same name in another database is not replaced by its local table either'
 $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE shard_0.local_data (d Date, x UInt64) ENGINE = MergeTree ORDER BY x;
     INSERT INTO shard_0.local_data VALUES ('2024-01-15', 1), ('2024-02-15', 10);
     CREATE TABLE plain_other_database (d Date, x UInt64) ENGINE = Distributed(test_cluster_two_shards_localhost, shard_0, local_data);
 "
-$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same WHERE x IN (SELECT x FROM plain_other_database)"
-$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same AS a INNER JOIN plain_other_database AS b USING (x)"
-echo '-- and fails if the database of the table depends on the shard'
+$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same WHERE x IN (SELECT x FROM plain_other_database)" 2>&1 \
+    | grep -o -m1 'NOT_IMPLEMENTED'
+$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same AS a INNER JOIN plain_other_database AS b USING (x)" 2>&1 \
+    | grep -o -m1 'NOT_IMPLEMENTED'
+echo '-- nor if the database of the table depends on the shard'
 # With `serialize_query_plan` the initiator plans the set on every shard first, so `shard_1` needs the table too.
 $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE shard_1.local_data (d Date, x UInt64) ENGINE = MergeTree ORDER BY x;
@@ -131,13 +133,18 @@ $CLICKHOUSE_CLIENT -m -q "
 $CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same WHERE (d, x) IN plain_shard_database" 2>&1 \
     | grep -o -m1 'NOT_IMPLEMENTED'
 
-echo '-- another Distributed table is not replaced by the local table of a table with moves after the moves are removed'
+echo '-- the tables are not replaced by their local tables in a query with a table with moves after the moves are removed'
 set_moves "format version: 1\n"
 version=$((version + 1))
 wait_for_version $version dist_same
 $CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM plain_other AS a INNER JOIN dist_same AS b USING (x)" 2>&1 \
     | grep -o -m1 'NOT_IMPLEMENTED'
 $CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM plain_other WHERE x IN (SELECT x FROM dist_same)" 2>&1 \
+    | grep -o -m1 'NOT_IMPLEMENTED'
+# A moved partition stays off the shard of its sharding key, so the outer table with moves is not co-located with another one either.
+$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same WHERE x IN (SELECT x FROM plain_other)" 2>&1 \
+    | grep -o -m1 'NOT_IMPLEMENTED'
+$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same AS a INNER JOIN plain_other AS b USING (x)" 2>&1 \
     | grep -o -m1 'NOT_IMPLEMENTED'
 $CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same AS a INNER JOIN dist_same AS b USING (x)"
 $CLICKHOUSE_CLIENT --distributed_product_mode global -q "SELECT count() FROM plain_other WHERE x IN (SELECT x FROM dist_same)"

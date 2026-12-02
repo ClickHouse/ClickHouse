@@ -1174,9 +1174,10 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
 
 }
 
-/// `distributed_product_mode = 'local'` replaces other `Distributed` tables of the query by their local tables.
-/// The partitions skipped while they are moved between shards are known only for the tables of `distributed_table` itself.
-static void checkPartitionMovesOfReplacedTables(const QueryTreeNodePtr & node, const StorageID & distributed_table, const StorageID * remote_table_with_moves)
+/// `distributed_product_mode = 'local'` replaces other `Distributed` tables of the query by their local tables,
+/// which is correct only if the rows they join are on the same shards. A moved partition is not on the shard of its
+/// sharding key, and stays there after the move is removed, so a table with partition moves is co-located with no other table.
+static void checkPartitionMovesOfReplacedTables(const QueryTreeNodePtr & node, const StorageID & distributed_table, bool distributed_table_has_moves)
 {
     if (!node)
         return;
@@ -1186,24 +1187,19 @@ static void checkPartitionMovesOfReplacedTables(const QueryTreeNodePtr & node, c
     if (dummy && dummy->getReplacedDistributedTable() && !(*dummy->getReplacedDistributedTable() == distributed_table))
     {
         const auto & other_table = *dummy->getReplacedDistributedTable();
-        /// A moved partition is not on the shard of its sharding key, and stays there after the move is removed.
         if (dummy->replacedDistributedTableHasPartitionMoves())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Table {} cannot be read by a query of table {} with `distributed_product_mode = 'local'` because its partitions can be moved between shards",
                 other_table.getNameForLogs(), distributed_table.getNameForLogs());
 
-        /// A name without a database can be the same table on a shard, a name with another database cannot.
-        const auto & local_table = dummy->getStorageID();
-        if (remote_table_with_moves && local_table.table_name == remote_table_with_moves->table_name
-            && (local_table.database_name.empty() || remote_table_with_moves->database_name.empty()
-                || local_table.database_name == remote_table_with_moves->database_name))
+        if (distributed_table_has_moves)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Table {} cannot be read by a query of table {} with `distributed_product_mode = 'local'` while the partitions of {} are moved between shards",
+                "Table {} cannot be read by a query of table {} with `distributed_product_mode = 'local'` because the partitions of {} can be moved between shards",
                 other_table.getNameForLogs(), distributed_table.getNameForLogs(), distributed_table.getNameForLogs());
     }
 
     for (const auto & child : node->getChildren())
-        checkPartitionMovesOfReplacedTables(child, distributed_table, remote_table_with_moves);
+        checkPartitionMovesOfReplacedTables(child, distributed_table, distributed_table_has_moves);
 }
 
 void StorageDistributed::checkLocalShardAccess(const AccessFlags & access, const ContextPtr & local_context) const
@@ -1281,8 +1277,7 @@ void StorageDistributed::read(
     if (partition_moves_watcher)
         modified_query_info.partitions_to_skip_by_shard = getPartitionsToSkipByShard(getCluster());
 
-    const bool skips_partitions = modified_query_info.partitions_to_skip_by_shard && !modified_query_info.partitions_to_skip_by_shard->empty();
-    checkPartitionMovesOfReplacedTables(modified_query_info.query_tree, getStorageID(), skips_partitions ? &remote_storage : nullptr);
+    checkPartitionMovesOfReplacedTables(modified_query_info.query_tree, getStorageID(), partition_moves_watcher != nullptr);
 
     ClusterProxy::SelectStreamFactory select_stream_factory =
         ClusterProxy::SelectStreamFactory(
@@ -3076,7 +3071,7 @@ format version: 1
 202401 1 3 source
 ```
 
-Every line after the header is a move: the partition ID (`partition_id` in `system.parts`), the source and the destination shard numbers (`shard_num` in [system.clusters](/reference/system-tables/clusters)), and the copy that queries read, `source` or `destination`. The other copy is skipped with a condition on the `_partition_id` virtual column in the query sent to the shard, so a query where the table is on the left of a `RIGHT`, `FULL` or `PASTE` join fails while a shard has a copy to skip, and so does a query that also reads the remote table directly or has the table as the right argument of `IN` without a subquery. A shard with a copy to skip also fails the query if its table has a column named `_partition_id`, which hides the virtual column, or if its server does not support partition moves. With `distributed_product_mode = 'local'` a query cannot read another `Distributed` table over the same remote table, and a query of another `Distributed` table cannot read this table. On a remote shard, the user of the query needs a `SELECT` grant on `_partition_id` of the table. A partition can be in one move at a time. A `Remote` table over a table function does not accept the setting. When the table is created, an empty node is created if it does not exist. The table watches the node, and the loaded version is shown in [system.distributed_partition_moves](/reference/system-tables/distributed_partition_moves).
+Every line after the header is a move: the partition ID (`partition_id` in `system.parts`), the source and the destination shard numbers (`shard_num` in [system.clusters](/reference/system-tables/clusters)), and the copy that queries read, `source` or `destination`. The other copy is skipped with a condition on the `_partition_id` virtual column in the query sent to the shard, so a query where the table is on the left of a `RIGHT`, `FULL` or `PASTE` join fails while a shard has a copy to skip, and so does a query that also reads the remote table directly or has the table as the right argument of `IN` without a subquery. A shard with a copy to skip also fails the query if its table has a column named `_partition_id`, which hides the virtual column, or if its server does not support partition moves. With `distributed_product_mode = 'local'` a query of the table cannot read another `Distributed` table, and a query of another `Distributed` table cannot read this table, even after the moves are removed, because a moved partition stays off the shard of its sharding key. On a remote shard, the user of the query needs a `SELECT` grant on `_partition_id` of the table. A partition can be in one move at a time. A `Remote` table over a table function does not accept the setting. When the table is created, an empty node is created if it does not exist. The table watches the node, and the loaded version is shown in [system.distributed_partition_moves](/reference/system-tables/distributed_partition_moves).
 
 To move partition `202401` from shard 1 to shard 3:
 

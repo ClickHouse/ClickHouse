@@ -42,12 +42,14 @@ NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 7
--- another Distributed table over a table of the same name in another database is replaced by its local table
-3
-3
--- and fails if the database of the table depends on the shard
+-- another Distributed table over a table of the same name in another database is not replaced by its local table either
 NOT_IMPLEMENTED
--- another Distributed table is not replaced by the local table of a table with moves after the moves are removed
+NOT_IMPLEMENTED
+-- nor if the database of the table depends on the shard
+NOT_IMPLEMENTED
+-- the tables are not replaced by their local tables in a query with a table with moves after the moves are removed
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 10
