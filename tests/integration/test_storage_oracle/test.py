@@ -252,7 +252,8 @@ def test_pushdown(started_cluster):
     # The SQL of Oracle has no values of the boolean type before the version 23: a comparison cannot be an operand
     # of another comparison or of IS NULL, and a column or a constant is not a condition. Such a condition is executed
     # by ClickHouse, so all the rows are read here, although the other conditions are the ones of the view.
-    for condition in ["(ID > 29000) = (GRP > 0)", "isNotNull(VAL < 44000)", "GRP"]:
+    # The same for a constant that is not exact in Oracle: a floating point number, and `true`.
+    for condition in ["(ID > 29000) = (GRP > 0)", "isNotNull(VAL < 44000)", "GRP", "VAL < 44000.5", "GRP != true"]:
         assert "ORA-01476" in node.query_and_get_error(
             f"SELECT sum(GUARD) FROM {guarded_view} WHERE {condition}"
             " AND ID > 29000 AND GRP IN (1, 2) AND VAL < 44000 AND CREATED >= '2027-05-01 00:00:00'",
@@ -281,6 +282,9 @@ def test_pushdown(started_cluster):
         # The same for a date column compared with a number column, and for a number column compared with a date.
         ("CREATED = ID OR ID = 7", "number = 7"),
         ("ID = toDateTime('1970-01-01 00:00:05', 'UTC')", "number = 5"),
+        # A floating point constant and `true` are compared by ClickHouse.
+        ("ID = 29991.0 OR ID < 0.1 + 0.2", "number = 29991"),
+        ("GRP = true AND ID <= 100", "number % 7 = 1 AND number <= 100"),
         # The constant on the left, and a number written as a string.
         ("29990 < ID AND 3 >= GRP", "number > 29990 AND number % 7 <= 3"),
         ("ID = '29991' OR GRP = '5'", "number = 29991 OR number % 7 = 5"),

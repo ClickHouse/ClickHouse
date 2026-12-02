@@ -135,6 +135,12 @@ struct ComparedConstants
     /// A date or a date and time. It is sent as a text, which Oracle does not compare with a number.
     bool has_time = false;
 
+    /// `true` or `false`, which are not literals in the SQL of Oracle before the version 23.
+    bool has_bool = false;
+
+    /// A constant of any other type than a number, a date, a string or `NULL`: nothing is known about how Oracle reads it.
+    bool has_other = false;
+
     /// A string. It is sent to Oracle only for a column of dates, and only in the format below,
     /// so the text of a string from a query never gets into the query for Oracle as it is.
     bool has_text = false;
@@ -148,10 +154,17 @@ struct ComparedConstants
         const DataTypePtr nested = removeNullable(removeLowCardinality(type));
         const WhichDataType which(nested);
 
-        if (which.isInteger() || which.isFloat() || which.isDecimal())
-            has_number = true;
-        if (which.isDate() || which.isDate32() || which.isDateTime() || which.isDateTime64())
-            has_time = true;
+        /// `Bool` is `UInt8` with another name.
+        const bool is_bool = isBool(nested);
+        const bool is_number = !is_bool && (which.isInteger() || which.isFloat() || which.isDecimal());
+        const bool is_time = which.isDate() || which.isDate32() || which.isDateTime() || which.isDateTime64();
+        has_bool |= is_bool;
+        has_number |= is_number;
+        has_time |= is_time;
+
+        if (!is_bool && !is_number && !is_time && !which.isString() && !which.isFixedString() && !which.isNothing()
+            && !which.isTuple() && !which.isArray())
+            has_other = true;
 
         if (which.isFloat())
         {
@@ -544,7 +557,10 @@ private:
                 }
                 else if (const auto constants = filter.constants.find(column.name); constants != filter.constants.end())
                 {
-                    if (which.isDecimal() && constants->second.has_float)
+                    /// A condition is sent only if every constant that the column is compared with is exact in Oracle.
+                    /// A floating point constant is written in its shortest decimal form, which is another number
+                    /// for the exact `NUMBER` of Oracle, so it is never sent, for a column of any type.
+                    if (constants->second.has_float || constants->second.has_bool || constants->second.has_other)
                         safe = false;
                     if (!is_time && (constants->second.has_text || constants->second.has_time))
                         safe = false;
