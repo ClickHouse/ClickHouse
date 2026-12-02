@@ -2,6 +2,7 @@
 
 #if defined(OS_DARWIN)
 
+#include <base/defines.h>
 #include <cerrno>
 #include <unistd.h>
 

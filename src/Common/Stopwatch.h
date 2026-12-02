@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/time.h>
 #include <base/types.h>
 #include <base/defines.h>
 

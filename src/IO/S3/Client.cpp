@@ -20,6 +20,7 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <base/scope_guard.h>
 
 #include <aws/core/Aws.h>
 #include <aws/core/external/cjson/cJSON.h>

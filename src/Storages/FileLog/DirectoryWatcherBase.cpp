@@ -18,6 +18,7 @@
 #include <chrono>
 #include <unordered_set>
 #elif defined(OS_DARWIN)
+#include <Storages/FileLog/FileLogSettings.h>
 #include <algorithm>
 #include <map>
 #include <set>

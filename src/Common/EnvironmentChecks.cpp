@@ -11,6 +11,8 @@
 #include <csetjmp>
 #include <cstring>
 
+#include <unistd.h>
+
 #if defined(OS_LINUX) && !defined(USE_MUSL)
 #include <link.h>
 #include <sys/auxv.h>

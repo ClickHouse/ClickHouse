@@ -4,7 +4,7 @@
 #include <mutex>
 #include <optional>
 #include <base/types.h>
-#include <sys/epoll.h> // IWYU pragma: keep
+#include <Common/Epoll.h>
 #include <Common/StackfulCoroutine.h>
 #include <Common/CoroutineStack.h>
 #include <Common/OpenTelemetryTraceContext.h>

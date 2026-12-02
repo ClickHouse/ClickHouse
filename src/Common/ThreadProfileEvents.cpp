@@ -1,7 +1,9 @@
 #include <Common/ThreadProfileEvents.h>
 
 
+#if defined(OS_LINUX)
 #include <linux/capability.h>
+#endif
 
 #if defined(OS_LINUX)
 

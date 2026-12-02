@@ -1,5 +1,7 @@
 #include <Server.h>
+#if defined(OS_LINUX)
 #include <linux/capability.h>
+#endif
 #include <Server/TCPProtocolStackFactory.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
