@@ -39,8 +39,9 @@ $CLICKHOUSE_CLIENT -q "
     SETTINGS merge_parts_with_previous_sorting_key = 0"
 
 # The insert gets its block number and waits before it commits the part, which is sorted by `x`.
+# Without injected faults of Keeper: an insert that is retried gets another block number, after the mutations below.
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT rmt_delay_commit_part"
-$CLICKHOUSE_CLIENT -q "INSERT INTO t_modify_key_inflight_r2 VALUES (1, 20, 0), (2, 10, 0)" &
+$CLICKHOUSE_CLIENT --insert_keeper_fault_injection_probability 0 -q "INSERT INTO t_modify_key_inflight_r2 VALUES (1, 20, 0), (2, 10, 0)" &
 wait_for "
     SELECT count() FROM system.zookeeper
     WHERE path = (SELECT zookeeper_path || '/block_numbers/all' FROM system.replicas WHERE database = currentDatabase() AND table = 't_modify_key_inflight_r1')
