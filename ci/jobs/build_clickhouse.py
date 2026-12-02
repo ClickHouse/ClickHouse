@@ -265,7 +265,7 @@ def warn_on_low_sccache_hit_rate(info):
         )
 
 
-def setup_build_caches_env(info):
+def setup_build_caches_env(info, cmake_cmd):
     """Configure compiler/clang-tidy cache environment for a build.
 
     Extracted so that other jobs (e.g. the unit-test bugfix validation job, which
@@ -280,6 +280,9 @@ def setup_build_caches_env(info):
     os.environ["SCCACHE_S3_KEY_PREFIX"] = "ccache/sccache"
     os.environ["SCCACHE_ERROR_LOG"] = f"{build_dir}/sccache.log"
     os.environ["SCCACHE_LOG"] = "info"
+    # Debug builds have no build path mapping, so their cache entries keep the checkout path.
+    if "-DCMAKE_BUILD_TYPE=Debug" not in cmake_cmd:
+        os.environ["SCCACHE_BASEDIRS"] = repo_path_normalized
     # PR builds must not pollute the shared sccache bucket. Only master/release
     # builds (pr_number == 0) and backport PRs from this repository write entries.
     backport_from_repo = (
@@ -325,13 +328,21 @@ THINLTO_CACHE_MARKER = f"{temp_dir}/thinlto_cache.restored"
 THINLTO_CACHE_ANCESTORS = 10
 
 
+def thinlto_cache_name(release_type, official):
+    """The S3 name of a ThinLTO cache. Official builds keep debug info, so their entries never match a PR build's."""
+    return f"{release_type}_official" if official else release_type
+
+
 def uses_thinlto_cache(info, cmake_cmd, release_type, official):
     """Whether this build links with the ThinLTO cache shared through S3.
 
     PR builds into master and the performance reference builds, which build master with the PR flags, share one cache per release type.
-    Official builds link without it: the "Build profile diff" check needs every function of their link in the trace.
+    Official master `amd_release` builds keep a cache of their own. Official `arm_release` builds link without one: the
+    "Build profile diff" check (`CHECK_NAME` in build_profile_diff_job.py) needs every function of their link in the trace.
     """
-    if official or info.is_local_run or "-DENABLE_THINLTO=1" not in cmake_cmd:
+    if info.is_local_run or "-DENABLE_THINLTO=1" not in cmake_cmd:
+        return False
+    if official and release_type != BuildTypes.AMD_RELEASE:
         return False
     if release_type not in PERFORMANCE_REFERENCE_TO_RELEASE.values():
         return False
@@ -353,7 +364,8 @@ def records_access_time(directory):
     return recorded
 
 
-def restore_thinlto_cache(info, release_type):
+def restore_thinlto_cache(info, release_type, official):
+    cache_name = thinlto_cache_name(release_type, official)
     os.makedirs(THINLTO_CACHE_DIR, exist_ok=True)
     publishes = info.pr_number == 0
     # Read-only builds in the main repo read anonymously; publishers keep credentials.
@@ -369,7 +381,7 @@ def restore_thinlto_cache(info, release_type):
     # lld keys a module's entry on the modules it imports, so the archive of the
     # nearest commit of this build's master history misses the fewest entries.
     commits = (info.get_kv_data("master_track_commits_sha") or [])[:THINLTO_CACHE_ANCESTORS]
-    for name in [f"{release_type}/{sha}" for sha in commits] + [release_type]:
+    for name in [f"{cache_name}/{sha}" for sha in commits] + [cache_name]:
         if S3.copy_file_from_s3(
             s3_path=f"{THINLTO_CACHE_S3_PATH}/{name}.tar.zst",
             local_path=archive,
@@ -379,7 +391,7 @@ def restore_thinlto_cache(info, release_type):
             print(f"ThinLTO cache: restoring [{name}]")
             break
     else:
-        print(f"NOTE: no ThinLTO cache for [{release_type}], the links optimize every module")
+        print(f"NOTE: no ThinLTO cache for [{cache_name}], the links optimize every module")
         return
     if not Shell.check(
         f"set -o pipefail; zstd -d {archive} --stdout | tar -xf - -C {THINLTO_CACHE_DIR}",
@@ -399,7 +411,8 @@ def restore_thinlto_cache(info, release_type):
                 os.utime(entry.path, ns=(restored, entry.stat().st_mtime_ns))
 
 
-def publish_thinlto_cache(info, release_type):
+def publish_thinlto_cache(info, release_type, official):
+    cache_name = thinlto_cache_name(release_type, official)
     if os.path.exists(THINLTO_CACHE_MARKER):
         # Keep the entries this build's links read or wrote.
         Shell.check(
@@ -412,7 +425,7 @@ def publish_thinlto_cache(info, release_type):
         f"set -o pipefail; tar -cf - -C {THINLTO_CACHE_DIR} . | zstd -T0 -1 -q -f -o {archive}",
         verbose=True,
     ):
-        for name in (f"{release_type}/{info.sha}", release_type):
+        for name in (f"{cache_name}/{info.sha}", cache_name):
             S3.copy_file_to_s3(
                 s3_path=f"{THINLTO_CACHE_S3_PATH}/{name}.tar.zst",
                 local_path=archive,
@@ -466,7 +479,7 @@ def main():
         reference_build and info.pr_number > 0
     ), "performance reference builds are only meant to run on master/release (pr_number == 0)"
 
-    setup_build_caches_env(info)
+    setup_build_caches_env(info, cmake_cmd)
 
     is_private = (
         "PRIVATE_BUILDS_TO_CMAKE" in vars() or "PRIVATE_BUILDS_TO_CMAKE" in globals()
@@ -501,7 +514,7 @@ def main():
 
     thinlto_cache = uses_thinlto_cache(info, cmake_cmd, release_type, official)
     if thinlto_cache:
-        restore_thinlto_cache(info, release_type)
+        restore_thinlto_cache(info, release_type, official)
         cmake_cmd += f" -DTHINLTO_CACHE_DIR={THINLTO_CACHE_DIR}"
     elif not info.is_local_run and "-DENABLE_THINLTO=1" in cmake_cmd:
         # Any other CI build links once in a fresh build directory, so it would never reuse a cache.
@@ -809,7 +822,7 @@ def main():
         Shell.check("pwd")
         res = results[-1].is_ok()
         if res and thinlto_cache and info.pr_number == 0:
-            publish_thinlto_cache(info, release_type)
+            publish_thinlto_cache(info, release_type, official)
 
         # Apply BOLT post-link optimization if profiles are available
         if res and use_bolt:
