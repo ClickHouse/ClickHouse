@@ -769,8 +769,7 @@ void KeeperDispatcher::clusterUpdateThread()
             return;
         const auto & action = update.action;
 
-        /// `rcfg` waits for the configuration and queues the add again by itself. Other adds stay queued until the
-        /// server is in the configuration, because its join can fail, for at most `configuration_change_tries_count` joins.
+        /// `rcfg` waits for the configuration and queues the add again by itself.
         if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
             res == Accepted || (res == JoinStarted && update.accepted))
         {
