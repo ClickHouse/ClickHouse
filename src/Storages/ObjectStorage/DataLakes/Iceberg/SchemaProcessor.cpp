@@ -68,7 +68,7 @@ namespace
 {
 
 void traverseComplexType(
-    Poco::JSON::Object::Ptr type, ColumnNameToFieldId & result, const String & current_path, std::unordered_map<String, String> * struct_paths)
+    Poco::JSON::Object::Ptr type, ColumnNameToFieldId & result, const String & current_path, ColumnMapper::StructPaths * struct_paths)
 {
     auto type_str = type->getValue<String>(Iceberg::f_type);
     if (type_str == "map")
@@ -115,7 +115,7 @@ void traverseComplexType(
 
 /// Collects the paths whose Iceberg logical type is exactly `string` (both `string` and `binary`
 /// read as DataTypeString). `type` is a JSON string (primitive leaf) or object (complex type).
-void collectStringPaths(const Poco::Dynamic::Var & type, std::unordered_set<String> & result, const String & current_path)
+void collectStringPaths(const Poco::Dynamic::Var & type, ColumnMapper::Paths & result, const String & current_path)
 {
     if (type.isString())
     {
@@ -154,7 +154,7 @@ void collectStringPaths(const Poco::Dynamic::Var & type, std::unordered_set<Stri
 /// Inserts current_path if optional, then recurses. `required` is current_path's own bit; children
 /// read theirs with getValue<bool> (throws on a missing mandatory flag, like the schema parser).
 /// A map key is always required per the Iceberg spec.
-void collectOptionalPaths(const Poco::Dynamic::Var & type, std::unordered_set<String> & result, const String & current_path, bool required)
+void collectOptionalPaths(const Poco::Dynamic::Var & type, ColumnMapper::Paths & result, const String & current_path, bool required)
 {
     if (!required)
         result.insert(current_path);
@@ -647,7 +647,7 @@ Field parseIcebergDefaultValue(
         {
             auto column = nested_type->createColumn();
             ReadBufferFromString buf(text);
-            if (!nested_type->getDefaultSerialization()->tryDeserializeWholeText(*column, buf, FormatSettings{}) || !buf.eof()
+            if (!nested_type->getDefaultSerialization()->tryDeserializeWholeText(*column, buf, getDefaultFormatSettings()) || !buf.eof()
                 || column->size() != 1)
                 throwInvalidDefault(value, iceberg_type, field_name);
             return (*column)[0];
@@ -759,7 +759,7 @@ void collectInitialDefaults(
     const Poco::Dynamic::Var & type,
     const DataTypePtr & data_type,
     const String & path,
-    std::unordered_map<String, ColumnMapper::IcebergInitialDefault> & result)
+    ColumnMapper::IcebergInitialDefaults & result)
 {
     if (type.isString())
         return;
@@ -1804,7 +1804,7 @@ bool IcebergSchemaProcessor::isSchemaRegisteredFromMetadata(Int32 id) const
     return iceberg_table_schemas_by_ids.contains(id) && !manifest_sourced_schema_ids.contains(id);
 }
 
-ColumnNameToFieldId IcebergSchemaProcessor::traverseSchema(Poco::JSON::Array::Ptr schema, std::unordered_map<String, String> * struct_paths)
+ColumnNameToFieldId IcebergSchemaProcessor::traverseSchema(Poco::JSON::Array::Ptr schema, ColumnMapper::StructPaths * struct_paths)
 {
     ColumnNameToFieldId result;
     for (UInt32 i = 0; i < schema->size(); ++i)
@@ -1835,9 +1835,9 @@ Int64 IcebergSchemaProcessor::getMaxFieldId(Poco::JSON::Array::Ptr schema)
     return result;
 }
 
-std::unordered_set<String> IcebergSchemaProcessor::collectIcebergStringPaths(Poco::JSON::Array::Ptr schema)
+ColumnMapper::Paths IcebergSchemaProcessor::collectIcebergStringPaths(Poco::JSON::Array::Ptr schema)
 {
-    std::unordered_set<String> result;
+    ColumnMapper::Paths result;
     for (UInt32 i = 0; i < schema->size(); ++i)
     {
         auto current_object = schema->getObject(i);
@@ -1847,9 +1847,9 @@ std::unordered_set<String> IcebergSchemaProcessor::collectIcebergStringPaths(Poc
     return result;
 }
 
-std::unordered_set<String> IcebergSchemaProcessor::collectIcebergOptionalPaths(Poco::JSON::Array::Ptr schema)
+ColumnMapper::Paths IcebergSchemaProcessor::collectIcebergOptionalPaths(Poco::JSON::Array::Ptr schema)
 {
-    std::unordered_set<String> result;
+    ColumnMapper::Paths result;
     for (UInt32 i = 0; i < schema->size(); ++i)
     {
         auto current_object = schema->getObject(i);
@@ -1860,9 +1860,9 @@ std::unordered_set<String> IcebergSchemaProcessor::collectIcebergOptionalPaths(P
     return result;
 }
 
-std::unordered_set<Int64> IcebergSchemaProcessor::collectIcebergTimeFieldIds(Poco::JSON::Array::Ptr schema)
+ColumnMapper::FieldIds IcebergSchemaProcessor::collectIcebergTimeFieldIds(Poco::JSON::Array::Ptr schema)
 {
-    std::unordered_set<Int64> result;
+    ColumnMapper::FieldIds result;
     for (UInt32 i = 0; i < schema->size(); ++i)
     {
         auto current_object = schema->getObject(i);
@@ -1896,10 +1896,10 @@ std::unordered_map<Int64, String> IcebergSchemaProcessor::collectIcebergPrimitiv
     return result;
 }
 
-std::unordered_map<String, ColumnMapper::IcebergInitialDefault>
+ColumnMapper::IcebergInitialDefaults
 IcebergSchemaProcessor::collectIcebergInitialDefaults(Poco::JSON::Array::Ptr schema)
 {
-    std::unordered_map<String, ColumnMapper::IcebergInitialDefault> result;
+    ColumnMapper::IcebergInitialDefaults result;
     IcebergSchemaProcessor processor(/*allow_geo_parser_=*/true);
     for (UInt32 i = 0; i < schema->size(); ++i)
     {
@@ -1926,7 +1926,7 @@ ColumnMapperPtr IcebergSchemaProcessor::getColumnMapperById(Int32 id) const
 ColumnMapperPtr createColumnMapperFromFields(Poco::JSON::Array::Ptr fields)
 {
     auto column_mapper = std::make_shared<ColumnMapper>();
-    std::unordered_map<String, String> struct_paths;
+    ColumnMapper::StructPaths struct_paths;
     column_mapper->setStorageColumnEncoding(IcebergSchemaProcessor::traverseSchema(fields, &struct_paths));
     column_mapper->setIcebergStructPaths(std::move(struct_paths));
     column_mapper->setIcebergStringPaths(IcebergSchemaProcessor::collectIcebergStringPaths(fields));
