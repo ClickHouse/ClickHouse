@@ -556,8 +556,8 @@ public:
             {
                 /// We reach here when the group is below the per-target threshold, or no fast path
                 /// applies: a `FixedString`/`Enum` haystack, Hyperscan disabled/unavailable, a raw
-                /// `match()` regexp, a non-UTF-8 pattern, an embedded NUL, an end anchor, an over-limit or
-                /// expensive regexp, or a pattern that failed to convert. We do not fall back to a combined
+                /// `match()` regexp, a non-UTF-8 pattern, an embedded NUL, an end anchor, an over-limit, expensive
+                /// or Vectorscan-rejected regexp, or a pattern that failed to convert. We do not fall back to a combined
                 /// `match` alternation (it regresses — see the comment above), so we keep the original
                 /// `OR LIKE` branches: always executable and result-preserving.
                 slot = std::move(key_data.originals);

@@ -241,27 +241,35 @@ public:
         : constructor(std::move(constructor_))
     {}
 
-    /// Compiles the patterns on the first call and keeps the result. Returns nullptr if Vectorscan rejects a pattern.
-    Regexps * tryGet()
+    /// Returns nullptr if Vectorscan rejects a pattern, and then fills `rejection` if given. A rejection is not kept:
+    /// Vectorscan reports a failure to allocate memory the same way, so the next call compiles again.
+    Regexps * tryGet(PatternRejection * rejection = nullptr)
     {
         std::lock_guard lock(mutex);
-        if (!result)
-            result = constructor();
-        return std::get_if<Regexps>(&*result);
+        if (regexps)
+            return &*regexps;
+        auto result = constructor();
+        if (auto * rejected = std::get_if<PatternRejection>(&result))
+        {
+            if (rejection)
+                *rejection = std::move(*rejected);
+            return nullptr;
+        }
+        regexps.emplace(std::move(std::get<Regexps>(result)));
+        return &*regexps;
     }
 
     Regexps * get()
     {
-        if (Regexps * regexps = tryGet())
-            return regexps;
-        std::lock_guard lock(mutex);
-        const auto & rejection = std::get<PatternRejection>(*result);
+        PatternRejection rejection;
+        if (Regexps * result = tryGet(&rejection))
+            return result;
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Pattern '{}' failed with error '{}'", rejection.pattern, rejection.message);
     }
 
 private:
     std::function<RegexpsOrRejection()> constructor TSA_GUARDED_BY(mutex);
-    std::optional<RegexpsOrRejection> result TSA_GUARDED_BY(mutex);
+    std::optional<Regexps> regexps TSA_GUARDED_BY(mutex);
     std::mutex mutex;
 };
 
