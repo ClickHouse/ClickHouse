@@ -348,13 +348,11 @@ def test_shutdown_after_client_shutdown_with_pending_request(started_cluster):
             close_time = log_time(close_line)
 
             node1.exec_in_container(["bash", "-c", "pkill -15 clickhouse"], user="root")
-            # The handler ends at the drain, or earlier if the session expires first: without a quorum the
-            # session is not refreshed, and the shutdown can wait that long for the server's own Keeper client.
-            # Without the fix, the handler wakes up only when its poll times out after the session timeout.
+            # Without the fix, the handler wakes up only when its poll times out, 10 s (the session timeout)
+            # after the close line, and then ends at the drain check or as an expired session.
             drain_line = f"Keeper TCP drain started, closing session #{session_id}$"
             expired_line = f"Session #{session_id} expired"
             node1.wait_for_log_line(f"{drain_line}|{expired_line}", timeout=60)
-            handler_end = log_time(drain_line) or log_time(expired_line)
 
             drain_begin_line = (
                 "Waiting for current connections to servers for tables to finish"
@@ -366,7 +364,16 @@ def test_shutdown_after_client_shutdown_with_pending_request(started_cluster):
                 time.sleep(1)
             else:
                 assert False, "Shutdown did not reach the connection drain"
-            assert (handler_end - drain_begin).total_seconds() < 5
+
+            # The shutdown can wait for the server's own Keeper client without a quorum. If the drain begins
+            # close to the poll timeout, the test cannot tell a wakeup by the drain from the poll timeout.
+            if (drain_begin - close_time).total_seconds() > 7:
+                pytest.skip(
+                    "Shutdown reached the connection drain too close to the session timeout"
+                )
+            handler_end = log_time(drain_line)
+            assert handler_end is not None, "The handler did not end at the drain"
+            assert (handler_end - drain_begin).total_seconds() < 2
     finally:
         client.close()
         node1.stop_clickhouse()
