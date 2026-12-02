@@ -50,7 +50,7 @@ std::future<IAsynchronousReader::Result> SynchronousReader::submit(Request reque
     });
 }
 
-IAsynchronousReader::Result SynchronousReader::read(IAsynchronousReader::Request request)
+IAsynchronousReader::Result SynchronousReader::read(Request request)
 {
     ProfileEvents::increment(ProfileEvents::ReadBufferFromFileDescriptorRead);
     Stopwatch watch(CLOCK_MONOTONIC);
