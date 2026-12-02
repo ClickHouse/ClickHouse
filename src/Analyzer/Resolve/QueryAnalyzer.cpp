@@ -4340,7 +4340,7 @@ struct RestoreNullableGroupByKeysState
   */
 void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & context, RestoreNullableGroupByKeysState & state)
 {
-    if (!function_node.isOrdinaryCall())
+    if (!function_node.isOrdinaryFunction())
         return;
 
     auto & arguments = function_node.getArguments().getNodes();
