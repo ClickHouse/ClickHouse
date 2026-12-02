@@ -35,7 +35,6 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/RPNBuilder.h>
-#include <Common/StringUtils.h>
 #include <base/arithmeticOverflow.h>
 
 
@@ -939,37 +938,16 @@ static bool bloomFilterHashDomainMatches(const DataTypePtr & value_type, const D
     return (isInteger(value) && isInteger(element)) || value->equals(*element);
 }
 
-/// LEFT ARRAY JOIN is arrayJoin(emptyArrayToSingle(col)), the default element it adds is not in an index on col.
-/// The index may be on the array itself or on its lossless conversion.
+/// LEFT ARRAY JOIN is arrayJoin(emptyArrayToSingle(col)), the default element it adds is not in an index on col
 static std::optional<size_t> findArrayJoinIndexPosition(
-    const RPNBuilderTreeNode & wrapped_node, const Block & header, const ActionsDAG::NodeRawConstPtrs & index_nodes, bool & padded)
+    const RPNBuilderTreeNode & node, const Block & header, const ActionsDAG::NodeRawConstPtrs & index_nodes, bool & padded)
 {
-    auto find = [&](const RPNBuilderTreeNode & array)
-    {
-        if (auto position = findIndexPosition(header, index_nodes, array))
-            return position;
-        return findIndexPosition(header, index_nodes, unwrapLosslessConversion(array));
-    };
-
-    if (auto position = find(wrapped_node))
+    if (auto position = findIndexPosition(header, index_nodes, node))
         return position;
-
-    const auto node = unwrapLosslessConversion(wrapped_node);
     if (!node.isFunction() || node.toFunctionNode().getFunctionName() != "emptyArrayToSingle")
         return std::nullopt;
     padded = true;
-    auto position = find(node.toFunctionNode().getArgumentAt(0));
-    if (!position)
-        return std::nullopt;
-
-    /// The padded element must be the default of the index element type, which a conversion
-    /// that adds or drops `Nullable` changes.
-    const auto * padded_array_type = typeid_cast<const DataTypeArray *>(node.getDAGNode()->result_type.get());
-    const auto * index_array_type = typeid_cast<const DataTypeArray *>(header.getByPosition(*position).type.get());
-    if (!padded_array_type || !index_array_type
-        || padded_array_type->getNestedType()->getDefault() != index_array_type->getNestedType()->getDefault())
-        return std::nullopt;
-    return position;
+    return findIndexPosition(header, index_nodes, node.toFunctionNode().getArgumentAt(0));
 }
 
 /// True if `column` holds the element LEFT ARRAY JOIN pads an empty array with: the default of `element_type`.
@@ -1016,14 +994,6 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
         if ((function_name == "in" || function_name == "globalIn")
             && setHasEmptyArray(index_type, converted_column, row_size))
             return false;
-
-        /// `IN` matches `-0.` and `0.` as equal (the set holds only `0.`), but the index stores the hash of
-        /// the original representation, so a granule with only `-0.` would be skipped. Do not use the index then.
-        /// Check the set elements before the conversion as well: a zero converted to a `String` index type is `'0'`,
-        /// while `IN` compares in the type of the set, where the stored `'-0'` is equal to it.
-        for (size_t i = 0; i < row_size; ++i)
-            if (anyFieldSatisfies((*column)[i], isFloatZeroField) || anyFieldSatisfies((*converted_column)[i], isFloatZeroField))
-                return false;
 
         out.predicate.emplace_back(std::make_pair(position, BloomFilterHash::hashWithColumn(index_type, converted_column, 0, row_size)));
 
@@ -1170,11 +1140,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
     /// `arrayJoin(col) IN (set)` needs a set element in the granule, same as `hasAny(col, set)`.
     /// `notIn` is not derivable: a granule holding a set element still yields rows outside the set.
-    /// `nullIn` over a NULL-free set selects the same rows as `in`.
-    const bool is_in = function_name == "in" || function_name == "globalIn";
-    const bool is_null_in = (function_name == "nullIn" || function_name == "globalNullIn")
-        && prepared_set && prepared_set->getDataTypes().size() == 1 && !prepared_set->hasNull();
-    if (!is_in && !is_null_in)
+    if (function_name != "in" && function_name != "globalIn")
         return false;
     if (!column)
         return false;
@@ -1195,12 +1161,6 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
     const auto & array_nested_type = array_type->getNestedType();
     if (!bloomFilterHashDomainMatches(type, array_nested_type))
-        return false;
-
-    /// A NULL of a set, e.g. inside a tuple element, does not cast to a non-`Nullable` element type and matches no element.
-    const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
-    if (nullable_column && !canContainNull(*array_nested_type)
-        && std::ranges::any_of(nullable_column->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
         return false;
 
     const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, array_nested_type);
@@ -1243,7 +1203,7 @@ static Field coerceStringFieldLikeSearchFunction(
         if (!cast_to_supertype && fixed_string_type && value.size() > fixed_string_type->getN())
             return {};
 
-        trimRight(value, '\0');
+        value.resize(value.find_last_not_of('\0') + 1);
     }
 
     if (fixed_string_type)
@@ -1286,7 +1246,7 @@ static std::optional<Field> tryConvertEnumNameConstant(const Field & value_field
 
     String name = value_field.safeGet<String>();
     if (isFixedString(removeLowCardinalityAndNullable(value_type)))
-        trimRight(name, '\0');
+        name.resize(name.find_last_not_of('\0') + 1);
 
     return tryConvertFieldToType(Field(std::move(name)), *enum_type, nullptr, {}, /* strict */ true);
 }

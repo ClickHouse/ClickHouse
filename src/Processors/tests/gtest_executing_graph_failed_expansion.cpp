@@ -38,15 +38,11 @@ SharedHeader makeHeader()
 }
 
 /// One output, not connected at first. On its first `prepare` it asks for an expansion, connects the
-/// output to a new sink and hands the sink to the graph; afterwards it is finished. With `throw_after_connect`
-/// it fails on the memory limit after connecting, before `updatePipeline` returns.
+/// output to a new sink and hands the sink to the graph; afterwards it is finished.
 class Expander final : public IProcessor
 {
 public:
-    explicit Expander(SharedHeader header, bool throw_after_connect_ = false)
-        : IProcessor({}, OutputPorts(1, header)), throw_after_connect(throw_after_connect_)
-    {
-    }
+    explicit Expander(SharedHeader header) : IProcessor({}, OutputPorts(1, header)) {}
 
     String getName() const override { return "Expander"; }
 
@@ -55,70 +51,56 @@ public:
         return expanded ? Status::Finished : Status::UpdatePipeline;
     }
 
-    void updatePipeline(PipelineUpdate & update) override
+    PipelineUpdate updatePipeline() override
     {
         expanded = true;
         auto sink = std::make_shared<NullSink>(outputs.front().getSharedHeader());
-        update.to_add.push_back(sink);
         connect(outputs.front(), sink->getPort());
-        if (throw_after_connect)
-            throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Allocation failure after connecting");
+        PipelineUpdate update;
+        update.to_add.push_back(std::move(sink));
+        return update;
     }
 
-    const bool throw_after_connect;
     bool expanded = false;
 };
 
 }
 
-/// The expansion fails either while the graph records the new sink (failpoint) or in the processor itself,
-/// after it connected its output to the sink.
 TEST(ExecutingGraphFailedExpansion, LaterExpansionBailsOutInsteadOfLogicalError)
 {
-    for (bool throw_after_connect : {false, true})
+    auto header = makeHeader();
+    auto first = std::make_shared<Expander>(header);
+    auto second = std::make_shared<Expander>(header);
+
+    auto processors = std::make_shared<Processors>();
+    processors->push_back(first);
+    processors->push_back(second);
+
+    ExecutingGraph graph(processors, /*profile_processors_=*/ false, /*memory_reservation_=*/ nullptr);
+    ExecutingGraph::Queue queue;
+    ExecutingGraph::Queue async_queue;
+    ExecutingGraph::UpdateNodeBuffers buffers;
+
+    /// The initialization prepares both childless expanders and expands the first of them; recording
+    /// its new sink fails. The expander's output is connected to that sink by then.
+    FailPointInjection::enableFailPoint("executing_graph_add_node_fail");
+    try
     {
-        SCOPED_TRACE(throw_after_connect ? "the processor throws" : "recording the sink throws");
-
-        auto header = makeHeader();
-        auto first = std::make_shared<Expander>(header, throw_after_connect);
-        auto second = std::make_shared<Expander>(header, throw_after_connect);
-
-        auto processors = std::make_shared<Processors>();
-        processors->push_back(first);
-        processors->push_back(second);
-
-        ExecutingGraph graph(processors, /*profile_processors_=*/ false, /*memory_reservation_=*/ nullptr);
-        ExecutingGraph::Queue queue;
-        ExecutingGraph::Queue async_queue;
-        ExecutingGraph::UpdateNodeBuffers buffers;
-
-        /// The initialization prepares both childless expanders and expands the first of them, which fails.
-        /// The expander's output is connected to the new sink by then.
-        if (!throw_after_connect)
-            FailPointInjection::enableFailPoint("executing_graph_add_node_fail");
-        try
-        {
-            graph.initializeExecution(queue, async_queue);
-            FailPointInjection::disableFailPoint("executing_graph_add_node_fail");
-            FAIL() << "the failure did not propagate";
-        }
-        catch (const Exception & e)
-        {
-            FailPointInjection::disableFailPoint("executing_graph_add_node_fail");
-            EXPECT_EQ(e.code(), ErrorCodes::MEMORY_LIMIT_EXCEEDED);
-        }
-
-        /// Exactly one of them got as far as connecting its output.
-        ASSERT_NE(first->expanded, second->expanded);
-        auto & expanded = first->expanded ? *first : *second;
-        auto & not_expanded = first->expanded ? *second : *first;
-
-        /// The sink is kept with the pipeline's processors; reading it through the port is not a use after free.
-        EXPECT_EQ(processors->size(), 3);
-        EXPECT_EQ(expanded.getOutputs().front().getInputPort().getProcessor().getName(), "NullSink");
-
-        /// The other expansion must not walk the inconsistent graph; the query is being cancelled anyway.
-        EXPECT_EQ(graph.updateNode(not_expanded, queue, async_queue, buffers), ExecutingGraph::UpdateNodeStatus::Cancelled);
-        EXPECT_TRUE(queue.empty());
+        graph.initializeExecution(queue, async_queue);
+        FailPointInjection::disableFailPoint("executing_graph_add_node_fail");
+        FAIL() << "the injected failure did not propagate";
     }
+    catch (const Exception & e)
+    {
+        FailPointInjection::disableFailPoint("executing_graph_add_node_fail");
+        EXPECT_EQ(e.code(), ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+    }
+
+    /// Exactly one of them got as far as connecting its output.
+    ASSERT_NE(first->expanded, second->expanded);
+    auto & not_expanded = first->expanded ? *second : *first;
+
+    /// The other expansion must not walk the inconsistent graph; the query is being cancelled anyway.
+    EXPECT_EQ(graph.updateNode(not_expanded, queue, async_queue, buffers), ExecutingGraph::UpdateNodeStatus::Cancelled);
+    EXPECT_TRUE(queue.empty());
 }
