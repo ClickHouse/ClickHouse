@@ -72,7 +72,7 @@ void MergeTreePatchReader::extractSubcolumns(Block & block) const
 
         /// Null if the subcolumn cannot be computed from the column in memory (`product` codes): it is then not patched.
         if (auto column = tryGetSubcolumnFromBlock(block, subcolumn.getTypeInStorage(), subcolumn))
-            block.insert({std::move(column), subcolumn.type, subcolumn.name});
+            block.insert({column, subcolumn.type, subcolumn.name});
     }
 }
 
