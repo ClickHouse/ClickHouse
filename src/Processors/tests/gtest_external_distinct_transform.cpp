@@ -151,8 +151,8 @@ struct ConnectedDistinct
         TemporaryDataOnDiskScopePtr tmp_data, UInt64 limit_hint = 0, UInt64 threshold = default_spill_threshold,
         DistinctSetMemoryTracker::SharedCounter shared_set_bytes = nullptr, const SizeLimits & key_limits = {},
         DistinctSetMemoryTracker::SharedCounter estimated_keys = nullptr,
-        DataTypePtr key_type = std::make_shared<DataTypeUInt64>())
-        : header(std::make_shared<const Block>(Block{ColumnWithTypeAndName(std::move(key_type), "k")}))
+        const DataTypePtr & key_type = std::make_shared<DataTypeUInt64>())
+        : header(std::make_shared<const Block>(Block{ColumnWithTypeAndName(key_type, "k")}))
         , transform(header, SizeLimits{}, limit_hint, Names{}, threshold,
             std::move(tmp_data), /*min_free_disk_space_=*/ 0, /*max_block_size_rows_=*/ 2,
             /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256, /*preserve_input_order_=*/ false,
