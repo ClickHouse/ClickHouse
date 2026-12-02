@@ -1952,7 +1952,8 @@ static DictionarySparseIndex serializeTokensAndPostings(
     const MergeTreeIndexTextParams & params,
     MergeTreeIndexWriterStream & dictionary_stream,
     MergeTreeIndexWriterStream & postings_stream,
-    MergeTreeIndexWriterStream * positions_stream)
+    MergeTreeIndexWriterStream * positions_stream,
+    TextIndexNgramFilter::Builder * ngram_filter_builder)
 {
     size_t num_tokens = sorted_tokens.size();
     /// Round up without forming the sum, which wraps when the block size is close to the maximum of size_t.
@@ -1993,6 +1994,12 @@ static DictionarySparseIndex serializeTokensAndPostings(
             tokens_format,
             block_begin,
             block_end);
+
+        if (ngram_filter_builder)
+        {
+            for (size_t i = block_begin; i < block_end; ++i)
+                ngram_filter_builder->addToken(block_idx, sorted_tokens[i].token);
+        }
 
         for (size_t i = block_begin; i < block_end; ++i)
         {
@@ -2047,13 +2054,22 @@ void MergeTreeIndexGranuleTextWritable::serializeBinaryWithMultipleStreams(Merge
         .enable_positions = params.enable_positions,
     };
 
+    std::optional<TextIndexNgramFilter::Builder> ngram_filter_builder;
+    if (params.dictionary_ngram_filter)
+        ngram_filter_builder.emplace(params.dictionary_ngram_filter);
+
     auto sparse_index_block = serializeTokensAndPostings(
         sorted_tokens,
         context,
         params,
         *dictionary_stream,
         *postings_stream,
-        positions_stream);
+        positions_stream,
+        ngram_filter_builder ? &*ngram_filter_builder : nullptr);
+
+    std::optional<TextIndexNgramFilter> ngram_filter;
+    if (ngram_filter_builder)
+        ngram_filter = std::move(*ngram_filter_builder).build(sparse_index_block.size());
 
     TextIndexHeader header
     {
@@ -2062,7 +2078,9 @@ void MergeTreeIndexGranuleTextWritable::serializeBinaryWithMultipleStreams(Merge
         .has_positions = params.enable_positions,
         .positions_codec = params.positions_codec,
         .position_increment_gap = params.position_increment_gap,
+        .ngram_filter_size = params.dictionary_ngram_filter,
         .sparse_index = std::move(sparse_index_block),
+        .ngram_filter = std::move(ngram_filter),
     };
 
     TextIndexSerialization::serializeHeader(header, index_stream->compressed_hashing);
