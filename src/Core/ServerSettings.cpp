@@ -4120,8 +4120,6 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
              {getFormatParsingThreadPool().isInitialized() ? std::to_string(getFormatParsingThreadPool().get().getMaxFreeThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"format_parsing_thread_pool_queue_size",
              {getFormatParsingThreadPool().isInitialized() ? std::to_string(getFormatParsingThreadPool().get().getQueueSize()) : "0", ChangeableWithoutRestart::Yes}},
-            {"max_cache_dictionary_update_thread_pool_size",
-             {getCacheDictionaryUpdateThreadPool().isInitialized() ? std::to_string(getCacheDictionaryUpdateThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"ai_function_max_thread_pool_size",
              {getAIRequestThreadPool().isInitialized() ? std::to_string(getAIRequestThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"ai_function_max_thread_pool_free_size",

@@ -115,12 +115,16 @@ public:
     CacheDictionaryUpdateQueue(
         String dictionary_name_for_logs_,
         CacheDictionaryUpdateQueueConfiguration configuration_,
+        ThreadPool & update_pool_,
         UpdateFunction && update_func_);
 
     ~CacheDictionaryUpdateQueue();
 
     /// Get configuration that was passed to constructor
     const CacheDictionaryUpdateQueueConfiguration & getConfiguration() const { return configuration; }
+
+    /// Get the thread pool that was passed to constructor
+    ThreadPool & getThreadPool() const { return update_pool; }
 
     /// Is queue finished
     bool isFinished() const { return update_queue.isFinished(); }

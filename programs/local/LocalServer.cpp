@@ -243,7 +243,6 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 max_format_parsing_thread_pool_free_size;
     extern const ServerSettingsUInt64 format_parsing_thread_pool_queue_size;
     extern const ServerSettingsNonZeroUInt64 ai_function_max_thread_pool_size;
-    extern const ServerSettingsNonZeroUInt64 max_cache_dictionary_update_thread_pool_size;
     extern const ServerSettingsUInt64 ai_function_max_thread_pool_free_size;
     extern const ServerSettingsUInt64 ai_function_thread_pool_queue_size;
     extern const ServerSettingsUInt64 page_cache_history_window_ms;
@@ -524,12 +523,6 @@ void LocalServer::initialize(Poco::Util::Application & self)
         server_settings[ServerSetting::max_format_parsing_thread_pool_size],
         server_settings[ServerSetting::max_format_parsing_thread_pool_free_size],
         server_settings[ServerSetting::format_parsing_thread_pool_queue_size]);
-
-    /// The queue size equals the pool size: a job gets a thread at once or is refused, it never waits for a thread.
-    getCacheDictionaryUpdateThreadPool().initialize(
-        server_settings[ServerSetting::max_cache_dictionary_update_thread_pool_size],
-        0,
-        server_settings[ServerSetting::max_cache_dictionary_update_thread_pool_size]);
 
     getAIRequestThreadPool().initialize(
         server_settings[ServerSetting::ai_function_max_thread_pool_size],

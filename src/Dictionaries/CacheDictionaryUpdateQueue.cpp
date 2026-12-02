@@ -1,7 +1,6 @@
 #include <Dictionaries/CacheDictionaryUpdateQueue.h>
 
 #include <Common/setThreadName.h>
-#include <IO/SharedThreadPools.h>
 
 namespace DB
 {
@@ -21,12 +20,13 @@ template <DictionaryKeyType dictionary_key_type>
 CacheDictionaryUpdateQueue<dictionary_key_type>::CacheDictionaryUpdateQueue(
     String dictionary_name_for_logs_,
     CacheDictionaryUpdateQueueConfiguration configuration_,
+    ThreadPool & update_pool_,
     UpdateFunction && update_func_)
     : dictionary_name_for_logs(std::move(dictionary_name_for_logs_))
     , configuration(configuration_)
     , update_func(std::move(update_func_))
     , update_queue(configuration.max_update_queue_size)
-    , update_pool(getCacheDictionaryUpdateThreadPool().get())
+    , update_pool(update_pool_)
 {
 }
 
@@ -77,25 +77,22 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::tryPushToUpdateQueueOrThro
         return;
 
     /// No worker runs and the pool gave no thread, so nothing will take the pending requests: fail them.
-    auto make_exception = [this]
-    {
-        return Exception(ErrorCodes::CANNOT_SCHEDULE_TASK,
-            "Cannot start an update of dictionary {}: no free thread in the pool for updates of cache dictionaries, "
-            "see the server setting `max_cache_dictionary_update_thread_pool_size`",
-            dictionary_name_for_logs);
-    };
+    Exception exception(ErrorCodes::CANNOT_SCHEDULE_TASK,
+        "Cannot start an update of dictionary {}: no free thread in the pool for updates of cache dictionaries, "
+        "see the server setting `max_cache_dictionary_update_thread_pool_size`",
+        dictionary_name_for_logs);
 
-    auto exception_for_waiting_lookups = std::make_exception_ptr(make_exception());
+    auto exception_ptr = std::make_exception_ptr(exception);
     for (auto & unit : update_queue.drainAll())
     {
         {
             std::lock_guard unit_lock(unit->update_mutex);
-            unit->current_exception = exception_for_waiting_lookups;
+            unit->current_exception = exception_ptr;
         }
         unit->is_update_finished.notify_all();
     }
 
-    throw make_exception();
+    throw exception;
 }
 
 template <DictionaryKeyType dictionary_key_type>

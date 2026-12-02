@@ -64,6 +64,7 @@ public:
         DictionarySourcePtr source_ptr_,
         CacheDictionaryStoragePtr cache_storage_ptr_,
         CacheDictionaryUpdateQueueConfiguration update_queue_configuration_,
+        ThreadPool & update_thread_pool_,
         CacheDictionaryConfiguration configuration_);
 
     ~CacheDictionary() override;
@@ -104,6 +105,7 @@ public:
                 getSourceAndUpdateIfNeeded()->clone(),
                 cache_storage_ptr,
                 update_queue.getConfiguration(),
+                update_queue.getThreadPool(),
                 configuration);
     }
 
