@@ -2245,6 +2245,19 @@ def test_commit_schema_evolution(started_cluster):
         response = commit_table(ns, "events", [], updates, expected_code=400)
         assert_error_shape(response, "BadRequestException")
 
+    # Column `id` has field id 1. One table is partitioned by `id`, and one table is sorted by `id`.
+    partition_by_id = {"fields": [{"source-id": 1, "name": "id_p", "transform": "identity"}]}
+    sort_by_id = {"fields": [{"source-id": 1, "transform": "identity", "direction": "asc", "null-order": "nulls-first"}]}
+    create_table(ns, "partitioned", **{"partition-spec": partition_by_id})
+    create_table(ns, "sorted", **{"write-order": sort_by_id})
+
+    # Both tables still use `id`, so the catalog rejects a schema without `id`.
+    name_column = old_schema["fields"][1]
+    schema_without_id = old_schema | {"fields": [name_column]}
+    drop_id = [add_schema(schema_without_id), set_current_schema(-1)]
+    commit_table(ns, "partitioned", [], drop_id, expected_code=400)
+    commit_table(ns, "sorted", [], drop_id, expected_code=400)
+
 
 def test_clickhouse_add_column(started_cluster):
     ns = f"chalter_{uuid.uuid4().hex[:8]}"

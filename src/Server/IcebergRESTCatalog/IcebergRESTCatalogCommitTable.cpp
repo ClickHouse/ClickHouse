@@ -16,6 +16,8 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 
+#include <Poco/String.h>
+
 #include <fmt/ranges.h>
 
 #include <algorithm>
@@ -31,6 +33,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_DATA;
     extern const int METADATA_MISMATCH;
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
@@ -191,6 +194,49 @@ Poco::JSON::Object::Ptr findSnapshot(const Poco::JSON::Object & metadata, Int64 
             return snapshot_object;
     }
     return nullptr;
+}
+
+/// Returns element of `array_key` that table uses now. For example, schema whose `schema-id` is `current-schema-id`.
+Poco::JSON::Object::Ptr getCurrentElement(
+    const Poco::JSON::Object & metadata, const String & array_key, const String & id_key, const String & current_id_key)
+{
+    const auto current_id = getInteger(metadata, current_id_key);
+    for (const auto & element : *getArray(metadata, array_key))
+    {
+        const auto & object = element.extract<Poco::JSON::Object::Ptr>();
+        if (getInteger(*object, id_key) == current_id)
+            return object;
+    }
+    throw Exception(ErrorCodes::INCORRECT_DATA, "Table metadata has no element of '{}' with '{}' {}", array_key, id_key, current_id);
+}
+
+/// Checks every field of a partition spec or sort order has its source column in `column_ids`.
+void checkSourceColumnsExist(const Poco::JSON::Object & spec, const std::set<Int64> & column_ids, const String & spec_name)
+{
+    for (const auto & element : *getArray(spec, f_fields))
+    {
+        const auto & field = element.extract<Poco::JSON::Object::Ptr>();
+
+        /// A `void` transform always gives null, so it needs no source column.
+        if (Poco::toLower(getString(*field, f_transform)) == "void")
+            continue;
+
+        const auto source_id = getInteger(*field, f_source_id);
+        if (!column_ids.contains(source_id))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Current schema has no column with field id {}, but {} uses it", source_id, spec_name);
+    }
+}
+
+/// Checks current schema has every source column of default partition spec and default sort order.
+void checkSourceColumns(const Poco::JSON::Object & metadata)
+{
+    const auto schema = getCurrentElement(metadata, f_schemas, f_schema_id, f_current_schema_id);
+    const auto partition_spec = getCurrentElement(metadata, f_partition_specs, f_spec_id, f_default_spec_id);
+    const auto sort_order = getCurrentElement(metadata, f_sort_orders, f_order_id, f_default_sort_order_id);
+
+    const auto column_ids = validateSchema(schema);
+    checkSourceColumnsExist(*partition_spec, column_ids, "default partition spec");
+    checkSourceColumnsExist(*sort_order, column_ids, "default sort order");
 }
 
 /// Text of a schema without its id. Catalog assigns schema ids, so two schemas are equal when their content is equal.
@@ -371,8 +417,6 @@ void TableUpdater::addSchema(const Poco::JSON::Object & update)
 {
     /// TODO: check new schema is a legal evolution of current schema.
     /// For example, reject a change from `string` to `int`, a field id reused with another type, or a new required column.
-    /// TODO: check every source column of default partition spec and default sort order stays in schema.
-    /// ClickHouse checks this on client side in `findFieldWithoutSourceColumn`.
 
     /// Validate new schema.
     auto new_schema = getObject(update, f_schema);
@@ -516,6 +560,9 @@ void TableUpdater::apply(const Poco::JSON::Array & updates)
         else
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown update action '{}'", action);
     }
+
+    /// Check once after all updates, as Iceberg Java does.
+    checkSourceColumns(metadata);
 }
 
 void checkSetsMostRecent(const Poco::JSON::Object & update, const String & key)
