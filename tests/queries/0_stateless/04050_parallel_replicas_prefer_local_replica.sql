@@ -82,6 +82,7 @@ WHERE event_date >= yesterday()
     AND type = 'QueryFinish'
     AND log_comment = '04050_prefer_local_0_max_1'
     AND is_initial_query = 1
+    AND query_kind != 'AsyncInsertFlush'
     AND current_database = currentDatabase()
 ORDER BY event_time DESC
 LIMIT 1;
@@ -93,6 +94,7 @@ WHERE event_date >= yesterday()
     AND type = 'QueryFinish'
     AND log_comment = '04050_prefer_local_0_max_2'
     AND is_initial_query = 1
+    AND query_kind != 'AsyncInsertFlush'
     AND current_database = currentDatabase()
 ORDER BY event_time DESC
 LIMIT 1;
@@ -104,6 +106,7 @@ WHERE event_date >= yesterday()
     AND type = 'QueryFinish'
     AND log_comment = '04050_prefer_local_1_max_1'
     AND is_initial_query = 1
+    AND query_kind != 'AsyncInsertFlush'
     AND current_database = currentDatabase()
 ORDER BY event_time DESC
 LIMIT 1;
@@ -115,6 +118,7 @@ WHERE event_date >= yesterday()
     AND type = 'QueryFinish'
     AND log_comment = '04050_insert_select_prefer_local_0_max_1'
     AND is_initial_query = 1
+    AND query_kind != 'AsyncInsertFlush'
     AND current_database = currentDatabase()
 ORDER BY event_time DESC
 LIMIT 1;

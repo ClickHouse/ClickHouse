@@ -16,7 +16,7 @@ TABLE_PATH="05838_iceberg_empty_sinks/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TABLE} (k Int64) ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')"
 
 for threads in 1 4; do
-    ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --iceberg_metadata_staleness_ms=0 \
+    ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --iceberg_metadata_staleness_ms=0 --async_insert=0 \
         --max_threads=4 --max_insert_threads=${threads} --log_comment="${CLICKHOUSE_TEST_UNIQUE_NAME}_${threads}" \
         --query "INSERT INTO ${TABLE} VALUES (1), (2), (3)"
 done
