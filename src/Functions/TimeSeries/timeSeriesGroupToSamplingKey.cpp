@@ -3,7 +3,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/TimeSeries/TimeSeriesTagsFunctionHelpers.h>
-#include <Interpreters/Context.h>
+#include <Functions/TimeSeries/TimeSeriesTagsFunctionOverloadResolver.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
 
 
@@ -18,33 +18,24 @@ namespace ErrorCodes
 /// Function timeSeriesGroupToSamplingKey(group) returns a stable UInt64 hash derived from the tags
 /// of a specified group. The value is intended as a deterministic sort key for sampling operations
 /// like `limitk` and `limit_ratio`, where Prometheus requires a "deterministic pseudo-random" order.
-class FunctionTimeSeriesGroupToSamplingKey final : public IFunction
+/// The function also accepts a set of tags instead of a group.
+class FunctionTimeSeriesGroupToSamplingKey final : public TimeSeriesTagsFunctionBase
 {
 public:
     static constexpr auto name = "timeSeriesGroupToSamplingKey";
 
-    static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTimeSeriesGroupToSamplingKey>(context); }
-    explicit FunctionTimeSeriesGroupToSamplingKey(ContextPtr context) : tags_collector(context->getQueryContext()->getTimeSeriesTagsCollector()) {}
+    /// The index of the argument containing either a group or a set of tags.
+    static constexpr size_t tags_argument_index = 0;
+
+    using TimeSeriesTagsFunctionBase::TimeSeriesTagsFunctionBase;
 
     [[nodiscard]] String getName() const override { return name; }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
 
-    /// Function timeSeriesGroupToSamplingKey returns information stored in the query context, it's deterministic in the scope of the current query.
-    [[nodiscard]] bool isDeterministic() const override { return false; }
-    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return true; }
-
-    /// Stateful: result depends on the per-query tags collector populated by timeSeriesStoreTags().
-    [[nodiscard]] bool isStateful() const override { return true; }
-
-    /// Disable constant folding: the per-query tags collector is not populated at analysis time.
-    [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
-
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-
     [[nodiscard]] String getSignatureString() const override
     {
-        return "(UInt64) -> UInt64";
+        return "(UInt64 | Map(String, String) | Array(Tuple(String, String))) -> UInt64";
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
@@ -61,21 +52,30 @@ public:
                             "Function {} must be called with one argument: {}(group)",
                             name, name);
         }
-        TimeSeriesTagsFunctionHelpers::checkArgumentTypeForGroup(name, arguments, 0);
+        TimeSeriesTagsFunctionHelpers::checkArgumentTypeForGroupOrTags(name, arguments, 0);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /* result_type */, size_t input_rows_count) const override
     {
-        auto groups = TimeSeriesTagsFunctionHelpers::extractGroupFromArgument(name, arguments, 0);
-
         auto result_column = ColumnUInt64::create();
-        tags_collector->getSamplingKeyByGroup(groups, result_column->getData());
+
+        if (kind == TagsArgumentKind::Tags)
+        {
+            auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagsFromArgument(name, arguments, 0);
+            auto & sampling_keys = result_column->getData();
+            sampling_keys.reserve(tags_vector.size());
+            for (const auto & tags : tags_vector)
+                sampling_keys.push_back(ContextTimeSeriesTagsCollector::getSamplingKeyForTags(*tags));
+        }
+        else
+        {
+            auto groups = TimeSeriesTagsFunctionHelpers::extractGroupFromArgument(name, arguments, 0);
+            tags_collector->getSamplingKeyByGroup(groups, result_column->getData());
+        }
+
         chassert(result_column->size() == input_rows_count);
         return result_column;
     }
-
-private:
-    std::shared_ptr<const ContextTimeSeriesTagsCollector> tags_collector;
 };
 
 
@@ -86,9 +86,13 @@ Returns a stable `UInt64` sampling key derived from the tags of a specified grou
 
 The value is deterministic: identical input tags always produce the same key.
 It's intended as a sort key for sampling operators like `limitk` and `limit_ratio`.
+
+Instead of a group the function also accepts the tags themselves: a map of tag names to tag values or an array of pairs (tag_name, tag_value).
+In that case the function doesn't use the tags stored in the query context.
+The sampling key calculated for the tags themselves is equal to the sampling key calculated for a group of the same tags.
     )";
     FunctionDocumentation::Syntax syntax = "timeSeriesGroupToSamplingKey(group)";
-    FunctionDocumentation::Arguments arguments = {{"group", "A group of tags.", {"UInt64"}}};
+    FunctionDocumentation::Arguments arguments = {{"group", "A group of tags, or the tags themselves.", {"UInt64", "Map(String, String)", "Array(Tuple(String, String))"}}};
     FunctionDocumentation::ReturnedValue returned_value = {
         "A stable `UInt64` hash derived from the tags associated with the group.",
         {"UInt64"}
@@ -105,13 +109,24 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 │     1 │ 15511321834549144507 │
 └───────┴──────────────────────┘
         )"
+    },
+    {
+        "Tags passed as a map",
+        R"(
+SELECT timeSeriesGroupToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
+        )",
+        R"(
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+        )"
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in = {26, 4};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::TimeSeries;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionTimeSeriesGroupToSamplingKey>(documentation);
+    factory.registerFunction<TimeSeriesTagsFunctionOverloadResolver<FunctionTimeSeriesGroupToSamplingKey>>(documentation);
 }
 
 }

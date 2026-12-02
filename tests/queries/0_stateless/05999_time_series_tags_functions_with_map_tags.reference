@@ -1,0 +1,80 @@
+timeSeriesRemoveTag:
+{'__name__':'up','job':'api'}	Map(String, String)
+{'__name__':'up','env':'dev'}
+{'__name__':'up'}	Map(String, String)
+
+timeSeriesRemoveTags:
+{'__name__':'up'}	Map(String, String)
+{'__name__':'up','env':'dev','job':'api'}
+
+timeSeriesRemoveAllTagsExcept:
+{'env':'dev'}	Map(String, String)
+{}
+
+timeSeriesCopyTag:
+{'__name__':'down','env':'dev'}	Map(String, String)
+{'__name__':'up','code':'404','env':'dev'}
+{'__name__':'up'}
+{'__name__':'up','code':'404','env':'dev'}
+
+timeSeriesCopyTags:
+{'__name__':'down','code':'404'}	Map(String, String)
+{'__name__':'up','env':'dev'}
+
+timeSeriesJoinTags:
+{'__name__':'up','a':'1','b':'2','joined':'1--2'}	Map(String, String)
+{'__name__':'up'}
+
+timeSeriesReplaceTag:
+{'__name__':'up','foo':'a','service':'a:c'}	Map(String, String)
+{'__name__':'up','service':'a:c'}
+
+timeSeriesExtractTag:
+dev	Nullable(String)
+\N
+up
+
+timeSeriesGroupToSamplingKey:
+15511321834549144507	UInt64
+1
+
+timeSeriesThrowDuplicateSeriesIf:
+0
+
+The tags are normalized:
+{'a':'1','b':'2'}
+{'a':'1','b':'2'}
+{}
+
+Other types of strings:
+{'__name__':'up'}	Map(String, String)
+{'__name__':'up'}	Map(String, String)
+
+Non-constant tags:
+{'instance':'0'}
+{'instance':'1'}
+{'instance':'2'}
+{'__name__':'up','instance':'0'}
+{'__name__':'up','instance':'1'}
+{'__name__':'up','instance':'2'}
+{'__name__':'up','instance':'none','job':'api'}
+{'__name__':'up','instance':'none','job':'api'}
+{'__name__':'up','instance':'none','job':'api'}
+yes
+\N
+yes
+
+The same results as with groups:
+100	100	100	100	100	100	100	100	100	100
+
+Tags from a table:
+1	{'job':'api'}	Map(String, String)	api
+2	{'job':'db'}	Map(String, String)	db
+3	{'job':'api'}	Map(String, String)	api
+{'job':'api'}	2
+{'job':'db'}	1
+
+With the tags themselves the functions are evaluated during analysis:
+1	1	1
+
+Wrong arguments:

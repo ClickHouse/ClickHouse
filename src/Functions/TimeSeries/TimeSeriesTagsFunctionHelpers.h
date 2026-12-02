@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
+#include <DataTypes/IDataType_fwd.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
 #include <base/types.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -45,6 +46,30 @@ void checkArgumentTypeForGroup(std::string_view function_name, const ColumnsWith
 /// Group is an integer (UInt64) which is used to identify a set of tags.
 VectorWithMemoryTracking<Group> extractGroupFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index, bool return_single_element_if_const_column = false);
 
+/// Kind of a function argument specifying a set of tags.
+enum class TagsArgumentKind
+{
+    /// A group: an integer (UInt64) identifying a set of tags stored in the query context.
+    Group,
+
+    /// A set of tags itself: Map(String, String) or Array(Tuple(String, String)).
+    Tags,
+};
+
+/// Finds the kind of a function argument specifying a set of tags by the type of the argument.
+/// The function doesn't check the type, use `checkArgumentTypeForGroupOrTags` for that.
+TagsArgumentKind getTagsArgumentKind(const ColumnsWithTypeAndName & arguments, size_t argument_index);
+
+/// Checks the type of a function argument containing either a group or a set of tags.
+void checkArgumentTypeForGroupOrTags(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
+
+/// Checks that two function arguments are either both groups or both sets of tags.
+void checkArgumentTypesForSameTagsArgumentKind(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t first_argument_index, size_t second_argument_index);
+
+/// Extracts sets of tags from a function argument of type Map(String, String) or Array(Tuple(String, String)).
+/// Each returned set of tags is sorted by tag name, and tags with empty values are removed.
+VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagsFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
+
 /// Checks the type of a function argument containing a constant tag name.
 void checkArgumentTypeForConstTagName(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
 void checkArgumentTypeForConstString(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
@@ -70,7 +95,21 @@ void checkArgumentTypeForID(std::string_view function_name, const ColumnsWithTyp
 /// Converts a vector of groups to a column.
 ColumnPtr makeColumnForGroup(const VectorWithMemoryTracking<Group> & groups);
 
+/// Returns the data type used to return a set of tags: Map(String, String).
+DataTypePtr getDataTypeForTagNamesAndValues();
+
 /// Converts a vector of tags to a column of type Map(String, String).
 ColumnPtr makeColumnForTagNamesAndValues(const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
+
+/// Applies a transformation to each set of tags extracted from a function argument,
+/// returns the transformed sets of tags as a column of type Map(String, String).
+template <typename Transform>
+ColumnPtr transformTagsFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index, Transform && transform)
+{
+    auto tags_vector = extractTagsFromArgument(function_name, arguments, argument_index);
+    for (auto & tags : tags_vector)
+        tags = transform(tags);
+    return makeColumnForTagNamesAndValues(tags_vector);
+}
 
 }
