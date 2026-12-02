@@ -624,7 +624,7 @@ void DatabaseOrdinary::loadTableFromMetadata(
 static bool isPushSourceEngine(const String & engine_name)
 {
     static const std::unordered_set<std::string_view> push_source_engines
-        = {"Kafka", "RabbitMQ", "NATS", "FileLog", "S3Queue", "AzureQueue"};
+        = {"Kafka", "RabbitMQ", "NATS", "Pulsar", "FileLog", "S3Queue", "AzureQueue"};
 
     return push_source_engines.contains(engine_name);
 }
@@ -1225,9 +1225,9 @@ void registerDatabaseOrdinary(DatabaseFactory & factory)
         .description = R"DOCS_MD(
 The `Ordinary` database engine is the legacy database engine. It stores each table's metadata in a separate file and has been superseded by [`Atomic`](/reference/engines/database-engines/atomic).
 
-:::warning
+<Warning>
 `Ordinary` is deprecated. Do not use it for new databases.
-:::
+</Warning>
 
 ## Creating a database {#creating-a-database}
 

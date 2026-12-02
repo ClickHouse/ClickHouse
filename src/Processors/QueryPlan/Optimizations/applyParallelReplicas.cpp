@@ -1,4 +1,6 @@
 #include <functional>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <memory>
 #include <optional>
 #include <Columns/ColumnConst.h>
@@ -20,8 +22,10 @@
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -41,11 +45,11 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/StorageFromMergeTreeProjection.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageMerge.h>
 #include <Common/logger_useful.h>
 
-#include <unordered_set>
 
 namespace DB
 {
@@ -71,7 +75,7 @@ struct ReadToDistribute
     StorageID storage_id;
 };
 
-static std::vector<ReadToDistribute> collectReadsToDistribute(QueryPlan::Node * node, bool consider_merges = false);
+static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(QueryPlan::Node * node, bool consider_merges = false);
 
 /// Side of a JOIN; `Left`/`Right` double as the join node's child indices.
 enum class JoinSide : size_t
@@ -90,6 +94,10 @@ static JoinSide coordinatedJoinSide(const QueryPlan::Node * node)
     /// eligible join is always a JoinStepLogical here.
     const auto * join = typeid_cast<const JoinStepLogical *>(node->step.get());
     if (!join)
+        return JoinSide::None;
+
+    /// A set-operation join removes duplicates only among the rows it sees, so neither side may be split.
+    if (join->getJoinOperator().set_operation != JoinSetOperation::None)
         return JoinSide::None;
 
     const JoinKind kind = join->getJoinOperator().kind;
@@ -122,6 +130,13 @@ bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read)
     if (mergetree_data.getStorageID().database_name == DatabaseCatalog::TEMPORARY_DATABASE)
         return false;
 
+    /// A read through `mergeTreeProjection` reads the parts of a projection, but it is serialized as a read of the
+    /// parent table, so a replica would read the parent's own parts instead: a wrong result, or `NOT_FOUND_COLUMN_IN_BLOCK`
+    /// for a column only the projection has. Query-based parallel replicas does not distribute such a read either.
+    /// A projection the optimizer picks for a read of the table keeps the table's storage, so it is not affected.
+    if (typeid_cast<const StorageFromMergeTreeProjection *>(&read.getStorageSnapshot()->storage))
+        return false;
+
     /// Top-K filtering puts an internal `__topKFilter` function into the read's PREWHERE and shares a runtime
     /// `TopKThresholdTracker` with the sorting step. The function is created on demand and is not registered
     /// in `FunctionFactory`, so a replica deserializing the fragment fails with `Unknown function
@@ -148,9 +163,36 @@ bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read)
     if (read.hasPinnedBlockNumbers())
         return false;
 
+    /// A read of a `UNIQUE KEY` table cannot be serialized, see `ReadFromMergeTree::serialize`. Query-based parallel
+    /// replicas does not distribute such a read either (`isStorageEligibleForParallelReplicas`).
+    if (read.getStorageMetadata()->hasUniqueKey())
+        return false;
+
     /// A non-replicated table can hold different data on each replica, so reading it remotely is opt-in.
     return mergetree_data.supportsReplication()
         || read.getContext()->getSettingsRef()[Setting::parallel_replicas_for_non_replicated_merge_tree];
+}
+
+static bool mergeTreeReadCanBeCoordinated(const ReadFromMergeTree & read)
+{
+    /// `createParallelReplicasPlan` checks the read's context, where the planner may have disabled parallel replicas.
+    /// Only a coordinated read has to pass it: a read which is only shipped, like the broadcast side of a join or the
+    /// read of an `IN` set, is executed whole by every replica.
+    if (!mergeTreeReadCanBeShipped(read) || !ClusterProxy::canUseParallelReplicasOnInitiator(read.getContext()))
+        return false;
+
+    /// The functions over time series tags share the tags collector of the query context: `timeSeriesStoreTags` stores
+    /// the tags of a series, and the others look them up by the series id or group. A plan fragment does not carry that
+    /// state, so a replica looking up tags stored on another server fails with `Unknown identifier`. Such a function takes
+    /// the collector when it is built, before the plan is optimized, so a query that has one is not distributed until
+    /// the tags travel with the data: https://github.com/ClickHouse/ClickHouse/issues/136090.
+    const auto & context = read.getContext();
+    if (context->hasQueryContext() && context->getQueryContext()->hasTimeSeriesTagsCollector())
+    {
+        LOG_DEBUG(getLogger("ApplyParallelReplicas"), "Keeping the read of {} local: the query uses time series tags", read.getStorageID().getNameForLogs());
+        return false;
+    }
+    return true;
 }
 
 /// The broadcast side of a shipped join is executed in full by every replica, so its MergeTree reads must
@@ -226,7 +268,9 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
 ///   different set, and an `IN` is supposed to compare against a single set - wrong rows, no exception.
 ///   `rand()` is the example: unlike `now()`, it is not constant-folded (folding needs a `ColumnConst`
 ///   result), so it reaches the replicas as a live function and each evaluates it itself.
-static bool dagReferencesUnshippableSubquerySet(const ActionsDAG & dag)
+/// `visited` holds the sets already checked: a set can be referenced from several places, and the sets nested in
+/// a set's plan are checked recursively.
+static bool dagReferencesUnshippableSubquerySet(const ActionsDAG & dag, UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> & visited)
 {
     for (const auto & node : dag.getNodes())
     {
@@ -237,7 +281,7 @@ static bool dagReferencesUnshippableSubquerySet(const ActionsDAG & dag)
             continue;
         const auto future_set = column_set->getData();
         const auto * from_subquery = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
-        if (!from_subquery)
+        if (!from_subquery || !visited.insert(from_subquery).second)
             continue;
 
         const auto * subquery_plan = from_subquery->getQueryPlan();
@@ -254,6 +298,15 @@ static bool dagReferencesUnshippableSubquerySet(const ActionsDAG & dag)
             return true;
         }
 
+        /// Every replica runs this plan to build the set, so its reads must pass the rules of the fragment's own reads.
+        if (subtreeHasUnshippableRead(subquery_plan->getRootNode()))
+        {
+            LOG_DEBUG(
+                getLogger("ApplyParallelReplicas"),
+                "Keeping the plan fragment local: an IN-subquery set reads a table that cannot be read on a replica");
+            return true;
+        }
+
         /// `dagContainsNonDeterministicFunction` asks for determinism *within* one query, which is the right
         /// question here: `now()` and friends are folded to their value on the initiator and the value is
         /// what gets serialized, so only a function which is recomputed per row - and therefore per replica -
@@ -266,6 +319,12 @@ static bool dagReferencesUnshippableSubquerySet(const ActionsDAG & dag)
                 "would build a different one");
             return true;
         }
+
+        /// The sets the plan of this set uses are shipped with it, so they have to pass the same checks.
+        if (checkQueryPlanActionDAGs(
+                subquery_plan->getRootNode(),
+                [&](const ActionsDAG & nested_dag) { return dagReferencesUnshippableSubquerySet(nested_dag, visited); }))
+            return true;
     }
     return false;
 }
@@ -311,6 +370,19 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
             if (predicate(*element_filter))
                 return true;
     }
+    else if (const auto * limit_range = typeid_cast<const LimitRangeStep *>(step))
+    {
+        /// The conditions of `LIMIT ... AFTER` and `LIMIT ... UNTIL` are serialized with the step.
+        if (predicate(limit_range->getConditions()))
+            return true;
+    }
+    else if (const auto * filling = typeid_cast<const FillingStep *>(step))
+    {
+        /// The `INTERPOLATE` expressions of `WITH FILL` are serialized with the step.
+        if (const auto & interpolate = filling->getInterpolateDescription())
+            if (predicate(interpolate->actions))
+                return true;
+    }
     else if (const auto * source_with_filter = dynamic_cast<const SourceStepWithFilter *>(step))
     {
         /// Both are serialized with the read (`ReadFromMergeTree::serialize` writes `row_level_filter` and
@@ -339,33 +411,31 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
 /// fragment local instead of shipping it.
 static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node)
 {
-    return checkQueryPlanActionDAGs(node, dagReferencesUnshippableSubquerySet);
+    UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> visited;
+    return checkQueryPlanActionDAGs(node, [&](const ActionsDAG & dag) { return dagReferencesUnshippableSubquerySet(dag, visited); });
 }
 
 class ApplyParallelReplicasVisitor : public QueryPlanVisitor<ApplyParallelReplicasVisitor>
 {
     QueryPlan::Nodes & nodes;
     const QueryPlanOptimizationSettings & optimization_settings;
+    const Optimization::ExtraSettings & extra_settings;
 
 public:
     ApplyParallelReplicasVisitor(
-        QueryPlan::Node * root_, QueryPlan::Nodes & nodes_, const QueryPlanOptimizationSettings & optimization_settings_)
+        QueryPlan::Node * root_,
+        QueryPlan::Nodes & nodes_,
+        const QueryPlanOptimizationSettings & optimization_settings_,
+        const Optimization::ExtraSettings & extra_settings_)
         : QueryPlanVisitor<ApplyParallelReplicasVisitor>(root_)
         , nodes(nodes_)
         , optimization_settings(optimization_settings_)
+        , extra_settings(extra_settings_)
     {
     }
 
     bool visitTopDownImpl(QueryPlan::Node *, QueryPlan::Node *)
     {
-        // if (!parent_node)
-        //     return true;
-        //
-        // // there is no need to visit nodes below split step
-        // auto * split_step = typeid_cast<ParallelReplicasSplitStep *>(parent_node->step.get());
-        // if (split_step)
-        //     return false;
-        //
         return true;
     }
 
@@ -553,11 +623,20 @@ public:
             partial_aggregation_node.step = aggregating_step->clone();
             auto * partial_aggregation_step = typeid_cast<AggregatingStep *>(partial_aggregation_node.step.get());
             partial_aggregation_step->setFinal(false);
+            /// The remote replicas get the step without the kept-keys cutoff (see `AggregatingStep::serializeSettings`), but
+            /// the local replica runs this copy as is: with the cutoff it would drop its rows of the keys it did not keep,
+            /// which the merge could still return.
+            partial_aggregation_step->disableKeptKeysCutoff();
             /// Keep the bucket order when the original step already promised it to its consumer.
             partial_aggregation_step->setProduceResultsInBucketOrder(
                 should_produce_results_in_order_of_bucket_number || memory_efficient_aggregation);
             partial_aggregation_node.step->setStepDescription("partial");
             partial_aggregation_node.children = {original_split_node->children.front()};
+
+            /// The heap the aggregation would get under `ORDER BY ... LIMIT`, before the fragment is serialized, so that the
+            /// replicas run it too.
+            if (auto * limit_node = stack.size() >= 3 ? limitAbove(stack.size() - 3) : nullptr)
+                applyOrderedGroupByTopKToSplit(limit_node, parent_node, *partial_aggregation_step, nodes, extra_settings);
 
             /// Add gather
             auto & new_split_node = nodes.emplace_back();
@@ -590,11 +669,6 @@ public:
         {
             const auto sort_description = sorting_step->getSortDescription();
             const UInt64 limit = sorting_step->getLimit();
-            /// With `exact_rows_before_limit` the bound must not be shipped: a `LimitStep` in the fragment
-            /// would truncate a replica's stream before `rows_before_limit_at_least` is counted.
-            /// FIXME(#114723): the count is still inexact (as in classic parallel replicas) because the cloned
-            /// sort keeps its limit on the local half; rebuilding it unbounded fixes the count but hangs the
-            /// merge, which reaches its own limit and then never completes its `always_read_till_end` drain.
             const bool read_till_end = mustReadTillEnd();
 
             /// Per-replica sort. Still a full sort here: read-in-order runs later, separately on each side.
@@ -605,13 +679,15 @@ public:
 
             QueryPlan::Node * fragment_root = &partial_sorting_node;
 
-            /// `SortingStep::serialize` drops the limit and `deserialize` rebuilds an unbounded sort, so a
-            /// top-N has to be restated as a step to survive the wire. The offset is deliberately not shipped:
-            /// it applies once, globally, above the merge.
-            if (const UInt64 local_limit = read_till_end ? 0 : limit)
+            /// The top-N is restated as a step: the sort's own limit is not applied to an in-order read with one stream.
+            /// The offset is deliberately not shipped: it applies once, globally, above the merge. As a shard limit, it
+            /// lets `rows_before_limit_at_least` count the rows of the local replica, all of them with `exact_rows_before_limit`.
+            if (limit)
             {
                 auto & limit_node = nodes.emplace_back();
-                limit_node.step = std::make_unique<LimitStep>(partial_sorting_node.step->getOutputHeader(), local_limit, 0);
+                auto limit_step = std::make_unique<LimitStep>(partial_sorting_node.step->getOutputHeader(), limit, 0, read_till_end);
+                limit_step->markAsShardLimit();
+                limit_node.step = std::move(limit_step);
                 limit_node.step->setStepDescription("local top-N");
                 limit_node.children = {&partial_sorting_node};
                 fragment_root = &limit_node;
@@ -656,6 +732,16 @@ public:
     }
 
 private:
+    /// The `Limit` of `GROUP BY ... ORDER BY ... LIMIT`: the node of the frame `index`, or of one of the two frames above it,
+    /// with the sort and the expression in between.
+    [[nodiscard]] QueryPlan::Node * limitAbove(size_t index) const
+    {
+        for (size_t i = 0; i < 3 && i <= index; ++i)
+            if (auto * node = stack[index - i].node; typeid_cast<const LimitStep *>(node->step.get()))
+                return node;
+        return nullptr;
+    }
+
     /// True if any ancestor LIMIT must read till the end (`exact_rows_before_limit`).
     [[nodiscard]] bool mustReadTillEnd() const
     {
@@ -699,14 +785,6 @@ public:
 
     bool visitTopDownImpl(QueryPlan::Node *, QueryPlan::Node *)
     {
-        // if (!parent_node)
-        //     return true;
-        //
-        // // there is no need to visit nodes below split step
-        // auto * split_step = typeid_cast<ParallelReplicasSplitStep *>(parent_node->step.get());
-        // if (split_step)
-        //     return false;
-
         return true;
     }
 
@@ -775,14 +853,14 @@ private:
 /// reads are left local): the parallel-replicas coordinator drives every read of a shipped fragment and
 /// cannot distinguish duplicate announcements for one table, so such a union must not become a single
 /// distributed fragment (mirrors StorageView::getUnderlyingMergeTreeStorageForParallelReplicas).
-static std::vector<ReadToDistribute> collectReadsToDistribute(QueryPlan::Node * node, bool consider_merges)
+static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(QueryPlan::Node * node, bool consider_merges)
 {
     if (!node)
         return {};
 
     if (auto * read = typeid_cast<ReadFromMergeTree *>(node->step.get()))
     {
-        if (!mergeTreeReadCanBeShipped(*read))
+        if (!mergeTreeReadCanBeCoordinated(*read))
             return {};
         return {{node, read->getMergeTreeData().getStorageID()}};
     }
@@ -798,9 +876,13 @@ static std::vector<ReadToDistribute> collectReadsToDistribute(QueryPlan::Node * 
             if (!merge->getContext()->getSettingsRef()[Setting::parallel_replicas_allow_merge_tables])
                 return {};
 
+            /// The reads of the underlying tables do not exist yet, so ask the context of the `Merge` read itself.
+            if (!ClusterProxy::canUseParallelReplicasOnInitiator(merge->getContext()))
+                return {};
+
             const auto & storage_ids = merge->getExpandableReads(mergeTreeReadCanBeShipped);
 
-            std::vector<ReadToDistribute> reads;
+            VectorWithMemoryTracking<ReadToDistribute> reads;
             reads.reserve(storage_ids.size());
             for (const auto & storage_id : storage_ids)
                 reads.push_back({node, storage_id});
@@ -810,14 +892,14 @@ static std::vector<ReadToDistribute> collectReadsToDistribute(QueryPlan::Node * 
 
     if (typeid_cast<UnionStep *>(node->step.get()))
     {
-        std::vector<ReadToDistribute> reads;
+        VectorWithMemoryTracking<ReadToDistribute> reads;
         for (auto * child : node->children)
         {
             auto child_reads = collectReadsToDistribute(child, consider_merges);
             reads.insert(reads.end(), child_reads.begin(), child_reads.end());
         }
 
-        std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> seen;
+        UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> seen;
         for (const auto & read : reads)
             if (!seen.insert(read.storage_id).second)
                 return {};
@@ -876,7 +958,7 @@ static void expandMergeReadsForParallelReplicas(QueryPlan & query_plan)
         return;
 
     /// Collect first: the expansion replaces the step of a visited node.
-    std::vector<QueryPlan::Node *> merge_nodes;
+    VectorWithMemoryTracking<QueryPlan::Node *> merge_nodes;
     Stack stack;
     traverseQueryPlan(
         stack,
@@ -925,7 +1007,7 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
     /// of its own to distribute but is shipped inside the fragment and read in full by every replica.
     expandMergeReadsForParallelReplicas(query_plan);
 
-    std::unordered_set<const QueryPlan::Node *> eligible;
+    UnorderedSetWithMemoryTracking<const QueryPlan::Node *> eligible;
     for (const auto & read : collectReadsToDistribute(root))
         eligible.insert(read.node);
     if (eligible.empty())
@@ -949,7 +1031,7 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
 
     /// Collect (parent, child index) of every eligible read first, then wrap — avoids mutating the tree
     /// while traversing it.
-    std::vector<std::pair<QueryPlan::Node *, size_t>> to_wrap;
+    VectorWithMemoryTracking<std::pair<QueryPlan::Node *, size_t>> to_wrap;
     Stack stack;
     traverseQueryPlan(
         stack,
@@ -965,16 +1047,21 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
         parent->children[i] = make_split_above(parent->children[i]);
 }
 
-void applyParallelReplicas(QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings &);
+void applyParallelReplicas(
+    QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings &, const Optimization::ExtraSettings &);
 
-void applyParallelReplicas(QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings)
+void applyParallelReplicas(
+    QueryPlan & query_plan,
+    QueryPlan::Nodes & nodes,
+    const QueryPlanOptimizationSettings & settings,
+    const Optimization::ExtraSettings & extra_settings)
 {
     if (!settings.enable_parallel_replicas)
         return;
 
     insertParallelReplicasSplit(query_plan, nodes);
 
-    ApplyParallelReplicasVisitor(query_plan.getRootNode(), nodes, settings).visit();
+    ApplyParallelReplicasVisitor(query_plan.getRootNode(), nodes, settings, extra_settings).visit();
 
     ConvertToDistributedVisitor(query_plan).visit();
 }
