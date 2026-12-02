@@ -19,9 +19,12 @@ public:
 
     bool counting() const { return stage.load(std::memory_order_relaxed) == Stage::Counting; }
 
+    uint64_t nextStreamNumber() { return next_stream.fetch_add(1, std::memory_order_relaxed); }
+
     void complete(FingerprintProbeHistory & stream, const FingerprintProbeCounts & block, uint64_t interval)
     {
         stream.pending.add(block);
+        stream.completed_rows += block.rows;
         if (++stream.blocks < interval)
             return;
 
@@ -32,7 +35,8 @@ public:
             if (total.rows >= volume)
                 stage.store(Stage::Ready, std::memory_order_release);
         }
-        stream = {};
+        stream.pending = {};
+        stream.blocks = 0;
     }
 
     /// The release of Ready freezes the totals. One reader samples and constructs the index,
@@ -83,6 +87,7 @@ private:
         Failed
     };
     std::atomic<Stage> stage{Stage::Idle};
+    std::atomic<uint64_t> next_stream{0};
     std::mutex mutex;
     FingerprintProbeCounts total;
     std::exception_ptr error;

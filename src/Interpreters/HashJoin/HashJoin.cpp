@@ -15,19 +15,20 @@
 #include <base/unaligned.h>
 
 #include <Columns/ColumnConst.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/MemoryTrackerUtils.h>
-#include <Common/ThreadPool.h>
-#include <Common/ThreadGroupSwitcher.h>
-#include <Common/ThreadStatus.h>
 #include <Common/StackTrace.h>
+#include <Common/ThreadGroupSwitcher.h>
+#include <Common/ThreadPool.h>
+#include <Common/ThreadStatus.h>
 #include <Common/logger_useful.h>
 
 
@@ -1549,7 +1550,7 @@ public:
         : join(join_)
         , history(history_)
     {
-        current_result = join.runJoinDispatch(std::move(block), left_block_state, history ? &observation : nullptr);
+        current_result = join.runJoinDispatch(std::move(block), left_block_state, history, observation);
     }
 
     JoinResultBlock next() override
@@ -1561,7 +1562,7 @@ public:
             addMatchedRightRows(matched_right_rows, current_result->getMatchedRightRows());
 
             if (result.next_block)
-                current_result = join.runJoinDispatch(std::move(*result.next_block), left_block_state, nullptr);
+                current_result = join.runJoinDispatch(std::move(*result.next_block), left_block_state, nullptr, observation);
             else
             {
                 current_result.reset();
@@ -1973,21 +1974,46 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
 #endif
 }
 
-FingerprintProbeCounts HashJoin::observeFingerprintProbe(const ScatteredBlock & block) const
+FingerprintProbeCounts HashJoin::observeFingerprintProbe(const ScatteredBlock & block, const FingerprintProbeHistory & stream) const
 {
+    /// Spread one admission sample across the minimum probe volume. Carry the position across blocks
+    /// so splitting a stream into tiny blocks does not increase the sampling rate.
+    constexpr size_t min_stride = LateFingerprintAdmission::volume / AutoFingerprintPolicy::initial_sample_rows;
+    static_assert(std::has_single_bit(min_stride));
+    constexpr size_t limit = AutoFingerprintPolicy::monitor_sample_rows;
+    const size_t rows = block.rows();
+    const size_t stride = std::max(min_stride, std::bit_ceil(1 + (rows - 1) / limit));
+    size_t group = stream.completed_rows / stride;
+    size_t offset = stream.completed_rows % stride;
+    /// A block can cover partial groups at both ends. At most limit + 1 groups intersect it.
+    std::array<size_t, limit + 1> positions; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - filled below
+    size_t sampled = 0;
+    for (size_t first = 0; first < rows; ++group)
+    {
+        const size_t length = std::min(rows - first, stride - offset);
+        const size_t position = intHash64(group ^ stream.sample_seed) & (stride - 1);
+        if (position >= offset && position - offset < length)
+            positions[sampled++] = first + (position - offset);
+        first += length;
+        offset = 0;
+    }
+
+    if (!sampled)
+        return {rows, 0, 0};
     auto keys = fingerprintProbeKeys(block, *table_join, keyType());
     if (!keys)
-        return {};
+        return {rows, 0, 0};
 
-    /// Measure key presence before output fanout and weight the sample by the number of input rows.
-    constexpr size_t rows = AutoFingerprintPolicy::monitor_sample_rows;
-    std::array<UInt64, rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - the visitor fills each eligible position
+    std::array<UInt64, limit + 1> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - filled below
     size_t eligible = 0;
-    const size_t sampled = visitFingerprintSample(block, *keys, buffer.size(), [&](UInt64 key) { buffer[eligible++] = key; });
+    for (size_t position : std::span(positions).first(sampled))
+        if (auto value_row = keys->eligibleValueRow(block.getSelector()[position]))
+            buffer[eligible++] = keys->key(*value_row);
     const size_t hits = data->tables.front()->countFingerprintSampleHits(std::span(buffer).first(eligible));
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSampleRows, eligible);
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSampleHits, hits);
-    return {block.rows(), sampledProbeBudget(block.rows(), eligible, sampled), sampledProbeBudget(block.rows(), hits, sampled)};
+    /// Each sampled position represents a group of source rows, even when the group crosses an input block boundary.
+    return {rows, eligible * stride, hits * stride};
 }
 
 bool HashJoin::evaluateLateFingerprints(const ScatteredBlock & block, const FingerprintProbeCounts & history)
@@ -2189,8 +2215,11 @@ bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
     return false;
 }
 
-JoinResultPtr
-HashJoin::runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlockState & left_block_state, FingerprintProbeCounts * observation)
+JoinResultPtr HashJoin::runJoinDispatch(
+    ScatteredBlock block,
+    JoinProbe::LeftBlockState & left_block_state,
+    FingerprintProbeHistory * stream,
+    FingerprintProbeCounts & observation)
 {
     auto dispatch = [&]() -> JoinResultPtr
     {
@@ -2235,7 +2264,7 @@ HashJoin::runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlockState & left
             try
             {
                 if (fingerprint_mode == 4)
-                    selectAutoFingerprints(block, observation != nullptr);
+                    selectAutoFingerprints(block, stream != nullptr);
                 else if (!from_storage_join && data.use_count() == 1)
                 {
                     /// Forced modes use the same final physical map and memory limits as automatic mode.
@@ -2278,11 +2307,15 @@ HashJoin::runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlockState & left
             std::rethrow_exception(fingerprint_exception);
         if (fingerprint_mode == 4)
         {
-            const bool may_sample = observation && block.rows() >= AutoFingerprintPolicy::initial_sample_rows;
+            const bool may_sample = stream && block.rows() >= AutoFingerprintPolicy::initial_sample_rows;
             const bool admitted
                 = late_admission.consider(may_sample, [&](const auto & history) { return evaluateLateFingerprints(block, history); });
-            if (observation && late_admission.counting())
-                *observation = observeFingerprintProbe(block);
+            if (stream && late_admission.counting())
+            {
+                if (!stream->completed_rows)
+                    stream->sample_seed = intHash64(late_admission.nextStreamNumber() + 1);
+                observation = observeFingerprintProbe(block, *stream);
+            }
             left_block_state.use_ordinary_fingerprint_lookup = !initialized_here && !admitted && monitorAutoFingerprints(block);
         }
     }

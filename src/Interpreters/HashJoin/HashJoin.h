@@ -842,7 +842,7 @@ private:
     std::optional<UInt64> estimated_probe_rows;
     LateFingerprintAdmission late_admission;
     bool late_cells_fit_in_l2 = false;
-    FingerprintProbeCounts observeFingerprintProbe(const ScatteredBlock & block) const;
+    FingerprintProbeCounts observeFingerprintProbe(const ScatteredBlock & block, const FingerprintProbeHistory & stream) const;
     bool evaluateLateFingerprints(const ScatteredBlock & block, const FingerprintProbeCounts & history);
     std::once_flag fingerprint_once;
     std::mutex fingerprint_empty_probe_mutex;
@@ -939,7 +939,11 @@ private:
     void initRightBlockStructure(Block & saved_block_sample);
 
     class ContinuationResult;
-    JoinResultPtr runJoinDispatch(ScatteredBlock block, JoinProbe::LeftBlockState & left_block_state, FingerprintProbeCounts * observation);
+    JoinResultPtr runJoinDispatch(
+        ScatteredBlock block,
+        JoinProbe::LeftBlockState & left_block_state,
+        FingerprintProbeHistory * stream,
+        FingerprintProbeCounts & observation);
 
     bool preferUseMapsAll() const;
 

@@ -25,6 +25,8 @@ struct FingerprintProbeHistory
 {
     FingerprintProbeCounts pending;
     uint64_t blocks = 0;
+    uint64_t completed_rows = 0;
+    uint64_t sample_seed = 0;
 };
 
 }

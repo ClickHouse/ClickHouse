@@ -1,0 +1,30 @@
+<test>
+    <settings>
+        <join_algorithm>hash</join_algorithm>
+        <hash_join_layout>serial</hash_join_layout>
+        <max_threads>1</max_threads>
+        <max_block_size>65536</max_block_size>
+        <preferred_block_size_bytes>0</preferred_block_size_bytes>
+        <min_joined_block_size_rows>0</min_joined_block_size_rows>
+        <min_joined_block_size_bytes>0</min_joined_block_size_bytes>
+        <query_plan_join_swap_table>0</query_plan_join_swap_table>
+        <query_plan_optimize_join_order_limit>0</query_plan_optimize_join_order_limit>
+        <query_plan_convert_join_to_in>0</query_plan_convert_join_to_in>
+        <query_plan_join_shard_by_pk_ranges>0</query_plan_join_shard_by_pk_ranges>
+        <query_plan_read_in_order_through_join>0</query_plan_read_in_order_through_join>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+        <enable_join_fixed_hash_table_conversion>0</enable_join_fixed_hash_table_conversion>
+        <max_bytes_before_external_join>0</max_bytes_before_external_join>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+        <use_query_cache>0</use_query_cache>
+    </settings>
+    <create_query>CREATE TABLE fp_block_build (k UInt64, v UInt64) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO fp_block_build SELECT intHash64(number), number FROM numbers(131072)</fill_query>
+    <drop_query>DROP TABLE IF EXISTS fp_block_build</drop_query>
+    <query>
+        SELECT count(), sum(b.v)
+        FROM (SELECT intHash64(131072 + number) AS k FROM numbers(1048576)) AS p
+        ALL INNER JOIN fp_block_build AS b USING (k)
+        SETTINGS max_block_size = 128
+    </query>
+</test>
