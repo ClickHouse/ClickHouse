@@ -96,6 +96,7 @@ namespace ErrorCodes
     extern const int TOO_MANY_MATERIALIZED_VIEWS;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int HAVE_DEPENDENT_OBJECTS;
+    extern const int NAMED_COLLECTION_DOESNT_EXIST;
 }
 
 namespace ActionLocks
@@ -1272,7 +1273,17 @@ std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory(
     if (!target)
         return false;
     StorageIDSet visited;
-    return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited);
+    try
+    {
+        return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited);
+    }
+    catch (const Exception & e)
+    {
+        /// A table whose named collection is missing cannot be loaded until the collection is back.
+        if (e.code() != ErrorCodes::NAMED_COLLECTION_DOESNT_EXIST)
+            throw;
+        return std::nullopt;
+    }
 }
 
 void StorageMaterializedView::startup()

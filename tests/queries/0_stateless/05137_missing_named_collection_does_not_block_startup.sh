@@ -29,3 +29,20 @@ $CLICKHOUSE_LOCAL --path "$STORE" -q "SELECT * FROM t_x" 2>&1 \
     | grep -m1 '^Code: 669' | grep -o -m1 'NAMED_COLLECTION_DOESNT_EXIST'
 
 rm -rf "$STORE"
+
+# A refreshable view looks at its target when it starts up, so a view over such a table must not
+# fail the load either. Its refreshes wait for the collection instead.
+$CLICKHOUSE_LOCAL --path "$STORE" --multiline -q "
+CREATE NAMED COLLECTION nc_y AS url = 'http://127.0.0.1:1/none', format = 'TSV';
+CREATE TABLE t_y (n UInt32) ENGINE = URL(nc_y);
+CREATE MATERIALIZED VIEW mv_y REFRESH EVERY 10 YEAR APPEND TO t_y EMPTY AS SELECT toUInt32(1) AS n;
+SET check_named_collection_dependencies = 0;
+DROP NAMED COLLECTION nc_y;
+"
+
+$CLICKHOUSE_LOCAL --path "$STORE" --multiline -q "
+SELECT name, engine FROM system.tables WHERE database = currentDatabase() ORDER BY name;
+SELECT view, startsWith(exception, 'Refreshes wait until') FROM system.view_refreshes WHERE database = currentDatabase();
+"
+
+rm -rf "$STORE"

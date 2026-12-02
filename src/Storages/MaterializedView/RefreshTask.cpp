@@ -419,7 +419,8 @@ void RefreshTask::startup(std::optional<bool> target_keeps_data_only_in_memory)
             /// Neither load the state nor refresh without it: `doScheduling` retries the decision.
             scheduling.target_durability_pending = true;
             LOG_INFO(getLogger(), "Whether the target table keeps its data across a restart is not known yet, "
-                "because a cluster of a Distributed table is not known yet. Refreshes wait until it is.");
+                "because a cluster of a Distributed table is not known yet or a table's named collection is missing. "
+                "Refreshes wait until it is.");
         }
         else
         {
@@ -653,7 +654,8 @@ RefreshTask::Info RefreshTask::getInfo() const
     return Info {.view_id = set_handle.getID(), .state = state, .next_refresh_time = next_refresh_time, .znode = coordination.root_znode, .replica_name = coordination.replica_name, .refresh_running = coordination.root_znode.refresh_running, .progress = execution.progress.getValues(),
         .unexpected_error = scheduling.unexpected_error || !scheduling.target_durability_pending
             ? scheduling.unexpected_error
-            : std::make_optional<String>("Refreshes wait until a cluster of a Distributed table that the view writes to is known.")};
+            : std::make_optional<String>("Refreshes wait until the cluster of a Distributed table, or the named collection of a table, "
+                "that the view writes to is available.")};
 }
 
 void RefreshTask::start()
