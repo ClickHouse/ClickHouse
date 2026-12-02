@@ -3,4 +3,4 @@
 .section .clickhouse.hash,"",%progbits
 .fill 32, 1, 0x30
 
-#include "aarch64_branch_protection_note.h"
+#include "aarch64_branch_protection_note.inc"

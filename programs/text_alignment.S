@@ -3,4 +3,4 @@
    without input sections is not executable, so it would belong to the read-only segment and pad the file. */
 .section .text_alignment,"ax",%progbits
 
-#include "aarch64_branch_protection_note.h"
+#include "aarch64_branch_protection_note.inc"
