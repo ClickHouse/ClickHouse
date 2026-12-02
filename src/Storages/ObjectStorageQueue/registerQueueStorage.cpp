@@ -680,10 +680,12 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 ## Virtual columns {#virtual-columns}
 
-- `_path` — Path to the file.
-- `_file` — Name of the file.
-- `_size` — Size of the file.
-- `_time` — Time of the file creation.
+- `_path` (`LowCardinality(String)`) — Path to the file.
+- `_file` (`LowCardinality(String)`) — Name of the file.
+- `_size` (`Nullable(UInt64)`) — Size of the file.
+- `_time` (`Nullable(DateTime)`) — Last modification time of the file.
+- `_etag` (`LowCardinality(String)`) — ETag of the file, if available from object storage.
+- `_tags` (`Map(String, String)`) — Tags of the file. Tags are fetched from object storage only when this column is selected.
 
 For more information about virtual columns see [here](/reference/engines/table-engines/index#table_engines-virtual_columns).
 

@@ -54,7 +54,7 @@ public:
     void describeDistributedPipeline(FormatSettings & settings, bool distributed) override;
 
     void enableMemoryBoundMerging();
-    void enforceAggregationInOrder(const SortDescription & sort_description);
+    void enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting);
 
     bool hasSerializedPlan() const;
 
@@ -140,7 +140,7 @@ public:
     void describeDistributedPipeline(FormatSettings & settings, bool distributed) override;
 
     void enableMemoryBoundMerging();
-    void enforceAggregationInOrder(const SortDescription & sort_description);
+    void enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting);
     /// See `distributed_group_by_top_k`.
     void enableGroupByTopK(size_t top_k_limit);
 
