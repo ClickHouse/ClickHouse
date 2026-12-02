@@ -61,9 +61,12 @@ UPDATE t_modify_key_lwu SET d = d + 1000 WHERE a = 3;
 SELECT a, b, c, d FROM t_modify_key_lwu ORDER BY a;
 
 SELECT '-- MODIFY PRIMARY KEY that repeats the primary key of the table does not start a new version of the keys';
-CREATE TABLE t_modify_key_noop_1 (p UInt8, a UInt64, b UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY (a, b);
-CREATE TABLE t_modify_key_noop_2 (p UInt8, a UInt64, b UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY (a, b);
-CREATE TABLE t_modify_key_noop_3 (p UInt8, a UInt64, b UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY (a, b);
+CREATE TABLE t_modify_key_noop_1 (p UInt8, a UInt64, b UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY (a, b)
+SETTINGS merge_parts_with_previous_sorting_key = 0;
+CREATE TABLE t_modify_key_noop_2 (p UInt8, a UInt64, b UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY (a, b)
+SETTINGS merge_parts_with_previous_sorting_key = 0;
+CREATE TABLE t_modify_key_noop_3 (p UInt8, a UInt64, b UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY (a, b)
+SETTINGS merge_parts_with_previous_sorting_key = 0;
 INSERT INTO t_modify_key_noop_1 VALUES (1, 10, 100);
 INSERT INTO t_modify_key_noop_2 VALUES (2, 20, 200);
 INSERT INTO t_modify_key_noop_3 VALUES (3, 30, 300);
