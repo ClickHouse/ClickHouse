@@ -3,6 +3,7 @@
 #include "config.h"
 
 #include <atomic>
+#include <cstdint>
 #include <exception>
 #include <mutex>
 
@@ -23,6 +24,13 @@
 
 namespace DB
 {
+
+/// Selects whether a misconfiguration is attributed to the tenant's setup or the worker's.
+enum class DistributedQueryRole : uint8_t
+{
+    Tenant,
+    StatelessWorker,
+};
 
 /// Node count Cascades should plan for, matching the executor's worker source:
 /// `distributed_plan_workers_num` for local/Cloud-discovery execution, else the static worker
@@ -232,8 +240,8 @@ struct DistributedQueryTaskDescription
 /// `on_failure` is called while the task's exception is handled and before the task frees its resources.
 void doExecuteTask(const DistributedQueryTaskDescription & task, ObjectStoragePtr object_storage,
     const String & object_storage_path, const String & distributed_query_id, ContextMutablePtr context,
-    bool execute_locally, std::function<bool()> is_cancelled = nullptr, ProgressCallback progress_callback = nullptr,
-    std::function<void()> on_failure = nullptr);
+    bool execute_locally, DistributedQueryRole role, std::function<bool()> is_cancelled = nullptr,
+    ProgressCallback progress_callback = nullptr, std::function<void()> on_failure = nullptr);
 
 /// Returns object storage and path for temporary files
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context);
@@ -262,7 +270,8 @@ ExchangeLookupPtr createExchangeLookup(
     TemporaryFileLookupPtr temporary_files_,
     ContextPtr context,
     bool execute_locally,
-    DistributedQueryCancellationPtr cancellation);
+    DistributedQueryCancellationPtr cancellation,
+    DistributedQueryRole role);
 
 class IProcessor;
 

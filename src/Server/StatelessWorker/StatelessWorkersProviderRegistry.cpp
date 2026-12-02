@@ -10,10 +10,9 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int NO_ELEMENTS_IN_CONFIG;
     extern const int LOGICAL_ERROR;
-    extern const int INVALID_CONFIG_PARAMETER;
-    extern const int SUPPORT_IS_DISABLED;
+    extern const int SW_TENANT_CLIENT_DISABLED;
+    extern const int SW_TENANT_MISCONFIGURED;
 }
 
 StatelessWorkersProviderRegistry::StatelessWorkersProviderRegistry()
@@ -48,7 +47,7 @@ String StatelessWorkersProviderRegistry::canonicalizeClusterName(
     const String default_cluster_name = config.getString("stateless_worker_client.default_cluster_name", "");
     /// A named default must not also exist under `clusters`, or that entry would be unreachable.
     if (!default_cluster_name.empty() && config.has("stateless_worker_client.clusters." + default_cluster_name))
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+        throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
             "Stateless worker `default_cluster_name` '{}' also names a cluster under `clusters`; cluster names must be unique",
             default_cluster_name);
     if (worker_cluster.empty() || (!default_cluster_name.empty() && worker_cluster == default_cluster_name))
@@ -60,12 +59,12 @@ String StatelessWorkersProviderRegistry::canonicalizeClusterName(
         {
             Poco::Util::AbstractConfiguration::Keys names;
             config.keys("stateless_worker_client.clusters", names);
-            throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG,
+            throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
                 "No default stateless worker cluster is configured; set `distributed_plan_worker_cluster` to one of: {}",
                 fmt::join(names, ", "));
         }
         if (sources.size() > 1)
-            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+            throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
                 "The default stateless worker cluster configures multiple worker sources ({}); set exactly one",
                 fmt::join(sources, ", "));
         return {};
@@ -74,15 +73,15 @@ String StatelessWorkersProviderRegistry::canonicalizeClusterName(
     /// A named cluster must exist under `clusters` and name a worker source of its own.
     const String prefix = "stateless_worker_client.clusters." + worker_cluster;
     if (!config.has(prefix))
-        throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG,
+        throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
             "Stateless worker cluster '{}' is not configured", worker_cluster);
     const Strings sources = getWorkerSources(config, prefix);
     if (sources.empty())
-        throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG,
+        throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
             "Stateless worker cluster '{}' configures no worker source",
             worker_cluster);
     if (sources.size() > 1)
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+        throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
             "Stateless worker cluster '{}' configures multiple worker sources ({}); set exactly one",
             worker_cluster, fmt::join(sources, ", "));
     return worker_cluster;
@@ -96,7 +95,7 @@ StatelessWorkersProviderPtr StatelessWorkersProviderRegistry::getProvider(const 
     /// One configuration for the whole lookup, so the selection, the signature and the build agree.
     const auto & config = global_context->getConfigRef();
     if (!config.getBool("stateless_worker_client.enabled", false))
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Stateless worker client is not enabled in configuration");
+        throw Exception(ErrorCodes::SW_TENANT_CLIENT_DISABLED, "Stateless worker client is not enabled in configuration");
     /// The default cluster is cached under one key whether it was selected by an empty value or by name.
     const String canonical = canonicalizeClusterName(config, cluster_name);
 
@@ -167,7 +166,7 @@ StatelessWorkersProviderPtr StatelessWorkersProviderRegistry::buildProvider(
     const String config_prefix = clusterConfigPrefix(cluster_name);
     const Strings sources = getWorkerSources(config, config_prefix);
     if (sources.size() != 1)
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+        throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
             "Stateless worker cluster '{}' must configure exactly one worker source, got {}", cluster_name, sources.size());
     LOG_DEBUG(log, "Building stateless worker provider for cluster '{}' from `{}`", cluster_name, sources.front());
     auto provider = StatelessWorkersProviderFactory::instance().get(sources.front()).create(config, config_prefix);

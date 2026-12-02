@@ -28,7 +28,8 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int SUPPORT_IS_DISABLED;
+    extern const int SW_TENANT_CLIENT_DISABLED;
+    extern const int SW_TENANT_MISCONFIGURED;
 }
 
 namespace
@@ -95,7 +96,15 @@ TEST(StaticStatelessWorkersProvider, NoWorkerSourceThrows)
     </stateless_worker_client>
 )");
     /// Resolution happens in the constructor, so a cluster with no worker source fails when built.
-    EXPECT_THROW(StaticStatelessWorkersProvider(getContext().context->getConfigRef(), "stateless_worker_client.clusters.empty"), Exception);
+    try
+    {
+        StaticStatelessWorkersProvider provider(getContext().context->getConfigRef(), "stateless_worker_client.clusters.empty");
+        FAIL() << "expected construction to reject a cluster with no worker source";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::SW_TENANT_MISCONFIGURED);
+    }
 }
 
 /// A config reload that reconfigures a cluster retires its provider from the live map, so new queries
@@ -217,7 +226,15 @@ TEST(StaticStatelessWorkersProvider, ClusterFormRejectsMultipleShards)
     </stateless_worker_client>
 )");
     /// The single-shard guard runs in the constructor, so a multi-shard cluster fails when built.
-    EXPECT_THROW(StaticStatelessWorkersProvider(getContext().context->getConfigRef(), "stateless_worker_client.clusters.multishard"), Exception);
+    try
+    {
+        StaticStatelessWorkersProvider provider(getContext().context->getConfigRef(), "stateless_worker_client.clusters.multishard");
+        FAIL() << "expected construction to reject a multi-shard cluster";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::SW_TENANT_MISCONFIGURED);
+    }
 }
 
 /// A static provider is an immutable snapshot of its config: after a reload changes the host, the
@@ -391,7 +408,15 @@ TEST(StatelessWorkersProviderRegistry, ReloadWithBrokenClusterRetiresWithoutThro
 )");
     EXPECT_NO_THROW(registry.reloadConfig(getContext().context->getConfigRef()));
     EXPECT_FALSE(registry.tryGetProvider("foo"));
-    EXPECT_THROW(registry.getProvider("foo"), Exception);
+    try
+    {
+        registry.getProvider("foo");
+        FAIL() << "expected the provider lookup to be refused for a cluster naming a missing remote_servers cluster";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::SW_TENANT_MISCONFIGURED);
+    }
 }
 
 /// The registry reports every provider it has built, by cluster, and builds none itself.
@@ -563,7 +588,7 @@ TEST(Context, RefusesProviderWhenClientIsNotConfigured)
     }
     catch (const Exception & e)
     {
-        EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
+        EXPECT_EQ(e.code(), ErrorCodes::SW_TENANT_CLIENT_DISABLED);
     }
 }
 

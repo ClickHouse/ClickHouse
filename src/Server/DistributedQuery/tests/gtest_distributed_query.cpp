@@ -594,9 +594,9 @@ namespace DB
 {
 namespace ErrorCodes
 {
-    extern const int NO_ELEMENTS_IN_CONFIG;
-    extern const int SUPPORT_IS_DISABLED;
-    extern const int INVALID_CONFIG_PARAMETER;
+    extern const int SW_TENANT_CLIENT_DISABLED;
+    extern const int SW_TENANT_MISCONFIGURED;
+    extern const int SW_SERVER_MISCONFIGURED;
 }
 }
 
@@ -667,8 +667,8 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
     EXPECT_EQ(plan_nodes("", 5), 1u);
     EXPECT_EQ(plan_nodes("stat", 5), 1u);
     EXPECT_EQ(plan_nodes("pair", 5), 2u);
-    expect_rejected("nope", DB::ErrorCodes::NO_ELEMENTS_IN_CONFIG);       /// unknown cluster
-    expect_rejected("sourceless", DB::ErrorCodes::NO_ELEMENTS_IN_CONFIG); /// configured but names no worker source
+    expect_rejected("nope", DB::ErrorCodes::SW_TENANT_MISCONFIGURED);       /// unknown cluster
+    expect_rejected("sourceless", DB::ErrorCodes::SW_TENANT_MISCONFIGURED); /// configured but names no worker source
 
     /// Planning resolves the cluster from the query-level context, not the ambient (subquery) one, so a
     /// copied context overriding `distributed_plan_worker_cluster` cannot plan a different topology
@@ -701,7 +701,7 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
         </clusters>
     </stateless_worker_client>
 )");
-    expect_rejected("", DB::ErrorCodes::NO_ELEMENTS_IN_CONFIG);
+    expect_rejected("", DB::ErrorCodes::SW_TENANT_MISCONFIGURED);
     EXPECT_EQ(plan_nodes("stat", 5), 1u);
 
     /// Client disabled: the default (empty) selection plans locally (0 nodes), but an explicitly named
@@ -715,7 +715,7 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
     </stateless_worker_client>
 )");
     EXPECT_EQ(plan_nodes("", 5), 0u);
-    expect_rejected("stat", DB::ErrorCodes::SUPPORT_IS_DISABLED);
+    expect_rejected("stat", DB::ErrorCodes::SW_TENANT_CLIENT_DISABLED);
 
     /// A `default_cluster_name` that also names a cluster under `clusters` is an ambiguous collision:
     /// reject it (otherwise the named cluster is unreachable and the query silently uses the default).
@@ -729,8 +729,8 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
         </clusters>
     </stateless_worker_client>
 )");
-    expect_rejected("blue", DB::ErrorCodes::INVALID_CONFIG_PARAMETER);
-    expect_rejected("", DB::ErrorCodes::INVALID_CONFIG_PARAMETER);
+    expect_rejected("blue", DB::ErrorCodes::SW_TENANT_MISCONFIGURED);
+    expect_rejected("", DB::ErrorCodes::SW_TENANT_MISCONFIGURED);
 
     /// A cluster must name exactly one worker source; multiple sources are an ambiguous config and are
     /// rejected rather than silently resolved by precedence.
@@ -744,8 +744,8 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
         </clusters>
     </stateless_worker_client>
 )");
-    expect_rejected("multi", DB::ErrorCodes::INVALID_CONFIG_PARAMETER);
-    expect_rejected("", DB::ErrorCodes::INVALID_CONFIG_PARAMETER);
+    expect_rejected("multi", DB::ErrorCodes::SW_TENANT_MISCONFIGURED);
+    expect_rejected("", DB::ErrorCodes::SW_TENANT_MISCONFIGURED);
 }
 
 /// A stream with no columns (case of `SELECT count()`) carries only row counts, so its chunks are
@@ -759,7 +759,7 @@ TEST_F(DistributedQueryTest, InMemoryExchangeStreamWithoutColumns)
     /// repeated run read the exchange the previous run already used.
     auto exchange_lookup = createExchangeLookup(
         toString(UUIDHelpers::generateV4()), ExchangeDescriptions{}, ExchangeStreamSources{}, /*temporary_files_=*/ nullptr, context,
-        /*execute_locally=*/true, /*cancellation=*/ nullptr);
+        /*execute_locally=*/true, /*cancellation=*/ nullptr, DistributedQueryRole::Tenant);
 
     auto header = std::make_shared<const Block>();
     const ExchangeStreamId stream_id("test_exchange", 0, 0);
@@ -791,6 +791,32 @@ TEST_F(DistributedQueryTest, InMemoryExchangeStreamWithoutColumns)
     }
 
     EXPECT_EQ(total_rows, 7u);
+}
+
+TEST_F(DistributedQueryTest, CreateExchangeLookupStreamingWithoutPortIsAttributedToRole)
+{
+    auto context = Context::createCopy(getContext().context);
+
+    ExchangeDescriptions exchanges;
+    exchanges["test_exchange"].kind = ExchangeDescription::Kind::Streaming;
+
+    auto expect_misconfigured = [&](DistributedQueryRole role, int expected_code)
+    {
+        try
+        {
+            createExchangeLookup(
+                toString(UUIDHelpers::generateV4()), exchanges, ExchangeStreamSources{}, /*temporary_files_=*/ nullptr, context,
+                /*execute_locally=*/false, /*cancellation=*/ nullptr, role);
+            FAIL() << "expected createExchangeLookup to reject a Streaming exchange with no configured port";
+        }
+        catch (const DB::Exception & e)
+        {
+            EXPECT_EQ(e.code(), expected_code);
+        }
+    };
+
+    expect_misconfigured(DistributedQueryRole::Tenant, DB::ErrorCodes::SW_TENANT_MISCONFIGURED);
+    expect_misconfigured(DistributedQueryRole::StatelessWorker, DB::ErrorCodes::SW_SERVER_MISCONFIGURED);
 }
 
 namespace DB::ErrorCodes

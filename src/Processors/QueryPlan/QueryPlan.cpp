@@ -1233,7 +1233,8 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
             temporary_files,
             context,
             execute_locally,
-            cancellation);
+            cancellation,
+            DistributedQueryRole::Tenant);
 
         /// The result must keep the order the main task sends it in (an `ORDER BY` result arrives
         /// sorted), so it stays on one stream: the source hands its packets to one deserializer behind

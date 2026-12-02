@@ -208,7 +208,7 @@ StatelessTaskExecutor::Result StatelessTaskExecutor::startTask(const String & un
                 /// A dispatched task is by definition not the initiator's in-process execution, so its
                 /// exchanges use the streaming/persisted transports rather than in-memory queues.
                 doExecuteTask(task_description, object_storage, object_storage_path, distributed_query_id, query_context,
-                    /*execute_locally=*/false, is_task_cancelled, update_progress, report_failure);
+                    /*execute_locally=*/false, DistributedQueryRole::StatelessWorker, is_task_cancelled, update_progress, report_failure);
             }
             catch (...)
             {

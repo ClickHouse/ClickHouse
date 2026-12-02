@@ -28,6 +28,7 @@
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <IO/WriteBufferFromString.h>
+#include <Poco/Util/AbstractConfiguration.h>
 #include <fmt/format.h>
 #include <algorithm>
 #include <exception>
@@ -45,6 +46,7 @@ namespace ErrorCodes
     extern const int INVALID_SETTING_VALUE;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int SW_TENANT_CLIENT_DISABLED;
 }
 
 namespace QueryPlanOptimizations
@@ -118,10 +120,18 @@ static OptimizerContext buildContext(const ContextPtr & query_context, const Que
         context.cluster_node_count = getCascadesPlanningNodeCount(query_context);
     /// Reject rather than silently plan for one node, which would skip every distributed alternative.
     if (context.cluster_node_count == 0)
+    {
+        /// Remote execution gets its node count from the stateless worker client, so a disabled client is the fault.
+        if (!optimization_settings.distributed_plan_execute_locally
+            && !query_context->getConfigRef().getBool("stateless_worker_client.enabled", false))
+            throw Exception(ErrorCodes::SW_TENANT_CLIENT_DISABLED, "Stateless worker client is not enabled in configuration");
+
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "make_distributed_plan with enable_cascades_optimizer cannot determine how many nodes will "
             "run the query. Configure a stateless worker cluster, or set `distributed_plan_workers_num` "
             "(also required for `distributed_plan_execute_locally` without a configured cluster).");
+    }
+
     /// The count sizes the read buckets and the exchange fan-out, so the read-bucket ceiling bounds it
     /// too: above it a plan would scatter to more destinations than a bucketed read may have.
     if (context.cluster_node_count > ReadFromMergeTree::max_distributed_read_buckets)

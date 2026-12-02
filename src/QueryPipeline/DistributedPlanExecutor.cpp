@@ -114,10 +114,17 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
     extern const int QUERY_WAS_CANCELLED;
-    extern const int INVALID_CONFIG_PARAMETER;
     extern const int CANNOT_SCHEDULE_TASK;
     extern const int SW_SERVER_NO_WORKERS_AVAILABLE;
+    extern const int SW_TENANT_CLIENT_DISABLED;
+    extern const int SW_TENANT_MISCONFIGURED;
+    extern const int SW_SERVER_MISCONFIGURED;
     extern const int EXCHANGE_PEER_DISCONNECTED;
+}
+
+static int misconfiguredErrorCode(DistributedQueryRole role)
+{
+    return role == DistributedQueryRole::Tenant ? ErrorCodes::SW_TENANT_MISCONFIGURED : ErrorCodes::SW_SERVER_MISCONFIGURED;
 }
 
 namespace FailPoints
@@ -195,8 +202,8 @@ private:
 class ExchangeViaTemporaryFiles : public IExchangeLookup
 {
 public:
-    explicit ExchangeViaTemporaryFiles(TemporaryFileLookupPtr temporary_files_)
-        : temporary_files(std::move(temporary_files_))
+    ExchangeViaTemporaryFiles(TemporaryFileLookupPtr temporary_files_, int misconfigured_error_code_)
+        : temporary_files(std::move(temporary_files_)), misconfigured_error_code(misconfigured_error_code_)
     {
     }
 
@@ -206,7 +213,7 @@ public:
     {
         if (!temporary_files)
             throw Exception(
-                ErrorCodes::SUPPORT_IS_DISABLED,
+                misconfigured_error_code,
                 "Object storage for Persisted exchanges is not configured, exchange stream id: {}",
                 exchange_stream_id.toString());
         auto file_name = exchange_stream_id.toString();
@@ -220,7 +227,7 @@ public:
     {
         if (!temporary_files)
             throw Exception(
-                ErrorCodes::SUPPORT_IS_DISABLED,
+                misconfigured_error_code,
                 "Object storage for Persisted exchanges is not configured, exchange stream id: {}",
                 exchange_stream_id.toString());
         if (output_is_serialized)
@@ -233,6 +240,7 @@ public:
 
 private:
     TemporaryFileLookupPtr temporary_files;
+    int misconfigured_error_code;
 };
 
 /// Simple implementation of streaming exchange for local execution.
@@ -729,7 +737,8 @@ ExchangeLookupPtr createExchangeLookup(
     TemporaryFileLookupPtr temporary_files_,
     ContextPtr context,
     bool execute_locally,
-    DistributedQueryCancellationPtr cancellation)
+    DistributedQueryCancellationPtr cancellation,
+    DistributedQueryRole role)
 {
     if (execute_locally)
     {
@@ -737,7 +746,7 @@ ExchangeLookupPtr createExchangeLookup(
         return std::make_shared<ExchangeViaChunks>(query_id);
     }
 
-    auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_);
+    auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_, misconfiguredErrorCode(role));
 
     bool has_streaming_exchange = false;
     for (const auto & [exchange_id, exchange] : exchanges_)
@@ -759,18 +768,18 @@ ExchangeLookupPtr createExchangeLookup(
 #if defined(OS_LINUX) || defined(OS_DARWIN)
     auto streaming_exchange_port = context->getConfigRef().getUInt("distributed_query.streaming_exchange_port", 0);
     if (streaming_exchange_port == 0)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        throw Exception(misconfiguredErrorCode(role),
             "Streaming exchange requires `distributed_query.streaming_exchange_port` to be configured; "
             "set the port, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
             "`distributed_plan_execute_locally` for in-process testing");
     if (streaming_exchange_port > 65535)
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+        throw Exception(misconfiguredErrorCode(role),
             "`distributed_query.streaming_exchange_port` must be in range 1..65535, got {}", streaming_exchange_port);
 
     /// The listener starts only when a listen host is also configured, so streaming peers are
     /// unreachable without one. Reject here instead of connecting to a listener that never started.
     if (getMultipleValuesFromConfig(context->getConfigRef(), "distributed_query", "streaming_exchange_listen_host").empty())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        throw Exception(misconfiguredErrorCode(role),
             "Streaming exchange requires `distributed_query.streaming_exchange_listen_host` to be configured; "
             "set it, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
             "`distributed_plan_execute_locally` for in-process testing");
@@ -923,7 +932,7 @@ static void addTaskSpanAttributes(
 
 void doExecuteTask(const DistributedQueryTaskDescription & task_description, ObjectStoragePtr object_storage,
     const String & object_storage_path, const String & distributed_query_id, ContextMutablePtr context,
-    bool execute_locally, std::function<bool()> is_cancelled, ProgressCallback progress_callback,
+    bool execute_locally, DistributedQueryRole role, std::function<bool()> is_cancelled, ProgressCallback progress_callback,
     std::function<void()> on_failure)
 {
     Stopwatch execute_task_watch;
@@ -975,7 +984,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
         temporary_files,
         context,
         execute_locally,
-        /*cancellation=*/ nullptr);
+        /*cancellation=*/ nullptr,
+        role);
 
     auto optimization_settings = QueryPlanOptimizationSettings(context);
 
@@ -1196,7 +1206,7 @@ static void executeTask(const UUID & unique_query_id, const DistributedQueryTask
 
     /// Only DistributedQueryPlanExecutorLocal reaches here, so the task always runs in-process.
     doExecuteTask(task, object_storage, object_storage_path, toString(unique_query_id), std::move(task_context),
-        /*execute_locally=*/true, [cancellation]() -> bool { return cancellation->isCancelled(); });
+        /*execute_locally=*/true, DistributedQueryRole::Tenant, [cancellation]() -> bool { return cancellation->isCancelled(); });
 }
 
 /// Runs tasks in local threads. Useful for testing and debugging.
@@ -1381,7 +1391,7 @@ static WorkerAddress resolveWorkerAddress(
     auto server_level_exchange_port = context->getConfigRef().getUInt("distributed_query.streaming_exchange_port", 0);
     /// Reject out-of-range values instead of silently narrowing them to a different or unset port.
     if (server_level_exchange_port > 65535)
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+        throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
             "`distributed_query.streaming_exchange_port` must be in range 0..65535, got {}", server_level_exchange_port);
     address.streaming_exchange_port = cluster_streaming_exchange_port != 0
         ? cluster_streaming_exchange_port
@@ -1395,7 +1405,7 @@ static WorkerAddress resolveWorkerAddress(
     if (dispatch_port == 0)
         dispatch_port = context->getInterserverIOAddress().second;
     if (dispatch_port == 0 || dispatch_port > 65535)
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+        throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
             "Resolved stateless worker port for host '{}' must be in range 1..65535, got {}", host, dispatch_port);
     address.stateless_worker_port = static_cast<UInt16>(dispatch_port);
 
@@ -1433,7 +1443,7 @@ size_t getCascadesPlanningNodeCount(ContextPtr context)
     if (!context->getConfigRef().getBool("stateless_worker_client.enabled", false))
     {
         if (!worker_cluster.empty())
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            throw Exception(ErrorCodes::SW_TENANT_CLIENT_DISABLED,
                 "Stateless worker client is not enabled; cannot use worker cluster '{}'", worker_cluster);
         return 0;
     }

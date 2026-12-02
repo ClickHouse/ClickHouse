@@ -1,0 +1,8 @@
+rule-based planner
+(SW_TENANT_CLIENT_DISABLED)
+Cascades
+(SW_TENANT_CLIENT_DISABLED)
+Cascades, named worker cluster
+(SW_TENANT_CLIENT_DISABLED)
+Cascades, local execution without a worker count does not need the client
+(SUPPORT_IS_DISABLED)

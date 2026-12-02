@@ -19,6 +19,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int SUPPORT_IS_DISABLED;
+    extern const int SW_TENANT_MISCONFIGURED;
 }
 
 std::vector<StatelessWorkerAddress> StaticStatelessWorkersProvider::resolveWorkerAddresses(
@@ -35,16 +36,16 @@ std::vector<StatelessWorkerAddress> StaticStatelessWorkersProvider::resolveWorke
     {
         auto cluster = global_context->tryGetCluster(cluster_name);
         if (!cluster)
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
                 "Stateless worker cluster '{}' not found in server configuration", cluster_name);
 
         const auto shard_addresses = cluster->getShardsAddresses();
         if (shard_addresses.empty())
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
                 "Stateless worker cluster '{}' has no shards", cluster_name);
         /// Only a single-shard worker cluster is supported.
         if (shard_addresses.size() > 1)
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
                 "Stateless worker cluster '{}' must have a single shard, got {}",
                 cluster_name, shard_addresses.size());
 
@@ -60,7 +61,7 @@ std::vector<StatelessWorkerAddress> StaticStatelessWorkersProvider::resolveWorke
     }
 
     if (addresses.empty())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        throw Exception(ErrorCodes::SW_TENANT_MISCONFIGURED,
             "No hosts specified for the static stateless worker client configuration");
 
     return addresses;
