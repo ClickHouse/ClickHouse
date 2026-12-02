@@ -350,6 +350,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/mutation-unfinished-inactive-replicas",
+      "title": "Error 341 UNFINISHED: mutation is not finished because some replicas are inactive",
+      "description": "Why a synchronous ALTER TABLE ... UPDATE or DELETE ends with error 341 UNFINISHED when a replica is not running, and how to wait only for the active replicas with mutations_sync = 3.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Settings",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "cloud-services/execute-system-queries-in-cloud",
       "title": "Execute SYSTEM statements on all nodes in ClickHouse Cloud",
       "description": "Learn how to use `ON CLUSTER` and `clusterAllReplicas` to execute SYSTEM statements and queries across all nodes in a ClickHouse Cloud service.",
@@ -504,6 +516,18 @@ export const kbIndex = {
       "tags": [
         "Settings",
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/stop-running-optimize-final",
+      "title": "How do I stop a running OPTIMIZE FINAL?",
+      "description": "How to abort the merge started by OPTIMIZE TABLE ... FINAL with SYSTEM STOP MERGES, why cancelling the query does not stop it, and what is different for replicated tables.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Server Admin"
       ]
     },
     {
@@ -694,6 +718,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/find-failed-merges-and-mutations",
+      "title": "How to find failed merges and mutations",
+      "description": "Background merges and mutations do not appear in system.query_log. Find their failures in system.part_log, system.text_log, system.mutations and system.replication_queue.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "System Tables",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "How to generate a HAR file for support",
       "description": "A HAR (HTTP Archive) file captures the network activity in your browser. It can help our support team diagnose slow page loads, failed requests, or other network issues.",
@@ -880,6 +916,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/too-many-mutations-error",
+      "title": "How to resolve the TOO_MANY_MUTATIONS error",
+      "description": "A table rejects new mutations with TOO_MANY_MUTATIONS when its queue of unfinished mutations is full. Find the mutation that blocks the queue, kill it, and undo its schema change.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "How to restore a replica after storage failure",
       "description": "This article explains how to recover data when using replicated tables in atomic databases in ClickHouse and disks/storage on one of the replicas is lost/corrupted.",
@@ -897,6 +945,18 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "troubleshooting/throttle-replica-recovery",
+      "title": "How to throttle replica recovery",
+      "description": "A recovering replica downloads all parts from other replicas without a bandwidth limit. Learn which settings limit the network speed and the number of parallel fetches.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Deployments and Scaling",
+        "Server Admin",
+        "Settings"
       ]
     },
     {
@@ -1191,6 +1251,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/s3-part-number-exceeded-during-merge",
+      "title": "Resolving \"Part number exceeded 10000 while writing to S3\" during merges or OPTIMIZE FINAL",
+      "description": "Why a merge or OPTIMIZE FINAL on an S3 disk fails with INVALID_CONFIG_PARAMETER \"Part number exceeded\", what the limit on the size of one file is, and how to get below it.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "title": "Resolving \"Table or Partition was not dropped: Size is greater than max_[table/partition]_size_to_drop\"",
+      "description": "Why ClickHouse refuses to drop or truncate a large MergeTree table or partition with error 359, and how to lift the limit for one query, for the server, or with a flag file.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Settings"
+      ]
+    },
+    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "Resolving SSL certificate verify error in ClickHouse",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1219,6 +1303,18 @@ export const kbIndex = {
       "category": "Troubleshooting & errors",
       "tags": [
         "Errors and Exceptions"
+      ]
+    },
+    {
+      "id": "troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "title": "Resolving TOO_MANY_PARTS (error 252) caused by too many partitions",
+      "description": "Tell apart the messages of error 252 TOO_MANY_PARTS, recognize the two that are caused by the partition key and not by slow merges, and fix the partition key.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Troubleshooting",
+        "Data Modelling"
       ]
     },
     {
@@ -1357,6 +1453,30 @@ export const kbIndex = {
       "category": "Data management",
       "tags": [
         "Core Data Concepts"
+      ]
+    },
+    {
+      "id": "troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "title": "Unexpected value in enum (UNKNOWN_ELEMENT_OF_ENUM) after changing Enum values with ALTER",
+      "description": "Why reading an Enum column fails with error 691 after an ALTER changed the number of an existing value, how to make the data readable again, and how to renumber safely.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions",
+        "Data Modelling"
+      ]
+    },
+    {
+      "id": "troubleshooting/unload-primary-key-of-unused-tables",
+      "title": "Unused tables keep their primary key in memory: how to find and unload them",
+      "description": "Find tables that nobody queries but that still hold their primary index in memory, release the memory with SYSTEM UNLOAD PRIMARY KEY, and keep it released.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Performance and Optimizations",
+        "System Tables"
       ]
     },
     {
@@ -1540,6 +1660,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
+      "title": "Why are rows missing after I delete them and insert them again?",
+      "description": "An INSERT that repeats an earlier block is skipped by insert deduplication, even if the rows were deleted in between. How to confirm it and how to insert the data again.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Data Ingestion",
+        "Settings"
+      ]
+    },
+    {
       "id": "data-management/dictionaries-consistent-state",
       "title": "Why can't I see my data in a dictionary in ClickHouse Cloud?",
       "description": "There is an issue where data in dictionaries may not be visible immediately after creation.",
@@ -1659,6 +1791,18 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/general-faqs/mapreduce",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "troubleshooting/patch-parts-not-applied-by-merges",
+      "title": "Why patch parts of lightweight updates stay for days although merges are running",
+      "description": "A patch part of a lightweight UPDATE is removed only after every data part of its partition has been rewritten. Learn how to find the parts that hold patches and how to apply them.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Troubleshooting",
+        "Managing Data",
+        "Performance and Optimizations"
+      ]
     }
   ]
 };
