@@ -10,7 +10,7 @@ labels	Map(LowCardinality(String), String)
 -- an EXEMPLARS clause enables the table and pins the setting
 store_exemplars = true
 2
--- the exemplars table requires version 12 and can't be disabled with a clause
+-- the exemplars table requires version 13 and can't be disabled with a clause
 INVALID_SETTING_VALUE
 INCORRECT_QUERY
 INCORRECT_QUERY
@@ -22,7 +22,7 @@ is reserved for the exemplars
 m	{'__name__':'m','a':'b'}	1	0
 -- a copy made ON CLUSTER gets the UUID of its exemplars table from the initiator
 1
--- a copy of a table of version 11 made ON CLUSTER gets no UUID of an exemplars table, as a server of an earlier version can't parse it
+-- a copy of a table of version 12 made ON CLUSTER gets no UUID of an exemplars table, as a server of an earlier version can't parse it
 1
 write ts 204
 write ts 204

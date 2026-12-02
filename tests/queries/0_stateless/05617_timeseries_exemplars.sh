@@ -17,8 +17,8 @@ DROP TABLE IF EXISTS ts_normalized;
 DROP TABLE IF EXISTS ts_ns;
 DROP TABLE IF EXISTS ts_policy;
 DROP TABLE IF EXISTS ts_copy;
-DROP TABLE IF EXISTS ts_v11;
-DROP TABLE IF EXISTS ts_v11_copy;
+DROP TABLE IF EXISTS ts_v12;
+DROP TABLE IF EXISTS ts_v12_copy;
 DROP TABLE IF EXISTS ts_inner_column;
 DROP TABLE IF EXISTS ts_tag_column;
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS store_exemplars = 1;
@@ -37,9 +37,9 @@ $CLIENT -q "CREATE TABLE ts_clause ENGINE = TimeSeries EXEMPLARS INNER ENGINE = 
 $CLIENT -q "SHOW CREATE TABLE ts_clause" | grep -o "store_exemplars = true" | head -1
 $CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner_id.exemplars.%'"
 
-echo "-- the exemplars table requires version 12 and can't be disabled with a clause"
-$CLIENT -q "CREATE TABLE ts_bad ENGINE = TimeSeries SETTINGS version = 11, store_exemplars = 1" 2>&1 | grep -o -m1 "INVALID_SETTING_VALUE"
-$CLIENT -q "CREATE TABLE ts_bad ENGINE = TimeSeries SETTINGS version = 11 EXEMPLARS INNER ENGINE = MergeTree ORDER BY (id, timestamp)" 2>&1 | grep -o -m1 "INCORRECT_QUERY"
+echo "-- the exemplars table requires version 13 and can't be disabled with a clause"
+$CLIENT -q "CREATE TABLE ts_bad ENGINE = TimeSeries SETTINGS version = 12, store_exemplars = 1" 2>&1 | grep -o -m1 "INVALID_SETTING_VALUE"
+$CLIENT -q "CREATE TABLE ts_bad ENGINE = TimeSeries SETTINGS version = 12 EXEMPLARS INNER ENGINE = MergeTree ORDER BY (id, timestamp)" 2>&1 | grep -o -m1 "INCORRECT_QUERY"
 $CLIENT -q "CREATE TABLE ts_bad ENGINE = TimeSeries SETTINGS store_exemplars = 0 EXEMPLARS INNER ENGINE = MergeTree ORDER BY (id, timestamp)" 2>&1 | grep -o -m1 "INCORRECT_QUERY"
 $CLIENT -q "ALTER TABLE ts MODIFY SETTING store_exemplars = 0" 2>&1 | grep -o -m1 "NOT_IMPLEMENTED"
 
@@ -61,12 +61,12 @@ $CLIENT -q "
         AND uuid IN (SELECT toUUIDOrZero(extract(query, 'EXEMPLARS INNER UUID \\'([^\\']+)\\''))
                      FROM system.distributed_ddl_queue WHERE query LIKE '%' || currentDatabase() || '%ts_copy%')"
 
-echo "-- a copy of a table of version 11 made ON CLUSTER gets no UUID of an exemplars table, as a server of an earlier version can't parse it"
-$CLIENT -q "CREATE TABLE ts_v11 ENGINE = TimeSeries SETTINGS version = 11"
-$CLIENT --distributed_ddl_output_mode=none -q "CREATE TABLE ts_v11_copy ON CLUSTER test_shard_localhost AS ts_v11 ENGINE = TimeSeries SETTINGS version = 11"
+echo "-- a copy of a table of version 12 made ON CLUSTER gets no UUID of an exemplars table, as a server of an earlier version can't parse it"
+$CLIENT -q "CREATE TABLE ts_v12 ENGINE = TimeSeries SETTINGS version = 12"
+$CLIENT --distributed_ddl_output_mode=none -q "CREATE TABLE ts_v12_copy ON CLUSTER test_shard_localhost AS ts_v12 ENGINE = TimeSeries SETTINGS version = 12"
 $CLIENT -q "
     SELECT count() FROM system.distributed_ddl_queue
-    WHERE query LIKE '%' || currentDatabase() || '%ts_v11_copy%' AND query NOT LIKE '%EXEMPLARS%'"
+    WHERE query LIKE '%' || currentDatabase() || '%ts_v12_copy%' AND query NOT LIKE '%EXEMPLARS%'"
 
 USER_PREFIX="user_05617_${CLICKHOUSE_DATABASE}"
 $CLIENT -n -q "
@@ -250,8 +250,8 @@ DROP TABLE ts_normalized;
 DROP TABLE ts_ns;
 DROP TABLE ts_policy;
 DROP TABLE ts_copy;
-DROP TABLE ts_v11;
-DROP TABLE ts_v11_copy;
+DROP TABLE ts_v12;
+DROP TABLE ts_v12_copy;
 DROP TABLE ts_inner_column;
 DROP TABLE ts_tag_column;
 DROP ROW POLICY policy_05617 ON ${CLICKHOUSE_DATABASE}.ts_policy;

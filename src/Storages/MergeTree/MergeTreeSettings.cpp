@@ -306,6 +306,8 @@ cache during merge.
 If enabled along with [exclude_deleted_rows_for_part_size_in_merge](#exclude_deleted_rows_for_part_size_in_merge),
 deleted rows count for existing data parts will be calculated during table
 starting up. Note that it may slow down start up table loading.
+These exact row counts also allow implicit projections to optimize ungrouped
+`count` queries on parts with lightweight deletes.
 
 Possible values:
 - `true`
@@ -352,20 +354,27 @@ switch to `with_types` (or `with_missing_columns`) to enable the corresponding f
         {"25.11", "basic", "with_types", "Change to the newer format allowing custom string serialization"}, \
         {"25.10", "basic", "basic", "New setting"}) \
     DECLARE(MergeTreeStringSerializationVersion, string_serialization_version, "with_size_stream", R"(
-Controls the serialization format for top-level `String` columns.
+Controls the serialization format for `String` columns.
 
 This setting is only effective when `serialization_info_version` is set to "with_types" or newer.
-When set to `with_size_stream`, top-level `String` columns are serialized with a separate
+When set to `with_size_stream`, `String` columns are serialized with a separate
 `.size` subcolumn storing string lengths, rather than inline. This allows real `.size`
 subcolumns and can improve compression efficiency.
 
-Nested `String` types (e.g., inside `Nullable`, `LowCardinality`, `Array`, or `Map`)
-are not affected, except when they appear in a `Tuple`.
+By default, this setting also applies to `String` types inside nested types, such as
+`Array`, `Map`, `Nullable`, `Variant`, and `JSON`. Set
+`propagate_types_serialization_versions_to_nested_types` to `false` to restrict it to
+top-level columns and `Tuple` elements.
+
+A separate `.size` stream can use more disk space than inline lengths when its compression
+codec is ineffective for the string-length distribution. This can be especially noticeable
+for `String` values in `Map` columns using a low-level `ZSTD` codec. Use `single_stream` if
+its lower storage use for your data outweighs the benefits of a `.size` subcolumn.
 
 Possible values:
 
 - `single_stream` — Use the standard serialization format with inline sizes.
-- `with_size_stream` — Use a separate size stream for top-level `String` columns.
+- `with_size_stream` — Use a separate size stream for `String` columns.
 )", 0, \
         {"25.11", "single_stream", "with_size_stream", "Change to the newer format with separate sizes"}, \
         {"25.10", "single_stream", "single_stream", "New setting"}) \
@@ -471,7 +480,10 @@ Possible values:
         {"25.12", "v2", "v3", "Enable v3 serialization version for Dynamic by default for better serialization/deserialization"}, \
         {"25.8", "v2", "v2", "Add a setting to control Dynamic serialization versions"}) \
     DECLARE(Bool, propagate_types_serialization_versions_to_nested_types, true, R"(
-If true, serialization versions like string_serialization_version will be propagated inside nested types like Array/Map/Nullable/JSON/etc. If disabled, the serialization version will take affect only to top-level columns of this type and Tuple el
+Controls whether serialization versions, such as `string_serialization_version`, apply to
+types nested inside `Array`, `Map`, `Nullable`, `Variant`, and `JSON`.
+
+When disabled, serialization versions apply only to top-level columns and `Tuple` elements.
 )", 0, \
         {"26.3", false, true, "Propagate data types serialization version to nested types by default"})\
     DECLARE(MergeTreeMapSerializationVersion, map_serialization_version, "basic", R"(
@@ -1102,6 +1114,9 @@ If enabled, estimated actual size of data parts (i.e., excluding those rows
 that have been deleted through `DELETE FROM`) will be used when selecting
 parts to merge. Note that this behavior is only triggered for data parts
 affected by `DELETE FROM` executed after this setting is enabled.
+The calculated row counts can also optimize ungrouped `count` queries.
+Enabling this setting does not calculate counts for existing parts; use
+`load_existing_rows_count_for_old_parts` when loading those parts.
 
 Possible values:
 - `true`
@@ -2056,6 +2071,11 @@ Timeouts for interserver HTTP communication. Only available in ClickHouse
 Cloud
 )", 0, \
         {"25.1", 10000, 10000, "Cloud sync"}) \
+    DECLARE(UInt64, shared_merge_tree_metadata_cache_hint_receive_timeout_ms, 1000, R"(
+Timeout for receiving a metadata cache hint for a part from another replica. After it the next replica is asked, and
+then the metadata is read from Keeper. Only available in ClickHouse Cloud
+)", 0, \
+        {"26.12", 10000, 1000, "New setting. The previous value is the timeout that `shared_merge_tree_interserver_http_timeout_ms` gave to these requests."}) \
     DECLARE(UInt64, shared_merge_tree_max_replicas_for_parts_deletion, 10, R"(
 Max replicas which will participate in parts deletion (killer thread). Only
 available in ClickHouse Cloud
@@ -2584,9 +2604,25 @@ Disable FETCH PARTITION query for zero copy replication.
 )", 0) \
     DECLARE_WITH_ALIAS(Bool, enable_block_number_column, false, R"(
 Enable persisting column _block_number for each row.
+
+The setting can be set only when the table is created. It cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+The only exception is disabling `enable_block_number_column` and `enable_block_offset_column` at once for a table that has both enabled.
+
+<Note>
+Before disabling them, apply the lightweight updates that are not materialized yet with [`ALTER TABLE ... APPLY PATCHES`](/reference/statements/alter/apply-patches).
+Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
+</Note>
 )", 0, allow_experimental_block_number_column) \
     DECLARE(Bool, enable_block_offset_column, false, R"(
 Persists virtual column `_block_offset` on merges.
+
+The setting can be set only when the table is created. It cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
+The only exception is disabling `enable_block_number_column` and `enable_block_offset_column` at once for a table that has both enabled.
+
+<Note>
+Before disabling them, apply the lightweight updates that are not materialized yet with [`ALTER TABLE ... APPLY PATCHES`](/reference/statements/alter/apply-patches).
+Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
+</Note>
 )", 0) \
     DECLARE(MergeTreePartMinMaxIndexColumns, part_minmax_index_columns, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY, R"(
 Selects which columns the per-part min-max index covers. Each value enables an additional group of columns on top of the previous one.
