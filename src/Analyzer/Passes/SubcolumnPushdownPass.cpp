@@ -155,6 +155,36 @@ bool storageResolvesToSubcolumn(
         && std::equal(resolved_path.begin(), resolved_path.end(), expected_path.begin(), isSameSubstream);
 }
 
+/// `storageResolvesToSubcolumn` resolves the flattened name against the current metadata, but a `MergeTree` reader
+/// resolves it against the columns of each part (see `IMergeTreeReader::tryGetColumnInPart`), where a standalone
+/// column under the same name wins over the subcolumn. A part can still have such a column while a rename or a drop
+/// of it is pending (`ALTER TABLE t RENAME COLUMN` `` `n.null` `` `TO` `` `n.old` `` with merges stopped), and the
+/// reader would then return its values instead of the subcolumn. So the subcolumn is pushed down only if there are
+/// no pending renames or drops of columns, and no part has a column under the flattened name.
+bool partsResolveToSubcolumn(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column_in_table, const String & subcolumn_name)
+{
+    /// NOLINT(storage-cast): a lazily loaded table is not a `MergeTreeData`, and it is rejected by `storageReadsItsOwnData`.
+    if (!dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
+        return true;
+
+    const auto * snapshot_data = dynamic_cast<const MergeTreeData::SnapshotData *>(storage_snapshot->data.get());
+    if (!snapshot_data || !snapshot_data->parts || !snapshot_data->mutations_snapshot)
+        return false;
+
+    if (snapshot_data->mutations_snapshot->hasMetadataMutations())
+        return false;
+
+    const String name_in_part = column_in_table.getNameInStorage() + "."
+        + (column_in_table.isSubcolumn() ? column_in_table.getSubcolumnName() + "." : "") + subcolumn_name;
+    for (const auto & part : *snapshot_data->parts)
+    {
+        if (part.data_part->getColumnPosition(name_in_part))
+            return false;
+    }
+
+    return true;
+}
+
 /// A subcolumn of a column with dynamic subcolumns (`JSON`, `Dynamic`) read from a part that stores the column under
 /// a different type is not necessarily the subcolumn of the converted column: after a lazy `JSON` type hint change
 /// (`enable_json_lazy_type_hints`) reading the whole column converts the old typed path to a dynamic path, while
@@ -222,10 +252,12 @@ bool storageMayChangeColumnOnFly(const StorageSnapshotPtr & storage_snapshot, co
     return !materialized_dependencies.findColumnsToRecalculate(name_in_storage, columns_changed_on_fly).empty();
 }
 
-/// Whether the column is used by the primary key, the partition key, a secondary index or a projection of the storage.
-/// Index analysis matches the key expressions against the expressions of the query, so a key defined over
-/// `getSubcolumn(tup, 'a')` (or over `tup` itself) is not matched by a direct read of the column `tup.a`,
-/// and the index would no longer prune anything. This is the same gate `FunctionToSubcolumnsPass` applies.
+/// Whether the column is used by the primary key, the sorting key, the partition key, a secondary index or a
+/// projection of the storage. Index analysis matches the key expressions against the expressions of the query, so a
+/// key defined over `getSubcolumn(tup, 'a')` (or over `tup` itself) is not matched by a direct read of the column
+/// `tup.a`, and the index would no longer prune anything. The sorting key is checked separately, because the primary
+/// key can be its prefix: reading in order (`ORDER BY k, tup.a LIMIT 3` with `ORDER BY (k, getSubcolumn(tup, 'a'))`)
+/// matches the expressions of the sorting key in the same way, and would read the whole range of `k` otherwise.
 bool isKeyColumn(const StorageMetadataPtr & metadata, const NameAndTypePair & column_in_table)
 {
     NameSet names{column_in_table.name, column_in_table.getNameInStorage()};
@@ -237,7 +269,8 @@ bool isKeyColumn(const StorageMetadataPtr & metadata, const NameAndTypePair & co
         return false;
     };
 
-    if (contains_any(metadata->getColumnsRequiredForPrimaryKey()) || contains_any(metadata->getColumnsRequiredForPartitionKey()))
+    if (contains_any(metadata->getColumnsRequiredForPrimaryKey()) || contains_any(metadata->getColumnsRequiredForSortingKey())
+        || contains_any(metadata->getColumnsRequiredForPartitionKey()))
         return true;
 
     for (const auto & index : metadata->getSecondaryIndices())
@@ -317,6 +350,7 @@ bool storageCanReadSubcolumn(
 
     if (storage.supportsOptimizationToSubcolumns())
         return storageResolvesToSubcolumn(storage_snapshot, *column_in_table, subcolumn_name, subcolumn_type)
+            && partsResolveToSubcolumn(storage_snapshot, *column_in_table, subcolumn_name)
             && storageReadsDynamicSubcolumnWithoutConversion(storage_snapshot, *column_in_table);
 
     return storageCanReadTupleElement(storage_snapshot, column, subcolumn_name);
@@ -668,30 +702,81 @@ public:
         if (!query_source)
             return;
 
-        const String & base_column_name = column_node->getColumnName();
-        const String subcolumn_name = subcolumn_name_node->getValue().safeGet<String>();
-        const auto & column_type = column_node->getResultType();
-
-        /// The same subcolumn is often accessed many times (`WITH tup.a AS x SELECT x AS c1, x AS c2, ...`).
-        /// The validation depends only on the base column and the subcolumn name, so it is shared between the accesses.
-        auto [validation_it, inserted] = validated_subcolumns.try_emplace(std::make_pair(base_column_name, subcolumn_name));
-        auto & validation = validation_it->second;
-        if (inserted || !(validation.column_type == column_type || validation.column_type->equals(*column_type)))
-            validation = validateSubcolumnAccess(*query_source, base_column_name, subcolumn_name, column_type);
-
-        if (!validation.subcolumn_type)
-            return;
-
-        /// Record this access grouped by source for batch processing
-        subcolumn_accesses_by_source[column_source.get()].push_back({
+        /// The access is only recorded here. It is validated later by `validateAccesses`, and only if the whole column
+        /// can be dropped from the source afterwards: the validation is expensive for wide types, and if the whole
+        /// column has to be read anyway (`SELECT t, t.f0, t.f1 FROM (SELECT t FROM wide)`), its result is thrown away.
+        pending_accesses.push_back({
             .node_to_replace = &node,
             .column_node = column_node,
-            .base_column_name = base_column_name,
-            .subcolumn_name = subcolumn_name,
-            .full_subcolumn_name = base_column_name + "." + subcolumn_name,
-            .subcolumn_type = validation.subcolumn_type,
-            .projection_index = validation.projection_index
+            .query_source = query_source,
+            .base_column_name = column_node->getColumnName(),
+            .subcolumn_name = subcolumn_name_node->getValue().safeGet<String>(),
         });
+    }
+
+    /// The number of recorded accesses of each column of the source.
+    std::unordered_map<String, size_t> countPendingAccessesByBaseColumn() const
+    {
+        std::unordered_map<String, size_t> result;
+        for (const auto & pending : pending_accesses)
+            ++result[pending.base_column_name];
+        return result;
+    }
+
+    /// Validate the recorded accesses of the columns for which `may_drop_base_column` returns true. If any access of
+    /// a column can't be pushed down, the whole column stays needed, so none of its accesses is kept, and the rest
+    /// of them are not validated.
+    template <typename MayDropBaseColumn>
+    void validateAccesses(MayDropBaseColumn && may_drop_base_column)
+    {
+        std::unordered_set<String> rejected_base_columns;
+        for (const auto & pending : pending_accesses)
+        {
+            const auto & base_column_name = pending.base_column_name;
+            if (rejected_base_columns.contains(base_column_name))
+                continue;
+
+            if (!may_drop_base_column(base_column_name))
+            {
+                rejected_base_columns.insert(base_column_name);
+                continue;
+            }
+
+            const auto & column_type = pending.column_node->getResultType();
+
+            /// The same subcolumn is often accessed many times (`WITH tup.a AS x SELECT x AS c1, x AS c2, ...`).
+            /// The validation depends only on the base column and the subcolumn name, so it is shared between the accesses.
+            auto [validation_it, inserted] = validated_subcolumns.try_emplace(std::make_pair(base_column_name, pending.subcolumn_name));
+            auto & validation = validation_it->second;
+            if (inserted || !(validation.column_type == column_type || validation.column_type->equals(*column_type)))
+                validation = validateSubcolumnAccess(*pending.query_source, base_column_name, pending.subcolumn_name, column_type);
+
+            if (!validation.subcolumn_type)
+            {
+                rejected_base_columns.insert(base_column_name);
+                continue;
+            }
+
+            /// Record this access grouped by source for batch processing
+            subcolumn_accesses_by_source[pending.query_source].push_back({
+                .node_to_replace = pending.node_to_replace,
+                .column_node = pending.column_node,
+                .base_column_name = base_column_name,
+                .subcolumn_name = pending.subcolumn_name,
+                .full_subcolumn_name = base_column_name + "." + pending.subcolumn_name,
+                .subcolumn_type = validation.subcolumn_type,
+                .projection_index = validation.projection_index
+            });
+        }
+
+        for (auto source_it = subcolumn_accesses_by_source.begin(); source_it != subcolumn_accesses_by_source.end();)
+        {
+            std::erase_if(source_it->second, [&](const SubcolumnAccess & access) { return rejected_base_columns.contains(access.base_column_name); });
+            if (source_it->second.empty())
+                source_it = subcolumn_accesses_by_source.erase(source_it);
+            else
+                ++source_it;
+        }
     }
 
     std::unordered_map<IQueryTreeNode *, std::vector<SubcolumnAccess>> & getSubcolumnAccessesBySource()
@@ -705,6 +790,16 @@ public:
     }
 
 private:
+    /// An access of a subcolumn of a column of the rewritable source that is not validated yet.
+    struct PendingAccess
+    {
+        QueryTreeNodePtr * node_to_replace;
+        ColumnNode * column_node;
+        QueryNode * query_source;
+        String base_column_name;
+        String subcolumn_name;
+    };
+
     /// The result of the validation of an access of a subcolumn of a column of the source query.
     /// `subcolumn_type` is nullptr if the access can't be pushed down.
     struct SubcolumnValidation
@@ -765,6 +860,7 @@ private:
 
     NodeSet nodes_to_skip;
     const IQueryTreeNode * rewritable_source;
+    std::vector<PendingAccess> pending_accesses;
     std::map<std::pair<String, String>, SubcolumnValidation> validated_subcolumns;
     std::unordered_map<IQueryTreeNode *, std::vector<SubcolumnAccess>> subcolumn_accesses_by_source;
     std::unordered_map<IQueryTreeNode *, std::vector<ColumnNode *>> all_columns_by_source;
@@ -849,8 +945,54 @@ void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
     CollectSubcolumnAccessesVisitor collector(std::move(nodes_to_skip), join_tree.get());
     collector.visit(query_tree_node);
 
-    auto & subcolumn_accesses_by_source = collector.getSubcolumnAccessesBySource();
     auto & all_columns_by_source = collector.getAllColumnsBySource();
+
+    /// Count how many times each column of the source is referenced anywhere in the query.
+    /// A column may only be dropped from the projection once every one of its references has
+    /// been rewritten into a subcolumn reference - otherwise the outer query would still ask for a
+    /// column that the source no longer produces (`SELECT tup, tup.a FROM (SELECT tup FROM t)`).
+    std::unordered_map<String, size_t> total_references_by_base_column;
+    if (auto columns_it = all_columns_by_source.find(join_tree.get()); columns_it != all_columns_by_source.end())
+    {
+        for (const auto * col : columns_it->second)
+            ++total_references_by_base_column[col->getColumnName()];
+    }
+
+    /// The accesses are validated only for the columns that can be dropped from the source afterwards: every reference
+    /// of the outer query is a recorded access, and the source query reads the column only in that projection column.
+    /// The checks below repeat these conditions for the accesses that survive the validation.
+    const auto pending_references_by_base_column = collector.countPendingAccessesByBaseColumn();
+    std::unordered_map<String, bool> may_drop_base_columns;
+    collector.validateAccesses([&](const String & base_column_name)
+    {
+        auto [may_drop_it, inserted] = may_drop_base_columns.try_emplace(base_column_name, false);
+        if (!inserted)
+            return may_drop_it->second;
+
+        auto pending_it = pending_references_by_base_column.find(base_column_name);
+        if (pending_it == pending_references_by_base_column.end() || pending_it->second != total_references_by_base_column[base_column_name])
+            return false;
+
+        const auto & projection_columns = rewritable_source->getProjectionColumns();
+        const auto & projection_nodes = rewritable_source->getProjection().getNodes();
+        for (size_t i = 0; i < projection_nodes.size() && i < projection_columns.size(); ++i)
+        {
+            if (projection_columns[i].name != base_column_name)
+                continue;
+            if (const auto * proj_column = projection_nodes[i]->as<ColumnNode>())
+            {
+                auto proj_source = proj_column->getColumnSourceOrNull();
+                if (countColumnReferences(join_tree, proj_source.get(), proj_column->getColumnName()) != 1)
+                    return false;
+            }
+            break;
+        }
+
+        may_drop_it->second = true;
+        return true;
+    });
+
+    auto & subcolumn_accesses_by_source = collector.getSubcolumnAccessesBySource();
 
     /// Nothing to optimize if no subcolumn accesses were found
     if (subcolumn_accesses_by_source.empty())
@@ -915,17 +1057,6 @@ void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
     }
     for (const auto & ambiguous_subcolumn : ambiguous_subcolumns)
         unique_subcolumns.erase(ambiguous_subcolumn);
-
-    /// Count how many times each base column of this source is referenced anywhere in the query.
-    /// A base column may only be dropped from the projection once every one of its references has
-    /// been rewritten into a subcolumn reference - otherwise the outer query would still ask for a
-    /// column that the source no longer produces (`SELECT tup, tup.a FROM (SELECT tup FROM t)`).
-    std::unordered_map<String, size_t> total_references_by_base_column;
-    if (it != all_columns_by_source.end())
-    {
-        for (const auto * col : it->second)
-            ++total_references_by_base_column[col->getColumnName()];
-    }
 
     auto & cloned_projection_nodes = cloned_query_source->getProjection().getNodes();
 
