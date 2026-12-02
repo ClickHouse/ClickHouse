@@ -502,6 +502,8 @@ def test_slot_is_advanced_on_empty_batches(started_cluster):
         ip=started_cluster.postgres_ip,
         port=started_cluster.postgres_port,
     )
+    # Deliver one published change first: the slot then has a confirmed position to move from.
+    pg_manager.execute("INSERT INTO slot_advance_test VALUES (0, 0)")
     check_tables_are_synchronized(instance, "slot_advance_test")
 
     conn = get_postgres_conn(
@@ -523,11 +525,8 @@ def test_slot_is_advanced_on_empty_batches(started_cluster):
         assert len(rows) == 1, rows
         return rows[0][0]
 
-    def slots_diff(new_lsn, old_lsn):
-        cursor.execute("SELECT pg_wal_lsn_diff(%s, %s)::bigint", (new_lsn, old_lsn))
-        return int(cursor.fetchone()[0])
-
     lsn_before = slot_lsn()
+    assert lsn_before is not None, "the slot has no confirmed position after the initial sync"
 
     # Logical messages are WAL records but not published changes: pgoutput only delivers them
     # when the `messages` option is set, so the peek keeps returning empty batches.
@@ -537,15 +536,19 @@ def test_slot_is_advanced_on_empty_batches(started_cluster):
             (f"message {i} " + "x" * 200,),
         )
 
+    def advanced(after, before):
+        cursor.execute("SELECT pg_wal_lsn_diff(%s, %s)::bigint", (after, before))
+        return int(cursor.fetchone()[0])
+
     deadline = time.time() + 30
     lsn_after = lsn_before
     while time.time() < deadline:
         lsn_after = slot_lsn()
-        if slots_diff(lsn_after, lsn_before) > 0:
+        if lsn_after is not None and advanced(lsn_after, lsn_before) > 0:
             break
         time.sleep(0.5)
 
-    assert slots_diff(lsn_after, lsn_before) > 0, (
+    assert lsn_after is not None and advanced(lsn_after, lsn_before) > 0, (
         "replication slot did not advance although there was nothing to deliver: "
         f"confirmed_flush_lsn is still {lsn_after}, was {lsn_before}"
     )
