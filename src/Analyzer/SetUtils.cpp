@@ -608,15 +608,19 @@ std::optional<ColumnsWithTypeAndName> tryBuildFromNativeArray(
     }
 }
 
-/// The type of the values of a literal collection: the nested type of an `Array`, or the first element type of a `Tuple`.
-DataTypePtr getCollectionElementType(const DataTypePtr & rhs_type)
+/// The types that the values of a literal collection can have: the nested type of an `Array`, or the elements of a `Tuple`,
+/// which can differ from one another (`'text' IN ('0000', fixed_string)`). The `Tuple` itself is also listed, since it can be
+/// the only value of the collection.
+DataTypes getCollectionMemberTypes(const DataTypePtr & rhs_type)
 {
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(rhs_type.get()))
-        return array_type->getNestedType();
+        return {array_type->getNestedType()};
+
+    DataTypes members;
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(rhs_type.get()))
-        if (!tuple_type->getElements().empty())
-            return tuple_type->getElements().front();
-    return rhs_type;
+        members = tuple_type->getElements();
+    members.push_back(rhs_type);
+    return members;
 }
 
 /// A `String` compared with a `FixedString(N, 'representation')` is parsed as the text representation, so the members
@@ -645,6 +649,26 @@ DataTypePtr adaptStringToRepresentedFixedString(const DataTypePtr & lhs, const D
     {
         DataTypePtr adapted = adaptStringToRepresentedFixedString(lhs_array->getNestedType(), member_array->getNestedType());
         return adapted == lhs_array->getNestedType() ? lhs : std::make_shared<DataTypeArray>(adapted);
+    }
+
+    const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_nested.get());
+    const auto * member_tuple = typeid_cast<const DataTypeTuple *>(member_nested.get());
+    if (lhs_tuple && member_tuple && lhs_tuple->getElements().size() == member_tuple->getElements().size())
+    {
+        DataTypes elements = lhs_tuple->getElements();
+        bool changed = false;
+        for (size_t i = 0; i < elements.size(); ++i)
+        {
+            DataTypePtr adapted = adaptStringToRepresentedFixedString(elements[i], member_tuple->getElements()[i]);
+            changed |= adapted != elements[i];
+            elements[i] = std::move(adapted);
+        }
+        if (!changed)
+            return lhs;
+        DataTypePtr adapted_tuple = lhs_tuple->hasExplicitNames()
+            ? std::make_shared<DataTypeTuple>(elements, lhs_tuple->getElementNames())
+            : std::make_shared<DataTypeTuple>(elements);
+        return lhs->isNullable() ? makeNullable(adapted_tuple) : adapted_tuple;
     }
 
     return lhs;
@@ -766,22 +790,25 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
             lhs_element_type = set_element_low_cardinality_type->getDictionaryType();
     }
 
-    if (lhs_unpacked_types.size() == 1 && !lhs_is_tuple)
+    /// The members of a literal collection are matched by the bytes of a `FixedString(N, 'representation')` that a `String` faces,
+    /// whichever of the members it is: a key of a single element, or of each element of a multi-column key.
+    const DataTypes member_types = getCollectionMemberTypes(rhs_type);
+    if (lhs_unpacked_types.size() == 1)
     {
-        lhs_unpacked_types[0] = adaptStringToRepresentedFixedString(lhs_unpacked_types[0], getCollectionElementType(rhs_type));
+        for (const auto & member_type : member_types)
+            lhs_unpacked_types[0] = adaptStringToRepresentedFixedString(lhs_unpacked_types[0], member_type);
     }
-    else if (lhs_is_tuple && !lhs_is_nullable && lhs_unpacked_types.size() > 1)
+    else if (lhs_is_tuple && !lhs_is_nullable)
     {
-        /// The same for each element of a multi-key: `(s, 1) IN ((fixed_string, 1))`. The members are the tuples of a collection,
-        /// or the tuple itself when the right side is a single value.
-        const DataTypePtr member_type = removeLowCardinalityAndNullable(getCollectionElementType(rhs_type));
-        const DataTypePtr rhs_unwrapped = removeLowCardinalityAndNullable(rhs_type);
-        const auto * member_tuple = typeid_cast<const DataTypeTuple *>(member_type.get());
-        if (!member_tuple || member_tuple->getElements().size() != lhs_unpacked_types.size())
-            member_tuple = typeid_cast<const DataTypeTuple *>(rhs_unwrapped.get());
-        if (member_tuple && member_tuple->getElements().size() == lhs_unpacked_types.size())
+        for (const auto & member_type : member_types)
+        {
+            const auto member_unwrapped = removeLowCardinalityAndNullable(member_type);
+            const auto * member_tuple = typeid_cast<const DataTypeTuple *>(member_unwrapped.get());
+            if (!member_tuple || member_tuple->getElements().size() != lhs_unpacked_types.size())
+                continue;
             for (size_t i = 0; i < lhs_unpacked_types.size(); ++i)
                 lhs_unpacked_types[i] = adaptStringToRepresentedFixedString(lhs_unpacked_types[i], member_tuple->getElements()[i]);
+        }
     }
 
     /// If we didn't unpack `Nullable(Tuple(...))`, we still need to remove `LowCardinality` from tuple elements

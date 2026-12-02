@@ -724,6 +724,7 @@ FunctionCast::WrapperType FunctionCast::createFixedStringWrapper(const DataTypeP
             if (exception_mode_null)
                 result_null_map = ColumnUInt8::create(input_rows_count, false);
 
+            FixedStringConversionBudget budget;
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 if (source_null_map && (*source_null_map)[i])
@@ -731,7 +732,7 @@ FunctionCast::WrapperType FunctionCast::createFixedStringWrapper(const DataTypeP
 
                 const auto encoded = source->getDataAt(i);
                 if (SerializationFixedStringWithTextRepresentation::tryDecode(
-                        text_representation, N, encoded, &result_chars[i * N]))
+                        text_representation, N, encoded, &result_chars[i * N], &budget))
                     continue;
 
                 if (!exception_mode_null)

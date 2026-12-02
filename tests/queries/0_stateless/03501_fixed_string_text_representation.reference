@@ -235,3 +235,25 @@ abcd	0	1	0
 -- A multi-key IN with a String and a FixedString
 1	1	1
 1	0
+-- IN with a single-element tuple, nested tuples and a list that starts with a String
+1	1	1
+1	1	1
+1
+-- LowCardinality dictionary default is not parsed in null-safe comparison and Map lookups
+1
+0
+1
+0
+0
+1
+7
+0
+7
+\N
+-- Constants are not decoded twice: tuple comparison, query parameters, remote queries
+AKb	1	1
+zz	0	0
+AKb	7A7A
+AB12	AB12
+AKb	target
+-- The conversion of a block of large Base58 values obeys the time limit

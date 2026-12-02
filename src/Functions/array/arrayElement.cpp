@@ -26,6 +26,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionsComparison.h>
 #include <Functions/FunctionLowCardinalityFastPath.h>
 #include <Functions/IFunction.h>
 #include <Functions/LowCardinalityExecutionHelpers.h>
@@ -123,6 +124,18 @@ public:
     /// `Nullable(QBit)` with an array of indices must produce `Array(Nullable(T))`,
     /// which cannot be represented by the default nullable wrapper around the result.
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+
+    /// A `String` index of a map with `FixedString(N, 'representation')` keys is parsed, and the empty default of the dictionary of
+    /// a `LowCardinality` index is not a valid text.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.size() != 2)
+            return true;
+        const auto * map_type = typeid_cast<const DataTypeMap *>(removeNullable(arguments[0].type).get());
+        if (!map_type)
+            return true;
+        return !isStringFacingTextRepresentation(map_type->getKeyType(), arguments[1].type);
+    }
     [[nodiscard]] bool useDefaultImplementationForDynamic() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForVariant() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
@@ -2340,6 +2353,15 @@ ColumnPtr FunctionArrayElement<mode>::executeMap(
 
     const auto & type_map = assert_cast<const DataTypeMap &>(*arguments[0].type);
 
+    /// The dictionary of a `LowCardinality` index holds a default value that is not a valid text representation, so parse
+    /// the values of the rows only.
+    ColumnWithTypeAndName index_argument = arguments[1];
+    if (index_argument.type->lowCardinality())
+    {
+        index_argument.column = index_argument.column->convertToFullColumnIfLowCardinality();
+        index_argument.type = removeLowCardinality(index_argument.type);
+    }
+
     /// A map with String keys indexed by a FixedString(N, 'representation') matches the keys as the text representation,
     /// like `mapContains` and `has` do, so parse the keys to the type of the index, and not the other way round:
     /// several texts, such as the upper and the lower case of Hex, are the same bytes.
@@ -2351,7 +2373,7 @@ ColumnPtr FunctionArrayElement<mode>::executeMap(
     {
         parsed_keys = castColumn(
             {col_map->getNestedData().getColumnPtr(0), type_map.getKeyType(), ""}, removeLowCardinality(arguments[1].type));
-        parsed_index = arguments[1].column->convertToFullColumnIfLowCardinality();
+        parsed_index = index_argument.column;
     }
     const IColumn & keys_data = parsed_keys ? *parsed_keys : col_map->getNestedData().getColumn(0);
 
@@ -2366,7 +2388,7 @@ ColumnPtr FunctionArrayElement<mode>::executeMap(
     if (const auto * fixed_string_key_type = typeid_cast<const DataTypeFixedString *>(removeLowCardinality(type_map.getKeyType()).get());
         fixed_string_key_type && fixed_string_key_type->hasCustomTextRepresentation()
         && isString(removeNullable(removeLowCardinality(arguments[1].type))))
-        index_column = castColumn(arguments[1], removeLowCardinality(type_map.getKeyType()));
+        index_column = castColumn(index_argument, removeLowCardinality(type_map.getKeyType()));
 
     /// At first step calculate indices in array of values for requested keys.
     auto indices_column = DataTypeNumber<UInt64>().createColumn();

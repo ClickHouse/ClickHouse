@@ -1007,6 +1007,21 @@ struct ComparisonParams
     void updateHash(SipHash & hash) const;
 };
 
+/// Whether a `String` faces a `FixedString(N, 'representation')`, so that the `String` is parsed as a text representation, which throws
+/// on an empty string. A function that does so must not run on the default value of a NULL row or of the dictionary of a `LowCardinality`.
+inline bool isStringFacingTextRepresentation(const DataTypePtr & left, const DataTypePtr & right)
+{
+    const auto is_text_representation = [](const DataTypePtr & type)
+    {
+        const DataTypePtr nested = removeLowCardinalityAndNullable(type);
+        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(nested.get());
+        return fixed_string && fixed_string->hasCustomTextRepresentation();
+    };
+    const auto is_string = [](const DataTypePtr & type) { return WhichDataType(removeLowCardinalityAndNullable(type)).isString(); };
+
+    return (is_text_representation(left) && is_string(right)) || (is_string(left) && is_text_representation(right));
+}
+
 template <template <typename, typename> class Op, typename Name, bool is_null_safe_cmp_mode = false>
 class FunctionComparison final : public IFunction
 {
@@ -1023,20 +1038,7 @@ public:
     /// So do not run the comparison on the rows behind a NULL: the default implementation for Nullable filters them out.
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
-        if (arguments.size() != 2)
-            return true;
-
-        const auto is_text_representation = [](const DataTypePtr & type)
-        {
-            const DataTypePtr nested = removeLowCardinalityAndNullable(type);
-            const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(nested.get());
-            return fixed_string && fixed_string->hasCustomTextRepresentation();
-        };
-        const auto is_string = [](const DataTypePtr & type) { return WhichDataType(removeLowCardinalityAndNullable(type)).isString(); };
-
-        const auto & left = arguments[0].type;
-        const auto & right = arguments[1].type;
-        return !((is_text_representation(left) && is_string(right)) || (is_string(left) && is_text_representation(right)));
+        return arguments.size() != 2 || !isStringFacingTextRepresentation(arguments[0].type, arguments[1].type);
     }
     [[nodiscard]] bool ALWAYS_INLINE  useDefaultImplementationForVariant() const override { return is_null_safe_cmp_mode ? false : params.use_variant_default_implementation; }
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
@@ -2194,11 +2196,12 @@ public:
             auto decoded = ColumnFixedString::create(n);
             auto & decoded_chars = decoded->getChars();
             decoded_chars.resize_fill(input_rows_count * n);
+            FixedStringConversionBudget budget;
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 const std::string_view encoded = source_string->getDataAt(i);
                 if (!SerializationFixedStringWithTextRepresentation::tryDecode(
-                        target_type.getTextRepresentation(), n, encoded, &decoded_chars[i * n]))
+                        target_type.getTextRepresentation(), n, encoded, &decoded_chars[i * n], &budget))
                     throw Exception(
                         ErrorCodes::INCORRECT_DATA,
                         "Cannot parse '{}' as {}: expected a valid {} representation of exactly {} bytes",

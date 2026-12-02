@@ -19,6 +19,7 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -1678,6 +1679,16 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             tmp_column->reserve(1);
             type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
             return getFieldFromColumnForASTLiteralImpl(std::move(tmp_column), 0, type, is_inside_object, false, false);
+        }
+        case TypeIndex::FixedString:
+        {
+            /// A `CAST` of the literal to `FixedString(N, 'representation')` parses a `String` as the text representation,
+            /// so the literal is that text, and not the raw bytes, which would be parsed a second time.
+            if (!assert_cast<const DataTypeFixedString &>(*data_type).hasCustomTextRepresentation())
+                return (*column)[row];
+            WriteBufferFromOwnString buf;
+            data_type->getDefaultSerialization()->serializeText(*column, row, buf, getDefaultFormatSettings());
+            return Field(buf.str());
         }
         case TypeIndex::Object:
         {

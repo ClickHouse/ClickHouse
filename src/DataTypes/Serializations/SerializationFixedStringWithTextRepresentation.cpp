@@ -3,6 +3,9 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
 #include <Common/Base58.h>
+#include <Common/CurrentThread.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <Common/Hex.h>
@@ -31,6 +34,36 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int TIMEOUT_EXCEEDED;
+}
+
+FixedStringConversionBudget::FixedStringConversionBudget()
+{
+    /// Resolved from the executing thread: the conversion can be run by any query.
+    QueryStatusPtr query_status;
+    if (auto query_context = CurrentThread::tryGetQueryContext())
+        query_status = query_context->getProcessListElementSafe();
+
+    /// `checkTimeLimit` throws for `KILL QUERY` and for the `throw` overflow mode, and returns false for the `break` one,
+    /// which has no partial result here.
+    if (query_status)
+        check_cancellation = [query_status]
+        {
+            if (!query_status->checkTimeLimit())
+                throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in the conversion of FixedString");
+        };
+}
+
+void FixedStringConversionBudget::charge(size_t work)
+{
+    if (!check_cancellation)
+        return;
+    work_since_check += work;
+    if (work_since_check >= BASE58_WORK_PER_CANCELLATION_CHECK)
+    {
+        check_cancellation();
+        work_since_check = 0;
+    }
 }
 
 namespace
@@ -97,7 +130,7 @@ bool tryDecodeBase64(std::string_view encoded, size_t n, UInt8 * dst, bool url_e
 #endif
 }
 
-bool tryDecodeBase58(std::string_view encoded, size_t n, UInt8 * dst)
+bool tryDecodeBase58(std::string_view encoded, size_t n, UInt8 * dst, FixedStringConversionBudget * budget)
 {
     const auto * src = reinterpret_cast<const UInt8 *>(encoded.data());
 
@@ -107,7 +140,8 @@ bool tryDecodeBase58(std::string_view encoded, size_t n, UInt8 * dst)
         return false;
 
     PODArrayWithStackMemory<UInt8, STACK_BUFFER_SIZE> buffer(encoded.size());
-    const auto decoded_size = decodeBase58(src, encoded.size(), buffer.data());
+    const auto decoded_size = budget ? decodeBase58(src, encoded.size(), buffer.data(), budget->getCheck(), budget->getWork())
+                                     : decodeBase58(src, encoded.size(), buffer.data());
     if (decoded_size.value_or(0) != n)
         return false;
 
@@ -158,7 +192,7 @@ size_t SerializationFixedStringWithTextRepresentation::maxEncodedSize(FixedStrin
     }
 }
 
-size_t SerializationFixedStringWithTextRepresentation::encode(FixedStringTextRepresentation text_representation, size_t n, const UInt8 * src, char * dst)
+size_t SerializationFixedStringWithTextRepresentation::encode(FixedStringTextRepresentation text_representation, size_t n, const UInt8 * src, char * dst, FixedStringConversionBudget * budget)
 {
     switch (text_representation)
     {
@@ -189,10 +223,14 @@ size_t SerializationFixedStringWithTextRepresentation::encode(FixedStringTextRep
         case FixedStringTextRepresentation::Base58:
         {
             auto * out = reinterpret_cast<UInt8 *>(dst);
-            if (n == 32)
-                return encodeBase58_32(src, out);
-            if (n == 64)
-                return encodeBase58_64(src, out);
+            if (n == 32 || n == 64)
+            {
+                if (budget)
+                    budget->charge(base58FixedSizeEncodeWork(n));
+                return n == 32 ? encodeBase58_32(src, out) : encodeBase58_64(src, out);
+            }
+            if (budget)
+                return encodeBase58(src, n, out, budget->getCheck(), budget->getWork());
             return encodeBase58(src, n, out);
         }
     }
@@ -211,10 +249,11 @@ MutableColumnPtr SerializationFixedStringWithTextRepresentation::encodeColumn(Fi
     chars.resize(rows * maxEncodedSize(text_representation, n));
     offsets.resize(rows);
 
+    FixedStringConversionBudget budget;
     size_t pos = 0;
     for (size_t i = 0; i < rows; ++i)
     {
-        pos += encode(text_representation, n, src + i * n, reinterpret_cast<char *>(chars.data() + pos));
+        pos += encode(text_representation, n, src + i * n, reinterpret_cast<char *>(chars.data() + pos), &budget);
         offsets[i] = pos;
     }
     chars.resize(pos);
@@ -222,7 +261,7 @@ MutableColumnPtr SerializationFixedStringWithTextRepresentation::encodeColumn(Fi
     return result;
 }
 
-bool SerializationFixedStringWithTextRepresentation::tryDecode(FixedStringTextRepresentation text_representation, size_t n, std::string_view encoded, UInt8 * dst)
+bool SerializationFixedStringWithTextRepresentation::tryDecode(FixedStringTextRepresentation text_representation, size_t n, std::string_view encoded, UInt8 * dst, FixedStringConversionBudget * budget)
 {
     switch (text_representation)
     {
@@ -240,7 +279,7 @@ bool SerializationFixedStringWithTextRepresentation::tryDecode(FixedStringTextRe
         case FixedStringTextRepresentation::Base64URL:
             return tryDecodeBase64(encoded, n, dst, /* url_encoding */ true);
         case FixedStringTextRepresentation::Base58:
-            return tryDecodeBase58(encoded, n, dst);
+            return tryDecodeBase58(encoded, n, dst, budget);
     }
 }
 

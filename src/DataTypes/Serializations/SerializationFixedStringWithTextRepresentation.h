@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
@@ -20,6 +22,25 @@ class ColumnFixedString;
   * and text input is decoded and must produce exactly N bytes, otherwise an exception is thrown
   * (or false is returned by the tryDeserialize* methods).
   */
+/// The generic Base58 conversion is quadratic in the size of the value, so a loop over a block of values can run for a long
+/// time between two checks of the pipeline. A budget adds up the work of all the values that a loop converts, and checks the time
+/// limit and the cancellation of the current query once the work is large. Create one for each loop.
+class FixedStringConversionBudget
+{
+public:
+    FixedStringConversionBudget();
+
+    /// The work that a conversion of a value takes, in units of `BASE58_WORK_PER_CANCELLATION_CHECK`.
+    void charge(size_t work);
+
+    const std::function<void()> & getCheck() const { return check_cancellation; }
+    size_t * getWork() { return &work_since_check; }
+
+private:
+    std::function<void()> check_cancellation;
+    size_t work_since_check = 0;
+};
+
 class SerializationFixedStringWithTextRepresentation final : public ISerialization
 {
 private:
@@ -47,13 +68,13 @@ public:
 
     /// Decodes `encoded` into exactly `n` bytes at `dst`. Never writes more than `n` bytes.
     /// Returns false if `encoded` is not a valid representation of exactly `n` bytes.
-    static bool tryDecode(FixedStringTextRepresentation text_representation, size_t n, std::string_view encoded, UInt8 * dst);
+    static bool tryDecode(FixedStringTextRepresentation text_representation, size_t n, std::string_view encoded, UInt8 * dst, FixedStringConversionBudget * budget = nullptr);
 
     /// Upper bound of the encoded length of an `n` bytes value.
     static size_t maxEncodedSize(FixedStringTextRepresentation text_representation, size_t n);
 
     /// Encodes `n` bytes from `src` into `dst` which must have at least maxEncodedSize() bytes. Returns the encoded length.
-    static size_t encode(FixedStringTextRepresentation text_representation, size_t n, const UInt8 * src, char * dst);
+    static size_t encode(FixedStringTextRepresentation text_representation, size_t n, const UInt8 * src, char * dst, FixedStringConversionBudget * budget = nullptr);
 
     /// Encodes all values of the column into a ColumnString, e.g. for toString.
     static MutableColumnPtr encodeColumn(FixedStringTextRepresentation text_representation, const ColumnFixedString & column);

@@ -7,6 +7,7 @@
 #include <DataTypes/IDataType.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionsComparison.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Common/quoteString.h>
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnDynamic.h>
@@ -88,6 +89,13 @@ public:
     }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+
+    /// A `String` that faces a `FixedString(N, 'representation')` is parsed, and the empty default of the dictionary of a `LowCardinality`
+    /// is not a valid text.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return arguments.size() != 2 || !isStringFacingTextRepresentation(arguments[0].type, arguments[1].type);
+    }
 
     [[nodiscard]] bool useDefaultImplementationForNothing() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -286,8 +294,23 @@ public:
         return res;
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments_, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+        /// A `String` is parsed when it faces a `FixedString(N, 'representation')`, and the dictionary of a `LowCardinality` holds
+        /// a default value that is not a valid text, so compare the values of the rows only.
+        ColumnsWithTypeAndName arguments = arguments_;
+        if (arguments.size() == 2 && (hasFixedStringWithTextRepresentation(*arguments[0].type) || hasFixedStringWithTextRepresentation(*arguments[1].type)))
+        {
+            for (auto & argument : arguments)
+            {
+                if (argument.column && argument.type->lowCardinality())
+                {
+                    argument.column = argument.column->convertToFullColumnIfLowCardinality();
+                    argument.type = removeLowCardinality(argument.type);
+                }
+            }
+        }
+
         ColumnPtr left_col = arguments[0].column;
         ColumnPtr right_col = arguments[1].column;
         const ColumnWithTypeAndName & type_and_name_left_col = arguments[0];

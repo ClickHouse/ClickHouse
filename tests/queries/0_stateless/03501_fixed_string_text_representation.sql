@@ -313,3 +313,35 @@ WITH map('ABCD', 7) AS m, CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT mate
 SELECT '-- A multi-key IN with a String and a FixedString';
 WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT ('ABCD', 1) = (x, 1), ('ABCD', 1) IN ((x, 1)), ('ABCD', 1) IN (SELECT (x, 1));
 WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT ('ABCD', 1) IN ((x, 1), (x, 2)), ('ABCD', 3) IN ((x, 1), (x, 2));
+
+SELECT '-- IN with a single-element tuple, nested tuples and a list that starts with a String';
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x
+SELECT tuple('ABCD') = tuple(x), tuple('ABCD') IN (tuple(x)), tuple('ABCD') IN (SELECT tuple(x));
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT 'ABCD' = x, 'ABCD' IN ('0000', x), 'ABCD' IN (x, '0000');
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT (('ABCD', 1), 2) IN (((x, 1), 2));
+
+SELECT '-- LowCardinality dictionary default is not parsed in null-safe comparison and Map lookups';
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT isNotDistinctFrom(x, toLowCardinality(arrayJoin(['6162', '6364'])));
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT isNotDistinctFrom(x, toLowCardinality(arrayJoin(['6162', NULL])));
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT isDistinctFrom(x, toLowCardinality(arrayJoin(['6162', '6364'])));
+WITH map(CAST('6162' AS FixedString(2, 'Hex')), 7) AS m SELECT m[toLowCardinality(arrayJoin(['6162', '6364']))];
+WITH map(CAST('6162' AS FixedString(2, 'Hex')), 7) AS m SELECT m[toLowCardinality(arrayJoin(['6162', NULL]))];
+
+SELECT '-- Constants are not decoded twice: tuple comparison, query parameters, remote queries';
+WITH CAST('AKb' AS FixedString(2, 'Base58')) AS needle
+SELECT toString(x), x = needle, (x, 1) = (needle, 1)
+FROM (SELECT CAST(arrayJoin(['AKb', 'zz']) AS FixedString(2, 'Base58')) AS x) ORDER BY 1;
+SET param_p = 'AKb';
+SELECT {p:FixedString(2, 'Base58')}, hex({p:FixedString(2, 'Base58')});
+SET param_q = 'ab12';
+SELECT hex({q:FixedString(2, 'Hex')}), hex({q:Nullable(FixedString(2, 'Hex'))});
+DROP TABLE IF EXISTS t_fs_remote;
+CREATE TABLE t_fs_remote (id FixedString(2, 'Base58'), label String) ENGINE = Memory;
+INSERT INTO t_fs_remote VALUES ('AKb', 'target'), ('zz', 'other');
+SELECT id, label FROM remote('127.0.0.2', currentDatabase(), t_fs_remote) WHERE id = CAST('AKb' AS FixedString(2, 'Base58'));
+DROP TABLE t_fs_remote;
+
+SELECT '-- The conversion of a block of large Base58 values obeys the time limit';
+SELECT sum(length(toString(CAST(toFixedString(materialize(repeat('a', 1024)), 1024) AS FixedString(1024, 'Base58')))))
+FROM numbers(262144)
+SETTINGS allow_suspicious_fixed_string_types = 1, max_block_size = 262144, max_execution_time = 1, timeout_before_checking_execution_speed = 0; -- { serverError TIMEOUT_EXCEEDED }
