@@ -1,7 +1,6 @@
 -- Tags: no-parallel-replicas
 -- (the two-stage codes rewrite is disabled under parallel replicas, so the plan-shape assertions cannot hold there.)
--- Random settings limits: enable_filesystem_cache=(1, None)
--- (in the jobs that store tables on object storage, a read without the cache needs wider columns for the split.)
+-- The tables are on a local disk: from object storage without a cache, the split needs wider columns (05886).
 -- With `vector_search_use_quantized_codes`, the shortlist reads the vector for its rows, and the other columns the query
 -- returns are read for the final LIMIT rows only (`vector_search_lazy_materialization_after_rescoring`).
 
@@ -18,16 +17,16 @@ DROP TABLE IF EXISTS tab_tuple;
 
 -- The columns are read lazily for the final rows only if the parts measure them as wide, which Compact parts do not.
 CREATE TABLE tab_wide (id UInt32, vec Array(Float32) CODEC(Quantized('rabitq', 64)), text String)
-ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'default', index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 CREATE TABLE tab_compact (id UInt32, vec Array(Float32) CODEC(Quantized('rabitq', 64)), text String)
-ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 128, min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000;
+ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'default', index_granularity = 128, min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000;
 -- A column named like the row index of the lazy read of the final rows.
 CREATE TABLE tab_name_taken (id UInt32, __vector_search_row_index UInt32, vec Array(Float32) CODEC(Quantized('rabitq', 64)), text String)
-ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'default', index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 -- A wide subcolumn (`t.s`) and a narrow one (`t.n`). With a non-basic map serialization the part cannot size subcolumns
 -- without reading files, so it is not measured.
 CREATE TABLE tab_tuple (id UInt32, vec Array(Float32) CODEC(Quantized('rabitq', 64)), t Tuple(n UInt32, s String))
-ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'default', index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic';
 
 -- Three parts each.
