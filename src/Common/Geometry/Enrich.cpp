@@ -312,18 +312,101 @@ struct PositionByX
 
 /// The first of the clusters `0 ... count - 1` whose representative point is equal to the point, or -1.
 /// The representative points are in descending order of `y`, so only the last clusters can have an equal one.
-Int64 findCluster(const ScratchVector<ClusterSeed, 16> & seeds, size_t count, const SweepPoint & point, Float64 reach, bool has_nan)
+Int64 findCluster(const ScratchVector<ClusterSeed, 16> & seeds, size_t count, const SweepPoint & point, Float64 reach)
 {
     Int64 cluster = -1;
     for (size_t k = count; k > 0; --k)
     {
         const ClusterSeed & seed = seeds[k - 1];
-        if (!has_nan && seed.y - point.y > reach)
+        if (seed.y - point.y > reach)
             break;
         if (approximatelyEquals(seed.x, seed.y, point.x, point.y))
             cluster = static_cast<Int64>(k - 1);
     }
     return cluster;
+}
+
+/// Makes the clusters of the pairs (the number of the cluster, the index of the turn), each pair as one number,
+/// and gives their ids to the turns.
+void makeClusters(size_t cluster_count, ScratchVector<UInt64, 64> & memberships, Turns & turns, TurnClusters & clusters)
+{
+    if (cluster_count == 0)
+        return;
+
+    std::sort(memberships.begin(), memberships.end());
+    const UInt64 * memberships_end = std::unique(memberships.begin(), memberships.end());
+
+    clusters.resize(cluster_count);
+    const UInt64 * position = memberships.begin();
+    for (size_t k = 0; k < clusters.size(); ++k)
+    {
+        const UInt64 * cluster_end = position;
+        while (cluster_end != memberships_end && (*cluster_end >> 32) == k)
+            ++cluster_end;
+
+        TurnCluster & cluster = clusters[k];
+        cluster.id = static_cast<Int64>(k + 1);
+        cluster.turn_indices.reserve(cluster_end - position);
+        for (; position != cluster_end; ++position)
+        {
+            const Int64 turn_index = static_cast<Int64>(*position & 0xFFFFFFFF);
+            cluster.turn_indices.push_back(turn_index);
+            turns[turn_index].cluster_id = cluster.id;
+        }
+    }
+}
+
+/// The clusters of points about which nothing can be assumed: with coordinates that are not finite, or so large
+/// that the tolerance of the equality overflows (then all points are equal, however far apart they are).
+/// It is what Boost.Geometry does, step by step. `points` are in the order of the turns.
+///
+/// With a `y` that is not a number the comparison of the sort is not an ordering (the order is what `std::sort` makes
+/// of it, and the turns are not from top to bottom then), and the difference of two `y` is not a number, so
+/// the search does not stop at such a turn and goes on to the turns after it.
+void getClustersStepByStep(ScratchVector<SweepPoint, 32> & points, Turns & turns, TurnClusters & clusters)
+{
+    sortLikeStd(points.begin(), points.end(), [](const SweepPoint & left, const SweepPoint & right) { return left.y > right.y; });
+
+    constexpr Float64 max_distance = 1 / approximately_equals_multiplier;
+    const size_t size = points.size();
+
+    ScratchVector<ClusterSeed, 16> seeds;
+    ScratchVector<UInt64, 64> memberships;
+    /// The cluster a turn was added to the last time: a turn is added once by the turns that follow each other.
+    ScratchVector<Int64, 32> last_cluster;
+    last_cluster.resize(size);
+    std::fill(last_cluster.begin(), last_cluster.end(), -1);
+    auto add_to_cluster = [&](Int64 cluster, size_t position)
+    {
+        if (last_cluster[position] == cluster)
+            return;
+        last_cluster[position] = cluster;
+        memberships.push_back((static_cast<UInt64>(cluster) << 32) | points[position].turn_index);
+    };
+
+    for (size_t i = 0; i < size; ++i)
+    {
+        const SweepPoint & first = points[i];
+        for (size_t j = i + 1; j < size; ++j)
+        {
+            const SweepPoint & second = points[j];
+            if (first.y - second.y > max_distance)
+                break;
+            if (!approximatelyEquals(first.x, first.y, second.x, second.y))
+                continue;
+
+            /// The first cluster whose point is equal to the point of the turn.
+            size_t cluster = 0;
+            while (cluster < seeds.size() && !approximatelyEquals(seeds[cluster].x, seeds[cluster].y, first.x, first.y))
+                ++cluster;
+            if (cluster == seeds.size())
+                seeds.push_back(ClusterSeed{first.x, first.y});
+            add_to_cluster(static_cast<Int64>(cluster), i);
+            add_to_cluster(static_cast<Int64>(cluster), j);
+        }
+    }
+
+    makeClusters(seeds.size(), memberships, turns, clusters);
 }
 
 /// Finds the clusters and gives their ids to the turns.
@@ -342,11 +425,12 @@ Int64 findCluster(const ScratchVector<ClusterSeed, 16> & seeds, size_t count, co
 /// is made here (see `SortLikeStd.h`).
 ///
 /// Boost.Geometry compares every turn to all turns that are less than 0.01 below it, and looks for the cluster
-/// among all clusters. Here a turn is compared only to the turns that can be equal to it, which gives the same.
+/// among all clusters. Here a turn is compared only to the turns that can be equal to it, which gives the same,
+/// if the coordinates are finite and the tolerance of the equality is as well; otherwise see `getClustersStepByStep`.
 void getClusters(Turns & turns, TurnClusters & clusters)
 {
     ScratchVector<SweepPoint, 32> points;
-    bool has_nan = false;
+    bool is_finite = true;
     Float64 max_magnitude = 1;
     for (size_t i = 0; i < turns.size(); ++i)
     {
@@ -357,7 +441,7 @@ void getClusters(Turns & turns, TurnClusters & clusters)
         const Float64 x = turn.point.x;
         const Float64 y = turn.point.y;
         points.push_back(SweepPoint{x, y, static_cast<UInt32>(i)});
-        has_nan |= std::isnan(x) || std::isnan(y);
+        is_finite &= std::isfinite(x) && std::isfinite(y);
         max_magnitude = std::max({max_magnitude, std::fabs(x), std::fabs(y)});
     }
 
@@ -365,24 +449,14 @@ void getClusters(Turns & turns, TurnClusters & clusters)
     if (size < 2)
         return;
 
-    if (has_nan)
+    /// What is below relies on how far apart equal points can be (`reachOfEquality`) and on the order by `y`.
+    if (!is_finite || !std::isfinite(max_magnitude * approximately_equals_multiplier))
     {
-        /// A comparison with NaN is not an ordering. Such points are equal to nothing; they go to the end.
-        std::sort(points.begin(), points.end(), [](const SweepPoint & left, const SweepPoint & right)
-        {
-            const bool left_nan = std::isnan(left.y);
-            const bool right_nan = std::isnan(right.y);
-            if (left_nan != right_nan)
-                return right_nan;
-            if (!left_nan && left.y != right.y)
-                return left.y > right.y;
-            return left.turn_index < right.turn_index;
-        });
+        getClustersStepByStep(points, turns, clusters);
+        return;
     }
-    else
-    {
-        sortLikeStdWithOrdering(points.begin(), points.end(), [](const SweepPoint & left, const SweepPoint & right) { return left.y > right.y; });
-    }
+
+    sortLikeStdWithOrdering(points.begin(), points.end(), [](const SweepPoint & left, const SweepPoint & right) { return left.y > right.y; });
 
     /// Turns that are further apart in `y` than this are not compared, whatever the tolerance of the equality is.
     constexpr Float64 max_distance = 1 / approximately_equals_multiplier;
@@ -427,7 +501,7 @@ void getClusters(Turns & turns, TurnClusters & clusters)
             ++run_end;
         const size_t run_size = run_end - run_begin;
 
-        if (has_nan || run_size < min_run_size_to_order_by_x)
+        if (run_size < min_run_size_to_order_by_x)
         {
             for (size_t i = run_begin; i + 1 < run_end; ++i)
             {
@@ -446,7 +520,7 @@ void getClusters(Turns & turns, TurnClusters & clusters)
 
                     if (cluster < 0)
                     {
-                        cluster = findCluster(seeds, seeds.size(), first, reach, has_nan);
+                        cluster = findCluster(seeds, seeds.size(), first, reach);
                         if (cluster < 0)
                         {
                             cluster = static_cast<Int64>(seeds.size());
@@ -518,7 +592,7 @@ void getClusters(Turns & turns, TurnClusters & clusters)
 
                     if (cluster < 0)
                     {
-                        cluster = findCluster(seeds, clusters_before_run, first, reach, has_nan);
+                        cluster = findCluster(seeds, clusters_before_run, first, reach);
                         if (cluster < 0)
                         {
                             for (const PositionByX * other = candidates_begin; other != candidates_end; ++other)
@@ -545,30 +619,7 @@ void getClusters(Turns & turns, TurnClusters & clusters)
         run_begin = run_end;
     }
 
-    if (seeds.empty())
-        return;
-
-    std::sort(memberships.begin(), memberships.end());
-    const UInt64 * memberships_end = std::unique(memberships.begin(), memberships.end());
-
-    clusters.resize(seeds.size());
-    const UInt64 * position = memberships.begin();
-    for (size_t k = 0; k < clusters.size(); ++k)
-    {
-        const UInt64 * cluster_end = position;
-        while (cluster_end != memberships_end && (*cluster_end >> 32) == k)
-            ++cluster_end;
-
-        TurnCluster & cluster = clusters[k];
-        cluster.id = static_cast<Int64>(k + 1);
-        cluster.turn_indices.reserve(cluster_end - position);
-        for (; position != cluster_end; ++position)
-        {
-            const Int64 turn_index = static_cast<Int64>(*position & 0xFFFFFFFF);
-            cluster.turn_indices.push_back(turn_index);
-            turns[turn_index].cluster_id = cluster.id;
-        }
-    }
+    makeClusters(seeds.size(), memberships, turns, clusters);
 }
 
 
@@ -1046,6 +1097,16 @@ void discardTurns(OverlayType type, const Sources & sources, Turns & turns, Turn
 
 /// The next turn of every operation along its ring.
 
+/// A position on a segment whose comparisons are comparisons of finite numbers: then two positions on a segment
+/// that are not equal compare in one direction (see `LessOnSegment`). If the numerator, the denominator or
+/// the approximation is not finite, or the denominator is zero, a comparison can be false in both directions,
+/// also with a position that is far away.
+inline bool isRegularPosition(const SegmentRatio & fraction)
+{
+    return std::isfinite(fraction.approximation) && std::isfinite(fraction.numerator) && std::isfinite(fraction.denominator)
+        && fraction.denominator != 0;
+}
+
 /// The order of two operations on the same segment along the segment.
 template <typename CS>
 struct LessOnSegment
@@ -1283,11 +1344,16 @@ template <typename CS>
 void assignTravelTargets(const Sources & sources, Turns & turns, RingOperation * operations)
 {
     const size_t size = turns.size() * 2;
+    bool all_positions_are_regular = true;
     for (size_t i = 0; i < turns.size(); ++i)
     {
         const Turn & turn = turns[i];
         for (size_t j = 0; j < 2; ++j)
-            operations[i * 2 + j].order = (RingOperation::positionKey(turn.operations[j].fraction.approximation) << 32) | (i << 2) | (j << 1) | turn.discarded;
+        {
+            const SegmentRatio & fraction = turn.operations[j].fraction;
+            operations[i * 2 + j].order = (RingOperation::positionKey(fraction.approximation) << 32) | (i << 2) | (j << 1) | turn.discarded;
+            all_positions_are_regular &= isRegularPosition(fraction);
+        }
     }
 
     Vector<RingOperation> buffer;
@@ -1314,7 +1380,14 @@ void assignTravelTargets(const Sources & sources, Turns & turns, RingOperation *
 
         /// Runs of operations of one segment with close approximate positions.
         /// `is_ordering`: the comparison is known to be an ordering of the operations of the ring.
+        /// It is not known if a position is not regular: such an operation compares with others in neither direction,
+        /// whatever their approximate positions are.
         bool is_ordering = true;
+        if (!all_positions_are_regular)
+        {
+            for (size_t i = 0; i < ring_size && is_ordering; ++i)
+                is_ordering = isRegularPosition(turns[ring[i].turnIndex()].operations[ring[i].operationIndex()].fraction);
+        }
         size_t pairs_to_check_left = max_checked_pairs_per_operation * ring_size;
         for (size_t begin = 0; begin < ring_size;)
         {
