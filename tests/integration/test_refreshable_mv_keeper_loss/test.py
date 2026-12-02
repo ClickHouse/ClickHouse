@@ -1,4 +1,5 @@
 import time
+import uuid
 from datetime import datetime, timedelta
 
 import pytest
@@ -187,3 +188,67 @@ def test_keeper_session_loss_during_coordinated_refresh(started_cluster):
         f"Expected 1 row APPENDed for the timeslot, got {final_count}. "
         f"Rows:\n{rows}"
     )
+
+
+def test_refresh_lock_cleared_by_another_replica_during_refresh(started_cluster):
+    """
+    node2's keeper session expires during its refresh, and node1 clears node2's
+    refresh lock after the grace period without refreshing itself. When node2
+    reconnects, it must let the interrupted refresh finish before it starts the
+    next attempt.
+    """
+    node1.query("DROP DATABASE IF EXISTS re2 ON CLUSTER default SYNC")
+    node1.query(
+        "CREATE DATABASE re2 ON CLUSTER default "
+        "ENGINE = Replicated('/clickhouse/databases/re2', '{shard}', '{replica}')"
+    )
+    node1.query(
+        "CREATE TABLE re2.tgt (t DateTime, i UInt64) "
+        "ENGINE = ReplicatedMergeTree() ORDER BY tuple()"
+    )
+
+    # Unique per run: the log check below must not match a previous run's line.
+    view = f"b_{uuid.uuid4().hex[:8]}"
+    # No jitter: node2 decides to start the next attempt in the same pass that
+    # interrupts the running one. No retry backoff: node2's fake clock is frozen.
+    node1.query(
+        f"""
+        CREATE MATERIALIZED VIEW re2.{view}
+        REFRESH EVERY 1 YEAR
+        SETTINGS refresh_coordination_jitter_ms = 0, refresh_retry_initial_backoff_ms = 0
+        APPEND TO re2.tgt
+        EMPTY
+        AS SELECT now() AS t, sum(sleepEachRow(1) + 1) AS i
+           FROM numbers(30) SETTINGS max_block_size = 1
+        """
+    )
+    wait_for_status(node1, view, "Scheduled")
+    wait_for_status(node2, view, "Scheduled")
+
+    # node1 never refreshes; it only clears node2's lock once node2's session is gone.
+    node1.query(f"SYSTEM STOP VIEW re2.{view}")
+    next_refresh = node2.query(
+        f"SELECT next_refresh_time FROM system.view_refreshes WHERE view = '{view}'"
+    ).strip()
+    assert next_refresh, "Expected node2 to have a scheduled next refresh"
+    node2.query(f"SYSTEM TEST VIEW re2.{view} SET FAKE TIME '{next_refresh}'")
+    wait_for_status(node2, view, "Running", timeout=30)
+    wait_for_status(node1, view, "RunningOnAnotherReplica", timeout=30)
+
+    with PartitionManager() as pm:
+        pm.drop_instance_zk_connections(node2)
+        # node1 is on the real clock, so its grace period elapses. It then clears
+        # node2's lock and, being stopped, goes to Disabled.
+        wait_for_status(node1, view, "Disabled", timeout=60)
+        pm.restore_instance_zk_connections(node2)
+
+    # node2 comes back while its SELECT still runs, and keeper says it holds no lock.
+    wait_for_status(node2, view, "Scheduled", timeout=180)
+    assert node2.contains_in_log(
+        f"RefreshTask(re2.{view}): RMV refresh is running locally, but keeper says"
+    )
+
+    node1.query_with_retry("SYSTEM SYNC REPLICA re2.tgt")
+    node2.query_with_retry("SYSTEM SYNC REPLICA re2.tgt")
+    count = int(node1.query("SELECT count() FROM re2.tgt").strip())
+    assert count == 1, f"Expected 1 row, got {count}\n{view_state(view)}"
