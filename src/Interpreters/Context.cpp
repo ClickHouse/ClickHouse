@@ -8262,7 +8262,7 @@ std::shared_ptr<Cluster> Context::getCluster(const std::string & cluster_name, b
         const auto & config = shared->clusters_config ? *shared->clusters_config : getConfigRef();
         const String config_prefix = "remote_servers." + cluster_name;
         if (config.has(config_prefix))
-            return std::make_shared<Cluster>(config, *settings, "remote_servers", cluster_name, treat_local_port_as_remote);
+            return std::make_shared<Cluster>(config, getSettingsCopy(), "remote_servers", cluster_name, treat_local_port_as_remote);
 
         if (auto res = getClustersImpl(lock)->getCluster(cluster_name))
             return res;
@@ -8311,7 +8311,8 @@ void Context::reloadClusterConfig() const
         }
 
         const auto & config = cluster_config ? *cluster_config : getConfigRef();
-        auto new_clusters = std::make_shared<Clusters>(config, *settings, getMacros());
+        /// The system profile may replace the settings implementation while the DNS updater rebuilds clusters.
+        auto new_clusters = std::make_shared<Clusters>(config, getSettingsCopy(), getMacros());
 
         {
             std::lock_guard lock(shared->clusters_mutex);
@@ -8357,7 +8358,7 @@ std::shared_ptr<Clusters> Context::getClustersImpl(std::lock_guard<std::mutex> &
     if (!shared->clusters)
     {
         const auto & config = shared->clusters_config ? *shared->clusters_config : getConfigRef();
-        shared->clusters = std::make_shared<Clusters>(config, *settings, getMacros());
+        shared->clusters = std::make_shared<Clusters>(config, getSettingsCopy(), getMacros());
     }
 
     return shared->clusters;
@@ -8395,9 +8396,9 @@ void Context::setClustersConfig(const ConfigurationPtr & config, bool enable_dis
         shared->clusters_config = config;
 
         if (!shared->clusters)
-            shared->clusters = std::make_shared<Clusters>(*shared->clusters_config, *settings, getMacros(), config_name);
+            shared->clusters = std::make_shared<Clusters>(*shared->clusters_config, getSettingsCopy(), getMacros(), config_name);
         else
-            shared->clusters->updateClusters(*shared->clusters_config, *settings, config_name, old_clusters_config);
+            shared->clusters->updateClusters(*shared->clusters_config, getSettingsCopy(), config_name, old_clusters_config);
 
         ++shared->clusters_version;
     }
