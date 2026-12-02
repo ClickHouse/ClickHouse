@@ -583,7 +583,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// In new syntax argument can be literal or identifier or array/tuple of identifiers.
         evaluateEngineArgs(engine_args, args.getLocalContext());
     }
-    else if (args.mode <= LoadingStrictnessLevel::CREATE && !local_settings[Setting::allow_deprecated_syntax_for_merge_tree])
+    /// Not for a stored definition (e.g. the target that a refreshable view recreates), which an earlier version accepted.
+    else if (args.mode <= LoadingStrictnessLevel::CREATE && !local_settings[Setting::allow_deprecated_syntax_for_merge_tree]
+             && !args.getLocalContext()->isRecoveryFromStoredMetadata())
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "This syntax for *MergeTree engine is deprecated. "
                                                    "Use extended storage definition syntax with ORDER BY/PRIMARY KEY clause. "
@@ -712,16 +714,20 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     /// runs under `LoadingStrictnessLevel::ATTACH`. Definitions read back from metadata stored on this
     /// server (short `ATTACH`, `ATTACH DATABASE`, restart) carry `attach_short_syntax`, and
     /// `SECONDARY_CREATE` (`Replicated`-database DDL replay, `RESTORE`) also replays validated ones.
-    const bool is_fresh_definition = isFreshTableDefinition(args.mode, args.query.attach_short_syntax);
-
-    /// A definition re-derived from metadata stored in Keeper arrives as a plain `CREATE` with no
-    /// metadata transaction, so neither `mode` nor `is_ddl_replay` can tell it apart from user input.
+    /// A definition re-derived from metadata stored in Keeper, or the target that a refreshable view recreates,
+    /// arrives as a plain `CREATE` with no metadata transaction, so neither `mode` nor `is_ddl_replay` can tell
+    /// it apart from user input.
     const bool is_stored_definition = args.getLocalContext()->isRecoveryFromStoredMetadata();
+    const bool is_fresh_definition = isFreshTableDefinition(args.mode, args.query.attach_short_syntax) && !is_stored_definition;
+    /// The storage runs the sanity checks of a fresh definition (`allow_nullable_key`, the projections in `checkProperties`)
+    /// for a mode up to `CREATE`. A stored definition is created at `SECONDARY_CREATE` instead, like a replay: it skips
+    /// those checks and otherwise creates the table as a `CREATE` does.
+    const LoadingStrictnessLevel storage_mode = is_stored_definition ? std::max(args.mode, LoadingStrictnessLevel::SECONDARY_CREATE) : args.mode;
 
     /// Statistics of a column that is not physically stored can never be built: the column is absent
     /// from every written block. Columns inferred from ZooKeeper describe an already existing table,
     /// so a new replica of a table predating this check still starts.
-    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
+    if (is_fresh_definition && !is_ddl_replay && !args.columns.empty())
     {
         for (const auto & column : columns)
         {
@@ -784,7 +790,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         metadata.sorting_key = KeyDescription::getKeyFromAST(args.storage_def->order_by->ptr(), metadata.columns, metadata.virtuals, context, additional_columns);
 
-        if (!local_settings[Setting::allow_suspicious_primary_key] && args.mode <= LoadingStrictnessLevel::CREATE)
+        if (!local_settings[Setting::allow_suspicious_primary_key] && args.mode <= LoadingStrictnessLevel::CREATE && !is_stored_definition)
             MergeTreeData::verifySortingKey(metadata.sorting_key);
 
         /// If primary key explicitly defined, than get it from AST
@@ -1058,7 +1064,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     || metadata.add_minmax_index_for_block_offset_column;
                 if (using_auto_minmax_index && index_name.starts_with(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX))
                 {
-                    if (args.mode <= LoadingStrictnessLevel::CREATE)
+                    if (args.mode <= LoadingStrictnessLevel::CREATE && !is_stored_definition)
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create table because index {} uses a reserved index name", index_name);
 
                     /// Backward compatibility: older versions (before 25.12) stored implicit indices on disk
@@ -1110,7 +1116,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 try
                 {
                     auto projection = ProjectionDescription::getProjectionFromAST(
-                        projection_ast, columns, &metadata.partition_key, context, args.mode, args.query.attach_short_syntax);
+                        projection_ast, columns, &metadata.partition_key, context, storage_mode, args.query.attach_short_syntax);
                     metadata.projections.add(std::move(projection));
                 }
                 catch (...)
@@ -1177,7 +1183,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             KeyDescription::checkNoAlias(engine_args[arg_num].get(), "PRIMARY KEY");
         metadata.sorting_key = KeyDescription::getKeyFromAST(engine_args[arg_num], metadata.columns, metadata.virtuals, context, additional_columns);
 
-        if (!local_settings[Setting::allow_suspicious_primary_key] && args.mode <= LoadingStrictnessLevel::CREATE)
+        if (!local_settings[Setting::allow_suspicious_primary_key] && args.mode <= LoadingStrictnessLevel::CREATE && !is_stored_definition)
             MergeTreeData::verifySortingKey(metadata.sorting_key);
 
         /// In old syntax primary_key always equals to sorting key.
@@ -1210,12 +1216,12 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Index granularity must be a positive integer{}", verbose_help_message);
         ++arg_num;
 
-        if (args.storage_def->ttl_table && args.mode <= LoadingStrictnessLevel::CREATE)
+        if (args.storage_def->ttl_table && args.mode <= LoadingStrictnessLevel::CREATE && !is_stored_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table TTL is not allowed for MergeTree in old syntax");
     }
 
     /// Only a fresh definition, so that a table stored by an earlier version keeps loading.
-    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
+    if (is_fresh_definition && !is_ddl_replay && !args.columns.empty())
         MergeTreeData::checkColumnTTLsForKeyColumns(metadata, metadata);
 
     /// Not for a full-definition `ATTACH` either, so an existing table with such an expression stays loadable.
@@ -1223,11 +1229,12 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         && !(*storage_settings)[MergeTreeSetting::allow_suspicious_indices])
         MergeTreeData::checkKeyExpressionNamesForCollision(metadata, nullptr);
 
-    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
+    if (is_fresh_definition && !is_ddl_replay)
         MergeTreeData::checkStoredExpressions(metadata, args.getLocalContext());
 
     DataTypes data_types = metadata.partition_key.data_types;
-    if (args.mode <= LoadingStrictnessLevel::CREATE && !(*storage_settings)[MergeTreeSetting::allow_floating_point_partition_key])
+    if (args.mode <= LoadingStrictnessLevel::CREATE && !is_stored_definition
+        && !(*storage_settings)[MergeTreeSetting::allow_floating_point_partition_key])
     {
         for (size_t i = 0; i < data_types.size(); ++i)
             if (isFloat(data_types[i]))
@@ -1235,7 +1242,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     "Floating point partition key is not supported: {}", metadata.partition_key.column_names[i]);
     }
 
-    if (metadata.hasProjections() && args.mode == LoadingStrictnessLevel::CREATE)
+    if (metadata.hasProjections() && args.mode == LoadingStrictnessLevel::CREATE && !is_stored_definition)
     {
         /// Now let's handle the merge tree family. Note we only handle in the mode of CREATE due to backward compatibility.
         /// Otherwise, it would fail to start in the case of existing projections with special mergetree.
@@ -1279,7 +1286,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
           * of a definition an older initiator committed. `ALTER TABLE ... RESET SETTING table_readonly`
           * is the way out of that state.
           */
-        if (is_fresh_definition && !is_ddl_replay && !is_stored_definition
+        if (is_fresh_definition && !is_ddl_replay
             && (*storage_settings)[MergeTreeSetting::table_readonly])
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `table_readonly` setting is not supported for ReplicatedMergeTree");
 
@@ -1295,7 +1302,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         return std::make_shared<StorageReplicatedMergeTree>(
             zookeeper_info,
-            args.mode,
+            storage_mode,
             args.table_id,
             args.relative_data_path,
             metadata,
@@ -1311,7 +1318,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         args.table_id,
         args.relative_data_path,
         metadata,
-        args.mode,
+        storage_mode,
         context,
         date_column_name,
         merging_params,

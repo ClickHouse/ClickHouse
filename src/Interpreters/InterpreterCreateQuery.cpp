@@ -713,7 +713,7 @@ namespace
 void checkSubcolumnCodecsAreEnabled(const ContextPtr & context, LoadingStrictnessLevel mode, bool is_restore_from_backup)
 {
     if (mode == LoadingStrictnessLevel::CREATE && !is_restore_from_backup && !context->getParentTable()
-        && !context->getSettingsRef()[Setting::enable_subcolumn_codecs])
+        && !context->isRecoveryFromStoredMetadata() && !context->getSettingsRef()[Setting::enable_subcolumn_codecs])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Subcolumn codecs are experimental. Set enable_subcolumn_codecs = 1 to use them");
 }
 
@@ -725,7 +725,8 @@ void applyCodecDeclarations(
     LoadingStrictnessLevel mode,
     bool is_restore_from_backup)
 {
-    const bool skip_checks = LoadingStrictnessLevel::SECONDARY_CREATE <= mode;
+    /// A stored definition re-run as a `CREATE` (see `Context::isRecoveryFromStoredMetadata`) is trusted as a replay is.
+    const bool skip_checks = LoadingStrictnessLevel::SECONDARY_CREATE <= mode || context->isRecoveryFromStoredMetadata();
     const CodecValidationSettings codec_validation_settings
         = skip_checks ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef());
 
@@ -798,8 +799,9 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     default_expr_info.expr_list = make_intrusive<ASTExpressionList>();
     NamesAndTypesList column_names_and_types;
 
-    /// On a DDL worker (ON CLUSTER / Replicated database) the query was already normalized on the initiator.
-    const bool already_normalized_on_initiator = context_->isDDLOrOnClusterInternal();
+    /// On a DDL worker (ON CLUSTER / Replicated database) the query was already normalized on the initiator. A stored
+    /// definition (e.g. the target that a refreshable view recreates) was normalized when it was created, so it is replayed as is.
+    const bool already_normalized_on_initiator = context_->isDDLOrOnClusterInternal() || context_->isRecoveryFromStoredMetadata();
 
     bool make_columns_nullable = mode < LoadingStrictnessLevel::SECONDARY_CREATE
         && !already_normalized_on_initiator
@@ -847,7 +849,9 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         defaults_sample_block = validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, column_names_and_types, context_, insert_time_default_columns);
     }
 
-    bool skip_checks = LoadingStrictnessLevel::SECONDARY_CREATE <= mode;
+    /// A stored definition re-run as a `CREATE` (see `Context::isRecoveryFromStoredMetadata`) is trusted as a replay is:
+    /// its codecs and statistics were accepted when it was created.
+    bool skip_checks = LoadingStrictnessLevel::SECONDARY_CREATE <= mode || context_->isRecoveryFromStoredMetadata();
     CodecValidationSettings codec_validation_settings = skip_checks ? CodecValidationSettings::trusted() : CodecValidationSettings(context_->getSettingsRef());
 
     ColumnsDescription res;
@@ -1229,7 +1233,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                     throw Exception(ErrorCodes::ILLEGAL_INDEX, "Duplicated index name {} is not allowed. Please use a different index name", backQuoteIfNeed(index_desc.name));
 
                 const auto & settings = getContext()->getSettingsRef();
-                if (index_desc.type == TEXT_INDEX_NAME && !settings[Setting::enable_full_text_index])
+                if (index_desc.type == TEXT_INDEX_NAME && !settings[Setting::enable_full_text_index]
+                    && !getContext()->isRecoveryFromStoredMetadata())
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The text index feature is disabled. Enable the setting 'enable_full_text_index' to use it");
 
                 properties.indices.push_back(index_desc);
@@ -1633,7 +1638,9 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
 
     /// A view stores no data of its own, so the gates on types chosen for storage do not apply to it;
     /// a materialized view's inner table is created by its own statement and validated there.
-    if (!create.attach && !create.isView())
+    /// A stored definition re-run as a `CREATE` (see `Context::isRecoveryFromStoredMetadata`) keeps the types it was
+    /// created with, as on `ATTACH`.
+    if (!create.attach && !create.isView() && !getContext()->isRecoveryFromStoredMetadata())
     {
         DataTypeValidationSettings validation_settings(settings);
         for (const auto & name_and_type_pair : properties.columns.getAllPhysical())
@@ -2571,7 +2578,12 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
-    TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);
+    /// A stored definition re-run as a `CREATE` (see `Context::isRecoveryFromStoredMetadata`) is validated like a replay of
+    /// one: its column defaults, codecs and projections were accepted when it was created. `mode` itself stays `CREATE`
+    /// for the storage, which creates the table.
+    const LoadingStrictnessLevel properties_mode = getContext()->isRecoveryFromStoredMetadata()
+        ? std::max(mode, LoadingStrictnessLevel::SECONDARY_CREATE) : mode;
+    TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, properties_mode);
 
     /// Only here is an engine inherited through `AS` known, and nothing is enqueued or created yet.
     /// A replay of a stored definition was checked when it was created.
@@ -2584,8 +2596,10 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// The definition persisted below must not depend on the session setting, because reloads and
     /// replicas re-derive the key type from the stored text. This must happen after normalization:
     /// `CREATE TABLE ... AS` materializes copied columns and key expressions only there. A replayed
-    /// definition (short attach, metadata load, backup restore) already records its spelling.
+    /// definition (short attach, metadata load, backup restore, the target that a refreshable view
+    /// recreates) already records its spelling.
     if (!create.is_clone_as && !create.attach_short_syntax && !is_restore_from_backup
+        && !getContext()->isRecoveryFromStoredMetadata()
         && getContext()->getSettingsRef()[Setting::use_legacy_to_time]
         && replaceLegacyToTime(*query_ptr))
     {
