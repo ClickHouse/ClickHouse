@@ -256,8 +256,8 @@ void DatabaseMaterializedMySQL::applySettingsChanges(const SettingsChanges & set
     const bool lists_are_changed = old_include != new_include || old_exclude != new_exclude;
 
     /// The lists are parsed here, so that a wrong one is rejected before it is saved.
-    const NameSet include = parseMaterializedMySQLTablesList(new_include);
-    const NameSet exclude = parseMaterializedMySQLTablesList(new_exclude);
+    parseMaterializedMySQLTablesList(new_include);
+    parseMaterializedMySQLTablesList(new_exclude);
 
     auto current_handler = getHandler();
     if (lists_are_changed && !current_handler)
@@ -273,8 +273,16 @@ void DatabaseMaterializedMySQL::applySettingsChanges(const SettingsChanges & set
     {
         current_handler->applySettings(new_settings);
         if (lists_are_changed)
-            current_handler->setTablesLists(include, exclude);
+            current_handler->reloadTablesLists();
     }
+}
+
+std::pair<NameSet, NameSet> DatabaseMaterializedMySQL::getTablesLists() const
+{
+    std::lock_guard lock(settings_mutex);
+    return {
+        parseMaterializedMySQLTablesList((*settings)[MaterializedMySQLSetting::materialized_mysql_tables_list]),
+        parseMaterializedMySQLTablesList((*settings)[MaterializedMySQLSetting::materialized_mysql_exclude_tables_list])};
 }
 
 void DatabaseMaterializedMySQL::stopReplication()
@@ -579,6 +587,7 @@ A column which can be `NULL` in MySQL is [`Nullable`](/reference/data-types/null
 - A value of `DATETIME` is a date and a time of day without a time zone. It is kept as it is: the `UTC` time zone of the type means that the text of the value is the same as in MySQL whatever the time zone of the ClickHouse server is. A value of `TIMESTAMP` is a point in time and is shown in the time zone of the ClickHouse server or session.
 - The dates out of the range of the ClickHouse types (from `1900-01-01` to `2299-12-31`) are saturated to the bounds of the range; the "zero" dates of MySQL (`0000-00-00`) become `1900-01-01`. The columns of the primary key are an exception: a row is identified by them, and two rows whose dates become the same date could not be told apart, so a table which has such a date in its key is not replicated.
 - An invalid value of `ENUM` (which MySQL keeps as an empty string) is an empty string.
+- The values of `FLOAT(M, D)` and `DOUBLE(M, D)` have `D` digits after the point, as MySQL shows them.
 - The types `UUID`, `INET4` and `INET6` of MariaDB are not supported: a table with such columns is not replicated.
 - A generated column is an ordinary column with the values which MySQL has calculated. The newer versions of MariaDB do not write the values of the generated columns of the updated rows to the binary log: a table with generated columns is replicated from them while its rows are only inserted and deleted, and its replication stops when a row is updated.
 

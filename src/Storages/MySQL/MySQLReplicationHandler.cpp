@@ -28,6 +28,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Databases/MySQL/DatabaseMaterializedMySQL.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
@@ -979,7 +980,19 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
         const String temporary_name = temporary_table_prefix + table;
 
         dropNestedTable(temporary_name);
-        createNestedTable(temporary_name, table, schema);
+
+        try
+        {
+            createNestedTable(temporary_name, table, schema);
+        }
+        catch (const Exception & e)
+        {
+            /// A name of a column which ClickHouse does not allow, for one: the other tables are not affected.
+            dropNestedTable(temporary_name);
+            dropNestedTable(table);
+            markTableSkipped(table, fmt::format("the table cannot be created in ClickHouse: {}", e.message()));
+            continue;
+        }
 
         try
         {
@@ -1449,12 +1462,10 @@ bool MySQLReplicationHandler::processRemovedTables()
     return true;
 }
 
-void MySQLReplicationHandler::setTablesLists(const NameSet & include, const NameSet & exclude)
+void MySQLReplicationHandler::reloadTablesLists()
 {
     Command command;
     command.kind = Command::Kind::SetTablesLists;
-    command.include = include;
-    command.exclude = exclude;
     executeCommand(std::move(command));
 }
 
@@ -1534,8 +1545,9 @@ void MySQLReplicationHandler::processCommands()
                 }
                 case Command::Kind::SetTablesLists:
                 {
-                    include_tables = command.include;
-                    exclude_tables = command.exclude;
+                    /// The lists as they are now, not as they were when the request was made: a table could be
+                    /// detached by a query since then, and it stays excluded.
+                    std::tie(include_tables, exclude_tables) = assert_cast<const DatabaseMaterializedMySQL &>(database).getTablesLists();
 
                     Names unwanted;
                     for (const auto & [name, _] : state.tables)
@@ -1676,18 +1688,27 @@ void MySQLReplicationHandler::flush()
     updateInfo();
 }
 
+void MySQLReplicationHandler::flushLargeTransaction()
+{
+    if (buffered_rows < max_rows_in_buffer && buffered_bytes < max_bytes_in_buffer)
+        return;
+
+    /// The rows of an XA transaction are put aside when it is prepared and are written when it is committed:
+    /// nothing of it is written before that, however large it is. Such a transaction is kept in memory as a whole.
+    if (in_transaction && !current_xid.empty())
+        return;
+
+    flush();
+}
+
 void MySQLReplicationHandler::flushIfNeeded()
 {
     const auto now = std::chrono::steady_clock::now();
     const auto interval = std::chrono::milliseconds(flush_interval_ms.load());
 
-    /// The rows of an XA transaction are put aside when it is prepared and are written when it is committed:
-    /// nothing of it is written before that, however large it is. Such a transaction is kept in memory as a whole.
-    const bool in_xa_transaction = in_transaction && !current_xid.empty();
-
-    if (!in_xa_transaction && (buffered_rows >= max_rows_in_buffer || buffered_bytes >= max_bytes_in_buffer))
+    if (buffered_rows >= max_rows_in_buffer || buffered_bytes >= max_bytes_in_buffer)
     {
-        flush();
+        flushLargeTransaction();
     }
     else if (!in_transaction && now - last_flush_time >= interval)
     {

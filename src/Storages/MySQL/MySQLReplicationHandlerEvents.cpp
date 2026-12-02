@@ -96,12 +96,20 @@ bool isSafeCharacterChange(const ColumnDefinition & from, const ColumnDefinition
 
     if (old_type.kind == Kind::Enum || old_type.kind == Kind::Set)
     {
-        /// Every value which the rows can have stays in the list.
+        /// Every value which the rows can have stays in the list. The values of a `SET` are also shown in the order
+        /// of the list, so they must stay in their order.
         if (new_type.kind == old_type.kind)
-            return std::ranges::all_of(old_type.values, [&](const String & value)
+        {
+            auto position = new_type.values.begin();
+            for (const auto & value : old_type.values)
             {
-                return std::ranges::find(new_type.values, value) != new_type.values.end();
-            });
+                auto found = std::find(old_type.kind == Kind::Set ? position : new_type.values.begin(), new_type.values.end(), value);
+                if (found == new_type.values.end())
+                    return false;
+                position = found + 1;
+            }
+            return true;
+        }
 
         /// Or the string is long enough for the longest value (for all the values of a set at once).
         /// The lengths of the values are in bytes here, which are not fewer than the characters.
@@ -173,8 +181,13 @@ bool isSafeColumnChange(const ColumnDefinition & from, const ColumnDefinition & 
         return old_type.is_unsigned && new_width > old_width;
     }
 
-    if (old_type.kind == Kind::Float && (new_type.kind == Kind::Float || new_type.kind == Kind::Double))
-        return true;
+    /// A number which can be negative becomes zero in a column which is unsigned.
+    const bool sign_is_kept = old_type.is_unsigned || !new_type.is_unsigned;
+
+    /// With `(M, D)` the values of `FLOAT` and `DOUBLE` are rounded.
+    if ((old_type.kind == Kind::Float && (new_type.kind == Kind::Float || new_type.kind == Kind::Double))
+        || (old_type.kind == Kind::Double && new_type.kind == Kind::Double))
+        return sign_is_kept && old_type.precision == new_type.precision && old_type.scale == new_type.scale;
 
     if (isCharacterKind(old_type.kind) && isCharacterKind(new_type.kind))
         return isSafeCharacterChange(from, to);
@@ -187,16 +200,16 @@ bool isSafeColumnChange(const ColumnDefinition & from, const ColumnDefinition & 
 
     switch (old_type.kind)
     {
-        case Kind::Double:
         case Kind::Date:
         case Kind::Year:
-        case Kind::Bit:
         case Kind::JSON:
         case Kind::Geometry:
         case Kind::Vector:
             return true;
+        case Kind::Bit:
+            return new_type.length >= old_type.length;
         case Kind::Decimal:
-            return new_type.scale == old_type.scale && new_type.precision >= old_type.precision;
+            return sign_is_kept && new_type.scale == old_type.scale && new_type.precision >= old_type.precision;
         case Kind::DateTime:
         case Kind::Timestamp:
             return new_type.scale >= old_type.scale;
@@ -944,7 +957,17 @@ void MySQLReplicationHandler::applyCreateTable(const Statement & statement, cons
 
     /// The table can be there if the statement is applied again after a failure.
     dropNestedTable(table);
-    createNestedTable(table, table, schema);
+
+    try
+    {
+        createNestedTable(table, table, schema);
+    }
+    catch (const Exception & e)
+    {
+        /// A name of a column which ClickHouse does not allow, for one.
+        markTableSkipped(table, fmt::format("the table cannot be created in ClickHouse: {}", e.message()));
+        return;
+    }
 
     auto & table_state = state.tables[table];
     table_state = TableState();
@@ -1040,6 +1063,36 @@ void MySQLReplicationHandler::applyAlterTable(
                 "the column {} is added with the time of the statement as its value, whose fraction of a second is not in the binary log",
                 action.column.name));
             return;
+        }
+
+        if (action.kind == AlterAction::Kind::AddColumn)
+        {
+            /// The numbers of the rows which the table has are given by MySQL.
+            if (action.column_default.is_auto_increment)
+            {
+                scheduleSnapshot(table, fmt::format("the column {} is added with `AUTO_INCREMENT`", action.column.name));
+                return;
+            }
+
+            /// A constant of the `TIMESTAMP` type is a time in the time zone of the session of the statement.
+            if (action.column.type.kind == Kind::Timestamp && action.column_default.kind == ColumnDefaultValue::Kind::Literal)
+            {
+                scheduleSnapshot(table, fmt::format(
+                    "the column {} is added with a default value which is a time in the time zone of the session", action.column.name));
+                return;
+            }
+
+            /// A column which is dropped and added again by one statement has new values, and it is a column
+            /// with the same name for the table in ClickHouse.
+            const bool is_dropped = std::ranges::any_of(statement.actions, [&](const AlterAction & other)
+            {
+                return other.kind == AlterAction::Kind::DropColumn && equalsCaseInsensitive(other.column_name, action.column.name);
+            });
+            if (is_dropped)
+            {
+                scheduleSnapshot(table, fmt::format("the column {} is dropped and added again", action.column.name));
+                return;
+            }
         }
 
         if (action.column_default.kind != ColumnDefaultValue::Kind::Expression)
@@ -1457,8 +1510,7 @@ void MySQLReplicationHandler::processTransactionPayload(const TransactionPayload
         processEvent(inner);
 
         /// A large transaction is written to the tables in parts.
-        if (buffered_rows >= max_rows_in_buffer || buffered_bytes >= max_bytes_in_buffer)
-            flush();
+        flushLargeTransaction();
     }
 }
 

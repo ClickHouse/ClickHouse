@@ -77,6 +77,9 @@ public:
 
     MaterializedMySQLDatabaseInfo getReplicationInfo() const;
 
+    /// The lists of the tables which are replicated and which are not, as the settings have them now.
+    std::pair<NameSet, NameSet> getTablesLists() const;
+
 private:
     MySQLReplication::ConnectionParameters connection_parameters;
     /// The settings are changed by `ALTER DATABASE ... MODIFY SETTING` and by `DETACH TABLE ... PERMANENTLY`, which hold

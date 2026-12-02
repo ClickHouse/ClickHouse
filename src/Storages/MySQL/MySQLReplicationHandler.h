@@ -123,7 +123,7 @@ public:
     void restartTable(const String & table);
     /// Changes which tables are replicated: the ones which are not wanted anymore are removed,
     /// the ones which are wanted now are read from MySQL.
-    void setTablesLists(const NameSet & include, const NameSet & exclude);
+    void reloadTablesLists();
 
     void applySettings(const MaterializedMySQLSettings & new_settings);
 
@@ -184,8 +184,6 @@ private:
         Kind kind = Kind::RestartTable;
         UInt64 id = 0;
         String table;
-        NameSet include;
-        NameSet exclude;
         std::promise<void> promise;
     };
 
@@ -284,6 +282,8 @@ private:
 
     /// Writes the collected rows to the tables and saves the position.
     void flush();
+    /// Writes what is collected if it is more than the limits, when it is allowed in the middle of a transaction.
+    void flushLargeTransaction();
     void flushIfNeeded();
     Position getPositionToSave() const;
     void processCommands();

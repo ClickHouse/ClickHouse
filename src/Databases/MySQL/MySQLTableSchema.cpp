@@ -79,8 +79,8 @@ String ColumnDataType::toString() const
         case Kind::MediumInt: return with_sign("mediumint");
         case Kind::Int: return with_sign("int");
         case Kind::BigInt: return with_sign("bigint");
-        case Kind::Float: return with_sign("float");
-        case Kind::Double: return with_sign("double");
+        case Kind::Float: return with_sign(precision ? fmt::format("float({},{})", precision, scale) : "float");
+        case Kind::Double: return with_sign(precision ? fmt::format("double({},{})", precision, scale) : "double");
         case Kind::Decimal: return with_sign(fmt::format("decimal({},{})", precision, scale));
         case Kind::Date: return "date";
         case Kind::DateTime: return with_scale("datetime");

@@ -52,6 +52,8 @@ struct ColumnDefaultValue
 
     Kind kind = Kind::None;
     String value;
+    /// `AUTO_INCREMENT`: the rows which a table has get the numbers from MySQL when such a column is added.
+    bool is_auto_increment = false;
 };
 
 struct AlterAction

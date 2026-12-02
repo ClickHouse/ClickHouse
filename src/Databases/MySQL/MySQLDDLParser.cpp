@@ -648,13 +648,24 @@ void parseDataType(TokenStream & tokens, ColumnDefinition & column, bool & seria
         /// `FLOAT(p)` with a precision of more than 24 bits is `DOUBLE`; `FLOAT(M, D)` is `FLOAT`.
         auto parameters = parseTypeParameters(tokens);
         type.kind = (parameters.size() == 1 && parameters[0] > 24) ? Kind::Double : Kind::Float;
+        /// With `(M, D)` the values are rounded to `D` digits after the point.
+        if (parameters.size() == 2)
+        {
+            type.precision = parameters[0];
+            type.scale = parameters[1];
+        }
         parseNumericModifiers(tokens, type);
     }
     else if (name == "DOUBLE" || name == "REAL" || name == "FLOAT8")
     {
         type.kind = Kind::Double;
         tokens.accept("PRECISION");
-        parseTypeParameters(tokens);
+        auto parameters = parseTypeParameters(tokens);
+        if (parameters.size() == 2)
+        {
+            type.precision = parameters[0];
+            type.scale = parameters[1];
+        }
         parseNumericModifiers(tokens, type);
     }
     else if (name == "DECIMAL" || name == "DEC" || name == "NUMERIC" || name == "FIXED")
@@ -942,6 +953,7 @@ ParsedColumn parseColumnDefinition(TokenStream & tokens, String name, bool in_al
         else if (tokens.accept("AUTO_INCREMENT"))
         {
             res.definition.nullable = false;
+            res.column_default.is_auto_increment = true;
         }
         else if (tokens.accept("PRIMARY"))
         {

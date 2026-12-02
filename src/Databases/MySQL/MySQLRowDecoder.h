@@ -63,6 +63,10 @@ private:
     void insertString(IColumn & column, std::string_view value, bool convert_charset);
     void insertTemporalFromText(IColumn & column, std::string_view text) const;
     void checkKeyValueIsExact(Int64 year, UInt32 month, UInt32 day) const;
+    /// `FLOAT(M, D)` and `DOUBLE(M, D)`: a value has `D` digits after the point in MySQL. It is rounded so when it is
+    /// stored, but a value which was in the column before the column got `(M, D)` is only shown rounded, and it is
+    /// in the binary log as it is stored.
+    Float64 roundFloat(Float64 value) const;
 
     ColumnDefinition definition;
     DataTypePtr type;

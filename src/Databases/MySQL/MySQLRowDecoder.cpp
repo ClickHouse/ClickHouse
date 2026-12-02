@@ -18,6 +18,8 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadHelpers.h>
+#include <IO/readFloatText.h>
 #include <IO/WriteBufferFromString.h>
 
 namespace DB
@@ -382,12 +384,27 @@ ValueConverter::ValueConverter(const ColumnDefinition & definition_)
 
 ValueConverter::~ValueConverter() = default;
 
+Float64 ValueConverter::roundFloat(Float64 value) const
+{
+    if (!definition.type.precision || !std::isfinite(value))
+        return value;
+
+    /// As MySQL does it: the fraction is rounded to the nearest number, to the even one of the two nearest.
+    const Float64 power = std::pow(10.0, static_cast<Float64>(definition.type.scale));
+    const Float64 whole = std::floor(value);
+    return whole + std::rint((value - whole) * power) / power;
+}
+
 void ValueConverter::checkKeyValueIsExact(Int64 year, UInt32 month, UInt32 day) const
 {
     if (!is_key_column)
         return;
 
-    const bool is_date = month >= 1 && month <= 12 && day >= 1 && day <= 31;
+    /// MySQL can keep a day which the month does not have (`ALLOW_INVALID_DATES`): it would become a day of the next month.
+    static constexpr UInt32 days_in_month[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool is_leap_year = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    const bool is_date = month >= 1 && month <= 12 && day >= 1
+        && day <= days_in_month[month - 1] + (month == 2 && is_leap_year ? 1 : 0);
     const Int64 day_number = is_date ? getDayNumber(year, month, day) : 0;
     if (is_date && day_number >= min_day && day_number <= max_day)
         return;
@@ -521,6 +538,19 @@ void ValueConverter::insertFromText(IColumn & column, std::string_view text)
         case Kind::BigInt:
         case Kind::Float:
         case Kind::Double:
+            if (definition.type.precision)
+            {
+                ReadBufferFromMemory in(text.data(), text.size());
+                Float64 value = 0;
+                readFloatTextPrecise(value, in);
+                value = roundFloat(value);
+                if (definition.type.kind == Kind::Float)
+                    assert_cast<ColumnFloat32 &>(*nested).insertValue(static_cast<Float32>(value));
+                else
+                    assert_cast<ColumnFloat64 &>(*nested).insertValue(value);
+                return;
+            }
+            [[fallthrough]];
         case Kind::Decimal:
         case Kind::Year:
         {
@@ -742,7 +772,7 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
             const UInt32 bits = in.readUInt32();
             Float32 value = 0;
             memcpy(&value, &bits, sizeof(value));
-            assert_cast<ColumnFloat32 &>(*nested).insertValue(value);
+            assert_cast<ColumnFloat32 &>(*nested).insertValue(static_cast<Float32>(roundFloat(static_cast<Float64>(value))));
             return;
         }
         case Kind::Double:
@@ -750,7 +780,7 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
             const UInt64 bits = in.readUInt64();
             Float64 value = 0;
             memcpy(&value, &bits, sizeof(value));
-            assert_cast<ColumnFloat64 &>(*nested).insertValue(value);
+            assert_cast<ColumnFloat64 &>(*nested).insertValue(roundFloat(value));
             return;
         }
         case Kind::Decimal:
