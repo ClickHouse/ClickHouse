@@ -65,7 +65,7 @@ struct BackupFileInfo
     /// Whether this file writes its data file to the backup. A reference writes nothing, its target writes the data. A file
     /// with an `object_key` writes nothing, the backup stores only the key. All the other files sharing a data file return
     /// true, and `IBackupCoordination::startWritingFile` lets only one of them write it.
-    bool hasDataToWrite() const { return !data_file_name.empty() && reference_target.empty() && object_key.empty(); }
+    [[nodiscard]] bool hasDataToWrite() const { return !data_file_name.empty() && reference_target.empty() && object_key.empty(); }
 
     struct LessByFileName
     {
