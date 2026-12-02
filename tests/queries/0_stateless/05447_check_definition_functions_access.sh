@@ -58,6 +58,8 @@ run "ALTER ON CLUSTER ADD COLUMN" "ALTER TABLE $db.dst ON CLUSTER test_shard_loc
 run "ON CLUSTER TTL GROUP BY SET" "CREATE TABLE $db.t_ttl ON CLUSTER test_shard_localhost (s String, d DateTime, x String) ENGINE = MergeTree ORDER BY s TTL d GROUP BY s SET x = any(demangle(x))"
 run "ALTER ON CLUSTER MODIFY TTL GROUP BY SET" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost MODIFY TTL d GROUP BY s SET d = max(d + length(demangle(s)))"
 run "ALTER ON CLUSTER MODIFY QUERY" "ALTER TABLE $db.mv_dst ON CLUSTER test_shard_localhost MODIFY QUERY SELECT demangle(s) AS s FROM $db.dst"
+# Checked also when `IF NOT EXISTS` makes the command a no-op.
+run "ADD COLUMN IF NOT EXISTS on an existing column" "ALTER TABLE $db.dst ADD COLUMN IF NOT EXISTS s String DEFAULT demangle(s)"
 
 run "Unprivileged functions" "CREATE TABLE $db.t (s String) ENGINE = MergeTree ORDER BY cityHash64(s) PARTITION BY length(s)"
 run "Unprivileged ALTER ON CLUSTER" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD INDEX i length(s) TYPE minmax"
