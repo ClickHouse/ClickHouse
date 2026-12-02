@@ -123,16 +123,17 @@ Connect the resource to a Vercel project. Vercel adds these environment variable
 </Step>
 <Step title="Query from Next.js" id="postgres-nextjs">
 
-Install [`pg`](https://node-postgres.com) and its types:
+Install [`pg`](https://node-postgres.com), its types and [`@vercel/functions`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package):
 
 ```bash
-npm install pg
+npm install pg @vercel/functions
 npm install -D @types/pg
 ```
 
 Use it in a Server Component or a route handler. The injected `DATABASE_URL` has `sslmode=require`, which `pg` treats as `verify-full`, and that fails against the private certificate authority of the database. Setting `uselibpqcompat=true` makes `pg` follow the `libpq` meaning of `sslmode=require`. The connection is encrypted, but the server certificate and hostname aren't verified. For production, use [verified TLS](/products/managed-postgres/connection#verified-tls) with the CA certificate of your instance.
 
 ```tsx
+import { attachDatabasePool } from '@vercel/functions';
 import { Pool } from 'pg';
 
 const url = new URL(process.env.DATABASE_URL!);
@@ -147,6 +148,9 @@ const pool = new Pool({
 pool.on('error', (err) => {
   console.error('Idle client error:', err.message);
 });
+
+// Closes idle connections before Vercel suspends the function, so they don't leak.
+attachDatabasePool(pool);
 
 export const dynamic = 'force-dynamic';
 
