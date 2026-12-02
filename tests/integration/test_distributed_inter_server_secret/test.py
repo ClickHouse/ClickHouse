@@ -355,6 +355,102 @@ def test_secure_disagree_insert():
         assert int(n1.query("SELECT count() FROM dist_secure_disagree")) == 0
 
 
+def test_secret_added_on_reload_async_insert():
+    """
+    https://github.com/ClickHouse/ClickHouse/issues/136247: after a reload of remote_servers
+    that adds a <secret>, background sends of an existing Distributed table use it, both for
+    files queued before the reload and for rows inserted after it, once `default` is removed.
+    """
+    cluster_config = (
+        "/etc/clickhouse-server/config.d/remote_servers_secret_on_reload.xml"
+    )
+    # Sorted after users.xml of this test, which defines `default`.
+    remove_default_config = "/etc/clickhouse-server/users.d/zz_remove_default.xml"
+    # The queued files carry the initial user, and the shard runs them as that user with the secret.
+    auth = {"user": "pass", "password": "foo"}
+    # Distributed table -> offset of its keys; odd keys go to the second shard, n2.
+    tables = {"dist_secret_on_reload": 0, "dist_secret_on_reload_batch": 100}
+
+    def set_cluster(secret):
+        for n in (n1, n2):
+            n.replace_config(
+                cluster_config,
+                f"<clickhouse><remote_servers><secret_on_reload>{secret}"
+                "<node><host>n1</host><port>9000</port></node>"
+                "<node><host>n2</host><port>9000</port></node>"
+                "</secret_on_reload></remote_servers></clickhouse>",
+            )
+
+    def insert(table, start):
+        n1.query(
+            f"INSERT INTO {table} SELECT number + {start} FROM numbers(2)",
+            settings={"distributed_foreground_insert": 0},
+            **auth,
+        )
+
+    try:
+        set_cluster("")
+        for n in (n1, n2):
+            n.query("SYSTEM RELOAD CONFIG", **auth)
+            n.query(
+                "CREATE TABLE data_secret_on_reload (key Int) ENGINE = Memory", **auth
+            )
+        for table in tables:
+            n1.query(
+                f"""
+                CREATE TABLE {table} AS data_secret_on_reload
+                ENGINE = Distributed(secret_on_reload, currentDatabase(), data_secret_on_reload, key)
+                SETTINGS background_insert_batch = {int(table.endswith("_batch"))}
+                """,
+                **auth,
+            )
+
+        for table, offset in tables.items():
+            insert(table, offset)
+            n1.query(f"SYSTEM FLUSH DISTRIBUTED {table}", **auth)
+            n1.query(f"SYSTEM STOP DISTRIBUTED SENDS {table}", **auth)
+            insert(table, offset + 2)
+
+        set_cluster("<secret>secret_on_reload</secret>")
+        for n in (n1, n2):
+            n.replace_config(
+                remove_default_config,
+                '<clickhouse><users><default remove="remove"/></users></clickhouse>',
+            )
+            n.query("SYSTEM RELOAD CONFIG", **auth)
+            assert (
+                n.query(
+                    "SELECT count() FROM system.users WHERE name = 'default'", **auth
+                )
+                == "0\n"
+            )
+
+        for table, offset in tables.items():
+            n1.query(f"SYSTEM START DISTRIBUTED SENDS {table}", **auth)
+            n1.query(f"SYSTEM FLUSH DISTRIBUTED {table}", **auth)
+            insert(table, offset + 4)
+            n1.query(f"SYSTEM FLUSH DISTRIBUTED {table}", **auth)
+
+        assert (
+            n2.query("SELECT key FROM data_secret_on_reload ORDER BY key", **auth)
+            == "1\n3\n5\n101\n103\n105\n"
+        )
+        assert (
+            n1.query(
+                "SELECT sum(data_files) FROM system.distribution_queue WHERE table LIKE 'dist_secret_on_reload%'",
+                **auth,
+            )
+            == "0\n"
+        )
+    finally:
+        for table in tables:
+            n1.query(f"DROP TABLE IF EXISTS {table} SYNC", **auth)
+        for n in (n1, n2):
+            n.query("DROP TABLE IF EXISTS data_secret_on_reload SYNC", **auth)
+            n.exec_in_container(["rm", "-f", remove_default_config, cluster_config])
+            n.query("SYSTEM RELOAD CONFIG", **auth)
+
+
 @users
 def test_user_insecure_cluster(user, password):
     id_ = "query-dist_insecure-" + user + "-" + generate_query_id()
