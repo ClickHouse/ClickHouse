@@ -97,6 +97,23 @@ a Nullable key inside of a key
 \N	n/a	2
 \N	n/a	2
 \N	\N	6
+an expression that is valid only after the aggregation
+1	1
+1	1
+1	1
+\N	Nullable(UInt64)	1
+\N	Nullable(UInt64)	1
+\N	Nullable(UInt64)	1
+\N	Nullable(UInt64)	1
+0	1
+\N	1
+\N	1
+1
+1
+1
+1	1
+1	1
+1	1
 without the setting
 0	0	0	7	1
 0	0	12	6	1
