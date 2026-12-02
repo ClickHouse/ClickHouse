@@ -2209,11 +2209,27 @@ def test_commit_schema_evolution(started_cluster):
     create_namespace([ns])
     create_table(ns, "events")
 
+    # The table starts with schema 0. It has columns `id` and `name`, with field ids 1 and 2.
+    old_schema = load_table(ns, "events")["metadata"]["schemas"][0]
+    id_column, name_column = old_schema["fields"]
+    age = {"id": 3, "name": "age", "required": False, "type": "int"}
+
+    def schema_of(*columns):
+        return old_schema | {"fields": list(columns)}
+
     def add_schema(schema):
         return {"action": "add-schema", "schema": schema}
 
     def set_current_schema(schema_id):
         return {"action": "set-current-schema", "schema-id": schema_id}
+
+    # Adds a schema and makes it current.
+    def commit_schema(schema, table="events", expected_code=200):
+        return commit_table(ns, table, [], [add_schema(schema), set_current_schema(-1)], expected_code=expected_code)
+
+    def assert_schema_rejected(schema, table="events"):
+        response = commit_schema(schema, table, expected_code=400)
+        assert_error_shape(response, "BadRequestException")
 
     # Returns (current-schema-id, ids of all schemas, last-column-id).
     def schema_state():
@@ -2221,33 +2237,36 @@ def test_commit_schema_evolution(started_cluster):
         schema_ids = [schema["schema-id"] for schema in metadata["schemas"]]
         return metadata["current-schema-id"], schema_ids, metadata["last-column-id"]
 
-    # The table starts with schema 0. It has columns `id` and `name`, with field ids 1 and 2.
-    old_schema = load_table(ns, "events")["metadata"]["schemas"][0]
     assert schema_state() == (0, [0], 2)
 
-    # Add a column. The catalog assigns schema id 1 and ignores the id from the client.
-    age = {"id": 3, "name": "age", "required": False, "type": "int"}
-    new_schema = old_schema | {"schema-id": 7, "fields": old_schema["fields"] + [age]}
-    commit_table(ns, "events", [], [add_schema(new_schema), set_current_schema(-1)])
+    # Add column `age`. The catalog assigns schema id 1 and ignores the id from the client.
+    commit_schema(schema_of(id_column, name_column, age) | {"schema-id": 7})
     assert schema_state() == (1, [0, 1], 3)
 
+    # Widen `age` from `int` to `long`.
+    commit_schema(schema_of(id_column, name_column, age | {"type": "long"}))
+    assert schema_state() == (2, [0, 1, 2], 3)
+
     # Send the old schema again. The table already has it, so `-1` has no schema to refer to.
-    response = commit_table(ns, "events", [], [add_schema(old_schema), set_current_schema(-1)], expected_code=400)
-    assert_error_shape(response, "BadRequestException")
+    assert_schema_rejected(old_schema)
 
     # Select the old schema by its id. The catalog does not add it again, and `last-column-id` does not decrease.
     commit_table(ns, "events", [], [add_schema(old_schema), set_current_schema(0)])
-    assert schema_state() == (0, [0, 1], 3)
+    assert schema_state() == (0, [0, 1, 2], 3)
 
-    # Invalid updates.
-    schema_with_duplicate_field_id = old_schema | {"fields": old_schema["fields"] + [age | {"id": 1}]}
-    bad_updates = [
-        [set_current_schema(-1)],  # no schema added in this commit
-        [set_current_schema(5)],  # schema 5 does not exist
-        [add_schema(schema_with_duplicate_field_id)],
-    ]
-    for updates in bad_updates:
-        response = commit_table(ns, "events", [], updates, expected_code=400)
+    # Invalid schemas. The current schema has `id` and `name`, and `last-column-id` is 3.
+    # Field id 1 is used twice.
+    assert_schema_rejected(schema_of(id_column, name_column, age | {"id": 1}))
+    # Data files store `name` as a string.
+    assert_schema_rejected(schema_of(id_column, name_column | {"type": "int"}))
+    # Field id 3 belonged to `age`.
+    assert_schema_rejected(schema_of(id_column, name_column, age | {"name": "height"}))
+    # Existing rows have no value for a new column, so it cannot be required.
+    assert_schema_rejected(schema_of(id_column, name_column, age | {"id": 4, "required": True}))
+
+    # Invalid schema ids. `-1` needs a schema added in the same commit, and schema 5 does not exist.
+    for schema_id in [-1, 5]:
+        response = commit_table(ns, "events", [], [set_current_schema(schema_id)], expected_code=400)
         assert_error_shape(response, "BadRequestException")
 
     # Column `id` has field id 1. One table is partitioned by `id`, and one table is sorted by `id`.
@@ -2257,11 +2276,8 @@ def test_commit_schema_evolution(started_cluster):
     create_table(ns, "sorted", **{"write-order": sort_by_id})
 
     # Both tables still use `id`, so the catalog rejects a schema without `id`.
-    name_column = old_schema["fields"][1]
-    schema_without_id = old_schema | {"fields": [name_column]}
-    drop_id = [add_schema(schema_without_id), set_current_schema(-1)]
-    commit_table(ns, "partitioned", [], drop_id, expected_code=400)
-    commit_table(ns, "sorted", [], drop_id, expected_code=400)
+    assert_schema_rejected(schema_of(name_column), "partitioned")
+    assert_schema_rejected(schema_of(name_column), "sorted")
 
 
 def test_clickhouse_add_column(started_cluster):

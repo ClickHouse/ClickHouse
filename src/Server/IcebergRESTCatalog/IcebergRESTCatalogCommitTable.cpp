@@ -3,6 +3,7 @@
 #include "config.h"
 
 #include <Common/Exception.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
@@ -14,6 +15,7 @@
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogJSON.h>
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogWarehouse.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 
 #include <Poco/String.h>
@@ -239,6 +241,108 @@ void checkSourceColumns(const Poco::JSON::Object & metadata)
     checkSourceColumnsExist(*sort_order, column_ids, "default sort order");
 }
 
+/// A column of a schema: struct field, list element, map key, or map value.
+struct SchemaColumn
+{
+    /// Primitive type name. For a nested type: `struct`, `list` or `map`.
+    String type;
+    bool required;
+    /// Field id of column that contains this one. Empty for a top-level column.
+    std::optional<Int64> parent_id;
+};
+
+using SchemaColumns = MapWithMemoryTracking<Int64, SchemaColumn>;
+
+/// Adds columns inside nested type `type`. `parent_id` is field id of column that has this type.
+void collectColumns(const Poco::JSON::Object & type, std::optional<Int64> parent_id, SchemaColumns & columns)
+{
+    /// Add one column, then columns inside it.
+    auto add_column = [&](const Poco::JSON::Object & column, const String & id_key, const String & type_key, bool required)
+    {
+        const auto id = getInteger(column, id_key);
+        if (column.isObject(type_key))
+        {
+            const auto nested_type = getObject(column, type_key);
+            columns[id] = {getString(*nested_type, f_type), required, parent_id};
+            collectColumns(*nested_type, id, columns);
+        }
+        else
+            columns[id] = {getString(column, type_key), required, parent_id};
+    };
+
+    const auto kind = getString(type, f_type);
+    if (kind == f_struct)
+    {
+        for (const auto & element : *getArray(type, f_fields))
+        {
+            const auto & field = *element.extract<Poco::JSON::Object::Ptr>();
+            add_column(field, f_id, f_type, field.getValue<bool>(f_required));
+        }
+    }
+    else if (kind == f_list)
+    {
+        add_column(type, f_element_id, f_element, type.getValue<bool>(f_element_required));
+    }
+    else if (kind == f_map)
+    {
+        /// Map key is always required.
+        add_column(type, f_key_id, f_key, true);
+        add_column(type, f_value_id, f_value, type.getValue<bool>(f_value_required));
+    }
+}
+
+/// Returns all columns of a schema by field id, including nested ones.
+SchemaColumns getSchemaColumns(const Poco::JSON::Object & schema)
+{
+    SchemaColumns columns;
+    collectColumns(schema, /*parent_id=*/ {}, columns);
+    return columns;
+}
+
+/// Validates a column that current schema does not have.
+void validateNewColumn(Int64 id, const SchemaColumn & column, const SchemaColumns & current_columns, Int64 last_column_id)
+{
+    /// Field id must be new. Lower ids belonged to earlier columns, and data files can still have their values.
+    if (id <= last_column_id)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Field id {} of a new column must be greater than last-column-id {}", id, last_column_id);
+
+    /// Column must be optional, because existing rows read it as null.
+    /// Inside a new nested column it can be required. Existing rows read whole nested column as null.
+    /// TODO: with format version 3, allow a required column that has `initial-default`.
+    const bool is_inside_new_column = column.parent_id && !current_columns.contains(*column.parent_id);
+    if (column.required && !is_inside_new_column)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "New column with field id {} must be optional", id);
+}
+
+/// Validates a column that current schema already has.
+void validateExistingColumn(Int64 id, const SchemaColumn & current_column, const SchemaColumn & new_column)
+{
+    /// Column must keep its type or get a wider type, for example `int` to `long`.
+    /// A `struct`, `list` or `map` must stay a `struct`, `list` or `map`.
+    if (!IcebergSchemaProcessor::allowPrimitiveTypeConversion(current_column.type, new_column.type))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot change type of column with field id {} from '{}' to '{}'", id, current_column.type, new_column.type);
+}
+
+/// Validates that data files written with current schema stay readable with new schema.
+/// Data files store values by field id, so a field id always means same column.
+void validateSchemaEvolution(const Poco::JSON::Object & metadata, const Poco::JSON::Object & new_schema)
+{
+    const auto current_columns = getSchemaColumns(*getCurrentElement(metadata, f_schemas, f_schema_id, f_current_schema_id));
+    const auto new_columns = getSchemaColumns(new_schema);
+    const auto last_column_id = getInteger(metadata, f_last_column_id);
+
+    for (const auto & [id, new_column] : new_columns)
+    {
+        const auto current = current_columns.find(id);
+        if (current == current_columns.end())
+            validateNewColumn(id, new_column, current_columns, last_column_id);
+        else
+            validateExistingColumn(id, current->second, new_column);
+    }
+}
+
 /// Text of a schema without its id. Catalog assigns schema ids, so two schemas are equal when their content is equal.
 /// Parsed JSON objects keep members sorted, so equal content gives equal text.
 String getSchemaContent(const Poco::JSON::Object & schema)
@@ -415,9 +519,6 @@ void TableUpdater::removeProperties(const Poco::JSON::Object & update)
 
 void TableUpdater::addSchema(const Poco::JSON::Object & update)
 {
-    /// TODO: check new schema is a legal evolution of current schema.
-    /// For example, reject a change from `string` to `int`, a field id reused with another type, or a new required column.
-
     /// Validate new schema.
     auto new_schema = getObject(update, f_schema);
     const auto field_ids = validateSchema(new_schema);
@@ -445,6 +546,8 @@ void TableUpdater::addSchema(const Poco::JSON::Object & update)
             last_added_schema_id.reset();
         return;
     }
+
+    validateSchemaEvolution(metadata, *new_schema);
 
     /// Add schema with next free id.
     const Int64 new_schema_id = max_schema_id + 1;
