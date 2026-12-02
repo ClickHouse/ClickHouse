@@ -150,9 +150,9 @@ npm install pg @vercel/functions
 npm install -D @types/pg
 ```
 
-The database uses its own certificate authority. Download the CA certificate from the database's **Settings** tab in the ClickHouse Cloud console (see [verified TLS](/products/managed-postgres/connection#verified-tls)) and add its contents to the project as the environment variable `PG_CA_CERT`. To run locally, pull the variables as in the ClickHouse quick start.
+To run locally, pull the variables as in the ClickHouse quick start.
 
-Use it in a Server Component. The snippet removes `sslmode` and `sslrootcert` from the connection string, because `pg` 8 ignores the `ssl` option when the connection string has either. The connection then verifies the server certificate and hostname against `PG_CA_CERT`.
+This example uses it in a Server Component. It connects with `sslmode=require` in its `libpq` meaning (`uselibpqcompat=true`): the connection is encrypted, and the server certificate isn't verified. For the other TLS options, see [TLS configuration](/products/managed-postgres/connection#tls).
 
 ```tsx
 // app/page.tsx
@@ -162,12 +162,12 @@ import { Pool } from 'pg';
 import { Suspense } from 'react';
 
 const url = new URL(process.env.DATABASE_URL!);
-url.searchParams.delete('sslmode');
 url.searchParams.delete('sslrootcert');
+url.searchParams.set('sslmode', 'require');
+url.searchParams.set('uselibpqcompat', 'true');
 
 const pool = new Pool({
   connectionString: url.toString(),
-  ssl: { ca: process.env.PG_CA_CERT },
 });
 
 // An idle client can be disconnected by the server, for example during a failover.
@@ -199,7 +199,7 @@ export default function Page() {
 
 To start from a working app, use the
 [`vercel-postgres` template](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres).
-Its **Deploy with Vercel** button provisions a database and deploys a todo list. The template encrypts the connection but doesn't verify the server certificate. For production, change the pool in its `src/lib/postgres.ts` to the configuration above: remove `uselibpqcompat`, delete `sslmode` from the URL and pass `ssl: { ca: process.env.PG_CA_CERT }`. Then add `PG_CA_CERT` to the project.
+Its **Deploy with Vercel** button provisions a database and deploys a todo list.
 
 ## Managed in Vercel and in the ClickHouse Cloud console {#managed-in-vercel-and-console}
 
