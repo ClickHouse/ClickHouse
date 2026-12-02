@@ -14,6 +14,9 @@
 #include <Common/SecretString.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 
+#include <span>
+#include <string_view>
+
 namespace DB
 {
 
@@ -92,6 +95,9 @@ struct S3StorageParsedArguments : private StorageParsedArguments
     /// take the first path component as the bucket (and validate it as one). The host is compared case-insensitively,
     /// and the bucket is validated by the GCS naming rules rather than the S3 ones.
     bool recognize_gcs_virtual_hosted_urls = false;
+
+    /// Key-value arguments that a derived configuration reads itself after `fromAST`, accepted on top of the `s3` ones.
+    std::span<const std::string_view> extra_key_value_argument_names;
 
     /// `endpoint_settings_url` receives the URL to select the `<s3>` endpoint section by: the URL as written (after
     /// `url_scheme_mappers`), even when the bucket and the key were taken from a rewritten form of it.
@@ -185,6 +191,8 @@ public:
 protected:
     /// See `S3StorageParsedArguments::recognize_gcs_virtual_hosted_urls`.
     bool recognize_gcs_virtual_hosted_urls = false;
+    /// See `S3StorageParsedArguments::extra_key_value_argument_names`.
+    std::span<const std::string_view> extra_key_value_argument_names;
 
     const Paths & getPathsImpl() const override TSA_REQUIRES_SHARED(paths_mutex) { return keys; }
     void setPathsImpl(const Paths & paths) override TSA_REQUIRES(paths_mutex)
