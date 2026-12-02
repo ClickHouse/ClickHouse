@@ -54,7 +54,6 @@ set (SRCS
     src/Debugger.cpp
     src/DeflatingStream.cpp
     src/DigestEngine.cpp
-    src/DigestStream.cpp
     src/DirectoryIterator.cpp
     src/DirectoryIteratorStrategy.cpp
     src/Environment.cpp
@@ -86,7 +85,6 @@ set (SRCS
     src/Logger.cpp
     src/LoggingFactory.cpp
     src/LoggingRegistry.cpp
-    src/MD5Engine.cpp
     src/MemoryStream.cpp
     src/Message.cpp
     src/Mutex.cpp
