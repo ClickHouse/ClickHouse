@@ -386,7 +386,7 @@ static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, AlwaysFalseBy
     while (node->type == ActionsDAG::ActionType::ALIAS)
         node = node->children.at(0);
 
-    /// A node shared by several branches of an `or` keeps its answer, not just the fact that it was visited.
+    /// A node shared by several branches of an `or` must give the same answer on every visit.
     if (auto it = checked.find(node); it != checked.end())
         return it->second;
 
