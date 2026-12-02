@@ -1448,10 +1448,18 @@ ExpressionActionsPtr ExpressionActions::create(
     bool project_inputs_,
     std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag)
 {
-    if (settings_.enable_adaptive_short_circuit_lazy_execution)
-        return std::make_shared<AdaptiveExpressionActions>(std::move(actions_dag_), settings_, project_inputs_, uncompiled_actions_dag);
+    ExpressionActions actions(std::move(actions_dag_), settings_, project_inputs_, uncompiled_actions_dag);
+    /// `is_no_except` is computed only when the adaptive mode is enabled, so this is false otherwise. Without such
+    /// an action the adaptive instance can never change the schedule, and profiling the functions would be a pure loss.
+    if (actions.hasSwitchableLazyActions())
+        return std::make_shared<AdaptiveExpressionActions>(std::move(actions));
 
-    return std::make_shared<ExpressionActions>(std::move(actions_dag_), settings_, project_inputs_, uncompiled_actions_dag);
+    return std::make_shared<ExpressionActions>(std::move(actions));
+}
+
+bool ExpressionActions::hasSwitchableLazyActions() const
+{
+    return std::ranges::any_of(actions, [](const Action & action) { return action.is_lazy_executed && action.is_no_except; });
 }
 
 
@@ -1514,6 +1522,17 @@ AdaptiveExpressionActions::AdaptiveExpressionActions(
     bool project_inputs_,
     std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag)
     : ExpressionActions(std::move(actions_dag_), settings_, project_inputs_, uncompiled_actions_dag)
+{
+    initActionStates();
+}
+
+AdaptiveExpressionActions::AdaptiveExpressionActions(ExpressionActions && base)
+    : ExpressionActions(std::move(base))
+{
+    initActionStates();
+}
+
+void AdaptiveExpressionActions::initActionStates()
 {
     action_states.resize(actions.size());
     for (size_t i = 0; i < actions.size(); ++i)

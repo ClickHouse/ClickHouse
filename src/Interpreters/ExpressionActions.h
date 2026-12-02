@@ -120,7 +120,9 @@ public:
     ExpressionActions & operator=(ExpressionActions &&) = default;
     virtual ~ExpressionActions() = default;
 
-    /// Create either a plain or an adaptive instance, depending on the settings.
+    /// Create either a plain or an adaptive instance, depending on the settings. An adaptive instance is
+    /// created only if the expression has an action whose lazy execution may be switched off (see
+    /// `hasSwitchableLazyActions`): otherwise it would only add the overhead of profiling.
     /// Note that an adaptive instance is stateful and not thread safe, so it must not be shared between
     /// pipeline streams: create one per stream.
     static ExpressionActionsPtr create(
@@ -128,6 +130,10 @@ public:
         const ExpressionActionsSettings & settings_ = {},
         bool project_inputs_ = false,
         std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag = nullptr);
+
+    /// Whether the expression has an action which is executed lazily and is safe to execute eagerly, i.e.
+    /// whose execution schedule `AdaptiveExpressionActions` is allowed to change.
+    [[nodiscard]] bool hasSwitchableLazyActions() const;
 
     [[nodiscard]] const Actions & getActions() const { return actions; }
     [[nodiscard]] const ActionsDAG::Nodes & getNodes() const { return actions_dag.getNodes(); }
@@ -280,6 +286,9 @@ public:
         bool project_inputs_ = false,
         std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag = nullptr);
 
+    /// Take over an already built plain instance, which has not been executed yet.
+    explicit AdaptiveExpressionActions(ExpressionActions && base);
+
     /// A fresh adaptive instance with the same expression and an empty execution profile.
     [[nodiscard]] ExpressionActionsPtr clone() const override;
     [[nodiscard]] bool isAdaptive() const override { return true; }
@@ -328,6 +337,7 @@ private:
     /// The number of input rows (before any row-multiplying action) processed in the current round.
     mutable size_t current_round_input_rows = 0;
 
+    void initActionStates();
     void accumulateProfile(size_t action_index, const FunctionExecutionProfile & profile) const;
     void updateActionsParentsProfile() const;
     void updateActionParentProfile(size_t action_index, size_t extra_elapsed) const;
