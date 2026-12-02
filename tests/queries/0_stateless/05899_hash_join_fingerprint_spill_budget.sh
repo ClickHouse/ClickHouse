@@ -76,11 +76,15 @@ try:
         assert events.get("HashJoinFingerprintTables", 0) == int(arm and fits), (label, events)
         assert events.get("HashJoinAutoFingerprintSelected", 0) == int(arm and fits), (label, events)
 
-    # A retained table may still have an invalid probe estimate if the consumer can stop early.
-    limited, _ = run("limited", ample, max_result_rows=1, result_overflow_mode="break")
-    assert limited.get("HashJoinAutoFingerprintCandidates", 0) == 1, limited
-    assert limited.get("HashJoinAutoFingerprintProbeEstimate", 0) == 0, limited
-    assert limited.get("HashJoinFingerprintTables", 0) == 0, limited
+    # The result limit suppresses the estimate. The aggregate still consumes every probe row.
+    # Late selection must respect the same memory budget as selection using an estimate.
+    for label, budget, fits in (("limited_ample", ample, True), ("limited_tight", tight, False)):
+        limited, _ = run(label, budget, max_result_rows=1, result_overflow_mode="break")
+        assert limited.get("HashJoinAutoFingerprintCandidates", 0) == 1, (label, limited)
+        assert limited.get("HashJoinAutoFingerprintProbeEstimate", 0) == 0, (label, limited)
+        assert limited.get("JoinProbeTableRowCount", 0) == probe_rows, (label, limited)
+        assert limited.get("HashJoinAutoFingerprintLateSelected", 0) == int(arm and fits), (label, limited)
+        assert limited.get("HashJoinFingerprintTables", 0) == int(arm and fits), (label, limited)
 
     spilled, _ = run("spill", build_bytes // 2)
     assert spilled.get("JoinSpillingHashJoinSwitchedToGraceJoin", 0) == 1, spilled
