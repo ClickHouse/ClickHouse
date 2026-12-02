@@ -233,14 +233,15 @@ StorageKafka::StorageKafka(
     for (size_t i = 0; i < num_consumers; ++i)
         consumers[i] = createKafkaConsumer(i);
 
+    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
+
+    /// Must be the last statement: a joinable `ThreadFromGlobalPool` aborts if the constructor throws after it.
     cleanup_thread = std::make_unique<ThreadFromGlobalPool>([this]()
     {
         DB::setThreadName(ThreadName::KAFKA_CLEANUP);
         cleanConsumersByTTL();
     });
-
-    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
 }
 
 StorageKafka::~StorageKafka()
