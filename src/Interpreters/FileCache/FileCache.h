@@ -306,6 +306,8 @@ private:
     std::atomic<size_t> keep_up_free_space_remove_batch;
     std::atomic<size_t> keep_up_free_space_eviction_threads;
     std::atomic<size_t> keep_up_free_space_state_lock_timeout_ms;
+    /// Set by a reservation which had to evict by itself; makes only the first one wake the task.
+    std::atomic<bool> free_space_keeping_run_requested = false;
 
     /// Removes (deletes from filesystem) eviction candidate batches without holding the cache lock.
     /// Fed by `keep_up_free_space_ratio_task`, which collects candidates and frees their queue entries.
@@ -475,6 +477,9 @@ private:
     void freeSpaceRatioImpl(size_t & reschedule_ms);
 
     bool isFreeSpaceRatioKeepingEnabled() const;
+
+    /// Runs the free space keeping task now instead of on its timer.
+    void requestFreeSpaceRatioKeepingRun();
 };
 
 }
