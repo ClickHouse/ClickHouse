@@ -239,12 +239,18 @@ done
 
 PEER_PORT=$(cat "$PEER_PORT_FILE")
 
-# Prints the result, or the name of the error.
+# Prints the result, or the name of the error, or the beginning of the output if it is neither of them.
 function result_or_error()
 {
-    grep -o -m1 -E '^[a-z,]+; min=[a-z]; max=[a-z]$|UNEXPECTED_PACKET_FROM_SERVER|INVALID_TEMPLATE_FORMAT|LOGICAL_ERROR'
+    local output
+    output=$(cat)
+    grep -o -m1 -E '^[a-z,]+; min=[a-z]; max=[a-z]$|UNEXPECTED_PACKET_FROM_SERVER|INVALID_TEMPLATE_FORMAT|LOGICAL_ERROR' <<< "$output" \
+        || echo "unexpected output: ${output:0:500}"
 }
 
+# The table exists only on the peer, and the peer takes a query as text. With `serialize_query_plan`
+# (the `distributed plan` checks turn it on) the server would build the plan for the peer by itself,
+# from a table of its own with this name, so the setting is pinned.
 function query_server()
 {
     local rows=$1
@@ -252,7 +258,8 @@ function query_server()
     ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "
         SELECT x FROM remote('127.0.0.1:${PEER_PORT}', 'peer', 'extremes_of_${rows}_rows')
         FORMAT ${format}
-        SETTINGS extremes = 1, format_template_row_format = '\${x:Raw}', format_template_rows_between_delimiter = ',',
+        SETTINGS extremes = 1, serialize_query_plan = 0,
+            format_template_row_format = '\${x:Raw}', format_template_rows_between_delimiter = ',',
             format_template_resultset_format = '\${data}; min=\${min}; max=\${max}'" 2>&1
 }
 
