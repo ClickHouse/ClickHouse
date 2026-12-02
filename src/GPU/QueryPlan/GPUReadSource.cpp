@@ -113,8 +113,8 @@ private:
         const auto * task = pool->take();
         if (!task)
             return {};
-        auto reader = std::make_unique<Reader>(*task->part, settings->columns, settings->reader_settings, task->ranges);
-        return OpenPart{.part = task->part, .reader = std::move(reader)};
+        auto reader = std::make_unique<Reader>(*task->data_part, settings->columns, settings->reader_settings, task->ranges);
+        return OpenPart{.part = task->data_part, .reader = std::move(reader)};
     }
 
     void checkCancelled() const

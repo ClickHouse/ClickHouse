@@ -662,7 +662,7 @@ bool queryLimitsAllowReading(const ReadFromMergeTree & reading)
     return true;
 }
 
-/// The parts to read, each whole or in the ranges of marks the indexes left of it.
+/// The parts to read, in the ranges of marks the indexes left of them.
 /// `gpu_aggregation_readers`, or as many as the read on the CPU would have.
 size_t readersOf(const ReadFromMergeTree & reading, const Context & context)
 {
@@ -671,7 +671,7 @@ size_t readersOf(const ReadFromMergeTree & reading, const Context & context)
     return std::max<size_t>(reading.getNumStreams(), 1);
 }
 
-std::optional<std::vector<ReadFromGPUCompressedColumns::PartToRead>> matchParts(
+std::optional<RangesInDataParts> matchParts(
     const ReadFromMergeTree & reading, const RangesInDataParts & parts_with_ranges, const std::vector<NameAndTypePair> & columns)
 {
     const MergeTreeData::MutationsSnapshotPtr & mutations = reading.getMutationsSnapshot();
@@ -686,7 +686,7 @@ std::optional<std::vector<ReadFromGPUCompressedColumns::PartToRead>> matchParts(
     if (reading.getMergeTreeData().hasEnabledMaskingPolicies(reading.getContext()))
         GPU_COMPRESSED_REFUSE("a masking policy applies to the table");
 
-    std::vector<ReadFromGPUCompressedColumns::PartToRead> parts;
+    RangesInDataParts parts;
     parts.reserve(parts_with_ranges.size());
 
     for (const auto & part_with_ranges : parts_with_ranges)
@@ -698,7 +698,6 @@ std::optional<std::vector<ReadFromGPUCompressedColumns::PartToRead>> matchParts(
         if (part->isProjectionPart() || part_with_ranges.parent_part)
             GPU_COMPRESSED_REFUSE("a projection part");
 
-        const bool whole = part_with_ranges.getRowsCount() == part->rows_count;
 
         if (part->hasLightweightDelete())
             GPU_COMPRESSED_REFUSE("a part with a lightweight delete mask");
@@ -751,7 +750,7 @@ std::optional<std::vector<ReadFromGPUCompressedColumns::PartToRead>> matchParts(
                 GPU_COMPRESSED_REFUSE("a part that keeps the sizes of a string read inline rather than in a stream of their own");
         }
 
-        parts.push_back({.part = part, .ranges = whole ? MarkRanges{} : part_with_ranges.ranges});
+        parts.push_back(part_with_ranges);
     }
 
     return parts;
@@ -924,7 +923,8 @@ bool optimizeAggregationFromGPUCompressedColumns(
         getLogger("GPUCompressedColumns"),
         "Aggregating compressed columns on the device: {} parts, {} of them in ranges of marks, {} keys, {} columns{}",
         parts->size(),
-        std::ranges::count_if(*parts, [](const auto & part) { return !part.ranges.empty(); }),
+        std::ranges::count_if(
+            *parts, [](const RangesInDataPart & part) { return part.getRowsCount() != part.data_part->rows_count; }),
         columns->keys.size(),
         columns->values.size(),
         filter->filter ? ", a PREWHERE over " + std::to_string(filter->filter->compiled.columns.size()) + " columns" : "");
