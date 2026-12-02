@@ -5472,6 +5472,7 @@ Read `MergeTree` tables in the order of the primary key with a shared pool of re
 Parts are cut into slices which are handed out to the threads as the merge demands data, so a single part can be read by several threads when a filter discards most of its rows, while parts whose data is not needed yet are not touched.
 At every slice the primary key the part's next rows start at is announced to the merge, so the merge steps past a part whose rows are filtered out as soon as that key is past the rows it needs, without reading the part to its end.
 Requires `read_in_order_use_virtual_row`. Applies to local reading only, and not when the streams are merged in two levels (see `read_in_order_two_level_merge_threshold`). When the pool is used, `read_in_order_use_buffering` is not applied, because the pool buffers rows per part itself, and the reading is not gated on the seal of a join (see `enable_join_seal_gated_reading`).
+A part on a remote disk (for example, S3) is read in larger slices, because every slice costs a request per column: about `merge_tree_min_bytes_per_task_for_remote_reading` of compressed data, within the memory budget of `read_in_order_max_bytes_to_prefetch`.
 )", EXPERIMENTAL, \
         {"26.11", false, false, "New setting: read `MergeTree` tables in the order of the primary key with a shared pool of threads that read slices of parts on demand, instead of one thread per part."}) \
     DECLARE(UInt64, read_in_order_virtual_row_block_interval, 8, R"(
@@ -5541,6 +5542,8 @@ Use buffering before merging while reading in order of primary key. It increases
         {"24.7", false, true, "Use buffering before merging while reading in order of primary key"}) \
     DECLARE(UInt64, read_in_order_max_bytes_to_prefetch, 128_MiB, R"(
 Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, there is no limit by bytes, and every stream reads ahead only a couple of blocks.
+
+With `read_in_order_use_sliced_pool`, the setting also bounds the slices of a part on a remote disk: the slices of all reading threads together are estimated to stay within this size. A smaller value means smaller slices and more requests to the storage. With 0, such a part is read in the same small slices as a part on a local disk.
 )", 0, \
         {"26.12", 0, 134217728, "New setting to limit the memory for reading ahead the streams concatenated in order when reading a single part in order of the primary key."}) \
     DECLARE(UInt64, aggregation_in_order_max_block_bytes, 50000000, R"(

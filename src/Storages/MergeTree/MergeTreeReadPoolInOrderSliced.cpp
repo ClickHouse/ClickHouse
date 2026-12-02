@@ -12,6 +12,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 min_compress_block_size;
+    extern const SettingsUInt64 read_in_order_max_bytes_to_prefetch;
 }
 
 namespace ErrorCodes
@@ -89,6 +90,31 @@ MarkRanges intersectRanges(const MarkRanges & lhs, const MarkRanges & rhs)
     return result;
 }
 
+/// Bytes one mark of the columns takes in memory, from the sizes the part keeps; zero when they are not known.
+size_t uncompressedBytesPerMark(const IMergeTreeDataPart & part, const Names & columns)
+{
+    const size_t marks = part.getMarksCount();
+    if (marks == 0)
+        return 0;
+
+    size_t bytes = 0;
+    /// A compact part keeps only the size of all its columns together.
+    if (part.getType() != MergeTreeDataPartType::Compact)
+    {
+        NameSet counted;
+        for (const auto & name : columns)
+        {
+            auto column = part.tryGetColumn(name);
+            if (column && counted.insert(column->getNameInStorage()).second)
+                bytes += part.getColumnSize(column->getNameInStorage()).data_uncompressed;
+        }
+    }
+
+    if (bytes == 0)
+        bytes = part.getTotalColumnsSize().data_uncompressed;
+    return bytes / marks;
+}
+
 /// Reader sets kept per lane for sources that come back to it. Every set holds read buffers for all
 /// columns, so only a few are kept.
 constexpr size_t max_parked_readers_per_lane = 2;
@@ -153,7 +179,8 @@ MergeTreeReadPoolInOrderSliced::MergeTreeReadPoolInOrderSliced(
     , updater(std::move(updater_))
     , num_sources(num_sources_)
     , num_lanes(parts_ranges.size())
-    , max_slice_marks(std::max<size_t>(1, pool_settings.min_marks_for_concurrent_read))
+    , max_slice_marks_per_lane(calculateMaxSliceMarks(context_->getSettingsRef()[Setting::read_in_order_max_bytes_to_prefetch]))
+    , max_slice_marks(max_slice_marks_per_lane.empty() ? 1 : *std::ranges::max_element(max_slice_marks_per_lane))
     , min_slice_bytes_to_share(context_->getSettingsRef()[Setting::min_compress_block_size])
     , primary_key_header(primary_key_header_)
     , sorting_key_reverse_flags(std::move(sorting_key_reverse_flags_))
@@ -170,6 +197,29 @@ MergeTreeReadPoolInOrderSliced::MergeTreeReadPoolInOrderSliced(
         lanes.push_back(Lane{.unread = parts_ranges[lane].ranges});
         enqueueLane(lane);
     }
+}
+
+VectorWithMemoryTracking<size_t> MergeTreeReadPoolInOrderSliced::calculateMaxSliceMarks(size_t read_ahead_bytes) const
+{
+    const size_t local_max = std::max<size_t>(1, pool_settings.min_marks_for_concurrent_read);
+    VectorWithMemoryTracking<size_t> result(parts_ranges.size(), local_max);
+
+    for (size_t lane = 0; lane < result.size(); ++lane)
+    {
+        if (!is_part_on_remote_disk[lane])
+            continue;
+
+        /// On a remote disk every slice is a request per column, so the slices grow to the task size the
+        /// other pools use there (`merge_tree_min_bytes_per_task_for_remote_reading`). The router keeps up
+        /// to a slice per source in memory, so a slice also stays within the source's share of the budget.
+        const size_t bytes_per_mark = uncompressedBytesPerMark(*parts_ranges[lane].data_part, column_names);
+        if (bytes_per_mark == 0)
+            continue;
+
+        const size_t marks_in_budget = read_ahead_bytes / num_sources / bytes_per_mark;
+        result[lane] = std::max(local_max, std::min(per_part_infos[lane]->min_marks_per_task, marks_in_budget));
+    }
+    return result;
 }
 
 Block MergeTreeReadPoolInOrderSliced::keyAtMark(size_t lane, size_t mark) const
@@ -196,7 +246,7 @@ size_t MergeTreeReadPoolInOrderSliced::nextSliceMarks(size_t lane) const
 {
     const auto & lane_state = lanes[lane];
     const size_t ramp = size_t(1) << std::min<size_t>(lane_state.slices_cut, 16);
-    return std::min({max_slice_marks, ramp, lane_state.unread.getNumberOfMarks()});
+    return std::min({max_slice_marks_per_lane[lane], ramp, lane_state.unread.getNumberOfMarks()});
 }
 
 bool MergeTreeReadPoolInOrderSliced::canShare(size_t lane, const Demand & demand) const

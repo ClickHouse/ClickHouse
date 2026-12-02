@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Storages/MergeTree/MergeTreeReadPoolBase.h>
 #include <Storages/MergeTree/MergeTreeSliceInfo.h>
 
@@ -19,7 +20,8 @@ namespace DB
 /// their next unread mark, so the head of the queue is the slice the merge needs next, whichever part it
 /// belongs to. The slices of a lane start with one granule and double up to `min_marks_for_concurrent_read`:
 /// the first rows of a part arrive after one granule, and a lane the merge stays on is read in large
-/// slices.
+/// slices. A part on a remote disk pays a request per column for every slice, so its slices grow further,
+/// to the task size the other pools read such a part with (see `calculateMaxSliceMarks`).
 ///
 /// The pool knows marks and keys, not rows. What the merge does with the rows is the business of
 /// MergeTreeInOrderSliceRouter, which sees the merge's demand and tells the pool what to cut (`Demand`):
@@ -67,6 +69,7 @@ public:
 
     size_t numSources() const { return num_sources; }
     size_t numLanes() const { return num_lanes; }
+    /// The largest slice of any lane.
     size_t maxSliceMarks() const { return max_slice_marks; }
 
     /// Source side.
@@ -192,6 +195,9 @@ private:
 
     static int compareKeys(const Block & lhs, const Block & rhs, const std::vector<bool> & reverse_flags, bool reverse);
 
+    /// Per lane, the number of marks its slices grow to.
+    VectorWithMemoryTracking<size_t> calculateMaxSliceMarks(size_t read_ahead_bytes) const;
+
     size_t nextSliceMarks(size_t lane) const TSA_REQUIRES(mutex);
     /// The slice for the source to read next (see getTask); nothing when the FIFO is empty. Waits while the
     /// FIFO holds only slices of lanes being refined. When the slice's lane is not refined yet, claims its
@@ -212,6 +218,7 @@ private:
     const RuntimeDataflowStatisticsCacheUpdaterPtr updater;
     const size_t num_sources;
     const size_t num_lanes;
+    const VectorWithMemoryTracking<size_t> max_slice_marks_per_lane;
     const size_t max_slice_marks;
     /// Bytes a slice reads below which it is not worth a request of its own.
     const size_t min_slice_bytes_to_share;
