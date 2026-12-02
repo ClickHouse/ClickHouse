@@ -43,7 +43,7 @@ constexpr std::string_view as_string_view(char const (&s)[N])
     return std::string_view(s, N-1); // N-1 does not include null terminator
 }
 
-[[clang::no_destroy]] const static std::unordered_map<std::string_view, ThreadName> str_to_thread_name = []{
+const static std::unordered_map<std::string_view, ThreadName> str_to_thread_name = []{
     std::unordered_map<std::string_view, ThreadName> result;
 
     #define THREAD_NAME_ACTION(NAME, STR) result[as_string_view(STR)] = ThreadName::NAME;
@@ -184,12 +184,6 @@ void setThreadName(ThreadName name)
 #endif
 }
 
-const ThreadName & getThreadNameRef()
-{
-    getThreadName(); /// fills the cache
-    return thread_name;
-}
-
 ThreadName getThreadName()
 {
     if (thread_name != ThreadName::UNKNOWN)
@@ -205,7 +199,9 @@ ThreadName getThreadName()
 #elif defined(OS_WASM)
     // Emscripten has no `pthread_getname_np`; the cached thread-local name is all there is.
 #elif defined(OS_FREEBSD)
-    // TODO: use `pthread_get_name_np` when FreeBSD has it: https://freshbsd.org/commit/freebsd/r337983
+// TODO: make test. freebsd will have this function soon https://freshbsd.org/commit/freebsd/r337983
+//    if (pthread_get_name_np(pthread_self(), thread_name, THREAD_NAME_SIZE))
+//        throw DB::Exception(DB::ErrorCodes::PTHREAD_ERROR, "Cannot get thread name with pthread_get_name_np()");
 #else
     if (0 != prctl(PR_GET_NAME, tmp_thread_name, 0, 0, 0))
         if (errno != ENOSYS && errno != EPERM)    /// It's ok if the syscall is unsupported or not allowed in some environments.
