@@ -66,9 +66,18 @@ std::vector<Document> AuthHandler::handle(const std::vector<OpMessageSection> & 
     String authcid = payload.substr(authzid_end + 1, authcid_end - authzid_end - 1);
     String password = payload.substr(authcid_end + 1);
 
-    /// `authzid` is the identity to act as. It is empty unless the client asks for
-    /// impersonation, which for us is the same as authenticating that user directly.
-    /// If both are empty, the executor resolves the name to the default session user.
+    /// `authzid` is the identity to act as. It is empty unless the client asks for impersonation,
+    /// which is not supported: the password proves only the identity of `authcid`, so acting as
+    /// another user would bind the session to someone the client did not authenticate as. An
+    /// `authzid` equal to `authcid` asks for nothing more and is accepted, and so is an `authzid`
+    /// alone, which names the user the password belongs to. If both are empty, the executor
+    /// resolves the name to the default session user.
+    if (!authzid.empty() && !authcid.empty() && authzid != authcid)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Authenticating as '{}' to act as another user '{}' is not supported",
+            authcid,
+            authzid);
     String user = authcid.empty() ? authzid : authcid;
 
     executor->authenticate(user, password);

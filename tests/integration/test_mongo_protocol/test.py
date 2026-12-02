@@ -3354,6 +3354,52 @@ def test_a_login_over_the_session_limit_closes_the_connection(started_cluster):
     holder.close()
 
 
+def test_commands_before_login_impersonation_and_malformed_database_are_refused(started_cluster):
+    """A command that runs a query is refused with an error saying that the connection has to
+    authenticate first, rather than with an internal error; a `PLAIN` login that asks to act as
+    another user is refused rather than silently bound to the user of the password; and the database
+    of `listCollections` is not cut at a zero byte, which would list another database."""
+    with connect_raw() as sock:
+        sock.sendall(encode_op_msg({"find": "anything", "$db": "db"}, request_id=1))
+        reply = read_op_msg(sock)
+        assert reply["ok"] == 0.0
+        assert "requires authentication" in reply["errmsg"]
+
+    with connect_raw() as sock:
+        sock.sendall(
+            encode_op_msg(
+                {
+                    "saslStart": 1,
+                    "mechanism": "PLAIN",
+                    "payload": bson.Binary(b"somebody_else\x00default\x00123"),
+                    "$db": "admin",
+                },
+                request_id=1,
+            )
+        )
+        reply = read_op_msg(sock)
+        assert reply["ok"] == 0.0
+        assert "act as another user" in reply["errmsg"]
+
+    with connect_raw() as sock:
+        sock.sendall(
+            encode_op_msg(
+                {
+                    "saslStart": 1,
+                    "mechanism": "PLAIN",
+                    "payload": bson.Binary(b"\x00default\x00123"),
+                    "$db": "admin",
+                },
+                request_id=1,
+            )
+        )
+        assert read_op_msg(sock)["ok"] == 1.0
+        sock.sendall(encode_op_msg({"listCollections": 1, "$db": "db\x00junk"}, request_id=2))
+        reply = read_op_msg(sock)
+        assert reply["ok"] == 0.0
+        assert "Invalid Mongo database name" in reply["errmsg"]
+
+
 def test_a_message_of_many_empty_sections_is_refused(started_cluster):
     """A document sequence section may hold no documents, so the budget of the documents of a
     message does not bound the number of its sections; they have a budget of their own."""

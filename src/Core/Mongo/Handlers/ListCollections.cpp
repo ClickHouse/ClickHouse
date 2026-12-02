@@ -27,11 +27,10 @@ std::vector<Document> ListCollectionsHandler::handle(
     bool name_only = false;
     std::optional<String> filter_name;
     {
+        /// Validated the same way as by the other commands: a zero byte or another character that is
+        /// not allowed in a name is refused rather than cut off, which would list another database.
+        database = getDatabaseName(documents[0].documents[0], "listCollections");
         auto json = documents[0].documents[0].getRapidJSONRepresentation();
-        auto database_it = json.FindMember("$db");
-        if (database_it == json.MemberEnd() || !database_it->value.IsString())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'listCollections' command does not contain the '$db' database name");
-        database = database_it->value.GetString();
 
         /** A field that changes what the command answers must be honoured or refused rather than
           * dropped. `nameOnly` is honoured: it asks for the names and types alone, without the

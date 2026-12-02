@@ -109,6 +109,11 @@ struct CollectionRef
   */
 CollectionRef getCollectionRef(const Document & command, const String & command_name);
 
+/** Extracts and validates the database of a command that applies to the whole database rather
+  * than to a collection, e.g. `app` for `{"listCollections": 1, "$db": "app"}`.
+  */
+String getDatabaseName(const Document & command, const String & command_name);
+
 /** Appends one value of a `FORMAT JSON` result to a BSON document under `key`, using the
   * ClickHouse type of its column to restore the BSON type the JSON text does not carry:
   * a `DateTime`/`DateTime64`/`Date` becomes a BSON date rather than a string, an integer

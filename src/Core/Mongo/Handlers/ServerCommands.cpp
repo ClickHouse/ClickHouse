@@ -31,23 +31,6 @@ String commandName(const Document & command)
     return keys[0];
 }
 
-/// The database of a command that applies to the whole database rather than to a collection.
-String databaseName(const Document & command, const String & command_name)
-{
-    auto json = command.getRapidJSONRepresentation();
-    auto database_it = json.FindMember("$db");
-    if (database_it == json.MemberEnd() || !database_it->value.IsString())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Mongo command '{}' does not contain the '$db' database name", command_name);
-
-    /// Up to the length of the value: a zero byte in it must reach the check of the characters below.
-    String database(database_it->value.GetString(), database_it->value.GetStringLength());
-    if (database.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty Mongo database name in the command '{}'", command_name);
-    for (char symbol : database)
-        if (!isWordCharASCII(symbol) && symbol != '-')
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid Mongo database name '{}'", database);
-    return database;
-}
 
 }
 
@@ -194,7 +177,7 @@ std::vector<Document> ServerCommandsHandler::handle(const std::vector<OpMessageS
 
 std::vector<Document> DropDatabaseHandler::handle(const std::vector<OpMessageSection> & documents, std::shared_ptr<QueryExecutor> executor)
 {
-    auto database = databaseName(documents[0].documents[0], "dropDatabase");
+    auto database = getDatabaseName(documents[0].documents[0], "dropDatabase");
 
     /// A field of the command that would change what the drop does or promises - a `maxTimeMS`
     /// bound - must be refused rather than acknowledged and ignored, the same way the read

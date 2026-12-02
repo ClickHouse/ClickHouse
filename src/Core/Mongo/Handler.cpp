@@ -41,6 +41,7 @@
 
 namespace DB::ErrorCodes
 {
+extern const int ACCESS_DENIED;
 extern const int BAD_ARGUMENTS;
 extern const int LIMIT_EXCEEDED;
 extern const int NOT_IMPLEMENTED;
@@ -1343,6 +1344,24 @@ CollectionRef getCollectionRef(const Document & command, const String & command_
     return result;
 }
 
+/// The database of a command that applies to the whole database rather than to a collection.
+String getDatabaseName(const Document & command, const String & command_name)
+{
+    auto json = command.getRapidJSONRepresentation();
+    auto database_it = json.FindMember("$db");
+    if (database_it == json.MemberEnd() || !database_it->value.IsString())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Mongo command '{}' does not contain the '$db' database name", command_name);
+
+    /// Up to the length of the value: a zero byte in it must reach the check of the characters below.
+    String database(database_it->value.GetString(), database_it->value.GetStringLength());
+    if (database.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty Mongo database name in the command '{}'", command_name);
+    for (char symbol : database)
+        if (!isWordCharASCII(symbol) && symbol != '-')
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid Mongo database name '{}'", database);
+    return database;
+}
+
 bool objectExists(std::shared_ptr<QueryExecutor> executor, const String & object_kind, const String & name)
 {
     /** `EXISTS TABLE` also answers `0` when the database itself is absent.
@@ -1508,6 +1527,18 @@ std::vector<Document> runMessageRequest(const std::vector<OpMessageSection> & se
     auto handler = HandlerRegitstry().getHandler(command);
     if (!handler)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Command {} is not supported yet.", command);
+
+    /** Before `saslStart` succeeds, only the commands of the handshake and those that report the
+      * state of the connection are answered: none of them runs a query. Every other command runs
+      * one, and a query context can only be made for an authenticated session, so without this
+      * check it would fail with an internal error instead of saying that the client has to
+      * authenticate first.
+      */
+    static const std::unordered_set<String> commands_before_authentication{
+        "hello", "isMaster", "ismaster", "saslStart", "ping", "buildInfo", "buildinfo",
+        "connectionStatus", "endSessions", "getFreeMonitoringStatus"};
+    if (!commands_before_authentication.contains(command) && executor->getAuthenticatedUserName().empty())
+        throw Exception(ErrorCodes::ACCESS_DENIED, "Command '{}' requires authentication", command);
 
     return handler->handle(normalizeMessageSections(sections, command), executor);
 }
