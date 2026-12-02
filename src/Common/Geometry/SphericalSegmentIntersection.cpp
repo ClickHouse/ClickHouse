@@ -161,6 +161,8 @@ Prepared SegmentIntersection<Spherical>::prepare(const Point & p1, const Point &
     prepared.is_point = PointEquals<Spherical>::apply(p1, p2);
     prepared.is_point_by_length = false;
     prepared.has_no_plane = false;
+    /// A degenerate arc keeps the normal as it is.
+    prepared.has_normal = true;
 
     if (!prepared.is_point)
     {
@@ -172,18 +174,7 @@ Prepared SegmentIntersection<Spherical>::prepare(const Point & p1, const Point &
         else
         {
             prepared.length = length;
-
-            const Float64 normal_length = std::sqrt(dot(prepared.raw_normal, prepared.raw_normal));
-            if (Math::equals(normal_length, 0.0))
-            {
-                prepared.has_no_plane = true;
-            }
-            else
-            {
-                prepared.normal.x = prepared.raw_normal.x / normal_length;
-                prepared.normal.y = prepared.raw_normal.y / normal_length;
-                prepared.normal.z = prepared.raw_normal.z / normal_length;
-            }
+            prepared.has_normal = false;
         }
     }
 
@@ -205,6 +196,9 @@ bool SegmentIntersection<Spherical>::relate(
     bool p_is_point, bool q_is_point, bool degenerate_by_length, int sides[2][2],
     Result & result)
 {
+    ensureNormal(prepared_p);
+    ensureNormal(prepared_q);
+
     /// An arc without a plane (its ends are opposite points of the sphere) is taken as a point.
     if (!p_is_point && prepared_p.has_no_plane)
     {

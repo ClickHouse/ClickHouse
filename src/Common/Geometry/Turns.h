@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Geometry/OverlayTypes.h>
+#include <Common/Geometry/Sections.h>
 
 /** The first stage of the overlay of two areal geometries: the turns, i.e. the points where the boundaries meet,
   * with the operations that say which boundary to follow after each of them.
@@ -124,6 +125,37 @@ bool getTurns(
 template <typename CS>
 bool getSelfTurns(
     const ArealGeometry & geometry, bool reverse, Int32 source_index, bool skip_adjacent,
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns);
+
+/// The sections of the rings of a geometry (see `Sections.h`): what every search for turns makes of a geometry first.
+/// Each of the functions above makes them for its call. When the same geometry, read the same way, takes part
+/// in several searches (the turns between two geometries and then the self turns of each of them, as the overlay
+/// needs for geometries of several rings), make the sections once and give them to the searches below:
+/// the results are the same.
+template <typename CS>
+class TurnSections
+{
+public:
+    /// With `reverse` the rings are read backwards. The geometry must live while the sections are used.
+    TurnSections(const ArealGeometry & geometry, bool reverse);
+
+    const Detail::SectionList & sections() const { return list; }
+    size_t pointCount() const { return point_count; }
+
+private:
+    Detail::SectionList list;
+    size_t point_count;
+};
+
+/// `getTurns` and `getSelfTurns` with the policy and the callback, for sections that are made already.
+template <typename CS>
+bool getTurns(
+    const TurnSections<CS> & sections1, Int32 source_index1, const TurnSections<CS> & sections2, Int32 source_index2,
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns);
+
+template <typename CS>
+bool getSelfTurns(
+    const TurnSections<CS> & sections, Int32 source_index, bool skip_adjacent,
     const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns);
 
 }

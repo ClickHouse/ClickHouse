@@ -139,12 +139,53 @@ bool disjointPointMultiPoint(const Point & point, PointsView points)
     return true;
 }
 
-/// Sorts points by `PointLess`. Only whether a point is found in the sorted set matters afterwards.
+/// Sorts points by `PointLess`, as `std::sort` does where its result is defined.
 template <typename CS>
 void sortPoints(Vector<Point> & points)
 {
     const auto less = [](const Point & left, const Point & right) { return PointLess<CS>::apply(left, right); };
-    sortLikeStd(points.data(), points.data() + points.size(), less, 0);
+    const size_t size = points.size();
+
+    if constexpr (std::is_same_v<CS, Cartesian>)
+    {
+        /// Many points are sorted by the plain order of the coordinates, which is fast. It is the order of `PointLess`
+        /// if no two different coordinates that it compares are equal within the tolerance (such values would be
+        /// neighbours in the plain order); then the sorted order is the same for every sort, up to the order of equal points.
+        if (size > Detail::max_size_for_insertion_sort)
+        {
+            bool all_numbers = true;
+            for (const Point & point : points)
+                all_numbers &= (point.x == point.x) & (point.y == point.y);
+
+            if (all_numbers)
+            {
+                Vector<Point> sorted(points);
+                sortLikeStdWithOrdering(sorted.data(), sorted.data() + size, [](const Point & left, const Point & right)
+                {
+                    return left.x != right.x ? left.x < right.x : left.y < right.y;
+                });
+
+                bool is_plain_order = true;
+                for (size_t i = 1; i < size && is_plain_order; ++i)
+                {
+                    const Point & previous = sorted[i - 1];
+                    const Point & current = sorted[i];
+                    if (previous.x != current.x)
+                        is_plain_order = !Math::equals(previous.x, current.x);
+                    else if (previous.y != current.y)
+                        is_plain_order = !Math::equals(previous.y, current.y);
+                }
+
+                if (is_plain_order)
+                {
+                    points.swap(sorted);
+                    return;
+                }
+            }
+        }
+    }
+
+    sortLikeStd(points.data(), points.data() + size, less);
 }
 
 template <typename CS>
@@ -171,9 +212,68 @@ bool disjointMultiPoints(PointsView points1, PointsView points2)
     return true;
 }
 
+/// Many points against many segments in the plane: the points are sorted by `x`, and a segment is compared only
+/// with the points that are in its range of `x`, widened by more than the tolerance. A point outside of that range
+/// is on one side of both ends of the segment, and not near to them: it is not on the segment.
+/// Returns false if the points cannot be sorted (a coordinate is not a number); `disjoint` is the answer otherwise.
+bool disjointManyPointsLinearInPlane(PointsView points, const GeometryView & linear, bool & disjoint)
+{
+    bool all_numbers = true;
+    for (const Point & point : points)
+        all_numbers &= (point.x == point.x) & (point.y == point.y);
+    if (!all_numbers)
+        return false;
+
+    Vector<Point> sorted(points.begin(), points.end());
+    sortLikeStdWithOrdering(sorted.data(), sorted.data() + sorted.size(), [](const Point & left, const Point & right) { return left.x < right.x; });
+
+    const auto less_x = [](const Point & point, Float64 x) { return point.x < x; };
+    constexpr Float64 margin = 16 * std::numeric_limits<Float64>::epsilon();
+
+    disjoint = false;
+    for (const Part & line : linear.parts)
+    {
+        /// A line of one point is a segment without length.
+        const size_t segment_count = line.size == 1 ? 1 : (line.size == 0 ? 0 : line.size - 1);
+        for (size_t i = 0; i < segment_count; ++i)
+        {
+            const Point segment[2] = {line.data[i], line.data[line.size == 1 ? i : i + 1]};
+            const Float64 low = std::min(segment[0].x, segment[1].x);
+            const Float64 high = std::max(segment[0].x, segment[1].x);
+            const Float64 width = margin * std::max({std::fabs(low), std::fabs(high), 1.0});
+
+            const Point * begin = sorted.data();
+            const Point * end = sorted.data() + sorted.size();
+            /// If the range is not made of numbers, all points are compared.
+            if (low - width <= high + width)
+            {
+                begin = std::lower_bound(begin, end, low - width, less_x);
+                end = std::lower_bound(begin, end, std::nextafter(high + width, std::numeric_limits<Float64>::infinity()), less_x);
+            }
+
+            for (const Point * point = begin; point != end; ++point)
+                if (pointOnLine<Cartesian>(*point, PointsView(segment, 2)))
+                    return true;
+        }
+    }
+
+    disjoint = true;
+    return true;
+}
+
 template <typename CS>
 bool disjointMultiPointLinear(PointsView points, const GeometryView & linear)
 {
+    if constexpr (std::is_same_v<CS, Cartesian>)
+    {
+        if (points.size() > 16 && pointCount(linear) > 16)
+        {
+            bool disjoint = false;
+            if (disjointManyPointsLinearInPlane(points, linear, disjoint))
+                return disjoint;
+        }
+    }
+
     for (const Point & point : points)
         if (pointOnSegments<CS>(point, linear))
             return false;
@@ -638,8 +738,8 @@ bool sortGroups(CollectedVector * vectors, size_t size, Key && key, LessFromNext
 /// order of their four numbers first, which is fast; the order with the tolerance differs from it only inside the groups
 /// of values that are equal within the tolerance, and such groups are small and rare (the mirrored vertices of
 /// a symmetric polygon, whose coordinates differ in the last bit). If the groups are well defined at every level,
-/// the comparison is an ordering, and the result is the sorted order: the same as of any sort, up to the order
-/// of the vectors that compare equal (whose numbers are then the same within the tolerance).
+/// the comparison is an ordering, and the result is the sorted order: the same as of any sort, if the vectors
+/// that compare equal are the same four numbers.
 /// Returns false if it is not so: the vectors are then in an unspecified order and have to be collected again.
 bool sortVectorsByGroups(CollectedVector * vectors, size_t size)
 {
@@ -651,12 +751,24 @@ bool sortVectorsByGroups(CollectedVector * vectors, size_t size)
             return false;
     }
 
-    sortLikeStdWithOrdering(vectors, vectors + size, lessFromX);
+    sortLikeStdWithOrdering(vectors, vectors + size, [](const CollectedVector & left, const CollectedVector & right) { return lessFromX(left, right); });
 
-    const auto by_dx = [](CollectedVector * group, size_t group_size)
+    /// Vectors that compare equal must be the same four numbers. Otherwise their order matters when the sorted sets
+    /// are compared, and it is the order that `std::sort` leaves them in.
+    const auto no_different_equivalents = [](CollectedVector * group, size_t group_size)
     {
-        return sortGroups(group, group_size, [](const CollectedVector & vector) { return vector.dx; }, lessByDy,
-            [](CollectedVector *, size_t) { return true; });
+        for (size_t i = 1; i < group_size; ++i)
+        {
+            const CollectedVector & previous = group[i - 1];
+            const CollectedVector & current = group[i];
+            if (previous.dy == current.dy && (previous.x != current.x || previous.y != current.y || previous.dx != current.dx))
+                return false;
+        }
+        return true;
+    };
+    const auto by_dx = [&](CollectedVector * group, size_t group_size)
+    {
+        return sortGroups(group, group_size, [](const CollectedVector & vector) { return vector.dx; }, lessByDy, no_different_equivalents);
     };
     const auto by_y = [&](CollectedVector * group, size_t group_size)
     {
@@ -671,11 +783,9 @@ void sortVectors(const GeometryView & geometry, CollectedVector * vectors, size_
         return;
 
     /// The general case: the same call of the sort as Boost.Geometry makes, from the same initial order.
-    /// Where the comparison is an ordering, the vectors that compare equal are the same within the tolerance,
-    /// and their order does not matter for the comparison of the sorted sets.
     collectVectors(geometry, vectors);
     const auto less = [](const CollectedVector & left, const CollectedVector & right) { return left < right; };
-    sortLikeStd(vectors, vectors + size, less, 0);
+    sortLikeStd(vectors, vectors + size, less);
 }
 
 /** The ranges of the coordinates of the rings that have vectors, to tell geometries apart before anything

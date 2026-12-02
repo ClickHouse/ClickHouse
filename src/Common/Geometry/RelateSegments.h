@@ -16,6 +16,12 @@
 #include <algorithm>
 #include <limits>
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#    include <arm_neon.h>
+#elif defined(__SSE2__)
+#    include <emmintrin.h>
+#endif
+
 /** The search for the pairs of segments of two geometries (lines or rings in any combination) that have a common point.
   *
   * The boundaries are cut into sections, the pairs of sections with overlapping boxes are found by `Partition`,
@@ -41,59 +47,97 @@ struct PlaneExtent
     bool usable = false;
 };
 
-/// Extends the ranges with the coordinates of the points. Coordinates that are not numbers do not get into the ranges;
-/// `all_numbers` is cleared if there are any.
+/// Extends the ranges with the coordinates of the points, and clears `all_numbers` if a coordinate is not a number
+/// (the ranges are not meaningful then).
 ///
-/// A minimum is a chain of operations each of which waits for the previous one, so the points are taken four at a time,
-/// with a range of its own for every one of the four: the chains are four times shorter, and each step is the same
-/// operation on four points, which the compiler turns into operations on vectors.
+/// A minimum is a chain of operations each of which waits for the previous one, and the compiler does not make
+/// vector operations of it by itself (it must keep the order of the comparisons because of the values that are not
+/// numbers). So it is written with vector operations: a point is a vector of its two coordinates,
+/// and two points are taken at a time, each into ranges of its own.
 inline void accumulateExtent(
     const Point * data, size_t size, Float64 & min_x, Float64 & max_x, Float64 & min_y, Float64 & max_y, bool & all_numbers)
 {
+    static_assert(sizeof(Point) == 2 * sizeof(Float64));
+
+    Float64 low_x = min_x;
+    Float64 high_x = max_x;
+    Float64 low_y = min_y;
+    Float64 high_y = max_y;
+    bool numbers = true;
     size_t i = 0;
-    if (size >= 8)
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    if (size >= 4)
     {
-        constexpr Float64 infinity = std::numeric_limits<Float64>::infinity();
-        Float64 mins_x[4] = {infinity, infinity, infinity, infinity};
-        Float64 maxs_x[4] = {-infinity, -infinity, -infinity, -infinity};
-        Float64 mins_y[4] = {infinity, infinity, infinity, infinity};
-        Float64 maxs_y[4] = {-infinity, -infinity, -infinity, -infinity};
-        bool numbers[4] = {true, true, true, true};
-
-        for (; i + 4 <= size; i += 4)
+        float64x2_t low0 = vdupq_n_f64(std::numeric_limits<Float64>::infinity());
+        float64x2_t low1 = low0;
+        float64x2_t high0 = vdupq_n_f64(-std::numeric_limits<Float64>::infinity());
+        float64x2_t high1 = high0;
+        uint64x2_t valid = vdupq_n_u64(~0ULL);
+        for (; i + 2 <= size; i += 2)
         {
-            for (size_t k = 0; k < 4; ++k)
-            {
-                const Float64 x = data[i + k].x;
-                const Float64 y = data[i + k].y;
-                mins_x[k] = x < mins_x[k] ? x : mins_x[k];
-                maxs_x[k] = x > maxs_x[k] ? x : maxs_x[k];
-                mins_y[k] = y < mins_y[k] ? y : mins_y[k];
-                maxs_y[k] = y > maxs_y[k] ? y : maxs_y[k];
-                numbers[k] &= (x == x) & (y == y);
-            }
+            const float64x2_t point0 = vld1q_f64(&data[i].x);
+            const float64x2_t point1 = vld1q_f64(&data[i + 1].x);
+            low0 = vminq_f64(low0, point0);
+            high0 = vmaxq_f64(high0, point0);
+            low1 = vminq_f64(low1, point1);
+            high1 = vmaxq_f64(high1, point1);
+            valid = vandq_u64(valid, vandq_u64(vceqq_f64(point0, point0), vceqq_f64(point1, point1)));
         }
-
-        for (size_t k = 0; k < 4; ++k)
-        {
-            min_x = mins_x[k] < min_x ? mins_x[k] : min_x;
-            max_x = maxs_x[k] > max_x ? maxs_x[k] : max_x;
-            min_y = mins_y[k] < min_y ? mins_y[k] : min_y;
-            max_y = maxs_y[k] > max_y ? maxs_y[k] : max_y;
-            all_numbers &= numbers[k];
-        }
+        const float64x2_t low = vminq_f64(low0, low1);
+        const float64x2_t high = vmaxq_f64(high0, high1);
+        low_x = std::min(low_x, vgetq_lane_f64(low, 0));
+        low_y = std::min(low_y, vgetq_lane_f64(low, 1));
+        high_x = std::max(high_x, vgetq_lane_f64(high, 0));
+        high_y = std::max(high_y, vgetq_lane_f64(high, 1));
+        numbers = (vgetq_lane_u64(valid, 0) & vgetq_lane_u64(valid, 1)) == ~0ULL;
     }
+#elif defined(__SSE2__)
+    if (size >= 4)
+    {
+        __m128d low0 = _mm_set1_pd(std::numeric_limits<Float64>::infinity());
+        __m128d low1 = low0;
+        __m128d high0 = _mm_set1_pd(-std::numeric_limits<Float64>::infinity());
+        __m128d high1 = high0;
+        __m128d valid = _mm_cmpeq_pd(low0, low0);
+        for (; i + 2 <= size; i += 2)
+        {
+            const __m128d point0 = _mm_loadu_pd(&data[i].x);
+            const __m128d point1 = _mm_loadu_pd(&data[i + 1].x);
+            low0 = _mm_min_pd(low0, point0);
+            high0 = _mm_max_pd(high0, point0);
+            low1 = _mm_min_pd(low1, point1);
+            high1 = _mm_max_pd(high1, point1);
+            valid = _mm_and_pd(valid, _mm_and_pd(_mm_cmpeq_pd(point0, point0), _mm_cmpeq_pd(point1, point1)));
+        }
+        Float64 low[2];
+        Float64 high[2];
+        _mm_storeu_pd(low, _mm_min_pd(low0, low1));
+        _mm_storeu_pd(high, _mm_max_pd(high0, high1));
+        low_x = std::min(low_x, low[0]);
+        low_y = std::min(low_y, low[1]);
+        high_x = std::max(high_x, high[0]);
+        high_y = std::max(high_y, high[1]);
+        numbers = _mm_movemask_pd(valid) == 3;
+    }
+#endif
 
     for (; i < size; ++i)
     {
         const Float64 x = data[i].x;
         const Float64 y = data[i].y;
-        min_x = x < min_x ? x : min_x;
-        max_x = x > max_x ? x : max_x;
-        min_y = y < min_y ? y : min_y;
-        max_y = y > max_y ? y : max_y;
-        all_numbers &= (x == x) & (y == y);
+        low_x = x < low_x ? x : low_x;
+        high_x = x > high_x ? x : high_x;
+        low_y = y < low_y ? y : low_y;
+        high_y = y > high_y ? y : high_y;
+        numbers &= (x == x) & (y == y);
     }
+
+    min_x = low_x;
+    max_x = high_x;
+    min_y = low_y;
+    max_y = high_y;
+    all_numbers &= numbers;
 }
 
 inline PlaneExtent planeExtent(const GeometryView & geometry)

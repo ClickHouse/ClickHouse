@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 /** The order of the turns of two geometries along one of them, for the analysis of their relation.
   *
@@ -90,6 +91,17 @@ public:
     void sort(const Turn * turns, size_t op_id, LessOperation less_operation)
     {
         const RelateTurnLess<CS, Turn, LessOperation> less{turns, op_id, less_operation};
+        if (count < 2)
+            return;
+
+        if (count == 2)
+        {
+            /// The most frequent case (two boundaries that cross). Every sort makes one comparison of two elements.
+            if (less(order[1], order[0]))
+                std::swap(order[0], order[1]);
+            return;
+        }
+
         if (count <= max_size_for_insertion_sort)
         {
             if (sortLikeStd(order, order + count, less) != SortLikeStdResult::LikeStd)

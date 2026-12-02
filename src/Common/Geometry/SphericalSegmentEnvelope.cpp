@@ -325,88 +325,135 @@ inline bool isEquatorArc(Float64 dlon, Float64 lat1, Float64 lat2)
 }
 
 /** The box of a chain of arcs, if every arc of it is simple: far from the antimeridian and from the poles, and on a meridian
-  * or steep or on the equator, so that its box is the box of its ends; and if the boxes merge simply: `mergePlainBoxes` compares
-  * the coordinates with a tolerance, which is below `certain_difference` for coordinates of this range, so a difference
-  * that is zero, negative, or above it gives the same as the plain comparison. Almost every chain is like this.
-  * Returns false if the chain is not: then it is calculated the general way.
+  * or steep or on the equator, so that its box is the box of its ends; and if all the arcs go the same way in each coordinate,
+  * as the arcs of a section do. Almost every chain is like this. Returns false if the chain is not: then it is calculated
+  * the general way.
   *
-  * The loop has no calls and no branches on the data: it is the main work of making the sections of a ring.
+  * The box of such a chain is known from its ends. `mergePlainBoxes` keeps a coordinate of the box if it is beyond
+  * the one of the next arc by more than a tolerance, and takes the one of the arc otherwise; the tolerance is below
+  * `certain_difference` for coordinates of this range. On the side where the chain goes to, every arc is beyond the box,
+  * so the box gets the coordinate of the last point. On the side where it comes from, the box keeps the coordinate
+  * of the first point if the first arc is longer than the tolerance (the next ones only go further); if it is not,
+  * the result depends on every step, and the chain is left to the general way. If the arcs do not move in a coordinate
+  * (the differences are zero, but the zeros can differ in sign), the box takes the coordinates of every next arc,
+  * so it ends with the ones of the last arc.
+  *
+  * The loop only checks the arcs: it has no calls and no branches on the data, and it is the main work of making
+  * the sections of a ring.
   */
-bool assignChainOfSimpleArcs(Box & box, const Point * points, size_t point_count)
+ALWAYS_INLINE bool assignChainOfSimpleArcs(Box & box, const Point * points, size_t point_count)
 {
     constexpr Float64 certain_difference = 4e-14;
-    auto is_certain = [](Float64 difference) { return (difference > certain_difference) | (difference <= 0); };
 
-    Float64 min_x = 0;
-    Float64 min_y = 0;
-    Float64 max_x = 0;
-    Float64 max_y = 0;
-    bool is_simple = true;
+    const Float64 x0 = points[0].x;
+    const Float64 y0 = points[0].y;
+    const Float64 x1 = points[1].x;
+    const Float64 y1 = points[1].y;
 
-    for (size_t i = 0; i + 1 < point_count; ++i)
+    /// Where the first arc goes; the others have to go the same way.
+    const bool is_eastward = x1 > x0;
+    const bool is_westward = x1 < x0;
+    const bool is_northward = y1 > y0;
+    const bool is_southward = y1 < y0;
+
+    bool is_simple = (x0 > -179.0) & (x0 < 179.0) & (y0 > -89.0) & (y0 < 89.0);
+
+    Float64 previous_x = x0;
+    Float64 previous_y = y0;
+    Float64 previous_lon = x0 * degrees_to_radians;
+    Float64 previous_lat = y0 * degrees_to_radians;
+    for (size_t i = 1; i < point_count; ++i)
     {
-        const Float64 x1 = points[i].x;
-        const Float64 y1 = points[i].y;
-        const Float64 x2 = points[i + 1].x;
-        const Float64 y2 = points[i + 1].y;
+        const Float64 x = points[i].x;
+        const Float64 y = points[i].y;
+        const Float64 lon = x * degrees_to_radians;
+        const Float64 lat = y * degrees_to_radians;
 
-        const bool is_plain = (x1 > -179.0) & (x1 < 179.0) & (x2 > -179.0) & (x2 < 179.0)
-            & (y1 > -89.0) & (y1 < 89.0) & (y2 > -89.0) & (y2 < 89.0);
+        /// As in `isSteepArc` and `isEquatorArc`.
+        const Float64 dlon = std::fabs(lon - previous_lon);
+        const Float64 dlat = std::fabs(lat - previous_lat);
+        const bool is_in_range = (dlon > 1e-200) & (dlon < 1.0);
+        const bool is_meridian = x == previous_x;
+        const bool is_steep = is_in_range & (dlat < 1.5) & (0.6 * dlat > dlon * (0.5 * dlon + 1.01e-6) + 4e-15);
+        const bool is_equator = is_in_range & (y == 0) & (previous_y == 0);
 
-        /// The ends from west to east (as they are, if on one meridian); then the latitudes in order (as they are, if equal).
-        const bool is_westward = x1 > x2;
-        const Float64 lon1 = is_westward ? x2 : x1;
-        const Float64 lon2 = is_westward ? x1 : x2;
-        const Float64 west_lat = is_westward ? y2 : y1;
-        const Float64 east_lat = is_westward ? y1 : y2;
-        const bool is_southward = west_lat > east_lat;
-        const Float64 lat1 = is_southward ? east_lat : west_lat;
-        const Float64 lat2 = is_southward ? west_lat : east_lat;
+        const bool is_plain = (x > -179.0) & (x < 179.0) & (y > -89.0) & (y < 89.0);
+        const bool goes_same_way = ((x > previous_x) == is_eastward) & ((x < previous_x) == is_westward)
+            & ((y > previous_y) == is_northward) & ((y < previous_y) == is_southward);
 
-        const Float64 dlon = lon2 * degrees_to_radians - lon1 * degrees_to_radians;
-        const bool is_near = !(lon2 - lon1 > 180.0);
-        const bool is_meridian = lon1 == lon2;
-        const bool is_steep = isSteepArc(dlon, lat1, lat2);
-        const bool is_equator = isEquatorArc(dlon, lat1, lat2);
-        is_simple &= is_plain & is_near & (is_meridian | is_steep | is_equator);
+        is_simple &= is_plain & goes_same_way & (is_meridian | is_steep | is_equator);
 
-        if (i == 0)
-        {
-            min_x = lon1;
-            min_y = lat1;
-            max_x = lon2;
-            max_y = lat2;
-        }
-        else
-        {
-            /// A coordinate of the box is kept if it is beyond the one of the arc for certain, and replaced otherwise.
-            const Float64 min_x_difference = lon1 - min_x;
-            const Float64 max_x_difference = max_x - lon2;
-            const Float64 min_y_difference = lat1 - min_y;
-            const Float64 max_y_difference = max_y - lat2;
-            const bool is_certain_min_x = is_certain(min_x_difference);
-            const bool is_certain_max_x = is_certain(max_x_difference);
-            const bool is_certain_min_y = is_certain(min_y_difference);
-            const bool is_certain_max_y = is_certain(max_y_difference);
-            is_simple &= is_certain_min_x & is_certain_max_x & is_certain_min_y & is_certain_max_y;
-
-            min_x = min_x_difference > certain_difference ? min_x : lon1;
-            max_x = max_x_difference > certain_difference ? max_x : lon2;
-            min_y = min_y_difference > certain_difference ? min_y : lat1;
-            max_y = max_y_difference > certain_difference ? max_y : lat2;
-
-            /// The longitudes together stay within a half of the globe.
-            const bool is_narrow = max_x - min_x < 179.0;
-            is_simple &= is_narrow;
-        }
+        previous_x = x;
+        previous_y = y;
+        previous_lon = lon;
+        previous_lat = lat;
     }
 
     if (!is_simple)
         return false;
 
+    /// With more than one arc there are merges, and the first arc has to be longer than the tolerance where it moves.
+    const size_t last = point_count - 1;
+    if (last >= 2)
+    {
+        const bool is_certain_x = !(is_eastward | is_westward) | (std::fabs(x1 - x0) > certain_difference);
+        const bool is_certain_y = !(is_northward | is_southward) | (std::fabs(y1 - y0) > certain_difference);
+        if (!(is_certain_x & is_certain_y))
+            return false;
+    }
+
+    const Point & before_end = points[last - 1];
+    const Point & chain_end = points[last];
+
+    Float64 min_x = before_end.x;
+    Float64 max_x = chain_end.x;
+    if (is_eastward)
+        min_x = x0;
+    else if (is_westward)
+    {
+        min_x = chain_end.x;
+        max_x = x0;
+    }
+
+    /// The latitudes of an arc along a parallel are in the order of its ends from west to east.
+    Float64 min_y = is_westward ? chain_end.y : before_end.y;
+    Float64 max_y = is_westward ? before_end.y : chain_end.y;
+    if (is_northward)
+    {
+        min_y = y0;
+        max_y = chain_end.y;
+    }
+    else if (is_southward)
+    {
+        min_y = chain_end.y;
+        max_y = y0;
+    }
+
+    /// The longitudes together stay within a half of the globe (the general way looks for the shorter side then).
+    if (!(max_x - min_x < 179.0))
+        return false;
+
     box.min_corner = Point(min_x, min_y);
     box.max_corner = Point(max_x, max_y);
     return true;
+}
+
+bool assignArc(Box & box, const Point & p1, const Point & p2);
+
+/// The box of a chain of arcs the general way: the box of the first arc, extended with every next arc.
+NO_INLINE void assignChainOfAnyArcs(Box & box, const Point * points, size_t point_count)
+{
+    bool box_is_plain = assignArc(box, points[0], points[1]);
+    for (size_t i = 1; i + 1 < point_count; ++i)
+    {
+        Box segment_box;
+        const bool segment_is_plain = assignArc(segment_box, points[i], points[i + 1]);
+        if (!(box_is_plain && segment_is_plain && mergePlainBoxes(segment_box, box)))
+        {
+            box = envelopeOfBoxes(segment_box, normalizedBox(box));
+            box_is_plain = isPlainBox(box);
+        }
+    }
 }
 
 /// The box of the arc between two points. Returns whether the box is plain (see `isPlainBox`).
@@ -612,20 +659,10 @@ void SegmentEnvelope<Spherical>::expandSegment(Box & box, const Point & p1, cons
 
 void SegmentEnvelope<Spherical>::assignChain(Box & box, const Point * points, size_t point_count, const Int8 /*directions*/[2])
 {
-    if (assignChainOfSimpleArcs(box, points, point_count))
+    if (likely(assignChainOfSimpleArcs(box, points, point_count)))
         return;
 
-    bool box_is_plain = assignArc(box, points[0], points[1]);
-    for (size_t i = 1; i + 1 < point_count; ++i)
-    {
-        Box segment_box;
-        const bool segment_is_plain = assignArc(segment_box, points[i], points[i + 1]);
-        if (!(box_is_plain && segment_is_plain && mergePlainBoxes(segment_box, box)))
-        {
-            box = envelopeOfBoxes(segment_box, normalizedBox(box));
-            box_is_plain = isPlainBox(box);
-        }
-    }
+    assignChainOfAnyArcs(box, points, point_count);
 }
 
 void SegmentEnvelope<Spherical>::expandBox(Box & box, const Box & other)

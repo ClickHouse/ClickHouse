@@ -3428,18 +3428,21 @@ struct DistanceStrategy<Spherical>
             return d1;
         const Float64 d2 = leg2.distance;
 
+        /// The point projects to the segment if it is ahead of the first end and behind the second one.
+        /// The second is looked at only if the first holds: it changes nothing but saves a cosine.
         const Float64 d_crs1 = leg1.azimuth - seg.crs_ab;
-        const Float64 d_crs2 = leg2.azimuth - seg.crs_ba;
-
         const Float64 projection1 = std::cos(d_crs1) * d1 / seg.d3;
-        const Float64 projection2 = std::cos(d_crs2) * d2 / seg.d3;
-
-        if (projection1 > 0.0 && projection2 > 0.0)
+        if (projection1 > 0.0)
         {
-            const Float64 sin_d_crs1 = std::sin(d_crs1);
-            const Float64 d1_x_sin = d1 * sin_d_crs1;
-            const Float64 d = d1_x_sin * (sin_d_crs1 - d1_x_sin);
-            return d / (0.5 + std::sqrt(0.25 - d));
+            const Float64 d_crs2 = leg2.azimuth - seg.crs_ba;
+            const Float64 projection2 = std::cos(d_crs2) * d2 / seg.d3;
+            if (projection2 > 0.0)
+            {
+                const Float64 sin_d_crs1 = std::sin(d_crs1);
+                const Float64 d1_x_sin = d1 * sin_d_crs1;
+                const Float64 d = d1_x_sin * (sin_d_crs1 - d1_x_sin);
+                return d / (0.5 + std::sqrt(0.25 - d));
+            }
         }
         return std::min(d1, d2);
     }

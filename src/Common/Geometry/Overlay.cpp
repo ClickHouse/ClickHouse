@@ -53,20 +53,36 @@ void overlay(OverlayType type, const GeometryView & a, const GeometryView & b, b
     /// The turns are looked for with the geometries in the order of their types, whatever the order of the arguments is:
     /// then the two operations of a turn are in that order too, and so are the turns themselves.
     /// The union and the intersection have their arguments ordered already; the difference does not.
-    Turns turns;
-    if (typeOrder(a.type) > typeOrder(b.type))
-        getTurns<CS>(geometry2, 1, reverse2, geometry1, 0, reverse1, turns);
-    else
-        getTurns<CS>(geometry1, 0, reverse1, geometry2, 1, reverse2, turns);
+    const bool swap = typeOrder(a.type) > typeOrder(b.type);
 
-    /// The rings of one geometry can only touch each other, and that matters only where the other geometry passes by:
-    /// without turns between the geometries the turns of a geometry with itself are not needed.
-    if (!turns.empty())
+    Turns turns;
+    if (!geometry1.needsSelfTurns() && !geometry2.needsSelfTurns())
     {
-        if (geometry1.needsSelfTurns())
-            getSelfTurns<CS>(geometry1, reverse1, 0, turns);
-        if (geometry2.needsSelfTurns())
-            getSelfTurns<CS>(geometry2, reverse2, 1, turns);
+        if (swap)
+            getTurns<CS>(geometry2, 1, reverse2, geometry1, 0, reverse1, turns);
+        else
+            getTurns<CS>(geometry1, 0, reverse1, geometry2, 1, reverse2, turns);
+    }
+    else
+    {
+        /// The sections of a geometry serve the search of its turns with the other geometry and with itself.
+        const TurnSections<CS> sections1(geometry1, reverse1);
+        const TurnSections<CS> sections2(geometry2, reverse2);
+
+        if (swap)
+            getTurns<CS>(sections2, 1, sections1, 0, turn_policy_overlay, TurnInterrupt{}, turns);
+        else
+            getTurns<CS>(sections1, 0, sections2, 1, turn_policy_overlay, TurnInterrupt{}, turns);
+
+        /// The rings of one geometry can only touch each other, and that matters only where the other geometry passes by:
+        /// without turns between the geometries the turns of a geometry with itself are not needed.
+        if (!turns.empty())
+        {
+            if (geometry1.needsSelfTurns())
+                getSelfTurns<CS>(sections1, 0, false, turn_policy_overlay, TurnInterrupt{}, turns);
+            if (geometry2.needsSelfTurns())
+                getSelfTurns<CS>(sections2, 1, false, turn_policy_overlay, TurnInterrupt{}, turns);
+        }
     }
 
     TurnClusters clusters;

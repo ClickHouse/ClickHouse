@@ -733,7 +733,15 @@ private:
         }
 
         /// The end of the first segment is the second intersection point, and the end of the second one is the first.
-        assignPoint(tp, TurnMethod::Collinear, info, 1 - index);
+        const size_t point_index = 1 - index;
+        assignPoint(tp, TurnMethod::Collinear, info, point_index);
+
+        /// On the sphere the intersection can find one point where the positions of the ends say there are two
+        /// (it happens with very short arcs, and with an arc between opposite points of the sphere). Boost.Geometry
+        /// then reads the second point, which was never written (an assertion in its debug build), with its fractions,
+        /// which are zeros. Here the fractions are the same zeros, and the point is the one that exists.
+        if (unlikely(point_index >= info.count) && info.count > 0)
+            tp.point = info.points[0];
     }
 
     /// Collinear segments of opposite directions: a turn at the end of each segment that ends inside the other one.

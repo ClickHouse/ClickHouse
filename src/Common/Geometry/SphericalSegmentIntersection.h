@@ -3,6 +3,8 @@
 #include <Common/Geometry/SegmentIntersection.h>
 #include <Common/Geometry/SphericalTrig.h>
 
+#include <cmath>
+
 /** The intersection of two arcs of great circles on the sphere, calculated the same way as Boost.Geometry does
   * (`spherical_segments`): the ends of the arcs are taken as unit vectors from the center of the sphere,
   * an arc lies in the plane through the center and its ends, and the arcs meet on the line where the two planes cross.
@@ -32,17 +34,21 @@ struct SegmentIntersection<Spherical>
         /// The cross product of the ends: perpendicular to the plane of the arc, not of unit length.
         /// The sides of points relative to the arc are found with it.
         Vector3 raw_normal;
-        /// The same of unit length, if the arc is not degenerate; otherwise as it is.
-        Vector3 normal;
         /// A measure of the length: one minus the cosine of the angle between the ends. Zero for a degenerate arc.
         Float64 length;
         /// The ends are the same point.
         bool is_point;
         /// The ends are different points, but so close that the length is zero within the tolerance (this happens near the poles).
         bool is_point_by_length;
+
+        /// What only `relate` needs, for the arcs that are not found apart by the sides of their ends: it takes
+        /// a square root and three divisions, and most prepared arcs never get there. Calculated by `ensureNormal`.
+        mutable bool has_normal;
         /// The ends are opposite points of the sphere, or the length of the normal is zero for another reason:
         /// the arc has no plane.
-        bool has_no_plane;
+        mutable bool has_no_plane;
+        /// The normal of unit length, if the arc is not degenerate; otherwise as it is.
+        mutable Vector3 normal;
     };
 
     static Prepared prepare(const Point & p1, const Point & p2);
@@ -118,6 +124,25 @@ struct SegmentIntersection<Spherical>
     }
 
 private:
+    ALWAYS_INLINE static void ensureNormal(const Prepared & prepared)
+    {
+        if (prepared.has_normal)
+            return;
+
+        const Float64 normal_length = std::sqrt(dot(prepared.raw_normal, prepared.raw_normal));
+        if (Math::equals(normal_length, 0.0))
+        {
+            prepared.has_no_plane = true;
+        }
+        else
+        {
+            prepared.normal.x = prepared.raw_normal.x / normal_length;
+            prepared.normal.y = prepared.raw_normal.y / normal_length;
+            prepared.normal.z = prepared.raw_normal.z / normal_length;
+        }
+        prepared.has_normal = true;
+    }
+
     /// The side of a point relative to a plane with this normal.
     static int sideValue(const Vector3 & normal, const Vector3 & point)
     {

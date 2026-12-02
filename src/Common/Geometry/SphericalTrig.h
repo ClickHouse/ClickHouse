@@ -34,6 +34,9 @@ struct SphericalTrig
 
 inline SphericalTrig calculateSphericalTrig(const Point & point)
 {
+    /// Four separate calls on purpose: `sincos` of the C library is not guaranteed to give the bits of `sin` and `cos`
+    /// (it does not with the math library ClickHouse is built with), and the results must be the ones of the formulas
+    /// that call `sin` and `cos`.
     const Float64 lon = point.x * degrees_to_radians;
     const Float64 lat = point.y * degrees_to_radians;
     return SphericalTrig{std::cos(lat), std::sin(lat), std::cos(lon), std::sin(lon)};

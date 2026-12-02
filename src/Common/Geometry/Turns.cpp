@@ -220,6 +220,70 @@ bool turnsInSections(const Section & section1, const Section & section2, TurnSea
     return true;
 }
 
+/// The turns between the sections of two geometries.
+template <typename CS>
+bool turnsBetweenSections(
+    const SectionList & sections1, Int32 source_index1, const SectionList & sections2, Int32 source_index2,
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns)
+{
+    TurnSearch search{source_index1, source_index2, policy, interrupt, false, turns, {}};
+    auto visitor = [&](const Section & section1, const Section & section2)
+    {
+        return turnsInSections<CS>(section1, section2, search);
+    };
+
+    Detail::PartitionScratch scratch;
+    Detail::Partition<CS, decltype(visitor)> partition(visitor, scratch);
+    return partition.apply(
+        std::span<const Section>(sections1.data(), sections1.size()), std::span<const Section>(sections2.data(), sections2.size()));
+}
+
+/// The turns between the sections of one geometry.
+template <typename CS>
+bool turnsAmongSections(
+    const SectionList & sections, Int32 source_index, bool skip_adjacent,
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns)
+{
+    /// Every pair of different sections is visited once. The segments inside one section are not compared:
+    /// a monotonic chain does not intersect itself.
+    TurnSearch search{source_index, source_index, policy, interrupt, skip_adjacent, turns, {}};
+    auto visitor = [&](const Section & section1, const Section & section2)
+    {
+        if (section1.duplicate || section2.duplicate)
+            return true;
+        return turnsInSections<CS>(section1, section2, search);
+    };
+
+    Detail::PartitionScratch scratch;
+    Detail::Partition<CS, decltype(visitor)> partition(visitor, scratch);
+    return partition.apply(std::span<const Section>(sections.data(), sections.size()));
+}
+
+}
+
+template <typename CS>
+TurnSections<CS>::TurnSections(const ArealGeometry & geometry, bool reverse)
+    : point_count(geometry.pointCount())
+{
+    sectionalize<CS>(geometry, reverse, list);
+}
+
+template <typename CS>
+bool getTurns(
+    const TurnSections<CS> & sections1, Int32 source_index1, const TurnSections<CS> & sections2, Int32 source_index2,
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns)
+{
+    [[maybe_unused]] OwnTrigCache<CS> trig_cache(sections1.pointCount() + sections2.pointCount());
+    return turnsBetweenSections<CS>(sections1.sections(), source_index1, sections2.sections(), source_index2, policy, interrupt, turns);
+}
+
+template <typename CS>
+bool getSelfTurns(
+    const TurnSections<CS> & sections, Int32 source_index, bool skip_adjacent,
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns)
+{
+    [[maybe_unused]] OwnTrigCache<CS> trig_cache(sections.pointCount());
+    return turnsAmongSections<CS>(sections.sections(), source_index, skip_adjacent, policy, interrupt, turns);
 }
 
 template <typename CS>
@@ -234,17 +298,7 @@ bool getTurns(
     SectionList sections2;
     sectionalize<CS>(geometry1, reverse1, sections1);
     sectionalize<CS>(geometry2, reverse2, sections2);
-
-    TurnSearch search{source_index1, source_index2, policy, interrupt, false, turns, {}};
-    auto visitor = [&](const Section & section1, const Section & section2)
-    {
-        return turnsInSections<CS>(section1, section2, search);
-    };
-
-    Detail::PartitionScratch scratch;
-    Detail::Partition<CS, decltype(visitor)> partition(visitor, scratch);
-    return partition.apply(
-        std::span<const Section>(sections1.data(), sections1.size()), std::span<const Section>(sections2.data(), sections2.size()));
+    return turnsBetweenSections<CS>(sections1, source_index1, sections2, source_index2, policy, interrupt, turns);
 }
 
 template <typename CS>
@@ -271,20 +325,7 @@ bool getSelfTurns(
 
     SectionList sections;
     sectionalize<CS>(geometry, reverse, sections);
-
-    /// Every pair of different sections is visited once. The segments inside one section are not compared:
-    /// a monotonic chain does not intersect itself.
-    TurnSearch search{source_index, source_index, policy, interrupt, skip_adjacent, turns, {}};
-    auto visitor = [&](const Section & section1, const Section & section2)
-    {
-        if (section1.duplicate || section2.duplicate)
-            return true;
-        return turnsInSections<CS>(section1, section2, search);
-    };
-
-    Detail::PartitionScratch scratch;
-    Detail::Partition<CS, decltype(visitor)> partition(visitor, scratch);
-    return partition.apply(std::span<const Section>(sections.data(), sections.size()));
+    return turnsAmongSections<CS>(sections, source_index, skip_adjacent, policy, interrupt, turns);
 }
 
 template <typename CS>
@@ -306,5 +347,15 @@ template void getTurns<Spherical>(const ArealGeometry &, Int32, bool, const Area
 template void getTurns<Spherical>(const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &);
 template bool getSelfTurns<Spherical>(const ArealGeometry &, bool, Int32, bool, const TurnPolicy &, const TurnInterrupt &, Turns &);
 template void getSelfTurns<Spherical>(const ArealGeometry &, bool, Int32, Turns &);
+
+template class TurnSections<Cartesian>;
+template bool getTurns<Cartesian>(
+    const TurnSections<Cartesian> &, Int32, const TurnSections<Cartesian> &, Int32, const TurnPolicy &, const TurnInterrupt &, Turns &);
+template bool getSelfTurns<Cartesian>(const TurnSections<Cartesian> &, Int32, bool, const TurnPolicy &, const TurnInterrupt &, Turns &);
+
+template class TurnSections<Spherical>;
+template bool getTurns<Spherical>(
+    const TurnSections<Spherical> &, Int32, const TurnSections<Spherical> &, Int32, const TurnPolicy &, const TurnInterrupt &, Turns &);
+template bool getSelfTurns<Spherical>(const TurnSections<Spherical> &, Int32, bool, const TurnPolicy &, const TurnInterrupt &, Turns &);
 
 }
