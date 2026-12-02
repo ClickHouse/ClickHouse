@@ -31,6 +31,7 @@
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
+#include <algorithm>
 #include <cstring>
 #include <base/FnTraits.h>
 #include <base/range.h>
@@ -172,6 +173,38 @@ namespace
         return auth_data;
     }
 
+    /// The salt of `password_sha256_hex` is used as the string written in the config, so whitespace around it,
+    /// e.g. from an XML formatter, would become a part of the salt and no password would match.
+    String getSHA256Salt(const Poco::Util::AbstractConfiguration & config, const String & salt_path, const String & user_name)
+    {
+        String salt = config.getString(salt_path);
+        if (!salt.empty() && (isWhitespaceASCII(salt.front()) || isWhitespaceASCII(salt.back())))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'password_sha256_salt' for user {} in path {} must not have leading or trailing whitespace.",
+                user_name, salt_path);
+        return salt;
+    }
+
+    /// The salt of `password_scram_sha256_hex` is decoded from base64 at each login and sent as is to PostgreSQL clients,
+    /// so a value which is not base64 with padding would only show up as a failed login.
+    String getScramSHA256Salt(const Poco::Util::AbstractConfiguration & config, const String & salt_path, const String & user_name)
+    {
+        String salt = config.getString(salt_path);
+
+        size_t padding = 0;
+        while (padding < 2 && padding < salt.size() && salt[salt.size() - 1 - padding] == '=')
+            ++padding;
+
+        const bool is_base64 = salt.size() % 4 == 0
+            && std::all_of(salt.begin(), salt.end() - padding, [](char c) { return isAlphaNumericASCII(c) || c == '+' || c == '/'; });
+
+        if (!is_base64)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'password_scram_sha256_salt' for user {} in path {} must be a base64 string with padding and without whitespace.",
+                user_name, salt_path);
+        return salt;
+    }
+
     AuthenticationData parseUserAuthMethod(
         const Poco::Util::AbstractConfiguration & config,
         const String & user_name,
@@ -266,7 +299,7 @@ namespace
             /// Same value as `SALT` in `CREATE USER ... IDENTIFIED WITH sha256_hash BY ... SALT ...`:
             /// the hash is `SHA256(password || salt)`, with the salt appended as the string written here.
             if (has_password_sha256_salt)
-                auth_data.setSalt(config.getString(password_sha256_salt_config));
+                auth_data.setSalt(getSHA256Salt(config, password_sha256_salt_config, user_name));
         }
         else if (has_scram_password_sha256_hex)
         {
@@ -275,7 +308,7 @@ namespace
             /// Same value as `SALT` in `CREATE USER ... IDENTIFIED WITH scram_sha256_hash BY ... SALT ...`:
             /// the salt is base64-encoded, and the hash is PBKDF2-HMAC-SHA256 over the decoded salt with 4096 iterations.
             if (has_scram_password_sha256_salt)
-                auth_data.setSalt(config.getString(scram_password_salt_config));
+                auth_data.setSalt(getScramSHA256Salt(config, scram_password_salt_config, user_name));
         }
         else if (has_password_double_sha1_hex)
         {

@@ -94,6 +94,28 @@ load_users <<'EOF' | grep -o -m1 "'password_sha256_salt' can be specified only t
 </u_salted_dsha1>
 EOF
 
+echo "-- sha256 salt with whitespace around it"
+load_users <<'EOF' | grep -o -m1 "must not have leading or trailing whitespace"
+<u_wrapped_sha256>
+    <password_sha256_hex>8dd49691b2dcf7ed95884dd54892b07de9eb1d95d68bf539456eb80c8d0782f7</password_sha256_hex>
+    <password_sha256_salt>
+        7f3a9c1e5b2d4f60
+    </password_sha256_salt>
+</u_wrapped_sha256>
+EOF
+
+# The same error for each: whitespace around the salt, no padding, not base64.
+for salt in $'\n        c2FsdHNhbHRzYWx0c2FsdA==\n    ' 'c2FsdHNhbHRzYWx0c2FsdA' 'not base64!'
+do
+    echo "-- malformed scram salt"
+    load_users <<EOF | grep -o -m1 "must be a base64 string with padding and without whitespace"
+<u_bad_scram>
+    <password_scram_sha256_hex>73d89cb7f48170a2b0f043106498926963b181137368f6a95cb3e3caa9eafbfe</password_scram_sha256_hex>
+    <password_scram_sha256_salt>${salt}</password_scram_sha256_salt>
+</u_bad_scram>
+EOF
+done
+
 echo "-- flat salt together with auth_methods"
 load_users <<'EOF' | grep -o -m1 "Cannot specify both 'auth_methods' and 'password_scram_sha256_salt'"
 <u_mixed>

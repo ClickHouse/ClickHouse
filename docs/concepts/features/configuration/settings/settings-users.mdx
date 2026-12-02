@@ -102,7 +102,7 @@ Password can be specified in plaintext or as a SHA256, SCRAM-SHA-256, double SHA
 
     The first line of the result is the password. The second line is the corresponding SHA256 hash.
 
-    The hash can be salted with an optional `password_sha256_salt` element next to it, the same value as `SALT` in `CREATE USER ... IDENTIFIED WITH sha256_hash BY ... SALT ...`. The hash is then `SHA256(password || salt)`, where the salt is appended to the password as the string written in the element, not as its decoded bytes.
+    The hash can be salted with an optional `password_sha256_salt` element next to it, the same value as `SALT` in `CREATE USER ... IDENTIFIED WITH sha256_hash BY ... SALT ...`. The hash is then `SHA256(password || salt)`, where the salt is appended to the password as the string written in the element, not as its decoded bytes. Whitespace around the salt is a config error.
 
     ```xml
     <password_sha256_hex>8dd49691b2dcf7ed95884dd54892b07de9eb1d95d68bf539456eb80c8d0782f7</password_sha256_hex>
@@ -121,7 +121,7 @@ Password can be specified in plaintext or as a SHA256, SCRAM-SHA-256, double SHA
 
 - To assign a password using its SCRAM-SHA-256 hash, place it in a `password_scram_sha256_hex` element. The hash is PBKDF2-HMAC-SHA256 of the password with 4096 iterations.
 
-    The salt is optional and goes in a `password_scram_sha256_salt` element next to the hash: a base64 string, the same value as `SALT` in `CREATE USER ... IDENTIFIED WITH scram_sha256_hash BY ... SALT ...`. Without this element the salt is empty.
+    The salt is optional and goes in a `password_scram_sha256_salt` element next to the hash: a base64 string, the same value as `SALT` in `CREATE USER ... IDENTIFIED WITH scram_sha256_hash BY ... SALT ...`. Without this element the salt is empty. A value that is not base64 with padding, or has whitespace around it, is a config error.
 
     For example:
 
