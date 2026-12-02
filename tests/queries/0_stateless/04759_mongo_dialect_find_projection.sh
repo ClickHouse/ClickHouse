@@ -31,7 +31,7 @@ run_error() {
 }
 
 echo '-- the arities of find'
-run 'db.docs.find();'
+run 'db.docs.find().sort({"id" : 1});'
 run 'db.docs.find({"id" : 2});'
 run 'db.docs.find({"id" : 2}, {"name" : 1});'
 
