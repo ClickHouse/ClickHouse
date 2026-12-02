@@ -331,8 +331,7 @@ private:
     }
 
     mutable std::recursive_mutex nested_mutex;
-    /// Guards `nested` for `renameInMemory`, which is called with the database mutex held.
-    /// `nested` is written while holding both mutexes.
+    /// `nested` is written holding both mutexes and read holding either.
     mutable std::mutex resolved_nested_mutex;
     mutable GetNestedStorageFunc get_nested;
     mutable StoragePtr nested;
