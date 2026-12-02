@@ -6,6 +6,7 @@
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -39,6 +40,8 @@ struct ReaderOptions
     UInt64 range_size_limit = 32 * 1024 * 1024;
 };
 
+using RowGroupFilter = std::function<bool(const std::function<const Proto::ColumnStatistics *(UInt64)> &)>;
+
 struct RowReaderOptions
 {
     /// The ids of the columns to read, with the same semantics as in the reference implementation
@@ -52,6 +55,9 @@ struct RowReaderOptions
     /// The time zone to show the values of the TIMESTAMP (not TIMESTAMP_INSTANT) columns in.
     std::string timezone_name = "GMT";
     std::shared_ptr<SearchArgument> search_argument;
+    /// Used only with `search_argument`, for the row groups it does not skip: gets the statistics of
+    /// a column of the row group by the column id (nullptr if none) and returns false to skip it.
+    RowGroupFilter row_group_filter;
 };
 
 class RowReader;
@@ -163,7 +169,8 @@ private:
     void seekToRowGroup(size_t row_group);
     [[nodiscard]] UInt64 advanceToNextRowGroup(UInt64 current_row) const;
     [[nodiscard]] UInt64 computeBatchSize(UInt64 requested, UInt64 current_row) const;
-    [[nodiscard]] bool evaluateStatistics(const VectorWithMemoryTracking<Proto::ColumnStatistics> & stats) const;
+    [[nodiscard]] bool evaluateStatistics(const VectorWithMemoryTracking<Proto::ColumnStatistics> & stats, bool timestamps_shifted) const;
+    [[nodiscard]] bool areTimestampsShifted(const DateLUTImpl & writer_timezone) const;
     [[nodiscard]] const DateLUTImpl & getWriterTimezone(const Proto::StripeFooter & stripe_footer) const;
 
     Reader & reader;
@@ -179,6 +186,7 @@ private:
     UInt64 batch_first_row = 0;
     bool file_statistics_evaluated = false;
     bool file_statistics_result = true;
+    bool current_timestamps_shifted = false;
 
     std::unique_ptr<StripeStreamsImpl> stripe_streams;
     std::unique_ptr<ColumnReader> column_reader;
