@@ -140,11 +140,18 @@ struct DecimalOpHelpers
         return divideImpl(number, magnitude);
     }
 
-    static VectorWithMemoryTracking<UInt8> toDigits(Int256 x)
+    /// The digits of the magnitude of `x`; the caller applies the sign.
+    static VectorWithMemoryTracking<UInt8> toDigits(const Int256 & x)
+    {
+        /// `Int256` cannot hold the magnitude of its own minimum, so the widening comes first.
+        return magnitudeToDigits(x >= 0 ? UInt256(x) : UInt256(0) - UInt256(x));
+    }
+
+    static VectorWithMemoryTracking<UInt8> magnitudeToDigits(const UInt256 & x)
     {
         VectorWithMemoryTracking<UInt8> result;
         if (x >= 10)
-            result = toDigits(x / 10);
+            result = magnitudeToDigits(x / 10);
 
         result.push_back(static_cast<UInt8>(x % 10));
         return result;
