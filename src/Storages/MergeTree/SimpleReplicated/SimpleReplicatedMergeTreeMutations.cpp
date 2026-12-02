@@ -24,6 +24,7 @@
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 #include <base/sleep.h>
@@ -382,6 +383,7 @@ void StorageSimpleReplicatedMergeTree::updateMutationEntriesErrors(
 
 void StorageSimpleReplicatedMergeTree::mutate(const MutationCommands & commands, ContextPtr query_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::mutate");
     assertNotReadonly();
     stopDelayingMergesAfterStartup();
     delayMutationOrThrowIfNeeded(nullptr, query_context);
@@ -483,6 +485,7 @@ bool StorageSimpleReplicatedMergeTree::isMutationDoneOnReplica(Int64 version) co
 
 void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mutations_sync, ContextPtr query_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::waitForMutation");
     const String mutation_id = MutationEntry::znodeName(version);
     LOG_INFO(log, "Waiting for the mutation {}", mutation_id);
 
@@ -630,6 +633,7 @@ std::vector<MergeTreeMutationStatus> StorageSimpleReplicatedMergeTree::getMutati
 
 CancellationCode StorageSimpleReplicatedMergeTree::killMutation(const String & mutation_id)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::killMutation");
     assertNotReadonly();
     auto zookeeper = getZooKeeper();
 
@@ -806,6 +810,7 @@ MergeTreeData::MutationsSnapshotPtr StorageSimpleReplicatedMergeTree::getMutatio
 void StorageSimpleReplicatedMergeTree::alter(
     const AlterCommands & commands, ContextPtr query_context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::alter");
     assertNotReadonly();
 
     auto table_id = getStorageID();

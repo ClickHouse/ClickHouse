@@ -1,6 +1,7 @@
--- Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+-- Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-parallel
 -- no-shared-merge-tree: the test is about another table engine.
 -- no-replicated-database: the test looks at the nodes of the table in Keeper.
+-- no-parallel: the style check requires it for every test with `SYSTEM DROP`.
 
 SET enable_simple_replicated_merge_tree = 1;
 

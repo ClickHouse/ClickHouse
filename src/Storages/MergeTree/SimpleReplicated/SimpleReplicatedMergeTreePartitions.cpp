@@ -10,6 +10,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
 #include <base/sleep.h>
 
@@ -63,6 +64,7 @@ constexpr size_t KEEPER_BATCH_SIZE = 100;
 
 std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(std::vector<NewPart> & parts, Int64 metadata_version_to_check, ContextPtr query_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::commitNewParts");
     if (parts.empty())
         return {};
 
@@ -567,6 +569,7 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
 void StorageSimpleReplicatedMergeTree::attachRestoredParts(
     MutableDataPartsVector && parts, const ContextPtr & query_context, const std::optional<ZooKeeperRetriesInfo> &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::attachRestoredParts");
     /// The mutation versions of the parts are the block numbers of the table that was backed up,
     /// they have no meaning for this table, so the parts are added as new parts, like the attached ones.
     std::vector<NewPart> new_parts;
@@ -579,6 +582,7 @@ void StorageSimpleReplicatedMergeTree::attachRestoredParts(
 PartitionCommandsResultInfo StorageSimpleReplicatedMergeTree::attachPartition(
     const PartitionCommand & command, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr query_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::attachPartition");
     assertNotReadonly();
 
     PartitionCommandsResultInfo results;
@@ -977,6 +981,7 @@ void StorageSimpleReplicatedMergeTree::processDropMarkers(const zkutil::ZooKeepe
 
 void StorageSimpleReplicatedMergeTree::dropPartsNoWaitNoThrow(const Strings & part_names)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::dropPartsNoWaitNoThrow");
     for (const auto & part_name : part_names)
     {
         try
@@ -992,11 +997,13 @@ void StorageSimpleReplicatedMergeTree::dropPartsNoWaitNoThrow(const Strings & pa
 
 void StorageSimpleReplicatedMergeTree::dropPart(const String & part_name, bool detach, ContextPtr query_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::dropPart");
     dropPartImpl(part_name, detach, /*throw_if_noop=*/ true, query_context);
 }
 
 void StorageSimpleReplicatedMergeTree::dropPartition(const ASTPtr & partition, bool detach, ContextPtr query_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::dropPartition");
     assertNotReadonly();
 
     const auto * partition_ast = partition->as<ASTPartition>();
@@ -1013,6 +1020,7 @@ void StorageSimpleReplicatedMergeTree::dropPartition(const ASTPtr & partition, b
 
 void StorageSimpleReplicatedMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr query_context, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::truncate");
     assertNotReadonly();
     auto zookeeper = getZooKeeper();
     dropPartsInPartitions(zookeeper->getChildren(fs::path(zookeeper_path) / "parts"), /*detach=*/ false, query_context);

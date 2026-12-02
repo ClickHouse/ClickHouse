@@ -24,6 +24,7 @@
 #include <Common/ProfileEventsScope.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
 #include <Common/thread_local_rng.h>
@@ -155,6 +156,7 @@ StorageSimpleReplicatedMergeTree::StorageSimpleReplicatedMergeTree(
     , active_node_identity(toString(UUIDHelpers::generateV4()))
     , changes_in_keeper(std::make_shared<ChangesInKeeper>())
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::StorageSimpleReplicatedMergeTree");
     if ((*getSettings())[MergeTreeSetting::allow_remote_fs_zero_copy_replication])
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Zero-copy replication is not supported for {}", getName());
 
@@ -213,6 +215,7 @@ StorageSimpleReplicatedMergeTree::StorageSimpleReplicatedMergeTree(
 
 StorageSimpleReplicatedMergeTree::~StorageSimpleReplicatedMergeTree()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::~StorageSimpleReplicatedMergeTree");
     try
     {
         shutdown(false);
@@ -455,6 +458,7 @@ void StorageSimpleReplicatedMergeTree::removeTableFromKeeperIfNoReplicas(const z
 
 void StorageSimpleReplicatedMergeTree::dropReplica(const zkutil::ZooKeeperPtr & zookeeper, const String & table_path, const String & replica, LoggerPtr logger)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::dropReplica");
     const String path = fs::path(table_path) / "replicas" / replica;
 
     if (zookeeper->exists(fs::path(path) / "is_active"))
@@ -490,6 +494,7 @@ Strings StorageSimpleReplicatedMergeTree::getActiveReplicas(const zkutil::ZooKee
 
 void StorageSimpleReplicatedMergeTree::startup()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::startup");
     if (shutdown_called)
         return;
 
@@ -539,6 +544,7 @@ void StorageSimpleReplicatedMergeTree::startup()
 
 void StorageSimpleReplicatedMergeTree::flushAndPrepareForShutdown()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::flushAndPrepareForShutdown");
     if (shutdown_prepared_called.exchange(true))
         return;
 
@@ -554,6 +560,7 @@ void StorageSimpleReplicatedMergeTree::flushAndPrepareForShutdown()
 
 void StorageSimpleReplicatedMergeTree::shutdown(bool)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::shutdown");
     std::lock_guard shutdown_lock(shutdown_mutex);
 
     shutdown_called = true;
@@ -605,6 +612,7 @@ void StorageSimpleReplicatedMergeTree::partialShutdown()
 
 void StorageSimpleReplicatedMergeTree::drop()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::drop");
     /// The replica is removed from Keeper first: if it cannot be done right now, the table is not dropped.
     auto zookeeper = getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_name);
 
@@ -652,7 +660,7 @@ void StorageSimpleReplicatedMergeTree::checkTableCanBeRenamed(const StorageID & 
             "If you really want to rename table, you should edit metadata file first and restart server or reattach the table.");
     }
 
-    assert(zookeeper_info.renaming_restrictions == RenamingRestrictions::ALLOW_PRESERVING_UUID);
+    chassert(zookeeper_info.renaming_restrictions == RenamingRestrictions::ALLOW_PRESERVING_UUID);
     if (!new_name.hasUUID() && getStorageID().hasUUID())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "Cannot move Replicated table to Ordinary database, because zookeeper_path contains implicit "
@@ -667,6 +675,7 @@ void StorageSimpleReplicatedMergeTree::checkTableCanBeRenamed(const StorageID & 
 
 void StorageSimpleReplicatedMergeTree::restartingTask()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::restartingTask");
     if (shutdown_called)
     {
         first_initialization_attempt_done.set();
@@ -816,6 +825,7 @@ Coordination::WatchCallbackPtr StorageSimpleReplicatedMergeTree::makeWatchCallba
 
 void StorageSimpleReplicatedMergeTree::syncTask()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::syncTask");
     if (is_readonly || shutdown_called)
         return;
 
@@ -1494,7 +1504,7 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
         make_requests(first_block_number, ops);
 
         Coordination::Responses responses;
-        Coordination::Error code;
+        Coordination::Error code = Coordination::Error::ZOK;
 
         try
         {
@@ -1581,6 +1591,7 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
 
 bool StorageSimpleReplicatedMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assignee)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::scheduleDataProcessingJob");
     if (shutdown_called || is_readonly)
         return false;
 
@@ -1909,6 +1920,7 @@ bool StorageSimpleReplicatedMergeTree::schedulePartTask(BackgroundJobsAssignee &
         auto fetch_task = std::make_shared<ExecutableLambdaAdapter>(
             [this, fetch = std::move(task)]() -> bool
             {
+                auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::fetchPart");
                 bool is_part_of_common_set = fetch.part_name == fetch.target_part_name;
                 try
                 {
@@ -1991,6 +2003,7 @@ void StorageSimpleReplicatedMergeTree::finishPartTask(const String & target_part
 
 bool StorageSimpleReplicatedMergeTree::fetchPart(const String & part_name, const Strings & source_replicas, bool is_part_of_common_set)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::fetchPart");
     auto zookeeper = getZooKeeper();
     assertNotReadonly();
 
@@ -2209,6 +2222,7 @@ bool StorageSimpleReplicatedMergeTree::commitProducedPart(MutableDataPartPtr & p
 
 bool StorageSimpleReplicatedMergeTree::waitForReplicaToSync(UInt64 timeout_milliseconds, ContextPtr query_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::waitForReplicaToSync");
     assertNotReadonly();
     auto zookeeper = getZooKeeper();
 
@@ -2428,6 +2442,7 @@ std::unique_ptr<MergeTreeSettings> StorageSimpleReplicatedMergeTree::getDefaultS
 
 void StorageSimpleReplicatedMergeTree::cleanupTask()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::cleanupTask");
     if (is_readonly || shutdown_called)
         return;
 

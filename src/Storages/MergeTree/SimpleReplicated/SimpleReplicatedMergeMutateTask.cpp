@@ -8,6 +8,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
@@ -50,6 +51,7 @@ StorageID SimpleReplicatedMergeMutateTask::getStorageID() const
 
 void SimpleReplicatedMergeMutateTask::onCompleted()
 {
+    auto component_guard = Coordination::setCurrentComponent("SimpleReplicatedMergeMutateTask::onCompleted");
     /// The argument means "delay the next attempt": nothing has to be repeated right now after a success,
     /// and the attempts after a failure are postponed by the storage.
     task_result_callback(state != State::SUCCESS);
@@ -86,6 +88,7 @@ void SimpleReplicatedMergeMutateTask::writePartLog(const ExecutionStatus & execu
 
 bool SimpleReplicatedMergeMutateTask::executeStep()
 {
+    auto component_guard = Coordination::setCurrentComponent("SimpleReplicatedMergeMutateTask::executeStep");
     try
     {
         return executeImpl();
@@ -373,6 +376,7 @@ void SimpleReplicatedMergeMutateTask::finalize()
 
 void SimpleReplicatedMergeMutateTask::cancel() noexcept
 {
+    auto component_guard = Coordination::setCurrentComponent("SimpleReplicatedMergeMutateTask::cancel");
     if (merge_task)
         merge_task->cancel();
     if (mutate_task)

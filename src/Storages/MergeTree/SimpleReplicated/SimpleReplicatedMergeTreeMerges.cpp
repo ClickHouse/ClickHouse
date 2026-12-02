@@ -15,6 +15,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 
@@ -462,7 +463,7 @@ std::optional<String> StorageSimpleReplicatedMergeTree::selectAndAssignMutation(
     if (!source_part)
         return {};
 
-    const String new_part_name = source_part->getNewName(new_part_info);
+    String new_part_name = source_part->getNewName(new_part_info);
     const String partition_id = new_part_info.getPartitionId();
 
     PartEntry entry;
@@ -564,6 +565,7 @@ bool StorageSimpleReplicatedMergeTree::optimize(
     bool cleanup,
     ContextPtr query_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::optimize");
     assertNotReadonly();
     stopDelayingMergesAfterStartup();
 

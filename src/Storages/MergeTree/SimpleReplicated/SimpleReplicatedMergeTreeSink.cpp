@@ -7,6 +7,7 @@
 #include <Storages/StorageSimpleReplicatedMergeTree.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEventsScope.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
 
 
@@ -56,6 +57,7 @@ SimpleReplicatedMergeTreeSink::SimpleReplicatedMergeTreeSink(
 
 SimpleReplicatedMergeTreeSink::~SimpleReplicatedMergeTreeSink()
 {
+    auto component_guard = Coordination::setCurrentComponent("SimpleReplicatedMergeTreeSink::~SimpleReplicatedMergeTreeSink");
     if (!delayed_chunk)
         return;
 
@@ -69,6 +71,7 @@ SimpleReplicatedMergeTreeSink::~SimpleReplicatedMergeTreeSink()
 
 void SimpleReplicatedMergeTreeSink::onStart()
 {
+    auto component_guard = Coordination::setCurrentComponent("SimpleReplicatedMergeTreeSink::onStart");
     if (too_many_parts_exception)
         std::rethrow_exception(too_many_parts_exception);
 
@@ -77,6 +80,7 @@ void SimpleReplicatedMergeTreeSink::onStart()
 
 void SimpleReplicatedMergeTreeSink::onFinish()
 {
+    auto component_guard = Coordination::setCurrentComponent("SimpleReplicatedMergeTreeSink::onFinish");
     if (isCancelled())
         return;
 
@@ -85,6 +89,7 @@ void SimpleReplicatedMergeTreeSink::onFinish()
 
 void SimpleReplicatedMergeTreeSink::consume(Chunk & chunk)
 {
+    auto component_guard = Coordination::setCurrentComponent("SimpleReplicatedMergeTreeSink::consume");
     if (num_blocks_processed > 0)
         storage.delayInsertOrThrowIfNeeded(nullptr, context, false);
 
