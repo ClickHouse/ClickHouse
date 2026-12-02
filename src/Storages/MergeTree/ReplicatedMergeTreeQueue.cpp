@@ -98,6 +98,8 @@ void ReplicatedMergeTreeQueue::clear()
     mutation_pointer_being_written.clear();
     mutation_counters = {};
     num_metadata_mutations_in_map.store(0, std::memory_order_release);
+    drop_parts.clear();
+    alter_sequence.clear(locks.state_lock);
 }
 
 void ReplicatedMergeTreeQueue::setBrokenPartsToEnqueueFetchesOnLoading(Strings && parts_to_fetch)
