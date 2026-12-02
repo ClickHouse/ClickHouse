@@ -18,4 +18,9 @@ SELECT quantilesArgMax(0.5)(v, NULL), quantilesExactArgMax(0.5)(v, NULL), quanti
 SELECT quantilesArgMax(0.5)(v, NULL), quantilesExactArgMax(0.5)(v, NULL), quantileArgMax(0.5)(v, materialize(NULL)) FROM remote('127.0.0.{1,2}', currentDatabase(), t_variant_nothing);
 SELECT quantilesArgMax(0.5)(toInt32(dummy), NULL), quantileArgMax(0.5)(toInt32(dummy), materialize(NULL)) FROM remote('127.0.0.{1,2}', system.one);
 
+-- The placeholders under other combinators, such as `nothingNullArray`.
+SELECT avgArgMaxArray([v], [NULL]), avgArgMaxForEach([v], [NULL]), quantilesArgMaxArray(0.5)([v], [NULL]) FROM remote('127.0.0.{1,2}', currentDatabase(), t_variant_nothing);
+SELECT avgArgMaxArray([v], [NULL]), avgArgMaxForEach([v], [NULL]), quantilesArgMaxArray(0.5)([v], [NULL]) FROM t_variant_nothing;
+SELECT finalizeAggregation(s) FROM (SELECT avgArgMaxArrayState([v], [NULL]) AS s FROM remote('127.0.0.{1,2}', currentDatabase(), t_variant_nothing));
+
 DROP TABLE t_variant_nothing;

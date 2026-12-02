@@ -125,6 +125,21 @@ static DataTypePtr convertVariantArgument(const DataTypePtr & type, const String
     return makeNullable(supertype);
 }
 
+/// Whether the function is `nothing`, `nothingNull` or `nothingUInt64`, possibly with combinators, e.g. `nothingNullArray`.
+static bool isNothingPlaceholder(String name)
+{
+    while (true)
+    {
+        if (name == NameAggregateFunctionNothing::name || name == NameAggregateFunctionNothingNull::name
+            || name == NameAggregateFunctionNothingUInt64::name)
+            return true;
+        auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name);
+        if (!combinator)
+            return false;
+        name.resize(name.size() - combinator->getName().size());
+    }
+}
+
 /// Keep the state combinators outside the adapter, so `Aggregator` can unwrap them and call the
 /// adapter's batch methods instead of the per-row methods inherited by the state combinators.
 static AggregateFunctionPtr wrapInternalNulls(
@@ -170,16 +185,15 @@ AggregateFunctionPtr AggregateFunctionFactory::get(
             auto nested_function = get(name, action, nested_types, parameters, out_properties);
 
             /// The `Null` combinator replaces the function with `nothingNull` or `nothingUInt64` if an argument is
-            /// only `NULL`. These functions accept any arguments, so build them from the original arguments, as it is
-            /// done when the state type `AggregateFunction(nothingNull, Variant(...), ...)` is parsed, e.g. in the
-            /// header received from a remote shard. Otherwise the functions of the same state type differ.
-            /// Construct them directly, as the `Null` combinator does, because they inherit the parameters of the
-            /// original function (e.g. `quantilesArgMax(0.5)`), which their registered creators do not accept.
-            const String & nested_name = nested_function->getName();
-            if (nested_name == NameAggregateFunctionNothingUInt64::name)
-                return std::make_shared<AggregateFunctionNothingUInt64>(types_without_low_cardinality, nested_function->getParameters());
-            if (nested_name == NameAggregateFunctionNothingNull::name)
-                return std::make_shared<AggregateFunctionNothingNull>(types_without_low_cardinality, nested_function->getParameters());
+            /// only `NULL`, also under other combinators, such as `nothingNullArray` for `avgArgMaxArray([v], [NULL])`.
+            /// The state type of the result refers to the function by its name with the original arguments, and it is
+            /// parsed this way, e.g. in the header received from a remote shard. If the function with that name does
+            /// not convert the original arguments, as the placeholders accept any arguments, build it in the same way.
+            /// Otherwise the functions of the same state type differ.
+            String nested_name = nested_function->getName();
+            if (nested_name != name && isNothingPlaceholder(nested_name)
+                && getVariantArgumentsConversion(nested_name, NullsAction::EMPTY, types_without_low_cardinality, /* including_nested = */ false).empty())
+                return get(nested_name, NullsAction::EMPTY, types_without_low_cardinality, nested_function->getParameters(), out_properties);
 
             return std::make_shared<AggregateFunctionVariantAdapter>(nested_function, types_without_low_cardinality, nested_types, parameters);
         }
