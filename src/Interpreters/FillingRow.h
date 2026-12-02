@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/SortDescription.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -99,7 +100,7 @@ private:
     Row checked_walk_cursor;
     Row checked_walk_constraint;
     /// `narrowingType` by column, computed on the first use: the column types are set after the construction.
-    mutable std::vector<TypeIndex> narrowing_types;
+    mutable VectorWithMemoryTracking<TypeIndex> narrowing_types;
     SortDescription sort_description;
 };
 
