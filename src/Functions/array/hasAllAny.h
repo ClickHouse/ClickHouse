@@ -42,6 +42,7 @@ public:
     [[nodiscard]] bool isVariadic() const override { return false; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
 
     [[nodiscard]] String getSignatureString() const override { return "(Array, Array) -> UInt8"; }
 

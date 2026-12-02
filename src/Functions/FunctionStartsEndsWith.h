@@ -105,6 +105,8 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
+
     /// Comparing strings cannot throw, while the `Array` form converts both arguments to a common type, which can.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
     {

@@ -20,6 +20,8 @@ struct ArrayExistsImpl
         "(Function((Any, ...), MaybeNullable(UInt8) | NULL | IsNothing), Array, ...) -> UInt8"
         " OR (Array(UInt8)) -> UInt8";
 
+    static constexpr bool is_boolean_valued = true;
+
     static bool needBoolean() { return true; }
     static bool needExpression() { return false; }
     static bool needOneArray() { return false; }

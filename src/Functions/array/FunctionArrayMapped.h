@@ -83,6 +83,12 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] bool isHigherOrderFunction() const override { return true; }
+    [[nodiscard]] bool isBooleanValued() const override
+    {
+        if constexpr (requires { Impl::is_boolean_valued; })
+            return Impl::is_boolean_valued;
+        return false;
+    }
     [[nodiscard]] bool isDeterministic() const override { return IsDeterministic; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return IsDeterministic; }
 

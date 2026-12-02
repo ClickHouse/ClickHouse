@@ -72,6 +72,8 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
+
     /// See `FunctionComparison::canThrowIfKnown`. Operands of different types are cast to their common type or compared
     /// by `FunctionComparison`, either of which can throw, so only the types that need no cast at all are reported as not throwing.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
