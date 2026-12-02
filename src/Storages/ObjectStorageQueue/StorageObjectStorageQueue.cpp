@@ -756,7 +756,8 @@ public:
         const ContextPtr & context);
 
     /// Registers the reading step for `metadata` (a second pipeline of the query for the same queue is rejected)
-    /// and makes the step take its share of the locks; returns the holder, or nullptr to read nothing instead.
+    /// and makes the step take its share of the locks, deferring the acquisition to execution time if taking it
+    /// would wait (a pipeline must never be built while blocked on a queue lock); returns the holder.
     static std::shared_ptr<ICustomResourceHolder> startReading(
         std::shared_ptr<CommittingSelectLocks> locks,
         const StorageObjectStorageQueue & storage,
@@ -786,9 +787,18 @@ private:
         const Reading * unit_reader = nullptr;
     };
 
-    /// Takes this step's share of the locks of all queues added so far. Waits only while the query holds none of them.
-    /// Returns false if the reading step must read nothing instead.
+    /// Takes this step's share of the locks of all queues added so far, waiting while the query holds none of them.
+    /// Returns false if the reading step must read nothing instead (a timeout with `timeout_overflow_mode = 'break'`,
+    /// or a killed query).
     bool lock(const ContextPtr & context, Reading & reader);
+
+    /// The acquisition part of `lock` without waiting: takes the step's share of the locks if the wait condition
+    /// is satisfied, and returns false to wait (in `lock`) otherwise. Must be called under `mutex`.
+    bool tryAcquire(Reading & reader);
+
+    /// `tryAcquire` with the mutex taken: takes the step's share of the locks if, and only if, the wait condition
+    /// is satisfied, never waiting. Used at pipeline construction, where waiting would deadlock.
+    bool tryLock(Reading & reader);
 
     /// True while no committing SELECT holds a unit of `metadata`. Must be called under `mutex`.
     static bool isFree(const ObjectStorageQueueMetadata * metadata);
@@ -2381,6 +2391,24 @@ public:
         release();
     }
 
+    /// True while `release` has not run and the unit of the queue was not taken at pipeline construction: the
+    /// source must take it (see `acquireUnit`) before it reads anything. A reader without registration (its queue
+    /// is not part of the query's locks, e.g. a table restarted in the middle of the query) reads without a lock.
+    [[nodiscard]] bool needsUnitAcquisition() const override
+    {
+        return registered && !holds_unit;
+    }
+
+    /// Take the unit of the queue, waiting while it is held by another reader. A reader waiting here holds no unit
+    /// of its own, so it cannot be part of a wait cycle; it is the source that calls it (at execution time, where
+    /// waiting is safe), never the pipeline construction.
+    bool acquireUnit(const ContextPtr & context) override
+    {
+        if (!registered || holds_unit)
+            return true;
+        return locks->lock(context, *this);
+    }
+
     /// Set once `queue` is registered in the readers of its queue in `startReading`.
     bool registered = false;
     /// Set in `startReading`: the position of `queue` in `locks->queues`.
@@ -2469,8 +2497,13 @@ std::shared_ptr<ICustomResourceHolder> StorageObjectStorageQueue::CommittingSele
         queue.readers.push_back(reading.get());
         reading->registered = true;
     }
-    if (!locks->lock(context, *reading))
-        return nullptr;
+    /// Take the unit without waiting: waiting here would block the construction of the whole query, so it would
+    /// deadlock a query that reads the same queue twice (the sibling reader's pipeline cannot start until this one
+    /// is built, and neither can release its unit in the meantime); for a unit held by another query it would only
+    /// narrow the window in which that query may release it. If the unit is not taken now, the source takes it at
+    /// its first `acquireUnit` call, where waiting is always safe (a reader waiting there holds no unit of its own,
+    /// so it cannot be part of a wait cycle).
+    locks->tryLock(*reading);
     return reading;
 }
 
@@ -2507,79 +2540,89 @@ void StorageObjectStorageQueue::CommittingSelectLocks::decrementLocked(const Obj
         locked_queues.erase(it);
 }
 
+bool StorageObjectStorageQueue::CommittingSelectLocks::tryAcquire(Reading & reader)
+{
+    bool can_acquire = true;
+    if (num_locked < queues.size())
+    {
+        /// Take all the remaining queues at once, so the query never waits while it holds one of them.
+        for (size_t i = num_locked; i < queues.size(); ++i)
+            can_acquire = can_acquire && isFree(queues[i].metadata.get());
+    }
+    if (can_acquire && !reader.holds_unit)
+    {
+        /// Claim this reader's share of its own queue's unit, which may already be part of the taken batch:
+        /// a live unit only while it belongs to this reader (or is unattributed with this reader first), and
+        /// a released unit's count only while the queue is free, since it may now belong to another query.
+        const auto & own = queues.at(reader.queue_index.value());
+        if (own.unit_live)
+            can_acquire = (own.unit_reader == &reader)
+                || (own.unit_reader == nullptr
+                    && !own.readers.empty() && own.readers.front() == &reader);
+        else
+            can_acquire = isFree(own.metadata.get());
+    }
+    if (!can_acquire)
+        return false;
+    if (num_locked < queues.size())
+    {
+        /// Count one by one, so that a failure releases exactly the counts taken here.
+        size_t taken = 0;
+        try
+        {
+            for (size_t i = num_locked; i < queues.size(); ++i)
+            {
+                ++locked_queues[queues[i].metadata.get()];
+                ++taken;
+            }
+        }
+        catch (...)
+        {
+            for (size_t k = 0; k < taken; ++k)
+                decrementLocked(queues[num_locked + k].metadata.get());
+            cv.notify_all();
+            throw;
+        }
+        for (size_t i = num_locked; i < queues.size(); ++i)
+        {
+            queues[i].unit_live = true;
+            /// Attribute the unit to the reader of this queue if one is already registered; a reader
+            /// registered later claims it in its own `lock` call.
+            queues[i].unit_reader = queues[i].readers.empty() ? nullptr : queues[i].readers.front();
+        }
+        num_locked = queues.size();
+    }
+    auto & queue = queues.at(reader.queue_index.value());
+    if (!queue.unit_live)
+    {
+        /// The unit is gone (released by its holder, or never taken): take a new one. `locked_queues` erases
+        /// counts at zero, so the successful check in the loop above means the queue is free.
+        ++locked_queues[queue.metadata.get()];
+        queue.unit_live = true;
+    }
+    if (queue.unit_reader == nullptr)
+        queue.unit_reader = &reader;
+    if (queue.unit_reader == &reader)
+    {
+        reader.holds_unit = true;
+        return true;
+    }
+    /// The unit belongs to another reader of this query: wait for it (in `lock`).
+    return false;
+}
+
+bool StorageObjectStorageQueue::CommittingSelectLocks::tryLock(Reading & reader)
+{
+    std::lock_guard guard(mutex);
+    return tryAcquire(reader);
+}
+
 bool StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & context, Reading & reader)
 {
     auto process_list_element = context->getProcessListElement();
     std::unique_lock guard(mutex);
-    while (true)
+    while (!tryAcquire(reader))
     {
-        bool can_acquire = true;
-        if (num_locked < queues.size())
-        {
-            /// Take all the remaining queues at once, so the query never waits while it holds one of them.
-            for (size_t i = num_locked; i < queues.size(); ++i)
-                can_acquire = can_acquire && isFree(queues[i].metadata.get());
-        }
-        if (can_acquire && !reader.holds_unit)
-        {
-            /// Claim this reader's share of its own queue's unit, which may already be part of the taken batch:
-            /// a live unit only while it belongs to this reader (or is unattributed with this reader first), and
-            /// a released unit's count only while the queue is free, since it may now belong to another query.
-            const auto & own = queues.at(reader.queue_index.value());
-            if (own.unit_live)
-                can_acquire = (own.unit_reader == &reader)
-                    || (own.unit_reader == nullptr
-                        && !own.readers.empty() && own.readers.front() == &reader);
-            else
-                can_acquire = isFree(own.metadata.get());
-        }
-        if (can_acquire)
-        {
-            if (num_locked < queues.size())
-            {
-                /// Count one by one, so that a failure releases exactly the counts taken here.
-                size_t taken = 0;
-                try
-                {
-                    for (size_t i = num_locked; i < queues.size(); ++i)
-                    {
-                        ++locked_queues[queues[i].metadata.get()];
-                        ++taken;
-                    }
-                }
-                catch (...)
-                {
-                    for (size_t k = 0; k < taken; ++k)
-                        decrementLocked(queues[num_locked + k].metadata.get());
-                    cv.notify_all();
-                    throw;
-                }
-                for (size_t i = num_locked; i < queues.size(); ++i)
-                {
-                    queues[i].unit_live = true;
-                    /// Attribute the unit to the reader of this queue if one is already registered; a reader
-                    /// registered later claims it in its own `lock` call.
-                    queues[i].unit_reader = queues[i].readers.empty() ? nullptr : queues[i].readers.front();
-                }
-                num_locked = queues.size();
-            }
-            auto & queue = queues.at(reader.queue_index.value());
-            if (!queue.unit_live)
-            {
-                /// The unit is gone (released by its holder, or never taken): take a new one. `locked_queues` erases
-                /// counts at zero, so the successful check in the loop above means the queue is free.
-                ++locked_queues[queue.metadata.get()];
-                queue.unit_live = true;
-            }
-            if (queue.unit_reader == nullptr)
-                queue.unit_reader = &reader;
-            if (queue.unit_reader == &reader)
-            {
-                reader.holds_unit = true;
-                return true;
-            }
-            /// The unit belongs to another reader of this query: wait for it at the top of the loop.
-        }
         for (const auto & queue : queues)
             if (queue.storage->shutdown_called)
                 throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table {} is shutting down", queue.storage->getStorageID());
@@ -2592,6 +2635,7 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & c
         /// took its unit (and never waits again) or will take none at all.
         cv.wait_for(guard, std::chrono::milliseconds(100));
     }
+    return true;
 }
 
 ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectStorageQueueTableMetadata * table_metadata_) const

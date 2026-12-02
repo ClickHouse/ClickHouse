@@ -3356,3 +3356,74 @@ def test_committing_select_loopback_remote_same_queue(started_cluster):
     ))
 
     node.query(f"DROP TABLE {table_name} SYNC")
+
+
+def test_committing_select_remote_reads_ordered_queue_twice(started_cluster):
+    """
+    A remote query whose body reads one unbucketed ordered queue twice (a view that scans it in two
+    branches). Both branches are secondary readers of one server-side query sharing the lock group:
+    building the second branch must not wait for the first branch's queue lock (neither pipeline can
+    start until both are built), and every file must be read exactly once and committed once.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    table_name = f"test_remote_read_twice_{generate_random_string()}"
+    view_name = f"test_remote_view_{generate_random_string()}"
+    files_path = f"{table_name}_data"
+    row_num = 10
+
+    def put_file(i):
+        values = "\n".join(
+            f"{i * row_num + r},{i * row_num + r},{i * row_num + r}" for r in range(row_num)
+        ) + "\n"
+        put_s3_file_content(started_cluster, f"{files_path}/test_{i}.csv", values.encode())
+
+    # Park the polling from creation, as in the loopback test: the background lists and consumes nothing
+    # while the test runs and the test is fully deterministic.
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        additional_settings={
+            "s3queue_processing_threads_num": 1,
+            "commit_on_select": 1,
+            "enable_hash_ring_filtering": 0,
+            "s3queue_polling_min_timeout_ms": 3600000,
+            "s3queue_polling_max_timeout_ms": 3600000,
+            "s3queue_polling_backoff_ms": 3600000,
+        },
+    )
+    node.query(
+        f"CREATE VIEW {view_name} AS SELECT * FROM {table_name} UNION ALL SELECT * FROM {table_name}"
+    )
+
+    remote = f"remote('127.0.0.1', 'default', '{view_name}')"
+    select = (
+        f"SELECT count() FROM {remote} "
+        "SETTINGS stream_like_engine_allow_direct_select = 1, prefer_localhost_replica = 0, max_execution_time = 15"
+    )
+
+    # The queue is empty: the double read returns 0 and must not hang (building the second branch used to
+    # wait forever for the first branch's lock, which can only be released once the query executes).
+    assert 0 == int(node.query(select, timeout=30))
+
+    # A populated queue: every file has 10 rows, so the whole queue is 40 rows; a file read by both
+    # branches would double the answer.
+    for i in range(4):
+        put_file(i)
+    assert 40 == int(node.query(select, timeout=30))
+    # The queue is fully consumed: a second (committing) select over it reads nothing.
+    assert 0 == int(node.query(f"SELECT count() FROM {table_name}"))
+    # Every file is Processed and none is left pending.
+    assert 4 == int(node.query(
+        f"SELECT countIf(status = 'Processed') FROM system.s3queue_metadata_cache "
+        f"WHERE zookeeper_path ilike '%{table_name}%'"
+    ))
+    assert 0 == int(node.query(
+        f"SELECT countIf(status != 'Processed') FROM system.s3queue_metadata_cache "
+        f"WHERE zookeeper_path ilike '%{table_name}%'"
+    ))
+
+    node.query(f"DROP VIEW {view_name}")
+    node.query(f"DROP TABLE {table_name} SYNC")

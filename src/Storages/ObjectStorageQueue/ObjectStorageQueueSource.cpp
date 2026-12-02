@@ -1119,10 +1119,19 @@ String ObjectStorageQueueSource::getName() const
 Chunk ObjectStorageQueueSource::generate()
 {
     auto component_guard = Coordination::setCurrentComponent("ObjectStorageQueueSource::generate");
+    /// The queue lock of a committing SELECT is deferred to execution time if it could not be taken while the
+    /// pipeline was built: waiting there would deadlock a query that reads the same queue twice (a sibling
+    /// reader's pipeline cannot start until this one is built). Take it now, before the first chunk: a reader
+    /// waiting here holds no unit of its own, so it cannot be part of a wait cycle. If it still cannot be taken
+    /// (a timeout with `timeout_overflow_mode = 'break'`, or a killed query), read nothing.
+    bool read_nothing = committing_select_reading
+        && committing_select_reading->needsUnitAcquisition()
+        && !committing_select_reading->acquireUnit(getContext());
     Chunk chunk;
     try
     {
-        chunk = generateImpl();
+        if (!read_nothing)
+            chunk = generateImpl();
     }
     catch (...)
     {
