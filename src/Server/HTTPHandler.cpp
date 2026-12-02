@@ -18,6 +18,7 @@
 #include <IO/CascadeWriteBuffer.h>
 #include <IO/ConcatReadBuffer.h>
 #include <IO/MemoryReadWriteBuffer.h>
+#include <IO/PeekableReadBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
@@ -57,6 +58,7 @@
 #include <base/isSharedPtrUnique.h>
 #include <Server/HTTP/HTTPResponse.h>
 #include <Server/HTTP/authenticateUserByHTTP.h>
+#include <Server/HTTP/createTableForHTTPPathUpload.h>
 #include <Server/HTTP/deferHTTP100Continue.h>
 #include <Server/HTTP/sendExceptionToHTTPClient.h>
 #include <Server/HTTP/setReadOnlyIfHTTPMethodIdempotent.h>
@@ -104,6 +106,7 @@ namespace Setting
     extern const SettingsBool http_allow_table_as_file;
     extern const SettingsBool http_allow_filters_as_path;
     extern const SettingsBool http_allow_filters_as_unrecognized_url_parameters;
+    extern const SettingsBool http_put_create_table_with_inferred_schema_if_not_exists;
     extern const SettingsBool http_x_clickhouse_format_overrides_output_format;
     extern const SettingsString compression;
     extern const SettingsString filter;
@@ -1107,6 +1110,18 @@ void HTTPHandler::processQuery(
     /// Determine base query: from URL path table, or from `query` param (raw_query).
     String final_query = raw_query;
 
+    /// Set for a path upload that creates its destination table if it does not exist, see the
+    /// `http_put_create_table_with_inferred_schema_if_not_exists` setting.
+    struct PathUploadTableToCreate
+    {
+        StorageID table_id;
+        /// The format of the body, to infer the structure of the table from.
+        String format;
+        /// The body. It is owned by `in_post_maybe_compressed` and then by the buffer of the query.
+        PeekableReadBuffer * body = nullptr;
+    };
+    std::optional<PathUploadTableToCreate> path_upload_table_to_create;
+
     if (!path_info.table.empty())
     {
         /// `qualified_table` is the back-quoted `database.table` (or just `table`) from the URL path.
@@ -1191,6 +1206,28 @@ void HTTPHandler::processQuery(
             if (!request_body_is_framed || (!defer_http_continue && in_post_maybe_compressed->eof()))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "HTTP PUT table uploads require a non-empty request body");
 
+            if (settings[Setting::http_put_create_table_with_inferred_schema_if_not_exists])
+            {
+                /// The table is created by the callback that `executeQuery` calls after the quota checks, see below.
+                /// By then the body belongs to the buffer of the query, so make it possible to read it ahead here.
+                auto peekable_body = makePeekableHTTPPathUploadBody(std::move(in_post_maybe_compressed));
+
+                /// The `input_format` and `format` settings override the format from the path,
+                /// the same way as for the data of the `INSERT`, see `getInputFormatFromASTInsertQuery`.
+                String upload_format = path_info.format;
+                if (!settings[Setting::input_format].value.empty())
+                    upload_format = settings[Setting::input_format].value;
+                else if (!settings[Setting::format].value.empty())
+                    upload_format = settings[Setting::format].value;
+
+                /// The same resolution as for the table of the generated `INSERT`: a temporary table of the session,
+                /// or a table in the database from the path or in the current database.
+                path_upload_table_to_create.emplace(
+                    context->resolveStorageID(StorageID{path_info.database, path_info.table}), upload_format, peekable_body.get());
+
+                in_post_maybe_compressed = std::move(peekable_body);
+            }
+
             final_query = "INSERT INTO " + qualified_table + " FORMAT " + path_info.format + "\n";
         }
         /// If there is no user-supplied query (URL param empty AND no body), generate a default one.
@@ -1263,6 +1300,7 @@ void HTTPHandler::processQuery(
         in = std::move(in_param);
         in_post_maybe_compressed.reset();
         path_upload_body = nullptr;
+        path_upload_table_to_create.reset();
     }
     else
     {
@@ -1545,18 +1583,32 @@ void HTTPHandler::processQuery(
         used_output.finalize();
     };
 
-    /// Create callback to defer HTTP 100 Continue response to after quota checks
+    /// The callback that `executeQuery` calls after the quota checks, before the query reads its data.
+    /// It sends a deferred HTTP 100 Continue response, so that a request rejected by a quota does not transfer the body.
+    /// It also creates the destination table of a path upload: at this point the request is accounted by the quota,
+    /// it is in the list of processes with its limits, and the body can be read for the schema inference.
     HTTPContinueCallback http_continue_callback = {};
-    if (shouldDeferHTTP100Continue(request))
+    const bool defer_http_continue = shouldDeferHTTP100Continue(request);
+    bool http_continue_callback_is_called = false;
+    if (defer_http_continue || path_upload_table_to_create)
     {
-        http_continue_callback = [&request, &response, path_upload_body]()
+        http_continue_callback
+            = [&request, &response, &context, &path_upload_table_to_create, &http_continue_callback_is_called, path_upload_body, defer_http_continue]()
         {
-            if (request.getExpectContinue() && response.getStatus() == HTTPResponse::HTTP_OK)
+            /// `executeQuery` calls it once more when an asynchronous insert is executed synchronously instead.
+            if (std::exchange(http_continue_callback_is_called, true))
+                return;
+
+            if (defer_http_continue && request.getExpectContinue() && response.getStatus() == HTTPResponse::HTTP_OK)
             {
                 response.sendContinue();
                 if (path_upload_body && path_upload_body->eof())
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "HTTP PUT table uploads require a non-empty request body");
             }
+
+            if (path_upload_table_to_create)
+                createTableForHTTPPathUploadIfNotExists(
+                    path_upload_table_to_create->table_id, path_upload_table_to_create->format, *path_upload_table_to_create->body, context);
         };
     }
 

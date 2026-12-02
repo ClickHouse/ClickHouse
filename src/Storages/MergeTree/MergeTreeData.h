@@ -770,9 +770,9 @@ public:
     /// The same as above but does not hold vector of data parts.
     StorageSnapshotPtr getStorageSnapshotWithoutData(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
 
-    /// Removes the snapshot of this table from the query-scoped snapshot cache of
-    /// `enable_shared_storage_snapshot_in_query`, so that the next `getStorageSnapshot` in the query
-    /// takes a fresh one. Holders of the removed snapshot keep it.
+    /// Removes the snapshot and the metadata of this table from the query-scoped caches of
+    /// `enable_shared_storage_snapshot_in_query`, so that the next reads in the query take fresh ones.
+    /// Holders of the removed snapshot keep it.
     void discardSharedStorageSnapshot(const ContextPtr & query_context) const;
 
     /// Load the set of data parts from disk. Call once - immediately after the object is created.
@@ -968,6 +968,12 @@ public:
     void assertNoPatchesForClearOfBlockColumns(const AlterCommand & command, ContextPtr local_context) const;
 
     bool assertNoPatchesForParts(const DataPartsVector & parts, const DataPartsVector & patches, std::string_view command, bool throw_on_error = true) const;
+
+    /// Metadata mutations (RENAME/DROP COLUMN) are applied to a part on read, as alter conversions derived from the
+    /// table's own mutation history, which a clone into another table leaves behind. Call on the SOURCE table of a
+    /// cross-table clone. Refuses a part only if a column the table has would read through a lost conversion.
+    void assertNoUnappliedMetadataMutationsForParts(
+        const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot, std::string_view command) const;
 
     /// If the table contains too many active parts, sleep for a while to give them time to merge.
     /// If until is non-null, wake up from the sleep earlier if the event happened.
@@ -1804,7 +1810,16 @@ public:
 
     static MergingParams getMergingParamsForPatchParts();
 
+    /// Whether a new lightweight update can run: `supportsPatchParts` and no column is named like a patch part virtual column.
     std::expected<void, PreformattedMessage> supportsLightweightUpdate() const override;
+
+    /// Whether the table may have patch parts, according to the settings in effect.
+    std::expected<void, PreformattedMessage> supportsPatchParts() const;
+
+    /// Whether a lightweight update may change @updated_columns: it does not recalculate the TTL infos
+    /// of the parts it patches, so it must not change a column that a TTL expression depends on.
+    static std::expected<void, PreformattedMessage> supportsLightweightUpdateOfColumns(
+        const StorageInMemoryMetadata & metadata, const NameSet & updated_columns, const ContextPtr & query_context);
 
     /// TODO: make enabled by default in the next release if no problems found.
     bool allowRemoveStaleMovingParts() const;
@@ -2204,8 +2219,8 @@ protected:
     void checkTableCanBeDropped(ContextPtr query_context) const override;
     void checkTableSizeBelowDropLimit(ContextPtr query_context) const override;
 
-    /// Tries to drop part in background without any waits or throwing exceptions in case of errors.
-    virtual void dropPartNoWaitNoThrow(const String & part_name) = 0;
+    /// Tries to drop parts in background without any waits or throwing exceptions in case of errors.
+    virtual void dropPartsNoWaitNoThrow(const Strings & part_names) = 0;
 
     virtual void dropPart(const String & part_name, bool detach, ContextPtr context) = 0;
     virtual void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) = 0;
