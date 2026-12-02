@@ -285,8 +285,8 @@ export const kbIndex = {
     },
     {
       "id": "general-faqs/cost-based",
-      "title": "Does ClickHouse have a cost-based optimizer?",
-      "description": "ClickHouse has a cost-based optimizer for JOIN order, JOIN build side, and PREWHERE condition order, driven by automatically collected column statistics",
+      "title": "Does ClickHouse have a cost-based optimizer",
+      "description": "ClickHouse has certain cost-based optimization mechanics",
       "href": "/resources/support-center/knowledge-base/general-faqs/cost-based",
       "category": "General & FAQs",
       "tags": []
@@ -372,7 +372,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/fix-developer-verification-error-in-macos",
       "title": "Fix the developer verification error in macOS",
-      "description": "Learn how to resolve the macOS developer verification error when running ClickHouse commands, using either System Settings or the terminal.",
+      "description": "Learn how to resolve the MacOS developer verification error when running ClickHouse commands, using either System Settings or the terminal.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -430,17 +430,6 @@ export const kbIndex = {
       "tags": [
         "Data Sources",
         "Data Formats"
-      ]
-    },
-    {
-      "id": "security/create-read-only-user",
-      "title": "How do I create a read-only user or role?",
-      "description": "Create a role that has only SELECT privileges and grant it to a user. Optionally add the readonly setting so that writes are refused whatever is granted later.",
-      "href": "/resources/support-center/knowledge-base/security/create-read-only-user",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "Settings"
       ]
     },
     {
@@ -534,18 +523,6 @@ export const kbIndex = {
       "category": "Data management",
       "tags": [
         "Performance and Optimizations"
-      ]
-    },
-    {
-      "id": "security/dynamic-row-policy-with-custom-settings",
-      "title": "How to build a dynamic row policy with a custom setting",
-      "description": "Filter a table per tenant with a single row policy: the policy reads a custom SQL_ setting with getSetting, and each query, session or user supplies the value.",
-      "href": "/resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "Settings",
-        "Use Cases"
       ]
     },
     {
@@ -704,18 +681,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps",
-      "title": "How to handle duplicates, retry storms and bad timestamps from log shippers such as Vector or Cribl",
-      "description": "Log pipelines that deliver at least once cause duplicate rows, retry storms and rejected batches. How to recognize each of them in ClickHouse and what to change in the pipeline.",
-      "href": "/resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps",
-      "category": "Integrations & client libraries",
-      "tags": [
-        "Data Ingestion",
-        "Best Practices",
-        "Troubleshooting"
-      ]
-    },
-    {
       "id": "materialized-views/how-to-display-queries-using-mv",
       "title": "How to Identify Queries Using Materialized Views in ClickHouse",
       "description": "Learn how to query ClickHouse logs to identify all queries involving Materialized Views within a specified time range.",
@@ -752,18 +717,6 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/data-import-export/json-import",
       "category": "Data import & export",
       "tags": []
-    },
-    {
-      "id": "integrations/python-clickhouse-connect-arrow-stream-chunk-size",
-      "title": "How to increase the chunk size of query_arrow_stream in clickhouse-connect",
-      "description": "Each chunk of query_arrow_stream is one Arrow record batch written by the server. See which ClickHouse settings make the batches larger for tables and for Parquet files.",
-      "href": "/resources/support-center/knowledge-base/integrations/python-clickhouse-connect-arrow-stream-chunk-size",
-      "category": "Integrations & client libraries",
-      "tags": [
-        "Language Clients",
-        "Settings",
-        "Performance and Optimizations"
-      ]
     },
     {
       "id": "setup-installation/how-to-increase-thread-pool-size",
@@ -856,21 +809,9 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "security/remove-default-user-in-cluster-use-secret",
-      "title": "How to remove the default user in a cluster and use a cluster secret for inter-node authentication",
-      "description": "In a self-managed cluster, Distributed queries connect to the other servers as the default user. Replace it with an administrator account and a cluster secret before you remove it.",
-      "href": "/resources/support-center/knowledge-base/security/remove-default-user-in-cluster-use-secret",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "Server Admin",
-        "Deployments and Scaling"
-      ]
-    },
-    {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "How to restore a replica after storage failure",
-      "description": "This article explains how to recover data when using replicated tables in atomic databases in ClickHouse and disks/storage on one of the replicas is lost/corrupted.",
+      "description": "This article explains how to recover data when using replicated tables in atomic databases in ClickHouse and disks/storage on one of the replica is lost/currupted.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -1182,16 +1123,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "setup-installation/set-up-clickhouse-documentation-mcp-server",
-      "title": "Set up the ClickHouse documentation MCP server",
-      "description": "Connect AI tools to the ClickHouse documentation through the Model Context Protocol.",
-      "href": "/resources/support-center/knowledge-base/setup-installation/set-up-clickhouse-documentation-mcp-server",
-      "category": "Setup & installation",
-      "tags": [
-        "Tools and Utilities"
-      ]
-    },
-    {
       "id": "performance-optimization/query-max-execution-time",
       "title": "Setting a limit on query execution time",
       "description": "How to enforce limit on max query execution time",
@@ -1292,16 +1223,6 @@ export const kbIndex = {
       "tags": []
     },
     {
-      "id": "general-faqs/distributed-consensus",
-      "title": "What distributed consensus implementation does ClickHouse use?",
-      "description": "ClickHouse uses the Raft consensus algorithm, implemented in ClickHouse Keeper on top of a heavily modified fork of the NuRaft library. This page lists every patch in the fork and the bug it fixed.",
-      "href": "/resources/support-center/knowledge-base/general-faqs/distributed-consensus",
-      "category": "General & FAQs",
-      "tags": [
-        "Concepts"
-      ]
-    },
-    {
       "id": "general-faqs/dbms-naming",
       "title": "What does \"ClickHouse\" mean?",
       "description": "Learn about What does \"ClickHouse\" mean?",
@@ -1316,16 +1237,6 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/general-faqs/ne-tormozit",
       "category": "General & FAQs",
       "tags": []
-    },
-    {
-      "id": "materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts",
-      "title": "What happens to refreshable materialized views when the server restarts",
-      "description": "Why refreshable materialized views can all refresh at once when a server restarts, and how to start them again one at a time.",
-      "href": "/resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts",
-      "category": "Materialized views & projections",
-      "tags": [
-        "Server Admin"
-      ]
     },
     {
       "id": "integrations/oracle-odbc",
@@ -1390,30 +1301,6 @@ export const kbIndex = {
       "tags": []
     },
     {
-      "id": "security/grafana-dashboard-grants",
-      "title": "Which grants does a Grafana user need for dashboards that read ClickHouse system tables?",
-      "description": "Create a role for Grafana monitoring dashboards: SELECT on the system tables the panels read, plus SHOW privileges so that those tables do not come back empty.",
-      "href": "/resources/support-center/knowledge-base/security/grafana-dashboard-grants",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "System Tables",
-        "Tools and Utilities"
-      ]
-    },
-    {
-      "id": "security/grants-for-advanced-dashboard",
-      "title": "Which grants does a user need to use the built-in advanced dashboard?",
-      "description": "The built-in /dashboard page runs its queries as the database user you enter. Create a role with SELECT on system.dashboards and the metric log tables instead of sharing the default user.",
-      "href": "/resources/support-center/knowledge-base/security/grants-for-advanced-dashboard",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "System Tables",
-        "Tools and Utilities"
-      ]
-    },
-    {
       "id": "general-faqs/who-is-using-clickhouse",
       "title": "Who is using ClickHouse?",
       "description": "Describes who is using ClickHouse",
@@ -1442,30 +1329,6 @@ export const kbIndex = {
       "tags": [
         "Managing Cloud",
         "Data Modelling"
-      ]
-    },
-    {
-      "id": "integrations/postgresql-more-connections-than-pool-size",
-      "title": "Why does PostgreSQL show more connections from ClickHouse than postgresql_connection_pool_size?",
-      "description": "The pool size of 16 applies to one pool, and every PostgreSQL table, database, dictionary and ClickHouse replica has its own pool. How to count the pools and reduce the connections.",
-      "href": "/resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size",
-      "category": "Integrations & client libraries",
-      "tags": [
-        "Data Sources",
-        "Settings",
-        "Troubleshooting"
-      ]
-    },
-    {
-      "id": "security/system-tables-empty-after-grant-select",
-      "title": "Why is `system.parts` empty for a user that has `SELECT` on it?",
-      "description": "Rows of system.parts, system.tables and other system tables are filtered by SHOW privileges, so a SELECT grant on the system table alone returns an empty result.",
-      "href": "/resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "System Tables",
-        "Troubleshooting"
       ]
     },
     {
