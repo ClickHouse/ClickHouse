@@ -62,7 +62,8 @@ PromQLRangeSumByTransform::PromQLRangeSumByTransform(
     , group_limit(std::move(group_limit_))
     , emit_partial_state(emit_partial_state_)
     , rate_place(rate_function ? rate_function->sizeOfData() : 0, rate_function ? rate_function->alignOfData() : 1)
-    , group_arena(std::make_shared<Arena>())
+    /// Limit unused capacity from geometric growth across the parallel partial aggregation lanes.
+    , group_arena(emit_partial_state ? std::make_shared<Arena>(4096, 2, 16 * 1024 * 1024) : std::make_shared<Arena>())
 {
     if (!collector)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "PromQL native tags collector is null");

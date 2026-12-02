@@ -1,7 +1,10 @@
 #include <Processors/Transforms/FilterSortedStreamByRange.h>
 
-#include <Columns/IColumn.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 
 namespace DB
 {
@@ -26,13 +29,19 @@ void markRangesInfoDroppedRows(Chunk & chunk)
 }
 
 FilterSortedStreamByRange::FilterSortedStreamByRange(
-    SharedHeader header_, ExpressionActionsPtr expression_, String filter_column_name_, bool remove_filter_column_, bool on_totals_)
+    SharedHeader header_,
+    ExpressionActionsPtr expression_,
+    String filter_column_name_,
+    bool remove_filter_column_,
+    bool on_totals_,
+    std::optional<KeyRange> key_range_)
     : ISimpleTransform(
           header_,
           std::make_shared<const Block>(
               FilterTransform::transformHeader(*header_, &expression_->getActionsDAG(), filter_column_name_, remove_filter_column_)),
           true)
     , filter_transform(header_, expression_, filter_column_name_, remove_filter_column_, on_totals_)
+    , key_range(on_totals_ ? std::nullopt : std::move(key_range_))
 {
     assertBlocksHaveEqualStructure(
         *header_, getOutputPort().getHeader(), "Expression for FilterSortedStreamByRange should not change header");
@@ -56,6 +65,57 @@ bool FilterSortedStreamByRange::stopIfCancelled(Chunk & chunk)
     return true;
 }
 
+bool FilterSortedStreamByRange::tryFilterByKeyRange(Chunk & chunk)
+{
+    const size_t rows = chunk.getNumRows();
+    if (!key_range || !rows || isVirtualRow(chunk))
+        return false;
+
+    const auto * key = typeid_cast<const ColumnTuple *>(chunk.getColumns()[key_range->column_position].get());
+    if (!key || key->tupleSize() != 2 || !typeid_cast<const ColumnUInt64 *>(key->getColumnPtr(0).get()))
+        return false;
+
+    const auto * uuids = typeid_cast<const ColumnLowCardinality *>(key->getColumnPtr(1).get());
+    if (!uuids || !typeid_cast<const ColumnUUID *>(uuids->getDictionary().getNestedColumn().get()))
+        return false;
+
+    const auto & lower = key_range->lower;
+    const auto & upper = key_range->upper;
+    /// Compare dictionary values independently for the chunk and the one-row boundaries.
+    const bool starts_after_lower = !lower || key->compareAt(0, 0, *lower, 1) > 0;
+    const bool ends_at_or_before_upper = !upper || key->compareAt(rows - 1, 0, *upper, 1) <= 0;
+
+    if (stopIfCancelled(chunk) || (starts_after_lower && ends_at_or_before_upper))
+        return true;
+
+    const bool entirely_below = !starts_after_lower && key->compareAt(rows - 1, 0, *lower, 1) <= 0;
+    const bool entirely_above = !ends_at_or_before_upper && key->compareAt(0, 0, *upper, 1) > 0;
+    if (stopIfCancelled(chunk))
+        return true;
+
+    if (entirely_below || entirely_above)
+    {
+        /// Keep the chunk infos so the consumer can see that rows from its mark range were dropped.
+        (void)chunk.detachColumns();
+        markRangesInfoDroppedRows(chunk);
+    }
+    else
+        filterFullChunk(chunk, rows);
+    return true;
+}
+
+void FilterSortedStreamByRange::filterFullChunk(Chunk & chunk, size_t rows_before_filtration)
+{
+    if (stopIfCancelled(chunk))
+        return;
+
+    filter_transform.transform(chunk);
+    if (stopIfCancelled(chunk))
+        return;
+    if (chunk.getNumRows() != rows_before_filtration)
+        markRangesInfoDroppedRows(chunk);
+}
+
 void FilterSortedStreamByRange::transform(Chunk & chunk)
 {
     /// A task that was already dispatched by the executor when the cancellation landed still runs,
@@ -67,16 +127,13 @@ void FilterSortedStreamByRange::transform(Chunk & chunk)
     if (stopIfCancelled(chunk))
         return;
 
+    if (tryFilterByKeyRange(chunk))
+        return;
+
     const UInt64 rows_before_filtration = chunk.getNumRows();
     if (rows_before_filtration < 2)
     {
-        filter_transform.transform(chunk);
-        /// The query was killed during the evaluation: the inner transform returned an empty chunk,
-        /// and this outer transform must stop pulling further input.
-        if (stopIfCancelled(chunk))
-            return;
-        if (chunk.getNumRows() != rows_before_filtration)
-            markRangesInfoDroppedRows(chunk);
+        filterFullChunk(chunk, rows_before_filtration);
         return;
     }
 
@@ -102,23 +159,8 @@ void FilterSortedStreamByRange::transform(Chunk & chunk)
 
     chunk.setColumns(std::move(src_columns), rows_before_filtration);
 
-    // Not all rows satisfy conditions.
     if (!all_rows_will_pass_filter)
-    {
-        /// Same as before the probe: the cancellation can land while the range predicate of the
-        /// probe is being evaluated, and the fallback call re-evaluates the predicate for the whole
-        /// chunk — do not start it when cancelled.
-        if (stopIfCancelled(chunk))
-            return;
-
-        filter_transform.transform(chunk);
-        /// Same as above: a kill during the full evaluation must not leave a partially processed
-        /// chunk in the output, and must stop this outer transform from pulling further input.
-        if (stopIfCancelled(chunk))
-            return;
-        if (chunk.getNumRows() != rows_before_filtration)
-            markRangesInfoDroppedRows(chunk);
-    }
+        filterFullChunk(chunk, rows_before_filtration);
 }
 
 }

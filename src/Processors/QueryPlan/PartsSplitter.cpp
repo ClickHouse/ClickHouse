@@ -14,6 +14,7 @@
 #include <Interpreters/TreeRewriter.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/FilterSortedStreamByRange.h>
@@ -1251,10 +1252,42 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
     return result;
 }
 
+static std::optional<FilterSortedStreamByRange::KeyRange> makeIdRange(
+    const Block & header, const KeyDescription & primary_key, const Values * lower, const Values * upper)
+{
+    if ((!primary_key.reverse_flags.empty() && primary_key.reverse_flags.front()) || !primary_key.expression_list_ast
+        || primary_key.expression_list_ast->children.empty() || primary_key.data_types.empty())
+        return std::nullopt;
+
+    /// Fusion splits the `(id, bucket)` primary key using only `id`, so each bound contains one component.
+    const auto * id = typeid_cast<const ASTIdentifier *>(primary_key.expression_list_ast->children.front().get());
+    const auto & type = primary_key.data_types.front();
+    if (!id || id->name() != "id" || type->getName() != "Tuple(UInt64, LowCardinality(UUID))"
+        || !header.has("id") || !header.getByName("id").type->equals(*type)
+        || (lower && lower->size() != 1) || (upper && upper->size() != 1))
+        return std::nullopt;
+
+    const auto make_bound = [&](const Values * border) -> ColumnPtr
+    {
+        if (!border)
+            return {};
+        auto column = type->createColumn();
+        column->insert(border->front());
+        return column;
+    };
+    return FilterSortedStreamByRange::KeyRange{header.getPositionByName("id"), make_bound(lower), make_bound(upper)};
+}
+
 /// Applies a FilterSortedStreamByRange built from a per-layer border predicate AST. No-op when the AST
 /// is null (the open first/last interval) or when the pipe is empty. `pipe`'s streams must be sorted by
 /// the primary key.
-static void applyRangeFilterFromAST(Pipe & pipe, ASTPtr & filter_function, const String & description, const KeyDescription & primary_key, ContextPtr context)
+static void applyRangeFilterFromAST(
+    Pipe & pipe,
+    ASTPtr & filter_function,
+    const String & description,
+    const KeyDescription & primary_key,
+    ContextPtr context,
+    std::optional<FilterSortedStreamByRange::KeyRange> key_range = std::nullopt)
 {
     /// An empty pipe has no header at all, and there is nothing to filter in it anyway. Skipping it here
     /// is safe: the only step getters that can return an empty pipe are the merging-pipe getters (the
@@ -1277,7 +1310,8 @@ static void applyRangeFilterFromAST(Pipe & pipe, ASTPtr & filter_function, const
     pipe.addSimpleTransform(
         [&](const SharedHeader & header)
         {
-            auto step = std::make_shared<FilterSortedStreamByRange>(header, expression_actions, filter_function->getColumnName(), true);
+            auto step = std::make_shared<FilterSortedStreamByRange>(
+                header, expression_actions, filter_function->getColumnName(), true, false, key_range);
             step->setDescription(description);
             return step;
         });
@@ -1287,7 +1321,8 @@ Pipes readByLayers(
     SplitPartsByRanges split_ranges,
     const KeyDescription & primary_key,
     ReadingInOrderStepGetter && step_getter,
-    ContextPtr context)
+    ContextPtr context,
+    bool use_id_range_fast_path)
 {
     auto && [layers, borders, in_reverse_order] = std::move(split_ranges);
     auto filters = buildFilters(primary_key, borders, in_reverse_order);
@@ -1305,7 +1340,12 @@ Pipes readByLayers(
                                                   "filter values in ({}, {}]",
                                                   i ? ::toString(borders[i - 1]) : "-inf",
                                                   i < borders.size() ? ::toString(borders[i]) : "+inf");
-        applyRangeFilterFromAST(merging_pipes[i], filters[i], description, primary_key, context);
+        auto & pipe = merging_pipes[i];
+        std::optional<FilterSortedStreamByRange::KeyRange> key_range;
+        if (use_id_range_fast_path && !in_reverse_order && !pipe.empty() && filters[i])
+            key_range = makeIdRange(
+                pipe.getHeader(), primary_key, i ? &borders[i - 1] : nullptr, i < borders.size() ? &borders[i] : nullptr);
+        applyRangeFilterFromAST(pipe, filters[i], description, primary_key, context, std::move(key_range));
     }
 
     return merging_pipes;

@@ -1433,7 +1433,8 @@ Pipe ReadFromMergeTree::readByLayers(
         std::move(split_parts),
         storage_snapshot->metadata->getPrimaryKey(),
         std::move(reading_step_getter),
-        context);
+        context,
+        promql_two_range_rates_fusion && reader_settings.read_in_order && input_order_info && input_order_info->direction == 1);
 
     if (!promql_two_range_rates_fusion)
         return Pipe::unitePipes(std::move(pipes));

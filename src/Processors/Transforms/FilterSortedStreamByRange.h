@@ -2,6 +2,8 @@
 
 #include <Processors/Transforms/FilterTransform.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -15,12 +17,21 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 class FilterSortedStreamByRange final : public ISimpleTransform
 {
 public:
+    /// Ascending `(lower, upper]` on a `Tuple(UInt64, LowCardinality(UUID))` key.
+    struct KeyRange
+    {
+        size_t column_position;
+        ColumnPtr lower;
+        ColumnPtr upper;
+    };
+
     FilterSortedStreamByRange(
         SharedHeader header_,
         ExpressionActionsPtr expression_,
         String filter_column_name_,
         bool remove_filter_column_,
-        bool on_totals_ = false);
+        bool on_totals_ = false,
+        std::optional<KeyRange> key_range_ = std::nullopt);
 
     String getName() const override { return "FilterSortedStreamByRange"; }
     std::span<ISpillable * const> getSpillables() override { return filter_transform.getSpillables(); }
@@ -35,7 +46,11 @@ private:
     /// Returns whether the cancellation was observed.
     bool stopIfCancelled(Chunk & chunk);
 
+    bool tryFilterByKeyRange(Chunk & chunk);
+    void filterFullChunk(Chunk & chunk, size_t rows_before_filtration);
+
     FilterTransform filter_transform;
+    const std::optional<KeyRange> key_range;
 };
 
 

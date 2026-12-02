@@ -91,7 +91,8 @@ Pipes readByLayers(
     SplitPartsByRanges split_ranges,
     const KeyDescription & primary_key,
     ReadingInOrderStepGetter && step_getter,
-    ContextPtr context);
+    ContextPtr context,
+    bool use_id_range_fast_path = false);
 
 /// Trims `pipe` to PK-range layer `layer_index` (the interval (borders[layer_index-1], borders[layer_index]])
 /// via a FilterSortedStreamByRange; no-op for the open first/last interval. Used by the distributed
