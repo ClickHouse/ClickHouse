@@ -519,7 +519,19 @@ private:
         /// It depends on the types of the columns in Oracle now, which may differ from the ones at the time
         /// when the table was created in ClickHouse.
         const String table_name = getQualifiedTableName(remote_schema, remote_table_or_query.getTableName());
-        const auto remote_columns = connection->describe("SELECT * FROM " + table_name);
+
+        /// Only the columns that the query reads are described, and the columns of its conditions are among them:
+        /// the types of the other columns are not needed, and the user may have no access to some of them.
+        WriteBufferFromOwnString describe_query;
+        describe_query << "SELECT ";
+        for (size_t i = 0; i < required_source_columns.size(); ++i)
+        {
+            if (i)
+                describe_query << ", ";
+            describe_query << quoteIdentifier(required_source_columns[i]);
+        }
+        describe_query << " FROM " << table_name;
+        const auto remote_columns = connection->describe(describe_query.str());
 
         const DateLUTImpl & session_time_zone = DateLUT::instance();
         const FilterAnalysis filter = analyzeFilter(query_info);
@@ -1153,7 +1165,7 @@ SETTINGS secure = 1, read_write_timeout = 3600;
 
 Other types (`JSON`, `XMLTYPE`, object types and collections, `BFILE`, `REF CURSOR`) are not supported. Convert them to a supported type in a [query passed to Oracle](#passing-a-query), for example, with `JSON_SERIALIZE` or `XMLSERIALIZE`. A table with a column of such a type can be used if the structure of the table in ClickHouse is specified explicitly and does not contain this column.
 
-Values are converted exactly. A value that cannot be represented in the type of the column in ClickHouse raises an exception instead of being rounded or clamped: a number with a fractional part or out of the range for an integer column, a number with too many digits for a `Decimal` column, a date before the year 1. Declare the column with another type in a table with the `Oracle` engine to read such values (`Float64` or `String` for numbers, `String` for dates), or convert them in a [query passed to Oracle](#passing-a-query). The exceptions are the conversions which are lossy by their nature: of any number to `Float`, of a number with more fractional digits than the scale of a `Decimal` (it is rounded), of a timestamp to a type with a lower precision or to a date (it is truncated). Only the rows that are read are checked: a condition that is executed by Oracle removes the other rows before they are transferred, like a condition on a key does in a table of ClickHouse.
+Values are converted exactly. A value that cannot be represented in the type of the column in ClickHouse raises an exception instead of being rounded or clamped: a number with a fractional part or out of the range for an integer column, a number with too many digits for a `Decimal` column, a date before the year 1. Declare the column with another type in a table with the `Oracle` engine to read such values (`Float64` or `String` for numbers, `String` for dates), or convert them in a [query passed to Oracle](#passing-a-query). The exceptions are the conversions which are lossy by their nature: of any number to `Float`, of a number with more fractional digits than the scale of a `Decimal` (it is rounded), of a timestamp to a type with a lower precision or to a date (it is truncated). Only the rows that are read are checked: a condition that is executed by Oracle removes the other rows before they are transferred, like a condition on a key does in a table of ClickHouse. This includes the intervals, whose range in Oracle is wider than the default types: an INTERVAL YEAR TO MONTH of more than 2147483647 months does not fit into Int32 (declare the column as Int64, which holds every such interval), and an INTERVAL DAY TO SECOND of more than about 106751 days does not fit into a number of nanoseconds in Int64.
 
 A `NUMBER` column without a precision can hold any number, including one with 38 fractional digits, so the default type `Decimal(38, 10)` rounds the fractional part to 10 digits and cannot hold a number with more than 28 digits in the integer part. If such a column contains integers, such as identifiers, declare it as an integer in the structure of the table: it is exact, and conditions on it are executed by Oracle.
 
