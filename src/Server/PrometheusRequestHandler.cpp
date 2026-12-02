@@ -546,6 +546,9 @@ public:
     [[nodiscard]] SettingsChanges getSettingsFromParams() const override
     {
         SettingsChanges changes;
+        /// Applied even when it keeps the value, so an explicit `use_query_cache = 0` counts as set and caches no range query chunk.
+        for (const auto & value : params->getAll("use_query_cache"))
+            changes.push_back({"use_query_cache", value});
         if (hasParamValue("nocache", true))
             changes.push_back({"use_query_cache", false});
         if (hasParamValue("partial_response", false))

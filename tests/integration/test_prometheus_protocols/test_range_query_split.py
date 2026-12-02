@@ -198,8 +198,16 @@ def test_use_query_cache_of_request_caches_no_chunk(query):
     assert int(node.query("SELECT count() FROM system.query_cache")) == 0
 
 
-def test_use_query_cache_0_of_request_caches_no_chunk():
-    # The profile of the user turns use_query_cache on, so the request turning it off is a real change.
+@pytest.mark.parametrize(
+    "user",
+    [
+        # The profile of the user turns use_query_cache on, so the request turning it off is a real change.
+        "range_split_query_cache",
+        # use_query_cache is already off, so the request turning it off doesn't change its value.
+        "default",
+    ],
+)
+def test_use_query_cache_0_of_request_caches_no_chunk(user):
     node.query("CREATE USER IF NOT EXISTS range_split_query_cache SETTINGS PROFILE 'default', use_query_cache = 1")
     node.query("GRANT SELECT, CREATE TEMPORARY TABLE ON *.* TO range_split_query_cache")
     node.query("SYSTEM DROP QUERY CACHE")
@@ -207,7 +215,7 @@ def test_use_query_cache_0_of_request_caches_no_chunk():
     expected = query_range(query, H, H + 6 * 3600, 60)
 
     params = {
-        "user": "range_split_query_cache",
+        "user": user,
         "promql_range_query_split_interval": INTERVAL,
         "promql_range_query_cache_min_age": 600,
         "query_cache_ttl": 3600,
