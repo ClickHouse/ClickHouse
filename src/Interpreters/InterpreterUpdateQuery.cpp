@@ -270,15 +270,26 @@ BlockIO InterpreterUpdateQuery::execute()
     commands.emplace_back(createMutationCommand(update_query, settings));
 
     auto table_lock = table->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    /// A lazy stand-in does not share its lock with the loaded table, and `updateLightweight` forwards to the loaded
+    /// one, whose sink runs after this function returns. So the loaded table is locked as well.
+    auto resolved_table = resolveStorageProxyLoading(table);
+    TableLockHolder resolved_table_lock;
+    if (resolved_table != table)
+        resolved_table_lock = resolved_table->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
 
     BlockIO res;
     res.pipeline = table->updateLightweight(commands, getContext());
     res.pipeline.addStorageHolder(table);
 
-    /// The patch part is committed while the pipeline runs, so the share lock must outlive this
+    /// The patch part is committed while the pipeline runs, so the share locks must outlive this
     /// function: otherwise a concurrent DROP can clear the data parts index under the sink.
     QueryPlanResourceHolder update_resources;
     update_resources.table_locks.emplace_back(std::move(table_lock));
+    if (resolved_table_lock)
+    {
+        res.pipeline.addStorageHolder(resolved_table);
+        update_resources.table_locks.emplace_back(std::move(resolved_table_lock));
+    }
     res.pipeline.addResources(std::move(update_resources));
 
     return res;
