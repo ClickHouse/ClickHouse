@@ -9355,7 +9355,7 @@ void StorageReplicatedMergeTree::mutate(const MutationCommands & commands, Conte
         zookeeper->get(mutations_path, &mutations_stat);
 
         /// The mutation is checked against the keys that the table has on this replica (see `MutationsInterpreter`).
-        /// If the sorting key has been changed on another replica and this one has not applied the change yet,
+        /// If the sorting key has been changed, by another replica or by this one, and this one has not applied the change yet,
         /// the check was made against other keys than the parts will have: a mutation of a column of the new sorting key
         /// would never finish. So the mutation is refused until the replica has the keys of the shared metadata, and
         /// the version of the shared metadata is checked when the mutation is created.
@@ -9367,8 +9367,8 @@ void StorageReplicatedMergeTree::mutate(const MutationCommands & commands, Conte
         const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
         if (shared_metadata.getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
             throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
-                "Cannot assign a mutation: the sorting key of the table has been changed on another replica "
-                "(it has the version {} there), and this replica has not applied the change yet (it has the version {}). "
+                "Cannot assign a mutation: the sorting key of the table has been changed "
+                "(it has the version {} in the shared metadata), and this replica has not applied the change yet (it has the version {}). "
                 "Try again later",
                 shared_metadata.getSortingKeyVersion(), metadata_snapshot->getSortingKeyVersion());
 
@@ -9638,16 +9638,16 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
 
     /// The query was checked against the keys that the table has on this replica (see `supportsLightweightUpdate`)
     /// before the update has got its block numbers, and `ALTER` that changes the keys is refused only while an update
-    /// has them (see `hasLightweightUpdatesInProgress`). So if another replica has changed the keys in the meantime
-    /// and this one has not applied the change yet, the update is refused, like a mutation in `mutate`.
+    /// has them (see `hasLightweightUpdatesInProgress`). So if the keys have been changed in the meantime, by another replica
+    /// or by this one, and this one has not applied the change yet, the update is refused, like a mutation in `mutate`.
     /// A change that this replica has applied is found by `updateLightweightImpl`.
     {
         const auto shared_metadata = ReplicatedMergeTreeTableMetadata::parseRaw(zookeeper->get(fs::path(zookeeper_path) / "metadata"));
         const auto current_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
         if (shared_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion())
             throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
-                "Cannot execute a lightweight update: the sorting key of the table has been changed on another replica "
-                "(it has the version {} there), and this replica has not applied the change yet (it has the version {}). "
+                "Cannot execute a lightweight update: the sorting key of the table has been changed "
+                "(it has the version {} in the shared metadata), and this replica has not applied the change yet (it has the version {}). "
                 "Try again later",
                 shared_metadata.getSortingKeyVersion(), current_metadata->getSortingKeyVersion());
     }
