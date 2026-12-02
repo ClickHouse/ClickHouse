@@ -416,6 +416,17 @@ bool TextIndexAnalyzer::canFilterTokensByLiterals() const
     return std::ranges::all_of(queries_by_pattern, [](const auto & entry) { return !entry.first->getRequiredSubstring().empty(); });
 }
 
+std::vector<std::string_view> TextIndexAnalyzer::getPatternLiterals() const
+{
+    std::vector<std::string_view> literals;
+    literals.reserve(queries_by_pattern.size());
+
+    for (const auto & [pattern, _] : queries_by_pattern)
+        literals.push_back(pattern->getRequiredSubstring());
+
+    return literals;
+}
+
 void TextIndexAnalyzer::markPatternCandidateTokens(
     const OptimizedRegularExpression & pattern, const ColumnString & tokens, PaddedPODArray<UInt8> & candidate_marks)
 {

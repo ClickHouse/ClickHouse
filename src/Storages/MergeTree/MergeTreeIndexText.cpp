@@ -660,6 +660,32 @@ DictionaryBlockRanges blocksAcceptedByAutomata(
     return accepted_ranges;
 }
 
+/// The blocks of `block_ranges` holding every n-gram of one of `literals`.
+DictionaryBlockRanges blocksHoldingLiteralNgrams(
+    const TextIndexNgramFilter & ngram_filter,
+    const DictionaryBlockRanges & block_ranges,
+    const std::vector<std::string_view> & literals)
+{
+    const auto candidate_blocks = ngram_filter.candidateBlocks(literals);
+
+    DictionaryBlockRanges candidate_ranges;
+    for (const auto & [range_begin, range_end] : block_ranges)
+    {
+        for (size_t block_idx = range_begin; block_idx < range_end; ++block_idx)
+        {
+            if (!((candidate_blocks[block_idx / 64] >> (block_idx % 64)) & 1))
+                continue;
+
+            if (!candidate_ranges.empty() && candidate_ranges.back().second == block_idx)
+                ++candidate_ranges.back().second;
+            else
+                candidate_ranges.emplace_back(block_idx, block_idx + 1);
+        }
+    }
+
+    return candidate_ranges;
+}
+
 /// The block after the last one starts at the end of the file.
 size_t dictionaryBlockOffset(const DictionarySparseIndex & sparse_index, size_t block_idx, size_t file_size)
 {
@@ -895,7 +921,7 @@ void MergeTreeIndexGranuleText::deserializeBinaryWithMultipleStreams(MergeTreeIn
         /*use_page_cache_lookahead=*/ false);
 
     analyzeDictionaryForTokens(text_index_header->sparse_index, *dictionary_stream, state);
-    analyzeDictionaryForPatterns(text_index_header->sparse_index, *dictionary_stream, state);
+    analyzeDictionaryForPatterns(*text_index_header, *dictionary_stream, state);
 
     if (state.text_index_read_postings)
         analyzePostings(postings_serialization, state);
@@ -1010,10 +1036,11 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
 }
 
 void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
-    const DictionarySparseIndex & sparse_index,
+    const TextIndexHeader & header,
     MergeTreeIndexReaderStream & dictionary_stream,
     MergeTreeIndexDeserializationState & state)
 {
+    const auto & sparse_index = header.sparse_index;
     const auto & condition_text = typeid_cast<const MergeTreeIndexConditionText &>(*state.condition);
     if (!condition_text.hasSearchPatterns())
         return;
@@ -1038,6 +1065,10 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     const bool filter_tokens_by_literals = analyzer->canFilterTokensByLiterals();
     const bool intersect_dictionary = analyzer->canIntersectDictionary();
     auto block_ranges = blocksMatchingTokenKeyRanges(sparse_index, analyzer->getPatternTokenKeyRanges());
+
+    /// A matching token holds every n-gram of its pattern's literal; the automata select their blocks themselves.
+    if (header.ngram_filter && filter_tokens_by_literals && !intersect_dictionary)
+        block_ranges = blocksHoldingLiteralNgrams(*header.ngram_filter, block_ranges, analyzer->getPatternLiterals());
 
     /// The scan reads every dictionary block in `block_ranges` however few rows are still readable.
     /// When the readable rows of the indexed columns take fewer bytes than those blocks, the scan
