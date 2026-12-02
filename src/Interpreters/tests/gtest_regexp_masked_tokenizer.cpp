@@ -875,6 +875,38 @@ TEST(RegexpMaskedTokenizer, LinearTime)
         EXPECT_EQ(custom_count, 1u);
     }
 
+    /// A path whose segments begin with the separator and whose last segment is not followed by a separator: every base
+    /// token starts a `path` candidate that spans the rest of the path and is rejected, also after a masked path.
+    {
+        String path_tail;
+        for (size_t i = 0; i < n / 4; ++i)
+            path_tail += ".b/";
+        path_tail += ".b?";
+
+        for (std::string_view definition : {"regexpMasked(splitByString(['.']))", "regexpMasked(splitByString(['.']), masks = ['path'])"})
+        {
+            auto path_tokenizer = makeTokenizer(definition);
+            for (const auto & [prefix, expected_masked] : std::vector<std::pair<String, size_t>>{{"b/", 0}, {"a/b/c", 1}})
+            {
+                const String input = prefix + path_tail;
+                size_t path_count = 0;
+                size_t masked_count = 0;
+                asMasked(*path_tokenizer).forEachSpan(input.data(), input.size(), [&](const TokenSpan & span)
+                {
+                    masked_count += span.masked;
+                    ++path_count;
+                    return false;
+                });
+                EXPECT_EQ(path_count, n / 4 + 2) << definition << ' ' << prefix;
+                EXPECT_EQ(masked_count, expected_masked) << definition << ' ' << prefix;
+
+                VectorWithMemoryTracking<String> tokens;
+                path_tokenizer->stringToTokens(input.data(), input.size(), tokens);
+                EXPECT_EQ(tokens.size(), n / 4 + 2) << definition << ' ' << prefix;
+            }
+        }
+    }
+
     /// A URL whose scheme contains the separators, not followed by a separator: every base token in the scheme starts
     /// a `url` candidate that spans the rest of the scheme and is rejected.
     auto url_tokenizer = makeTokenizer("regexpMasked(splitByString(['.']), masks = ['url'])");

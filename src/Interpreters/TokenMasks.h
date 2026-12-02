@@ -75,7 +75,7 @@ public:
 
     /// The state of a left-to-right scan of one input. For each pattern, the position before which it is known not to
     /// match: a failed match can show that every later start up to some position fails the same way, as for the starts
-    /// within the first segment of a would-be path. Skipping them keeps a scan linear.
+    /// within the segments of a would-be path. Skipping them keeps a scan linear.
     struct ScanState
     {
         explicit ScanState(Regexps & regexps_) : regexps(regexps_) {}

@@ -207,6 +207,16 @@ constexpr ByteSetLookup url_scheme_chars = ByteSetLookup::fromPredicate([](char 
     return isAlphaNumericASCII(c) || c == '+' || c == '.' || c == '-';
 });
 
+/// The end of the slash-joined segments of a would-be path at `data`. If the start at `data` has no match, neither has a
+/// start in a later segment: its matches end two slashes later, where the matches of `data` can end too.
+size_t pathEnd(const char * data, size_t length)
+{
+    size_t pos = skipBytes(path_segment_chars, data, length, 0);
+    while (pos + 1 < length && (data[pos] == '/' || data[pos] == '\\') && path_segment_chars.contains(data[pos + 1]))
+        pos = skipBytes(path_segment_chars, data, length, pos + 1);
+    return pos;
+}
+
 /// The runs of `path` and `url` are first measured in a window of this many bytes with SIMD, and beyond it only if they
 /// fill it.
 constexpr size_t RUN_WINDOW = 2 * ByteSetLookup::BLOCK_SIZE;
@@ -943,7 +953,12 @@ size_t TokenMasks::matchAt(const char * data, size_t length, ScanState & state) 
             if (no_match_until && data < no_match_until)
                 continue;
 
-            longest = std::max(longest, matchPattern(patterns[i], compiled[i], separators, data, length, no_match_until));
+            const size_t match_length = matchPattern(patterns[i], compiled[i], separators, data, length, no_match_until);
+            /// The leading run of `path` is only its first segment.
+            if (match_length == 0 && i == PATH)
+                no_match_until = data + pathEnd(data, length);
+
+            longest = std::max(longest, match_length);
         }
     }
 
