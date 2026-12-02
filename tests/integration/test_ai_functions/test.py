@@ -3451,6 +3451,10 @@ _RESULT_CACHE_KEY_CASES = {
         "aiGenerate('x', {chat})",
         "aiGenerate('x', {chat_other_endpoint})",
     ),
+    "api_key": (
+        "aiGenerate('x', {chat})",
+        "aiGenerate('x', {chat_other_key})",
+    ),
     "max_tokens": (
         "aiGenerate('x', {chat_100_tokens})",
         "aiGenerate('x', {chat_200_tokens})",
@@ -3486,11 +3490,20 @@ def test_result_cache_key_parts(started_cluster, case):
         f"model = 'test-model', "
         f"api_key = 'test-key'"
     )
+    # The same endpoint and model as `ai_mock`, under another API key.
+    instance.query(
+        f"CREATE NAMED COLLECTION IF NOT EXISTS ai_mock_other_key AS "
+        f"provider = 'openai', "
+        f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/completions', "
+        f"model = 'test-model', "
+        f"api_key = 'other-test-key'"
+    )
     model = unique_model()
     substitutions = {
         "m": model,
         "chat": _chat_params(model),
         "chat_other_endpoint": _chat_params(model, credentials="ai_mock_loopback_ip"),
+        "chat_other_key": _chat_params(model, credentials="ai_mock_other_key"),
         "chat_100_tokens": _chat_params(model, max_tokens=100),
         "chat_200_tokens": _chat_params(model, max_tokens=200),
     }

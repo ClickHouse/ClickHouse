@@ -56,7 +56,7 @@ struct AIFunctionResultWeight
 };
 
 /// Provider responses kept for all queries of the server, keyed by the hash of the request and of the user who sent it:
-/// the function, the provider, endpoint and API version, the model, the other parameters and the input. Only successful
+/// the function, the provider, endpoint, API version and API key, the model, the other parameters and the input. Only successful
 /// responses are stored. A response older than the TTL is not used, and is removed when it is looked up.
 class AIFunctionResultCache : public CacheBase<UInt128, AIFunctionResult, UInt128TrivialHash, AIFunctionResultWeight>
 {

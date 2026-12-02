@@ -468,6 +468,9 @@ SipHash hashRequestPrefix(
     hashString(hash, collection.provider);
     hashString(hash, collection.endpoint);
     hashString(hash, collection.api_version);
+    /// Keys at the same endpoint can reach different accounts, deployments or policies, and a key that the provider
+    /// would reject must not get a response cached for another key. Only the hash keeps the key, not the key itself.
+    hashString(hash, collection.api_key);
     hashString(hash, model);
     return hash;
 }
