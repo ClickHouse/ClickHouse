@@ -137,6 +137,50 @@ WITH '{"":{"a":"foo"}}'::JSON(`.a` LowCardinality(Nullable(String))) AS j
 SELECT toString(JSONType(j, '', 'a')) = 'String'
 SETTINGS type_json_skip_null_typed_paths = 0;
 
+
+-- Map and named-tuple serialization must not depend on output settings.
+WITH '{"":{"a":{"b":7}}}'::JSON(`.a` Map(String, UInt64)) AS j
+SELECT
+    JSONExtractKeys(j, '', 'a') = ['b'],
+    JSONExtractKeysAndValuesRaw(j, '', 'a') = [('b', '7')]
+SETTINGS output_format_json_map_as_array_of_tuples = 0;
+
+WITH '{"":{"a":{"b":7}}}'::JSON(`.a` Map(String, UInt64)) AS j
+SELECT
+    JSONExtractKeys(j, '', 'a') = ['b'],
+    JSONExtractKeysAndValuesRaw(j, '', 'a') = [('b', '7')]
+SETTINGS output_format_json_map_as_array_of_tuples = 1;
+
+WITH '{"":{"a":{"b":null,"c":7}}}'::JSON(`.a` Tuple(b Nullable(Int64), c Int64)) AS j
+SELECT
+    JSONExtractKeys(j, '', 'a') = ['b', 'c'],
+    JSONLength(j, '', 'a') = 2
+SETTINGS output_format_json_skip_null_value_in_named_tuples = 0;
+
+WITH '{"":{"a":{"b":null,"c":7}}}'::JSON(`.a` Tuple(b Nullable(Int64), c Int64)) AS j
+SELECT
+    JSONExtractKeys(j, '', 'a') = ['b', 'c'],
+    JSONLength(j, '', 'a') = 2
+SETTINGS output_format_json_skip_null_value_in_named_tuples = 1;
+
+WITH '{"":{"a":{"b":7}}}'::JSON(`.a` Tuple(b UInt64)) AS j
+SELECT toString(JSONType(j, '', 'a')) = 'Object';
+
+-- A non-null row that fails its cast must not force a text round-trip for other rows.
+CREATE TABLE review_empty_key_decimal_overflow (j JSON(`.a` Decimal(38, 3))) ENGINE = Memory;
+INSERT INTO review_empty_key_decimal_overflow VALUES
+    ('{"":{"a":"123456789012345.123"}}'),
+    ('{"":{"a":"99999999999999999999999999999999999.123"}}');
+SELECT JSONExtract(j, '', 'a', 'Decimal(18, 3)') = toDecimal128('123456789012345.123', 3)
+FROM review_empty_key_decimal_overflow
+WHERE j.`.a` < toDecimal128('999999999999999', 3);
+DROP TABLE review_empty_key_decimal_overflow;
+
+SELECT JSONExtract(
+    '{"":{"a":["12345678901234567890.123"]}}'::JSON(`.a` Array(Decimal(38, 3))),
+    '', 'a', 'Array(Decimal(38, 3))')
+    = [toDecimal128('12345678901234567890.123', 3)];
+
 -- Paths stored in shared data.
 CREATE TABLE t_json_empty_key_shared (s String, j JSON(max_dynamic_paths = 0)) ENGINE = Memory;
 INSERT INTO t_json_empty_key_shared VALUES ('{"":{"a":42}}', '{"":{"a":42}}');

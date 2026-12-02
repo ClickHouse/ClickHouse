@@ -223,8 +223,10 @@ public:
             unwrapped = removeLowCardinality(unwrapped);
             WhichDataType which(unwrapped);
 
-            if (which.isArray() || which.isTuple())
+            if (which.isArray())
                 return '[';
+            if (which.isTuple())
+                return assert_cast<const DataTypeTuple &>(*unwrapped).hasExplicitNames() ? '{' : '[';
             if (which.isMap() || which.isObject() || which.isDynamic())
                 return '{';
             if (isBool(unwrapped))
@@ -275,6 +277,8 @@ public:
             serialization_settings.json.quote_denormals = false;
             serialization_settings.json.escape_forward_slashes = false;
             serialization_settings.json.write_named_tuples_as_objects = true;
+            serialization_settings.json.skip_null_value_in_named_tuples = false;
+            serialization_settings.json.write_map_as_array_of_tuples = false;
             serialization_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::UnixTimestamp;
 
             auto serialization = extracted_type->getDefaultSerialization();
@@ -457,6 +461,9 @@ public:
 
                 if constexpr (is_extract)
                 {
+                    if (merged_type->equals(*result_type))
+                        return merged;
+
                     const auto result_base = removeNullable(result_type);
                     WhichDataType result_which(result_base);
                     const bool can_try_native_cast =
@@ -481,6 +488,39 @@ public:
 
                         if (!cast_failed)
                             return result_type->isNullable() ? casted : removeNullable(casted);
+
+                        /// Keep successful native casts row by row and use the parser only for
+                        /// the values that could not be cast, so one bad row cannot degrade the
+                        /// precision of the whole block.
+                        auto fallback = runForExtractedJSONValue<TName, TImpl>(
+                            arguments, merged, merged_type, result_type, input_rows_count, last_key,
+                            treat_typed_as_always_present, format_settings);
+                        auto result = result_type->createColumn();
+                        result->reserve(input_rows_count);
+
+                        if (result_type->isNullable())
+                        {
+                            for (size_t row = 0; row < input_rows_count; ++row)
+                            {
+                                if (merged->isNullAt(row) || !casted->isNullAt(row))
+                                    result->insertFrom(*casted, row);
+                                else
+                                    result->insertFrom(*fallback, row);
+                            }
+                        }
+                        else
+                        {
+                            auto casted_values = removeNullable(casted);
+                            for (size_t row = 0; row < input_rows_count; ++row)
+                            {
+                                if (!merged->isNullAt(row) && !casted->isNullAt(row))
+                                    result->insertFrom(*casted_values, row);
+                                else
+                                    result->insertFrom(*fallback, row);
+                            }
+                        }
+
+                        return result;
                     }
                 }
 
