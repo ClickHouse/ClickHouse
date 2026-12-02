@@ -1234,9 +1234,9 @@ def install_clickhouse():
     results = []
 
     if Utils.is_arm():
-        latest_ch_master_url = "https://clickhouse-builds.s3.amazonaws.com/PRs/135692/92f80703331742d1bd016c493e2aa43588c86aee/pr/build_arm_release/clickhouse"
+        latest_ch_master_url = "https://clickhouse-builds.s3.amazonaws.com/PRs/136144/c483a36cfb37f63f63ae29156e8c98f0d215aef4/pr/build_arm_release/clickhouse"
     elif Utils.is_amd():
-        latest_ch_master_url = "https://clickhouse-builds.s3.amazonaws.com/PRs/135692/92f80703331742d1bd016c493e2aa43588c86aee/pr/build_arm_release/clickhouse"
+        latest_ch_master_url = "https://clickhouse-builds.s3.amazonaws.com/PRs/136144/c483a36cfb37f63f63ae29156e8c98f0d215aef4/pr/build_amd_release/clickhouse"
     else:
         assert False, "Unknown processor architecture"
 
