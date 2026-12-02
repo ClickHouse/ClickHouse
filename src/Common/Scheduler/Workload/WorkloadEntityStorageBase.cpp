@@ -1097,7 +1097,7 @@ void WorkloadEntityStorageBase::backup(
 
     /// On the stage of running post tasks, all directories will already be added to the backup coordination object.
     /// They will only be returned for one of the hosts below, for the rest an empty list.
-    /// See also BackupCoordinationReplicatedWorkloadEntities class.
+    /// See also `BackupCoordinationReplicatedDirectories` class.
     backup_entries_collector.addPostTask(
         [my_backup_entries = std::move(backup_entries),
          my_replication_id = std::move(replication_id),
@@ -1169,7 +1169,7 @@ void WorkloadEntityStorageBase::restore(
     /// WORKLOADs and RESOURCEs are backed up (and restored) via two separate system tables (system.workloads and
     /// system.resources), so their restore tasks are scheduled independently. We accumulate the parsed entities of
     /// both types and create them all together, in an order that keeps every reference valid (resources first, then
-    /// workloads parent-first). Concurrent restores are allowed (backups.allow_concurrent_restores), so the
+    /// workloads parent-first). Concurrent restores can be allowed (`backups.allow_concurrent_restores`), so the
     /// accumulator is keyed by the unique restore UUID instead of being kept as shared storage state; otherwise two
     /// concurrent restores would mix their entities.
     const auto & restore_settings = restorer.getRestoreSettings();
