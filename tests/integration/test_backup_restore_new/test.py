@@ -1325,7 +1325,6 @@ def test_restore_materialized_view_checks_source_rights():
     instance.query("CREATE MATERIALIZED VIEW test.mv TO test.sink AS SELECT x, y FROM test.table")
 
     instance.query("CREATE USER u1")
-    instance.query("GRANT READ ON DISK, WRITE ON DISK TO u1")
     instance.query("GRANT SELECT, INSERT, BACKUP ON test.table TO u1")
     instance.query("GRANT SELECT, INSERT, CREATE VIEW, BACKUP ON test.mv TO u1")
     instance.query("GRANT SELECT, INSERT ON test.sink TO u1")
