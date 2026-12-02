@@ -9390,8 +9390,23 @@ bool StorageReplicatedMergeTree::haveCommittingOps(const CommittingBlocks & comm
 
 void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops, size_t backoff_ms, size_t sync_timeout_ms)
 {
+    /// Nothing sets an event on cancellation and the wait is not driven by the pipeline, so `KILL QUERY`
+    /// and `max_execution_time` are noticed only if the query status is asked explicitly, once per poll.
+    QueryStatusPtr process_list_element;
+    if (CurrentThread::isInitialized())
+    {
+        if (auto query_context = CurrentThread::get().tryGetQueryContext())
+            process_list_element = query_context->getProcessListElementSafe();
+    }
+
     while (true)
     {
+        /// Throws with `timeout_overflow_mode = 'break'` too: an update has no partial result to return,
+        /// and the rows that arrived during the wait would stay unpatched. The trailing
+        /// `waitForProcessingQueue` throws in the same query as well.
+        if (process_list_element)
+            process_list_element->checkTimeLimit(OverflowMode::THROW);
+
         std::optional<PartitionIdsHint> partition_ids_hint;
         auto committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
 
