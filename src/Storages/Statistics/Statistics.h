@@ -1,5 +1,6 @@
 #pragma once
 
+#include <AggregateFunctions/IAggregateFunction_fwd.h>
 #include <Core/Range.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
@@ -41,6 +42,7 @@ static constexpr StatisticsFileVersion LATEST_STATISTICS_FILE_VERSION = Statisti
 /// The version of the statistics files of data parts by default, readable by all supported versions.
 static constexpr StatisticsFileVersion COMPATIBLE_STATISTICS_FILE_VERSION = StatisticsFileVersion::V4;
 
+class Arena;
 class Field;
 class Block;
 class IAggregateFunction;
@@ -64,6 +66,12 @@ struct StatisticsUtils
     /// merged: a column type change (e.g. numeric → String) may preserve the state size while
     /// switching to a different hash function, producing wrong estimates if the states are mixed.
     static bool isSame(const IAggregateFunction & a, const IAggregateFunction & b);
+
+    /// Add the values of the rows of `column` to the state `place` of `function`, whose state does not change when a
+    /// value is added again, as for `uniq` and `uniqCombined64`. A value may be added once for many rows, but a value
+    /// that no row has is never added, e.g. an entry of a `LowCardinality` dictionary that no row references, so
+    /// that it is not counted as a distinct value. `function` is created for the type of `column`.
+    static void addDistinctValues(const IAggregateFunction & function, AggregateDataPtr place, const IColumn & column, Arena * arena);
 
     /// Fold `value` into the running minimum (`updateMin`) or maximum (`updateMax`) accumulator.
     ///
