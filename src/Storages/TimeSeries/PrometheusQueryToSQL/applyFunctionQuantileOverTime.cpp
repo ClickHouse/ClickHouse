@@ -41,17 +41,14 @@ SQLQueryPiece applyFunctionQuantileOverTime(
 
     auto range_argument = std::move(arguments[1]);
 
-    if (range_argument.store_method == StoreMethod::EMPTY)
-        return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY}; /// The range vector is empty, so is the result.
-
-    /// The level goes last: it may register a scalar subquery, which is left unused if the result is found empty above.
-    auto quantile_level = getGridAggregateFunctionScalarArgument(std::move(arguments[0]), context);
-    if (!quantile_level.ast)
+    /// The range vector or the quantile level is empty, so is the result. This is checked before the level is converted:
+    /// the conversion may register a scalar subquery, which would be left unused in an empty result.
+    if (range_argument.store_method == StoreMethod::EMPTY || arguments[0].store_method == StoreMethod::EMPTY)
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
     ASTs aggregate_function_arguments = getGridAggregateFunctionSampleArguments(range_argument, context);
 
-    checkNoTimeVaryingArgumentWithFixedAt(function_node, range_argument, quantile_level, "quantile", context);
+    checkNoTimeVaryingArgumentWithFixedAt(function_node, arguments[0], "quantile", range_argument, context);
 
     const auto aggregation_range = getRangeAggregationRange(range_argument, node_range, context);
 
@@ -77,7 +74,7 @@ SQLQueryPiece applyFunctionQuantileOverTime(
     /// with the Prometheus edge cases of `phi` (below 0 gives -Inf, above 1 gives +Inf, NaN gives NaN).
     /// `phi` is either one number or, for a quantile level varying with the evaluation time, an array with one number per
     /// grid point.
-    aggregate_function_arguments.push_back(std::move(quantile_level.ast));
+    aggregate_function_arguments.push_back(getGridAggregateFunctionScalarArgument(std::move(arguments[0]), context).ast);
     ASTPtr result_values = addParametersToAggregateFunction(
         makeASTFunction("timeSeriesQuantileToGrid", std::move(aggregate_function_arguments)),
         timeSeriesTimestampToAST(aggregation_range.start_time, context.result_timestamp_type),

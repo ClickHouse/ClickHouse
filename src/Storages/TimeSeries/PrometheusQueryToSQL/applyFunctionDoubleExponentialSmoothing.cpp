@@ -29,18 +29,17 @@ SQLQueryPiece applyFunctionDoubleExponentialSmoothing(
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
     auto range_argument = std::move(arguments[0]);
+    auto smoothing_factor_argument = std::move(arguments[1]);
+    auto trend_factor_argument = std::move(arguments[2]);
 
     /// The range vector or a factor is empty, so is the result. Both factors are checked before either is converted:
     /// the conversion may register a scalar subquery, which would be left unused if the other factor were empty.
-    if (range_argument.store_method == StoreMethod::EMPTY || arguments[1].store_method == StoreMethod::EMPTY
-        || arguments[2].store_method == StoreMethod::EMPTY)
+    if (range_argument.store_method == StoreMethod::EMPTY || smoothing_factor_argument.store_method == StoreMethod::EMPTY
+        || trend_factor_argument.store_method == StoreMethod::EMPTY)
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
-    auto smoothing_factor = getGridAggregateFunctionScalarArgument(std::move(arguments[1]), context);
-    auto trend_factor = getGridAggregateFunctionScalarArgument(std::move(arguments[2]), context);
-
-    checkNoTimeVaryingArgumentWithFixedAt(function_node, range_argument, smoothing_factor, "smoothing factor", context);
-    checkNoTimeVaryingArgumentWithFixedAt(function_node, range_argument, trend_factor, "trend factor", context);
+    checkNoTimeVaryingArgumentWithFixedAt(function_node, smoothing_factor_argument, "smoothing factor", range_argument, context);
+    checkNoTimeVaryingArgumentWithFixedAt(function_node, trend_factor_argument, "trend factor", range_argument, context);
 
     /// A range vector made from a scalar has no `group` column. The result is still a vector grid with one series without
     /// tags, because the aggregate function returns NULL for a window without enough samples and only VECTOR_GRID can hold NULL.
@@ -64,6 +63,8 @@ SQLQueryPiece applyFunctionDoubleExponentialSmoothing(
     /// Each factor is either one number or, for a factor varying with the evaluation time, an array with one number per
     /// grid point.
     ASTs aggregate_function_arguments = getGridAggregateFunctionSampleArguments(range_argument, context);
+    auto smoothing_factor = getGridAggregateFunctionScalarArgument(std::move(smoothing_factor_argument), context);
+    auto trend_factor = getGridAggregateFunctionScalarArgument(std::move(trend_factor_argument), context);
     aggregate_function_arguments.push_back(std::move(smoothing_factor.ast));
     aggregate_function_arguments.push_back(std::move(trend_factor.ast));
 

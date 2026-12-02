@@ -5,7 +5,6 @@
 #include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Common/Exception.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <base/defines.h>
 
 
@@ -30,21 +29,23 @@ const PrometheusQueryTree::Offset * getFixedAtModifier(const SQLQueryPiece & arg
 
 void checkNoTimeVaryingArgumentWithFixedAt(
     const PrometheusQueryTree::Node * function_node,
+    const SQLQueryPiece & scalar_argument,
+    std::string_view scalar_argument_description,
     const SQLQueryPiece & range_argument,
-    const GridAggregateFunctionScalarArgument & scalar_argument,
-    std::string_view argument_description,
     const ConverterContext & context)
 {
     /// A fixed @ freezes the samples but not such an argument, so PromQL still evaluates per step, while a
     /// `timeSeries*ToGrid` aggregate function derives its window from each grid point and cannot apply one frozen
     /// window with a value per grid point.
-    if (!scalar_argument.is_constant && getFixedAtModifier(range_argument))
+    /// Only a scalar grid has a value per grid point.
+    const bool is_time_varying = (scalar_argument.store_method == StoreMethod::SCALAR_GRID);
+    if (is_time_varying && getFixedAtModifier(range_argument))
     {
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
             "{} does not support a time-varying {} together with a fixed @ modifier on the range vector {}",
             function_node->getTypeAndName(),
-            argument_description,
+            scalar_argument_description,
             getPromQLText(range_argument, context));
     }
 }
