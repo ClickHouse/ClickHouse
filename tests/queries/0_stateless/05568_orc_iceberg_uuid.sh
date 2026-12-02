@@ -35,6 +35,11 @@ $CLICKHOUSE_LOCAL -q "
     SELECT id, m FROM file('$DATA/iceberg_uuid_nested.orc', ORC, 'id Int32, m Array(Tuple(String, Nullable(UUID)))') ORDER BY id;
     SELECT id, u, variantType(u) FROM file('$DATA/iceberg_uuid_union_array.orc', ORC, 'id Int32, u Variant(Array(String), Array(UUID), Array(IPv6))') ORDER BY id;
     SELECT id, u, variantType(u) FROM file('$DATA/iceberg_uuid_union_array.orc', ORC) ORDER BY id;
+    SELECT 'raw bytes requested below the leaf';
+    SELECT hex(\`s.x\`) FROM file('$DATA/iceberg_uuid_nested.orc', ORC, '\`s.x\` Nullable(String)') WHERE isNotNull(\`s.x\`);
+    SELECT hex(\`s.x\`) FROM file('$DATA/iceberg_uuid_nested.orc', ORC, '\`s.x\` Nullable(FixedString(16))') WHERE isNotNull(\`s.x\`);
+    SELECT id, arrayMap(e -> (e.1, hex(e.2)), m) FROM file('$DATA/iceberg_uuid_nested.orc', ORC, 'id Int32, m Array(Tuple(String, Nullable(String)))') ORDER BY id;
+    SELECT id, u, variantType(u) FROM file('$DATA/iceberg_uuid_union_array.orc', ORC, 'id Int32, u Variant(Array(String), Array(Nullable(UUID)), Array(IPv6))') ORDER BY id;
     SELECT 'inferred';
     DESCRIBE file('$DATA/iceberg_uuid.orc', ORC) SETTINGS describe_compact_output = 1;
     DESCRIBE file('$DATA/iceberg_uuid_nested.orc', ORC) SETTINGS describe_compact_output = 1;
