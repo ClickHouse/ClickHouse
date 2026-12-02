@@ -25,7 +25,7 @@ ${CLICKHOUSE_CLIENT} --user "${USER}" -q "SELECT sum(number + sleepEachRow(0.002
 
 for _ in {1..100}
 do
-    read_rows=$(${CLICKHOUSE_CLIENT} -q "SELECT sum(read_rows) FROM system.quotas_usage WHERE quota_name = '${QUOTA}'")
+    read_rows=$(${CLICKHOUSE_CLIENT} -q "SELECT ifNull(sum(read_rows), 0) FROM system.quotas_usage WHERE quota_name = '${QUOTA}'")
     [ "${read_rows:-0}" -gt 0 ] && break
     sleep 0.02
 done
