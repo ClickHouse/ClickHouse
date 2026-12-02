@@ -50,6 +50,9 @@ g	10014	0
 strings	10233	0
 precise_float_parsing = 1	443880	0
 precise_float_parsing = 0	443880	0
+date_time_input_format = basic	258930	0
+date_time_input_format = best_effort	258930	0
+date_time_input_format = best_effort_us	258930	0
 -- examples: the call, on JSON, on String
 JSONLength(j)	3	3
 JSONLength(j, 'a')	2	2

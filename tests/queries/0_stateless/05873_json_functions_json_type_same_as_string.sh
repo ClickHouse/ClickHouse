@@ -495,6 +495,12 @@ for ty in Float32 Float64 Int64 UInt64 Int128 UInt128 Int256 UInt256 "Decimal(38
     CMP+=" + countIf(toString(JSONExtract(j, p, '$ty')) != toString(JSONExtract(o, p, '$ty')))"
     CMP+=" + countIf(toString(JSONExtract(js, p, '$ty')) != toString(JSONExtract(os, p, '$ty')))"
 done
+# The digits of such an integer are no date and no time.
+DT=""
+for ty in DateTime "DateTime64(3)" "Nullable(DateTime64(9))" Date Date32 Time "Time64(3)"; do
+    DT+=" + countIf(toString(JSONExtract(j, p, '$ty')) != toString(JSONExtract(o, p, '$ty')))"
+    DT+=" + countIf(toString(JSONExtract(js, p, '$ty')) != toString(JSONExtract(os, p, '$ty')))"
+done
 $CLICKHOUSE_CLIENT <<EOF
 SELECT '-- integers beyond 64 bits';
 CREATE TABLE tbig_0 (u UInt256, i Int256, i128 Int128, f Float64, e Decimal(76, 0)) ENGINE = Memory;
@@ -518,6 +524,11 @@ INSERT INTO tbig SELECT j, j, j::String, j::JSON(max_dynamic_paths = 0)::String 
 SELECT 'strings', countIf(JSONType(o, p) = 'String'), countIf(JSONType(js, p) != JSONType(os, p)) FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p;
 SELECT 'precise_float_parsing = 1', count() * 24, 0 $CMP FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p SETTINGS precise_float_parsing = 1;
 SELECT 'precise_float_parsing = 0', count() * 24, 0 $CMP FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p SETTINGS precise_float_parsing = 0;
+SELECT 'date_time_input_format = basic', count() * 14, 0 $DT FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p SETTINGS date_time_input_format = 'basic';
+SELECT 'date_time_input_format = best_effort', count() * 14, 0 $DT FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p
+SETTINGS date_time_input_format = 'best_effort', date_time_overflow_behavior = 'throw';
+SELECT 'date_time_input_format = best_effort_us', count() * 14, 0 $DT FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p
+SETTINGS date_time_input_format = 'best_effort_us', date_time_overflow_behavior = 'saturate';
 EOF
 
 # Prints each call on the JSON document, then on the same document as String (and with a third column: as `j::String`).

@@ -183,6 +183,18 @@ bool getBigInteger(const typename JSONParser::Element & element, bool & negative
         return false;
 }
 
+/// None of the date and time parsers below accepts the digits of an integer beyond 64 bits: reject it without writing them.
+template <typename JSONParser>
+bool rejectBigIntegerAsDateTime(const typename JSONParser::Element & element, std::string_view type_name, String & error)
+{
+    bool negative = false;
+    UInt256 magnitude = 0;
+    if (!getBigInteger<JSONParser>(element, negative, magnitude))
+        return false;
+    error = fmt::format("cannot read {} value from an integer beyond 64 bits", type_name);
+    return true;
+}
+
 /// What the parser of floats reads from the digits of `±magnitude`: the nearest float, or with `precise_float_parsing = 0` the
 /// value of its first 19 digits scaled by `shift10`, as `readFloatTextFastImpl` computes it.
 template <typename Float>
@@ -964,6 +976,9 @@ public:
             return false;
         }
 
+        if (rejectBigIntegerAsDateTime<JSONParser>(element, "Date", error))
+            return false;
+
         auto data = element.getString();
         DateType date;
         /// With schema-inference parsing accept a string only if it would be inferred as a Date on its own.
@@ -1051,6 +1066,9 @@ public:
         time_t value = 0;
         if (element.isString())
         {
+            if (rejectBigIntegerAsDateTime<JSONParser>(element, "DateTime", error))
+                return false;
+
             auto data = element.getString();
             /// With schema-inference parsing accept a string only if it would be inferred as a date time on
             /// its own; the strict parser rejects numeric and fractional strings and out-of-range values.
@@ -1186,6 +1204,9 @@ public:
         time_t value = 0;
         if (element.isString())
         {
+            if (rejectBigIntegerAsDateTime<JSONParser>(element, "Time", error))
+                return false;
+
             if (!tryParse(value, element.getString(), format_settings.date_time_input_format))
             {
                 error = fmt::format("cannot parse Time value here: {}", element.getString());
@@ -1360,6 +1381,9 @@ public:
         DateTime64 value;
         if (element.isString())
         {
+            if (rejectBigIntegerAsDateTime<JSONParser>(element, "DateTime64", error))
+                return false;
+
             auto data = element.getString();
             /// Accept a string only if it would be inferred as a date time on its own; the strict parser
             /// rejects numeric and fractional strings and out-of-range values.
@@ -1505,6 +1529,9 @@ public:
         Time64 value;
         if (element.isString())
         {
+            if (rejectBigIntegerAsDateTime<JSONParser>(element, "Time64", error))
+                return false;
+
             if (!tryParse(value, element.getString(), format_settings.date_time_input_format))
             {
                 error = fmt::format("cannot parse Time64 value here: {}", element.getString());
