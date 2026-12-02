@@ -126,6 +126,22 @@ docker run -d \
 
 Read more in [knowledge base](https://clickhouse.com/docs/knowledgebase/configure_cap_ipc_lock_and_cap_sys_nice_in_docker).
 
+### Limit of pending signals
+
+The [sampling query profiler](https://clickhouse.com/docs/operations/optimizing-performance/sampling-query-profiler) keeps a couple of timers for every thread of the server, and every timer counts towards the limit of pending signals of the user (`ulimit -i`). The count is shared by all the processes of the same user on the host, including the ones in other containers. When the limit is reached, the server logs warnings with `CANNOT_CREATE_TIMER` and does not profile the affected threads.
+
+Before starting the server, the entrypoint raises the soft limit up to the hard one. Raising the hard limit is a privileged operation, so do one of the following if the warnings appear. Either set the limit for the container:
+
+```bash
+docker run -d --ulimit sigpending=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 %%IMAGE%%
+```
+
+or add the `SYS_RESOURCE` capability, and the entrypoint lifts the limit itself before it switches to the unprivileged `clickhouse` user:
+
+```bash
+docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 %%IMAGE%%
+```
+
 ## Configuration
 
 The container exposes port 8123 for the [HTTP interface](https://clickhouse.com/docs/interfaces/http_interface/) and port 9000 for the [native client](https://clickhouse.com/docs/interfaces/tcp/).

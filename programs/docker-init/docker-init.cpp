@@ -56,6 +56,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -95,6 +96,38 @@ std::string getEnv(const char * name, const std::string & default_value = "")
 {
     const char * val = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
     return (val && *val) ? std::string(val) : default_value;
+}
+
+/// The query profiler keeps a couple of timers for every thread of the server, and every timer takes a slot in the
+/// queue of pending signals of the user. The queue is limited by `RLIMIT_SIGPENDING` (see `ulimit -i`) and is shared
+/// by all the processes of the user on the host, including the ones in other containers. When it is full, the server
+/// cannot create the timers: it logs `CANNOT_CREATE_TIMER` and does not profile the affected threads.
+/// Raising the hard limit requires the `SYS_RESOURCE` capability (e.g. `docker run --cap-add=SYS_RESOURCE`), which
+/// the server does not have after `clickhouse su` switches to its unprivileged user. The limit is inherited, so it is
+/// lifted here. Without the capability, the soft limit is raised up to the hard one, which needs no privileges.
+/// The same as `raise_pending_signals_limit` in entrypoint.sh.
+void raisePendingSignalsLimit()
+{
+#if defined(OS_LINUX)
+    struct rlimit limit{};
+    if (getrlimit(RLIMIT_SIGPENDING, &limit) != 0)
+    {
+        std::cerr << "docker-init: warning: cannot get the limit of pending signals: " << strerror(errno) << "\n"; // NOLINT(concurrency-mt-unsafe)
+        return;
+    }
+
+    const struct rlimit unlimited{.rlim_cur = RLIM_INFINITY, .rlim_max = RLIM_INFINITY};
+    if (setrlimit(RLIMIT_SIGPENDING, &unlimited) == 0)
+        return;
+
+    if (limit.rlim_cur < limit.rlim_max)
+    {
+        limit.rlim_cur = limit.rlim_max;
+        /// The profiler is optional: the server starts even if a sandbox does not let it change the limit.
+        if (setrlimit(RLIMIT_SIGPENDING, &limit) != 0)
+            std::cerr << "docker-init: warning: cannot raise the limit of pending signals: " << strerror(errno) << "\n"; // NOLINT(concurrency-mt-unsafe)
+    }
+#endif
 }
 
 /// Build an execvp-compatible argv array from a vector of strings.
@@ -1565,6 +1598,9 @@ int mainImpl(int argc, char ** argv)
         sigaction(SIGTERM, &sa, nullptr);
         sigaction(SIGINT, &sa, nullptr);
     }
+
+    /// Before any server is started: both the temporary one of the initialization and the final one inherit the limit.
+    raisePendingSignalsLimit();
 
     bool always_run_initdb = !getEnv("CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS").empty();
     if (!initClickHouseDB(config_file, data_dir, clickhouse_user, clickhouse_password,

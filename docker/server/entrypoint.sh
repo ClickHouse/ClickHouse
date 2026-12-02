@@ -250,6 +250,25 @@ function init_clickhouse_db() {
     fi
 }
 
+# The query profiler keeps a couple of timers for every thread of the server, and every timer takes a slot in the
+# queue of pending signals of the user. The queue is limited by `RLIMIT_SIGPENDING` (see `ulimit -i`) and is shared
+# by all the processes of the user on the host, including the ones in other containers. When it is full, the server
+# cannot create the timers: it logs `CANNOT_CREATE_TIMER` and does not profile the affected threads.
+# Raising the hard limit requires the `SYS_RESOURCE` capability (e.g. `docker run --cap-add=SYS_RESOURCE`), which
+# the server does not have after the switch to its unprivileged user. The limit is inherited, so it is lifted here.
+# Without the capability, the soft limit is raised up to the hard one, which needs no privileges.
+function raise_pending_signals_limit() {
+    ulimit -i unlimited 2> /dev/null && return
+
+    local soft hard
+    soft="$(ulimit -S -i)"
+    hard="$(ulimit -H -i)"
+    if [ "$soft" != "$hard" ]; then
+        # The profiler is optional: the server starts even if a sandbox does not let it change the limit.
+        ulimit -S -i "$hard" || true
+    fi
+}
+
 # if no args passed to `docker run` or first argument start with `--`, then the user is passing clickhouse-server arguments
 if [[ $# -lt 1 ]] || [[ "$1" == "--"* ]]; then
     # Watchdog is launched by default, but does not send SIGINT to the main process,
@@ -268,6 +287,8 @@ if [[ $# -lt 1 ]] || [[ "$1" == "--"* ]]; then
     # It is necessary to pass the docker library consistency test
     manage_clickhouse_directories
     manage_clickhouse_user
+    # Before any server is started: both the temporary one of the initialization and the final one inherit the limit.
+    raise_pending_signals_limit
     init_clickhouse_db
 
     # This replaces the shell script with the server:
