@@ -435,9 +435,12 @@ mysqlxx::SSLParams StorageMySQL::getSSLParams(const NamedCollection & named_coll
     ssl_params.cert_pem = named_collection.getOrDefault<String>("ssl_cert_pem", "");
     ssl_params.key_pem = named_collection.getOrDefault<String>("ssl_key_pem", "");
     ssl_params.key_passphrase = named_collection.getOrDefault<String>("ssl_key_passphrase", "");
-    if (!ssl_params.key_passphrase.empty() && ssl_params.key_path.empty() && ssl_params.key_pem.empty())
+    /// The key can also come in one PEM together with the certificate.
+    if (!ssl_params.key_passphrase.empty() && ssl_params.key_path.empty() && ssl_params.key_pem.empty()
+        && ssl_params.cert_path.empty() && ssl_params.cert_pem.empty())
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "`ssl_key_passphrase` requires `ssl_key` or `ssl_key_pem`");
+            ErrorCodes::BAD_ARGUMENTS,
+            "`ssl_key_passphrase` requires a client key: `ssl_key`, `ssl_key_pem`, or a combined PEM in `ssl_cert` / `ssl_cert_pem`");
     return ssl_params;
 }
 
@@ -500,9 +503,11 @@ mysqlxx::SSLParams StorageMySQL::extractSSLParamsFromArguments(ASTs & arguments,
     ssl_params.cert_pem = get("ssl_cert_pem");
     ssl_params.key_pem = get("ssl_key_pem");
     ssl_params.key_passphrase = get("ssl_key_passphrase");
-    if (!ssl_params.key_passphrase.empty() && ssl_params.key_pem.empty())
+    /// The key can also come in one PEM together with the certificate.
+    if (!ssl_params.key_passphrase.empty() && ssl_params.key_pem.empty() && ssl_params.cert_pem.empty())
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "`ssl_key_passphrase` requires `ssl_key` or `ssl_key_pem`");
+            ErrorCodes::BAD_ARGUMENTS,
+            "`ssl_key_passphrase` requires a client key: `ssl_key_pem`, or a combined PEM in `ssl_cert_pem`");
     return ssl_params;
 }
 

@@ -181,7 +181,9 @@ void Connection::connect(
     parameters.opt_reconnect = opt_reconnect;
     parameters.enable_compression = enable_compression;
 
-    if (!ssl_params.key_passphrase.empty() && ssl_params.key_path.empty() && ssl_params.key_pem.empty())
+    /// The key can also come in one PEM together with the certificate, given as `ssl_cert` / `ssl_cert_pem`.
+    if (!ssl_params.key_passphrase.empty() && ssl_params.key_path.empty() && ssl_params.key_pem.empty()
+        && ssl_params.cert_path.empty() && ssl_params.cert_pem.empty())
         throw ConnectionFailed("ssl_key_passphrase is set but no client key was given", 0);
 
     transport->setCancellable(true);
