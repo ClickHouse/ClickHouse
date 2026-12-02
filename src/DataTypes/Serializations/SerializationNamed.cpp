@@ -1,5 +1,6 @@
 #include <DataTypes/Serializations/SerializationNamed.h>
 #include <Common/Exception.h>
+#include <base/demangle.h>
 
 namespace DB
 {
@@ -7,6 +8,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int ILLEGAL_COLUMN;
 }
 
 SerializationNamed::SerializationNamed(
@@ -99,6 +101,15 @@ SerializationPtr removeNamedSerialization(const SerializationPtr & serialization
     if (const auto * named = typeid_cast<const SerializationNamed *>(serialization.get()))
         return named->getNested();
     return serialization;
+}
+
+void throwUnexpectedSerialization(const ISerialization & serialization, const std::type_info & expected)
+{
+    throw Exception(
+        ErrorCodes::ILLEGAL_COLUMN,
+        "Unexpected serialization {}, expected {}",
+        demangle(typeid(serialization).name()),
+        demangle(expected.name()));
 }
 
 }
