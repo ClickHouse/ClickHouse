@@ -32,6 +32,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
+    extern const SettingsBool use_strict_insert_block_limits;
 }
 
 namespace ErrorCodes
@@ -264,11 +265,15 @@ public:
         /// Alias matches a direct insert: async batches select async dedup settings and skip the
         /// strict block-limit squashing that would slice their multi-token DeduplicationInfo and
         /// break its row/offset invariant.
+        /// Under strict limits the outer insert already squashed these chunks before attaching their
+        /// deduplication info; squashing them again would slice that info.
+        const bool squash_with_strict_limits
+            = !async_insert && insert_context->getSettingsRef()[Setting::use_strict_insert_block_limits];
         InterpreterInsertQuery interpreter(
             query_ptr,
             insert_context,
             /* allow_materialized */ false,
-            /* no_squash */ false,
+            /* no_squash */ squash_with_strict_limits,
             /* no_destination */ false,
             /* async_insert */ async_insert);
 
