@@ -40,12 +40,16 @@ def reset_after_test():
 
 def test_system_users_with_unbuilt_subquery_set():
     # An `IN` subquery set is filled only once the pipeline runs, so `system.users` produces its rows
-    # from a source instead of while the pipeline is built, and `LIMIT 0` closes that source's port
-    # before any chunk is requested. The grant is therefore not checked on the row-producing path.
+    # from a source instead of while the pipeline is built, and the `LIMIT 0` of an outer query closes
+    # that source's port before any chunk is requested. The grant is therefore not checked on the
+    # row-producing path. (A query's own `LIMIT 0` does not build the read at all.)
     expected_error = "necessary to have the grant SHOW USERS ON *.*"
+    select = "SELECT * FROM system.users WHERE name IN (SELECT toString(number) FROM numbers(3))"
     queries = [
-        f"SELECT * FROM system.users WHERE name IN (SELECT toString(number) FROM numbers(3)){suffix}"
-        for suffix in ["", " LIMIT 1", " LIMIT 0", " LIMIT 0 OFFSET 5"]
+        select,
+        f"{select} LIMIT 1",
+        f"SELECT * FROM ({select}) LIMIT 0",
+        f"SELECT * FROM ({select}) LIMIT 0 OFFSET 5",
     ]
 
     for query in queries:
