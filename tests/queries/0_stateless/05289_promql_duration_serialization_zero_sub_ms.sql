@@ -1,14 +1,15 @@
--- Tags: no-fasttest, no-parallel-replicas
+-- Tags: no-fasttest
 -- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
--- Tag no-parallel-replicas: with plan-based parallel replicas, `timeSeriesIdToGroup` on a replica sometimes cannot find
--- the tags collected by `timeSeriesStoreTags` (https://github.com/ClickHouse/ClickHouse/issues/131138).
--- Remove the tag after https://github.com/ClickHouse/ClickHouse/pull/132565 is merged.
 
 -- Zero and sub-millisecond PromQL durations: two aggregations whose arguments differ only by a sub-millisecond offset
 -- are not calculated in a single aggregation, and the promql dialect accepts zero durations.
 
 DROP TABLE IF EXISTS ts6;
 
+-- With plan-based parallel replicas, `timeSeriesIdToGroup` on a replica sometimes cannot find the tags collected by
+-- `timeSeriesStoreTags` (https://github.com/ClickHouse/ClickHouse/issues/131138), so the test uses query-based parallel
+-- replicas instead. Remove this setting after https://github.com/ClickHouse/ClickHouse/pull/132565 is merged.
+SET parallel_replicas_plan_based = 0;
 SET session_timezone = 'UTC';
 SET allow_experimental_time_series_table = 1;
 
