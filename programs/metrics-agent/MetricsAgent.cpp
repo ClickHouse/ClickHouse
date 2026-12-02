@@ -6,6 +6,7 @@
 /// The rows have the same shape as `system.asynchronous_metric_log`.
 
 #include <Common/AsynchronousMetrics.h>
+#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <IO/WriteBufferFromString.h>
@@ -51,6 +52,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_BLOCK_SIGNAL;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -86,6 +88,10 @@ Options:
     --help                  Print this message.
 
 The rows are: `event_time DateTime, hostname String, metric String, key String, value Float64`.
+
+If the server is unavailable, the rows are kept and sent again with the next batch. The delivery is at least once:
+if the response to a successful insert is lost, the rows are inserted again. The table printed by --print-schema
+uses `ReplacingMergeTree` that removes such duplicates in background merges; use `FINAL` for exact results.
 )";
 
 struct Options
@@ -186,6 +192,8 @@ Options parseOptions(int argc, char ** argv)
     return options;
 }
 
+/// The delivery is at least once: if the response to an insert is lost, the rows are sent again.
+/// The sorting key identifies a sample, so `ReplacingMergeTree` removes such duplicates in merges.
 std::string getSchema(const std::string & table)
 {
     return fmt::format(R"(CREATE TABLE {}
@@ -197,7 +205,7 @@ std::string getSchema(const std::string & table)
     key LowCardinality(String),
     value Float64
 )
-ENGINE = MergeTree
+ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(event_date)
 ORDER BY (hostname, metric, key, event_time);
 )", table);
@@ -289,6 +297,10 @@ public:
                     return true;
             return false;
         };
+        /// `Poco::URI::addQueryParameter` appends, and the server uses the first `query` parameter,
+        /// so a `query` in the URL would silently override the destination table.
+        if (has_param("query"))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The URL must not contain the `query` parameter, use --table instead");
         uri.addQueryParameter("query", fmt::format("INSERT INTO {} (event_time, hostname, metric, key, value) FORMAT TabSeparated", options.table));
         if (!has_param("async_insert"))
             uri.addQueryParameter("async_insert", "1");
@@ -308,7 +320,8 @@ public:
         thread.join();
     }
 
-    /// Adds the rows to send. Rows that do not fit into the limit of the pending data are dropped.
+    /// Adds the rows to send. Rows that do not fit into the limit of the pending data are dropped,
+    /// unless nothing is pending: a single batch is always accepted, even if it is larger than the limit.
     void push(std::string && rows)
     {
         {
@@ -316,7 +329,7 @@ public:
             /// Count dropped batches as well: a retry after a failed send waits for the next batch,
             /// and it must happen even when the pending data is at the limit.
             ++batches;
-            if (pending.size() + rows.size() > options.max_pending_bytes)
+            if (!pending.empty() && pending.size() + rows.size() > options.max_pending_bytes)
                 LOG_WARNING(log, "Dropping {} bytes of metrics: {} bytes are already pending to be sent", rows.size(), pending.size());
             else
                 pending += rows;
@@ -399,7 +412,7 @@ private:
         compressed.resize(compressed_size);
 
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_POST, uri.getPathAndQuery(), Poco::Net::HTTPMessage::HTTP_1_1);
-        request.setHost(uri.getHost());
+        /// The `Host` header (with the port and the brackets of an IPv6 address) is set by the session.
         request.set("X-ClickHouse-User", options.user);
         if (!options.password.empty())
             request.set("X-ClickHouse-Key", options.password);
@@ -415,6 +428,10 @@ private:
         auto & response_body = http.receiveResponse(response);
         std::string body;
         Poco::StreamCopier::copyToString(response_body, body);
+        /// A premature end of a chunked or fixed-length body is reported by the stream state, not by an exception.
+        if (response_body.bad())
+            throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
+                "The response from the server is incomplete (HTTP {}): {}", static_cast<int>(response.getStatus()), body);
 
         if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
             throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
@@ -445,30 +462,55 @@ private:
 
 
 /// Termination signals are handled by a dedicated thread with `sigwait`, so that the main loop can be woken up
-/// with a condition variable.
-std::mutex stop_mutex;
-std::condition_variable stop_cv;
-bool stop_requested = false;
-
-void startSignalThread()
+/// with a condition variable. The thread is joined in the destructor, so it never outlives the condition variable.
+/// The object must be created before any other thread, so that all threads inherit the blocked signals.
+class SignalThread
 {
-    sigset_t signals;
-    sigemptyset(&signals);
-    sigaddset(&signals, SIGINT);
-    sigaddset(&signals, SIGTERM);
-    pthread_sigmask(SIG_BLOCK, &signals, nullptr);
-
-    std::thread([signals]
+public:
+    SignalThread()
     {
-        int sig = 0;
-        sigwait(&signals, &sig);
+        sigemptyset(&signals);
+        sigaddset(&signals, SIGINT);
+        sigaddset(&signals, SIGTERM);
+        int err = pthread_sigmask(SIG_BLOCK, &signals, nullptr);
+        if (err)
+            ErrnoException::throwWithErrno(ErrorCodes::CANNOT_BLOCK_SIGNAL, err, "Cannot block the termination signals");
+
+        thread = std::thread([this]
         {
-            std::lock_guard lock(stop_mutex);
-            stop_requested = true;
-        }
-        stop_cv.notify_all();
-    }).detach();
-}
+            int sig = 0;
+            sigwait(&signals, &sig);
+            {
+                std::lock_guard lock(mutex);
+                stop_requested = true;
+            }
+            cv.notify_all();
+        });
+    }
+
+    ~SignalThread()
+    {
+        /// Wake up the thread if no signal was received. The signal is blocked, so it is consumed by `sigwait`.
+        /// If the thread has already received a signal and finished, it is not joined yet, so its id is still valid.
+        pthread_kill(thread.native_handle(), SIGTERM);
+        thread.join();
+    }
+
+    /// Waits until the time point or a termination signal. Returns true if a termination signal was received.
+    template <typename TimePoint>
+    bool waitUntil(TimePoint time_point)
+    {
+        std::unique_lock lock(mutex);
+        return cv.wait_until(lock, time_point, [this] { return stop_requested; });
+    }
+
+private:
+    sigset_t signals;
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool stop_requested = false;
+    std::thread thread;
+};
 
 int run(int argc, char ** argv)
 {
@@ -484,7 +526,7 @@ int run(int argc, char ** argv)
     Poco::Logger::root().setLevel(options.log_level);
     auto log = getLogger("MetricsAgent");
 
-    startSignalThread();
+    SignalThread signal_thread;
 
     AgentAsynchronousMetrics metrics(options.interval);
 
@@ -493,10 +535,7 @@ int run(int argc, char ** argv)
         /// The first update only remembers the counters to compute the deltas.
         auto now = std::chrono::system_clock::now();
         metrics.update(now);
-        {
-            std::unique_lock lock(stop_mutex);
-            stop_cv.wait_until(lock, now + std::chrono::seconds(options.interval), [] { return stop_requested; });
-        }
+        signal_thread.waitUntil(now + std::chrono::seconds(options.interval));
         now = std::chrono::system_clock::now();
         metrics.update(now);
         std::string rows;
@@ -523,11 +562,8 @@ int run(int argc, char ** argv)
 
     while (true)
     {
-        {
-            std::unique_lock lock(stop_mutex);
-            if (stop_cv.wait_until(lock, next_update, [] { return stop_requested; }))
-                break;
-        }
+        if (signal_thread.waitUntil(next_update))
+            break;
 
         metrics.update(next_update);
         {
@@ -535,7 +571,8 @@ int run(int argc, char ** argv)
             formatRows(out, metrics.getValues(), std::chrono::system_clock::to_time_t(next_update), options);
         }
 
-        if (next_update - batch_start >= send_interval)
+        /// Send earlier if the batch reaches the limit of the pending data, otherwise it would be dropped as a whole.
+        if (next_update - batch_start >= send_interval || rows.size() >= options.max_pending_bytes)
         {
             sender.push(std::move(rows));
             rows.clear();
