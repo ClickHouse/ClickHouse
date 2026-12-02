@@ -168,6 +168,25 @@ double numberToDouble(const T & value, UInt32 scale)
     }
 }
 
+/// The integer whose digits are the text of a whole `Float32` or `Float64` (its shortest decimal, see `writeFloatTextFastPath`),
+/// unless the text has an exponent (from 10^21).
+template <typename T>
+std::optional<Int128> wholeFloatToInteger(T value)
+{
+    auto decimal = zmij::to_decimal(value);
+    UInt64 significand = decimal.sig;
+    int exponent = decimal.exp;
+    while (significand % 10 == 0)
+    {
+        significand /= 10;
+        ++exponent;
+    }
+    if (exponent < 0 || exponent + common::digits10(significand) > 21)
+        return {};
+    Int128 magnitude = static_cast<Int128>(significand) * intExp10OfSize<Int128>(exponent);
+    return decimal.negative ? -magnitude : magnitude;
+}
+
 }
 
 /// The part of the lookup of a key in an object of `ColumnObject` rows that does not depend on the row.
@@ -388,22 +407,10 @@ ObjectColumnJSONParser::Element ObjectColumnJSONParser::makeValue(const IColumn 
             return;
         }
 
-        /// The text is the shortest decimal, see `writeFloatTextFastPath`, with an exponent from 10^21.
-        auto decimal = zmij::to_decimal(static_cast<std::conditional_t<std::is_same_v<T, Float64>, Float64, Float32>>(stored));
-        UInt64 significand = decimal.sig;
-        int exponent = decimal.exp;
-        while (significand % 10 == 0)
-        {
-            significand /= 10;
-            ++exponent;
-        }
-        if (exponent < 0 || exponent + common::digits10(significand) > 21)
-        {
+        if (auto integer = wholeFloatToInteger(static_cast<std::conditional_t<std::is_same_v<T, Float64>, Float64, Float32>>(stored)))
+            set_big_int(*integer);
+        else
             set_double();
-            return;
-        }
-        Int128 magnitude = static_cast<Int128>(significand) * intExp10OfSize<Int128>(exponent);
-        set_big_int(decimal.negative ? -magnitude : magnitude);
     };
 
     /// The text of a decimal without a fraction is an integer.
@@ -845,6 +852,59 @@ std::string_view ObjectColumnJSONParser::Element::getStringSlow() const
     if (kind == Kind::Encoded)
         return resolve().getString();
     return parser->toString(*this);
+}
+
+bool ObjectColumnJSONParser::Element::getBigInteger(bool & negative, UInt256 & magnitude) const
+{
+    if (kind == Kind::Encoded)
+        return resolve().getBigInteger(negative, magnitude);
+    if (kind != Kind::LazyString)
+        return false;
+
+    const auto & [column, type, row] = value.column;
+    auto set = [&]<typename T>(const T & integer)
+    {
+        negative = false;
+        if constexpr (is_signed_v<T>)
+            negative = integer < 0;
+        magnitude = static_cast<UInt256>(integer);
+        if (negative)
+            magnitude = UInt256(0) - magnitude;
+        return true;
+    };
+    auto set_float = [&](auto stored)
+    {
+        auto integer = wholeFloatToInteger(stored);
+        return integer && set(*integer);
+    };
+    auto set_decimal = [&]<typename T>(const ColumnDecimal<T> & column_decimal)
+    {
+        return set(column_decimal.getData()[row].value / DecimalUtils::scaleMultiplier<typename T::NativeType>(column_decimal.getScale()));
+    };
+
+    switch (type->getTypeId())
+    {
+        case TypeIndex::UInt128:
+            return set(assert_cast<const ColumnUInt128 &>(*column).getData()[row]);
+        case TypeIndex::UInt256:
+            return set(assert_cast<const ColumnUInt256 &>(*column).getData()[row]);
+        case TypeIndex::Int128:
+            return set(assert_cast<const ColumnInt128 &>(*column).getData()[row]);
+        case TypeIndex::Int256:
+            return set(assert_cast<const ColumnInt256 &>(*column).getData()[row]);
+        case TypeIndex::BFloat16:
+            return set_float(static_cast<Float32>(assert_cast<const ColumnBFloat16 &>(*column).getData()[row]));
+        case TypeIndex::Float32:
+            return set_float(assert_cast<const ColumnFloat32 &>(*column).getData()[row]);
+        case TypeIndex::Float64:
+            return set_float(assert_cast<const ColumnFloat64 &>(*column).getData()[row]);
+        case TypeIndex::Decimal128:
+            return set_decimal(assert_cast<const ColumnDecimal<Decimal128> &>(*column));
+        case TypeIndex::Decimal256:
+            return set_decimal(assert_cast<const ColumnDecimal<Decimal256> &>(*column));
+        default:
+            return false;
+    }
 }
 
 void ObjectColumnJSONParser::Element::throwUnsupported() const

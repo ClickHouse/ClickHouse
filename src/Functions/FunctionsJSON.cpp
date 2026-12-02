@@ -341,19 +341,24 @@ private:
                 return nullptr;
 
             /// The value at a path is the value of the key lookup only for non-empty keys without `.` or `%`.
-            Strings prefixes;
+            String path;
+            VectorWithMemoryTracking<size_t> prefix_sizes;
             for (size_t i = 1; i <= num_keys; ++i)
             {
                 const auto * key_column = typeid_cast<const ColumnConst *>(arguments[i].column.get());
                 if (!key_column || !isString(arguments[i].type))
                     return nullptr;
-                String key = key_column->getValue<String>();
-                if (key.empty() || key.find_first_of(".%") != String::npos)
+                std::string_view key = key_column->getDataAt(0);
+                if (key.empty() || key.find_first_of(".%") != std::string_view::npos)
                     return nullptr;
-                prefixes.push_back(prefixes.empty() ? key : prefixes.back() + "." + key);
+                if (!path.empty())
+                {
+                    prefix_sizes.push_back(path.size());
+                    path += '.';
+                }
+                path += key;
             }
 
-            const String & path = prefixes.back();
             for (const auto & [typed_path, _] : data_type_object.getTypedPaths())
             {
                 if (path.size() > typed_path.size() && path.starts_with(typed_path) && path[typed_path.size()] == '.')
@@ -394,10 +399,10 @@ private:
 
             /// The text has a literal at a shorter prefix before the object with the path, and the lookup stops at it.
             PaddedPODArray<UInt8> prefix_literal(num_rows);
-            for (size_t k = 0; k + 1 < prefixes.size(); ++k)
+            for (size_t prefix_size : prefix_sizes)
             {
                 std::fill(prefix_literal.begin(), prefix_literal.end(), 0);
-                markRowsWithPath(column_object, data_type_object, prefixes[k], false, skip_null, prefix_literal);
+                markRowsWithPath(column_object, data_type_object, std::string_view(path).substr(0, prefix_size), false, skip_null, prefix_literal);
                 for (size_t i = 0; i < num_rows; ++i)
                     present_data[i] &= !prefix_literal[i];
             }
@@ -444,12 +449,12 @@ private:
     static void markRowsWithPath(
         const ColumnObject & column,
         const DataTypeObject & type,
-        const String & path,
+        std::string_view path,
         bool with_sub_object,
         bool skip_null_typed_paths,
         PaddedPODArray<UInt8> & rows)
     {
-        const String path_with_dot = path + ".";
+        const String path_with_dot = with_sub_object ? String(path) + "." : "";
         auto is_selected = [&](std::string_view stored) { return stored == path || (with_sub_object && stored.starts_with(path_with_dot)); };
 
         bool in_paths = false;

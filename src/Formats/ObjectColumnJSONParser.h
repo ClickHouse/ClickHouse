@@ -9,6 +9,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
+#include <base/extended_types.h>
 #include <base/types.h>
 
 #include <array>
@@ -93,6 +94,9 @@ public:
                 return {value.string.data, value.string.size};
             return getStringSlow();
         }
+
+        /// Of a string that is a stored integer outside the 64-bit range, as the parser of the text reads one: the integer.
+        [[nodiscard]] bool getBigInteger(bool & negative, UInt256 & magnitude) const;
 
         [[nodiscard]] Array getArray() const;
         [[nodiscard]] Object getObject() const;

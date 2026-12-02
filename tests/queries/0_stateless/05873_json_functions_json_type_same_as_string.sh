@@ -415,6 +415,18 @@ SELECT JSONHas(j, 'o'), JSONHas(j, 'o', 'pad'), JSONHas(j, 'o', 'zz'), JSONHas(j
 FROM tms SETTINGS max_memory_usage = '20M';
 "
 
+# 500 constant keys of 200 characters: the peak memory of a call does not grow with the square of their total length.
+KEY="'$(printf 'a%.0s' {1..200})'"
+KEYS="$(printf "$KEY, %.0s" {1..499})$KEY"
+for f in JSONHas JSONExtractInt; do
+    $CLICKHOUSE_CLIENT --log_comment "05873_keys_$f" <<< "SELECT $f(j, $KEYS) FROM (SELECT materialize('{}'::JSON) AS j) SETTINGS log_queries = 1"
+done
+$CLICKHOUSE_CLIENT -q "
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, memory_usage < 20000000 FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment LIKE '05873_keys_%' AND type = 'QueryFinish' ORDER BY log_comment;
+"
+
 # A typed, a dynamic and a shared data path with the same `DateTime`, written in one session time zone and read in another:
 # the text is in the server time zone, the date time read back is the stored one, and the index agrees with a full scan.
 $CLICKHOUSE_CLIENT -q "
@@ -473,6 +485,39 @@ FROM tnum ARRAY JOIN ['f', 'g', 'd'] AS p GROUP BY p ORDER BY p;
 SELECT '-- numbers, date_time_overflow_behavior = throw';
 SELECT p, count(), countIf(JSONExtract(j, p, 'Nullable(DateTime(\'UTC\'))') IS DISTINCT FROM JSONExtract(o, p, 'Nullable(DateTime(\'UTC\'))'))
 FROM tnum ARRAY JOIN ['f', 'g', 'd'] AS p GROUP BY p ORDER BY p SETTINGS date_time_overflow_behavior = 'throw';
+EOF
+
+# An integer beyond 64 bits is the string of its digits for the String input, and converts to a float (rounded once, or from its
+# first 19 digits with `precise_float_parsing = 0`), an integer or a decimal as those digits do: random magnitudes, the ties of
+# float rounding and their neighbours, powers of ten and their neighbours, the extremes of the types. Per setting: calls, mismatches.
+CMP=" + countIf(JSONExtractFloat(j, p) != JSONExtractFloat(o, p)) + countIf(JSONExtractUInt(js, p) != JSONExtractUInt(os, p))"
+for ty in Float32 Float64 Int64 UInt64 Int128 UInt128 Int256 UInt256 "Decimal(38, 0)" "Decimal(76, 10)" "Nullable(Decimal(18, 2))"; do
+    CMP+=" + countIf(toString(JSONExtract(j, p, '$ty')) != toString(JSONExtract(o, p, '$ty')))"
+    CMP+=" + countIf(toString(JSONExtract(js, p, '$ty')) != toString(JSONExtract(os, p, '$ty')))"
+done
+$CLICKHOUSE_CLIENT <<EOF
+SELECT '-- integers beyond 64 bits';
+CREATE TABLE tbig_0 (u UInt256, i Int256, i128 Int128, f Float64, e Decimal(76, 0)) ENGINE = Memory;
+INSERT INTO tbig_0 WITH bitOr(bitOr(bitShiftLeft(toUInt256(sipHash64(number, 1)), 192), bitShiftLeft(toUInt256(sipHash64(number, 2)), 128)),
+    bitOr(bitShiftLeft(toUInt256(sipHash64(number, 3)), 64), toUInt256(sipHash64(number, 4)))) AS r,
+    bitShiftRight(reinterpretAsInt256(reinterpretAsString(r)), number % 193) AS s
+SELECT bitShiftRight(r, number % 193), s, toInt128(bitShiftRight(s, 128)), toFloat64(toInt128(bitShiftRight(s, 128 + number % 59))),
+    toDecimal256(s % toInt256('1' || repeat('0', 76)), 0)
+FROM numbers(2000);
+INSERT INTO tbig_0 (u, i, i128) SELECT v, -toInt256(bitShiftRight(v, 1)), -toInt128(bitShiftRight(v, 129))
+FROM (SELECT arrayJoin([base - 1, base, base + 1, base + bitShiftLeft(toUInt256(2), k)]) AS v
+    FROM (SELECT 11 + number % 190 AS k, bitShiftLeft(toUInt256(if(number % 2 = 0, 9007199254740993, 16777217)), k) AS base FROM numbers(380)));
+INSERT INTO tbig_0 (u, i) SELECT x, if(k <= 76, -toInt256(x), 0)
+FROM (SELECT k, arrayJoin([p - 1, p, p + 1]) AS x FROM (SELECT 19 + number AS k, toUInt256('1' || repeat('0', k)) AS p FROM numbers(59)));
+INSERT INTO tbig_0 (u, i, i128) VALUES
+    ('115792089237316195423570985008687907853269984665640564039457584007913129639935', '-57896044618658097711785492504343953926634992332820282019728792003956564819968', '-170141183460469231731687303715884105728'),
+    (0, '57896044618658097711785492504343953926634992332820282019728792003956564819967', '170141183460469231731687303715884105727');
+CREATE TABLE tbig (j JSON(u UInt256, i Int256, i128 Int128, f Float64, e Decimal(76, 0)), js JSON(max_dynamic_paths = 0), o String, os String) ENGINE = Memory;
+INSERT INTO tbig SELECT j, j, j::String, j::JSON(max_dynamic_paths = 0)::String FROM (SELECT CAST(tuple(u, i, i128, f, e),
+    'Tuple(u UInt256, i Int256, i128 Int128, f Float64, e Decimal(76, 0))')::JSON(u UInt256, i Int256, i128 Int128, f Float64, e Decimal(76, 0)) AS j FROM tbig_0);
+SELECT 'strings', countIf(JSONType(o, p) = 'String'), countIf(JSONType(js, p) != JSONType(os, p)) FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p;
+SELECT 'precise_float_parsing = 1', count() * 24, 0 $CMP FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p SETTINGS precise_float_parsing = 1;
+SELECT 'precise_float_parsing = 0', count() * 24, 0 $CMP FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p SETTINGS precise_float_parsing = 0;
 EOF
 
 # Prints each call on the JSON document, then on the same document as String (and with a third column: as `j::String`).

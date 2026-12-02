@@ -69,8 +69,10 @@
 #include <Common/memcpySmall.h>
 
 #include <base/memcmpSmall.h>
+#include <base/shift10.h>
 
 #include <bit>
+#include <cmath>
 #include <limits>
 
 #include <zmij.h>
@@ -168,6 +170,106 @@ bool jsonElementToString(const typename JSONParser::Element & element, WriteBuff
     return jsonElementToStringImpl<JSONParser>(element, buf, format_settings, max_depth, 1);
 }
 
+namespace
+{
+
+/// A string of the `JSON` input that is a stored integer, see `ObjectColumnJSONParser::Element::getBigInteger`.
+template <typename JSONParser>
+bool getBigInteger(const typename JSONParser::Element & element, bool & negative, UInt256 & magnitude)
+{
+    if constexpr (std::is_same_v<JSONParser, ObjectColumnJSONParser>)
+        return element.getBigInteger(negative, magnitude);
+    else
+        return false;
+}
+
+/// What the parser of floats reads from the digits of `±magnitude`: the nearest float, or with `precise_float_parsing = 0` the
+/// value of its first 19 digits scaled by `shift10`, as `readFloatTextFastImpl` computes it.
+template <typename Float>
+Float integerToFloat(bool negative, const UInt256 & magnitude, bool precise_float_parsing)
+{
+    static constexpr UInt64 ten_to_19 = 10'000'000'000'000'000'000ULL;
+    Float result;
+    if (magnitude <= std::numeric_limits<UInt64>::max() && (precise_float_parsing || magnitude < ten_to_19))
+    {
+        result = static_cast<Float>(static_cast<UInt64>(magnitude));
+    }
+    else if (precise_float_parsing)
+    {
+        /// The highest 64 bits, with the lowest of them set if any bit below them is, round to the same float.
+        UInt256 rest = magnitude;
+        int width = 0;
+        for (int step = 128; step != 0; step /= 2)
+        {
+            if (rest >> step)
+            {
+                rest >>= step;
+                width += step;
+            }
+        }
+        int shift = width + 1 - 64;
+        UInt256 high = magnitude >> shift;
+        auto bits = static_cast<UInt64>(high);
+        if ((high << shift) != magnitude)
+            bits |= 1;
+        result = std::ldexp(static_cast<Float>(bits), shift);
+    }
+    else
+    {
+        /// `magnitude` has `19 + exponent` digits, and `divisor` is `10^exponent`.
+        UInt256 tenth = magnitude / 10;
+        UInt256 power = ten_to_19;
+        UInt256 divisor = 10;
+        int exponent = 1;
+        while (tenth >= power)
+        {
+            power *= 10;
+            divisor *= 10;
+            ++exponent;
+        }
+        result = static_cast<Float>(shift10(static_cast<UInt64>(magnitude / divisor), exponent));
+    }
+    return negative ? -result : result;
+}
+
+/// What `tryGetNumericValueFromJSONElement` reads from the string of the digits of `±magnitude`, see its `STRING` case.
+template <typename NumberType>
+bool bigIntegerToNumber(NumberType & value, bool negative, const UInt256 & magnitude, bool precise_float_parsing, String & error)
+{
+    if constexpr (is_floating_point<NumberType>)
+    {
+        value = integerToFloat<NumberType>(negative, magnitude, precise_float_parsing);
+        return true;
+    }
+    else
+    {
+        using UnsignedType = make_unsigned_t<NumberType>;
+        if (is_signed_v<NumberType> || !negative)
+        {
+            if (magnitude <= static_cast<UInt256>(std::numeric_limits<NumberType>::max()) + (negative ? 1 : 0))
+            {
+                auto unsigned_value = static_cast<UnsignedType>(magnitude);
+                value = static_cast<NumberType>(negative ? UnsignedType(0) - unsigned_value : unsigned_value);
+                return true;
+            }
+        }
+
+        if constexpr (is_signed_v<NumberType>)
+        {
+            error = fmt::format("the integer is out of bounds of type {}", TypeName<NumberType>);
+            return false;
+        }
+        else if (!accurate::convertNumeric<Float64, NumberType, false>(integerToFloat<Float64>(negative, magnitude, precise_float_parsing), value))
+        {
+            error = fmt::format("cannot convert the integer to {}", TypeName<NumberType>);
+            return false;
+        }
+        return true;
+    }
+}
+
+}
+
 template <typename JSONParser, typename NumberType>
 bool tryGetNumericValueFromJSONElement(
     NumberType & value,
@@ -228,6 +330,11 @@ bool tryGetNumericValueFromJSONElement(
         {
             if (!allow_type_conversion)
                 return false;
+
+            bool negative = false;
+            UInt256 magnitude = 0;
+            if (getBigInteger<JSONParser>(element, negative, magnitude))
+                return bigIntegerToNumber(value, negative, magnitude, precise_float_parsing, error);
 
             auto rb = ReadBufferFromMemory{element.getString()};
             if constexpr (is_floating_point<NumberType>)
@@ -386,6 +493,19 @@ bool shortestDecimalToScaledInteger(double x, UInt32 scale, UInt32 precision, T 
     else if (shift >= -18)
         result = static_cast<T>(significand / static_cast<UInt64>(common::exp10_i64(-shift)));
     if (decimal.negative)
+        result = -result;
+    return true;
+}
+
+/// What the decimal parser reads from the digits of `±magnitude` with `precision` digits and `scale`: `±magnitude * 10^scale`, or
+/// false where it has more than `precision - scale` digits.
+template <typename T>
+bool bigIntegerToScaledInteger(bool negative, const UInt256 & magnitude, UInt32 scale, UInt32 precision, T & result)
+{
+    if (magnitude >= static_cast<UInt256>(intExp10OfSize<Int256>(static_cast<int>(precision - scale))))
+        return false;
+    result = static_cast<T>(magnitude) * intExp10OfSize<T>(static_cast<int>(scale));
+    if (negative)
         result = -result;
     return true;
 }
@@ -1170,6 +1290,18 @@ public:
                 break;
             case ElementType::STRING:
             {
+                bool negative = false;
+                UInt256 magnitude = 0;
+                if (getBigInteger<JSONParser>(element, negative, magnitude))
+                {
+                    if (!bigIntegerToScaledInteger(negative, magnitude, scale, DecimalUtils::max_precision<DecimalType>, value.value))
+                    {
+                        error = "cannot convert the integer to Decimal";
+                        return false;
+                    }
+                    break;
+                }
+
                 auto rb = ReadBufferFromMemory{element.getString()};
                 if (!SerializationDecimal<DecimalType>::tryReadText(value, rb, DecimalUtils::max_precision<DecimalType>, scale))
                 {
