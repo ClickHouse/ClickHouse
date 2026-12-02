@@ -110,7 +110,7 @@ void UsersConfigAccessStorage::checkNoDottedNameCollisionsWithOtherStorages(
             continue;
 
         const String & name = entity->getName();
-        if (name.find('.') == String::npos)
+        if (!name.contains('.'))
             continue;
 
         for (const auto & storage : storages)
