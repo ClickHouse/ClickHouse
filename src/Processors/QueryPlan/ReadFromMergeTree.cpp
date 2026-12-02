@@ -3234,7 +3234,8 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
                 storage_snapshot->metadata,
                 block_size.max_block_size_rows,
                 enable_vertical_final,
-                read_in_reverse);
+                read_in_reverse,
+                /*emit_long_waiting_selections=*/ limit_can_stop_reading);
 
             if (use_virtual_row && pipes_virtual_rows[i])
             {
@@ -5501,6 +5502,7 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     /// without the index readers (`optimizeLazyFinal` copies the same map onto its synthetic reads).
     cloned_step->index_read_tasks = index_read_tasks;
     cloned_step->no_rows_needed = no_rows_needed;
+    cloned_step->limit_can_stop_reading = limit_can_stop_reading;
     /// A copy that replaces this read puts its parts where the lazy read of this one reads them from.
     cloned_step->shareLazyReadOf(*this);
     /// Plan-based parallel replicas clone the subtree to ship a fragment, and the fragment's local plan is

@@ -400,6 +400,8 @@ public:
 
     /// The query takes no row from this read, so `selectRangesToRead` does not analyze its ranges.
     void setNoRowsNeeded() { no_rows_needed = true; }
+    /// A `LIMIT` that can stop the read early is above it, through filters and expressions only.
+    void setLimitCanStopReading() { limit_can_stop_reading = true; }
 
     /// Returns `false` if requested reading cannot be performed.
     bool requestReadingInOrder(size_t prefix_size, int direction, size_t read_limit, size_t query_limit = 0);
@@ -496,6 +498,7 @@ public:
 
         limit = other.limit;
         no_rows_needed = other.no_rows_needed;
+        limit_can_stop_reading = other.limit_can_stop_reading;
 
         /// `FINAL` defers the row policy and `PREWHERE` past deduplication, and what does it is part of
         /// `applyFilters`, so a read of a plan optimized without that pass applies them during reading
@@ -1052,6 +1055,7 @@ private:
     bool allow_top_k_prewhere_query_condition_cache = true;
     bool allow_spreading_small_read = true;
     bool no_rows_needed = false;
+    bool limit_can_stop_reading = false;
 
     LazyMaterializingRowsPtr lazy_materializing_rows;
 
