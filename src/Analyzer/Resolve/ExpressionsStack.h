@@ -4,6 +4,7 @@
 #include <IO/Operators.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Analyzer/FunctionNode.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -19,13 +20,13 @@ public:
             alias_name_to_expressions[node_alias].push_back(node);
         }
 
-        if (const auto * function = node->as<FunctionNode>())
-        {
-            if (AggregateFunctionFactory::instance().isAggregateFunctionName(function->getFunctionName()))
-                ++aggregate_functions_counter;
-        }
+        const auto * function = node->as<FunctionNode>();
+        bool is_aggregate_function = function && isAggregateFunction(*function);
+        if (is_aggregate_function)
+            ++aggregate_functions_counter;
 
         expressions.emplace_back(node);
+        expression_is_aggregate_function.push_back(is_aggregate_function);
     }
 
     void pop()
@@ -43,13 +44,32 @@ public:
                 alias_name_to_expressions.erase(it);
         }
 
-        if (const auto * function = top_expression->as<FunctionNode>())
-        {
-            if (AggregateFunctionFactory::instance().isAggregateFunctionName(function->getFunctionName()))
-                --aggregate_functions_counter;
-        }
+        if (expression_is_aggregate_function.back())
+            --aggregate_functions_counter;
 
         expressions.pop_back();
+        expression_is_aggregate_function.pop_back();
+    }
+
+    /** The function on the top of the stack has the name of an aggregate function, but it is a lambda with this name:
+      *
+      * WITH (x -> x + 1) AS sum SELECT sum(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      *
+      * Its arguments are not the arguments of an aggregate function.
+      */
+    void setTopIsNotAggregateFunction()
+    {
+        if (expression_is_aggregate_function.back())
+        {
+            expression_is_aggregate_function.back() = false;
+            --aggregate_functions_counter;
+        }
+    }
+
+    /// Whether the function has the name of an aggregate function, see above.
+    static bool isAggregateFunction(const FunctionNode & function)
+    {
+        return AggregateFunctionFactory::instance().isAggregateFunctionName(function.getFunctionName());
     }
 
     [[maybe_unused]] const QueryTreeNodePtr & getRoot() const
@@ -130,6 +150,8 @@ public:
 
 private:
     QueryTreeNodes expressions;
+    /// For every expression in the stack, whether it is counted in `aggregate_functions_counter`.
+    VectorWithMemoryTracking<bool> expression_is_aggregate_function;
     size_t aggregate_functions_counter = 0;
     std::unordered_map<std::string, QueryTreeNodes> alias_name_to_expressions;
 };
