@@ -1218,28 +1218,36 @@ String MaterializedPostgreSQLConsumer::advanceLSN(std::shared_ptr<pqxx::nontrans
     return final_lsn;
 }
 
-/// Without a published change to read, the slot stays where it was, and PostgreSQL keeps all WAL after that position.
-/// That happens when the WAL is only made of changes outside the publication, for example on a database with no
-/// traffic on the replicated tables. The flush position is read before the checks and the checks run before the
-/// peek. A transaction that was open at the flush position still holds an xid when the checks run, otherwise it
-/// committed before the peek and the peek decoded it. A transaction that starts later writes WAL past the position.
-/// Prepared transactions are treated as open. The checks need superuser or `pg_read_all_stats`, since otherwise
-/// `pg_stat_activity` hides other sessions. Without it the slot is not moved.
-std::optional<String> MaterializedPostgreSQLConsumer::getSafeEmptyBatchLSN(std::shared_ptr<pqxx::nontransaction> tx)
+/// The current WAL flush position. Read before the peek on every poll, which is cheap. A position taken later
+/// could be past the WAL the peek decoded, and moving the slot there would skip the changes committed in between.
+std::optional<String> MaterializedPostgreSQLConsumer::getWalFlushLSN(std::shared_ptr<pqxx::nontransaction> tx)
 {
     pqxx::result flush_result{tx->exec("SELECT pg_current_wal_flush_lsn()")};
-    String flush_lsn = flush_result[0][0].as<std::string>();
+    if (flush_result[0][0].is_null())
+        return std::nullopt;
+    return flush_result[0][0].as<std::string>();
+}
 
+/// Whether the slot may move up to a flush position that was read before the peek.
+/// Without a published change to read, the slot stays where it was, and PostgreSQL keeps all WAL after that
+/// position. That happens when the WAL is only made of changes outside the publication, for example on a
+/// database with no traffic on the replicated tables.
+/// A transaction that held an xid at the flush position and is still open when this check runs would lose its
+/// earlier changes if the slot moved past them, so it blocks the move. If it committed before the peek, the peek
+/// already decoded it and its commit record lies past the flush position, so it does not block either. A
+/// transaction that starts later writes WAL past the flush position. Prepared transactions are treated as open.
+/// The check needs superuser or `pg_read_all_stats`, since otherwise `pg_stat_activity` hides other sessions.
+/// It runs only when the batch is empty and the flush position is actually ahead, so the common poll path costs
+/// one query instead of three.
+bool MaterializedPostgreSQLConsumer::canAdvanceSlot(std::shared_ptr<pqxx::nontransaction> tx)
+{
     pqxx::result check_result{tx->exec(
         "SELECT (rolsuper OR pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER')) "
         "AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND backend_xid IS NOT NULL) "
         "AND NOT EXISTS (SELECT 1 FROM pg_prepared_xacts) "
         "FROM pg_roles WHERE rolname = current_user")};
 
-    if (!check_result[0][0].as<bool>())
-        return std::nullopt;
-
-    return flush_lsn;
+    return check_result[0][0].as<bool>();
 }
 
 /// Sync for some table might not be allowed if:
@@ -1384,8 +1392,8 @@ bool MaterializedPostgreSQLConsumer::consume()
     {
         auto tx = std::make_shared<pqxx::nontransaction>(connection->getRef());
 
-        /// Must run before the peek below, see getSafeEmptyBatchLSN.
-        std::optional<String> safe_empty_batch_lsn = getSafeEmptyBatchLSN(tx);
+        /// Must run before the peek below, see getWalFlushLSN.
+        std::optional<String> wal_flush_lsn = getWalFlushLSN(tx);
 
         /// Read up to max_block_size rows changes (upto_n_changes parameter). It might return larger number as the limit
         /// is checked only after each transaction block.
@@ -1413,10 +1421,14 @@ bool MaterializedPostgreSQLConsumer::consume()
 
                 if (slot_empty)
                 {
-                    /// Nothing to sync, so the replica can move forward to the verified position without losing changes.
-                    if (safe_empty_batch_lsn && tables_to_sync.empty() && getLSNValue(*safe_empty_batch_lsn) > getLSNValue(final_lsn))
+                    /// Nothing to sync, so the replica can move forward to the verified position without losing
+                    /// changes. The transaction checks are only needed on this path, and only when the flush
+                    /// position is ahead of the slot: everything committed before that position was decoded by
+                    /// the peek above, see canAdvanceSlot.
+                    if (wal_flush_lsn && tables_to_sync.empty() && getLSNValue(*wal_flush_lsn) > getLSNValue(final_lsn)
+                        && canAdvanceSlot(tx))
                     {
-                        current_lsn = advanceLSN(tx, *safe_empty_batch_lsn);
+                        current_lsn = advanceLSN(tx, *wal_flush_lsn);
                     }
                     tx->commit();
                     return false;
