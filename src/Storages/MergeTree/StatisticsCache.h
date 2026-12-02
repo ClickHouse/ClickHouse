@@ -55,7 +55,7 @@ public:
     /// The key of the statistics of the part stored at `part_path`.
     static UInt128 hash(const String & part_path);
 
-    /// Does not count a miss: the statistics are loaded with `getOrSet` then, which counts it.
+    /// Does not count a miss: the statistics are loaded with `getOrLoad` then, which counts it.
     MappedPtr get(const Key & key)
     {
         auto result = Base::get(key);
@@ -64,16 +64,23 @@ public:
         return result;
     }
 
+    /// Like `CacheBase::getOrSet`, but the loaded value is not inserted if it is heavier than the whole cache:
+    /// such an entry would only evict all other entries (e.g. of the narrow tables) before it is evicted itself.
+    /// The weight is known only after loading, so concurrent misses of the same key may load it more than once.
     template <typename LoadFunc>
-    MappedPtr getOrSet(const Key & key, LoadFunc && load)
+    MappedPtr getOrLoad(const Key & key, LoadFunc && load)
     {
-        auto result = Base::getOrSet(key, load);
-        if (result.second)
-            ProfileEvents::increment(ProfileEvents::StatisticsCacheMisses);
-        else
+        if (auto result = Base::get(key))
+        {
             ProfileEvents::increment(ProfileEvents::StatisticsCacheHits);
+            return result;
+        }
 
-        return result.first;
+        ProfileEvents::increment(ProfileEvents::StatisticsCacheMisses);
+        MappedPtr result = load();
+        if (StatisticsCacheWeightFunction()(*result) <= maxSizeInBytes())
+            Base::set(key, result);
+        return result;
     }
 };
 

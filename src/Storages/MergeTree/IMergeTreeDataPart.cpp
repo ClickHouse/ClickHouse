@@ -1505,7 +1505,7 @@ std::shared_ptr<const StatisticsCacheCell> IMergeTreeDataPart::getStatistics(Sta
     /// in their caches. The merged statistics of the query are built by the caller and still charged.
     ServerOwnedMemoryScope not_charged_to_the_query;
     const auto key = StatisticsCache::hash(getPathForCacheKey());
-    auto cell = cache->getOrSet(key, [&] { return readStatistics(); });
+    auto cell = cache->getOrLoad(key, [&] { return readStatistics(); });
     /// `clearCaches` sets the flag before it removes the entry, so if it ran concurrently
     /// with the insertion above, either its removal comes after the insertion or the flag is
     /// already visible here.
