@@ -268,6 +268,41 @@ TEST(Statistics, MinMaxEstimateLess)
     EXPECT_FALSE(empty.estimateLess(Field(UInt64(42))).has_value());
 }
 
+TEST(Statistics, ValueSpan)
+{
+    auto span = [](const Field & min, const Field & max, const String & type_name)
+    { return StatisticsUtils::getValueSpan(min, max, DataTypeFactory::instance().get(type_name)); };
+    constexpr UInt64 saturated = std::numeric_limits<UInt64>::max();
+
+    EXPECT_EQ(span(UInt64(0), UInt64(4), "UInt8"), 5u);
+    EXPECT_EQ(span(UInt64(0), UInt64(4), "LowCardinality(Nullable(UInt8))"), 5u);
+    EXPECT_EQ(span(UInt64(0), UInt64(1), "Bool"), 2u);
+    EXPECT_EQ(span(true, true, "Bool"), 1u);
+    EXPECT_EQ(span(Int64(-3), Int64(5), "Enum8('a' = -3, 'b' = 5)"), 9u);
+    EXPECT_EQ(span(IPv4(10), IPv4(22), "IPv4"), 13u);
+    EXPECT_EQ(span(Int64(-1), Int64(1), "Date32"), 3u);
+    EXPECT_EQ(span(Int128(-4), Int128(4), "Int128"), 9u);
+
+    /// The span saturates, also where the difference of the values overflows their type.
+    EXPECT_EQ(span(std::numeric_limits<Int64>::min(), std::numeric_limits<Int64>::max(), "Int64"), saturated);
+    EXPECT_EQ(span(UInt64(0), std::numeric_limits<UInt64>::max(), "UInt64"), saturated);
+    EXPECT_EQ(span(UInt64(2), std::numeric_limits<UInt64>::max(), "UInt64"), saturated - 1);
+    EXPECT_EQ(span(std::numeric_limits<Int256>::min(), std::numeric_limits<Int256>::max(), "Int256"), saturated);
+    EXPECT_EQ(span(UInt256(0), std::numeric_limits<UInt256>::max(), "UInt256"), saturated);
+
+    /// The unscaled values: `Decimal(9, 2)` has 101 values from 1 to 2, and `DateTime64(3)` 17 in 16 milliseconds.
+    EXPECT_EQ(span(DecimalField<Decimal32>(100, 2), DecimalField<Decimal32>(200, 2), "Decimal(9, 2)"), 101u);
+    EXPECT_EQ(span(DecimalField<Decimal128>(Int128(-5), 10), DecimalField<Decimal128>(Int128(5), 10), "Decimal(38, 10)"), 11u);
+    EXPECT_EQ(span(DecimalField<DateTime64>(1000, 3), DecimalField<DateTime64>(1016, 3), "DateTime64(3)"), 17u);
+    EXPECT_FALSE(span(DecimalField<Decimal32>(100, 2), DecimalField<Decimal32>(200, 3), "Decimal(9, 2)"));
+
+    EXPECT_FALSE(span(UInt64(5), UInt64(4), "UInt8"));
+    EXPECT_FALSE(span(Int64(0), UInt64(4), "Int64"));
+    EXPECT_FALSE(span(Field(), Field(), "UInt8"));
+    EXPECT_FALSE(span(Float64(0), Float64(4), "Float64"));
+    EXPECT_FALSE(span(String("a"), String("b"), "String"));
+}
+
 namespace
 {
 
@@ -338,14 +373,44 @@ TEST(Statistics, ColumnStatsOriginsTransformationsAndPartialCoverage)
     EXPECT_FALSE(measured.ndv_provenance.has(PartialStatisticsCoverage));
     EXPECT_FALSE(measured.range_provenance.has(PartialStatisticsCoverage));
 
+    /// Without `uniq`, the distinct count is the span of the bounds if it is at most the rows: 0..99 in 100 rows.
     auto basic_stats = buildInt32Stats({StatisticsType::Basic}, 100);
     ConditionSelectivityEstimatorBuilder basic_builder(getContext().context);
     basic_builder.addStatistics("k", basic_stats);
     basic_builder.incrementRowCount(100);
     const auto basic_profile = basic_builder.getEstimator()->estimateRelationProfile(/*metadata=*/nullptr);
     const auto & basic = basic_profile.column_stats.at("k");
-    EXPECT_EQ(basic.ndv_provenance.origin, ColumnStatsOrigin::SyntheticFallback);
+    EXPECT_EQ(basic.num_distinct_values, 100u);
+    EXPECT_EQ(basic.ndv_provenance.origin, ColumnStatsOrigin::MeasuredStatistics);
     EXPECT_EQ(basic.range_provenance.origin, ColumnStatsOrigin::MeasuredStatistics);
+
+    /// Otherwise it is a guess: 100 rows with the values 0, 10, ..., 990.
+    const auto sparse_type = std::make_shared<DataTypeInt32>();
+    MutableColumnPtr sparse_column = sparse_type->createColumn();
+    for (Int32 i = 0; i < 100; ++i)
+        sparse_column->insert(i * 10);
+    auto sparse_stats = createTestStats({StatisticsType::Basic}, sparse_type);
+    sparse_stats->build(std::move(sparse_column));
+    ConditionSelectivityEstimatorBuilder sparse_builder(getContext().context);
+    sparse_builder.addStatistics("k", sparse_stats);
+    sparse_builder.incrementRowCount(100);
+    const auto sparse_profile = sparse_builder.getEstimator()->estimateRelationProfile(/*metadata=*/nullptr);
+    const auto & sparse = sparse_profile.column_stats.at("k");
+    EXPECT_EQ(sparse.num_distinct_values, 10u);
+    EXPECT_EQ(sparse.ndv_provenance.origin, ColumnStatsOrigin::SyntheticFallback);
+    EXPECT_EQ(sparse.range_provenance.origin, ColumnStatsOrigin::MeasuredStatistics);
+
+    /// The distinct count of a summary of a data lake file is set by its source, not derived from the span of its bounds.
+    ConditionSelectivityEstimatorBuilder summary_builder(getContext().context);
+    summary_builder.addStatistics("k", ColumnStatistics::createBasicFromSummary(sparse_type, 100, Field(Int64(0)), Field(Int64(99)), 0));
+    summary_builder.incrementRowCount(100);
+    EXPECT_EQ(
+        summary_builder.getEstimator()->estimateRelationProfile(/*metadata=*/nullptr).column_stats.at("k").ndv_provenance.origin,
+        ColumnStatsOrigin::SyntheticFallback);
+    summary_builder.setCardinality("k", 7);
+    const auto summary_profile = summary_builder.getEstimator()->estimateRelationProfile(/*metadata=*/nullptr);
+    EXPECT_EQ(summary_profile.column_stats.at("k").num_distinct_values, 7u);
+    EXPECT_EQ(summary_profile.column_stats.at("k").ndv_provenance.origin, ColumnStatsOrigin::MeasuredStatistics);
 
     ConditionSelectivityEstimatorBuilder partial_builder(getContext().context);
     partial_builder.addStatistics("k", measured_stats);
@@ -909,8 +974,8 @@ TEST(Statistics, BasicDefaultCountNonNullable)
 
     auto data_type = std::make_shared<DataTypeInt32>();
     MutableColumnPtr col = data_type->createColumn();
-    /// 10 rows, 4 of them equal to the default (0).
-    const Int64 values[10] = {0, 1, 0, 2, 0, 3, 0, 4, 5, 6};
+    /// 10 rows, 4 of them equal to the default (0). The span of the values is above the rows, so it is not a distinct count.
+    const Int64 values[10] = {0, 1, 0, 2, 0, 3, 0, 4, 5, 100};
     for (Int64 v : values)
         col->insert(Field(v));
     auto stats = createTestStats({StatisticsType::Basic}, data_type);
@@ -979,8 +1044,11 @@ TEST(Statistics, BasicDefaultCountEnum)
         ASSERT_TRUE(eq_a.has_value());
         EXPECT_DOUBLE_EQ(*eq_a, 3.0);
 
-        /// col = 'b' — 'b' maps to raw 1, not the column default → fall through.
-        EXPECT_FALSE(stats->estimateEqual(Field(String("b"))).has_value());
+        /// col = 'b' — 'b' maps to raw 1, not the column default → fall through to the 2 values of the span of the
+        /// raw values 0..1: 5 rows / 2.
+        auto eq_b = stats->estimateEqual(Field(String("b")));
+        ASSERT_TRUE(eq_b.has_value());
+        EXPECT_DOUBLE_EQ(*eq_b, 2.5);
     }
 
     /// Enum where the first enumerator has a non-zero raw value: raw 0 is not a valid enumerator,
@@ -997,8 +1065,11 @@ TEST(Statistics, BasicDefaultCountEnum)
         EXPECT_EQ(stats->estimateDefaults(), 0u);  /// no rows with raw value 0
 
         /// col = 'a' — 'a' is the first enumerator but maps to raw 1, not the column default.
-        /// Must return nullopt, not 0 (which would suppress `col = 'a'` predicates entirely).
-        EXPECT_FALSE(stats->estimateEqual(Field(String("a"))).has_value());
+        /// Must not return 0 (which would suppress `col = 'a'` predicates entirely), but the 100 rows of the single
+        /// value of the span of the raw values 1..1.
+        auto eq_a = stats->estimateEqual(Field(String("a")));
+        ASSERT_TRUE(eq_a.has_value());
+        EXPECT_DOUBLE_EQ(*eq_a, 100.0);
     }
 }
 
@@ -1084,8 +1155,10 @@ TEST(Statistics, BasicDefaultCountRoundTrip)
         });
         auto estimate = rewritten->getEstimate();
         EXPECT_FALSE(estimate.estimated_default_count.has_value());
-        /// Without the count there is no estimate for `x = 0`, rather than an estimate of zero rows.
-        EXPECT_FALSE(rewritten->estimateEqual(Field(Int64(0))).has_value());
+        /// Without the count, `x = 0` is not estimated at zero rows, but by the span of the bounds: 1000 rows / 1000.
+        auto equal_estimate = rewritten->estimateEqual(Field(Int64(0)));
+        ASSERT_TRUE(equal_estimate.has_value());
+        EXPECT_DOUBLE_EQ(*equal_estimate, 1.0);
         ASSERT_TRUE(estimate.estimated_min.has_value());
         ASSERT_TRUE(estimate.estimated_max.has_value());
         EXPECT_EQ(*estimate.estimated_min, Field(Int64(0)));
@@ -1247,7 +1320,10 @@ TEST(Statistics, BasicWithoutDefaultCountCloneEmpty)
     EXPECT_TRUE(accumulated->structureEquals(*part1));
     accumulated->merge(part1);
     EXPECT_FALSE(accumulated->getEstimate().estimated_default_count.has_value());
-    EXPECT_FALSE(accumulated->estimateEqual(Field(Int64(0))).has_value());
+    /// Without the count, `x = 0` is not estimated at zero rows, but by the span of the bounds: 1000 rows / 1000.
+    auto equal_estimate = accumulated->estimateEqual(Field(Int64(0)));
+    ASSERT_TRUE(equal_estimate.has_value());
+    EXPECT_DOUBLE_EQ(*equal_estimate, 1.0);
 
     EXPECT_TRUE(accumulated->structureEquals(*part2));
     accumulated->merge(part2);

@@ -20,8 +20,9 @@ DROP TABLE IF EXISTS t_cap_one_part;
 DROP TABLE IF EXISTS t_cap_four_parts;
 DROP TABLE IF EXISTS t_cap_dim;
 
--- Granules of 64 rows. `k` has no `uniq` statistics, so its distinct count is the guess of 10% of the rows, which the
--- join order uses as it is; a measured distinct count close to the rows would be taken as the rows.
+-- Granules of 64 rows. `k` has no `uniq` statistics, and its 1000 values are sparse, so that the span of its bounds is
+-- above the rows: its distinct count is the guess of 10% of the rows, which the join order uses as it is; a measured
+-- distinct count close to the rows would be taken as the rows.
 CREATE TABLE t_cap_one_part
 (
     id UInt64 STATISTICS(basic, uniq_v2),
@@ -31,7 +32,7 @@ CREATE TABLE t_cap_one_part
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 64, index_granularity_bytes = '10Mi', auto_statistics_types = '';
 
-INSERT INTO t_cap_one_part SELECT number, number % 1000, number % 1000 FROM numbers(100000);
+INSERT INTO t_cap_one_part SELECT number, number % 1000, number % 1000 * 1000 FROM numbers(100000);
 OPTIMIZE TABLE t_cap_one_part FINAL;
 
 -- Four parts with ids across the whole range: the part `j` holds the ids `4 * n + j`.
