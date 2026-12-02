@@ -192,6 +192,10 @@ CREATE TABLE mssql_numbers
 ENGINE = MSSQL('127.0.0.1:PORT', 'testdb', 'numbers', 'tester', '[HIDDEN]', 'dbo')
 SETTINGS trust_server_certificate = 1
 String
+true	1	1	true	1
+false	0	0	true	1
+false	0	0	\N	\N
+2
 --- Many rows and values that span packets; a query instead of a table
 1000	227690	499500
 0

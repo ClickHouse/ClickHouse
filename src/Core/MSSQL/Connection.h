@@ -79,8 +79,13 @@ public:
     void connect();
     void disconnect();
 
-    /// Makes a new connection in place of the current one, for the next user of an object from a pool.
-    void reconnect();
+    /// Connects, unless the connection is ready for a request and was used not long ago. It is separate from taking
+    /// the connection out of a pool, so that its user can make it reachable for `cancel` first: connecting may take long.
+    void ensureConnected();
+
+    /// For the next user of a connection from a pool: forgets the interruption by `cancel` that was for the previous
+    /// user, and closes the connection that it has broken.
+    void resetCancellation();
 
     /// Whether the connection is ready for the next request:
     /// the previous response was read to the end, and the server has not closed the connection in the meantime.
@@ -132,7 +137,7 @@ public:
     /// Ends the stream of rows and returns the number of rows that the server has inserted.
     UInt64 finishBulkLoad();
 
-    /// Interrupts the current operation by closing the connection. Can be called from another thread.
+    /// Interrupts the current operation, also the connecting, by closing the connection. Can be called from another thread.
     void cancel();
 
     [[nodiscard]] const ConnectionParameters & getParameters() const { return parameters; }

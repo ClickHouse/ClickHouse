@@ -97,6 +97,17 @@ errors "SELECT count() FROM mssql('127.0.0.1:$REDIRECT_PORT', 'testdb', 'numbers
 echo "--- Nobody listens"
 errors "SELECT count() FROM mssql('127.0.0.1:$CLOSED_PORT', 'testdb', 'numbers', $LOGIN, $OPTIONS)"
 
+echo "--- A query is interrupted while its connection is being made, long before the timeout of the connection"
+start_fake_mssql_server silent --silent
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE mssql_silent (id Int32) ENGINE = MSSQL('127.0.0.1:$MSSQL_PORT', 'testdb', 'numbers', $LOGIN)
+    SETTINGS trust_server_certificate = 1, connect_timeout = 600"
+SECONDS=0
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mssql_silent SETTINGS max_execution_time = 1" > /dev/null 2>&1 || echo "the query failed"
+[ "$SECONDS" -lt 300 ] && echo "it did not wait for the timeout of the connection"
+grep -c '^connection: accepted' "$MSSQL_TEST_DIR/silent/log"
+$CLICKHOUSE_CLIENT -q "DROP TABLE mssql_silent"
+
 echo "--- A named collection"
 COLLECTION="mssql_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 $CLICKHOUSE_CLIENT -q "

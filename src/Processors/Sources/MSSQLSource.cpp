@@ -1,13 +1,16 @@
 #include <Processors/Sources/MSSQLSource.h>
 
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Common/DateLUT.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/TimezoneMixin.h>
+#include <Functions/CastOverloadResolver.h>
+#include <Functions/IFunction.h>
 #include <IO/ReadBuffer.h>
-#include <Interpreters/castColumn.h>
 
 
 namespace DB
@@ -25,6 +28,21 @@ namespace
 /// A block is cut when it has this much data from the server, whatever the number of rows is:
 /// a value of a `max` type can be as large as 2 GiB.
 constexpr size_t MAX_BLOCK_BYTES = 64 * 1024 * 1024;
+
+/// Converts a column like `CAST` does. It is the function itself and not `castColumn`, which takes a column as it is
+/// if its type equals the requested one apart from the name: a `UInt8` column for a `Bool` one, while `CAST` makes
+/// 0 and 1 of the numbers.
+ColumnPtr convertColumn(const ColumnWithTypeAndName & column, const DataTypePtr & type)
+{
+    ColumnsWithTypeAndName arguments
+    {
+        column,
+        {DataTypeString().createColumnConst(column.column->size(), type->getName()), std::make_shared<DataTypeString>(), ""},
+    };
+
+    const auto cast = createInternalCast(column, type, CastType::nonAccurate, {}, nullptr);
+    return cast->execute(arguments, type, column.column->size(), /* dry_run= */ false);
+}
 
 /// The time zone in which the local times of SQL Server are read into a column:
 /// the one of the type of the column if it has one, otherwise the time zone of the session.
@@ -72,8 +90,8 @@ void MSSQLSource::start()
 {
     started = true;
 
-    /// Connecting may take time, so it is done without the mutex.
-    auto entry = pool->get();
+    /// Connecting may take time: the connection is made reachable for `onCancel` first, and it is connected without the mutex.
+    auto entry = pool->getNotConnected();
     {
         std::lock_guard lock(connection_mutex);
         connection.emplace(std::move(entry));
@@ -82,6 +100,7 @@ void MSSQLSource::start()
     }
 
     auto & session = **connection;
+    session.ensureConnected();
     session.sendQuery(query);
 
     if (session.readEvent() != MSSQL::Connection::Event::Metadata)
@@ -106,7 +125,9 @@ void MSSQLSource::start()
         reader.type = MSSQL::getNaturalDataType(remote_column.type, target.name);
         if (reader.is_nullable)
             reader.type = makeNullable(reader.type);
-        reader.needs_conversion = !reader.type->equals(*target.type);
+        /// The names are compared and not the types: `Bool` is `UInt8` with another name, and a `tinyint`
+        /// has to be converted to it like `CAST` does, to 0 or 1.
+        reader.needs_conversion = reader.type->getName() != target.type->getName();
 
         readers.push_back(std::move(reader));
     }
@@ -191,7 +212,7 @@ Chunk MSSQLSource::generate()
         if (readers[i].needs_conversion)
         {
             const auto & target = header.getByPosition(i);
-            column = castColumn(ColumnWithTypeAndName(column, readers[i].type, target.name), target.type);
+            column = convertColumn(ColumnWithTypeAndName(column, readers[i].type, target.name), target.type);
 
             const auto & mask = value_masks[i];
             if (std::ranges::find(mask, 0) != mask.end())
