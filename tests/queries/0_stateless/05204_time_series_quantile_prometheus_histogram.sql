@@ -52,3 +52,12 @@ SELECT timeSeriesQuantilePrometheusHistogram(le, count, 0.5)
 FROM VALUES('le Float64, count UInt128', (1, '18446744073709551616'), (2, '18446744073709551618'), (inf, '18446744073709551618')); -- { serverError BAD_ARGUMENTS }
 SELECT timeSeriesQuantilePrometheusHistogram(le, count, 0.5)
 FROM VALUES('le Float64, count UInt256', (1, '18446744073709551616'), (2, '18446744073709551618'), (inf, '18446744073709551618')); -- { serverError BAD_ARGUMENTS }
+-- Cumulative values at the same bound are summed, and a sum above the maximum of UInt64 is rejected instead of wrapped.
+SELECT timeSeriesQuantilePrometheusHistogram(le, count, 0.5)
+FROM VALUES('le Float64, count UInt64', (1, 18446744073709551615), (1, 18446744073709551615), (inf, 18446744073709551615)); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT timeSeriesQuantilePrometheusHistogramMerge(s) FROM
+(
+    SELECT timeSeriesQuantilePrometheusHistogramState(le, count, 0.5) AS s FROM VALUES('le Float64, count UInt64', (1, 18446744073709551615), (inf, 18446744073709551615))
+    UNION ALL
+    SELECT timeSeriesQuantilePrometheusHistogramState(le, count, 0.5) AS s FROM VALUES('le Float64, count UInt64', (1, 18446744073709551615), (inf, 18446744073709551615))
+); -- { serverError ARGUMENT_OUT_OF_BOUND }
