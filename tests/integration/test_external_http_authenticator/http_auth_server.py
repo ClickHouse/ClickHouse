@@ -97,6 +97,9 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
             else:
                 self.do_AUTHHEAD()
 
+        else:
+            self.send_error(http.HTTPStatus.NOT_FOUND)
+
 
 if __name__ == "__main__":
     httpd = http.server.ThreadingHTTPServer(

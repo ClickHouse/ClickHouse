@@ -471,7 +471,8 @@ HTTPClientSession::BodyInfo HTTPClientSession::onResponseHeadersReceived(const H
 	if (response.getStatus() < 200)
 	{
 		close();
-		throw IllegalStateException("The HTTP response " + std::to_string(response.getStatus()) + " is not final");
+		throw IllegalStateException("The HTTP response " + std::to_string(response.getStatus())
+			+ (response.getStatus() < 100 ? " has an invalid status" : " is not final"));
 	}
 
 	_responseReceived = true;
