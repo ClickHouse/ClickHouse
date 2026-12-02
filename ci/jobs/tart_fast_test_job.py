@@ -17,7 +17,7 @@ from ci.praktika.result import Result
 
 REPO = Path.cwd()
 DIAGNOSTIC_REPORTS = "/Library/Logs/DiagnosticReports"
-# Host-specific variables; everything else (praktika's job context, secrets) is forwarded.
+# Host-specific variables; everything else (praktika's job context) is forwarded.
 NOT_FORWARDED = {"HOME", "USER", "LOGNAME", "SHELL", "PATH", "PWD", "OLDPWD", "TMPDIR", "TART_HOME"}
 
 
