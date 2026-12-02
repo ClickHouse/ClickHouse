@@ -22,6 +22,20 @@ namespace
 {
 
 /// Calls the function for every database with the `MaterializedMySQL` engine which the user is allowed to see.
+/// The text which is shown instead of a message which can have the names of the tables which the user is not allowed to see.
+constexpr auto hidden_text = "(it is shown to the users who are allowed to see all the tables of the database)";
+
+/// The reason why the replication of a table has stopped can have the statement which has stopped it,
+/// and the statement can have the names of other tables.
+String removeStatement(const String & message)
+{
+    static constexpr std::string_view marker = " The statement: ";
+    const size_t position = message.find(marker);
+    if (position == String::npos)
+        return message;
+    return message.substr(0, position + marker.size()) + hidden_text;
+}
+
 template <typename F>
 void forEachDatabase(ContextPtr context, F && function)
 {
@@ -72,7 +86,9 @@ ColumnsDescription StorageSystemMaterializedMySQLDatabases::getColumnsDescriptio
         {"ignored_statements", std::make_shared<DataTypeUInt64>(),
             "The number of the statements from the binary log which could change the replicated tables and were not applied: "
             "the statements which change the rows and are written as statements, and the statements which could not be interpreted."},
-        {"last_error", std::make_shared<DataTypeString>(), "The message of the last error of the replication."},
+        {"last_error", std::make_shared<DataTypeString>(),
+            "The message of the last error of the replication. It can have the names of the tables, "
+            "so it is shown to the users who are allowed to see all the tables of the database."},
         {"last_error_time", std::make_shared<DataTypeDateTime>(), "The time of the last error of the replication."},
     };
 }
@@ -97,6 +113,9 @@ void StorageSystemMaterializedMySQLDatabases::fillData(
         res_columns[index++]->insert(static_cast<UInt64>(info.last_event_time));
         res_columns[index++]->insert(static_cast<UInt64>(info.last_synchronized_time));
 
+        /// The messages of the errors can have the names of the tables.
+        const bool all_tables_are_visible = show_tables_granted || access->isGranted(AccessType::SHOW_TABLES, name);
+
         /// The tables which the user is allowed to see, as in `system.materialized_mysql_tables`.
         Array broken_tables;
         for (const auto & table : info.tables)
@@ -109,7 +128,7 @@ void StorageSystemMaterializedMySQLDatabases::fillData(
         res_columns[index++]->insert(info.transactions);
         res_columns[index++]->insert(info.rows_written);
         res_columns[index++]->insert(info.ignored_statements);
-        res_columns[index++]->insert(info.last_error);
+        res_columns[index++]->insert(all_tables_are_visible || info.last_error.empty() ? info.last_error : String(hidden_text));
         res_columns[index++]->insert(static_cast<UInt64>(info.last_error_time));
     });
 }
@@ -123,7 +142,9 @@ ColumnsDescription StorageSystemMaterializedMySQLTables::getColumnsDescription()
         {"status", std::make_shared<DataTypeString>(),
             "The state of the replication of the table: `replicating`, `snapshot` (the table is to be read from MySQL), "
             "`broken` (the replication of the table has stopped, see `message`) or `skipped` (the table cannot be replicated, see `message`)."},
-        {"message", std::make_shared<DataTypeString>(), "Why the table is broken or skipped, or why it is read from MySQL again."},
+        {"message", std::make_shared<DataTypeString>(),
+            "Why the table is broken or skipped, or why it is read from MySQL again. The statement which has stopped the replication "
+            "of a table is in the message only for the users who are allowed to see all the tables of the database: it can name other tables."},
         {"rows_read", std::make_shared<DataTypeUInt64>(),
             "The number of the rows which the last reading of the whole table from MySQL has read since the start of the server: "
             "it grows while the table is in the `snapshot` state."},
@@ -139,6 +160,8 @@ void StorageSystemMaterializedMySQLTables::fillData(
 
     forEachDatabase(context, [&](const String & name, const MaterializedMySQLDatabaseInfo & info)
     {
+        const bool all_tables_are_visible = show_tables_granted || access->isGranted(AccessType::SHOW_TABLES, name);
+
         for (const auto & table : info.tables)
         {
             if (!show_tables_granted && !access->isGranted(AccessType::SHOW_TABLES, name, table.name))
@@ -148,7 +171,7 @@ void StorageSystemMaterializedMySQLTables::fillData(
             res_columns[index++]->insert(name);
             res_columns[index++]->insert(table.name);
             res_columns[index++]->insert(table.status);
-            res_columns[index++]->insert(table.message);
+            res_columns[index++]->insert(all_tables_are_visible ? table.message : removeStatement(table.message));
             res_columns[index++]->insert(table.rows_read);
             res_columns[index++]->insert(table.rows_written);
         }

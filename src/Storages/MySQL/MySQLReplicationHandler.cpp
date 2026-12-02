@@ -1490,7 +1490,8 @@ void MySQLReplicationHandler::alterNestedTable(
     }
 }
 
-void MySQLReplicationHandler::waitUntilSynchronized(UInt64 timeout_ms)
+void MySQLReplicationHandler::waitUntilSynchronized(
+    UInt64 timeout_ms, const std::function<bool(const String &)> & is_table_visible, bool all_tables_are_visible)
 {
     /// What is committed in MySQL by now.
     Position target;
@@ -1530,20 +1531,29 @@ void MySQLReplicationHandler::waitUntilSynchronized(UInt64 timeout_ms)
             "The database {} has not caught up with MySQL in {} ms: the status of the replication is {}, the position is {}, "
             "the position of MySQL is {}{}",
             getDatabaseName(), timeout_ms, info.status, synchronized_position.toString(use_gtid), target.toString(use_gtid),
-            info.last_error.empty() ? "" : ", the last error: " + info.last_error);
+            info.last_error.empty() || !all_tables_are_visible ? "" : ", the last error: " + info.last_error);
 
     /// The binary log is read up to the position, but the tables whose replication has stopped do not have the changes.
     Names broken;
+    bool has_hidden_tables = false;
     for (const auto & table : info.tables)
-        if (table.status == TableState::statusToString(TableState::Status::Broken))
+    {
+        if (table.status != TableState::statusToString(TableState::Status::Broken))
+            continue;
+        if (is_table_visible(table.name))
             broken.push_back(backQuote(table.name));
+        else
+            has_hidden_tables = true;
+    }
 
-    if (!broken.empty())
+    if (!broken.empty() || has_hidden_tables)
         throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
-            "The database {} has read the binary log of MySQL up to its current position, but the replication of {} of its tables "
-            "has stopped, and they do not have what MySQL has: {}. The reasons are in the `system.materialized_mysql_tables` table. "
+            "The database {} has read the binary log of MySQL up to its current position, but the replication of some of its tables "
+            "has stopped, and they do not have what MySQL has{}{}{}. The reasons are in the `system.materialized_mysql_tables` table. "
             "`SYSTEM RESTART REPLICA {}.table` reads a table from MySQL again, `DETACH TABLE {}.table PERMANENTLY` excludes it",
-            getDatabaseName(), broken.size(), fmt::join(broken, ", "), backQuote(getDatabaseName()), backQuote(getDatabaseName()));
+            getDatabaseName(), broken.empty() ? "" : ": ", fmt::join(broken, ", "),
+            has_hidden_tables ? (broken.empty() ? " (the tables which you are not allowed to see)" : ", and the tables which you are not allowed to see") : "",
+            backQuote(getDatabaseName()), backQuote(getDatabaseName()));
 }
 
 void MySQLReplicationHandler::applySettings(const MaterializedMySQLSettings & new_settings)

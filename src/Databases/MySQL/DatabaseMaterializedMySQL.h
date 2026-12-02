@@ -47,6 +47,10 @@ public:
     void stopLoading() override;
 
     StoragePtr tryGetTable(const String & name, ContextPtr local_context) const override;
+    /// The tables into which the tables of MySQL are being read are tables only for the engine itself
+    /// (and for a query which drops the database): they are not listed for the other queries.
+    DatabaseTablesIteratorPtr getTablesIterator(
+        ContextPtr local_context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
     /// The iterator of the tables gives the `ReplacingMergeTree` tables: this is what the system tables, the metrics
     /// and the backups need. The ones which read the data through the iterator call this method.
     StoragePtr getTableForRead(const String & table_name, const StoragePtr & table, ContextPtr local_context) const override;
@@ -74,7 +78,7 @@ public:
     void drop(ContextPtr local_context) override;
 
     /// `SYSTEM SYNC DATABASE REPLICA`: waits until everything which is committed in MySQL by now is in the tables.
-    void waitUntilSynchronized(UInt64 timeout_ms);
+    void waitUntilSynchronized(UInt64 timeout_ms, ContextPtr query_context);
     /// `SYSTEM RESTART REPLICA`: reads a table from MySQL again.
     void restartTable(const String & table_name);
 

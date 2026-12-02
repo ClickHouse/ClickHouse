@@ -10,6 +10,8 @@
 #include <Common/parseRemoteDescription.h>
 #include <Core/Settings.h>
 #include <Databases/DatabaseFactory.h>
+#include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -122,6 +124,19 @@ StoragePtr DatabaseMaterializedMySQL::tryGetTable(const String & name, ContextPt
 {
     auto table = DatabaseAtomic::tryGetTable(name, local_context);
     return getTableForRead(name, table, local_context);
+}
+
+DatabaseTablesIteratorPtr DatabaseMaterializedMySQL::getTablesIterator(
+    ContextPtr local_context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const
+{
+    if (local_context->isInternalQuery())
+        return DatabaseAtomic::getTablesIterator(local_context, filter_by_table_name, skip_not_loaded);
+
+    auto filter = [filter_by_table_name](const String & name)
+    {
+        return !name.starts_with(temporary_table_prefix) && (!filter_by_table_name || filter_by_table_name(name));
+    };
+    return DatabaseAtomic::getTablesIterator(local_context, filter, skip_not_loaded);
 }
 
 StoragePtr DatabaseMaterializedMySQL::getTableForRead(const String & table_name, const StoragePtr & table, ContextPtr local_context) const
@@ -382,12 +397,21 @@ void DatabaseMaterializedMySQL::drop(ContextPtr local_context)
     DatabaseAtomic::drop(local_context);
 }
 
-void DatabaseMaterializedMySQL::waitUntilSynchronized(UInt64 timeout_ms)
+void DatabaseMaterializedMySQL::waitUntilSynchronized(UInt64 timeout_ms, ContextPtr query_context)
 {
     auto current_handler = getHandler();
     if (!current_handler)
         throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "The replication of the database {} is not started", getDatabaseName());
-    current_handler->waitUntilSynchronized(timeout_ms);
+    /// The names of the tables which the user is not allowed to see are not told to it.
+    const auto access = query_context->getAccess();
+    const String database_name = getDatabaseName();
+    const bool all_tables_are_visible = access->isGranted(AccessType::SHOW_TABLES, database_name);
+    auto is_table_visible = [&](const String & table)
+    {
+        return all_tables_are_visible || access->isGranted(AccessType::SHOW_TABLES, database_name, table);
+    };
+
+    current_handler->waitUntilSynchronized(timeout_ms, is_table_visible, all_tables_are_visible);
 }
 
 void DatabaseMaterializedMySQL::restartTable(const String & table_name)

@@ -2824,7 +2824,7 @@ void InterpreterSystemQuery::syncReplicatedDatabase(ASTSystemQuery & query)
     {
         /// Waits until what is committed in MySQL by now is in the tables.
         getContext()->onQueryExecutionStarted();
-        materialized_mysql->waitUntilSynchronized(getContext()->getSettingsRef()[Setting::receive_timeout].totalMilliseconds());
+        materialized_mysql->waitUntilSynchronized(getContext()->getSettingsRef()[Setting::receive_timeout].totalMilliseconds(), getContext());
     }
 #endif
     else
