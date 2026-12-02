@@ -926,6 +926,13 @@ bool PrometheusQueryParsingUtil::tryParseSelectorRange(
         return false;
     }
 
+    if (res_range.value <= 0)
+    {
+        setErrorMessage(error_message, "duration must be greater than 0");
+        setErrorPos(error_pos, start_pos);
+        return false;
+    }
+
     return true;
 }
 
@@ -999,6 +1006,13 @@ bool PrometheusQueryParsingUtil::tryParseSubqueryRange(
         return false;
     }
 
+    if (res_range.value <= 0)
+    {
+        setErrorMessage(error_message, "duration must be greater than 0");
+        setErrorPos(error_pos, range_start_pos);
+        return false;
+    }
+
     res_step.reset();
 
     if (step_start_pos != step_end_pos)
@@ -1008,6 +1022,13 @@ bool PrometheusQueryParsingUtil::tryParseSubqueryRange(
         {
             if (error_pos)
                 *error_pos += step_start_pos;
+            return false;
+        }
+
+        if (res_step->value <= 0)
+        {
+            setErrorMessage(error_message, "duration must be greater than 0");
+            setErrorPos(error_pos, step_start_pos);
             return false;
         }
     }
