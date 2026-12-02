@@ -1,0 +1,40 @@
+Float32
+0.3
+0.4
+0.5
+BFloat16
+0.29882812
+0.3984375
+0.49804688
+0.5
+Nullable(Float32)
+0.3
+0.4
+0.5
+DESC
+0.7
+0.5
+0.3
+a later key without FROM
+0.3	1
+0.3	2
+0.3	3
+a later key with FROM
+1	0.3
+2	0.3
+sorting prefix
+1	0.3
+1	0.4
+1	0.5
+2	0.3
+an integer FROM
+16777216
+16777218
+16777220
+Float64
+0.3
+0.4
+0.5
+the fill steps from the rounded FROM
+1
+a FROM out of the range of the column type
