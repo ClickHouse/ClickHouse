@@ -16,7 +16,8 @@ namespace ErrorCodes
     extern const int ILLEGAL_STATISTICS;
 }
 
-/// Use uniqCombined64 with K=12: Small(16 exact) → HashSet(up to 256) → HLL(~3 KB).
+/// Use uniqCombined64 with K=12: Small(16 exact) → HashSet(up to 2^(K - 5) = 128 64-bit hashes, exact) → HLL(~3 KB).
+/// So the count is exact up to 128 distinct values and approximate from 129.
 /// The 64-bit hash avoids collisions for high-cardinality columns (32-bit hashes degrade above ~65K distinct values).
 static constexpr UInt64 UNIQ_COMBINED_PRECISION = 12;
 

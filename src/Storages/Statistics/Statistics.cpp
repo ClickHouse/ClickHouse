@@ -533,7 +533,7 @@ UInt64 ColumnStatistics::estimateCardinality() const
     {
         return uniq_stats->estimateCardinality();
     }
-    /// if we don't have uniq statistics, we use a mock one, assuming there are 90% different unique values.
+    /// Without `uniq` statistics, guess that a share of `default_cardinality_ratio` (10%) of the rows are distinct.
     return UInt64(static_cast<Float64>(rows) * ConditionSelectivityEstimator::default_cardinality_ratio);
 }
 

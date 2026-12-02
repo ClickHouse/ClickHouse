@@ -83,7 +83,7 @@ struct ColumnStatsProvenance
 
 /// What a consumer requires of `ColumnStats::num_distinct_values`. Both guarantees refer to the rows the distinct count
 /// was measured on, not to its numerical error: a sketch can underestimate the distinct count of the rows it covers
-/// (e.g. `uniq_v2` above 256 distinct values), and NULLs are not counted.
+/// (e.g. `uniq_v2` above 128 distinct values), and NULLs are not counted.
 enum class DistinctCountGuarantee : UInt8
 {
     /// Measured on exactly the rows the relation produces.
