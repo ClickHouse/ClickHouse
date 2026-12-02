@@ -195,7 +195,12 @@ fast_test_digest_config = Job.CacheDigestConfig(
 # must schedule the job (the shared digest above does not cover it).
 darwin_fast_test_digest_config = Job.CacheDigestConfig(
     include_paths=fast_test_digest_config.include_paths
-    + ["./ci/jobs/scripts/fast_test_darwin.sh"],
+    + [
+        "./ci/jobs/scripts/fast_test_darwin.sh",
+        "./ci/jobs/tart_fast_test_job.py",
+        "./ci/jobs/scripts/darwin_tart.py",
+        "./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py",
+    ],
 )
 
 # The limited clang-tidy check is configured exactly like the full tidy build, so
@@ -443,6 +448,7 @@ class JobConfigs:
             'for i in $(seq 2 16); do sudo ifconfig lo0 -alias 127.0.0.$i 2>/dev/null || true; done',
             "python3 ./ci/jobs/scripts/job_hooks/clickhouse_test_cleanup_hook.py",
             "sudo rm -rf ./ci/tmp/run* /System/Volumes/Data/System/Library/Caches/com.apple.coresymbolicationd/data /System/Volumes/Data/private/var/db/diagnostics/*",
+            "python3 ./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py",
         ],
     ).parametrize(
         Job.ParamSet(
@@ -450,7 +456,18 @@ class JobConfigs:
             runs_on=RunnerLabels.MACOS_ARM_SMALL,
             requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
         ),
+        # The same fast test in a throwaway Tart VM; the first run on a host builds the image.
+        Job.ParamSet(
+            parameter=f"{BuildTypes.ARM_DARWIN}, tart",
+            runs_on=RunnerLabels.MACOS_ARM_SMALL,
+            requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
+            command="python3 ./ci/jobs/tart_fast_test_job.py",
+            timeout=3600,
+        ),
     )
+    # The Tart job touches no host diagnostics, loopback aliases or test processes.
+    darwin_fast_test_jobs[1].pre_hooks = []
+    darwin_fast_test_jobs[1].post_hooks = ["python3 ./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py"]
     # The clang-tidy build does not link anything, so its object files are split
     # across independent shards, see `write_tidy_shard_targets` in `build_clickhouse.py`.
     tidy_build_arm_jobs = common_build_job_config.parametrize(
