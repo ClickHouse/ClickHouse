@@ -6,6 +6,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Core/Settings.h>
+#include <Core/callOnTypeIndex.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
@@ -14,10 +15,16 @@
 #include <Interpreters/castColumn.h>
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
 {
+namespace ErrorCodes
+{
+    extern const int TOO_LARGE_ARRAY_SIZE;
+}
+
 namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
@@ -165,7 +172,8 @@ private:
             || executeNumber<Decimal256>(columns, out_data, input_rows_count)
             || executeNumber<DateTime64>(columns, out_data, input_rows_count) || executeString(columns, out_data, input_rows_count)
             || executeNullable(columns, out_data, input_rows_count) || executeTuple(columns, out_data, input_rows_count)
-            || executeFixedString(columns, out_data, input_rows_count) || executeGeneric(columns, out_data, input_rows_count);
+            || executeFixedString(columns, out_data, input_rows_count) || executeArray(columns, out_data, input_rows_count)
+            || executeGeneric(columns, out_data, input_rows_count);
     }
 
     template <typename T>
@@ -270,6 +278,68 @@ private:
             }
         }
         return true;
+    }
+
+    template <typename T>
+    bool executeArrayNumber(const ColumnRawPtrs & columns, ColumnArray & out_array, size_t input_rows_count) const
+    {
+        using Container = ColumnVectorOrDecimal<T>::Container;
+        size_t result_size = 0;
+        if (common::mulOverflow(columns.size(), input_rows_count, result_size))
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested arrays to construct an array");
+        VectorWithMemoryTracking<const Container *> values(columns.size(), nullptr);
+        VectorWithMemoryTracking<const IColumn::Offsets *> offsets(columns.size(), nullptr);
+        size_t total_values = 0;
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            const auto * array = checkAndGetColumn<ColumnArray>(columns[i]);
+            if (!array)
+                return false;
+            const auto * data = checkAndGetColumn<ColumnVectorOrDecimal<T>>(&array->getData());
+            if (!data)
+                return false;
+
+            values[i] = &data->getData();
+            offsets[i] = &array->getOffsets();
+            if (input_rows_count && common::addOverflow(total_values, static_cast<size_t>((*offsets[i])[input_rows_count - 1]), total_values))
+                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested elements to construct an array");
+        }
+
+        auto & result = assert_cast<ColumnVectorOrDecimal<T> &>(out_array.getData()).getData();
+        auto & result_offsets = out_array.getOffsets();
+        result.resize_exact(total_values);
+        result_offsets.resize_exact(result_size);
+        size_t position = 0;
+        for (size_t row = 0; row < input_rows_count; ++row)
+        {
+            for (size_t column = 0; column < columns.size(); ++column)
+            {
+                const size_t start = (*offsets[column])[static_cast<ssize_t>(row) - 1];
+                const size_t length = (*offsets[column])[row] - start;
+                if (length == 1)
+                    result[position] = (*values[column])[start];
+                else if (length)
+                    memcpy(result.data() + position, values[column]->data() + start, length * sizeof(T));
+                position += length;
+                result_offsets[row * columns.size() + column] = position;
+            }
+        }
+        chassert(position == total_values);
+        return true;
+    }
+
+    bool executeArray(const ColumnRawPtrs & columns, IColumn & out_data, size_t input_rows_count) const
+    {
+        auto * out_array = typeid_cast<ColumnArray *>(&out_data);
+        if (!out_array)
+            return false;
+
+        auto execute_number = [&]<typename Types>(Types)
+        {
+            using T = typename Types::RightType;
+            return executeArrayNumber<T>(columns, *out_array, input_rows_count);
+        };
+        return callOnBasicType<void, true, true, true, true>(out_array->getData().getDataType(), execute_number);
     }
 
     bool executeNullable(const ColumnRawPtrs & columns, IColumn & out_data, size_t input_rows_count) const

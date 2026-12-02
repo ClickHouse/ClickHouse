@@ -1,0 +1,6 @@
+<test>
+    <query>SELECT count() FROM numbers(5000000) WHERE NOT ignore([[number], [number + 1]])</query>
+    <query>SELECT count() FROM numbers(3000000) WHERE NOT ignore([[toUInt256(number)], [toUInt256(number + 1)]])</query>
+    <query>SELECT count() FROM numbers(3000000) WHERE NOT ignore([[toDecimal256(number, 4)], [toDecimal256(number + 1, 4)]])</query>
+    <query>SELECT count() FROM numbers(3000000) WHERE NOT ignore([range(number % 5), range((number + 2) % 5)])</query>
+</test>
