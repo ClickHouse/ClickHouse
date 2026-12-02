@@ -151,6 +151,8 @@ public:
     /// Returns "<remote>" for a table created over remote()/cluster(), which has no cluster name.
     std::string getClusterName() const { return cluster_name.empty() ? "<remote>" : cluster_name; }
     ClusterPtr getCluster() const;
+    /// Returns nullptr instead of throwing if the cluster is not known, e.g. before cluster discovery has started.
+    ClusterPtr tryGetCluster() const;
     const DistributedSettings & getDistributedSettingsRef() const { return *distributed_settings; }
 
     /// Used by InterpreterSystemQuery

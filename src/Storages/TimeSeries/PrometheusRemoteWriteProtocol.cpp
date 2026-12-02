@@ -5,18 +5,15 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
-#include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypesDecimal.h>
 #include <IO/Progress.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
 #include <Interpreters/Context.h>
@@ -29,17 +26,25 @@
 #include <Storages/IStorage.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
+#include <Storages/TimeSeries/timeSeriesTimestampToMilliseconds.h>
+#include <Storages/TimeSeries/makePrometheusHistogramsBlock.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
 
+#include <algorithm>
 #include <chrono>
+#include <span>
+#include <vector>
 
 
 namespace ProfileEvents
 {
     extern const Event PrometheusRemoteWriteDroppedExemplars;
+    extern const Event PrometheusRemoteWriteDroppedHistograms;
+    extern const Event PrometheusRemoteWriteHistograms;
 }
 
 namespace DB
@@ -90,16 +95,8 @@ std::string_view metricTypeToString(prometheus::MetricMetadata::MetricType metri
     return "";
 }
 
-void insertTimestamp(Int64 timestamp_ms, UInt32 scale, IColumn & column)
-{
-    if (typeid_cast<ColumnDecimal<DateTime64> *>(&column))
-        column.insert(DecimalUtils::convertTo<DateTime64>(scale, DateTime64{timestamp_ms}, 3));
-    else
-        column.insert(DecimalUtils::convertTo<UInt32>(DateTime64{timestamp_ms}, 3));
-}
-
 Block makeTimeSeriesBlock(
-    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
+    std::span<const prometheus::TimeSeries * const> time_series,
     size_t num_metadata_rows,
     const StorageInMemoryMetadata & metadata,
     const String & samples_column_name)
@@ -127,13 +124,12 @@ Block makeTimeSeriesBlock(
     auto values = value_type->createColumn();
     auto time_series_offsets = ColumnArray::ColumnOffsets::create();
     time_series_offsets->reserve(num_rows);
-    const UInt32 timestamp_scale = tryGetDecimalScale(*timestamp_type).value_or(0);
 
-    for (const auto & element : time_series)
+    for (const auto * element : time_series)
     {
         std::string_view metric_name;
         bool has_metric_name = false;
-        for (const auto & label : element.labels())
+        for (const auto & label : element->labels())
         {
             if (!has_metric_name && label.name() == TimeSeriesTagNames::MetricName && !label.value().empty())
             {
@@ -154,9 +150,9 @@ Block makeTimeSeriesBlock(
         metric_name_column->insertData(metric_name.data(), metric_name.size());
         tags_offsets->insert(tags_names->size());
 
-        for (const auto & sample : element.samples())
+        for (const auto & sample : element->samples())
         {
-            insertTimestamp(sample.timestamp(), timestamp_scale, *timestamps);
+            insertMillisecondsAsTimeSeriesTimestamp(sample.timestamp(), *timestamps);
             values->insert(sample.value());
         }
         time_series_offsets->insert(timestamps->size());
@@ -297,7 +293,7 @@ void appendBlock(Block & block, Block block_to_append)
 }
 
 Block makeBlock(
-    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
+    std::span<const prometheus::TimeSeries * const> time_series,
     const google::protobuf::RepeatedPtrField<prometheus::MetricMetadata> & metrics_metadata,
     const StorageInMemoryMetadata & metadata,
     const String & samples_column_name)
@@ -318,12 +314,30 @@ Block makeBlock(
     return block;
 }
 
-/// The columns makeBlock() names. Derived from the request alone, so the grant it implies can be
-/// checked before anything that would describe the target table.
+/// The time series of a request to write, one row each: those with a sample the table stores. A series without one would
+/// get a row of the "tags" table only - a phantom series discoverable through `timeSeriesTags` and the labels API with
+/// nothing to read. That is a series with histograms only when the table stores no histograms (a version before
+/// `TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS`, see `dropPrometheusHistograms`), or a series sent without any sample.
+std::vector<const prometheus::TimeSeries *> selectTimeSeriesToWrite(
+    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series, bool store_histograms)
+{
+    std::vector<const prometheus::TimeSeries *> selected;
+    selected.reserve(time_series.size());
+    for (const auto & element : time_series)
+    {
+        if (element.samples_size() || (store_histograms && element.histograms_size()))
+            selected.push_back(&element);
+    }
+    return selected;
+}
+
+/// The columns makeBlock() and makePrometheusHistogramsBlock() name. Known without refusing anything, so the grant
+/// they imply can be checked before anything that would describe the target table.
 Names columnsToWrite(
-    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
+    std::span<const prometheus::TimeSeries * const> time_series,
     const google::protobuf::RepeatedPtrField<prometheus::MetricMetadata> & metrics_metadata,
-    const String & samples_column_name)
+    const String & samples_column_name,
+    bool store_histograms)
 {
     Names names;
     if (!time_series.empty())
@@ -335,6 +349,8 @@ Names columnsToWrite(
              TimeSeriesColumnNames::Type,
              TimeSeriesColumnNames::Unit,
              TimeSeriesColumnNames::Help});
+    if (store_histograms && std::ranges::any_of(time_series, [](const auto * element) { return element->histograms_size() > 0; }))
+        names.emplace_back(TimeSeriesColumnNames::Histograms);
     return names;
 }
 
@@ -364,6 +380,25 @@ void forceDeliveryToShards(
     /// Named as the wrapper declares it, which is the name the sink sends and the probe holds every shard to.
     const auto & samples_type = metadata.columns.get(samples_column).type;
     context->setSetting("insert_expected_column_types", Field{Map{Tuple{String(samples_column), samples_type->getName()}}});
+}
+
+/// A Distributed table passes no native histograms to its shards, so they are dropped as for a table storing none.
+void dropPrometheusHistogramsOverDistributed(
+    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series, const StorageID & storage_id, const LoggerPtr & log)
+{
+    size_t num_histograms = 0;
+    for (const auto & element : time_series)
+        num_histograms += element.histograms_size();
+    if (!num_histograms)
+        return;
+    ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, num_histograms);
+    ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedHistograms, num_histograms);
+    LOG_WARNING(
+        LogFrequencyLimiter(log, 60),
+        "{}: Dropped {} native histogram samples: remote write stores them only in a TimeSeries table written directly, "
+        "a Distributed table passes none to its shards",
+        storage_id.getNameForLogs(),
+        num_histograms);
 }
 
 /// Calls `on_accepted` once the block is stored; for an async insert that is when its flush succeeds.
@@ -477,7 +512,37 @@ void PrometheusRemoteWriteProtocol::write(
     /// A Distributed wrapper has no version of its own, so the column it declares names it.
     const auto * samples_column_name
         = TimeSeriesColumnNames::getOuterSamples(outerSamplesVersion(*time_series_storage, *metadata));
-    const auto columns_to_write = columnsToWrite(time_series, metrics_metadata, samples_column_name);
+    /// Only a TimeSeries table written directly stores native histograms.
+    const auto * local_time_series_storage = typeid_cast<const StorageTimeSeries *>(time_series_storage.get());
+    const bool store_histograms = local_time_series_storage && local_time_series_storage->getStorageSettings()->hasHistogramsInSamples();
+    const auto selected_time_series = selectTimeSeriesToWrite(time_series, store_histograms);
+    const auto columns_to_write = columnsToWrite(selected_time_series, metrics_metadata, samples_column_name, store_histograms);
+
+    /// Exemplars are dropped from every series of the request: Prometheus sends each one in a series of its own without samples,
+    /// which is not among the selected ones.
+    size_t num_exemplars = 0;
+    for (const auto & element : time_series)
+        num_exemplars += element.exemplars_size();
+
+    auto drop_histograms = [&]
+    {
+        if (store_histograms)
+            return;
+        if (local_time_series_storage)
+            dropPrometheusHistograms(time_series, *local_time_series_storage);
+        else
+            dropPrometheusHistogramsOverDistributed(time_series, storage_id, log);
+    };
+
+    /// Nothing is selected to write, so no INSERT runs: no grant to ask for, no target to classify, no shard to ask about.
+    if (columns_to_write.empty())
+    {
+        drop_histograms();
+        if (num_exemplars)
+            ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedExemplars, num_exemplars);
+        return;
+    }
+
     /// The grant the INSERT below makes, asked for before anything that classifies the target: a caller
     /// without it is told it lacks the grant, and never which engine, version or columns the table has.
     getContext()->checkAccess(AccessType::INSERT, storage_id, columns_to_write);
@@ -486,25 +551,24 @@ void PrometheusRemoteWriteProtocol::write(
     /// A shard-local table's version is checked by its own write on the shard.
     if (!distributed_target)
         checkTimeSeriesVersionIsWritable(*storagePtrToTimeSeries(time_series_storage));
+    drop_histograms();
 
     /// Refused before the shards are asked anything. A TimeSeries table's outer columns are generated rather
     /// than declared, so this holds only a Distributed wrapper to anything.
     checkTableDeclaresOuterColumnTypes(*metadata, storage_id, columns_to_write);
 
-    auto block = makeBlock(time_series, metrics_metadata, *metadata, samples_column_name);
+    auto block = makeBlock(selected_time_series, metrics_metadata, *metadata, samples_column_name);
+    if (store_histograms)
+        appendBlock(block, makePrometheusHistogramsBlock(selected_time_series, metrics_metadata.size(), *metadata));
     chassert(block.getNames() == columns_to_write);
 
     /// The sink would accept shard targets no prometheus read surface can answer from, and a caller's
     /// own shard choice; checked here, not on construction, with no request body read in between.
     if (distributed_target)
     {
-        forceDeliveryToShards(*metadata, samples_column_name, !time_series.empty(), getContext());
+        forceDeliveryToShards(*metadata, samples_column_name, !selected_time_series.empty(), getContext());
         checkPrometheusQueryDistributedWrite(*time_series_storage, *distributed_target, getContext(), block);
     }
-
-    size_t num_exemplars = 0;
-    for (const auto & element : time_series)
-        num_exemplars += element.exemplars_size();
 
     FailPointInjection::pauseFailPoint(FailPoints::prometheus_remote_write_before_insert);
     try
