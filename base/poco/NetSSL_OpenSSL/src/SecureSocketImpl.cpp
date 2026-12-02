@@ -26,6 +26,7 @@
 #include "Poco/NumberParser.h"
 #include "Poco/Format.h"
 #include <cerrno>
+#include <memory>
 #include <openssl/x509v3.h>
 #include <openssl/err.h>
 
@@ -658,29 +659,25 @@ long SecureSocketImpl::verifyPeerCertificateImpl(const std::string& hostName)
 	// SSL_get1_peer_certificate returns a certificate whose reference count has
 	// been incremented; the caller owns that reference and must X509_free it,
 	// otherwise the peer certificate leaks on every verified handshake.
-	X509* pCert = SSL_get1_peer_certificate(_pSSL);
-	if (pCert)
+	std::unique_ptr<X509, decltype(&X509_free)> pCert(SSL_get1_peer_certificate(_pSSL), &X509_free);
+	if (!pCert)
+		return X509_V_OK;
+
+	long result = X509_V_ERR_APPLICATION_VERIFICATION;
+	if (Utility::certificateMatchesHost(pCert.get(), hostName, 0))
 	{
-        long result = X509_V_ERR_APPLICATION_VERIFICATION;
-        if (X509_check_host(pCert, hostName.c_str(), hostName.length(), 0, nullptr) == 1)
-        {
-            result = X509_V_OK;
-        }
-        else
-        {
-            IPAddress ip;
-            if (IPAddress::tryParse(hostName, ip))
-            {
-                result = X509_check_ip_asc(pCert, hostName.c_str(), 0) == 1 ? X509_V_OK : X509_V_ERR_APPLICATION_VERIFICATION;
-            }
-        }
-        X509_free(pCert);
-        /// `isLocalHost` resolves a host name, so the loopback exemption is checked only when the certificate does not name the host.
-        if (result != X509_V_OK && mode != Context::VERIFY_STRICT && isLocalHost(hostName))
-            result = X509_V_OK;
-        return result;
+		result = X509_V_OK;
 	}
-	else return X509_V_OK;
+	else
+	{
+		IPAddress ip;
+		if (IPAddress::tryParse(hostName, ip))
+			result = Utility::certificateMatchesIPAddress(pCert.get(), hostName) ? X509_V_OK : X509_V_ERR_APPLICATION_VERIFICATION;
+	}
+	/// `isLocalHost` resolves a host name, so the loopback exemption is checked only when the certificate does not name the host.
+	if (result != X509_V_OK && mode != Context::VERIFY_STRICT && isLocalHost(hostName))
+		result = X509_V_OK;
+	return result;
 }
 
 /// This is static method, that's why no lock
