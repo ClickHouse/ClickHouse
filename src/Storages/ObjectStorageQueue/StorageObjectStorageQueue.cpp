@@ -2520,20 +2520,66 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & c
             for (size_t i = num_locked; i < queues.size(); ++i)
                 can_acquire = can_acquire && isFree(queues[i].metadata.get());
         }
-        else if (!reader.holds_unit)
+        if (can_acquire && !reader.holds_unit)
         {
-            /// The batch is already taken: claim this reader's own share while it is unattributed and this reader
-            /// is the first registered one for the queue, so two readers never believe they hold the same unit.
-            const auto & queue = queues.at(reader.queue_index.value());
-            if (queue.unit_live)
-                can_acquire = (queue.unit_reader == &reader)
-                    || (queue.unit_reader == nullptr
-                        && !queue.readers.empty() && queue.readers.front() == &reader);
+            /// Claim this reader's share of its own queue's unit, which may already be part of the taken batch:
+            /// a live unit only while it belongs to this reader (or is unattributed with this reader first), and
+            /// a released unit's count only while the queue is free, since it may now belong to another query.
+            const auto & own = queues.at(reader.queue_index.value());
+            if (own.unit_live)
+                can_acquire = (own.unit_reader == &reader)
+                    || (own.unit_reader == nullptr
+                        && !own.readers.empty() && own.readers.front() == &reader);
             else
-                can_acquire = isFree(queue.metadata.get());
+                can_acquire = isFree(own.metadata.get());
         }
         if (can_acquire)
-            break;
+        {
+            if (num_locked < queues.size())
+            {
+                /// Count one by one, so that a failure releases exactly the counts taken here.
+                size_t taken = 0;
+                try
+                {
+                    for (size_t i = num_locked; i < queues.size(); ++i)
+                    {
+                        ++locked_queues[queues[i].metadata.get()];
+                        ++taken;
+                    }
+                }
+                catch (...)
+                {
+                    for (size_t k = 0; k < taken; ++k)
+                        decrementLocked(queues[num_locked + k].metadata.get());
+                    cv.notify_all();
+                    throw;
+                }
+                for (size_t i = num_locked; i < queues.size(); ++i)
+                {
+                    queues[i].unit_live = true;
+                    /// Attribute the unit to the reader of this queue if one is already registered; a reader
+                    /// registered later claims it in its own `lock` call.
+                    queues[i].unit_reader = queues[i].readers.empty() ? nullptr : queues[i].readers.front();
+                }
+                num_locked = queues.size();
+            }
+            auto & queue = queues.at(reader.queue_index.value());
+            if (!queue.unit_live)
+            {
+                /// The unit is gone (released by its holder, or never taken): take a new one. `locked_queues` erases
+                /// counts at zero, so the successful check in the loop above means the queue is free.
+                ++locked_queues[queue.metadata.get()];
+                queue.unit_live = true;
+            }
+            if (queue.unit_reader == nullptr)
+                queue.unit_reader = &reader;
+            if (queue.unit_reader == &reader)
+            {
+                reader.holds_unit = true;
+                return true;
+            }
+            /// The unit belongs to another reader of this query: wait for it at the top of the loop.
+        }
         for (const auto & queue : queues)
             if (queue.storage->shutdown_called)
                 throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table {} is shutting down", queue.storage->getStorageID());
@@ -2546,54 +2592,6 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & c
         /// took its unit (and never waits again) or will take none at all.
         cv.wait_for(guard, std::chrono::milliseconds(100));
     }
-    if (num_locked < queues.size())
-    {
-        /// Count one by one, so that a failure releases exactly the counts taken here.
-        size_t taken = 0;
-        try
-        {
-            for (size_t i = num_locked; i < queues.size(); ++i)
-            {
-                ++locked_queues[queues[i].metadata.get()];
-                ++taken;
-            }
-        }
-        catch (...)
-        {
-            for (size_t k = 0; k < taken; ++k)
-                decrementLocked(queues[num_locked + k].metadata.get());
-            cv.notify_all();
-            throw;
-        }
-        for (size_t i = num_locked; i < queues.size(); ++i)
-        {
-            queues[i].unit_live = true;
-            /// Attribute the unit to the reader of this queue if one is already registered; a reader registered
-            /// later claims it in its own `lock` call.
-            queues[i].unit_reader = queues[i].readers.empty() ? nullptr : queues[i].readers.front();
-        }
-        if (reader.queue_index.has_value())
-        {
-            queues.at(reader.queue_index.value()).unit_reader = &reader;
-            reader.holds_unit = true;
-        }
-        num_locked = queues.size();
-    }
-    else if (!reader.holds_unit)
-    {
-        auto & queue = queues.at(reader.queue_index.value());
-        if (!queue.unit_live)
-        {
-            /// The unit is gone (released by its holder, or never taken): take a new one. `locked_queues` erases
-            /// counts at zero, so the successful check in the loop above means the queue is free.
-            ++locked_queues[queue.metadata.get()];
-            queue.unit_live = true;
-        }
-        if (queue.unit_reader == nullptr)
-            queue.unit_reader = &reader;
-        reader.holds_unit = true;
-    }
-    return true;
 }
 
 ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectStorageQueueTableMetadata * table_metadata_) const
