@@ -26,6 +26,8 @@
 #include <Functions/LowCardinalityOfKnownValues.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
+#include <Functions/FunctionsComparison.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/typeid_cast.h>
@@ -88,6 +90,10 @@ namespace
         ColumnPtr to_column;
         ColumnPtr default_column;
 
+        /// The type that a `String` first argument is parsed to, when `array_from` holds `FixedString(N, 'representation')`: the values
+        /// are matched by their bytes, as the other comparisons do, and not by the canonical text of the bytes.
+        DataTypePtr parsed_x_type;
+
         bool is_empty = false;
     };
 
@@ -112,6 +118,15 @@ namespace
         bool useDefaultImplementationForConstants() const override { return false; }
         bool useDefaultImplementationForNulls() const override { return false; }
         bool useDefaultImplementationForNothing() const override { return false; }
+
+        /// A `String` that is parsed as the text of a `FixedString(N, 'representation')` must not be the empty default of a `LowCardinality` dictionary.
+        bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+        {
+            if (arguments.size() < 2)
+                return true;
+            const auto * array_type = typeid_cast<const DataTypeArray *>(arguments[1].type.get());
+            return !array_type || !isStringFacingTextRepresentation(arguments[0].type, array_type->getNestedType());
+        }
         ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
 
         /// Documentation-only — looks up `value` in `array_from` and returns
@@ -178,6 +193,14 @@ namespace
 
             if (isColumnConst(*in))
                 return executeConst(arguments, result_type, input_rows_count);
+
+            /// The rows are looked up by the bytes of the parsed text, while the original values stay the ones that are returned.
+            ColumnPtr parsed_x;
+            if (cache->parsed_x_type)
+            {
+                parsed_x = castColumn(arguments[0], cache->parsed_x_type);
+                in = parsed_x.get();
+            }
 
             ColumnPtr default_non_const;
             if (!cache->default_column && arguments.size() == 4)
@@ -341,6 +364,7 @@ namespace
             index_cache->table_string_to_idx = cache->table_string_to_idx;
             index_cache->table_anything_to_idx = cache->table_anything_to_idx;
             index_cache->from_column = cache->from_column;
+            index_cache->parsed_x_type = cache->parsed_x_type;
             index_cache->to_column = indexes->cut(0, num_mapped_values);
             index_cache->default_column = indexes->cut(num_mapped_values, 1);
 
@@ -822,7 +846,7 @@ namespace
     {
         auto cache = std::make_shared<TransformCache>();
 
-        const DataTypePtr & from_type = arguments[0].type;
+        DataTypePtr from_type = arguments[0].type;
 
         if (from_type->onlyNull())
         {
@@ -840,6 +864,17 @@ namespace
         const ColumnPtr & from_column_uncast = array_from->getDataPtr();
         const DataTypePtr & from_array_nested_type
             = typeid_cast<const DataTypeArray &>(*arguments[1].type).getNestedType();
+
+        if (WhichDataType(removeLowCardinalityAndNullable(from_type)).isString())
+        {
+            const DataTypePtr element_type = removeLowCardinalityAndNullable(from_array_nested_type);
+            if (const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(element_type.get());
+                fixed_string && fixed_string->hasCustomTextRepresentation())
+            {
+                from_type = isNullableOrLowCardinalityNullable(from_type) ? makeNullable(element_type) : element_type;
+                cache->parsed_x_type = from_type;
+            }
+        }
 
         cache->from_column = castColumn(
             {

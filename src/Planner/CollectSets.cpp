@@ -8,6 +8,12 @@
 #endif
 
 #include <Analyzer/ConstantNode.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeFixedString.h>
+#include <Analyzer/UnionNode.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/SetUtils.h>
@@ -18,6 +24,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <Interpreters/Set.h>
 #include <Planner/Planner.h>
+#include <Interpreters/Context.h>
 #include <Planner/PlannerContext.h>
 
 #include <unordered_set>
@@ -40,6 +47,65 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// A `String` of a subquery that faces a `FixedString(N, 'representation')` on the left of `IN` is parsed as the text representation, like
+/// a literal is. Otherwise the set would hold the texts, and the left side would be converted to its canonical text, which does not match
+/// the other spellings of the same bytes (`'ABCD'` and `'abcd'` in Hex). So parse the column in the subquery: the set holds the bytes.
+QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
+    const DataTypePtr & lhs_type, const QueryTreeNodePtr & subquery, const ContextPtr & query_context)
+{
+    const auto table_expression = std::dynamic_pointer_cast<ITableExpressionNode>(subquery);
+    if (!table_expression)
+        return subquery;
+
+    NamesAndTypes columns;
+    if (const auto * query_node = subquery->as<QueryNode>())
+        columns = query_node->getProjectionColumns();
+    else if (const auto * union_node = subquery->as<UnionNode>())
+        columns = union_node->computeProjectionColumns();
+    else
+        return subquery;
+
+    DataTypes lhs_types = {lhs_type};
+    if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_type.get()); lhs_tuple && lhs_tuple->getElements().size() > 1)
+        lhs_types = lhs_tuple->getElements();
+    if (columns.size() != lhs_types.size())
+        return subquery;
+
+    bool changed = false;
+    QueryTreeNodes projection_nodes;
+    NamesAndTypes projection_columns;
+    for (size_t i = 0; i < columns.size(); ++i)
+    {
+        QueryTreeNodePtr node = std::make_shared<ColumnNode>(columns[i], table_expression);
+        NameAndTypePair projection_column = columns[i];
+
+        const DataTypePtr lhs_nested = removeLowCardinalityAndNullable(lhs_types[i]);
+        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(lhs_nested.get());
+        if (fixed_string && fixed_string->hasCustomTextRepresentation()
+            && WhichDataType(removeLowCardinalityAndNullable(columns[i].type)).isString())
+        {
+            const DataTypePtr target = isNullableOrLowCardinalityNullable(columns[i].type) ? makeNullable(lhs_nested) : lhs_nested;
+            node = createCastFunction(std::move(node), target, query_context);
+            projection_column.type = target;
+            changed = true;
+        }
+        projection_nodes.push_back(std::move(node));
+        projection_columns.push_back(std::move(projection_column));
+    }
+    if (!changed)
+        return subquery;
+
+    auto context_copy = Context::createCopy(query_context);
+    updateContextForSubqueryExecution(context_copy);
+    auto wrapper = std::make_shared<QueryNode>(std::move(context_copy));
+    wrapper->getProjection().getNodes() = std::move(projection_nodes);
+    wrapper->resolveProjectionColumns(projection_columns);
+    wrapper->getJoinTreeNode() = table_expression;
+    wrapper->setIsSubquery(true);
+    return wrapper;
+}
+
 
 class CollectSetsVisitor : public InDepthQueryTreeVisitorWithContext<CollectSetsVisitor>
 {
@@ -162,6 +228,8 @@ public:
                 subquery_to_execute = buildSubqueryToReadColumnsFromTableExpression(static_pointer_cast<TableNode>(subquery_to_execute), planner_context.getQueryContext());
 
             auto ast = in_second_argument->toAST({ .set_subquery_cte_name = false });
+            subquery_to_execute = parseStringsOfSubqueryAsRepresentedFixedString(
+                in_first_argument->getResultType(), subquery_to_execute, planner_context.getQueryContext());
             auto subquery_set = sets.addFromSubquery(set_key, std::move(ast), std::move(subquery_to_execute), settings);
             if (external_table_expected)
                 subquery_set->markExternalTableExpected();

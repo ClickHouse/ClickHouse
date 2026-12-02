@@ -364,3 +364,28 @@ SELECT '-- The text output of a block of large Base58 values obeys the time limi
 SELECT sum(length(formatRowNoNewline('TSV', CAST(toFixedString(materialize(repeat('a', 1024)), 1024) AS FixedString(1024, 'Base58')))))
 FROM numbers(262144)
 SETTINGS allow_suspicious_fixed_string_types = 1, max_block_size = 262144, max_execution_time = 1, timeout_before_checking_execution_speed = 0; -- { serverError TIMEOUT_EXCEEDED }
+
+SELECT '-- IN with a subquery of Strings parses them as the text representation';
+DROP TABLE IF EXISTS t_fs_subquery;
+CREATE TABLE t_fs_subquery (id FixedString(2, 'Hex'), v UInt8) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO t_fs_subquery VALUES ('abcd', 1), ('6364', 2), ('0000', 3), ('ffff', 4);
+SELECT v FROM t_fs_subquery WHERE id IN (SELECT 'ABCD');
+SELECT v FROM t_fs_subquery WHERE id IN (SELECT 'abcd');
+SELECT v FROM t_fs_subquery WHERE id IN (SELECT arrayJoin(['ABCD', '0000'])) ORDER BY v;
+SELECT v FROM t_fs_subquery WHERE id IN (SELECT arrayJoin(['ABCD', NULL])::Nullable(String));
+SELECT v FROM t_fs_subquery WHERE (id, v) IN (SELECT 'ABCD', 1);
+SELECT v FROM t_fs_subquery WHERE id IN (SELECT 'ABCD' UNION ALL SELECT '6364') ORDER BY v;
+SELECT v FROM t_fs_subquery WHERE id NOT IN (SELECT 'ABCD') ORDER BY v;
+SELECT v FROM t_fs_subquery WHERE id IN (SELECT toLowCardinality('ABCD'));
+SELECT CAST('abcd' AS FixedString(2, 'Hex')) IN (SELECT 'ABCD'), CAST('abcd' AS FixedString(2, 'Hex')) IN (SELECT 'abcd');
+SELECT v FROM t_fs_subquery WHERE id IN (SELECT 'zz'); -- { serverError INCORRECT_DATA }
+DROP TABLE t_fs_subquery;
+
+SELECT '-- transform and CASE match by the bytes in both directions';
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x
+SELECT CASE x WHEN 'ABCD' THEN 'yes' ELSE 'no' END, CASE 'ABCD' WHEN x THEN 'yes' ELSE 'no' END, CASE '6364' WHEN x THEN 'yes' ELSE 'no' END;
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT transform('ABCD', [x], [1], 0), transform('6364', [x], ['a'], 'unchanged');
+SELECT transform(s, [CAST('abcd' AS FixedString(2, 'Hex'))], ['hit'], 'miss') FROM (SELECT arrayJoin(['ABCD', 'abcd', '6364']) AS s);
+SELECT transform(s, [CAST('abcd' AS FixedString(2, 'Hex'))], ['hit'], 'miss') FROM (SELECT arrayJoin(['ABCD', NULL, '6364'])::Nullable(String) AS s);
+SELECT transform(toLowCardinality(s), [CAST('abcd' AS FixedString(2, 'Hex'))], ['hit'], 'miss') FROM (SELECT arrayJoin(['ABCD', '6364']) AS s);
+SELECT transform(s, [CAST('abcd' AS FixedString(2, 'Hex'))], ['hit']) FROM (SELECT arrayJoin(['ABCD', '6364']) AS s);
