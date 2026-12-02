@@ -518,7 +518,6 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
     if (!equals(stored_next_value, next_original_row[pos]))
         checkGeneratedValueFitsColumnType(next_value, pos);
 
-    /// A value stored as the next input value is that value.
     if (narrows && equals(stored_next_value, next_original_row[pos]))
         next_value = next_original_row[pos];
 

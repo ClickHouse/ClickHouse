@@ -41,8 +41,7 @@ class FillingRow
     /// The value the fill column stores for `value`: `value` itself, or its narrowed copy in `narrowed`.
     const Field & storedValue(const Field & value, size_t column_ind, Field & narrowed) const;
 
-    /// Advances `next_value`, one step from the cursor of a Float32 or BFloat16 column, to the first step that changes
-    /// the value the column stores.
+    /// `next_value` is one step from the cursor; moves it to the first step that changes the stored value.
     void skipStepsNotChangingStoredValue(Field & next_value, size_t column_ind);
 
     /// Resets the keys after `pos` to FROM, or to `next_original_row` without FROM. Returns whether the row goes before it:
