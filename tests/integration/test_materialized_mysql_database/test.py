@@ -1,0 +1,301 @@
+import pymysql
+import pytest
+
+from helpers.cluster import ClickHouseCluster
+from helpers.config_cluster import mysql_pass
+
+cluster = ClickHouseCluster(__file__)
+node = cluster.add_instance(
+    "node",
+    user_configs=["configs/users.xml"],
+    with_mysql8=True,
+    stay_alive=True,
+)
+
+
+@pytest.fixture(scope="module")
+def started_cluster():
+    try:
+        cluster.start()
+        yield cluster
+    finally:
+        cluster.shutdown()
+
+
+class MySQL:
+    def __init__(self, started_cluster):
+        self.connection = pymysql.connect(
+            user="root",
+            password=mysql_pass,
+            host=started_cluster.mysql8_ip,
+            port=started_cluster.mysql8_port,
+            charset="utf8mb4",
+            autocommit=True,
+        )
+
+    def query(self, *queries):
+        """Runs the queries in one session and returns the rows of the last one."""
+        with self.connection.cursor() as cursor:
+            for query in queries:
+                cursor.execute(query)
+            return cursor.fetchall()
+
+
+@pytest.fixture
+def mysql(started_cluster):
+    res = MySQL(started_cluster)
+    yield res
+    res.connection.close()
+
+
+def create_mysql_database(mysql, name):
+    mysql.query(
+        f"DROP DATABASE IF EXISTS {name}",
+        f"CREATE DATABASE {name} DEFAULT CHARACTER SET utf8mb4",
+    )
+
+
+def sync(name):
+    """Waits until ClickHouse has everything which MySQL has by now."""
+    node.query(f"SYSTEM SYNC DATABASE REPLICA {name}", settings={"receive_timeout": 120})
+
+
+def create_materialized_database(name):
+    node.query(f"DROP DATABASE IF EXISTS {name} SYNC")
+    node.query(
+        f"CREATE DATABASE {name} ENGINE = MaterializedMySQL('mysql80:3306', '{name}', 'root', '{mysql_pass}')"
+    )
+    sync(name)
+
+
+def drop_databases(mysql, name):
+    node.query(f"DROP DATABASE {name} SYNC")
+    mysql.query(f"DROP DATABASE {name}")
+
+
+def test_rows_and_queries(started_cluster, mysql):
+    db = "mm_rows"
+    create_mysql_database(mysql, db)
+    mysql.query(
+        f"CREATE TABLE {db}.t (id INT PRIMARY KEY, name VARCHAR(100), amount DECIMAL(10, 2), created DATETIME(3) NOT NULL)",
+        f"INSERT INTO {db}.t VALUES (1, 'one', 1.10, '2024-01-01 10:00:00.123'), (2, 'two', NULL, '2024-01-02 10:00:00'), (3, NULL, 3.30, '2024-01-03 10:00:00')",
+        f"CREATE TABLE {db}.composite (a INT, b VARCHAR(20), c INT, PRIMARY KEY (b, a))",
+        f"INSERT INTO {db}.composite VALUES (1, 'x', 10), (2, 'x', 20), (1, 'y', 30)",
+        f"CREATE TABLE {db}.no_key (a INT)",
+    )
+    create_materialized_database(db)
+
+    # The rows which were in MySQL before the database was created.
+    assert node.query(f"SELECT * FROM {db}.t ORDER BY id") == (
+        "1\tone\t1.1\t2024-01-01 10:00:00.123\n"
+        "2\ttwo\t\\N\t2024-01-02 10:00:00.000\n"
+        "3\t\\N\t3.3\t2024-01-03 10:00:00.000\n"
+    )
+    assert node.query(f"SELECT * FROM {db}.composite ORDER BY b, a") == "1\tx\t10\n2\tx\t20\n1\ty\t30\n"
+    assert node.query(f"SELECT name FROM system.tables WHERE database = '{db}' ORDER BY name") == "composite\nt\n"
+    assert (
+        node.query(f"SELECT status FROM system.materialized_mysql_tables WHERE database = '{db}' AND table = 'no_key'")
+        == "skipped\n"
+    )
+
+    # The changes of the rows, with a change of a primary key, a rolled back transaction and a savepoint.
+    mysql.query(
+        f"INSERT INTO {db}.t VALUES (4, 'four', 4.40, '2024-01-04 10:00:00')",
+        f"UPDATE {db}.t SET name = 'ONE', amount = amount + 100 WHERE id = 1",
+        f"DELETE FROM {db}.t WHERE id = 2",
+        f"UPDATE {db}.t SET id = 30 WHERE id = 3",
+        "BEGIN",
+        f"INSERT INTO {db}.t VALUES (100, 'rolled back', NULL, '2024-01-05 10:00:00')",
+        "ROLLBACK",
+        "BEGIN",
+        f"INSERT INTO {db}.t VALUES (101, 'committed', NULL, '2024-01-05 10:00:00')",
+        "SAVEPOINT s",
+        f"INSERT INTO {db}.t VALUES (102, 'rolled back to the savepoint', NULL, '2024-01-05 10:00:00')",
+        "ROLLBACK TO SAVEPOINT s",
+        f"UPDATE {db}.t SET name = 'changed' WHERE id = 101",
+        "COMMIT",
+        f"UPDATE {db}.composite SET c = c + 1, a = a + 10 WHERE b = 'x'",
+        f"DELETE FROM {db}.composite WHERE b = 'y'",
+    )
+    sync(db)
+    assert node.query(f"SELECT * FROM {db}.t ORDER BY id") == (
+        "1\tONE\t101.1\t2024-01-01 10:00:00.123\n"
+        "4\tfour\t4.4\t2024-01-04 10:00:00.000\n"
+        "30\t\\N\t3.3\t2024-01-03 10:00:00.000\n"
+        "101\tchanged\t\\N\t2024-01-05 10:00:00.000\n"
+    )
+    assert node.query(f"SELECT * FROM {db}.composite ORDER BY b, a") == "11\tx\t11\n12\tx\t21\n"
+
+    # A query sees the rows as they are in MySQL without `FINAL`, wherever the table is in the query.
+    assert node.query(f"SELECT count() FROM {db}.t") == "4\n"
+    assert node.query(f"SELECT (SELECT count() FROM {db}.t), count() FROM {db}.t AS x") == "4\t4\n"
+    assert node.query(f"SELECT count() FROM {db}.t AS a INNER JOIN {db}.t AS b USING (id)") == "4\n"
+    assert node.query(f"SELECT count() FROM merge('{db}', '^t$')") == "4\n"
+    # The versions of the rows and the deleted rows are seen by a query which asks for the version.
+    assert node.query(f"SELECT count() > 4 FROM {db}.t WHERE _version > 0") == "1\n"
+    assert node.query(f"SELECT count() FROM {db}.t WHERE id = 2 AND _is_deleted AND _version > 0") == "1\n"
+
+    # The tables are what the tables of MySQL are.
+    assert "TABLE_IS_READ_ONLY" in node.query_and_get_error(f"INSERT INTO {db}.t VALUES (5, 'five', 5, now())")
+    assert "TABLE_IS_READ_ONLY" in node.query_and_get_error(f"ALTER TABLE {db}.t DELETE WHERE id = 1")
+    assert "QUERY_NOT_ALLOWED" in node.query_and_get_error(f"DROP TABLE {db}.t")
+
+    drop_databases(mysql, db)
+
+
+def test_schema_changes(started_cluster, mysql):
+    db = "mm_schema"
+    create_mysql_database(mysql, db)
+    create_materialized_database(db)
+
+    mysql.query(
+        f"CREATE TABLE {db}.t (id INT PRIMARY KEY, name VARCHAR(100))",
+        f"INSERT INTO {db}.t VALUES (1, 'one'), (2, 'two')",
+        f"ALTER TABLE {db}.t ADD COLUMN n INT NOT NULL DEFAULT 42 AFTER id, ADD COLUMN extra VARCHAR(10)",
+        f"INSERT INTO {db}.t (id, name) VALUES (3, 'three')",
+        f"ALTER TABLE {db}.t CHANGE COLUMN name title VARCHAR(200), MODIFY COLUMN n BIGINT NOT NULL DEFAULT 42, DROP COLUMN extra",
+        f"UPDATE {db}.t SET n = 7 WHERE id = 1",
+    )
+    sync(db)
+    assert node.query(f"SELECT * FROM {db}.t ORDER BY id") == "1\t7\tone\n2\t42\ttwo\n3\t42\tthree\n"
+    assert node.query(
+        f"SELECT name, type FROM system.columns WHERE database = '{db}' AND table = 't' AND default_kind != 'MATERIALIZED' ORDER BY position"
+    ) == "id\tInt32\nn\tInt64\ntitle\tNullable(String)\n"
+
+    # A change of the primary key makes ClickHouse read the table again.
+    mysql.query(
+        f"RENAME TABLE {db}.t TO {db}.renamed",
+        f"ALTER TABLE {db}.renamed DROP PRIMARY KEY, ADD PRIMARY KEY (id, n)",
+        f"INSERT INTO {db}.renamed VALUES (4, 1, 'four')",
+        f"CREATE TABLE {db}.to_drop (id INT PRIMARY KEY)",
+        f"CREATE TABLE {db}.to_truncate (id INT PRIMARY KEY)",
+        f"INSERT INTO {db}.to_truncate VALUES (1), (2)",
+        f"TRUNCATE TABLE {db}.to_truncate",
+        f"INSERT INTO {db}.to_truncate VALUES (3)",
+        f"DROP TABLE {db}.to_drop",
+    )
+    sync(db)
+    assert node.query(f"SELECT name FROM system.tables WHERE database = '{db}' ORDER BY name") == "renamed\nto_truncate\n"
+    assert node.query(f"SELECT * FROM {db}.renamed ORDER BY id") == "1\t7\tone\n2\t42\ttwo\n3\t42\tthree\n4\t1\tfour\n"
+    assert node.query(f"SELECT sorting_key FROM system.tables WHERE database = '{db}' AND name = 'renamed'") == "id, n\n"
+    assert node.query(f"SELECT * FROM {db}.to_truncate") == "3\n"
+    assert (
+        node.query(f"SELECT DISTINCT status FROM system.materialized_mysql_tables WHERE database = '{db}'")
+        == "replicating\n"
+    )
+
+    drop_databases(mysql, db)
+
+
+def test_types(started_cluster, mysql):
+    db = "mm_types"
+    definition = """
+    (
+        id INT PRIMARY KEY,
+        c_tinyint TINYINT, c_bigint_u BIGINT UNSIGNED, c_bool BOOLEAN,
+        c_float FLOAT, c_double DOUBLE, c_decimal DECIMAL(30, 10),
+        c_date DATE, c_datetime DATETIME(6), c_timestamp TIMESTAMP(3) NULL, c_time TIME(3), c_year YEAR,
+        c_char CHAR(10), c_text TEXT, c_binary BINARY(4), c_blob BLOB, c_bit BIT(10),
+        c_enum ENUM('small', 'large'), c_set SET('a', 'b', 'c'), c_json JSON,
+        c_latin1 VARCHAR(20) CHARACTER SET latin1
+    )"""
+    rows = """
+        (1, -128, 18446744073709551615, TRUE, 1.5, -2.25, 12345678901234567890.0123456789,
+         '2024-02-29', '2024-02-29 23:59:59.123456', '2024-02-29 12:00:00.5', '-838:59:59.000', 2024,
+         'char', 'текст 😀', 'ab', x'00ff10', b'1000000001',
+         'large', 'a,c', '{"k": [1, 2.5, "s", null, true], "n": {"x": 1}}', 'café'),
+        (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+        (3, 127, 0, FALSE, 0, 0, -0.0000000001,
+         '1970-01-02', '1970-01-02 00:00:00', '2001-01-01 00:00:00', '838:59:59', 1901,
+         '', '', '', '', b'0', 'small', '', '[]', '')"""
+
+    create_mysql_database(mysql, db)
+    # The rows of one table are read by a query, and the rows of another one are read from the binary log:
+    # the values must be the same.
+    mysql.query(
+        "SET time_zone = '+03:00'",
+        f"CREATE TABLE {db}.dump {definition}",
+        f"INSERT INTO {db}.dump VALUES {rows}",
+    )
+    create_materialized_database(db)
+    mysql.query(
+        "SET time_zone = '+03:00'",
+        f"CREATE TABLE {db}.binlog {definition}",
+        f"INSERT INTO {db}.binlog VALUES {rows}",
+    )
+    sync(db)
+
+    select = """
+        SELECT id, c_tinyint, c_bigint_u, c_bool, c_float, c_double, c_decimal, c_date, c_datetime,
+            toTimeZone(c_timestamp, 'UTC'), c_time, c_year, c_char, c_text, hex(c_binary), hex(c_blob), c_bit,
+            c_enum, c_set, c_json, c_latin1
+        FROM {} ORDER BY id"""
+    expected = (
+        "1\t-128\t18446744073709551615\t1\t1.5\t-2.25\t12345678901234567890.0123456789\t2024-02-29\t"
+        "2024-02-29 23:59:59.123456\t2024-02-29 09:00:00.500\t-838:59:59.000\t2024\tchar\tтекст 😀\t61620000\t00FF10\t513\t"
+        'large\ta,c\t{"k": [1, 2.5, "s", null, true], "n": {"x": 1}}\tcafé\n'
+        "2\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\n"
+        "3\t127\t0\t0\t0\t0\t-0.0000000001\t1970-01-02\t"
+        "1970-01-02 00:00:00.000000\t2000-12-31 21:00:00.000\t838:59:59.000\t1901\t\t\t00000000\t\t0\t"
+        "small\t\t[]\t\n"
+    )
+    assert node.query(select.format(f"{db}.dump")) == expected
+    assert node.query(select.format(f"{db}.binlog")) == expected
+    assert node.query(f"SELECT count() FROM (SELECT * FROM {db}.dump EXCEPT SELECT * FROM {db}.binlog)") == "0\n"
+
+    drop_databases(mysql, db)
+
+
+def test_restarts_and_commands(started_cluster, mysql):
+    db = "mm_restarts"
+    create_mysql_database(mysql, db)
+    mysql.query(
+        f"CREATE TABLE {db}.t (id INT PRIMARY KEY, v INT)",
+        f"INSERT INTO {db}.t VALUES (1, 1)",
+        f"CREATE TABLE {db}.other (id INT PRIMARY KEY)",
+        f"INSERT INTO {db}.other VALUES (1)",
+    )
+    create_materialized_database(db)
+
+    # The changes which were made while ClickHouse was down are read from where it has stopped.
+    node.stop_clickhouse()
+    mysql.query(f"INSERT INTO {db}.t VALUES (2, 2)", f"UPDATE {db}.t SET v = 10 WHERE id = 1")
+    node.start_clickhouse()
+    sync(db)
+    assert node.query(f"SELECT * FROM {db}.t ORDER BY id") == "1\t10\n2\t2\n"
+    assert node.query(f"SELECT sum(rows_read) FROM system.materialized_mysql_tables WHERE database = '{db}'") == "0\n"
+
+    # MySQL closes the connection. The connection of ClickHouse from before the restart can still be in the list.
+    connections = mysql.query(
+        "SELECT id FROM information_schema.processlist WHERE command LIKE 'Binlog Dump%'"
+    )
+    assert len(connections) >= 1
+    for (connection_id,) in connections:
+        try:
+            mysql.query(f"KILL {connection_id}")
+        except pymysql.err.OperationalError:
+            # It has ended by itself.
+            pass
+    mysql.query(f"INSERT INTO {db}.t VALUES (3, 3)")
+    sync(db)
+    assert node.query(f"SELECT * FROM {db}.t ORDER BY id") == "1\t10\n2\t2\n3\t3\n"
+
+    # A table is read from MySQL again on request.
+    node.query(f"SYSTEM RESTART REPLICA {db}.t")
+    mysql.query(f"DELETE FROM {db}.t WHERE id = 2")
+    sync(db)
+    assert node.query(f"SELECT * FROM {db}.t ORDER BY id") == "1\t10\n3\t3\n"
+    assert (
+        node.query(f"SELECT rows_read > 0 FROM system.materialized_mysql_tables WHERE database = '{db}' AND table = 't'")
+        == "1\n"
+    )
+
+    # A table which is detached permanently is not replicated anymore.
+    node.query(f"DETACH TABLE {db}.other PERMANENTLY")
+    mysql.query(f"INSERT INTO {db}.other VALUES (2)")
+    sync(db)
+    assert node.query(f"SELECT name FROM system.tables WHERE database = '{db}'") == "t\n"
+    assert "materialized_mysql_exclude_tables_list = \\'`other`\\'" in node.query(f"SHOW CREATE DATABASE {db}")
+
+    drop_databases(mysql, db)

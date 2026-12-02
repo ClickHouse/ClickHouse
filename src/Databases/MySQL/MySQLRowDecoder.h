@@ -88,7 +88,12 @@ public:
     bool matches(const TableMapEvent & other) const;
 
     /// Reads one image of a row and appends its values to the first columns, which correspond to the columns of the table.
-    void decodeRow(PayloadReader & in, const VectorWithMemoryTracking<bool> & columns_present, MutableColumns & columns);
+    /// All the columns of the table must be in the image. The image of a deleted row is an exception: only the columns
+    /// which identify the row are needed from it (`identity_columns_of_deleted_row`, their positions in the ascending
+    /// order), and a column which is not in the image gets the default value of its type.
+    void decodeRow(
+        PayloadReader & in, const VectorWithMemoryTracking<bool> & columns_present, MutableColumns & columns,
+        const VectorWithMemoryTracking<size_t> * identity_columns_of_deleted_row = nullptr);
 
     /// Passes over one image of a row without decoding it. The values of the columns with the given positions
     /// (in the ascending order), as they are written, are appended to `identity`: two images give the same

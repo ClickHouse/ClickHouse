@@ -112,13 +112,12 @@ public:
     /// Waits until everything which is committed in MySQL by now is in the tables.
     void waitUntilSynchronized(UInt64 timeout_ms);
 
-    /// Stops the replication of a table. The table of ClickHouse stays: see `dropRemovedTable`.
-    /// The query which calls it holds the lock of the name of the table, and the thread of the replication can be waiting
-    /// for that lock at the moment (to change the table as MySQL tells): if the thread does not take the request
-    /// in the given time, the request is withdrawn and an exception is thrown.
-    void removeTable(const String & table, UInt64 timeout_ms);
-    /// Drops the table of ClickHouse after `removeTable`. It is for a query which holds the lock of the name of the table
-    /// (`DETACH TABLE ... PERMANENTLY`): the thread of the replication cannot drop the table while that query waits for it.
+    /// Stops the replication of a table. It does not wait for the thread of the replication, which finds it out
+    /// between the transactions: the query which calls it (`DETACH TABLE ... PERMANENTLY`) holds the lock of the name
+    /// of the table, and the thread can be waiting for that lock at the moment, to change the table as MySQL tells.
+    void removeTable(const String & table);
+    /// Drops the table of ClickHouse after `removeTable`: the query which holds the lock of the name of the table does it,
+    /// the thread of the replication cannot.
     void dropRemovedTable(const String & table) const;
     /// Reads a table from MySQL (again) and replicates it from that moment.
     void restartTable(const String & table);
@@ -177,7 +176,6 @@ private:
         enum class Kind : UInt8
         {
             RestartTable,
-            RemoveTable,
             SetTablesLists,
         };
 
@@ -190,8 +188,7 @@ private:
     };
 
     /// Waits until the thread of the replication has done what is asked.
-    /// If `accept_timeout_ms` is not zero and the thread does not take the request in that time, the request is withdrawn.
-    void executeCommand(Command command, UInt64 accept_timeout_ms = 0);
+    void executeCommand(Command command);
 
     /// --- The thread.
     void run();
@@ -282,6 +279,8 @@ private:
     void flushIfNeeded();
     Position getPositionToSave() const;
     void processCommands();
+    /// Forgets the tables whose replication is stopped by queries. Returns whether there were such tables.
+    bool processRemovedTables();
 
     IDatabase & database;
     MySQLReplication::ConnectionParameters connection_parameters;
@@ -360,6 +359,11 @@ private:
     std::mutex commands_mutex;
     DequeWithMemoryTracking<Command> commands;
     UInt64 last_command_id = 0;
+
+    /// The tables whose replication is stopped by queries and which the thread has not forgotten yet.
+    std::mutex removed_tables_mutex;
+    NameSet removed_tables;
+    std::atomic<bool> has_removed_tables = false;
 
     /// For the queries which wait for the replication.
     mutable std::mutex info_mutex;

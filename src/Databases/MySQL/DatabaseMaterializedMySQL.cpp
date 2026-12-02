@@ -35,11 +35,6 @@ namespace ErrorCodes
     extern const int QUERY_NOT_ALLOWED;
 }
 
-namespace Setting
-{
-    extern const SettingsSeconds lock_acquire_timeout;
-}
-
 namespace MaterializedMySQLSetting
 {
     extern const MaterializedMySQLSettingsString materialized_mysql_tables_list;
@@ -186,34 +181,18 @@ void DatabaseMaterializedMySQL::detachTablePermanently(ContextPtr local_context,
         throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "The replication of the database {} is not started", getDatabaseName());
 
     /// The list is saved first: if the server stops in the middle, the table is removed when the replication starts.
-    const String old_list = (*settings)[MaterializedMySQLSetting::materialized_mysql_exclude_tables_list];
-    NameSet exclude = parseMaterializedMySQLTablesList(old_list);
+    NameSet exclude = parseMaterializedMySQLTablesList((*settings)[MaterializedMySQLSetting::materialized_mysql_exclude_tables_list]);
     exclude.insert(table_name);
 
-    auto save_list = [&](const String & list)
-    {
-        SettingsChanges changes;
-        changes.emplace_back("materialized_mysql_exclude_tables_list", list);
-        settings->applyChange(changes.front());
-        DatabaseOnDisk::modifySettingsMetadata(changes, local_context);
-    };
+    SettingsChanges changes;
+    changes.emplace_back("materialized_mysql_exclude_tables_list", formatMaterializedMySQLTablesList(exclude));
+    settings->applyChange(changes.front());
+    DatabaseOnDisk::modifySettingsMetadata(changes, local_context);
 
-    save_list(formatMaterializedMySQLTablesList(exclude));
-
-    try
-    {
-        current_handler->removeTable(
-            table_name, local_context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds());
-    }
-    catch (...)
-    {
-        /// The table is replicated as before.
-        save_list(old_list);
-        throw;
-    }
-
-    /// The table is dropped by this query and not by the thread of the replication: this query holds the lock
-    /// of the name of the table.
+    /// This query holds the lock of the name of the table. The thread of the replication can be waiting for that lock
+    /// right now, to change the table as MySQL tells, so nothing here waits for the thread: it is told that the table
+    /// is not replicated anymore, and the table is dropped by this query.
+    current_handler->removeTable(table_name);
     current_handler->dropRemovedTable(table_name);
 }
 
@@ -594,6 +573,7 @@ A column which can be `NULL` in MySQL is [`Nullable`](/reference/data-types/null
 - The dates out of the range of the ClickHouse types (from `1900-01-01` to `2299-12-31`) are saturated to the bounds of the range; the "zero" dates of MySQL (`0000-00-00`) become `1900-01-01`.
 - An invalid value of `ENUM` (which MySQL keeps as an empty string) is an empty string.
 - The types `UUID`, `INET4` and `INET6` of MariaDB are not supported: a table with such columns is not replicated.
+- A generated column is an ordinary column with the values which MySQL has calculated. The newer versions of MariaDB do not write the values of the generated columns of the updated rows to the binary log: a table with generated columns is replicated from them while its rows are only inserted and deleted, and its replication stops when a row is updated.
 
 The type of a column in ClickHouse can be changed with a table override, if the values can be converted to it.
 

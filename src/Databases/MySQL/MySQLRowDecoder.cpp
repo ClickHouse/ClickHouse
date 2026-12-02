@@ -1149,24 +1149,48 @@ bool RowDecoder::matches(const TableMapEvent & other) const
     return column_types == other.column_types && column_metadata == other.column_metadata && column_nullable == other.column_nullable;
 }
 
-void RowDecoder::decodeRow(PayloadReader & in, const VectorWithMemoryTracking<bool> & columns_present, MutableColumns & columns)
+void RowDecoder::decodeRow(
+    PayloadReader & in, const VectorWithMemoryTracking<bool> & columns_present, MutableColumns & columns,
+    const VectorWithMemoryTracking<size_t> * identity_columns_of_deleted_row)
 {
     const size_t size = converters.size();
     if (columns_present.size() != size || columns.size() < size)
         throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
             "An event with rows has {} columns, while the table has {} columns", columns_present.size(), size);
 
-    for (size_t i = 0; i < size; ++i)
-        if (!columns_present[i])
-            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
-                "An event with rows does not have the column {}: the rows must be written to the binary log "
-                "with all their columns (`binlog_row_image = FULL`)", converters[i].getDefinition().name);
-
-    /// The bitmap of the nulls, then the values which are not null.
-    std::string_view nulls = in.readBytes((size + 7) / 8);
+    size_t present = 0;
     for (size_t i = 0; i < size; ++i)
     {
-        const bool is_null = (static_cast<UInt8>(nulls[i / 8]) >> (i % 8)) & 1;
+        if (columns_present[i])
+        {
+            ++present;
+            continue;
+        }
+
+        const bool is_needed = !identity_columns_of_deleted_row
+            || std::binary_search(identity_columns_of_deleted_row->begin(), identity_columns_of_deleted_row->end(), i);
+        if (is_needed)
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                "An event with rows does not have the column {}. The rows must be written to the binary log "
+                "with all their columns (`binlog_row_image = FULL`). If it is a generated column: the newer versions of MariaDB "
+                "do not write the values of the generated columns of the updated rows to the binary log whatever the settings are, "
+                "and a table with such columns cannot be replicated from them when its rows are updated",
+                converters[i].getDefinition().name);
+    }
+
+    /// The bitmap of the nulls of the columns which are in the image, then the values which are not null.
+    std::string_view nulls = in.readBytes((present + 7) / 8);
+    size_t index = 0;
+    for (size_t i = 0; i < size; ++i)
+    {
+        if (!columns_present[i])
+        {
+            columns[i]->insertDefault();
+            continue;
+        }
+
+        const bool is_null = (static_cast<UInt8>(nulls[index / 8]) >> (index % 8)) & 1;
+        ++index;
         if (is_null)
             converters[i].insertNull(*columns[i]);
         else

@@ -1085,7 +1085,7 @@ void MySQLReplicationHandler::processRows(const RowsEvent & event)
                     break;
 
                 case RowsEvent::Kind::Delete:
-                    decoder.decodeRow(in, event.columns_present, buffer.columns);
+                    decoder.decodeRow(in, event.columns_present, buffer.columns, &buffer.identity_columns);
                     is_deleted.push_back(static_cast<UInt8>(1));
                     versions.push_back(next_version++);
                     break;
@@ -1104,7 +1104,7 @@ void MySQLReplicationHandler::processRows(const RowsEvent & event)
 
                     if (identity_before != identity_after)
                     {
-                        decoder.decodeRow(before, event.columns_present, buffer.columns);
+                        decoder.decodeRow(before, event.columns_present, buffer.columns, &buffer.identity_columns);
                         is_deleted.push_back(static_cast<UInt8>(1));
                         versions.push_back(next_version++);
                     }

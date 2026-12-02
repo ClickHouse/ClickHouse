@@ -337,6 +337,7 @@ void MySQLReplicationHandler::runAttempt()
     dropTemporaryTables();
 
     /// The lists of the tables could be changed while the replication did not work.
+    processRemovedTables();
     {
         Names unwanted;
         for (const auto & [name, _] : state.tables)
@@ -1311,12 +1312,50 @@ void MySQLReplicationHandler::restartTable(const String & table)
     executeCommand(std::move(command));
 }
 
-void MySQLReplicationHandler::removeTable(const String & table, UInt64 timeout_ms)
+void MySQLReplicationHandler::removeTable(const String & table)
 {
-    Command command;
-    command.kind = Command::Kind::RemoveTable;
-    command.table = table;
-    executeCommand(std::move(command), timeout_ms);
+    std::lock_guard lock(removed_tables_mutex);
+    removed_tables.insert(table);
+    has_removed_tables = true;
+}
+
+bool MySQLReplicationHandler::processRemovedTables()
+{
+    if (!has_removed_tables)
+        return false;
+
+    Names tables;
+    {
+        std::lock_guard lock(removed_tables_mutex);
+        tables.assign(removed_tables.begin(), removed_tables.end());
+        removed_tables.clear();
+        has_removed_tables = false;
+    }
+
+    /// The rows which are collected for these tables are not needed: the tables are dropped by the queries already.
+    Names normalized;
+    for (const auto & name : tables)
+    {
+        normalized.push_back(normalizeTableName(name));
+        exclude_tables.insert(normalized.back());
+        resetBuffer(normalized.back());
+    }
+
+    /// What is collected for the other tables is of the time before the request.
+    flush();
+
+    for (const auto & table : normalized)
+    {
+        /// The query has dropped the table. It is here only if this thread has put it back since then
+        /// (it could be reading the table from MySQL at that moment).
+        dropNestedTable(table);
+        forgetTable(table);
+        LOG_INFO(log, "The table {} is not replicated anymore: it is detached by a query", table);
+    }
+
+    saveState();
+    updateInfo();
+    return true;
 }
 
 void MySQLReplicationHandler::setTablesLists(const NameSet & include, const NameSet & exclude)
@@ -1328,7 +1367,7 @@ void MySQLReplicationHandler::setTablesLists(const NameSet & include, const Name
     executeCommand(std::move(command));
 }
 
-void MySQLReplicationHandler::executeCommand(Command command, UInt64 accept_timeout_ms)
+void MySQLReplicationHandler::executeCommand(Command command)
 {
     std::future<void> future = command.promise.get_future();
     UInt64 id = 0;
@@ -1339,48 +1378,22 @@ void MySQLReplicationHandler::executeCommand(Command command, UInt64 accept_time
         commands.push_back(std::move(command));
     }
 
-    /// Withdraws the request if the thread has not taken it. A request which is taken is always finished by the thread.
-    auto withdraw = [&]
-    {
-        std::lock_guard lock(commands_mutex);
-        for (auto it = commands.begin(); it != commands.end(); ++it)
-        {
-            if (it->id == id)
-            {
-                commands.erase(it);
-                return true;
-            }
-        }
-        return false;
-    };
-
-    /// The thread of the replication takes the request between the events which it reads.
-    Stopwatch watch;
+    /// The thread of the replication takes the request between the transactions which it reads.
     while (future.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
     {
         const bool is_cancelled = CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled();
-        const bool is_late = accept_timeout_ms && watch.elapsedMilliseconds() >= accept_timeout_ms;
-        if (!is_cancelled && !is_late && !stop_requested)
+        if (!is_cancelled && !stop_requested)
             continue;
 
-        /// A request with a time limit is a short one, and its caller has to know what has become of it:
-        /// if the thread works on it already, the result is waited for.
-        if (!withdraw() && accept_timeout_ms)
-            break;
+        /// A request which the thread has not taken is withdrawn; a request which it works on is finished by it.
+        {
+            std::lock_guard lock(commands_mutex);
+            std::erase_if(commands, [&](const Command & queued) { return queued.id == id; });
+        }
 
         if (is_cancelled)
             CurrentThread::get().throwIfQueryCanceled();
-        if (stop_requested)
-            throw Exception(ErrorCodes::ABORTED, "The replication of the database {} is stopped", getDatabaseName());
-
-        String status;
-        {
-            std::lock_guard lock(info_mutex);
-            status = info.status;
-        }
-        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
-            "The replication of the database {} is busy (its status is `{}`) and has not taken the request in {} seconds. "
-            "Nothing is changed: repeat the query later", getDatabaseName(), status, accept_timeout_ms / 1000);
+        throw Exception(ErrorCodes::ABORTED, "The replication of the database {} is stopped", getDatabaseName());
     }
 
     future.get();
@@ -1388,6 +1401,8 @@ void MySQLReplicationHandler::executeCommand(Command command, UInt64 accept_time
 
 void MySQLReplicationHandler::processCommands()
 {
+    processRemovedTables();
+
     while (true)
     {
         Command command;
@@ -1407,16 +1422,6 @@ void MySQLReplicationHandler::processCommands()
             const String table = normalizeTableName(command.table);
             switch (command.kind)
             {
-                case Command::Kind::RemoveTable:
-                {
-                    /// The table of ClickHouse is dropped by the query which has asked for it, see `dropRemovedTable`:
-                    /// it holds the lock of the name of the table, and a query of this thread would wait for it forever.
-                    exclude_tables.insert(table);
-                    forgetTable(table);
-                    saveState();
-                    updateInfo();
-                    break;
-                }
                 case Command::Kind::RestartTable:
                 {
                     if (!isTableWanted(table))
