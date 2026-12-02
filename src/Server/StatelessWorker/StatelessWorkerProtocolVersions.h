@@ -42,7 +42,7 @@ struct StatelessWorkerProtocolVersions
     /// The serialization versions of every query plan step, by step name (`QueryPlanStepRegistry`).
     MapWithMemoryTracking<String, VectorWithMemoryTracking<UInt64>, std::less<>> plan_steps;
 
-    bool empty() const { return formats.empty() && plan_steps.empty(); }
+    [[nodiscard]] bool empty() const { return formats.empty() && plan_steps.empty(); }
     bool operator==(const StatelessWorkerProtocolVersions &) const = default;
 };
 

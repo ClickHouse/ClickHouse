@@ -61,7 +61,7 @@ public:
     using ReadableVersions = MapWithMemoryTracking<std::string, VectorWithMemoryTracking<UInt64>, std::less<>>;
 
     /// The serialization versions of every registered step, by name: what this binary reads.
-    ReadableVersions getReadableVersions() const;
+    [[nodiscard]] ReadableVersions getReadableVersions() const;
 
     struct ChosenVersions
     {
@@ -72,7 +72,7 @@ public:
     };
 
     /// `peers` holds what `getReadableVersions` returned on each peer.
-    ChosenVersions chooseVersionsToWrite(UInt64 plan_version, const VectorWithMemoryTracking<const ReadableVersions *> & peers) const;
+    [[nodiscard]] ChosenVersions chooseVersionsToWrite(UInt64 plan_version, const VectorWithMemoryTracking<const ReadableVersions *> & peers) const;
 
 private:
     struct Entry

@@ -997,7 +997,7 @@ static std::optional<PreformattedMessage> applyStatelessWorkersCompatibility(
     {
         optimization = false;
         for (const auto & decision_context : decision_contexts)
-            decision_context->setSetting(String{setting_name}, false);
+            decision_context->setSetting(setting_name, false);
     };
 
     for (const auto & [name, version] : compatibility.plan_step_versions)
