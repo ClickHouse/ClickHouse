@@ -7869,7 +7869,10 @@ void ClientBase::runInteractive()
             input = last_input;
 #endif
 
-        if (suggest && suggest->getLastError() == ErrorCodes::USER_SESSION_LIMIT_EXCEEDED)
+        /// Only on a live connection of the prompt: after Ctrl+B a job holds its session, and
+        /// opening another one here can exceed the same limit.
+        if (suggest && suggest->getLastError() == ErrorCodes::USER_SESSION_LIMIT_EXCEEDED && connection
+            && connection->checkConnectedWithoutRoundTrip())
         {
             // If a separate connection loading suggestions failed to open a new session,
             // use the main session to receive them.
@@ -7886,8 +7889,6 @@ void ClientBase::runInteractive()
             /// connection with a round trip.
             if (connection_needs_resynchronization)
                 resynchronizeConnectionAfterError();
-            else if (!connection || !connection->checkConnectedWithoutRoundTrip())
-                connect();
             connection_needs_resynchronization = true;
             suggest->load(*connection, connection_parameters.timeouts, getClientConfiguration().getInt("suggestion_limit", 10000), client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
             if (suggest->lastExchangeEndedInSync())

@@ -1,0 +1,77 @@
+#!/usr/bin/expect -f
+
+# With a one-session user the suggestions are loaded over the main connection at the first prompt.
+# After Ctrl+B the job holds that session, so the prompt must not open another one for `\jobs`.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+set user "user_05997_$env(CLICKHOUSE_DATABASE)"
+set profile "profile_05997_$env(CLICKHOUSE_DATABASE)"
+
+log_user 0
+set timeout 60
+match_max -d 100000
+expect_after {
+    -i $any_spawn_id eof     { exp_continue }
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+proc submit {text} {
+    send -- $text
+    expect -ex $text
+    send -- "\r"
+}
+
+proc run_query {query} {
+    global basedir
+    exec bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT --query \"$query\""
+}
+
+# max_sessions_for_user can only be set in a profile.
+run_query "DROP USER IF EXISTS $user; DROP SETTINGS PROFILE IF EXISTS $profile"
+run_query "CREATE SETTINGS PROFILE $profile SETTINGS max_sessions_for_user = 1"
+run_query "CREATE USER $user SETTINGS PROFILE '$profile'; GRANT CREATE TEMPORARY TABLE, SELECT ON *.* TO $user"
+
+# The suggestions loader fails on the session limit before the first prompt.
+set query {SELECT concat('limited-row-', toString(number), '-05997') FROM numbers(600) WHERE sleepEachRow(0.1) = 0 SETTINGS max_threads = 1, max_block_size = 1 FORMAT TabSeparatedRaw}
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \${CLICKHOUSE_CLIENT_EXPECT_OPT/--disable_suggestion/} --history_file=$history_file --user $user --interactive --wait_for_suggestions_to_load --query \"$query\""
+expect -ex {limited-row-0-05997}
+send -- "\002"
+expect -re {Background job[[:space:]]+1[^\r\n]*detach}
+expect ":) "
+
+expect_before -ex {USER_SESSION_LIMIT_EXCEEDED} { exit 1 }
+submit {\jobs}
+expect -re {(?i)\[1\][^\r\n]*(starting|running)}
+expect ":) "
+expect_before -i $spawn_id
+
+# A query cannot get a session while the job holds it, and the failed attempt must not affect `\jobs` either.
+submit {SELECT 'second-session-05997'}
+expect -ex {USER_SESSION_LIMIT_EXCEEDED}
+expect ":) "
+
+expect_before -ex {USER_SESSION_LIMIT_EXCEEDED} { exit 1 }
+submit {\jobs}
+expect -re {(?i)\[1\][^\r\n]*(starting|running)}
+expect ":) "
+
+submit {\cancel 1}
+expect ":) "
+expect_before -i $spawn_id
+send -- "exit\r"
+expect eof
+
+lassign [wait -i $spawn_id] pid spawnid os_error exit_code
+if {$exit_code != 0} {
+    exit 1
+}
+
+run_query "DROP USER IF EXISTS $user; DROP SETTINGS PROFILE IF EXISTS $profile"
