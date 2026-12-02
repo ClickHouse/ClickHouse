@@ -12023,6 +12023,8 @@ Number of blocks that are skipped before trying to dynamically re-enable a runti
         {"26.1", 30, 30, "New setting"}) \
     DECLARE(Double, join_runtime_bloom_filter_max_ratio_of_set_bits, 0.7, R"(
 If the number of set bits in a runtime bloom filter exceeds this ratio the filter is completely disabled to reduce the overhead.
+
+A runtime filter that is not sent between servers sets 8 bits per key, so it is disabled at the same false positive rate instead: when its ratio of set bits exceeds this ratio to the power of `join_runtime_bloom_filter_hash_functions` / 8 (0.875 with the default settings).
 )", 0, \
         {"26.9", 0.7, 0.7, "The JOIN runtime filters became a Production tier feature."}, \
         {"26.1", 0.7, 0.7, "New setting"}) \

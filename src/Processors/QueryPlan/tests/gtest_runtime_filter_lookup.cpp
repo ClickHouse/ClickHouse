@@ -210,7 +210,7 @@ TEST(RuntimeFilterLookup, PredictedBloomSaturationDropsKeySetAndPreservesMergedR
         makeRuntimeFilterConfig(),
         RuntimeFilter::Adaptive(
             type,
-            makeGeometry(1_KiB, 1, 3, 0.05),
+            makeGeometry(1_KiB, 1, 3, 0.005),
             /*distinct_keys_hint_=*/2'000'000,
             /*distinct_keys_hint_matches_filter_key_=*/true));
     destination.enableIndexAnalysis();
@@ -221,7 +221,7 @@ TEST(RuntimeFilterLookup, PredictedBloomSaturationDropsKeySetAndPreservesMergedR
         makeRuntimeFilterConfig(),
         RuntimeFilter::Adaptive(
             type,
-            makeGeometry(1_KiB, 1, 3, 0.05),
+            makeGeometry(1_KiB, 1, 3, 0.005),
             /*distinct_keys_hint_=*/2'000'000,
             /*distinct_keys_hint_matches_filter_key_=*/true));
     source.enableIndexAnalysis();
@@ -239,6 +239,24 @@ TEST(RuntimeFilterLookup, PredictedBloomSaturationDropsKeySetAndPreservesMergedR
     expectMask(destination.find(makeUInt64ColumnWithType({2, 4}, type)), {1, 1});
     EXPECT_EQ(destination.getStats().rows_checked.load(), 0);
     EXPECT_EQ(destination.getStats().rows_skipped.load(), 2);
+}
+
+TEST(RuntimeFilterLookup, SplitBlockIsNotPredictedSaturatedBelowTheEquivalentRatio)
+{
+    const auto type = makeUInt64Type();
+    RuntimeFilter filter(
+        /*filters_to_merge_=*/0,
+        makeRuntimeFilterConfig(),
+        RuntimeFilter::Adaptive(
+            type,
+            makeGeometry(1_KiB, 1, 3, 0.05),
+            /*distinct_keys_hint_=*/2'000'000,
+            /*distinct_keys_hint_matches_filter_key_=*/true));
+    filter.insert(makeUInt64Column({3, 5}));
+    filter.finishInsert();
+
+    EXPECT_EQ(filter.describe().kind, RuntimeFilterKind::BloomFilter);
+    expectMask(filter.find(makeUInt64ColumnWithType({3, 5}, type)), {1, 1});
 }
 
 template <typename T>
@@ -927,7 +945,7 @@ TEST(RuntimeFilterLookup, DescribeKeepsThePredictedBloomSaturationAcrossMerges)
             makeRuntimeFilterConfig(),
             RuntimeFilter::Adaptive(
                 type,
-                makeGeometry(1_KiB, 1, 3, 0.05),
+                makeGeometry(1_KiB, 1, 3, 0.005),
                 /*distinct_keys_hint_=*/2'000'000,
                 /*distinct_keys_hint_matches_filter_key_=*/true));
     };

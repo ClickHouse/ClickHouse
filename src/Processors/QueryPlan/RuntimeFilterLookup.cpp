@@ -1174,12 +1174,13 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
     UInt64 grown_bloom_filter_bytes = bloom_filter_bytes;
     const auto layout
         = split_block_bloom_allowed ? ApproximateSetRuntimeFilter::Layout::SplitBlock : ApproximateSetRuntimeFilter::Layout::Classic;
-    const UInt64 bits_set_per_key = split_block_bloom_allowed ? SplitBlockBloomFilter::BITS_PER_KEY : bloom_filter_hash_functions;
+    const UInt64 bits_set_per_key = bitsSetPerKey();
+    const Float64 max_ratio_of_set_bits = maxRatioOfSetBits();
 
     if (distinct_keys_hint)
     {
         grown_bloom_filter_bytes = growRuntimeBloomFilterBytesFromStats(
-            *distinct_keys_hint, bits_set_per_key, bloom_filter_bytes, max_ratio_of_set_bits_in_bloom_filter);
+            *distinct_keys_hint, bits_set_per_key, bloom_filter_bytes, max_ratio_of_set_bits);
 
         /// The filter size is capped, so a build side with more distinct keys would produce a Bloom filter
         /// that `checkApproximateFilterWorthiness` discards. Predict that fill rate before constructing it.
@@ -1189,7 +1190,7 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
                 = static_cast<double>(*distinct_keys_hint) / HashJoinEntry::MAX_OVERESTIMATION_FACTOR;
             const double predicted_fill_rate = estimateRuntimeBloomFilterSetBitsRatio(
                 least_distinct_keys, RuntimeBloomFilterParameters{grown_bloom_filter_bytes, bits_set_per_key});
-            if (predicted_fill_rate > max_ratio_of_set_bits_in_bloom_filter)
+            if (predicted_fill_rate > max_ratio_of_set_bits)
             {
                 ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFilterBuildsSkipped);
                 dropKeySet(filter_, RuntimeFilterDisabledReason::BloomFilterPredictedSaturated);
@@ -1210,8 +1211,18 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
 void AdaptiveSetRuntimeFilter::checkApproximateFilterWorthiness(
     RuntimeFilterEvaluationState & evaluation_state, const ApproximateSetRuntimeFilter & approximate_filter) const
 {
-    if (!approximate_filter.isWorthUsing(max_ratio_of_set_bits_in_bloom_filter))
+    if (!approximate_filter.isWorthUsing(maxRatioOfSetBits()))
         evaluation_state.markKeySetDropped();
+}
+
+UInt64 AdaptiveSetRuntimeFilter::bitsSetPerKey() const
+{
+    return split_block_bloom_allowed ? SplitBlockBloomFilter::BITS_PER_KEY : bloom_filter_hash_functions;
+}
+
+Float64 AdaptiveSetRuntimeFilter::maxRatioOfSetBits() const
+{
+    return maxRatioOfSetBitsAtBitsPerKey(max_ratio_of_set_bits_in_bloom_filter, bloom_filter_hash_functions, bitsSetPerKey());
 }
 
 static constexpr UInt64 RUNTIME_FILTER_STATE_VERSION = 1;

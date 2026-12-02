@@ -391,6 +391,9 @@ private:
     void checkApproximateFilterWorthiness(
         RuntimeFilterEvaluationState & evaluation_state, const ApproximateSetRuntimeFilter & approximate_filter) const;
 
+    UInt64 bitsSetPerKey() const;
+    Float64 maxRatioOfSetBits() const;
+
     const DataTypePtr filter_column_target_type;
     /// Bloom size used after the exact set overflows. Every task that merges one filter must use the same
     /// size, so it does not follow `exact_bytes_limit`.

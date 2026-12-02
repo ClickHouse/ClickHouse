@@ -58,6 +58,14 @@ Float64 estimateRuntimeBloomFilterSetBitsRatio(Float64 distinct_keys, RuntimeBlo
     return -std::expm1(-static_cast<double>(parameters.hash_functions) * distinct_keys / (static_cast<double>(parameters.bytes) * 8.0));
 }
 
+Float64 maxRatioOfSetBitsAtBitsPerKey(Float64 max_ratio_of_set_bits, UInt64 hash_functions, UInt64 bits_set_per_key)
+{
+    hash_functions = resolveRuntimeBloomFilterDefaults(RuntimeBloomFilterParameters{0, hash_functions}).hash_functions;
+    if (bits_set_per_key == hash_functions)
+        return max_ratio_of_set_bits;
+    return std::pow(max_ratio_of_set_bits, static_cast<double>(hash_functions) / static_cast<double>(bits_set_per_key));
+}
+
 UInt64 growRuntimeBloomFilterBytesFromStats(
     UInt64 distinct_keys, UInt64 bits_set_per_key, UInt64 default_bloom_filter_bytes, Float64 max_ratio_of_set_bits)
 {
