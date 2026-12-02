@@ -69,8 +69,7 @@ void buildDequantizedPairs(const std::array<Float32, 256> & dequant, std::array<
             pairs[(high << 4) | low] = DequantizedPair{{dequant[low << 4], dequant[high << 4]}};
 }
 
-/// dst[i] = dequant[codes[i]] for i < count. Eight codes are read with one 64-bit load, and with `pairs` (precision <= 4) each
-/// table load reconstructs two levels: a fraction of the memory accesses of a byte load, a table load and a store per code.
+/// dst[i] = dequant[codes[i]] for i < count. `pairs` (precision <= 4, else nullptr) gives two levels per table load.
 ALWAYS_INLINE void dequantizeCodes(
     const uint8_t * __restrict codes,
     size_t count,
@@ -84,8 +83,7 @@ ALWAYS_INLINE void dequantizeCodes(
         for (; i + 8 <= count; i += 8)
         {
             const UInt64 word = unalignedLoadLittleEndian<UInt64>(codes + i);
-            /// The 16-bit lane `k` holds codes `i + 2k` (low byte) and `i + 2k + 1` (high byte); its pair index is
-            /// `(codes[i + 2k] >> 4) | (codes[i + 2k + 1] & 0xF0)`.
+            /// Pair index of the 16-bit lane `k`: `(codes[i + 2k] >> 4) | (codes[i + 2k + 1] & 0xF0)`.
             const UInt64 index = ((word >> 4) & 0x000F000F000F000FULL) | ((word >> 8) & 0x00F000F000F000F0ULL);
             const DequantizedPair levels[4]
                 = {pairs[index & 0xFF], pairs[(index >> 16) & 0xFF], pairs[(index >> 32) & 0xFF], pairs[(index >> 48) & 0xFF]};
@@ -1508,8 +1506,6 @@ private:
             /// Dequantize the reconstructed codes to precision-specific Float32 prefix centroids. Only the first `used_dims`
             /// entries are meaningful:
             /// strided groups pack contiguously, and for the single non-strided group the trailing entries are padding.
-            /// The whole block is dequantized before any distance is calculated: a distance calculated right after its row
-            /// was written would wait for those stores.
             for (size_t r = 0; r < rows_in_block; ++r)
                 dequantizeCodes(codes_row(r), used_dims, dequant, dequant_pairs_ptr, block_row(r));
 
