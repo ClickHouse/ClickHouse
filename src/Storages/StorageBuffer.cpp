@@ -216,14 +216,17 @@ struct BufferWriteIdentity
         return sameAuthenticationGrants(other);
     }
 
-    /// Whether a context with this identity has the same access as one with `other`: the same user, effective and
-    /// external roles, and credential grant limit. Only then may a query under one see the diagnostics of a flush
-    /// under the other; two credentials of one user may grant different rights.
-    [[nodiscard]] bool hasSameAccess(const BufferWriteIdentity & other) const
+    /// Whether a query under `other` may see the diagnostics of a flush under this identity, its log records and its
+    /// exception: everything the flush restores that can change its outcome or what it logs is the same. That is the
+    /// batch key, with exact client hosts, which a remote shard checks and an IP-keyed quota bills, and the forwarded
+    /// address, which a quota may be keyed by. The normalized query hash is not compared: the quota bucket it selects
+    /// belongs to a statement of the user, not to one of its sessions.
+    [[nodiscard]] bool hasSameFlushOutcome(const BufferWriteIdentity & other) const
     {
-        if (std::tie(user_id, current_roles, external_roles) != std::tie(other.user_id, other.current_roles, other.external_roles))
-            return false;
-        return sameAuthenticationGrants(other);
+        return hasSameFlushIdentity(other)
+            && isKnownClientHost(current_address) == isKnownClientHost(other.current_address)
+            && isKnownClientHost(initial_address) == isKnownClientHost(other.initial_address)
+            && forwarded_for == other.forwarded_for;
     }
 
 private:
@@ -1773,10 +1776,10 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
 
     const bool flushed_under_user_identity = buffer.write_identity && buffer.write_identity->user_id.has_value();
 
-    /// A flush triggered by an operation with different access (another user, or another credential or roles of the
-    /// same user; an insert, `OPTIMIZE`, `DROP`) must show it nothing of the buffering identity: neither the log
-    /// records of rebuilding its access (its name, roles and grants are logged at trace level) or of the write, nor the
-    /// exception, which is replaced below.
+    /// A flush triggered by an operation under another identity (another user, credential or roles, or a session of the
+    /// same user with another quota key, client host or forwarded address; an insert, `OPTIMIZE`, `DROP`) must show it
+    /// nothing of the buffering identity: neither the log records of rebuilding its access (its name, roles and grants
+    /// are logged at trace level) or of the write, nor the exception, which is replaced below.
     const auto triggering_context = CurrentThread::tryGetQueryContext();
     bool flushed_for_other_identity = false;
     if (flushed_under_user_identity && triggering_context)
@@ -1785,7 +1788,7 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while capturing the identity that triggered a flush");
         });
-        flushed_for_other_identity = !buffer.write_identity->hasSameAccess(*captureWriteIdentity(triggering_context));
+        flushed_for_other_identity = !buffer.write_identity->hasSameFlushOutcome(*captureWriteIdentity(triggering_context));
     }
 
     /// Its records and those of any thread it starts, e.g. the workers of a foreground `Distributed` insert, are kept
@@ -1842,8 +1845,8 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
 
         /// Downstream/transient failure, with the local identity still able to deliver: the block goes back to its
         /// place in the buffer (see above) and is retried later. Do not surface the buffering identity's exception
-        /// (its name, required grants, table names) to an operation with different access that triggered the flush;
-        /// the background flush records the cause server-side.
+        /// (its name, required grants, table names, quota usage) to an operation under another identity that triggered
+        /// the flush; the background flush records the cause server-side.
         if (flushed_for_other_identity)
             throw Exception(
                 getCurrentExceptionCode(),
