@@ -324,6 +324,10 @@ void validateExistingColumn(Int64 id, const SchemaColumn & current_column, const
             ErrorCodes::BAD_ARGUMENTS,
             "Cannot change type of column with field id {} from '{}' to '{}'", id, current_column.type, new_column.type);
 
+    /// Data files store a nested column inside its parent, so a column cannot move to another parent.
+    if (new_column.parent_id != current_column.parent_id)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot move column with field id {} to another parent column", id);
+
     if (new_column.required && !current_column.required)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot change column with field id {} from optional to required", id);
 }

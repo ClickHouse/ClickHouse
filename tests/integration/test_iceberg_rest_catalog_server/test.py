@@ -2265,6 +2265,9 @@ def test_commit_schema_evolution(started_cluster):
     assert_schema_rejected(schema_of(id_column, name_column, age | {"id": 4, "required": True}))
     # Existing rows can have null in `name`, so it cannot become required.
     assert_schema_rejected(schema_of(id_column, name_column | {"required": True}))
+    # Data files store `name` at the top level, so it cannot move into a new struct.
+    struct_with_name = {"id": 4, "name": "s", "required": False, "type": {"type": "struct", "fields": [name_column]}}
+    assert_schema_rejected(schema_of(id_column, struct_with_name))
 
     # Invalid schema ids. `-1` needs a schema added in the same commit, and schema 5 does not exist.
     for schema_id in [-1, 5]:
