@@ -16,8 +16,10 @@
 #include <Databases/DataLake/StaticStorageCredentials.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
+#include <base/scope_guard.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
+#include <Disks/DiskFromAST.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -73,6 +75,10 @@
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/ProfileEvents.h>
+
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+#include <Disks/DiskObjectStorage/ObjectStorages/GCS/gcsSettings.h>
+#endif
 
 namespace ProfileEvents
 {
@@ -145,6 +151,7 @@ namespace DataLakeStorageSetting
     extern const DataLakeStorageSettingsString iceberg_metadata_file_path;
     extern const DataLakeStorageSettingsBool iceberg_use_version_hint;
     extern const DataLakeStorageSettingsBool allow_experimental_iceberg_compaction;
+    extern const DataLakeStorageSettingsString disk;
     extern const DataLakeStorageSettingsNonZeroUInt64 iceberg_format_version;
 }
 
@@ -153,10 +160,12 @@ namespace ServerSetting
     extern const ServerSettingsBool s3_load_table_anonymously_if_credentials_restricted;
 }
 
+#if USE_AWS_S3
 namespace S3RequestSetting
 {
     extern const S3RequestSettingsBool use_idempotency_id;
 }
+#endif
 
 namespace ErrorCodes
 {
@@ -166,6 +175,7 @@ namespace ErrorCodes
     extern const int CANNOT_GET_CREATE_TABLE_QUERY;
     extern const int LOGICAL_ERROR;
     extern const int ACCESS_DENIED;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace FailPoints
@@ -243,6 +253,34 @@ DataLake::TableNameFilter toCatalogTableNameFilter(const TablesFilter & tables_f
     }
     return filter;
 }
+
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+/// The catalog reports the absolute location of a table (`gs://bucket/path/to/table`), while a
+/// configuration built from a `disk` takes a path relative to the disk's root, and the native GCS
+/// disk reads every key from its own bucket. Convert the location to that relative path, and reject
+/// a location outside of the disk's bucket and key prefix instead of reading another object.
+String getGCSDiskRelativeTableLocation(const String & table_location, const String & disk_name)
+{
+    const auto disk_settings = Context::getGlobalContextInstance()->getDisk(disk_name)->getObjectStorage()->getGCSObjectStorageSettings();
+
+    String bucket;
+    String key_prefix;
+    String endpoint_override;
+    parseGCSEndpoint(table_location, bucket, key_prefix, endpoint_override);
+
+    /// Both key prefixes are normalized: empty or ending with `/`, so the comparison is component-aligned.
+    if (bucket != disk_settings->bucket || !key_prefix.starts_with(disk_settings->key_prefix)
+        || key_prefix.size() == disk_settings->key_prefix.size())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Table location '{}' reported by the catalog is not inside the root of disk '{}' (bucket '{}', key prefix '{}'), "
+            "so it cannot be read through that disk",
+            table_location, disk_name, disk_settings->bucket, disk_settings->key_prefix);
+
+    String relative_path = key_prefix.substr(disk_settings->key_prefix.size());
+    relative_path.pop_back();
+    return relative_path;
+}
+#endif
 
 /// Readable listed tables kept by `keep_table_name`, each once: a catalog can list a table more than once.
 VectorWithMemoryTracking<String> getVisibleTableNames(const DataLake::CatalogTables & catalog_tables, const IDatabase::FilterByNameFunction & keep_table_name)
@@ -584,12 +622,12 @@ void DatabaseDataLake::initialize() const
                 Context::getGlobalContextInstance(),
                 allow_server_credentials_in_user_queries,
                 snapshot_loading_mode);
+            break;
 #else
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "Amazon S3 Tables catalog requires ClickHouse built with USE_AWS_S3 and USE_SSL");
 #endif
-            break;
         }
     }
 }
@@ -665,6 +703,19 @@ std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfigur
     /// Iceberg REST catalog, so route them to that arm; the legacy catalog never reports Iceberg.
     if (catalog_type == DatabaseDataLakeCatalogType::UNITY && table_format == DataLake::DataLakeTableFormat::ICEBERG)
         catalog_type = DatabaseDataLakeCatalogType::ICEBERG_REST;
+
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+    /// Catalogs report a `gs://` location as `S3` storage, but a native GCS disk is not an S3 backend:
+    /// the S3 configuration cannot be built from it, so an Iceberg table on such a disk uses the native
+    /// GCS configuration, like the `Iceberg` table engine does.
+    if (type == DatabaseDataLakeStorageType::S3 && table_format == DataLake::DataLakeTableFormat::ICEBERG
+        && (*storage_settings)[DataLakeStorageSetting::disk].changed)
+    {
+        auto disk = Context::getGlobalContextInstance()->getDisk((*storage_settings)[DataLakeStorageSetting::disk].value);
+        if (disk->getObjectStorage()->getType() == ObjectStorageType::GCS)
+            return std::make_shared<StorageGCSIcebergConfiguration>(storage_settings);
+    }
+#endif
 
     switch (catalog_type)
     {
@@ -953,6 +1004,10 @@ static DatabaseDataLakeStorageType toDataLakeStorageType(ObjectStorageType type)
     {
         case ObjectStorageType::S3:
             return DatabaseDataLakeStorageType::S3;
+        /// Catalogs report a `gs://` location as `S3` storage (see `ICatalog`), and the native GCS
+        /// backend reaches the same buckets.
+        case ObjectStorageType::GCS:
+            return DatabaseDataLakeStorageType::S3;
         case ObjectStorageType::Azure:
             return DatabaseDataLakeStorageType::Azure;
         case ObjectStorageType::HDFS:
@@ -966,10 +1021,10 @@ static DatabaseDataLakeStorageType toDataLakeStorageType(ObjectStorageType type)
     }
 }
 
-void DatabaseDataLake::applyCatalogSpecificConfiguration(StorageObjectStorageConfiguration & configuration) const
+void DatabaseDataLake::applyCatalogSpecificConfiguration([[maybe_unused]] StorageObjectStorageConfiguration & configuration) const
 {
     const auto settings_version = database_settings.get();
-    const DatabaseDataLakeSettings & settings = *settings_version;
+    [[maybe_unused]] const DatabaseDataLakeSettings & settings = *settings_version;
 
     auto catalog = getCatalog();
 
@@ -1182,6 +1237,12 @@ ASTs DatabaseDataLake::getEngineArgsForNewTable(const String & name, ObjectStora
     return engine_args.args;
 }
 
+SettingsChanges DatabaseDataLake::getSettingsForTables() const
+{
+    /// The same settings as for the tables that `tryGetTableImpl` builds.
+    return database_settings.get()->allChanged();
+}
+
 /// Returns the storage type of an Iceberg table engine, or nullopt if the engine is not Iceberg.
 static std::optional<DatabaseDataLakeStorageType> getIcebergEngineStorageType(const String & engine_name)
 {
@@ -1339,8 +1400,19 @@ void DatabaseDataLake::evictStatefulTable(const String & name) const
             return;
         storage = std::move(it->second.storage);
         stateful_tables.erase(it);
+        ++stateful_tables_shutting_down;
     }
+    SCOPE_EXIT(finishStatefulTablesShutdown(1));
     storage->shutdown(/*is_drop*/ false);
+}
+
+void DatabaseDataLake::finishStatefulTablesShutdown(size_t count) const
+{
+    {
+        std::lock_guard lock(stateful_tables_mutex);
+        stateful_tables_shutting_down -= count;
+    }
+    stateful_tables_shut_down.notify_all();
 }
 
 StoragePtr DatabaseDataLake::tryGetTableImpl(
@@ -1462,7 +1534,30 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         }
         evictStatefulTable(name);
     }
+    /// A table on a `disk` is authorized for it by `DataLakeConfiguration::fromDisk`, but the configuration selection
+    /// and the conversion of the location below already read the disk, and the latter reports its bucket and key
+    /// prefix in an error. So do the same checks first, so that a caller who may not use the disk learns nothing of it.
+    if (const auto & disk_setting = (*storage_settings)[DataLakeStorageSetting::disk]; disk_setting.changed)
+    {
+        if (!Context::getGlobalContextInstance()->getAllowedDisksForTableEngines().contains(disk_setting.value))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Disk '{}' is not allowed for usage in storage engines. The list of allowed disks is defined by server setting "
+                "`allowed_disks_for_table_engines`", disk_setting.value);
+        /// The context `fromDisk` gets: see `context_copy` below.
+        const ContextPtr disk_check_context = want_stateful ? Context::getGlobalContextInstance() : context_;
+        DiskFromAST::ensureDiskIsAllowed(
+            disk_check_context->getDisk(disk_setting.value), disk_check_context, /* check_remote_hosts */ true);
+    }
+
     const auto configuration = getConfiguration(storage_type, storage_settings, table_metadata.getTableFormat());
+
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+    /// The native GCS configuration is only selected for a `disk` (see `getConfiguration`). It takes the
+    /// endpoint and the credentials from the disk, so its only argument is the table path relative to the disk.
+    if (configuration->getType() == ObjectStorageType::GCS)
+        args = ASTs{make_intrusive<ASTLiteral>(
+            getGCSDiskRelativeTableLocation(table_endpoint, (*storage_settings)[DataLakeStorageSetting::disk].value))};
+#endif
 
     /// HACK: Hacky-hack to enable lazy load
     ContextMutablePtr context_copy = Context::createCopy(want_stateful ? Context::getGlobalContextInstance() : context_);
@@ -1582,19 +1677,42 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
 
     if (want_stateful)
     {
-        result_storage->startup();
         StoragePtr cached_storage;
+        bool settings_changed = false;
         {
             std::lock_guard lock(stateful_tables_mutex);
-            auto [it, inserted] = stateful_tables.emplace(
-                name, StatefulTable{result_storage, table_endpoint, table_uuid, settings_version});
-            if (!inserted)
-                cached_storage = it->second.storage;
+            /// `applySettingsChanges` publishes the new settings before `shutdownStatefulTables` takes the cached tables
+            /// under this lock. So the storage is started only under this lock, together with the check of the settings and
+            /// with caching it: a storage built with the previous settings is either cached and started before that, and
+            /// then shut down there, or never started, so its background jobs do not run after `ALTER DATABASE` returns.
+            settings_changed = database_settings.get() != settings_version;
+            if (!settings_changed)
+            {
+                auto [it, inserted] = stateful_tables.emplace(
+                    name, StatefulTable{result_storage, table_endpoint, table_uuid, settings_version});
+                if (inserted)
+                {
+                    try
+                    {
+                        /// Only schedules the background jobs, so it does not hold the lock for long.
+                        result_storage->startup();
+                    }
+                    catch (...)
+                    {
+                        stateful_tables.erase(it);
+                        throw;
+                    }
+                }
+                else
+                    cached_storage = it->second.storage;
+            }
         }
+        /// Our storage was not started in both of these cases, so it needs no shutdown.
+        if (settings_changed)
+            return tryGetTableImpl(name, context_, lightweight, ignore_if_not_iceberg, use_stateful_tables);
         if (cached_storage)
         {
             /// Lost a race to another query; keep the already-cached storage and drop ours.
-            result_storage->shutdown(/*is_drop*/ false);
             /// NOLINT(storage-cast): a storage this database built and cached itself, never a proxy.
             if (auto * object_storage_table = dynamic_cast<StorageObjectStorage *>(cached_storage.get()))
                 object_storage_table->getObjectStorageConfiguration()->setExplicitMetadataFilePath(explicit_metadata_location);
@@ -1603,6 +1721,20 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     }
 
     return result_storage;
+}
+
+void DatabaseDataLake::createTable(
+    ContextPtr /*context_*/,
+    const String & name,
+    const StoragePtr & table,
+    const ASTPtr & /*query*/)
+{
+    /// Tables are read back from the catalog, so only data lake tables can be created here.
+    if (!table->isDataLake())
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot create table {} with engine {} in database {}: a {} database can hold only data lake tables",
+            backQuoteIfNeed(name), table->getName(), backQuoteIfNeed(getDatabaseName()), getEngineName());
 }
 
 void DatabaseDataLake::dropTable( /// NOLINT
@@ -1888,10 +2020,26 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
 {
     const auto current_settings = database_settings.get();
 
+    /// The database applies the table settings to its tables itself, so they can change for any catalog type, and the
+    /// catalog does not get them. Except `disk`, which the database checks against the other settings only when it is
+    /// created (see `validateSettings`), so it is left to the catalog, which does not allow to change it.
+    SettingsChanges catalog_settings_changes;
+    bool table_settings_changed = false;
+    for (const auto & change : settings_changes)
+    {
+        DatabaseDataLakeSettings::checkCanBeSetForDatabase(change.name);
+        if (DatabaseDataLakeSettings::isDatabaseAndTableSetting(change.name)
+            && change.name != DatabaseDataLakeSettings::getSettingName(DatabaseDataLakeSetting::disk))
+            table_settings_changed = true;
+        else
+            catalog_settings_changes.push_back(change);
+    }
+
     /// This check in some sense duplicate check in ICatalog, because it's a valid case when
     /// catalog can be unitilized here, and we actually use alter to "resurrect it". For example provide
     /// proper credentials with settings.
-    DataLake::CatalogSettingsAlterValidatorFactory::instance().validate(*current_settings, settings_changes);
+    if (!catalog_settings_changes.empty())
+        DataLake::CatalogSettingsAlterValidatorFactory::instance().validate(*current_settings, catalog_settings_changes);
 
     auto new_settings = std::make_unique<DatabaseDataLakeSettings>(*current_settings);
     new_settings->applyChanges(settings_changes);
@@ -1929,12 +2077,10 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
 
     /// `use_unity_catalog_v2` is consumed by the database, not by the catalog object, so it is
     /// never handed to the catalog. Re-applying the current value is a metadata-only no-op.
-    SettingsChanges catalog_settings_changes;
-    for (const auto & change : settings_changes)
-    {
-        if (change.name != DatabaseDataLakeSettings::getSettingName(DatabaseDataLakeSetting::use_unity_catalog_v2))
-            catalog_settings_changes.push_back(change);
-    }
+    std::erase_if(
+        catalog_settings_changes,
+        [](const auto & change)
+        { return change.name == DatabaseDataLakeSettings::getSettingName(DatabaseDataLakeSetting::use_unity_catalog_v2); });
 
     std::shared_ptr<DataLake::ICatalog> local_catalog_snapshot;
     if (!implementation_changed)
@@ -1979,6 +2125,12 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
         std::lock_guard lock(catalog_mutex);
         resetCatalog(/* reason */ "");
     }
+
+    /// The cached tables with background compaction run with the previous table settings, and a query may not
+    /// look them up again, for example once the compaction is disabled. `tryGetTableImpl` does not cache a table
+    /// that it built with the previous settings after this.
+    if (table_settings_changed)
+        shutdownStatefulTables();
 }
 
 ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
@@ -2070,22 +2222,36 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
 
 void DatabaseDataLake::shutdown()
 {
+    shutdownStatefulTables();
+}
+
+void DatabaseDataLake::shutdownStatefulTables()
+{
     std::unordered_map<String, StatefulTable> tables;
     {
         std::lock_guard lock(stateful_tables_mutex);
         tables.swap(stateful_tables);
+        stateful_tables_shutting_down += tables.size();
     }
-    for (auto & [table_name, table] : tables)
     {
-        try
+        SCOPE_EXIT(finishStatefulTablesShutdown(tables.size()));
+        for (auto & [table_name, table] : tables)
         {
-            table.storage->shutdown(/*is_drop*/ false);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log, "Failed to shutdown stateful data lake table " + table_name);
+            try
+            {
+                table.storage->shutdown(/*is_drop*/ false);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, "Failed to shutdown stateful data lake table " + table_name);
+            }
         }
     }
+
+    /// `evictStatefulTable` or another call of this function may still shut down a table that it took from the cache
+    /// before, for example a table with the previous settings when `applySettingsChanges` calls this. Wait for it too.
+    std::unique_lock lock(stateful_tables_mutex);
+    stateful_tables_shut_down.wait(lock, [this]() TSA_REQUIRES(stateful_tables_mutex) { return stateful_tables_shutting_down == 0; });
 }
 
 void registerDatabaseDataLake(DatabaseFactory & factory);
@@ -2105,8 +2271,10 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         const bool is_stored_definition = args.create_query.attach || is_recovery_from_stored_metadata;
 
         DatabaseDataLakeSettings database_settings;
+        /// `RESTORE DATABASE` replays the definition from a backup as a `CREATE` query. Its settings were accepted when the
+        /// database was created, maybe by an older version that accepted more of them, so they are not checked again.
         if (database_engine_define->settings)
-            database_settings.loadFromQuery(*database_engine_define, is_stored_definition);
+            database_settings.loadFromQuery(*database_engine_define, is_stored_definition || args.is_restore_from_backup);
 
         std::string_view auth_header_str = database_settings[DatabaseDataLakeSetting::auth_header].value;
         /// Validate `auth_header` on a fresh CREATE only (matches the `allow_experimental_database_*`
@@ -2193,7 +2361,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::allow_database_iceberg])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DatabaseDataLake with Iceberg Rest catalog is beta. "
+                                    "DatabaseDataLake with Iceberg Rest catalog is disabled. "
                                     "To allow its usage, enable setting allow_database_iceberg");
                 }
 
@@ -2289,7 +2457,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::allow_database_glue_catalog])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DatabaseDataLake with Glue catalog is beta. "
+                                    "DatabaseDataLake with Glue catalog is disabled. "
                                     "To allow its usage, enable setting allow_database_glue_catalog");
                 }
 
@@ -2301,7 +2469,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::allow_database_unity_catalog])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DataLake database with Unity catalog catalog is beta. "
+                                    "DataLake database with Unity catalog catalog is disabled. "
                                     "To allow its usage, enable setting allow_database_unity_catalog");
                 }
 
@@ -2337,7 +2505,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::allow_database_iceberg])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DatabaseDataLake with S3 Tables catalog (Iceberg REST) is beta. "
+                                    "DatabaseDataLake with S3 Tables catalog (Iceberg REST) is disabled. "
                                     "To allow its usage, enable setting allow_database_iceberg");
                 }
 
@@ -2407,12 +2575,9 @@ The `DataLakeCatalog` engine supports the following data catalogs:
 
 ## Creating a database {#creating-a-database}
 
-You will need to enable the relevant settings below to use the `DataLakeCatalog` engine:
+Iceberg, Unity, and Glue catalogs are enabled by default. The Hive Metastore and Paimon REST catalogs are experimental:
 
 ```sql
-SET allow_database_iceberg = 1;
-SET allow_database_unity_catalog = 1;
-SET allow_database_glue_catalog = 1;
 SET enable_database_hms_catalog = 1;
 SET enable_database_paimon_rest_catalog = 1;
 ```
@@ -2450,7 +2615,22 @@ The following settings are supported:
 | `dlf_access_key_secret` | Access key Secret for DLF access                                                        |
 | `force_add_bucket`      | When constructing object-storage URLs from the catalog-provided table location and `storage_endpoint`, prepend the bucket/container name even if the endpoint already contains it. Default: `false`. Set to `true` for catalogs that hand back paths without the bucket and require it to be added at the URL-construction step (Polaris-style paths). |
 | `snapshot_loading_mode` | For Iceberg REST based catalogs: the `snapshots` query parameter of the load-table request. `all` loads every snapshot of the table, `refs` loads only the snapshots referenced by branches and tags. `auto` (the default) uses the `snapshot-loading-mode` that the catalog advertises in its configuration, or `all` if it advertises none. A `snapshot-loading-mode` in the catalog's `overrides` is used even when the setting is set. ClickHouse reads snapshots from the table's metadata file, so `refs` only makes the catalog response smaller, which matters for tables with a long snapshot history. Requires catalog support: some catalogs reject `refs` for tables with statistics files, or omit `metadata-location` from the response. |
+
+## Table settings {#table-settings}
+
+The catalog does not store ClickHouse settings, so they cannot be set for one table, except `iceberg_format_version` in `CREATE TABLE`.
+Some settings of the [Iceberg table engine](/engines/table-engines/integrations/iceberg) can be set for the database instead,
+which applies them to all its Iceberg tables. `ALTER DATABASE ... MODIFY SETTING` changes them for any catalog type:
+
+| Setting                 | Description                                                                             |
+|-------------------------|-----------------------------------------------------------------------------------------|
 | `iceberg_timezone_for_timestamptz` | The time zone of the `DateTime64` type that Iceberg `timestamptz` and `timestamptz_ns` columns of the tables in the database are mapped to. Default: `UTC`. |
+| `iceberg_format_version` | The format version of the new tables, unless `CREATE TABLE` sets it. Default: `2`. |
+| `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction`, `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge`, `iceberg_compaction_max_rows_to_merge` | The background compaction of the tables and the cleanup after it, the same as for an Iceberg table. Changing them stops the background compaction of the tables, and the next query to a table starts it again with the new values. |
+
+The other settings of the Iceberg and Paimon table engines cannot be set for the database, except `disk` and the format
+settings: they tell where the metadata file of a table is, which the catalog tells instead, configure a catalog of the table
+itself, or make sense only for one table, such as `paimon_keeper_path`.
 
 ## Referencing tables in namespaces {#referencing-tables-in-namespaces}
 
@@ -2561,7 +2741,6 @@ SELECT count() FROM database_name.`schema_name.table_name`;
     a personal access token (`dapi...`), or a pre-obtained OAuth token.
 * [Glue Catalog](/guides/use-cases/data-warehousing/glue-catalog)
 * OneLake Catalog
-    Can be used by enabling `allow_database_iceberg`.
 ```sql
 CREATE DATABASE database_name
 ENGINE = DataLakeCatalog(catalog_endpoint)
