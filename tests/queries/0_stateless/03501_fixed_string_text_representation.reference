@@ -257,3 +257,26 @@ AKb	7A7A
 AB12	AB12
 AKb	target
 -- The conversion of a block of large Base58 values obeys the time limit
+-- IN with a column on the left, a single Array or Map member and a nullable tuple
+1
+1
+0
+1	1
+1	1
+1	0
+0	0
+1
+\N
+0
+1
+1
+0
+1	1	1	1
+1	1	1
+1
+-- A nullable tuple is compared without its NULL rows
+1
+\N
+1
+0
+-- The text output of a block of large Base58 values obeys the time limit

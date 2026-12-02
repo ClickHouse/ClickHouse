@@ -345,3 +345,22 @@ SELECT '-- The conversion of a block of large Base58 values obeys the time limit
 SELECT sum(length(toString(CAST(toFixedString(materialize(repeat('a', 1024)), 1024) AS FixedString(1024, 'Base58')))))
 FROM numbers(262144)
 SETTINGS allow_suspicious_fixed_string_types = 1, max_block_size = 262144, max_execution_time = 1, timeout_before_checking_execution_speed = 0; -- { serverError TIMEOUT_EXCEEDED }
+
+SELECT '-- IN with a column on the left, a single Array or Map member and a nullable tuple';
+SELECT s IN (CAST('abcd' AS FixedString(2, 'Hex'))) FROM (SELECT arrayJoin(['ABCD', 'abcd', '6364']) AS s);
+SELECT s IN (CAST('abcd' AS FixedString(2, 'Hex')), CAST('6364' AS FixedString(2, 'Hex'))), toLowCardinality(s) IN (CAST('abcd' AS FixedString(2, 'Hex')))
+FROM (SELECT arrayJoin(['ABCD', 'abcd', '6364', '0000']) AS s);
+SELECT s IN (CAST('abcd' AS FixedString(2, 'Hex'))) FROM (SELECT arrayJoin(['ABCD', NULL, '6364'])::Nullable(String) AS s);
+SELECT (s, 1) IN ((CAST('abcd' AS FixedString(2, 'Hex')), 1)) FROM (SELECT arrayJoin(['ABCD', 'abcd', '6364']) AS s);
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT ['ABCD'] = [x], ['ABCD'] IN ([x]), ['ABCD'] IN ([x], [x]), ['ABCD'] IN (SELECT [x]);
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT map('ABCD', 1) = map(x, 1), map('ABCD', 1) IN (map(x, 1)), map('ABCD', 1) IN (SELECT map(x, 1));
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT CAST(('ABCD', 1) AS Nullable(Tuple(String, UInt8))) IN ((x, 1));
+
+SELECT '-- A nullable tuple is compared without its NULL rows';
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT tuple(x) = arrayJoin([tuple('6162'), NULL]);
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT isNotDistinctFrom(tuple(x), arrayJoin([tuple('6162'), NULL]));
+
+SELECT '-- The text output of a block of large Base58 values obeys the time limit';
+SELECT sum(length(formatRowNoNewline('TSV', CAST(toFixedString(materialize(repeat('a', 1024)), 1024) AS FixedString(1024, 'Base58')))))
+FROM numbers(262144)
+SETTINGS allow_suspicious_fixed_string_types = 1, max_block_size = 262144, max_execution_time = 1, timeout_before_checking_execution_speed = 0; -- { serverError TIMEOUT_EXCEEDED }

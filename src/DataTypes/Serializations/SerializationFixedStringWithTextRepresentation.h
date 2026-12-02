@@ -33,6 +33,9 @@ public:
     /// The work that a conversion of a value takes, in units of `BASE58_WORK_PER_CANCELLATION_CHECK`.
     void charge(size_t work);
 
+    /// Checks the time limit and the cancellation now, whatever the work so far.
+    void checkNow() const;
+
     const std::function<void()> & getCheck() const { return check_cancellation; }
     size_t * getWork() { return &work_since_check; }
 

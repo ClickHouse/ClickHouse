@@ -3,6 +3,7 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
 #include <Common/Base58.h>
+#include <optional>
 #include <Common/CurrentThread.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
@@ -52,6 +53,12 @@ FixedStringConversionBudget::FixedStringConversionBudget()
             if (!query_status->checkTimeLimit())
                 throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in the conversion of FixedString");
         };
+}
+
+void FixedStringConversionBudget::checkNow() const
+{
+    if (check_cancellation)
+        check_cancellation();
 }
 
 void FixedStringConversionBudget::charge(size_t work)
@@ -140,8 +147,18 @@ bool tryDecodeBase58(std::string_view encoded, size_t n, UInt8 * dst, FixedStrin
         return false;
 
     PODArrayWithStackMemory<UInt8, STACK_BUFFER_SIZE> buffer(encoded.size());
-    const auto decoded_size = budget ? decodeBase58(src, encoded.size(), buffer.data(), budget->getCheck(), budget->getWork())
-                                     : decodeBase58(src, encoded.size(), buffer.data());
+    std::optional<size_t> decoded_size;
+    if (budget)
+    {
+        decoded_size = decodeBase58(src, encoded.size(), buffer.data(), budget->getCheck(), budget->getWork());
+    }
+    else
+    {
+        /// A value parsed alone, which shares no budget with the other rows: check the time limit before each one.
+        FixedStringConversionBudget value_budget;
+        value_budget.checkNow();
+        decoded_size = decodeBase58(src, encoded.size(), buffer.data(), value_budget.getCheck(), value_budget.getWork());
+    }
     if (decoded_size.value_or(0) != n)
         return false;
 
@@ -231,7 +248,12 @@ size_t SerializationFixedStringWithTextRepresentation::encode(FixedStringTextRep
             }
             if (budget)
                 return encodeBase58(src, n, out, budget->getCheck(), budget->getWork());
-            return encodeBase58(src, n, out);
+
+            /// A value converted alone, for example by a text format that writes a row after another, which share no budget.
+            /// The work of one value is too small to reach a check, so check the time limit before each one.
+            FixedStringConversionBudget value_budget;
+            value_budget.checkNow();
+            return encodeBase58(src, n, out, value_budget.getCheck(), value_budget.getWork());
         }
     }
 }

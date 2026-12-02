@@ -203,35 +203,6 @@ public:
         return res;
     }
 
-    /// A `String` compared with a `FixedString(N, 'representation')` is parsed as a text, which throws if the text is not valid.
-    /// The nested value behind a NULL is the empty string, so write a valid text there: the result for these rows is replaced anyway.
-    static void replaceNullSlotsWithValidText(ColumnWithTypeAndName & nested, const ColumnPtr & null_map, const ColumnWithTypeAndName & other)
-    {
-        if (!null_map || !WhichDataType(nested.type).isString())
-            return;
-        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(other.type.get());
-        const auto * strings = checkAndGetColumn<ColumnString>(nested.column.get());
-        if (!fixed_string || !fixed_string->hasCustomTextRepresentation() || !strings)
-            return;
-
-        const size_t n = fixed_string->getN();
-        const auto representation = fixed_string->getTextRepresentation();
-        const String zeros(n, '\0');
-        std::string text(SerializationFixedStringWithTextRepresentation::maxEncodedSize(representation, n), '\0');
-        text.resize(SerializationFixedStringWithTextRepresentation::encode(representation, n, reinterpret_cast<const UInt8 *>(zeros.data()), text.data()));
-
-        const auto & null_data = assert_cast<const ColumnUInt8 &>(*null_map).getData();
-        auto replaced = ColumnString::create();
-        for (size_t i = 0; i < strings->size(); ++i)
-        {
-            if (null_data[i])
-                replaced->insertData(text.data(), text.size());
-            else
-                replaced->insertFrom(*strings, i);
-        }
-        nested.column = std::move(replaced);
-    }
-
     /// Null-safe comparison for types that have no least common supertype (e.g.
     /// `Nullable(UInt64)` vs `Nullable(Int64)`).
     [[nodiscard]] ColumnPtr executeNullableWithoutSupertype(const ColumnsWithTypeAndName & columns_with_type_and_name, size_t input_rows_count) const
@@ -259,8 +230,30 @@ public:
         ColumnWithTypeAndName right_nested;
         extract_nested_column_info(columns_with_type_and_name[0], left_null_map, left_nested);
         extract_nested_column_info(columns_with_type_and_name[1], right_null_map, right_nested);
-        replaceNullSlotsWithValidText(left_nested, left_null_map, right_nested);
-        replaceNullSlotsWithValidText(right_nested, right_null_map, left_nested);
+
+        /// A `String` that faces a `FixedString(N, 'representation')` is parsed, which throws on the empty default value that a NULL row
+        /// holds. So compare the rows without a NULL only, as the default implementation for Nullable does.
+        PaddedPODArray<UInt8> compared_rows;
+        size_t compared_rows_count = input_rows_count;
+        if ((left_null_map || right_null_map) && isStringFacingTextRepresentation(left_nested.type, right_nested.type))
+        {
+            compared_rows.resize_fill(input_rows_count, 1);
+            compared_rows_count = 0;
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                const bool has_null = (left_null_map && assert_cast<const ColumnUInt8 &>(*left_null_map).getData()[i])
+                    || (right_null_map && assert_cast<const ColumnUInt8 &>(*right_null_map).getData()[i]);
+                compared_rows[i] = !has_null;
+                compared_rows_count += !has_null;
+            }
+            if (compared_rows_count != input_rows_count)
+            {
+                left_nested.column = left_nested.column->filter(compared_rows, compared_rows_count);
+                right_nested.column = right_nested.column->filter(compared_rows, compared_rows_count);
+            }
+            else
+                compared_rows.clear();
+        }
 
         /// Accurate value comparison of the non-Nullable nested columns (always yields UInt8).
         FunctionOverloadResolverPtr comparator = std::make_unique<FunctionToOverloadResolverAdaptor>(
@@ -268,7 +261,7 @@ public:
 
         ColumnsWithTypeAndName nested_args{left_nested, right_nested};
         auto executable = comparator->build(nested_args);
-        ColumnPtr value_cmp = executable->execute(nested_args, executable->getResultType(), input_rows_count, /* dry_run = */ false);
+        ColumnPtr value_cmp = executable->execute(nested_args, executable->getResultType(), compared_rows_count, /* dry_run = */ false);
         value_cmp = value_cmp->convertToFullColumnIfConst();
 
         const auto & value_data = assert_cast<const ColumnUInt8 &>(*value_cmp).getData();
@@ -279,6 +272,7 @@ public:
 
         auto res = ColumnUInt8::create(input_rows_count);
         auto & res_data = res->getData();
+        size_t value_index = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             const bool left_is_null = left_nulls && (*left_nulls)[i];
@@ -289,7 +283,7 @@ public:
             else if (left_is_null != right_is_null)
                 res_data[i] = is_equal_mode ? 0 : 1;
             else
-                res_data[i] = value_data[i];
+                res_data[i] = value_data[compared_rows.empty() ? i : value_index++];
         }
         return res;
     }
