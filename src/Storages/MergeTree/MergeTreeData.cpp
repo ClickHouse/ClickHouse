@@ -17027,15 +17027,24 @@ void MergeTreeData::checkNoColumnHidesPartOffsetForPreviousSortingKeys(const Sto
             backQuoteIfNeed(part_offset_column_name));
 }
 
+/// Adds the columns in storage that the key is calculated from.
+static void addStorageColumnsRequiredForKey(NameSet & res, const KeyDescription & key, const ColumnsDescription & columns)
+{
+    if (key.column_names.empty())
+        return;
+
+    for (const auto & name : key.expression->getRequiredColumns())
+    {
+        const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        res.insert(column ? column->getNameInStorage() : name);
+    }
+}
+
 /// The columns in storage that the sorting key of the table is calculated from.
 static NameSet getStorageColumnsRequiredForSortingKey(const StorageInMemoryMetadata & metadata)
 {
     NameSet res;
-    for (const auto & name : metadata.getColumnsRequiredForSortingKey())
-    {
-        const auto column = metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
-        res.insert(column ? column->getNameInStorage() : name);
-    }
+    addStorageColumnsRequiredForKey(res, metadata.sorting_key, metadata.columns);
     return res;
 }
 
@@ -17117,12 +17126,21 @@ void MergeTreeData::checkMutationDoesNotAffectSortingKey(
     if (!metadata.hasPreviousSortingKeys())
         return;
 
-    const NameSet key_columns = getStorageColumnsRequiredForSortingKey(metadata);
+    NameSet key_columns = getStorageColumnsRequiredForSortingKey(metadata);
+
+    /// The data parts that were written with a previous sorting key keep it, and a mutation cannot change its columns
+    /// in these parts either. It is what the check before the assignment covers as well, see `getKeyColumns`
+    /// in `MutationsInterpreter`. The sorting key could have been changed more than once since then.
+    for (UInt32 version : getSortingKeyVersionsOfParts())
+        if (version < metadata.previous_sorting_keys.size())
+            addStorageColumnsRequiredForKey(key_columns, metadata.previous_sorting_keys[version].sorting_key, metadata.columns);
+
     MaterializedColumnDependencies materialized_dependencies(metadata.columns, local_context);
 
     if (const auto name = findKeyColumnChangedByMutation(key_columns, materialized_dependencies, commands))
         throw Exception(ErrorCodes::CANNOT_UPDATE_COLUMN,
-            "Cannot assign a mutation that changes column {}: the sorting key of the table depends on it. "
+            "Cannot assign a mutation that changes column {}: the sorting key of the table, or a previous sorting key "
+            "that some of its data parts still have, depends on it. "
             "The sorting key has been changed by ALTER after the mutation was checked",
             backQuoteIfNeed(*name));
 }
