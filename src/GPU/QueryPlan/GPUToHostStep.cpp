@@ -37,11 +37,16 @@ public:
 protected:
     void transform(Chunk & chunk) override
     {
-        const GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
+        GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
         chunk.clear();
 
+        /// The rows a filter masked out are left out here, where they have to be dense, and only here.
         if (!device_batch->filterMask().keepsAll())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU sent back to the host with the mask of a filter, which only a GROUP BY takes");
+        {
+            device_batch = device_batch->filtered();
+            if (!device_batch)
+                return;
+        }
 
         std::vector<GPU::DeviceColumnView> from;
         for (const size_t position : positions)
