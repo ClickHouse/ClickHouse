@@ -904,7 +904,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
         return nullptr;
     }
 
-    const auto & dynamic_serialization = assert_cast<const SerializationDynamic &>(*removeNamedSerialization(data.serialization));
+    const auto & dynamic_serialization = removeNamedSerializationAndCast<SerializationDynamic>(data.serialization);
     auto subcolumn_serialization = dynamic_serialization.createSerializationForType(subcolumn_type);
     auto res = std::make_unique<SubcolumnInfo>();
     res->data = SubstreamData(subcolumn_serialization);
