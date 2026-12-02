@@ -15,7 +15,7 @@ In ClickHouse:
 
 - **Every TLS 1.3 connection is forward secret.** This is what ClickHouse negotiates by default, as a server and as a client, and no setting of ClickHouse can turn the property off.
 - **Every SSH session is forward secret.**
-- **TLS 1.2 connections are forward secret with current clients**, which all prefer an ephemeral key exchange, and [one line of configuration](#make-it-unconditional) makes it unconditional.
+- **TLS 1.2 connections are forward secret with current clients**, and [one line of configuration](#make-it-unconditional) makes it unconditional.
 - **Session keys never leave the process.** They are not written to disk, and the key logging facility of OpenSSL is compiled out.
 
 The rest of this page explains the idea, tells what happened where forward secrecy was missing, and then lists the [guarantees](#what-clickhouse-guarantees) in detail, with the commands to check them.
@@ -131,18 +131,20 @@ The [SSH interface](/concepts/features/connect-to-clickhouse/protocols/ssh) is f
 
 TLS 1.2 is still accepted by default, for compatibility with old clients. TLS 1.0 and TLS 1.1 are refused.
 
-In TLS 1.2 the key exchange is a part of the cipher suite, and the server follows the order of preference of the client, unless `preferServerCiphers` is set. Current TLS libraries, drivers and browsers put the suites with an ephemeral elliptic-curve key exchange (ECDHE) first, so their connections are forward secret. The server does not accept the finite-field Diffie-Hellman suites, the ones that Logjam attacked.
+In TLS 1.2 the key exchange is a part of the cipher suite. With the default configuration, the server picks the strongest cipher suite that both sides support, and among equally strong ones, a suite with an ephemeral elliptic-curve key exchange (ECDHE). Current TLS libraries, drivers and browsers offer ECDHE with their strongest ciphers, so their connections are forward secret. The server does not accept the finite-field Diffie-Hellman suites, the ones that Logjam attacked.
 
 Two details of the older protocol are weaker than TLS 1.3:
 
-- **The RSA key exchange is still possible.** If the server has a certificate with an RSA key, and a client offers only the RSA key exchange, or lists it before ECDHE, the connection is established without forward secrecy. As a client, ClickHouse prefers ECDHE, and accepts the RSA key exchange from a server that selects it.
-- **Session resumption reuses keys.** A TLS 1.2 session can be resumed with a ticket, which the server encrypts with a key that it keeps in memory for as long as it runs and never stores. The resumed session does not run a new key exchange.
+- **The RSA key exchange is still possible.** If the server has a certificate with an RSA key, and the strongest suite that a client offers uses the RSA key exchange, the connection is established without forward secrecy. This takes a client that offers nothing but the RSA key exchange, or offers ECDHE only with weaker ciphers. As a client, ClickHouse offers ECDHE first, and accepts the RSA key exchange from a server that selects it.
+- **Session resumption reuses keys.** A TLS 1.2 session can be resumed from the session cache of the server or with a session ticket, without a new key exchange. Both exist only in the memory of the server: the cache, and the key that encrypts the tickets.
 
 Neither applies to TLS 1.3.
 
+The choice of the server is the effect of `preferServerCiphers`, which is set in the default configuration file. Without it, the server follows the order of preference of the client.
+
 ### Make it unconditional {#make-it-unconditional}
 
-To guarantee forward secrecy for every connection without relying on the preferences of clients, accept only TLS 1.3. In the server configuration:
+To guarantee forward secrecy for every connection, whatever the clients offer, accept only TLS 1.3. In the server configuration:
 
 ```xml
 <clickhouse>
