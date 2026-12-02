@@ -104,7 +104,14 @@ static void processFile(const fs::path & file_path, const String & dst_path, boo
                           .create();
         }
         else
+        {
+            /// An output populated before with `--link` holds symlinks to the source files: opening one for writing
+            /// would truncate the file it points to before it is read. Replace the symlink instead.
+            const auto dst_fs_path = pathFromString(dst_file_path);
+            if (fs::is_symlink(fs::symlink_status(dst_fs_path)))
+                fs::remove(dst_fs_path);
             dst_buf = std::make_shared<WriteBufferFromFile>(dst_file_path);
+        }
 
         copyData(*src_buf, *dst_buf);
         dst_buf->next();
