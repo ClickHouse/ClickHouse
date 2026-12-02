@@ -684,7 +684,7 @@ struct ArrayView
     size_t length;
 
     T & operator[](size_t i) const { return begin[i]; }
-    size_t size() const { return length; }
+    [[nodiscard]] size_t size() const { return length; }
 };
 
 /** The loops of a binary operation with a `Decimal` result, with the types erased.
