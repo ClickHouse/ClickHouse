@@ -1,18 +1,15 @@
 #pragma once
 
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <memory>
 #include <string_view>
-#include <unordered_map>
-#include <vector>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Columns/IColumn.h>
 #include <Core/MySQL/MySQLBinlogEvents.h>
 #include <Core/MySQL/MySQLCharset.h>
 #include <Databases/MySQL/MySQLTableSchema.h>
 #include <DataTypes/Serializations/ISerialization.h>
-
 
 namespace DB::MySQLReplication
 {
@@ -50,6 +47,10 @@ public:
     /// The character set of the values in the binary log, if it differs from what the definition says.
     void setBinlogCharset(const String & charset);
 
+    /// How the server writes the floating point numbers which are whole numbers in the text of a `JSON` value:
+    /// see `convertBinaryJSONToText`.
+    void setJSONWholeDoublesWithFraction(bool value) { json_whole_doubles_with_fraction = value; }
+
     /// The expression which returns the value of the column in a query without a loss of precision.
     String getSelectExpression() const;
 
@@ -65,6 +66,7 @@ private:
     bool column_is_nullable = false;
 
     std::unique_ptr<CharsetConverter> charset_converter;
+    bool json_whole_doubles_with_fraction = false;
     String buffer;
 };
 
@@ -78,7 +80,9 @@ private:
 class RowDecoder
 {
 public:
-    RowDecoder(const TableSchema & schema, const TableMapEvent & table_map_, const CollationCharsets & collations);
+    RowDecoder(
+        const TableSchema & schema, const TableMapEvent & table_map_, const CollationCharsets & collations,
+        bool json_whole_doubles_with_fraction);
 
     /// Whether the table map event describes the columns in the same way as the one which this decoder was created from.
     bool matches(const TableMapEvent & other) const;

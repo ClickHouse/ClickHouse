@@ -1,13 +1,11 @@
 #pragma once
 
-#include <Common/MapWithMemoryTracking.h>
-#include <map>
 #include <optional>
 
+#include <Common/MapWithMemoryTracking.h>
 #include <base/types.h>
 #include <Core/MySQL/MySQLGTIDSet.h>
 #include <Databases/MySQL/MySQLTableSchema.h>
-
 
 namespace DB::MySQLReplication
 {

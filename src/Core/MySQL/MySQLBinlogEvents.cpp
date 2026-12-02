@@ -9,7 +9,6 @@
 #include <zlib.h>
 #include <zstd.h>
 
-
 namespace DB
 {
 
@@ -116,7 +115,8 @@ ColumnType getRealType(ColumnType type, UInt16 metadata)
     return type;
 }
 
-bool isCharacterType(ColumnType real_type)
+/// Whether the type is counted in the list of the columns with collations of the optional metadata of the table map.
+bool isCharacterType(ColumnType real_type, bool geometry_has_collation)
 {
     switch (real_type)
     {
@@ -125,6 +125,8 @@ bool isCharacterType(ColumnType real_type)
         case ColumnType::VarChar:
         case ColumnType::Blob:
             return true;
+        case ColumnType::Geometry:
+            return geometry_has_collation;
         default:
             return false;
     }
@@ -663,7 +665,7 @@ TableMapEvent EventParser::parseTableMap(std::string_view body) const
     return res;
 }
 
-void EventParser::parseTableMapColumns(TableMapEvent & res)
+void EventParser::parseTableMapColumns(TableMapEvent & res, bool is_mariadb)
 {
     PayloadReader in(res.columns_data);
 
@@ -696,6 +698,7 @@ void EventParser::parseTableMapColumns(TableMapEvent & res)
     res.column_nullable = readBitmap(in, columns);
 
     /// The optional metadata: a sequence of fields with a type and a length.
+    res.geometry_has_collation = is_mariadb;
     size_t numeric_columns = 0;
     size_t character_columns = 0;
     size_t enum_and_set_columns = 0;
@@ -710,7 +713,7 @@ void EventParser::parseTableMapColumns(TableMapEvent & res)
             ++enum_columns;
         else if (real_type == ColumnType::Set)
             ++set_columns;
-        else if (isCharacterType(real_type))
+        else if (isCharacterType(real_type, res.geometry_has_collation))
             ++character_columns;
     }
     enum_and_set_columns = enum_columns + set_columns;

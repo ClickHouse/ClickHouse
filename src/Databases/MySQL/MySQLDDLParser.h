@@ -1,12 +1,10 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <string_view>
-#include <vector>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 #include <Databases/MySQL/MySQLTableSchema.h>
-
 
 namespace DB::MySQLReplication
 {

@@ -4,21 +4,18 @@
 
 #if USE_MYSQL
 
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
-#include <vector>
 
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 #include <Core/Names.h>
 #include <Databases/MySQL/MySQLRowDecoder.h>
 #include <Databases/MySQL/MySQLTableSchema.h>
 #include <Storages/MySQL/MySQLReplicationState.h>
 #include <mysqlxx/SSLParams.h>
-
 
 namespace mysqlxx
 {
@@ -56,6 +53,9 @@ struct ServerInfo
     /// The names of the tables are in lower case in the binary log, whatever they are in the statements.
     bool lower_case_table_names = false;
     ChecksumAlgorithm binlog_checksum = ChecksumAlgorithm::None;
+    /// The server writes a floating point number which is a whole number as `1.0` in the text of a `JSON` value
+    /// (the newer versions of MySQL), not as `1`.
+    bool json_whole_doubles_with_fraction = false;
     CollationCharsets collations;
     /// The global variables of the server which matter for the replication, by their names in lower case.
     MapWithMemoryTracking<String, String> variables;

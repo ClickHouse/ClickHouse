@@ -19,7 +19,6 @@
 #include <mysqlxx/Query.h>
 #include <mysqlxx/UseQueryResult.h>
 
-
 namespace DB
 {
 
@@ -188,6 +187,11 @@ ServerInfo Connection::getServerInfo()
     info.gtid_mode = !info.is_mariadb && Poco::toUpper(get_variable("gtid_mode")) == "ON";
     info.lower_case_table_names = !get_variable("lower_case_table_names").empty() && get_variable("lower_case_table_names") != "0";
     info.binlog_checksum = Poco::toUpper(get_variable("binlog_checksum")) == "CRC32" ? ChecksumAlgorithm::CRC32 : ChecksumAlgorithm::None;
+
+    /// The values of `JSON` are in the binary log in a binary form (MySQL since 5.7.8; in MariaDB it is a string),
+    /// and their text must be the one which the server makes of them.
+    if (!info.is_mariadb && parseVersion(info.version) >= 50708)
+        info.json_whole_doubles_with_fraction = getValueOrEmpty(queryValue("SELECT JSON_ARRAY(1e0)")) == "[1.0]";
 
     for (const auto & row : query(
         "SELECT ID, CHARACTER_SET_NAME FROM information_schema.COLLATIONS WHERE ID IS NOT NULL AND CHARACTER_SET_NAME IS NOT NULL"))

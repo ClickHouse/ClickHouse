@@ -8,6 +8,7 @@
 #include <Core/Types.h>
 #include <IO/DoubleConverter.h>
 #include <IO/WriteBuffer.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 
 #include <cmath>
@@ -242,9 +243,9 @@ void writeOpaque(UInt8 type, std::string_view data, WriteBuffer & out)
     out.write('"');
 }
 
-void writeValue(JSONType type, Fragment fragment, WriteBuffer & out, size_t depth);
+void writeValue(JSONType type, Fragment fragment, WriteBuffer & out, size_t depth, bool whole_doubles_with_fraction);
 
-void writeScalar(JSONType type, Fragment fragment, WriteBuffer & out)
+void writeScalar(JSONType type, Fragment fragment, WriteBuffer & out, bool whole_doubles_with_fraction)
 {
     switch (type)
     {
@@ -284,7 +285,13 @@ void writeScalar(JSONType type, Fragment fragment, WriteBuffer & out)
             const UInt64 bits = fragment.readUInt(0, 8);
             Float64 value;
             memcpy(&value, &bits, sizeof(value));
-            writeDoubleAsMySQL(value, out);
+
+            /// The text of the number tells that it is not an integer, if the server writes it so.
+            WriteBufferFromOwnString number;
+            writeDoubleAsMySQL(value, number);
+            out.write(number.str().data(), number.str().size());
+            if (whole_doubles_with_fraction && number.str().find_first_of(".e") == String::npos)
+                writeString(".0", out);
             return;
         }
         case JSONType::String:
@@ -324,7 +331,7 @@ bool isInlined(JSONType type, bool large)
     }
 }
 
-void writeContainer(Fragment fragment, bool is_object, bool large, WriteBuffer & out, size_t depth)
+void writeContainer(Fragment fragment, bool is_object, bool large, WriteBuffer & out, size_t depth, bool whole_doubles_with_fraction)
 {
     if (depth > max_depth)
         throwInvalid("the document is too deep");
@@ -367,7 +374,7 @@ void writeContainer(Fragment fragment, bool is_object, bool large, WriteBuffer &
         const auto type = static_cast<JSONType>(fragment.readUInt(entry, 1));
         if (isInlined(type, large))
         {
-            writeScalar(type, Fragment{fragment.readBytes(entry + 1, offset_size)}, out);
+            writeScalar(type, Fragment{fragment.readBytes(entry + 1, offset_size)}, out, whole_doubles_with_fraction);
         }
         else
         {
@@ -375,37 +382,37 @@ void writeContainer(Fragment fragment, bool is_object, bool large, WriteBuffer &
             /// A value is after the lists of the keys and of the values, so that a document cannot refer to itself.
             if (value_offset < value_entries + count * value_entry_size)
                 throwInvalid("an offset of a value points to the header");
-            writeValue(type, fragment.sub(value_offset), out, depth + 1);
+            writeValue(type, fragment.sub(value_offset), out, depth + 1, whole_doubles_with_fraction);
         }
     }
     out.write(is_object ? '}' : ']');
 }
 
-void writeValue(JSONType type, Fragment fragment, WriteBuffer & out, size_t depth)
+void writeValue(JSONType type, Fragment fragment, WriteBuffer & out, size_t depth, bool whole_doubles_with_fraction)
 {
     switch (type)
     {
         case JSONType::SmallObject:
-            writeContainer(fragment, true, false, out, depth);
+            writeContainer(fragment, true, false, out, depth, whole_doubles_with_fraction);
             return;
         case JSONType::LargeObject:
-            writeContainer(fragment, true, true, out, depth);
+            writeContainer(fragment, true, true, out, depth, whole_doubles_with_fraction);
             return;
         case JSONType::SmallArray:
-            writeContainer(fragment, false, false, out, depth);
+            writeContainer(fragment, false, false, out, depth, whole_doubles_with_fraction);
             return;
         case JSONType::LargeArray:
-            writeContainer(fragment, false, true, out, depth);
+            writeContainer(fragment, false, true, out, depth, whole_doubles_with_fraction);
             return;
         default:
-            writeScalar(type, fragment, out);
+            writeScalar(type, fragment, out, whole_doubles_with_fraction);
             return;
     }
 }
 
 }
 
-void convertBinaryJSONToText(std::string_view data, WriteBuffer & out)
+void convertBinaryJSONToText(std::string_view data, WriteBuffer & out, bool whole_doubles_with_fraction)
 {
     /// An empty value is the `null` of JSON.
     if (data.empty())
@@ -415,7 +422,7 @@ void convertBinaryJSONToText(std::string_view data, WriteBuffer & out)
     }
 
     const auto type = static_cast<JSONType>(data[0]);
-    writeValue(type, Fragment{data.substr(1)}, out, 1);
+    writeValue(type, Fragment{data.substr(1)}, out, 1, whole_doubles_with_fraction);
 }
 
 void writeDoubleAsMySQL(Float64 value, WriteBuffer & out)

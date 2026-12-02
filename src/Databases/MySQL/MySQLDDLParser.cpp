@@ -1,16 +1,14 @@
 #include <Databases/MySQL/MySQLDDLParser.h>
 
+#include <algorithm>
+
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <algorithm>
-#include <unordered_set>
-
 #include <Common/Exception.h>
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
 #include <Core/MySQL/MySQLBinlogEvents.h>
 #include <Poco/String.h>
-
 
 namespace DB
 {
@@ -1677,7 +1675,21 @@ void parseAlterTable(TokenStream & tokens, Statement & statement)
         if (tokens.acceptSymbol(';'))
             break;
 
+        /// An operation with partitions (`DROP PARTITION p0, p1`) is a whole statement in MySQL:
+        /// the commas after it are the commas of the list of the partitions.
+        static constexpr std::string_view partition_operations[]
+            = {"ADD", "DROP", "TRUNCATE", "ANALYZE", "CHECK", "OPTIMIZE", "REBUILD", "REPAIR", "DISCARD", "IMPORT", "REORGANIZE", "COALESCE", "EXCHANGE"};
+        const bool is_partition_operation = tokens.isWord("PARTITION", 1)
+            && std::ranges::any_of(partition_operations, [&](std::string_view operation) { return tokens.isWord(operation); });
+
         parseAlterClause(tokens, statement);
+
+        if (is_partition_operation)
+        {
+            while (!tokens.eof() && !tokens.isSymbol(';'))
+                tokens.next();
+            continue;
+        }
 
         if (!tokens.eof() && !tokens.acceptSymbol(','))
         {

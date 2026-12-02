@@ -4,19 +4,16 @@
 
 #if USE_MYSQL
 
+#include <atomic>
+#include <condition_variable>
+#include <future>
+#include <mutex>
+#include <optional>
+
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <atomic>
-#include <condition_variable>
-#include <deque>
-#include <future>
-#include <map>
-#include <mutex>
-#include <optional>
-#include <unordered_map>
-
 #include <Common/ThreadPool_fwd.h>
 #include <Common/Logger.h>
 #include <Core/Block.h>
@@ -29,7 +26,6 @@
 #include <Storages/IStorage_fwd.h>
 #include <Storages/MySQL/MySQLReplicationConnection.h>
 #include <Storages/MySQL/MySQLReplicationState.h>
-
 
 namespace DB
 {

@@ -20,8 +20,11 @@ namespace MySQLReplication
   * by a query: with a space after the commas and the colons, the keys of an object in the order in which they are
   * stored. So a value which is read from the binary log and the same value which is read by a query
   * are the same strings.
+  *
+  * A floating point number which is a whole number is written with `.0` by the newer versions of MySQL (`1.0`)
+  * and without it by the older ones (`1`): `whole_doubles_with_fraction` tells which way the server has.
   */
-void convertBinaryJSONToText(std::string_view data, WriteBuffer & out);
+void convertBinaryJSONToText(std::string_view data, WriteBuffer & out, bool whole_doubles_with_fraction);
 
 /// Writes a floating point number as MySQL does in the result of a query.
 void writeDoubleAsMySQL(Float64 value, WriteBuffer & out);

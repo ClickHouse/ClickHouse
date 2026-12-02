@@ -529,7 +529,7 @@ SELECT * FROM mysql.test;
 
 ## Requirements {#requirements}
 
-MySQL 5.6 and newer (including 8.0, 8.4 and 9.x) and MariaDB 10.2 and newer are supported.
+MySQL 5.7 and newer (including 8.0, 8.4 and 9.x) and MariaDB 10.4 and newer are supported.
 
 1. The binary log has to be enabled and has to have the changes of the rows in full: `log_bin = ON`, `binlog_format = ROW`, `binlog_row_image = FULL` (these are the default values in MySQL 8.0 and newer). `binlog_row_value_options` must not contain `PARTIAL_JSON`. The settings of the checksums, of the version of the row events and of the compression of the transactions in the binary log can be any.
 

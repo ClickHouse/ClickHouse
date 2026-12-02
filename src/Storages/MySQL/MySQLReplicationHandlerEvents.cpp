@@ -1010,11 +1010,11 @@ void MySQLReplicationHandler::processTableMap(TableMapEvent event)
 
     try
     {
-        EventParser::parseTableMapColumns(event);
+        EventParser::parseTableMapColumns(event, server_info.is_mariadb);
 
         auto & buffer = getBuffer(table);
         if (!buffer.decoder || !buffer.decoder->matches(event))
-            buffer.decoder.emplace(it->second.schema, event, server_info.collations);
+            buffer.decoder.emplace(it->second.schema, event, server_info.collations, server_info.json_whole_doubles_with_fraction);
 
         mapped_table = table;
     }

@@ -20,7 +20,6 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromString.h>
 
-
 namespace DB
 {
 
@@ -868,7 +867,7 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
                 buffer.clear();
                 {
                     WriteBufferFromString out(buffer);
-                    convertBinaryJSONToText(value, out);
+                    convertBinaryJSONToText(value, out, json_whole_doubles_with_fraction);
                 }
                 nested->insertData(buffer.data(), buffer.size());
             }
@@ -941,7 +940,9 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The type {} is not supported for the replication", data_type.toString());
 }
 
-RowDecoder::RowDecoder(const TableSchema & schema, const TableMapEvent & table_map_, const CollationCharsets & collations)
+RowDecoder::RowDecoder(
+    const TableSchema & schema, const TableMapEvent & table_map_, const CollationCharsets & collations,
+    bool json_whole_doubles_with_fraction)
     : column_types(table_map_.column_types)
     , column_metadata(table_map_.column_metadata)
     , column_nullable(table_map_.column_nullable)
@@ -976,6 +977,7 @@ RowDecoder::RowDecoder(const TableSchema & schema, const TableMapEvent & table_m
 
         auto & converter = converters.emplace_back(column);
         converter.checkBinlogType(binlog_type, metadata);
+        converter.setJSONWholeDoublesWithFraction(json_whole_doubles_with_fraction);
 
         if (table_map.column_nullable[i] && !column.nullable && column.type.kind != Kind::Vector)
             throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
@@ -1019,7 +1021,7 @@ RowDecoder::RowDecoder(const TableSchema & schema, const TableMapEvent & table_m
             case ColumnType::VarChar:
             case ColumnType::Blob:
             {
-                if (table_map.column_collations)
+                if (table_map.column_collations && character_index < table_map.column_collations->size())
                 {
                     /// The binary log knows the character set of the column for sure.
                     auto it = collations.find((*table_map.column_collations)[character_index]);
@@ -1029,6 +1031,11 @@ RowDecoder::RowDecoder(const TableSchema & schema, const TableMapEvent & table_m
                 ++character_index;
                 break;
             }
+            case ColumnType::Geometry:
+                /// Its collation, if there is one, tells nothing.
+                if (table_map.geometry_has_collation)
+                    ++character_index;
+                break;
             default:
                 break;
         }

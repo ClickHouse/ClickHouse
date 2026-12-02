@@ -1,15 +1,13 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <memory>
 #include <optional>
 #include <string_view>
 #include <variant>
-#include <vector>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/MySQL/MySQLGTIDSet.h>
 #include <Core/Types.h>
-
 
 namespace DB::MySQLReplication
 {
@@ -184,6 +182,8 @@ struct TableMapEvent
     std::optional<VectorWithMemoryTracking<bool>> signedness;
     /// For each column of a character type (not `ENUM` and `SET`), the identifier of its collation.
     std::optional<VectorWithMemoryTracking<UInt32>> column_collations;
+    /// MariaDB writes a collation for the columns of the spatial types too, MySQL does not.
+    bool geometry_has_collation = false;
     /// The same for the columns of the `ENUM` and `SET` types.
     std::optional<VectorWithMemoryTracking<UInt32>> enum_and_set_collations;
     /// The following are written only with `binlog_row_metadata = FULL`.
@@ -310,7 +310,8 @@ public:
     static EventHeader parseHeader(std::string_view data);
 
     /// Parses the description of the columns of a table map event.
-    static void parseTableMapColumns(TableMapEvent & event);
+    /// The optional metadata of MariaDB differs from the one of MySQL in what it has for which columns.
+    static void parseTableMapColumns(TableMapEvent & event, bool is_mariadb);
 
     static const char * getEventTypeName(UInt8 type);
 
