@@ -16,7 +16,7 @@ An empty value between two identical tags does not make them conflict:
 {'a':'b'}
 {'a':'b'}
 {'a':'b'}
-[('a','b')]
+{'a':'b'}
 Empty input produces an empty map:
 {}
 FixedString values in the tags array are normalized:
