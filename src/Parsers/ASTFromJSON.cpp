@@ -322,12 +322,21 @@ size_t computeJSONNestingDepth(const String & json)
 using JSONContainer = std::variant<Poco::JSON::Object::Ptr, Poco::JSON::Array::Ptr>;
 using JSONDismantleWorklist = VectorWithMemoryTracking<JSONContainer>;
 
+/// What `dismantleJSON` needs, filled by `StackCheckingParseHandler` while parsing, so that the cleanup
+/// does not allocate: `Poco::JSON::Parser::result` returns a copy of a `Poco::Dynamic::Var`, which allocates.
+struct JSONDismantleState
+{
+    /// The root container of the document, null until the parser creates it.
+    JSONContainer root;
+    JSONDismantleWorklist worklist;
+};
+
 /// `Poco::JSON::Parser` descends recursively over the whole document before any AST node is built.
 class StackCheckingParseHandler : public Poco::JSON::ParseHandler
 {
 public:
-    explicit StackCheckingParseHandler(JSONDismantleWorklist & dismantle_worklist_)
-        : dismantle_worklist(dismantle_worklist_)
+    explicit StackCheckingParseHandler(JSONDismantleState & dismantle_)
+        : dismantle(dismantle_)
     {
     }
 
@@ -336,6 +345,9 @@ public:
         checkStackSize();
         reserveDismantleSlot();
         Poco::JSON::ParseHandler::startObject();
+        /// The first container is the root. Until it is recorded, the document is this one empty container.
+        if (num_containers == 1)
+            dismantle.root = asVar().extract<Poco::JSON::Object::Ptr>();
     }
 
     void startArray() override
@@ -343,6 +355,8 @@ public:
         checkStackSize();
         reserveDismantleSlot();
         Poco::JSON::ParseHandler::startArray();
+        if (num_containers == 1)
+            dismantle.root = asVar().extract<Poco::JSON::Array::Ptr>();
     }
 
 private:
@@ -352,11 +366,12 @@ private:
     void reserveDismantleSlot()
     {
         ++num_containers;
-        if (dismantle_worklist.capacity() < num_containers)
-            dismantle_worklist.reserve(std::max(num_containers, 2 * dismantle_worklist.capacity()));
+        auto & worklist = dismantle.worklist;
+        if (worklist.capacity() < num_containers)
+            worklist.reserve(std::max(num_containers, 2 * worklist.capacity()));
     }
 
-    JSONDismantleWorklist & dismantle_worklist;
+    JSONDismantleState & dismantle;
     size_t num_containers = 0;
 };
 
@@ -364,11 +379,12 @@ private:
 /// parsing it, so a document that `StackCheckingParseHandler` let through within half of the stack can
 /// still overflow the rest of it on destruction (seen on aarch64). Empty every container iteratively
 /// instead, so that each of them is destroyed with no children left.
-/// `pending` is the worklist that `StackCheckingParseHandler` reserved while parsing `root`: it has a slot
-/// for every container and only containers are queued, so this function does not allocate and does not
-/// throw, which matters because it also runs while an exception is propagating.
-void dismantleJSON(const Poco::Dynamic::Var & root, JSONDismantleWorklist & pending) noexcept
+/// `StackCheckingParseHandler` recorded the root and reserved a slot of the worklist for every container,
+/// and only containers are queued, so this function does not allocate and does not throw, which matters
+/// because it also runs while an exception is propagating.
+void dismantleJSON(JSONDismantleState & state) noexcept
 {
+    auto & pending = state.worklist;
     pending.clear();
     auto push_container = [&](const Poco::Dynamic::Var & value)
     {
@@ -390,7 +406,13 @@ void dismantleJSON(const Poco::Dynamic::Var & root, JSONDismantleWorklist & pend
         }
     };
 
-    push_container(root);
+    std::visit(
+        [&](auto & root)
+        {
+            if (root)
+                pending.emplace_back(std::move(root));
+        },
+        state.root);
     while (!pending.empty())
     {
         JSONContainer container = std::move(pending.back());
@@ -429,15 +451,15 @@ ASTPtr IAST::createFromJSON(const String & json)
             "JSON nesting depth exceeds the limit derived from max_ast_depth ({}) during JSON AST deserialization", json_nesting_budget);
 
     /// Declared before `parser`, whose handler refers to it.
-    JSONDismantleWorklist dismantle_worklist;
+    JSONDismantleState dismantle;
     Poco::JSON::Parser parser;
-    parser.setHandler(new StackCheckingParseHandler(dismantle_worklist));
+    parser.setHandler(new StackCheckingParseHandler(dismantle));
     /// Poco's own default bound is 1000 levels (JSON_DEFAULT_DEPTH).
     parser.setDepth(json_nesting_budget);
     /// Every exit must go through `dismantleJSON`, including the failed ones: the parse handler keeps
     /// the document built so far, whole if only trailing characters are rejected, or as deep as the
     /// stack allows if `StackCheckingParseHandler` throws, and `parser` would destroy it recursively.
-    /// `parser.result` returns the root held by the handler on every path.
+    /// The handler records the root as soon as it creates it, so the root is known on every path.
     ASTPtr ast;
     try
     {
@@ -473,10 +495,10 @@ ASTPtr IAST::createFromJSON(const String & json)
     }
     catch (...)
     {
-        dismantleJSON(parser.result(), dismantle_worklist);
+        dismantleJSON(dismantle);
         throw;
     }
-    dismantleJSON(parser.result(), dismantle_worklist);
+    dismantleJSON(dismantle);
     return ast;
 }
 
