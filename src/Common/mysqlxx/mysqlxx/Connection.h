@@ -15,7 +15,8 @@
 
 /// Disable LOAD DATA LOCAL INFILE because it is insecure
 #define MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE false
-/// See https://dev.mysql.com/doc/c-api/5.7/en/c-api-auto-reconnect.html
+/// Ignored: the library never reconnects by itself, because a session it opens would skip the checks of
+/// `Connection::connect`. A lost connection is opened again with `connect` by `Pool`.
 /// NOLINTEND(modernize-macro-to-enum)
 #define MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT true
 
