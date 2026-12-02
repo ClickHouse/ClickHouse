@@ -16,7 +16,7 @@
 /// `select` with the randomized file descriptors of the bundled musl (see `Common/KernelFileDescriptor.h`
 /// and `contrib/musl/include/sys/select.h`): the descriptors are large numbers, so `fd_set` is a list
 /// of descriptors instead of a bitmap, and `select` checks and translates them at the time of the call.
-/// The first two tests hold for any libc, and the rest only with the randomization.
+/// The first three tests hold for any libc, and the rest only with the randomization.
 
 namespace
 {
@@ -103,6 +103,27 @@ TEST(SelectFileDescriptors, Readiness)
     FD_CLR(ready.read_fd, &copy);
     EXPECT_FALSE(FD_ISSET(ready.read_fd, &copy));
     EXPECT_EQ(0, selectNow(max_fd, &copy));
+}
+
+/// The first argument of `select` is a bound for the descriptors, whatever their numbers are:
+/// the ones that are not below it are not looked at.
+TEST(SelectFileDescriptors, NumberOfDescriptors)
+{
+    TestPipe pipe;
+    if (!fitsInSet(pipe.read_fd))
+        GTEST_SKIP() << "Too many open files for `select`";
+    pipe.writeByte();
+
+    fd_set read_set{};
+    FD_ZERO(&read_set);
+    FD_SET(pipe.read_fd, &read_set);
+    timeval timeout{};
+    EXPECT_EQ(0, ::select(pipe.read_fd, &read_set, nullptr, nullptr, &timeout));
+
+    FD_ZERO(&read_set);
+    FD_SET(pipe.read_fd, &read_set);
+    EXPECT_EQ(1, selectNow(pipe.read_fd, &read_set));
+    EXPECT_TRUE(FD_ISSET(pipe.read_fd, &read_set));
 }
 
 /// A descriptor that is closed, and removed from the set before `select`, is not an error:
