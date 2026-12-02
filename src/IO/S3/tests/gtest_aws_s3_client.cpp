@@ -32,7 +32,10 @@
 #include <IO/S3/PocoHTTPClient.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/S3Settings.h>
+#include <Poco/AutoPtr.h>
+#include <Poco/DOM/DOMParser.h>
 #include <Poco/Util/ServerApplication.h>
+#include <Poco/Util/XMLConfiguration.h>
 
 #include <IO/S3/tests/TestPocoHTTPServer.h>
 
@@ -862,6 +865,18 @@ private:
 
 }
 
+/// Everything is allowed if the list is empty.
+static void setAllowedHostsForWebIdentityStsTests(DB::RemoteHostFilter & remote_host_filter, const std::string & allowed_hosts)
+{
+    Poco::XML::DOMParser dom_parser;
+    Poco::AutoPtr<Poco::XML::Document> document = dom_parser.parseString(
+        allowed_hosts.empty()
+            ? "<clickhouse></clickhouse>"
+            : "<clickhouse><remote_url_allow_hosts>" + allowed_hosts + "</remote_url_allow_hosts></clickhouse>");
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(document);
+    remote_host_filter.setValuesFromConfig(*config);
+}
+
 /// A client of the global endpoint sends requests to the regional endpoint of the bucket, unless `remote_url_allow_hosts`
 /// refuses the host the request resolves to. The mock is reached through a proxy, so the hosts are never resolved.
 TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
@@ -869,7 +884,7 @@ TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
     std::mutex mutex;
     std::string last_host;
     Poco::Net::ServerSocket server_socket(0);
-    DB::TestHTTPServer server(
+    Poco::Net::HTTPServer server(
         new BucketRegionHandlerFactory([&](std::string host) { std::lock_guard lock(mutex); last_host = std::move(host); }),
         server_socket, makeMockServerParams());
     server.start();
@@ -892,7 +907,7 @@ TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
             /* s3_slow_all_threads_after_network_error = */ false,
             /* s3_slow_all_threads_after_retryable_error = */ false,
             /* enable_s3_requests_logging = */ false,
-            /* group = */ DB::HTTPConnectionGroupType::STORAGE,
+            /* for_disk_s3 = */ false,
             /* opt_disk_name = */ {},
             /* request_throttler = */ {},
             DB::ProxyConfiguration::protocolToString(protocol));
