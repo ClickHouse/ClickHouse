@@ -2585,7 +2585,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
     const CommittingBlocksSet committing_blocks_snapshot = getCommittingBlocks();
 
     std::vector<Int64> pending_update_blocks;
-    if (supportsLightweightUpdate())
+    if (supportsPatchParts())
     {
         for (const auto & block : committing_blocks_snapshot)
         {
@@ -3701,22 +3701,23 @@ void StorageMergeTree::detachPartAfterFailedFsync(const DataPartPtr & part)
     forcefullyMovePartToDetachedAndRemoveFromMemory(part, "fsync-failed");
 }
 
-void StorageMergeTree::dropPartNoWaitNoThrow(const String & part_name)
+void StorageMergeTree::dropPartsNoWaitNoThrow(const Strings & part_names)
 {
-    if (auto part = outdatePart(NO_TRANSACTION_RAW, part_name, /*force=*/ false, /*clear_without_timeout=*/ false))
+    bool outdated_any = false;
+    for (const auto & part_name : part_names)
     {
-        if (deduplication_log)
+        if (auto part = outdatePart(NO_TRANSACTION_RAW, part_name, /*force=*/ false, /*clear_without_timeout=*/ false))
         {
-            deduplication_log->dropPart(part->info);
+            if (deduplication_log)
+                deduplication_log->dropPart(part->info);
+            outdated_any = true;
         }
-
-        /// Need to destroy part objects before clearing them from filesystem.
-        part.reset();
-
-        clearOldPartsFromFilesystem();
+        /// Else nothing to do, part was removed in some different way
     }
 
-    /// Else nothing to do, part was removed in some different way
+    /// Once per batch: each call scans all outdated parts.
+    if (outdated_any)
+        clearOldPartsFromFilesystem();
 }
 
 struct FutureNewEmptyPart
@@ -4044,7 +4045,7 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
 
         /// Only the base part is detached; the pending patch is left behind, so re-attaching would
         /// silently revert the update. Reject instead (same guard as the Replicated engine).
-        if (detach && supportsLightweightUpdate())
+        if (detach && supportsPatchParts())
         {
             if (auto part = getPartIfExists(part_name, {MergeTreeDataPartState::Active}))
             {
@@ -4132,7 +4133,7 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
 
         /// Only base parts are detached; pending patches are left behind, so re-attaching would
         /// silently revert the update. Reject instead (same guard as the Replicated engine).
-        if (detach && supportsLightweightUpdate())
+        if (detach && supportsPatchParts())
         {
             auto data_parts_lock = lockParts();
             DataPartsVector parts_to_detach;
