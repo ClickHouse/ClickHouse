@@ -81,12 +81,12 @@ If you rely solely on Tailscale for private connectivity, there is a risk that C
 
 ### GCP private control-plane endpoint {#k8s-api-private-connection-gcp}
 
-On GCP, ClickHouse management services reach the GKE control plane over its public IP endpoint by default. This endpoint can be disabled so the control plane is no longer reachable on a public IP address:
+On GCP, ClickHouse management services and deployment tooling reach the GKE control plane over its DNS-based endpoint, while its public IP endpoint stays enabled and restricted to ClickHouse management egress ranges. The public IP endpoint can be disabled so the control plane is no longer reachable on a public IP address:
 
 - The control plane keeps its internal IP endpoint, reachable only from inside your VPC network, and its DNS-based endpoint (`*.gke.goog`), which is always enabled.
-- ClickHouse management services reach the control plane over the DNS-based endpoint. It is authorized by the `container.clusters.connect` IAM permission on the service account ClickHouse impersonates in your project, rather than by a source-IP allow list, so revoking that permission revokes the path. The request terminates at Google's frontend rather than inside your VPC network, so review it as an access path into your control plane rather than as a network-private link.
-- Deployment tooling, monitoring, and ClickHouse engineer troubleshooting access reach the internal IP endpoint over Tailscale. The Tailscale agents are deployed into the cluster during initial setup, so this mode can be enabled only after setup completes.
-- A VPC Service Controls perimeter that restricts `container.googleapis.com` also restricts the DNS-based endpoint. Add an ingress rule that admits ClickHouse's management identities; your ClickHouse team can provide them for your deployment.
+- ClickHouse management services reach the control plane over the DNS-based endpoint. It is authorized by the `container.clusters.connect` IAM permission held by each ClickHouse identity in your project, rather than by a source-IP allow list, so revoking that permission revokes the path. The request terminates at Google's frontend rather than inside your VPC network, so review it as an access path into your control plane rather than as a network-private link.
+- Monitoring and ClickHouse engineer troubleshooting access reach the internal IP endpoint over Tailscale. The Tailscale agents are deployed into the cluster during initial setup, so this mode can be enabled only after setup completes.
+- A VPC Service Controls perimeter that restricts `container.googleapis.com` also restricts the DNS-based endpoint. Add ingress rules for the identities listed in [Network-origin permission boundaries](/products/bring-your-own-cloud/reference/network-security#network-origin-permission-boundaries).
 
 ### Azure Private Link {#k8s-api-private-connection-azure}
 
