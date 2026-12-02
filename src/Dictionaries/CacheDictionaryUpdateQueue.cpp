@@ -1,14 +1,7 @@
 #include <Dictionaries/CacheDictionaryUpdateQueue.h>
 
-#include <Common/CurrentMetrics.h>
 #include <Common/setThreadName.h>
-
-namespace CurrentMetrics
-{
-    extern const Metric CacheDictionaryThreads;
-    extern const Metric CacheDictionaryThreadsActive;
-    extern const Metric CacheDictionaryThreadsScheduled;
-}
+#include <IO/SharedThreadPools.h>
 
 namespace DB
 {
@@ -16,6 +9,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CACHE_DICTIONARY_UPDATE_FAIL;
+    extern const int CANNOT_SCHEDULE_TASK;
     extern const int UNSUPPORTED_METHOD;
     extern const int TIMEOUT_EXCEEDED;
 }
@@ -32,18 +26,8 @@ CacheDictionaryUpdateQueue<dictionary_key_type>::CacheDictionaryUpdateQueue(
     , configuration(configuration_)
     , update_func(std::move(update_func_))
     , update_queue(configuration.max_update_queue_size)
-    , update_pool(CurrentMetrics::CacheDictionaryThreads, CurrentMetrics::CacheDictionaryThreadsActive, CurrentMetrics::CacheDictionaryThreadsScheduled, configuration.max_threads_for_updates)
+    , update_pool(getCacheDictionaryUpdateThreadPool().get())
 {
-    try
-    {
-        for (size_t i = 0; i < configuration.max_threads_for_updates; ++i)
-            update_pool.scheduleOrThrowOnError([this] { updateThreadFunction(); });
-    }
-    catch (...)
-    {
-        stopAndWait();
-        throw;
-    }
 }
 
 template <DictionaryKeyType dictionary_key_type>
@@ -74,6 +58,44 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::tryPushToUpdateQueueOrThro
             dictionary_name_for_logs,
             std::to_string(configuration.update_queue_push_timeout_milliseconds),
             std::to_string(update_queue.size()));
+
+    std::lock_guard lock(workers_mutex);
+
+    /// `stopAndWait` discards the requests of a finished queue.
+    if (update_queue.isFinished())
+        return;
+
+    if (running_workers < configuration.max_threads_for_updates
+        && update_pool.trySchedule([this] { updateThreadFunction(); }))
+    {
+        ++running_workers;
+        return;
+    }
+
+    /// A running worker takes the request later.
+    if (running_workers != 0)
+        return;
+
+    /// No worker runs and the pool gave no thread, so nothing will take the pending requests: fail them.
+    auto make_exception = [this]
+    {
+        return Exception(ErrorCodes::CANNOT_SCHEDULE_TASK,
+            "Cannot start an update of dictionary {}: no free thread in the pool for updates of cache dictionaries, "
+            "see the server setting `max_cache_dictionary_update_thread_pool_size`",
+            dictionary_name_for_logs);
+    };
+
+    auto exception_for_waiting_lookups = std::make_exception_ptr(make_exception());
+    for (auto & unit : update_queue.drainAll())
+    {
+        {
+            std::lock_guard unit_lock(unit->update_mutex);
+            unit->current_exception = exception_for_waiting_lookups;
+        }
+        unit->is_update_finished.notify_all();
+    }
+
+    throw make_exception();
 }
 
 template <DictionaryKeyType dictionary_key_type>
@@ -139,7 +161,8 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::stopAndWait()
         unit->is_update_finished.notify_all();
     }
 
-    update_pool.wait();
+    std::unique_lock lock(workers_mutex);
+    workers_finished.wait(lock, [this] { return running_workers == 0; });
 }
 
 template <DictionaryKeyType dictionary_key_type>
@@ -147,11 +170,20 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::updateThreadFunction()
 {
     setThreadName(ThreadName::CACHE_DICTIONARY_UPDATE_QUEUE);
 
-    while (!update_queue.isFinished())
+    while (true)
     {
         CacheDictionaryUpdateUnitPtr<dictionary_key_type> unit_to_update;
-        if (!update_queue.pop(unit_to_update))
-            break;
+        {
+            /// The check of the queue and the exit are one step under the mutex.
+            /// So a concurrent push either is seen here, or sees the decremented counter and starts a worker.
+            std::lock_guard lock(workers_mutex);
+            if (!update_queue.tryPop(unit_to_update))
+            {
+                --running_workers;
+                workers_finished.notify_all();
+                return;
+            }
+        }
 
         try
         {

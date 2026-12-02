@@ -74,7 +74,8 @@ private:
     M(DropDistributedCache, "DropDistributedCacheThreadPool", DropDistributedCache) \
     M(FormatParsing, "FormatParsingThreadPool", FormatParsing) \
     M(ParquetEncoder, "ParquetEncoderThreadPool", ParquetEncoder) \
-    M(AIRequest, "AIRequestThreadPool", AIRequest)
+    M(AIRequest, "AIRequestThreadPool", AIRequest) \
+    M(CacheDictionaryUpdate, "CacheDictionaryUpdateThreadPool", CacheDictionary)
 
 #define DECLARE_STATIC_THREAD_POOL_GETTER(SUFFIX, NAME, METRIC) StaticThreadPool & get##SUFFIX##ThreadPool();
 APPLY_FOR_STATIC_THREAD_POOLS(DECLARE_STATIC_THREAD_POOL_GETTER)

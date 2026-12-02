@@ -1,5 +1,6 @@
 #pragma once
 
+#include <condition_variable>
 #include <mutex>
 #include <functional>
 
@@ -92,7 +93,7 @@ struct CacheDictionaryUpdateQueueConfiguration
 {
     /// Size of update queue
     const size_t max_update_queue_size;
-    /// Size in thead pool of update queue
+    /// Maximum number of parallel updates of the dictionary
     const size_t max_threads_for_updates;
     /// Timeout for trying to push update unit into queue
     const size_t update_queue_push_timeout_milliseconds;
@@ -158,7 +159,14 @@ private:
     UpdateFunction update_func;
 
     UpdateQueue update_queue;
-    ThreadPool update_pool;
+
+    /// Shared by all cache dictionaries. Do not call `wait` on it: it also runs the jobs of other dictionaries.
+    ThreadPool & update_pool;
+
+    /// The jobs of this queue on `update_pool` that have not exited. A job exits when the queue is empty.
+    std::mutex workers_mutex;
+    size_t running_workers = 0;
+    std::condition_variable workers_finished;
 };
 
 extern template class CacheDictionaryUpdateQueue<DictionaryKeyType::Simple>;
