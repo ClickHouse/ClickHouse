@@ -3534,7 +3534,10 @@ def test_committing_select_opposite_order_loopback_compounds(started_cluster):
         if status == "ok":
             assert 0 == count, f"query {name}: {results[name]}"
         else:
-            assert "split the reads into separate queries" in err, results[name]
+            # Every deadlock-rejection message of the committing-select locks ends with
+            # "split the read[s] into separate queries" (construction-time self-scan rejection,
+            # same-query wait cycle, cross-query family cycle); which one fires is timing-dependent.
+            assert "separate queries" in err, results[name]
             assert "TIMEOUT" not in err.upper(), f"query {name} timed out (a hang, not a detected deadlock): {results[name]}"
         assert elapsed < 15, f"query {name} ran too long (possible hang): {results[name]}"
     assert 0 == int(node.query(f"SELECT count() FROM {table_a}"))
@@ -3546,6 +3549,37 @@ def test_committing_select_opposite_order_loopback_compounds(started_cluster):
     for name in ("a", "b"):
         assert results[name][0] == "ok", f"query {name}: {results[name]}"
         assert 0 == results[name][2], results[name]
+
+    # Two independent users with the same explicit query ID: `ProcessList` rejects a concurrent query that
+    # reuses the id of a running query (same user: "already running"; different users: "already running by
+    # user"), so the committing-select locks never see two independent same-id queries; the family identity
+    # of the wait-graph walk (initial query id, address and start time, which a loopback secondary shares
+    # with its initiator) keeps such queries apart regardless.
+    node.query("CREATE USER sameid_probe IDENTIFIED BY 'sameid_probe'")
+    node.query("GRANT SELECT ON *.* TO sameid_probe")
+    try:
+        sql_sameid = (
+            f"SELECT count(), (SELECT sleep(5)) FROM {table_a} "
+            "SETTINGS stream_like_engine_allow_direct_select = 1, prefer_localhost_replica = 0, max_execution_time = 15"
+        )
+
+        def run_first():
+            node.query(sql_sameid, query_id="sameid-concurrent-probe", timeout=40)
+
+        def run_second():
+            time.sleep(1)
+            with pytest.raises(Exception, match="already running"):
+                node.query(sql_sameid, user="sameid_probe", password="***",
+                           query_id="sameid-concurrent-probe", timeout=40)
+
+        threads = [threading.Thread(target=run_first), threading.Thread(target=run_second)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=90)
+        assert not any(t.is_alive() for t in threads), "the same-id queries did not finish in time"
+    finally:
+        node.query("DROP USER IF EXISTS sameid_probe")
 
     node.query(f"DROP VIEW {view_ab}")
     node.query(f"DROP VIEW {view_ba}")

@@ -809,8 +809,8 @@ private:
     bool tryLock(Reading & reader);
 
     /// True if there is a cycle in the family-level wait graph reachable from this query's family (the sets of one
-    /// top-level query, identified by `initial_query_id`; a loopback `remote` and everything nested under it share
-    /// their initiator's top-level id): a lock edge goes from a family to the family of a set holding the count of
+    /// top-level query, identified by the initiator's initial query id, address and start time; a loopback `remote`
+    /// and everything nested under it share all three): a lock edge goes from a family to the family of a set holding the count of
     /// a queue one of the family's readers waits for in `lock`, counted only while the holder is "gated" (its unit
     /// has made no progress for the grace period: an idle reader is typically the local scan of a view body whose
     /// pipeline is gated on its loopback child — the build side of a hash join — and keeps the unit until that
@@ -864,8 +864,10 @@ private:
     /// Queues that joined while the query still held a live queue unit (a secondary query discovering its table at
     /// execution time): their readers take them if the query has since released everything, or fail with a clear error.
     std::vector<Queue> rejected;
-    /// The top-level (initial) query id of this query's family: a loopback `remote` and everything nested under it
-    /// share their initiator's top-level id, so one top-level query is one family in the wait-graph walk.
+    /// Identity of this query's family: the initiator's `initial_query_id`, `initial_address` and start time. A
+    /// loopback `remote` and everything nested under it share all three (verified on the wire), so one top-level
+    /// query is one family in the wait-graph walk, while two independent queries that happen to carry the same
+    /// explicit id get different families (different initiator address and/or start time).
     String family;
 };
 
@@ -2403,10 +2405,14 @@ StorageObjectStorageQueue::CommittingSelectLocks::add(
     else
     {
         /// Fix the family (one top-level query = one family): the nested loopback queries share the initiator's
-        /// top-level id in `initial_query_id`, so the wait-graph walk groups them; fall back to this query's own id.
+        /// `initial_query_id`, `initial_address` and start time, so the walk groups them; the address and start time
+        /// keep apart independent queries that carry the same explicit id. Fall back to this query's own id.
         locks->family = client_info.initial_query_id.empty()
             ? key.substr(0, key.find('/'))
-            : client_info.initial_query_id;
+            : fmt::format("{}/{}/{}",
+                client_info.initial_query_id,
+                client_info.initial_address ? client_info.initial_address->toString() : "",
+                client_info.initial_query_start_time_microseconds.value);
     }
     if (std::ranges::find(locks->queues, metadata, &Queue::metadata) == locks->queues.end()
         && std::ranges::find(locks->rejected, metadata, &Queue::metadata) == locks->rejected.end())
@@ -2475,14 +2481,15 @@ public:
     std::optional<size_t> queue_index;
     /// Set in `lock` once this reader took the unit of its queue; cleared in `release`.
     bool holds_unit = false;
+    /// Set once `release` ran, so that `finishEarly` and the destructor release the locks exactly once.
+    bool released = false;
     /// The queue whose unit this reader waits for in `lock` (set while the reader waits, cleared when the wait
-    /// ends); an edge of the wait graph that `deadlockCycleThrough` walks.
+    /// ends); an edge of the wait graph that `deadlockCycleThrough` walks. Touched only while holding the set
+    /// mutex, so the walk (which holds it) never reads a torn state.
     const ObjectStorageQueueMetadata * waiting_on = nullptr;
     /// When this reader last produced a block for its queue (steady_clock ns); the "gated holder" test in
     /// `walkFamily` reads it relaxed while holding the set's mutex.
     std::atomic<int64_t> last_progress_ns{0};
-    /// Set once `release` ran, so that `finishEarly` and the destructor release the locks exactly once.
-    bool released = false;
 
     /// The metadata of the queue this reading step reads.
     [[nodiscard]] const ObjectStorageQueueMetadata * queueMetadata() const
@@ -2501,11 +2508,12 @@ private:
         if (released)
             return;
         released = true;
-        waiting_on = nullptr;
         if (!registered)
             return;
         {
             std::lock_guard guard(mutex);
+            /// Clear the wait-graph edge under the same mutex the walk reads it with.
+            waiting_on = nullptr;
             auto & queue_entry = locks->queues.at(queue_index.value());
             std::erase(queue_entry.readers, this);
             if (holds_unit)
@@ -2716,8 +2724,9 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & c
 {
     auto process_list_element = context->getProcessListElement();
     const auto wait_start = std::chrono::steady_clock::now();
-    reader.waiting_on = reader.queueMetadata();
     std::unique_lock guard(mutex);
+    /// Register the wait-graph edge under the same mutex the walk reads it with.
+    reader.waiting_on = reader.queueMetadata();
     while (!tryAcquire(reader))
     {
         for (const auto & queue : queues)
