@@ -1707,6 +1707,11 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                     String lambda_name = data.getUniqueName("__lambda");
 
                     auto actions_settings = ExpressionActionsSettings(data.getContext(), CompileExpressions::yes);
+                    /// This visitor analyzes the table metadata: the sorting, partition and TTL keys, the defaults and
+                    /// the constraints. They are built as plain `ExpressionActions` and keep the static short-circuit
+                    /// schedule, which must hold for the lambdas inside them as well: they are executed by merges and
+                    /// inserts under the settings of the context which analyzed the metadata, not of the current query.
+                    actions_settings.enable_adaptive_short_circuit_lazy_execution = false;
                     auto function_capture = std::make_shared<FunctionCaptureOverloadResolver>(
                             std::move(lambda_dag), actions_settings, captured, lambda_arguments, result_type, result_name, false);
                     data.addFunction(function_capture, captured, lambda_name);
