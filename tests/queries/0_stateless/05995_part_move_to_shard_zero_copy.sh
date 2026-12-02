@@ -4,8 +4,8 @@
 # Tag no-replicated-database: the tables use explicit Keeper paths and replica names.
 # Tag no-shared-merge-tree: SharedMergeTree does not move parts between shards.
 
-# "MOVE PART ... TO SHARD" between two tables with zero-copy replication completes, and the destination
-# keeps its data after the source table and its blobs are dropped.
+# "MOVE PART ... TO SHARD" between two zero-copy tables completes and the destination keeps its data after the source
+# is dropped, both for different shared ids and for equal shared ids with equal replica names.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -45,4 +45,32 @@ SELECT count() FROM src;
 DROP TABLE src SYNC;
 SELECT id FROM dst;
 DROP TABLE dst SYNC;
+"
+
+# Tables created ON CLUSTER in an Atomic database share the table UUID, hence the zero-copy shared id: copy the source's id.
+$CLICKHOUSE_CLIENT -q "
+CREATE TABLE src_same_id (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src_same_id', 'r1') ORDER BY id SETTINGS $SETTINGS;
+CREATE TABLE dst_same_id (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst_same_id', 'r1') ORDER BY id SETTINGS $SETTINGS;
+INSERT INTO src_same_id VALUES (2);
+"
+SRC_ID=$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.zookeeper WHERE path = '/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src_same_id' AND name = 'table_shared_id'")
+$CLICKHOUSE_CLIENT -q "
+DETACH TABLE dst_same_id;
+INSERT INTO system.zookeeper (name, path, value) VALUES ('table_shared_id', '/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst_same_id', '$SRC_ID');
+ATTACH TABLE dst_same_id;
+SELECT count(DISTINCT value) FROM system.zookeeper
+    WHERE path IN ('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src_same_id', '/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst_same_id')
+    AND name = 'table_shared_id';
+"
+PART=$($CLICKHOUSE_CLIENT -q "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'src_same_id' AND active")
+
+$CLICKHOUSE_CLIENT -q "ALTER TABLE src_same_id MOVE PART '$PART' TO SHARD '/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst_same_id'"
+wait_for "SELECT state FROM system.part_moves_between_shards WHERE database = currentDatabase() AND table = 'src_same_id'" DONE
+
+$CLICKHOUSE_CLIENT -q "
+SELECT state FROM system.part_moves_between_shards WHERE database = currentDatabase() AND table = 'src_same_id';
+SELECT count() FROM src_same_id;
+DROP TABLE src_same_id SYNC;
+SELECT id FROM dst_same_id;
+DROP TABLE dst_same_id SYNC;
 "
