@@ -7502,7 +7502,6 @@ void StorageReplicatedMergeTree::alter(
             {
                 auto [_, mutations_version] = queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
                 maybe_mutations_version_after_logs_pull.emplace(mutations_version);
-                pulled_queue = true;
             }
             checkUnfinishedMutationsDoNotAffectSortingKey(future_metadata, getUnfinishedMutationCommands(), query_context);
         }
