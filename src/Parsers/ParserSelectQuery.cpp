@@ -1341,8 +1341,10 @@ When `DISTINCT` uses input sorted by a prefix of its keys, it does not spill. A 
 with the same prefix can still use substantial memory.
 
 A `DISTINCT` over a source that may never end by itself, such as a `STREAM` subscription, `system.numbers`,
-`generateRandom` or a recursive CTE, does not spill either. After spilling, it could return the remaining rows
-only at the end of its input, which may never come, so a `LIMIT` could not finish the query.
+`generateRandom` or a recursive CTE, does not spill either, even when a `LIMIT` caps the source: an operator
+below that `LIMIT`, such as a filter, can return fewer rows than it, so the source is read forever. After
+spilling, the `DISTINCT` could return the remaining rows only at the end of its input, which may never come, so a
+`LIMIT` could not finish the query.
 
 As with `optimize_distinct_in_order`, spilling may deduplicate floating-point values that have
 different binary representations but compare equal, including `0.0` and `-0.0`, or `NaN` values
@@ -3768,10 +3770,12 @@ Two settings control when spilling starts:
   `max_memory_usage` and the server or user limits, measured at the start of execution. It defaults
   to `0.5` and has no effect when no limit applies.
 
-When both thresholds apply, the smaller is used. Set both settings to `0` to disable spilling.
+When both thresholds apply, the smaller is used. Setting both settings to `0` disables threshold-triggered
+spilling. A memory scheduler can still request spilling when the query uses workload memory reservations.
 
-Spilling also waits until `LIMIT BY` itself holds the smaller of the threshold and about 16 MiB. When other
-parts of the query hold the memory, spilling less would free little and only delay the results.
+Threshold-triggered spilling also waits until `LIMIT BY` itself holds the smaller of the threshold and about
+16 MiB. When other parts of the query hold the memory, spilling a smaller state would free little memory and
+delay the results.
 
 For example, this query keeps the two largest values of each of one million keys and starts spilling
 once the query uses 16 MiB:
@@ -3795,12 +3799,15 @@ If the query includes `ORDER BY` or `SHUFFLE`, spilling keeps the same rows of e
 memory and returns the results in the requested order. Otherwise, as in memory, which rows of a key are kept
 is not defined, and the rows returned after spilling starts are grouped by the `LIMIT BY` keys.
 
-When `LIMIT BY` uses input sorted by its keys, it keeps the count of one group at a time and does not
-spill.
+When ClickHouse uses the optimization for input sorted by the `LIMIT BY` keys, it tracks one group at a time
+and does not spill. However, individually sorted parallel streams can contain overlapping groups. Combining
+their results may require a final hash-based `LIMIT BY`, which can spill.
 
 A `LIMIT BY` over a source that may never end by itself, such as a `STREAM` subscription, `system.numbers`,
-`generateRandom` or a recursive CTE, does not spill either. After spilling, it could return the remaining rows
-only at the end of its input, which may never come, so a `LIMIT` could not finish the query.
+`generateRandom` or a recursive CTE, does not spill either, even when a `LIMIT` caps the source: an operator
+below that `LIMIT`, such as a filter, can return fewer rows than it, so the source is read forever. After
+spilling, the `LIMIT BY` could return the remaining rows only at the end of its input, which may never come, so a
+`LIMIT` could not finish the query.
 
 A negative limit or offset does not spill: `LIMIT -n BY` keeps the rows it may still return in memory until
 the input ends. When a negative limit or offset is combined with a positive one, as in `LIMIT -n OFFSET m BY`

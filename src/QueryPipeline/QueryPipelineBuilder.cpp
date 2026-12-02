@@ -307,8 +307,7 @@ QueryPipelineBuilder QueryPipelineBuilder::unitePipelines(
     QueryPipelineBuilder pipeline;
     pipeline.init(Pipe::unitePipes(std::move(pipes), collected_processors, false));
     pipeline.addResources(resources);
-    /// The scan of `init` would also count the sources whose streams a step of their own pipeline ends, such
-    /// as `LIMIT`. The united stream may never end exactly when one of the united streams may never end.
+    /// The united stream may never end exactly when one of the united streams may never end.
     pipeline.unbounded = unbounded;
 
     if (will_limit_max_threads)

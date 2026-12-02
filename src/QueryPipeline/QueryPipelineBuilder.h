@@ -251,13 +251,10 @@ public:
     const Processors & getProcessors() const { return pipe.getProcessors(); }
 
     /// Whether the stream of the pipeline may never end: a source on its data path does not end by itself
-    /// (see `IProcessor::isUnboundedSource`), and no later step, such as `LIMIT`, ends the stream. Pipelines
-    /// that only feed a dependency of the stream, such as the build side of a hash join or a set for `IN`,
-    /// do not count.
+    /// (see `IProcessor::isUnboundedSource`). A later `LIMIT` does not end the stream either, because a step
+    /// below it can return fewer rows than the limit while it keeps reading. Pipelines that only feed a
+    /// dependency of the stream, such as the build side of a hash join or a set for `IN`, do not count.
     bool isUnbounded() const { return unbounded; }
-    /// Marks the stream bounded, for a step whose output ends after a fixed number of rows whatever its
-    /// input, such as `LIMIT`.
-    void markBounded() { unbounded = false; }
 
     void setProcessListElement(QueryStatusPtr elem);
     void setProgressCallback(ProgressCallback callback);

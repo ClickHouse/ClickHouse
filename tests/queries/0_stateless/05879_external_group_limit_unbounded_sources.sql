@@ -43,13 +43,15 @@ SELECT countIf(explain LIKE '%ExternalDistinctTransform%') = 0 FROM
     SETTINGS join_algorithm = 'full_sorting_merge'
 );
 
--- An endless source that a `LIMIT` ends, or that only feeds the build side of a hash join, leaves the input
--- of an operator bounded, so the operator spills as over a table.
-SELECT countIf(explain LIKE '%ExternalDistinctTransform%') > 0 FROM
+-- A `LIMIT` over an endless source does not end the stream: an operator below it can return fewer rows than
+-- the limit and keep reading. Here the inner `DISTINCT` finds only three keys, so its `LIMIT 10` is never
+-- reached, and only the outer `LIMIT 3` ends the query.
+SELECT count() FROM (SELECT k FROM (SELECT DISTINCT number % 3 AS k FROM system.numbers LIMIT 10) LIMIT 1 BY k LIMIT 3);
+SELECT countIf(explain LIKE '%ExternalDistinctTransform%') = 0 FROM
 (
     EXPLAIN PIPELINE SELECT DISTINCT x FROM (SELECT x FROM generateRandom('x UInt8', 1) LIMIT 1000)
 );
-SELECT countIf(explain LIKE '%ExternalLimitByTransform%') > 0 FROM
+SELECT countIf(explain LIKE '%ExternalLimitByTransform%') = 0 FROM
 (
     EXPLAIN PIPELINE SELECT x FROM
     (
@@ -58,6 +60,9 @@ SELECT countIf(explain LIKE '%ExternalLimitByTransform%') > 0 FROM
     )
     LIMIT 1 BY x
 );
+
+-- An endless source that only feeds the build side of a hash join leaves the input of an operator bounded,
+-- so the operator spills as over a table.
 SELECT countIf(explain LIKE '%ExternalDistinctTransform%') > 0 FROM
 (
     EXPLAIN PIPELINE SELECT DISTINCT n.number FROM numbers(10) AS n JOIN generateRandom('x UInt64', 1) AS r ON n.number = r.x
