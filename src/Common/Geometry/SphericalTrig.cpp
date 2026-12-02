@@ -8,6 +8,8 @@ namespace DB::Geo
 namespace Detail
 {
 
+thread_local constinit SphericalTrigTable * spherical_trig_table = nullptr;
+
 SphericalTrig SphericalTrigTable::calculateAndStore(const Point & point, UInt64 x_bits, UInt64 y_bits)
 {
     const SphericalTrig value = calculateSphericalTrig(point);

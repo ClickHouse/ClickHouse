@@ -83,7 +83,10 @@ struct SphericalTrigTable
 };
 
 /// The table of the algorithm that runs in the thread now, if it has one.
-inline thread_local SphericalTrigTable * spherical_trig_table = nullptr;
+/// It is defined in `SphericalTrig.cpp` and not here: an object that is defined in a header is one object per shared
+/// object, not one per process, when the visibility is hidden (`-Wunique-object-duplication`).
+/// `constinit` says that it has no dynamic initialization, so that reading it is a plain load and not a call.
+extern thread_local constinit SphericalTrigTable * spherical_trig_table;
 
 }
 
