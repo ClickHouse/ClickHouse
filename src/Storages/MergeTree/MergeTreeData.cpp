@@ -13398,10 +13398,39 @@ bool MergeTreeData::assertNoPatchesForParts(const DataPartsVector & parts, const
 }
 
 void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
-    const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot, std::string_view command) const
+    const DataPartsVector & parts,
+    const StorageMetadataPtr & metadata_snapshot,
+    const StorageMetadataPtr & dest_metadata_snapshot,
+    std::string_view command) const
 {
     if (parts.empty())
         return;
+
+    /// A reader converts a part's column to the type of its own table, so a part not yet converted to `Bool` reads
+    /// the same values only where the destination has `Bool` too.
+    const auto & columns = metadata_snapshot->getColumns();
+    const auto & dest_columns = dest_metadata_snapshot->getColumns();
+    for (const auto & part : parts)
+    {
+        for (const auto & part_column : part->getColumns())
+        {
+            const auto column = columns.tryGetPhysical(part_column.name);
+            const auto dest_column = dest_columns.tryGetPhysical(part_column.name);
+            if (!column || !dest_column || !convertsToBool(*part_column.type, *column->type)
+                || isIdentityConversion(*dest_column->type, *column->type))
+                continue;
+
+            auto table_name = getStorageID().getFullTableName();
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Cannot execute command \"{}\" because column {} of part {} of table {} has type {}, which that table converts "
+                "to {} on read, while the destination table would read it as {} without converting it to Bool.\n"
+                "To execute it you need to:\n"
+                "1. Run query \"OPTIMIZE TABLE {} PARTITION ID '{}' FINAL\" to write the converted values into the parts.\n"
+                "2. Retry command \"{}\"",
+                command, backQuoteIfNeed(part_column.name), part->name, table_name, part_column.type->getName(),
+                column->type->getName(), dest_column->type->getName(), table_name, part->info.getPartitionId(), command);
+        }
+    }
 
     auto parts_info = getPartsSnapshotInfo(parts);
 

@@ -116,6 +116,18 @@ ALTER TABLE src MOVE PARTITION 1 TO TABLE dst; -- { serverError INCOMPATIBLE_COL
 INSERT INTO dst VALUES (2, true);
 ALTER TABLE src ATTACH PARTITION 2 FROM dst;
 SELECT p, toUInt8(active) FROM src WHERE p = 2;
+CREATE TABLE src_pending (p UInt8, active UInt8) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
+INSERT INTO src_pending VALUES (3, 2);
+SYSTEM STOP MERGES src_pending;
+ALTER TABLE src_pending MODIFY COLUMN active Bool SETTINGS alter_sync = 0;
+ALTER TABLE src ATTACH PARTITION 3 FROM src_pending; -- { serverError SUPPORT_IS_DISABLED }
+ALTER TABLE src REPLACE PARTITION 3 FROM src_pending; -- { serverError SUPPORT_IS_DISABLED }
+ALTER TABLE src_pending MOVE PARTITION 3 TO TABLE src; -- { serverError SUPPORT_IS_DISABLED }
+ALTER TABLE dst ATTACH PARTITION 3 FROM src_pending;
+SELECT p, toUInt8(active) FROM dst WHERE p = 3;
+CREATE TABLE dst_saf (p UInt8, active SimpleAggregateFunction(any, Bool)) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
+ALTER TABLE dst_saf ATTACH PARTITION 3 FROM src_pending;
+SELECT p, toUInt8(active) FROM dst_saf;
 
 SELECT 'Variant';
 -- CAST matches Variant alternatives by name, so a Bool inside one is left as is rather than failing the conversion.

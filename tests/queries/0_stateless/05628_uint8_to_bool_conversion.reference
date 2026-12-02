@@ -41,6 +41,8 @@ MODIFY COLUMN
 0
 ATTACH PARTITION FROM
 2	1
+3	1
+3	1
 Variant
 1	1	0
 Projection
