@@ -4816,6 +4816,8 @@ When the threshold is reached, the blocks stored so far are compressed in one pa
 
 This trades probe-time CPU for lower memory: the probe decompresses the stored blocks referenced by each output block and releases them when that output block is built, so decompressed data does not stay in memory. The decompressed data held at once by one output block is bounded by 64 MiB where the order of the copied rows allows it.
 
+Enabling the setting disables the row store of the hash join (`enable_hash_join_row_store`) for the whole join, including a right side that never reaches `join_in_memory_compression_min_bytes`, because the row store cannot read compressed columns.
+
 It does not affect `CROSS JOIN`, which has its own compression (`cross_join_min_rows_to_compress`, `cross_join_min_bytes_to_compress`).
 )", 0, \
         {"26.12", false, false, "New setting to compress the right-side blocks of hash-based joins in memory."}) \
