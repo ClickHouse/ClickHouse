@@ -512,7 +512,9 @@ ASTPtr replaceNonDeterministicToScalars(const ASTAlterCommand & alter_command, C
         ExecuteScalarSubqueriesVisitor visitor(data);
         visit(visitor);
 
-        ExecuteSetSubqueriesVisitor::Data set_data{context, settings[Setting::mutations_max_literal_size_to_replace], {}, {}};
+        auto set_context = Context::createCopy(context);
+        set_context->setAllowCompoundTableIdentifierQualification(false);
+        ExecuteSetSubqueriesVisitor::Data set_data{set_context, settings[Setting::mutations_max_literal_size_to_replace], {}, {}};
         ExecuteSetSubqueriesMatcher::collectAliases(new_alter_command, set_data.aliases);
         ExecuteSetSubqueriesVisitor set_visitor(set_data);
         visit(set_visitor);

@@ -1,0 +1,4 @@
+1	11
+2	10
+(UPDATE v = v + 1 WHERE k IN (SELECT arrayJoin(_CAST([1], \'Array(Int64)\'))))	1
+(UPDATE v = v + 10 WHERE _CAST(1, \'UInt8\'))	1
