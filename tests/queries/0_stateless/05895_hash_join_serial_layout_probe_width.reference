@@ -5,6 +5,7 @@ parallel layout	4	4
 explicit serial layout	1	1
 one-granule probe	1	1
 one-granule probe, smaller blocks	4	1
+statistics estimate, estimated	1
 statistics estimate	4	1
 array join of a one-row probe	4	1
 grouping sets of a one-granule probe	4	1

@@ -1,3 +1,4 @@
+-- Random settings limits: materialize_statistics_on_insert=(1, 1)
 -- A hash join whose serial layout `parallel_hash_join_threshold` chose still runs a single-stream probe in `max_threads` streams,
 -- unless the probe has no work for them.
 -- https://github.com/ClickHouse/ClickHouse/issues/131379
@@ -84,6 +85,8 @@ SELECT 'one-granule probe, smaller blocks',
 FROM (EXPLAIN PIPELINE SELECT count() FROM t_probe_width_no_stats AS l JOIN t_probe_width_dim AS r ON l.v = r.k WHERE l.k = 5 SETTINGS max_block_size = 1000);
 
 -- A statistics estimate is not a bound.
+SELECT 'statistics estimate, estimated', countIf(match(explain, 'l\\[\\d+\\] ⋈ '))
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT count() FROM t_probe_width_stats AS l JOIN t_probe_width_dim AS r ON l.k = r.k WHERE l.v = 7);
 SELECT 'statistics estimate',
     sumIf(if(explain LIKE '%JoiningTransform × %', toUInt64(extract(explain, 'JoiningTransform × (\\d+)')), 1), explain LIKE '%JoiningTransform%'),
     sumIf(if(explain LIKE '%FillingRightJoinSide × %', toUInt64(extract(explain, 'FillingRightJoinSide × (\\d+)')), 1), explain LIKE '%FillingRightJoinSide%')
