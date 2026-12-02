@@ -4511,7 +4511,9 @@ String QueryFuzzer::fuzzHivePath(String path)
         return path;
 
     const String value = fieldToNumericString(getRandomField(fuzz_rand() % 11));
-    switch (fuzz_rand() % 3)
+    /// The first level of a URL path is the bucket, shared with the object storage disks: do not glob all of it
+    const bool in_bucket_root = scheme != String::npos && path.find('/', first_slash + 1) >= last_slash;
+    switch (fuzz_rand() % (in_bucket_root ? 2 : 3))
     {
         case 0:
         {
@@ -7108,7 +7110,7 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
              "detectLanguage",
              "detectLanguageMixed"},
             /// Word-level NLP (language/extension + word)
-            {"stem", "lemmatize", "synonyms"},
+            {"stem", "lemmatize"},
             /// AI functions over (text, const String arg, [params]): instruction / condition / language / model
             {"aiEmbed", "aiExtract", "aiFilter", "aiTranslate"},
             /// AI functions over (text, const Array(String) categories, [params])
