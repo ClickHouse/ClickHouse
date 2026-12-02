@@ -265,8 +265,7 @@ public:
         /// Alias matches a direct insert: async batches select async dedup settings and skip the
         /// strict block-limit squashing that would slice their multi-token DeduplicationInfo and
         /// break its row/offset invariant.
-        /// Under strict limits the outer insert already squashed these chunks before attaching their
-        /// deduplication info; squashing them again would slice that info.
+        /// Under strict limits the outer insert already squashed these chunks before attaching their deduplication info.
         const bool already_squashed_strictly
             = !async_insert && insert_context->getSettingsRef()[Setting::use_strict_insert_block_limits];
         InterpreterInsertQuery interpreter(
