@@ -48,6 +48,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTOrderByElement.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -332,10 +333,20 @@ ASTPtr prependColumnToKey(const String & column_name, const IAST * key, const ch
         else
             elements.push_back(key->clone());
     }
+    ASTPtr column = make_intrusive<ASTIdentifier>(column_name);
+    /// With a descending key column (allow_experimental_reverse_key), every element of the key has a direction: the cluster id
+    /// column is ascending.
+    if (std::ranges::any_of(elements, [](const ASTPtr & element) { return element->as<ASTStorageOrderByElement>(); }))
+    {
+        auto ascending = make_intrusive<ASTStorageOrderByElement>();
+        ascending->direction = 1;
+        ascending->children.push_back(column);
+        column = ascending;
+    }
     if (elements.empty())
-        return make_intrusive<ASTIdentifier>(column_name);
+        return column;
     /// An operator, like a tuple written in parentheses: formatted as (column, ...).
-    auto tuple = makeASTOperator("tuple", make_intrusive<ASTIdentifier>(column_name));
+    auto tuple = makeASTOperator("tuple", column);
     for (const auto & element : elements)
         tuple->arguments->children.push_back(element);
     return tuple;
@@ -888,9 +899,9 @@ IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemory
     const String select_query = fmt::format(
         "SELECT node.2, if(node.2 = 0, {12} + (leaf - 1) * {9}, {13} + bitShiftLeft(toUInt64(node.2 - 1), 32) + node.3), "
         "if(node.2 = 0, if(leaf = {8}, {10}, {12} + leaf * {9}), 0), "
-        "if(node.4 = 0, toUInt64(0), {13} + bitShiftLeft(toUInt64(node.2), 32) + node.4), {1}, true, 0, length(all_nodes) "
-        "FROM (SELECT all_nodes, node, row_number() OVER (PARTITION BY node.2 ORDER BY node.4, node.3) AS leaf "
-        "FROM (SELECT {11} AS all_nodes FROM (SELECT {2} AS nodes, arrayMap(n -> (toUInt16(n.2), n.3), nodes) AS keys, arrayMax(n -> n.2, nodes) AS top "
+        "if(node.4 = 0, toUInt64(0), {13} + bitShiftLeft(toUInt64(node.2), 32) + node.4), {1}, true, 0, total "
+        "FROM (SELECT total, node, row_number() OVER (PARTITION BY node.2 ORDER BY node.4, node.3) AS leaf "
+        "FROM (SELECT {11} AS all_nodes, length(all_nodes) AS total FROM (SELECT {2} AS nodes, arrayMap(n -> (toUInt16(n.2), n.3), nodes) AS keys, arrayMax(n -> n.2, nodes) AS top "
         "FROM (SELECT {3}({4})({5}) AS result FROM {6}) "
         "WHERE throwIf(NOT arrayAll(n -> length(n.1) = {7}, nodes), "
         "'The clustering function must return centroids with {7} dimensions') "
@@ -976,16 +987,8 @@ public:
 
     ~IvfCreateSource() override
     {
-        if (added)
-            return;
-        try
-        {
-            dropIvfInnerObjects(training.table_id, context);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(getLogger("IvfCreate"), "Failed to drop the hidden objects after a failed CREATE");
-        }
+        /// Also when the query is cancelled, which does not call generate again.
+        dropInnerObjectsIfNotAdded();
     }
 
     String getName() const override { return "IvfCreate"; }
@@ -1007,6 +1010,22 @@ protected:
             return {};
         done = true;
 
+        /// A failure drops the hidden objects here, before the exception reaches the client: in the destructor, the cleanup could
+        /// run after the client's next query.
+        try
+        {
+            return trainAndCreate();
+        }
+        catch (...)
+        {
+            dropInnerObjectsIfNotAdded();
+            throw;
+        }
+    }
+
+private:
+    Chunk trainAndCreate()
+    {
         Stopwatch training_watch;
         const UInt64 rows = runIvfTraining(training, context);
         const Float64 training_seconds = training_watch.elapsedSeconds();
@@ -1038,13 +1057,28 @@ protected:
         return Chunk(std::move(columns), 2);
     }
 
-private:
+    void dropInnerObjectsIfNotAdded() noexcept
+    {
+        if (added || dropped)
+            return;
+        dropped = true;
+        try
+        {
+            dropIvfInnerObjects(training.table_id, context);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(getLogger("IvfCreate"), "Failed to drop the hidden objects after a failed CREATE");
+        }
+    }
+
     IvfTraining training;
     std::function<bool()> add_table;
     std::function<void()> start_table;
     ContextPtr context;
     bool done = false;
     bool added = false;
+    bool dropped = false;
 };
 
 }

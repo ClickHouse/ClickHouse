@@ -28,7 +28,7 @@ INSERT INTO tab (id, vec) VALUES (0, [0, 0]);
 SELECT count() FROM tab;
 
 SELECT 'BACKUP';
-BACKUP TABLE tab TO Disk('backups', '02354_clustered_vector_merge_tree_unsupported') FORMAT Null; -- { serverError NOT_IMPLEMENTED }
+BACKUP TABLE tab TO Disk('backups', {CLICKHOUSE_DATABASE:String}) FORMAT Null; -- { serverError NOT_IMPLEMENTED }
 
 SELECT 'Materialized view';
 CREATE TABLE source (id UInt64, vec Array(Float32)) ENGINE = MergeTree ORDER BY id;

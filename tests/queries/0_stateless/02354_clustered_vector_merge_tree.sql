@@ -92,6 +92,13 @@ CREATE TABLE tab (id UInt64, cid String, vec Array(Float32)) ENGINE = ClusteredV
 SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 DROP TABLE tab;
 
+SELECT 'A descending sorting key';
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id DESC FORMAT Null;
+SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
+INSERT INTO tab (id, vec) VALUES (1, [1, 1]), (2, [2, 2]);
+SELECT id FROM tab ORDER BY L2Distance(vec, [1., 1.]) LIMIT 1;
+DROP TABLE tab;
+
 SELECT 'Samples table must exist';
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'no_such_samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError UNKNOWN_TABLE }
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = no_such_database.samples, clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError UNKNOWN_TABLE }

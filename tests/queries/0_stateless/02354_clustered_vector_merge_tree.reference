@@ -13,6 +13,9 @@ cid	UInt64	MATERIALIZED	1	1	1
 cid	cid
 cid, tenant, id	cid, tenant
 cluster, cid, id
+A descending sorting key
+cid, id
+1
 Samples table must exist
 Samples table must have the vector column
 Clustering function must accept the parameters and return the centroids
