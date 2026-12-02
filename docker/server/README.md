@@ -132,21 +132,30 @@ docker run -d \
 
 Read more in [knowledge base](https://clickhouse.com/docs/knowledgebase/configure_cap_ipc_lock_and_cap_sys_nice_in_docker).
 
-### Limit of pending signals
+### Resource limits
 
-The [sampling query profiler](https://clickhouse.com/docs/operations/optimizing-performance/sampling-query-profiler) keeps a couple of timers for every thread of the server, and every timer counts towards the limit of pending signals of the user (`ulimit -i`). The count is shared by all the processes of the same user on the host, including the ones in other containers. When the limit is reached, the server logs warnings with `CANNOT_CREATE_TIMER` and does not profile the affected threads.
+At startup, the server adjusts several of its resource limits (`ulimit`). It runs as the unprivileged `clickhouse` user, so it can raise them only up to the hard limits of the container:
 
-Before starting the server, the entrypoint raises the soft limit up to the hard one. Raising the hard limit is a privileged operation, so do one of the following if the warnings appear. Either set the limit for the container:
+-	Pending signals (`ulimit -i`). The [sampling query profiler](https://clickhouse.com/docs/operations/optimizing-performance/sampling-query-profiler) keeps a couple of timers for every thread of the server, and every timer counts towards this limit. When it is reached, the server logs warnings with `CANNOT_CREATE_TIMER` and does not profile the affected threads.
+-	Threads (`ulimit -u`). The server warns if the limit is lower than 30000.
+-	Open files (`ulimit -n`). The server uses `max_open_files` from its configuration, or the hard limit if it is not set.
+-	The size of a core dump (`ulimit -c`). The server uses `core_dump.size_limit` from its configuration.
+
+The limits of pending signals and of threads count all the processes of the same user on the host, including the ones in other containers.
+
+If a hard limit of the container is too low, do one of the following. Either set the limits for the container:
 
 ```bash
-docker run -d --ulimit sigpending=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
 ```
 
-or add the `SYS_RESOURCE` capability, and the entrypoint lifts the limit itself before it switches to the unprivileged `clickhouse` user:
+or add the `SYS_RESOURCE` capability, and the entrypoint raises the hard limits itself before it switches to the unprivileged `clickhouse` user:
 
 ```bash
 docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
 ```
+
+Without the capability, the entrypoint still raises the soft limit of pending signals up to the hard one.
 
 ## Configuration
 

@@ -98,35 +98,57 @@ std::string getEnv(const char * name, const std::string & default_value = "")
     return (val && *val) ? std::string(val) : default_value;
 }
 
-/// The query profiler keeps a couple of timers for every thread of the server, and every timer takes a slot in the
-/// queue of pending signals of the user. The queue is limited by `RLIMIT_SIGPENDING` (see `ulimit -i`) and is shared
-/// by all the processes of the user on the host, including the ones in other containers. When it is full, the server
-/// cannot create the timers: it logs `CANNOT_CREATE_TIMER` and does not profile the affected threads.
-/// Raising the hard limit requires the `SYS_RESOURCE` capability (e.g. `docker run --cap-add=SYS_RESOURCE`), which
-/// the server does not have after `clickhouse su` switches to its unprivileged user. The limit is inherited, so it is
-/// lifted here. Without the capability, the soft limit is raised up to the hard one, which needs no privileges.
-/// The same as `raise_pending_signals_limit` in entrypoint.sh.
-void raisePendingSignalsLimit()
+#if defined(OS_LINUX)
+/// Set a resource limit. Returns false if this process is not permitted to, e.g. it raises a hard limit without
+/// the `SYS_RESOURCE` capability: then the limit stays as it is.
+bool trySetResourceLimit(int resource, rlim_t soft, rlim_t hard)
+{
+    const struct rlimit limit{.rlim_cur = soft, .rlim_max = hard};
+    return setrlimit(resource, &limit) == 0;
+}
+#endif
+
+/// The server adjusts some of its resource limits by itself, but it runs as an unprivileged user, which can only raise
+/// a soft limit up to the hard one. Raising a hard limit requires the `SYS_RESOURCE` capability (e.g. `docker run
+/// --cap-add=SYS_RESOURCE`), and the server does not have it after `clickhouse su` switches the user, even if the
+/// container does. The limits are inherited, so they are raised here, as far as this process is permitted to: without
+/// the capability the hard limits stay as they are. The same as `raise_resource_limits` in entrypoint.sh.
+/// `max_open_files` is the value from the configuration of the server, empty if it is not set.
+void raiseResourceLimits([[maybe_unused]] const std::string & max_open_files)
 {
 #if defined(OS_LINUX)
     struct rlimit limit{};
-    if (getrlimit(RLIMIT_SIGPENDING, &limit) != 0)
-    {
-        std::cerr << "docker-init: warning: cannot get the limit of pending signals: " << strerror(errno) << "\n"; // NOLINT(concurrency-mt-unsafe)
-        return;
-    }
 
-    const struct rlimit unlimited{.rlim_cur = RLIM_INFINITY, .rlim_max = RLIM_INFINITY};
-    if (setrlimit(RLIMIT_SIGPENDING, &unlimited) == 0)
-        return;
-
-    if (limit.rlim_cur < limit.rlim_max)
+    /// Pending signals (`ulimit -i`). The query profiler keeps a couple of timers for every thread of the server, and
+    /// every timer takes a slot in the queue of pending signals of the user, which is shared by all the processes of
+    /// the user on the host, including the ones in other containers. When the queue is full, the server cannot create
+    /// the timers: it logs `CANNOT_CREATE_TIMER` and does not profile the affected threads. The server raises this
+    /// limit only if `pending_signals` is configured, so the soft limit is raised here as well.
+    if (!trySetResourceLimit(RLIMIT_SIGPENDING, RLIM_INFINITY, RLIM_INFINITY)
+        && getrlimit(RLIMIT_SIGPENDING, &limit) == 0 && limit.rlim_cur < limit.rlim_max
+        && !trySetResourceLimit(RLIMIT_SIGPENDING, limit.rlim_max, limit.rlim_max))
     {
-        limit.rlim_cur = limit.rlim_max;
         /// The profiler is optional: the server starts even if a sandbox does not let it change the limit.
-        if (setrlimit(RLIMIT_SIGPENDING, &limit) != 0)
-            std::cerr << "docker-init: warning: cannot raise the limit of pending signals: " << strerror(errno) << "\n"; // NOLINT(concurrency-mt-unsafe)
+        std::cerr << "docker-init: warning: cannot raise the limit of pending signals: " << strerror(errno) << "\n"; // NOLINT(concurrency-mt-unsafe)
     }
+
+    /// Threads (`ulimit -u`), counted for the user on the whole host as well. The server raises the soft limit up to
+    /// the hard one and warns if it is lower than 30000.
+    trySetResourceLimit(RLIMIT_NPROC, RLIM_INFINITY, RLIM_INFINITY);
+
+    /// The size of a core dump (`ulimit -c`). The server sets the soft limit to `core_dump.size_limit`, so only the
+    /// hard one is lifted.
+    if (getrlimit(RLIMIT_CORE, &limit) == 0)
+        trySetResourceLimit(RLIMIT_CORE, limit.rlim_cur, RLIM_INFINITY);
+
+    /// Open files (`ulimit -n`). The server raises the soft limit to `max_open_files`, or up to the hard limit if it
+    /// is not configured, so the hard limit is raised only if `max_open_files` asks for more.
+    rlim_t wanted_open_files = 0;
+    const char * max_open_files_end = max_open_files.data() + max_open_files.size();
+    auto [parsed_end, parse_error] = std::from_chars(max_open_files.data(), max_open_files_end, wanted_open_files);
+    if (parse_error == std::errc() && parsed_end == max_open_files_end
+        && getrlimit(RLIMIT_NOFILE, &limit) == 0 && wanted_open_files > limit.rlim_max)
+        trySetResourceLimit(RLIMIT_NOFILE, limit.rlim_cur, wanted_open_files);
 #endif
 }
 
@@ -1490,6 +1512,9 @@ int mainImpl(int argc, char ** argv)
         config_file = getOverriddenConfigValue(server_args, "config-file");
     }
 
+    /// First of all: everything started below inherits the limits, including the temporary server of the initialization.
+    raiseResourceLimits(getEffectiveConfigValue(extra_args, config_file, "max_open_files"));
+
     /// Extract all relevant paths as the server takes them: from the server arguments if they set them (e.g.
     /// `-- --path=/mnt/clickhouse/`), else from the configuration file. The data path also decides whether the
     /// initialization has already been done.
@@ -1598,9 +1623,6 @@ int mainImpl(int argc, char ** argv)
         sigaction(SIGTERM, &sa, nullptr);
         sigaction(SIGINT, &sa, nullptr);
     }
-
-    /// Before any server is started: both the temporary one of the initialization and the final one inherit the limit.
-    raisePendingSignalsLimit();
 
     bool always_run_initdb = !getEnv("CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS").empty();
     if (!initClickHouseDB(config_file, data_dir, clickhouse_user, clickhouse_password,

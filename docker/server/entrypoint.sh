@@ -250,22 +250,42 @@ function init_clickhouse_db() {
     fi
 }
 
-# The query profiler keeps a couple of timers for every thread of the server, and every timer takes a slot in the
-# queue of pending signals of the user. The queue is limited by `RLIMIT_SIGPENDING` (see `ulimit -i`) and is shared
-# by all the processes of the user on the host, including the ones in other containers. When it is full, the server
-# cannot create the timers: it logs `CANNOT_CREATE_TIMER` and does not profile the affected threads.
-# Raising the hard limit requires the `SYS_RESOURCE` capability (e.g. `docker run --cap-add=SYS_RESOURCE`), which
-# the server does not have after the switch to its unprivileged user. The limit is inherited, so it is lifted here.
-# Without the capability, the soft limit is raised up to the hard one, which needs no privileges.
-function raise_pending_signals_limit() {
-    ulimit -i unlimited 2> /dev/null && return
+# The server adjusts some of its resource limits by itself, but it runs as an unprivileged user, which can only raise
+# a soft limit up to the hard one. Raising a hard limit requires the `SYS_RESOURCE` capability (e.g. `docker run
+# --cap-add=SYS_RESOURCE`), and the server does not have it after the switch of the user, even if the container does.
+# The limits are inherited, so they are raised here, as far as this process is permitted to: without the capability
+# the hard limits stay as they are.
+function raise_resource_limits() {
+    # Pending signals (`ulimit -i`). The query profiler keeps a couple of timers for every thread of the server, and
+    # every timer takes a slot in the queue of pending signals of the user, which is shared by all the processes of
+    # the user on the host, including the ones in other containers. When the queue is full, the server cannot create
+    # the timers: it logs `CANNOT_CREATE_TIMER` and does not profile the affected threads. The server raises this
+    # limit only if `pending_signals` is configured, so the soft limit is raised here as well.
+    if ! ulimit -i unlimited 2> /dev/null; then
+        local soft hard
+        soft="$(ulimit -S -i)"
+        hard="$(ulimit -H -i)"
+        if [ "$soft" != "$hard" ]; then
+            # The profiler is optional: the server starts even if a sandbox does not let it change the limit.
+            ulimit -S -i "$hard" || true
+        fi
+    fi
 
-    local soft hard
-    soft="$(ulimit -S -i)"
-    hard="$(ulimit -H -i)"
-    if [ "$soft" != "$hard" ]; then
-        # The profiler is optional: the server starts even if a sandbox does not let it change the limit.
-        ulimit -S -i "$hard" || true
+    # Threads (`ulimit -u`), counted for the user on the whole host as well. The server raises the soft limit up to
+    # the hard one and warns if it is lower than 30000.
+    ulimit -u unlimited 2> /dev/null || true
+
+    # The size of a core dump (`ulimit -c`). The server sets the soft limit to `core_dump.size_limit`, so only the
+    # hard one is lifted.
+    ulimit -H -c unlimited 2> /dev/null || true
+
+    # Open files (`ulimit -n`). The server raises the soft limit to `max_open_files`, or up to the hard limit if it
+    # is not configured, so the hard limit is raised only if `max_open_files` asks for more.
+    local max_open_files hard_open_files
+    max_open_files="$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key=max_open_files --try || true)"
+    hard_open_files="$(ulimit -H -n)"
+    if [[ "$max_open_files" =~ ^[0-9]+$ && "$hard_open_files" =~ ^[0-9]+$ ]] && [ "$max_open_files" -gt "$hard_open_files" ]; then
+        ulimit -H -n "$max_open_files" 2> /dev/null || true
     fi
 }
 
@@ -275,6 +295,9 @@ if [[ $# -lt 1 ]] || [[ "$1" == "--"* ]]; then
     # so the container can't be finished by ctrl+c
     CLICKHOUSE_WATCHDOG_ENABLE=${CLICKHOUSE_WATCHDOG_ENABLE:-0}
     export CLICKHOUSE_WATCHDOG_ENABLE
+
+    # First of all: everything started below inherits the limits, including the temporary server of the initialization.
+    raise_resource_limits
 
     create_directory_and_do_chown "$DATA_DIR"
 
@@ -287,8 +310,6 @@ if [[ $# -lt 1 ]] || [[ "$1" == "--"* ]]; then
     # It is necessary to pass the docker library consistency test
     manage_clickhouse_directories
     manage_clickhouse_user
-    # Before any server is started: both the temporary one of the initialization and the final one inherit the limit.
-    raise_pending_signals_limit
     init_clickhouse_db
 
     # This replaces the shell script with the server:
