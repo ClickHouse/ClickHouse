@@ -151,7 +151,13 @@ ALTER TABLE requests_by_bucket
         bucket_start + INTERVAL 90 DAY DELETE WHERE resolution = '1 hour';
 ```
 
-The example data is older than both limits, so this statement removes its 5-minute and hourly buckets and keeps the daily ones.
+`MODIFY TTL` changes the rule; existing parts are removed during later TTL merges. To apply the new rule to existing data immediately, materialize the TTL:
+
+```sql
+ALTER TABLE requests_by_bucket MATERIALIZE TTL;
+```
+
+The example data is older than both limits, so after the TTL is materialized it keeps only the daily buckets.
 
 ## Related pages {#related-pages}
 
