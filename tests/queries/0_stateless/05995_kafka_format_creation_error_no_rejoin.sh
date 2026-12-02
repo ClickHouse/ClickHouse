@@ -48,4 +48,4 @@ for _ in {1..600}; do
     sleep 0.1
 done
 
-$CLICKHOUSE_CLIENT -q "SELECT num_messages_read, num_rebalance_assignments, exceptions.text[-1] LIKE '%CANNOT_PARSE_PROTOBUF_SCHEMA%' ${consumers}"
+$CLICKHOUSE_CLIENT -q "SELECT num_messages_read, num_rebalance_assignments, length(exceptions.text) >= 3, exceptions.text[-1] LIKE '%CANNOT_PARSE_PROTOBUF_SCHEMA%' ${consumers}"
