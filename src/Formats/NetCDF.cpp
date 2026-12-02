@@ -4,6 +4,7 @@
 #include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/isValidUTF8.h>
 
 #include <base/arithmeticOverflow.h>
@@ -189,11 +190,11 @@ UInt64 readListHeader(ReadBuffer & in, UInt8 version, Int32 expected_tag, const 
     return num_elements;
 }
 
-std::vector<NetCDFAttribute> readAttributeList(ReadBuffer & in, UInt8 version, size_t header_begin)
+VectorWithMemoryTracking<NetCDFAttribute> readAttributeList(ReadBuffer & in, UInt8 version, size_t header_begin)
 {
     UInt64 num_attributes = readListHeader(in, version, NC_ATTRIBUTE, "attributes");
 
-    std::vector<NetCDFAttribute> attributes;
+    VectorWithMemoryTracking<NetCDFAttribute> attributes;
     attributes.reserve(std::min<UInt64>(num_attributes, 1024));
 
     for (UInt64 i = 0; i < num_attributes; ++i)
@@ -410,7 +411,7 @@ NetCDFHeader readNetCDFHeader(ReadBuffer & in)
     header.dimensions.reserve(std::min<UInt64>(num_dimensions, 1024));
     /// The set has to own the names: views into `header.dimensions` would dangle when the vector
     /// grows past the reserved size and reallocates.
-    std::unordered_set<String> dimension_names;
+    UnorderedSetWithMemoryTracking<String> dimension_names;
     for (UInt64 i = 0; i < num_dimensions; ++i)
     {
         NetCDFDimension dimension;
@@ -548,7 +549,7 @@ NetCDFHeader readNetCDFHeader(ReadBuffer & in)
     /// offsets imply. Only the first record would be read from the right place, and the later ones
     /// from the padding between the slabs. Two slabs that overlap are the same problem inside the
     /// first record already: two variables would silently serve the same bytes as their values.
-    std::vector<const NetCDFVariable *> record_variables;
+    VectorWithMemoryTracking<const NetCDFVariable *> record_variables;
     for (const auto & variable : header.variables)
         if (variable.is_record)
             record_variables.push_back(&variable);
@@ -581,7 +582,7 @@ NetCDFHeader readNetCDFHeader(ReadBuffer & in)
     /// payloads have to be disjoint for the same reason the slabs of the record variables do.
     /// A payload reaching past `records_begin` would additionally be counted as extra records
     /// when the number of records is derived from the file size in the streaming case.
-    std::vector<const NetCDFVariable *> fixed_variables;
+    VectorWithMemoryTracking<const NetCDFVariable *> fixed_variables;
     for (const auto & variable : header.variables)
         if (!variable.is_record)
             fixed_variables.push_back(&variable);

@@ -4,7 +4,7 @@
 
 #include <optional>
 #include <string_view>
-#include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -81,8 +81,8 @@ struct NetCDFVariable
 {
     String name;
     NetCDFType type = NetCDFType::Double;
-    std::vector<size_t> dimension_ids;
-    std::vector<NetCDFAttribute> attributes;
+    VectorWithMemoryTracking<size_t> dimension_ids;
+    VectorWithMemoryTracking<NetCDFAttribute> attributes;
     /// The offset of the data of the variable from the beginning of the file. For a record
     /// variable this is the offset of its slab inside the first record.
     UInt64 begin = 0;
@@ -102,9 +102,9 @@ struct NetCDFHeader
     /// and has to be calculated from the size of the file.
     UInt64 num_records = 0;
     bool num_records_is_streaming = false;
-    std::vector<NetCDFDimension> dimensions;
-    std::vector<NetCDFAttribute> attributes;
-    std::vector<NetCDFVariable> variables;
+    VectorWithMemoryTracking<NetCDFDimension> dimensions;
+    VectorWithMemoryTracking<NetCDFAttribute> attributes;
+    VectorWithMemoryTracking<NetCDFVariable> variables;
     std::optional<size_t> unlimited_dimension_id;
     /// The distance in bytes between the same slab of two consecutive records.
     UInt64 record_size = 0;
