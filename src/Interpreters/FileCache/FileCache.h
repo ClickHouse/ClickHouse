@@ -306,7 +306,8 @@ private:
     std::atomic<size_t> keep_up_free_space_remove_batch;
     std::atomic<size_t> keep_up_free_space_eviction_threads;
     std::atomic<size_t> keep_up_free_space_state_lock_timeout_ms;
-    /// Set by a reservation which had to evict by itself; makes only the first one wake the task.
+    /// Set by a reservation which had to evict by itself and woke the task;
+    /// reset by a run of the task which evicted something.
     std::atomic<bool> free_space_keeping_run_requested = false;
 
     /// Removes (deletes from filesystem) eviction candidate batches without holding the cache lock.

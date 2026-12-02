@@ -1617,7 +1617,7 @@ void FileCache::requestFreeSpaceRatioKeepingRun()
 
     if (!free_space_keeping_run_requested.load(std::memory_order_relaxed)
         && !free_space_keeping_run_requested.exchange(true, std::memory_order_relaxed))
-        keep_up_free_space_ratio_task->scheduleAfter(0);
+        keep_up_free_space_ratio_task->schedule();
 }
 
 void FileCache::freeSpaceRatioKeepingThreadFunc()
@@ -1628,8 +1628,6 @@ void FileCache::freeSpaceRatioKeepingThreadFunc()
     /// Not rescheduled here: a settings reload which sets a ratio schedules the task again.
     if (!isFreeSpaceRatioKeepingEnabled())
         return;
-
-    free_space_keeping_run_requested.store(false, std::memory_order_relaxed);
 
     fiu_do_on(FailPoints::file_cache_stall_free_space_ratio_keeping_thread,
     {
@@ -1921,6 +1919,11 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
         pending_finalization_queue.finish();
     finalize_removed(/* blocking */true);
     eviction_pool->wait();
+
+    /// Reservations may wake the task again only after it evicted something. Otherwise a full
+    /// cache which this task cannot help would make it rerun without a pause.
+    if (evicted_elements)
+        free_space_keeping_run_requested.store(false, std::memory_order_relaxed);
 
     LOG_TRACE(log, "Free space ratio keeping thread finished with status `{}`, evicted {} file segments ({} bytes)",
               status, evicted_elements, evicted_size);
@@ -2878,7 +2881,8 @@ void FileCache::assertCacheCorrectness()
 
 namespace
 {
-/// Calls `apply` with the new value of `setting` if it differs from the actual one; returns whether it did.
+/// Calls `apply` with the new value of `setting` if it differs from the actual one. `apply` may
+/// return false to say that nothing was changed. Returns whether the new value was applied.
 template <typename Setting, typename Apply>
 bool applyChangedSetting(
     const Setting & setting, std::string_view setting_name,
@@ -2888,10 +2892,14 @@ bool applyChangedSetting(
     if (new_settings[setting] == actual_settings[setting])
         return false;
 
-    apply(new_settings[setting].value);
+    const auto & new_value = new_settings[setting].value;
+    if constexpr (std::is_void_v<std::invoke_result_t<Apply, decltype(new_value)>>)
+        apply(new_value);
+    else if (!apply(new_value))
+        return false;
 
     LOG_INFO(log, "Changed {} from {} to {}",
-             setting_name, actual_settings[setting].value, new_settings[setting].value);
+             setting_name, actual_settings[setting].value, new_value);
 
     actual_settings[setting] = new_settings[setting];
     return true;
@@ -2905,38 +2913,26 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
 
     std::lock_guard lock(apply_settings_mutex);
 
-    if (new_settings[FileCacheSetting::background_download_queue_size_limit] != actual_settings[FileCacheSetting::background_download_queue_size_limit]
-        && metadata.setBackgroundDownloadQueueSizeLimit(new_settings[FileCacheSetting::background_download_queue_size_limit]))
-    {
-        LOG_INFO(log, "Changed background_download_queue_size from {} to {}",
-                 actual_settings[FileCacheSetting::background_download_queue_size_limit].value,
-                 new_settings[FileCacheSetting::background_download_queue_size_limit].value);
+    applyChangedSetting(
+        FileCacheSetting::background_download_queue_size_limit, "background_download_queue_size_limit",
+        new_settings, actual_settings, log,
+        [&](size_t value) { return metadata.setBackgroundDownloadQueueSizeLimit(value); });
 
-        actual_settings[FileCacheSetting::background_download_queue_size_limit] = new_settings[FileCacheSetting::background_download_queue_size_limit];
-    }
-
-    if (new_settings[FileCacheSetting::background_download_threads] != actual_settings[FileCacheSetting::background_download_threads])
-    {
-        bool updated = false;
-        try
+    applyChangedSetting(
+        FileCacheSetting::background_download_threads, "background_download_threads",
+        new_settings, actual_settings, log,
+        [&](size_t value)
         {
-            updated = metadata.setBackgroundDownloadThreads(new_settings[FileCacheSetting::background_download_threads]);
-        }
-        catch (...)
-        {
-            actual_settings[FileCacheSetting::background_download_threads] = metadata.getBackgroundDownloadThreads();
-            throw;
-        }
-
-        if (updated)
-        {
-            LOG_INFO(log, "Changed background_download_threads from {} to {}",
-                    actual_settings[FileCacheSetting::background_download_threads].value,
-                    new_settings[FileCacheSetting::background_download_threads].value);
-
-            actual_settings[FileCacheSetting::background_download_threads] = new_settings[FileCacheSetting::background_download_threads];
-        }
-    }
+            try
+            {
+                return metadata.setBackgroundDownloadThreads(value);
+            }
+            catch (...)
+            {
+                actual_settings[FileCacheSetting::background_download_threads] = metadata.getBackgroundDownloadThreads();
+                throw;
+            }
+        });
 
     applyChangedSetting(
         FileCacheSetting::background_download_max_file_segment_size, "background_download_max_file_segment_size",
@@ -3059,19 +3055,19 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
     if ((size_ratio_changed || elements_ratio_changed) && isFreeSpaceRatioKeepingEnabled())
         keep_up_free_space_ratio_task->schedule();
 
-    if (new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold]
-        || new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms]
-        || new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch])
-    {
-        LOG_INFO(log, "Changed the cleanup of invalidated entries: threshold {}, interval_ms {}, remove_batch {}",
-                 new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold].value,
-                 new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms].value,
-                 new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch].value);
+    /// These three are applied together by the priority queue, which reads them from `new_settings`.
+    const auto applied_by_priority = [](size_t) {};
+    bool invalidated_entries_cleanup_changed = applyChangedSetting(
+        FileCacheSetting::invalidated_entries_cleanup_threshold, "invalidated_entries_cleanup_threshold",
+        new_settings, actual_settings, log, applied_by_priority);
+    invalidated_entries_cleanup_changed |= applyChangedSetting(
+        FileCacheSetting::invalidated_entries_cleanup_interval_ms, "invalidated_entries_cleanup_interval_ms",
+        new_settings, actual_settings, log, applied_by_priority);
+    invalidated_entries_cleanup_changed |= applyChangedSetting(
+        FileCacheSetting::invalidated_entries_cleanup_remove_batch, "invalidated_entries_cleanup_remove_batch",
+        new_settings, actual_settings, log, applied_by_priority);
+    if (invalidated_entries_cleanup_changed)
         main_priority->reloadSettings(new_settings);
-        actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] = new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold];
-        actual_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms] = new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms];
-        actual_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch] = new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch];
-    }
 
     applyChangedSetting(
         FileCacheSetting::expose_prometheus_eviction_metrics, "expose_prometheus_eviction_metrics",
