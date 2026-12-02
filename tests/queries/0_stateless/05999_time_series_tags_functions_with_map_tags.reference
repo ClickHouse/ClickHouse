@@ -1,0 +1,22 @@
+{'__name__':'up','job':'api'}	Map(String, String)
+{'__name__':'up'}
+{'env':'dev'}
+{'__name__':'down','env':'dev'}
+{'__name__':'down','code':'404'}
+{'__name__':'up','a':'1','b':'2','joined':'1--2'}
+{'__name__':'up','foo':'a','service':'a:c'}
+dev	Nullable(String)	\N
+15511321834549144507
+0
+{'__name__':'up','job':'api'}
+{'__name__':'up','job':'api'}
+{'__name__':'up','instance':'0'}
+{'__name__':'up','instance':'1'}
+{'__name__':'up','instance':'none','job':'api'}
+{'__name__':'up','instance':'none','job':'api'}
+100	100	100	100	100	100	100	100	100	100
+1
+{'job':'api'}
+{'job':'db'}
+api
+db
