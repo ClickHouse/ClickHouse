@@ -22,3 +22,25 @@ ${CLICKHOUSE_CLIENT} --user "$user" -q "CREATE VIEW $db.cluster_view ON CLUSTER 
 ${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE database = '$db' ORDER BY name"
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS $user"
+
+# A definition in a backup that names the persistent account `<user>:definer` needs `SET DEFINER` on a cluster too.
+restorer="${user}_restorer"
+definer="${restorer}:definer"
+backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}')"
+${CLICKHOUSE_CLIENT} <<EOL
+DROP USER IF EXISTS \`$definer\`;
+CREATE USER \`$definer\`;
+CREATE VIEW $db.definer_view DEFINER = \`$definer\` SQL SECURITY DEFINER AS SELECT 1 AS x;
+BACKUP TABLE $db.definer_view TO $backup FORMAT Null;
+DROP USER IF EXISTS $restorer;
+CREATE USER $restorer IN memory;
+GRANT CREATE VIEW, SHOW TABLES, SHOW COLUMNS ON $db.* TO $restorer;
+GRANT CLUSTER ON *.* TO $restorer;
+GRANT READ ON DISK TO $restorer;
+EOL
+${CLICKHOUSE_CLIENT} --user "$restorer" -q "RESTORE TABLE $db.definer_view AS $db.restored_view ON CLUSTER test_shard_localhost FROM $backup FORMAT Null" 2>&1 \
+    | grep -o -m1 "SET DEFINER"
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '$db' AND name = 'restored_view'"
+
+${CLICKHOUSE_CLIENT} -q "DROP VIEW IF EXISTS $db.definer_view"
+${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS $restorer, \`$definer\`"

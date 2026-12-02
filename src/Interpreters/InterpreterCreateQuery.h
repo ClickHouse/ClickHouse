@@ -101,6 +101,10 @@ public:
     /// A definition that cannot be a table is refused. `is_replayed_definition` is passed on to
     /// `ITableFunction::setReplayedDefinition`: a definition the server stored itself has to load under the rules it was
     /// accepted by.
+    /// Returns the named collection that the source of a dictionary refers to with the key `name`, if any.
+    /// The constant expressions of the source must be already evaluated.
+    static std::optional<String> getNamedCollectionOfDictionarySource(const ASTCreateQuery & create);
+
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
         const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
 
@@ -241,6 +245,7 @@ private:
     bool load_database_without_tables = false;
     bool need_ddl_guard = true;
     bool is_restore_from_backup = false;
+    bool sql_security_processed = false;
     bool is_metadata_replay = false;
 
     String as_database_saved;

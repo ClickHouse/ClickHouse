@@ -189,16 +189,29 @@ namespace FailPoints
 namespace
 {
 
-/// Needs no connection, so it is checked also where the catalog is created later.
-void throwIfPaimonCredentialsMissing(const DatabaseDataLakeSettings & settings)
+/// The checks of the catalog definition that need no connection, so they also run where building the catalog is deferred.
+void throwIfCatalogDefinitionInvalid(const DatabaseDataLakeSettings & settings)
 {
-    if (!settings[DatabaseDataLakeSetting::catalog_credential].value.empty())
-        return;
-    if (!settings[DatabaseDataLakeSetting::dlf_access_key_id].value.empty()
-        && !settings[DatabaseDataLakeSetting::dlf_access_key_secret].value.empty()
-        && !settings[DatabaseDataLakeSetting::region].value.empty())
-        return;
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Paimon catalog requires either catalog_credential or (dlf_access_key_id, dlf_access_key_secret and region)");
+    switch (settings[DatabaseDataLakeSetting::catalog_type].value)
+    {
+        case DatabaseDataLakeCatalogType::NONE:
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unspecified catalog type");
+        case DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE:
+            if (settings[DatabaseDataLakeSetting::google_adc_credentials_file].changed)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "reading google credentials from file is deprecated");
+            return;
+        case DatabaseDataLakeCatalogType::PAIMON_REST:
+            if (!settings[DatabaseDataLakeSetting::catalog_credential].value.empty())
+                return;
+            if (!settings[DatabaseDataLakeSetting::dlf_access_key_id].value.empty()
+                && !settings[DatabaseDataLakeSetting::dlf_access_key_secret].value.empty()
+                && !settings[DatabaseDataLakeSetting::region].value.empty())
+                return;
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Paimon catalog requires either catalog_credential or (dlf_access_key_id, dlf_access_key_secret and region)");
+        default:
+            return;
+    }
 }
 
 DataTypePtr setTimezoneForTimestamptz(const DataTypePtr & type, const String & timezone)
@@ -402,6 +415,10 @@ void DatabaseDataLake::validateSettings(bool is_fresh_definition)
                 "the data files of a table on a disk are read with the credentials of the disk, not with the "
                 "credentials of the catalog");
     }
+
+    /// A stored definition reports these when the catalog is first used.
+    if (is_fresh_definition)
+        throwIfCatalogDefinitionInvalid(settings);
 }
 
 void DatabaseDataLake::initialize() const
@@ -411,8 +428,7 @@ void DatabaseDataLake::initialize() const
     const auto settings_version = database_settings.get();
     const DatabaseDataLakeSettings & settings = *settings_version;
 
-    if (settings[DatabaseDataLakeSetting::catalog_type].value == DatabaseDataLakeCatalogType::NONE)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unspecified catalog type");
+    throwIfCatalogDefinitionInvalid(settings);
 
     auto catalog_parameters = DataLake::CatalogSettings{
         .storage_endpoint = settings[DatabaseDataLakeSetting::storage_endpoint].value,
@@ -512,13 +528,6 @@ void DatabaseDataLake::initialize() const
             std::string google_adc_quota_project_id = settings[DatabaseDataLakeSetting::google_adc_quota_project_id].value;
             std::string_view google_service_account_key = settings[DatabaseDataLakeSetting::google_service_account_key].value;
 
-            if (settings[DatabaseDataLakeSetting::google_adc_credentials_file].changed)
-            {
-                throw DB::Exception(
-                    DB::ErrorCodes::BAD_ARGUMENTS,
-                    "reading google credentials from file is deprecated");
-            }
-
             catalog_impl = std::make_shared<DataLake::BigLakeCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
@@ -596,7 +605,6 @@ void DatabaseDataLake::initialize() const
         }
         case DB::DatabaseDataLakeCatalogType::PAIMON_REST:
         {
-            throwIfPaimonCredentialsMissing(settings);
             if (!settings[DatabaseDataLakeSetting::catalog_credential].value.empty())
             {
                 catalog_impl = std::make_shared<DataLake::PaimonRestCatalog>(
@@ -2512,8 +2520,6 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                                     "To allow its usage, enable setting enable_database_paimon_rest_catalog");
                 }
 
-                if (!is_stored_definition)
-                    throwIfPaimonCredentialsMissing(database_settings);
                 break;
             }
             case DatabaseDataLakeCatalogType::S3_TABLES:

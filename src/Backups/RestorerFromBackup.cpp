@@ -530,7 +530,12 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
             {
                 if (create.is_dictionary)
+                {
                     flags |= AccessType::CREATE_DICTIONARY;
+                    /// The dictionary is created internally and loaded with the global context, as for `CREATE`.
+                    if (auto collection_name = InterpreterCreateQuery::getNamedCollectionOfDictionarySource(create))
+                        required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
+                }
                 else if (create.is_ordinary_view || create.is_materialized_view)
                     flags |= AccessType::CREATE_VIEW;
                 else

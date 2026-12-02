@@ -230,35 +230,6 @@ namespace fs = std::filesystem;
 namespace
 {
 
-/// Returns the named collection that the source of a dictionary refers to with the key `name`, if any.
-/// The constant expressions of the source must be already evaluated.
-std::optional<String> getNamedCollectionOfDictionarySource(const ASTCreateQuery & create)
-{
-    if (!create.dictionary || !create.dictionary->source || !create.dictionary->source->elements)
-        return {};
-
-    for (const auto & child : create.dictionary->source->elements->children)
-    {
-        const auto * pair = child->as<ASTPair>();
-        if (!pair || Poco::toLower(pair->first) != "name")
-            continue;
-
-        String name;
-        if (const auto * identifier = pair->second->as<ASTIdentifier>())
-            name = identifier->name();
-        else if (const auto * literal = pair->second->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
-            name = literal->value.safeGet<String>();
-        else
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection in a dictionary source must be a string");
-
-        /// The source reads the name from the dictionary configuration, which expands `${...}` with other values of the
-        /// definition (`${dictionary.comment}`), so the authorized name would not be the one used.
-        if (name.contains("${"))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection in a dictionary source cannot contain `${{`: {}", name);
-        return name;
-    }
-    return {};
-}
 
 /// How many tables a single `CREATE` adds to the database. Usually one, but the engines with
 /// hidden inner tables (`MaterializedView`, `TimeSeries`) issue nested internal `CREATE`s from
@@ -1144,6 +1115,34 @@ void throwIfEngineIsUnknownAndNotGranted(
 
 }
 
+std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySource(const ASTCreateQuery & create)
+{
+    if (!create.dictionary || !create.dictionary->source || !create.dictionary->source->elements)
+        return {};
+
+    for (const auto & child : create.dictionary->source->elements->children)
+    {
+        const auto * pair = child->as<ASTPair>();
+        if (!pair || Poco::toLower(pair->first) != "name")
+            continue;
+
+        String name;
+        if (const auto * identifier = pair->second->as<ASTIdentifier>())
+            name = identifier->name();
+        else if (const auto * literal = pair->second->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+            name = literal->value.safeGet<String>();
+        else
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection in a dictionary source must be a string");
+
+        /// The source reads the name from the dictionary configuration, which expands `${...}` with other values of the
+        /// definition (`${dictionary.comment}`), so the authorized name would not be the one used.
+        if (name.contains("${"))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection in a dictionary source cannot contain `${{`: {}", name);
+        return name;
+    }
+    return {};
+}
+
 /// `CREATE TABLE t AS s3(...)` creates the same permanent table as `CREATE TABLE t ENGINE = S3(...)`, so it needs the
 /// same `TABLE ENGINE ON S3` grant. Only unfiltered `READ ON S3` and `WRITE ON S3` imply that grant, because writes
 /// to a table are not checked against the source grants: a key renamed by `s3_create_new_file_on_insert`, or an
@@ -1188,17 +1187,18 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "CLONE AS requires a source table name, not a SELECT query or table function");
 
+    /// Set the table engine if it was not specified explicitly.
+    setEngine(create);
+
     /// The inner tables of a view are bound by name, but `RESTORE` rebuilds them from the view's definition,
-    /// so a user-supplied one would store inner definitions that nothing validated.
+    /// so a user-supplied one would store inner definitions that nothing validated. After `setEngine`, which
+    /// marks a `TimeSeries` table inherited by `AS`.
     if (mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION && hasInnerTables(create))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "ATTACH with a full definition is not supported for {} with inner tables. Use 'ATTACH TABLE {};' to attach "
             "the stored definition, or CREATE it with TO pointing to the existing table",
             create.is_materialized_view ? "a materialized view" : "a TimeSeries table",
             backQuoteIfNeed(create.getTable()));
-
-    /// Set the table engine if it was not specified explicitly.
-    setEngine(create);
 
     /// We have to check access rights again (in case engine was changed).
     if (create.storage && create.storage->engine)
@@ -2410,7 +2410,10 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
 
     if (create.sql_security)
+    {
         processSQLSecurityOption(getContext(), create.sql_security->as<ASTSQLSecurity &>(), create.is_materialized_view, mode);
+        sql_security_processed = true;
+    }
 
     DDLGuardPtr ddl_guard;
 
@@ -4472,7 +4475,9 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
             required_access.emplace_back(AccessType::CREATE_TEMPORARY_VIEW);
         else
             required_access.emplace_back(AccessType::CREATE_VIEW, create.getDatabase(), create.getTable());
-        required_access.append_range(getSQLSecurityAccess(create, getContext()));
+        /// After `processSQLSecurityOption` checked them, the definer can be a generated one.
+        if (!sql_security_processed)
+            required_access.append_range(getSQLSecurityAccess(create, getContext()));
     }
     else
     {
@@ -4680,19 +4685,7 @@ AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreat
     /// Without a user, `processSQLSecurityOption` resolves `CURRENT_USER` to `NONE` for a materialized view.
     if (*type == SQLSecurityType::NONE || (created_without_user && definer_is_current_user && create.is_materialized_view))
         required_access.emplace_back(AccessType::ALLOW_SQL_SECURITY_NONE);
-    /// `processSQLSecurityOption` replaces an ephemeral current user with its persistent copy `<user>:definer`.
-    const String & current_user_name = context_->getUserName();
-    const auto is_current_user = [&]
-    {
-        if (definer == current_user_name)
-            return true;
-        if (current_user_name.empty() || definer != current_user_name + ":definer")
-            return false;
-        const auto & access_control = context_->getAccessControl();
-        const auto id = access_control.find<User>(current_user_name);
-        return id && access_control.isEphemeral(*id);
-    };
-    if (!definer.empty() && !definer_is_current_user && !is_current_user())
+    if (!definer.empty() && !definer_is_current_user && definer != context_->getUserName())
         required_access.emplace_back(AccessType::SET_DEFINER, definer);
     return required_access;
 }
