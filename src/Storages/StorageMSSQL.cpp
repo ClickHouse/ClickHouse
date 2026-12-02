@@ -427,26 +427,41 @@ std::optional<Field> convertLiteralForPushDown(
     }
 }
 
-/// The columns of the remote table, asked from SQL Server when the first condition needs them.
+/** The columns of the remote table, asked from SQL Server when the first condition needs them.
+  * Only the columns that the query reads are asked about, and a column of a condition that is not among them:
+  * the user may have no permission for the other columns of the table.
+  */
 class RemoteColumns
 {
 public:
-    RemoteColumns(MSSQL::ConnectionPoolPtr pool_, String table_name_)
-        : pool(std::move(pool_)), table_name(std::move(table_name_))
+    RemoteColumns(MSSQL::ConnectionPoolPtr pool_, String table_name_, Names columns_to_read_)
+        : pool(std::move(pool_)), table_name(std::move(table_name_)), columns_to_read(std::move(columns_to_read_))
     {
     }
 
     const MSSQL::ColumnInfo * tryGet(const String & column_name)
     {
-        if (!loaded)
+        if (auto it = columns.find(column_name); it != columns.end())
+            return &it->second;
+
+        /// The first time, all the columns of the query are described with one request.
+        Names names;
+        if (columns.empty())
+            names = columns_to_read;
+        if (std::ranges::find(names, column_name) == names.end())
+            names.push_back(column_name);
+
+        WriteBufferFromOwnString query;
+        query << "SELECT TOP 0 ";
+        for (size_t i = 0; i < names.size(); ++i)
+            query << (i ? ", " : "") << quoteIdentifier(names[i]);
+        query << " FROM " << table_name;
+
+        auto connection = pool->get();
+        for (auto & column : connection->describe(query.str()))
         {
-            auto connection = pool->get();
-            for (auto & column : connection->describe("SELECT TOP 0 * FROM " + table_name))
-            {
-                String name = column.name;
-                columns.emplace(std::move(name), std::move(column));
-            }
-            loaded = true;
+            String name = column.name;
+            columns.emplace(std::move(name), std::move(column));
         }
 
         auto it = columns.find(column_name);
@@ -456,7 +471,7 @@ public:
 private:
     MSSQL::ConnectionPoolPtr pool;
     String table_name;
-    bool loaded = false;
+    Names columns_to_read;
     UnorderedMapWithMemoryTracking<String, MSSQL::ColumnInfo> columns;
 };
 
@@ -524,7 +539,8 @@ public:
             if (limit && !filter_actions_dag)
                 transform_query_limit = limit;
 
-            RemoteColumns remote_columns(pool, quoteTableName(remote_schema, remote_table_or_query.getTableName()));
+            RemoteColumns remote_columns(
+                pool, quoteTableName(remote_schema, remote_table_or_query.getTableName()), required_source_columns);
             bool has_inexact_condition = false;
 
             auto literal_converter = [&](const String & function, bool negated, const NameAndTypePair & column, const Field & literal)

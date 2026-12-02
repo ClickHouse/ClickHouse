@@ -225,6 +225,9 @@ query: SELECT "name" FROM "numbers" WHERE ("name" = N'it''s ünï') OR ("name" I
 query: SELECT "id", "name" FROM "numbers" WHERE ("id" = 1) AND ("name" = 'one')
 query: SELECT "c_date", "c_datetime2_7", "c_datetime", "c_smalldatetime", "c_decimal_9_2", "c_money", "c_guid", "c_bit", "c_bigint", "c_tinyint" FROM "types" WHERE ("c_date" >= '2024-01-01') AND ("c_datetime2_7" > '2020-01-01T00:00:00') AND ("c_datetime" = '2024-02-29T12:34:56.997') AND ("c_smalldatetime" < '2030-01-01T00:00:00') AND ("c_decimal_9_2" < 5) AND ("c_money" != '1.5') AND ("c_guid" = '01234567-89ab-cdef-0123-456789abcdef') AND ("c_bit" = 1) AND ("c_bigint" < 0) AND ("c_tinyint" = 255) AND ("c_date" = '2024-02-29')
 query: SELECT "c_datetime2_7" FROM "types" WHERE "c_datetime2_7" < '2019-12-31T15:00:00'
+--- For the conditions, the server is asked only about the columns that the query reads
+1
+query: SELECT TOP 0 "c_smallint" FROM "types"
 --- Conditions that are not sent to the server
 3
 3
