@@ -397,11 +397,11 @@ void ReplacingSortedAlgorithm::emitLongWaitingSelections()
         if (!chunk || !chunk->replace_final_selection)
             continue;
 
-        /// A chunk of an input holding 1/num_inputs of the keys is merged within about num_inputs * rows selected rows.
+        /// The first wait is `max_block_size` selected rows, the size of an output block of the non-vertical merge.
         /// The wait doubles after each emission, so a chunk leaves the merge in O(log) pieces.
         size_t & max_wait = selection_max_wait[source_num];
         if (!max_wait)
-            max_wait = std::max<size_t>(merged_data->maxBlockSize(), 2 * sources.size() * chunk->getNumRows());
+            max_wait = merged_data->maxBlockSize();
         if (num_selected_rows - chunk->replace_final_selection_start < max_wait)
             continue;
 
