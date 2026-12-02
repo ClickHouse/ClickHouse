@@ -861,7 +861,7 @@ struct ProbePeriodCandidate
     const char * first = nullptr;
     size_t width = 0;
 
-    bool suffixEqualsPrefix(size_t total_rows) const
+    [[nodiscard]] bool suffixEqualsPrefix(size_t total_rows) const
     {
         return std::memcmp(first, first + rows * width, (total_rows - rows) * width) == 0;
     }
@@ -881,7 +881,7 @@ inline ProbePeriodCandidate nominateProbePeriod(const JoinRightColumnsData & dat
     if (columns.size() != 1)
         return {};
     const IColumn * column = columns.front();
-    size_t width;
+    size_t width = 0;
     if (typeid_cast<const ColumnVector<UInt64> *>(column) || typeid_cast<const ColumnVector<Int64> *>(column))
         width = sizeof(UInt64);
     else if (typeid_cast<const ColumnVector<UInt32> *>(column) || typeid_cast<const ColumnVector<Int32> *>(column))
