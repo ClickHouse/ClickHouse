@@ -8,6 +8,8 @@
 #include <Core/AccurateComparison.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
+#include <Common/digits10.h>
+#include <Common/intExp.h>
 #if USE_SIMDJSON
 #include <Common/JSONParsers/SimdJSONParser.h>
 #endif
@@ -70,6 +72,8 @@
 
 #include <bit>
 #include <limits>
+
+#include <zmij.h>
 
 namespace DB
 {
@@ -355,6 +359,35 @@ bool jsonElementToStringValue(const typename JSONParser::Element & element, Writ
 
     error = fmt::format("Maximum JSON depth ({}) exceeded. Consider raising input_format_json_max_depth setting.", format_settings.json.max_depth);
     return false;
+}
+
+/// What the decimal parser reads from the text of the finite `x` (its shortest decimal, see `writeFloatText`) with `precision`
+/// digits and `scale`: `trunc(x * 10^scale)`, or false where the text has more than `precision - scale` digits before the point.
+template <typename T>
+bool shortestDecimalToScaledInteger(double x, UInt32 scale, UInt32 precision, T & result)
+{
+    result = 0;
+    if (x == 0)
+        return true;
+    auto decimal = zmij::to_decimal(x);
+    UInt64 significand = decimal.sig;
+    int exponent = decimal.exp;
+    while (significand % 10 == 0)
+    {
+        significand /= 10;
+        ++exponent;
+    }
+    if (exponent + common::digits10(significand) > static_cast<int>(precision) - static_cast<int>(scale))
+        return false;
+    /// The significand of a `double` has at most 17 digits.
+    int shift = exponent + static_cast<int>(scale);
+    if (shift >= 0)
+        result = static_cast<T>(significand) * intExp10OfSize<T>(shift);
+    else if (shift >= -18)
+        result = static_cast<T>(significand / static_cast<UInt64>(common::exp10_i64(-shift)));
+    if (decimal.negative)
+        result = -result;
+    return true;
 }
 
 template <typename JSONParser, typename NumberType>
@@ -949,12 +982,26 @@ public:
             /// negative value is clamped to the epoch, matching the row input path. Parity holds only up to
             /// `Float64` precision: the DOM parser has already rounded the literal, so a value it cannot represent
             /// exactly can cross the second boundary (`1703363853.9999999` arrives here as `1703363854.0`).
-            String str_value = jsonElementToString<JSONParser>(element, format_settings);
-            ReadBufferFromMemory buf(str_value);
-            if (!tryReadDateTimeAsNumber(value, buf, saturate) || !buf.eof())
+            if constexpr (std::is_same_v<JSONParser, ObjectColumnJSONParser>)
             {
-                error = fmt::format("cannot read DateTime value from JSON element: {}", str_value);
-                return false;
+                Int128 seconds = 0;
+                if (!shortestDecimalToScaledInteger(element.getDouble(), 0, DecimalUtils::max_precision<Decimal128>, seconds)
+                    || (!saturate && (seconds < 0 || seconds > 0xFFFFFFFF)))
+                {
+                    error = fmt::format("cannot read DateTime value from JSON element: {}", jsonElementToStringForError<JSONParser>(element, format_settings));
+                    return false;
+                }
+                value = static_cast<time_t>(std::clamp<Int128>(seconds, 0, 0xFFFFFFFF));
+            }
+            else
+            {
+                String str_value = jsonElementToString<JSONParser>(element, format_settings);
+                ReadBufferFromMemory buf(str_value);
+                if (!tryReadDateTimeAsNumber(value, buf, saturate) || !buf.eof())
+                {
+                    error = fmt::format("cannot read DateTime value from JSON element: {}", str_value);
+                    return false;
+                }
             }
         }
         else
@@ -1080,14 +1127,22 @@ public:
         {
             case ElementType::DOUBLE:
             {
-                // Try to preserve precision by converting to string first
-                // This avoids floating-point precision loss during decimal conversion
-                String str_value = jsonElementToString<JSONParser>(element, format_settings);
-                auto rb = ReadBufferFromMemory{str_value};
-
-                if (SerializationDecimal<DecimalType>::tryReadText(value, rb, DecimalUtils::max_precision<DecimalType>, scale))
+                if constexpr (std::is_same_v<JSONParser, ObjectColumnJSONParser>)
                 {
-                    break;
+                    if (shortestDecimalToScaledInteger(element.getDouble(), scale, DecimalUtils::max_precision<DecimalType>, value.value))
+                        break;
+                }
+                else
+                {
+                    // Try to preserve precision by converting to string first
+                    // This avoids floating-point precision loss during decimal conversion
+                    String str_value = jsonElementToString<JSONParser>(element, format_settings);
+                    auto rb = ReadBufferFromMemory{str_value};
+
+                    if (SerializationDecimal<DecimalType>::tryReadText(value, rb, DecimalUtils::max_precision<DecimalType>, scale))
+                    {
+                        break;
+                    }
                 }
 
                 /// Use the non-throwing conversion so that an out-of-range number degrades to the default value,
@@ -1201,12 +1256,26 @@ public:
                     /// precision: `convertToDecimal` computes `0.58 * 100 = 57.999...` and truncates to 57 ticks,
                     /// while parsing the text `0.58` at the column scale gives the exact 58 (as the row input path,
                     /// `CAST` and `toDateTime64` do). Parity holds only up to the `Float64` the DOM parser rounded to.
-                    String str_value = jsonElementToString<JSONParser>(element, format_settings);
-                    ReadBufferFromMemory buf(str_value);
-                    if (!tryReadDateTime64AsNumber(value, scale, buf) || !buf.eof())
+                    if constexpr (std::is_same_v<JSONParser, ObjectColumnJSONParser>)
                     {
-                        error = fmt::format("cannot read DateTime64 value from JSON element: {}", str_value);
-                        return false;
+                        Int128 ticks = 0;
+                        if (!shortestDecimalToScaledInteger(element.getDouble(), scale, DecimalUtils::max_precision<Decimal128>, ticks)
+                            || ticks < std::numeric_limits<Int64>::min() || ticks > std::numeric_limits<Int64>::max())
+                        {
+                            error = fmt::format("cannot read DateTime64 value from JSON element: {}", jsonElementToStringForError<JSONParser>(element, format_settings));
+                            return false;
+                        }
+                        value.value = static_cast<Int64>(ticks);
+                    }
+                    else
+                    {
+                        String str_value = jsonElementToString<JSONParser>(element, format_settings);
+                        ReadBufferFromMemory buf(str_value);
+                        if (!tryReadDateTime64AsNumber(value, scale, buf) || !buf.eof())
+                        {
+                            error = fmt::format("cannot read DateTime64 value from JSON element: {}", str_value);
+                            return false;
+                        }
                     }
                     break;
                 }

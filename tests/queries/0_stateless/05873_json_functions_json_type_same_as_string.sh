@@ -436,6 +436,45 @@ SELECT count() FROM tz WHERE JSONExtractString(j, 'd') = toString(toDateTime(157
 SETTINGS session_timezone = 'Asia/Kathmandu', use_skip_indexes = 0, use_query_condition_cache = 0;
 "
 
+# Numbers of all magnitudes in typed `Float64`, `Float32` and `Decimal` paths and in the shared data: the type of a value and its
+# conversions to the integers, decimals and date times equal those of its text. Per path: rows, mismatching calls.
+$CLICKHOUSE_CLIENT <<'EOF'
+SELECT '-- numbers';
+CREATE TABLE tnum_0 (x Float64, d Decimal(38, 10)) ENGINE = Memory;
+INSERT INTO tnum_0 SELECT x, toDecimal128(sipHash64(number, 3) % 10000000000000000000, 10) * if(number % 2 = 0, -1, 1)
+    / toDecimal128(exp10(sipHash64(number, 4) % 19), 0)
+FROM (SELECT number, multiIf(
+    number % 6 = 0, reinterpretAsFloat64(sipHash64(number)),
+    number % 6 = 1, toFloat64(sipHash64(number, 1) % 100000000000000000) / exp10(toInt32(sipHash64(number, 2) % 40)) * if(number % 3 = 0, -1, 1),
+    number % 6 = 2, toFloat64(sipHash64(number, 5) % 100000) / 100 * exp10(toInt32(sipHash64(number, 6) % 30) - 5),
+    number % 6 = 3, toFloat64(reinterpretAsFloat32(toUInt32(sipHash64(number, 7) % 4294967296))),
+    number % 6 = 4, toFloat64(1577836800 + sipHash64(number, 8) % 3000000000) + (sipHash64(number, 9) % 1000) / 1000,
+    exp10(toInt32(sipHash64(number, 10) % 90) - 45) * if(number % 2 = 0, -1, 1)) AS x
+    FROM numbers(10000))
+WHERE isFinite(x);
+INSERT INTO tnum_0 SELECT arrayJoin([0., -0., 0.58, -0.5, -1.5, 16777217., 1e20, 999999999999999900000., 1e21, 9223372036854775807.,
+    -9223372036854775808., 18446744073709551615., 4294967295.5, 4294967296., 1703363853.9999999, 1e38, 1e39, -1e39, 5e-324,
+    1.7976931348623157e308]), 0;
+CREATE TABLE tnum (j JSON(f Float64, g Float32, d Decimal(38, 10)), js JSON(max_dynamic_paths = 0), o String, os String) ENGINE = Memory;
+INSERT INTO tnum SELECT j, j, j::String, j::JSON(max_dynamic_paths = 0)::String
+FROM (SELECT CAST(tuple(x, if(isFinite(toFloat32(x)), toFloat32(x), 0), d), 'Tuple(f Float64, g Float32, d Decimal(38, 10))')::JSON(f Float64, g Float32, d Decimal(38, 10)) AS j FROM tnum_0);
+SELECT p, count(),
+    countIf(JSONType(j, p) != JSONType(o, p)) + countIf(JSONType(js, p) != JSONType(os, p))
+    + countIf(JSONExtractRaw(j, p) != JSONExtractRaw(o, p)) + countIf(JSONExtractRaw(js, p) != JSONExtractRaw(os, p))
+    + countIf(JSONExtractInt(j, p) != JSONExtractInt(o, p)) + countIf(JSONExtractUInt(js, p) != JSONExtractUInt(os, p))
+    + countIf(JSONExtract(j, p, 'Decimal(9, 4)') != JSONExtract(o, p, 'Decimal(9, 4)'))
+    + countIf(JSONExtract(js, p, 'Decimal(18, 2)') != JSONExtract(os, p, 'Decimal(18, 2)'))
+    + countIf(JSONExtract(j, p, 'Nullable(Decimal(38, 10))') IS DISTINCT FROM JSONExtract(o, p, 'Nullable(Decimal(38, 10))'))
+    + countIf(JSONExtract(j, p, 'Decimal(76, 40)') != JSONExtract(o, p, 'Decimal(76, 40)'))
+    + countIf(JSONExtract(j, p, 'DateTime(\'UTC\')') != JSONExtract(o, p, 'DateTime(\'UTC\')'))
+    + countIf(JSONExtract(js, p, 'DateTime64(3, \'UTC\')') != JSONExtract(os, p, 'DateTime64(3, \'UTC\')'))
+    + countIf(JSONExtract(j, p, 'Nullable(DateTime64(9, \'UTC\'))') IS DISTINCT FROM JSONExtract(o, p, 'Nullable(DateTime64(9, \'UTC\'))'))
+FROM tnum ARRAY JOIN ['f', 'g', 'd'] AS p GROUP BY p ORDER BY p;
+SELECT '-- numbers, date_time_overflow_behavior = throw';
+SELECT p, count(), countIf(JSONExtract(j, p, 'Nullable(DateTime(\'UTC\'))') IS DISTINCT FROM JSONExtract(o, p, 'Nullable(DateTime(\'UTC\'))'))
+FROM tnum ARRAY JOIN ['f', 'g', 'd'] AS p GROUP BY p ORDER BY p SETTINGS date_time_overflow_behavior = 'throw';
+EOF
+
 # Prints each call on the JSON document, then on the same document as String (and with a third column: as `j::String`).
 examples()
 {
