@@ -37,3 +37,7 @@ clickhouse_add_microbenchmark(benchmark_sip_hash_strings
 clickhouse_add_microbenchmark(benchmark_thread_pool
     SOURCES thread_pool.cpp
     LIBRARIES dbms)
+
+clickhouse_add_microbenchmark(benchmark_time_shared_scheduler
+    SOURCES time_shared_scheduler.cpp
+    LIBRARIES dbms)
