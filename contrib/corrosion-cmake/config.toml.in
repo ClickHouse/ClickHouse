@@ -48,6 +48,11 @@ replace-with = "vendored-sources"
 git = "https://github.com/ClickHouse/ipnet"
 branch = "ClickHouse/2.12.2"
 replace-with = "vendored-sources"
+# crc-fast
+[source."git+https://github.com/ClickHouse/crc-fast-rust?branch=ClickHouse/1.10.0"]
+git = "https://github.com/ClickHouse/crc-fast-rust"
+branch = "ClickHouse/1.10.0"
+replace-with = "vendored-sources"
 # chdig
 [source."git+https://github.com/azat-rust/clickhouse-rs?branch=next"]
 git = "https://github.com/azat-rust/clickhouse-rs"

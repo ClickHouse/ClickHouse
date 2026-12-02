@@ -54,22 +54,6 @@ rm -fr "$CH_TOP_DIR"/contrib/rust_vendor/winapi*/lib/*.a
 rm -fr "$CH_TOP_DIR"/contrib/rust_vendor/winapi*/lib/*.lib
 rm -fr "$CH_TOP_DIR"/contrib/rust_vendor/windows*/lib/*.lib
 
-# `crc-fast` (used by `object_store` for S3) declares `crate-type = ["lib", "cdylib", "staticlib"]`. Cargo builds every
-# crate type of a dependency, and the shared library is linked with the default libraries of the target (`-lgcc_s`,
-# `-lc`), which a cross build does not have. Only the `rlib` is used, so keep only it. Cargo verifies the files of a
-# vendored crate, so `.cargo-checksum.json` gets the checksum of the new `Cargo.toml`.
-for manifest in "$CH_TOP_DIR"/contrib/rust_vendor/crc-fast-*/Cargo.toml
-do
-    sed -i -z 's/crate-type = \[\n    "lib",\n    "cdylib",\n    "staticlib",\n\]/crate-type = ["lib"]/' "$manifest"
-    if ! grep -q '^crate-type = \["lib"\]$' "$manifest"
-    then
-        echo "Cannot set the crate types in $manifest"
-        exit 1
-    fi
-    checksum=$(sha256sum "$manifest" | cut -d' ' -f1)
-    sed -i "s/\"Cargo.toml\":\"[0-9a-f]*\"/\"Cargo.toml\":\"$checksum\"/" "$(dirname "$manifest")/.cargo-checksum.json"
-done
-
 echo "*"
 echo "* Do not forget to check contrib/corrosion-cmake/config.toml.in"
 echo "* You need to make sure that it contains everything that is printed under"

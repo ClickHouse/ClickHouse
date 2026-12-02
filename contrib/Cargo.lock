@@ -1460,8 +1460,7 @@ checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 [[package]]
 name = "crc-fast"
 version = "1.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e75b2483e97a5a7da73ac68a05b629f9c53cff58d8ed1c77866079e18b00dba5"
+source = "git+https://github.com/ClickHouse/crc-fast-rust?branch=ClickHouse%2F1.10.0#ed38db740a9e121e0064547b9b2f0eae6ba0411d"
 dependencies = [
  "digest 0.10.7",
  "spin",
