@@ -66,10 +66,14 @@ t_unsorted
 download	6
 [0]
 --- legacy, manifest without schema, snapshot_missing
+ICEBERG_SPECIFICATION_VIOLATION: so the schema of its data files is unknown
+--- legacy, manifest without schema, existing_entry
+ICEBERG_SPECIFICATION_VIOLATION: so the schema of that data file is unknown
+--- legacy, manifest without schema, snapshot_missing_with_mapping
 20	10	14
 download	6
 [0]
---- legacy, manifest without schema, existing_entry
+--- legacy, manifest without schema, existing_entry_with_mapping
 20	10	14
 download	6
 [0]
@@ -81,10 +85,10 @@ download	6
 1	Alex	view	2020-01-01 08:00:00.000000
 3	Alan	click	2020-01-01 09:00:00.000000
 2	Lisa	download	2020-01-01 10:00:00.000000
+--- legacy, manifest without schema, files without field ids, dropped_field_no_mapping
+ICEBERG_SPECIFICATION_VIOLATION: so the schema of its data files is unknown
 --- legacy, manifest without schema, files without field ids, renamed_no_mapping
-\N	Alex	view	2020-01-01 08:00:00.000000
-\N	Alan	click	2020-01-01 09:00:00.000000
-\N	Lisa	download	2020-01-01 10:00:00.000000
+ICEBERG_SPECIFICATION_VIOLATION: so the schema of its data files is unknown
 --- legacy, manifest without schema, files without field ids, renamed_mapping_of_old_name
 ICEBERG_SPECIFICATION_VIOLATION: data files without field ids have to be read through the name mapping, which is not supported
 --- legacy, manifest without schema, files without field ids, renamed_mapping_of_both_names

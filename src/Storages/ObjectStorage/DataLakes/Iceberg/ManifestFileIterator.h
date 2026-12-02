@@ -142,6 +142,7 @@ private:
         DB::ContextPtr context,
         Int32 manifest_schema_id,
         bool manifest_schema_covers_all_entries,
+        IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope,
         std::shared_ptr<const PartitionSpecification> common_partition_specification,
         std::optional<DB::KeyDescription> partition_key_description,
         size_t partition_spec_fields_count,
@@ -166,6 +167,8 @@ private:
     const Int32 manifest_schema_id;
     /// Whether `manifest_schema_id` is the schema of every entry, not only of those added by `inherited_snapshot_id`.
     const bool manifest_schema_covers_all_entries;
+    /// Set if `manifest_schema_id` is the legacy `schema` of a table without `schemas`: the snapshots whose entries have it too.
+    const IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope;
     const std::shared_ptr<const PartitionSpecification> common_partition_specification;
     const std::shared_ptr<const DB::KeyDescription> partition_key_description;
     const size_t partition_spec_fields_count;

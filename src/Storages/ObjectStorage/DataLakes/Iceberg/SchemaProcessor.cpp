@@ -1048,13 +1048,19 @@ bool nameMappingNamesFieldsAsSchema(const Poco::JSON::Array::Ptr & entries, cons
     return mapped_ids.size() == targets.size();
 }
 
-/// Whether matching the columns of a data file without field ids by the names of `schema` is what the table asks for:
-/// it has no `schema.name-mapping.default`, or the mapping names every field as `schema` does.
-bool nameMappingIsAbsentOrNamesFieldsAsSchema(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+enum class NameMappingOfSchema
+{
+    Absent,
+    NamesFieldsAsSchema,
+    Other,
+};
+
+/// What `schema.name-mapping.default` of the table says about the names of the fields of `schema`.
+NameMappingOfSchema getNameMappingOfSchema(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
 {
     const auto properties = metadata_object->getObject(f_properties);
     if (!properties || !properties->has(f_name_mapping_default))
-        return true;
+        return NameMappingOfSchema::Absent;
 
     Poco::Dynamic::Var mapping;
     try
@@ -1065,10 +1071,133 @@ bool nameMappingIsAbsentOrNamesFieldsAsSchema(const Poco::JSON::Object::Ptr & me
     {
         /// The table is readable with a mapping that is not JSON as long as nothing depends on it, and this answer makes
         /// the caller refuse what would depend on it.
-        return false;
+        return NameMappingOfSchema::Other;
     }
-    return mapping.type() == typeid(Poco::JSON::Array::Ptr)
-        && nameMappingNamesFieldsAsSchema(mapping.extract<Poco::JSON::Array::Ptr>(), schema);
+    if (mapping.type() == typeid(Poco::JSON::Array::Ptr)
+        && nameMappingNamesFieldsAsSchema(mapping.extract<Poco::JSON::Array::Ptr>(), schema))
+        return NameMappingOfSchema::NamesFieldsAsSchema;
+    return NameMappingOfSchema::Other;
+}
+
+std::optional<Int64> tryGetInt64Value(const Poco::JSON::Object::Ptr & object, const char * key)
+{
+    if (!object || !object->has(key))
+        return {};
+    const auto & value = object->get(key);
+    /// Poco counts `bool` as an integer type.
+    if (!value.isInteger() || value.isBoolean())
+        return {};
+    if (value.isSigned())
+        return value.convert<Int64>();
+    const auto unsigned_value = value.convert<UInt64>();
+    if (unsigned_value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+        return {};
+    return static_cast<Int64>(unsigned_value);
+}
+
+/// Raises `max_field_id` to the largest field id of a struct, list or map type. Returns false if the type is not valid.
+bool collectMaxFieldId(const Poco::JSON::Object::Ptr & type, Int64 & max_field_id)
+{
+    checkStackSize();
+
+    const auto targets = tryGetNameMappingTargets(type);
+    if (!targets)
+        return false;
+    for (const auto & target : *targets)
+    {
+        max_field_id = std::max<Int64>(max_field_id, target.id);
+        if (target.type.type() == typeid(Poco::JSON::Object::Ptr)
+            && !collectMaxFieldId(target.type.extract<Poco::JSON::Object::Ptr>(), max_field_id))
+            return false;
+    }
+    return true;
+}
+
+/// The ids of the snapshots of the metadata, if it records that `schema` has not changed since their data files were written:
+/// - no field has been dropped: `last-column-id` is the largest field id of the schema;
+/// - every commit that the metadata records (the ones of `metadata-log` and the last one) after the first snapshot is
+///   a snapshot: such a commit has the time of its snapshot, and another one, like a change of the schema, does not;
+/// - every snapshot is among these commits, so the record of the commits is complete from the first snapshot on.
+std::optional<std::unordered_set<Int64>> tryGetSnapshotsWrittenWithSchema(
+    const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+{
+    Int64 max_field_id = 0;
+    if (!collectMaxFieldId(schema, max_field_id) || tryGetInt64Value(metadata_object, f_last_column_id) != max_field_id)
+        return {};
+
+    std::unordered_set<Int64> commit_times;
+    const auto last_updated_time = tryGetInt64Value(metadata_object, f_last_updated_ms);
+    if (!last_updated_time)
+        return {};
+    commit_times.insert(*last_updated_time);
+    if (const auto metadata_log = metadata_object->getArray(f_metadata_log))
+    {
+        for (UInt32 i = 0; i < metadata_log->size(); ++i)
+        {
+            const auto time = tryGetInt64Value(metadata_log->getObject(i), f_timestamp_ms);
+            if (!time)
+                return {};
+            commit_times.insert(*time);
+        }
+    }
+
+    std::unordered_set<Int64> snapshot_ids;
+    std::unordered_set<Int64> snapshot_times;
+    if (const auto snapshots = metadata_object->getArray(f_snapshots))
+    {
+        for (UInt32 i = 0; i < snapshots->size(); ++i)
+        {
+            const auto snapshot = snapshots->getObject(i);
+            const auto id = tryGetInt64Value(snapshot, f_metadata_snapshot_id);
+            const auto time = tryGetInt64Value(snapshot, f_timestamp_ms);
+            if (!id || !time)
+                return {};
+            snapshot_ids.insert(*id);
+            snapshot_times.insert(*time);
+        }
+    }
+    if (snapshot_times.empty())
+        return snapshot_ids;
+
+    const Int64 first_snapshot_time = *std::ranges::min_element(snapshot_times);
+    for (const auto time : snapshot_times)
+        if (!commit_times.contains(time))
+            return {};
+    for (const auto time : commit_times)
+        if (time > first_snapshot_time && !snapshot_times.contains(time))
+            return {};
+    return snapshot_ids;
+}
+
+/// See `IcebergSchemaProcessor::LegacySchemaScope`. `needs_name_mapping` is set if there is no scope because of the mapping.
+IcebergSchemaProcessor::LegacySchemaScopePtr makeLegacySchemaScope(
+    const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema, bool & needs_name_mapping)
+{
+    needs_name_mapping = false;
+    IcebergSchemaProcessor::LegacySchemaScope scope;
+    scope.schema_id = tryGetInt32Value(schema, f_schema_id).value_or(0);
+    switch (getNameMappingOfSchema(metadata_object, schema))
+    {
+        case NameMappingOfSchema::NamesFieldsAsSchema:
+        {
+            scope.of_any_snapshot = true;
+            break;
+        }
+        case NameMappingOfSchema::Other:
+        {
+            needs_name_mapping = true;
+            return nullptr;
+        }
+        case NameMappingOfSchema::Absent:
+        {
+            auto snapshot_ids = tryGetSnapshotsWrittenWithSchema(metadata_object, schema);
+            if (!snapshot_ids)
+                return nullptr;
+            scope.snapshot_ids = std::move(*snapshot_ids);
+            break;
+        }
+    }
+    return std::make_shared<const IcebergSchemaProcessor::LegacySchemaScope>(std::move(scope));
 }
 
 }
@@ -1777,16 +1906,16 @@ std::optional<Int32> IcebergSchemaProcessor::tryGetSchemaIdForSnapshot(Int64 sna
     return std::nullopt;
 }
 
-std::optional<Int32> IcebergSchemaProcessor::tryGetLegacyOnlySchemaId() const
+IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::getLegacySchemaScope() const
 {
     SharedLockGuard lock(mutex);
-    return legacy_only_schema_id;
+    return legacy_schema_scope;
 }
 
-bool IcebergSchemaProcessor::legacyOnlySchemaNeedsNameMapping() const
+bool IcebergSchemaProcessor::legacySchemaNeedsNameMapping() const
 {
     SharedLockGuard lock(mutex);
-    return legacy_only_schema_needs_name_mapping;
+    return legacy_schema_needs_name_mapping;
 }
 
 void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & metadata_object)
@@ -1801,18 +1930,18 @@ void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & me
         }
         std::lock_guard lock(mutex);
         has_metadata_with_schemas = true;
-        legacy_only_schema_id.reset();
-        legacy_only_schema_needs_name_mapping = false;
+        legacy_schema_scope = nullptr;
+        legacy_schema_needs_name_mapping = false;
     }
     else if (const auto legacy_schema = metadata_object->getObject(f_schema))
     {
-        const Int32 legacy_schema_id = tryGetInt32Value(legacy_schema, f_schema_id).value_or(0);
-        const bool names_are_of_schema = nameMappingIsAbsentOrNamesFieldsAsSchema(metadata_object, legacy_schema);
+        bool needs_name_mapping = false;
+        auto scope = makeLegacySchemaScope(metadata_object, legacy_schema, needs_name_mapping);
         std::lock_guard lock(mutex);
         if (!has_metadata_with_schemas)
         {
-            legacy_only_schema_id = names_are_of_schema ? std::optional(legacy_schema_id) : std::nullopt;
-            legacy_only_schema_needs_name_mapping = !names_are_of_schema;
+            legacy_schema_scope = std::move(scope);
+            legacy_schema_needs_name_mapping = needs_name_mapping;
         }
     }
     if (metadata_object->has(f_snapshots))

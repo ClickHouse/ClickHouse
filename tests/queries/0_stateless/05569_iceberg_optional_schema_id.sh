@@ -93,11 +93,28 @@ json.dump(metadata, open(path, 'w'))
     done
 done
 
-# The manifest has no `schema`, `schema-id` and `partition-spec` in its Avro header, as in the Hive + Iceberg 0.11 tables of Impala,
-# and the snapshot that added it is in the metadata without `schema-id`, or is not there at all, or its first entry is EXISTING
-# from a snapshot that is not in the metadata. The table has no other schema than the legacy `schema`, so its files, which have
-# field ids, are read with it.
-for mode in snapshot_present snapshot_missing existing_entry; do
+# The manifest has no `schema`, `schema-id` and `partition-spec` in its Avro header, as in the Hive + Iceberg 0.11 tables of Impala.
+# The legacy `schema` is the only schema in the metadata, but a writer that keeps only it replaces it when the schema changes,
+# and the columns of a data file can be matched by name. So the files are read with the legacy `schema` only if the metadata
+# tells that the names of its fields have not changed since the files were written, in one of two ways:
+# - the metadata records no change after its first snapshot other than snapshots (a commit of a snapshot has the time of
+#   the snapshot) and no dropped field: the schema is the one that the files of its snapshots were written with;
+# - `schema.name-mapping.default` names every field, including the nested ones, as the schema does: a rename adds the new name
+#   to the mapping or leaves it with the old one, so the names are the ones of the files of any snapshot.
+# Otherwise the manifest is refused instead of reading a renamed column as NULL or as another column.
+
+# Prints the result of the query, or the name of the error with the reason why the legacy `schema` is not used.
+local_query_or_refusal()
+{
+    local_query "$1" 2>&1 | sed -E \
+        -e 's/^Code: [0-9]+\..* (data files without field ids have to be read through the name mapping, which is not supported).*\(([A-Z_]+)\).*$/\2: \1/' \
+        -e 's/^Code: [0-9]+\..* (so the schema of (its data files|that data file) is unknown).*\(([A-Z_]+)\).*$/\3: \1/'
+}
+
+# The Parquet files of `iceberg_partitioned` have field ids. The snapshot that added the manifest is in the metadata without
+# `schema-id`, or is not there at all, or the first entry of the manifest is EXISTING from a snapshot that is not there.
+# The last two are read only with a name mapping, as the Impala table that has such a manifest has one.
+for mode in snapshot_present snapshot_missing existing_entry snapshot_missing_with_mapping existing_entry_with_mapping; do
     echo "--- legacy, manifest without schema, $mode"
     rm -rf "$TMP_DIR/no_schema"
     cp -r "$T" "$TMP_DIR/no_schema"
@@ -122,10 +139,11 @@ def write_long(value):
         value >>= 7
     return out + bytes([value])
 
+mode = sys.argv[2]
 for path in glob.glob(sys.argv[1] + '/metadata/*-m0.avro'):
     data = open(path, 'rb').read()
     data = data.replace(b'\x0cschema', b'\x0cschemX', 1).replace(b'\x1cpartition-spec', b'\x1cpartition-speX', 1)
-    if sys.argv[2] == 'existing_entry':
+    if mode.startswith('existing_entry'):
         # Skip the header map and the sync marker, then rewrite the status and snapshot_id of the first entry of the first block.
         pos = 4
         while True:
@@ -147,31 +165,32 @@ for path in glob.glob(sys.argv[1] + '/metadata/*-m0.avro'):
         block = compressor.compress(block) + compressor.flush()
         data = data[:size_pos] + write_long(len(block)) + block + data[block_pos + size:]
     open(path, 'wb').write(data)
-if sys.argv[2] == 'snapshot_missing':
-    path = sys.argv[1] + '/metadata/v2.metadata.json'
-    metadata = json.load(open(path))
+path = sys.argv[1] + '/metadata/v2.metadata.json'
+metadata = json.load(open(path))
+if mode.startswith('snapshot_missing'):
     metadata['current-snapshot-id'] = 1
     metadata['snapshots'][0]['snapshot-id'] = 1
     metadata['snapshot-log'][0]['snapshot-id'] = 1
-    json.dump(metadata, open(path, 'w'))
+if mode.endswith('with_mapping'):
+    metadata['properties']['schema.name-mapping.default'] = json.dumps(
+        [{'field-id': field['id'], 'names': [field['name']]} for field in metadata['schema']['fields']])
+json.dump(metadata, open(path, 'w'))
 " "$TMP_DIR/no_schema" "$mode"
-    local_query "SELECT count(), countIf(id > 10), countIf(action != 'click') FROM icebergLocal('$TMP_DIR/no_schema')"
-    local_query "SELECT action, count() FROM icebergLocal('$TMP_DIR/no_schema') WHERE event_time >= '2020-01-01 10:00:00' GROUP BY action ORDER BY action"
-    local_query "
-        CREATE TABLE t_no_schema ENGINE = IcebergLocal('$TMP_DIR/no_schema');
-        SELECT groupUniqArray(schema_id) FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't_no_schema';
-    "
+    local_query_or_refusal "SELECT count(), countIf(id > 10), countIf(action != 'click') FROM icebergLocal('$TMP_DIR/no_schema')"
+    if [[ "$mode" == snapshot_present || "$mode" == *_with_mapping ]]; then
+        local_query "SELECT action, count() FROM icebergLocal('$TMP_DIR/no_schema') WHERE event_time >= '2020-01-01 10:00:00' GROUP BY action ORDER BY action"
+        local_query "
+            CREATE TABLE t_no_schema ENGINE = IcebergLocal('$TMP_DIR/no_schema');
+            SELECT groupUniqArray(schema_id) FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't_no_schema';
+        "
+    fi
 done
 
-# The same manifest without `schema` over data files without field ids (`data_iceberg/legacy_v1_orc`), which are matched by name.
-# The legacy `schema` may have been changed since a file was written, and such a manifest does not tell the schema of its files.
-# `schema.name-mapping.default` tells whether the names of the schema are the names in the files: they are read with the legacy
-# `schema` while the mapping is absent (the Iceberg library then matches the ORC columns by the names of the schema as well) or
-# names every field, including the nested ones, as the schema does. With another name in the mapping, as after the rename of `id`,
-# whether or not the mapping has the new name, the files have to be read through the mapping, which is not supported
-# (https://github.com/ClickHouse/ClickHouse/issues/130019): the table is refused instead of returning NULL for the column.
-for mode in no_mapping mapping_of_schema renamed_no_mapping renamed_mapping_of_old_name renamed_mapping_of_both_names \
-    nested_mapping_of_schema nested_mapping_of_other_name; do
+# The ORC files of `data_iceberg/legacy_v1_orc` have no field ids, so they are matched by name. A rename of `id` is a commit
+# of its own: the next metadata version, later than the snapshot, with the previous version in `metadata-log`.
+# `dropped_field` has a `last-column-id` above the field ids of the schema, and `nested` adds a struct with a list and a map.
+for mode in no_mapping mapping_of_schema dropped_field_no_mapping renamed_no_mapping renamed_mapping_of_old_name \
+    renamed_mapping_of_both_names nested_mapping_of_schema nested_mapping_of_other_name; do
     echo "--- legacy, manifest without schema, files without field ids, $mode"
     rm -rf "$TMP_DIR/no_ids"
     cp -r "$CUR_DIR/data_iceberg/legacy_v1_orc" "$TMP_DIR/no_ids"
@@ -189,10 +208,15 @@ fields = metadata['schema']['fields']
 mapping = [{'field-id': field['id'], 'names': [field['name']]} for field in fields]
 if mode.startswith('renamed'):
     fields[0]['name'] = 'row_id'
+    metadata['metadata-log'] = [{'timestamp-ms': metadata['last-updated-ms'], 'metadata-file': metadata['location'] + '/metadata/v1.metadata.json'}]
+    metadata['last-updated-ms'] += 1000
+    path = sys.argv[1] + '/metadata/v2.metadata.json'
+    open(sys.argv[1] + '/metadata/version-hint.text', 'w').write('2')
     if mode == 'renamed_mapping_of_both_names':
         mapping[0]['names'].append('row_id')
+if mode.startswith('dropped_field'):
+    metadata['last-column-id'] = 5
 if mode.startswith('nested'):
-    # A struct with a list and a map, which the data files do not have.
     fields.append({'id': 5, 'name': 'extra', 'required': False, 'type': {'type': 'struct', 'fields': [
         {'id': 6, 'name': 'tags', 'required': False, 'type': {'type': 'list', 'element-id': 8, 'element': 'string', 'element-required': False}},
         {'id': 7, 'name': 'counters', 'required': False, 'type': {'type': 'map', 'key-id': 9, 'key': 'string', 'value-id': 10, 'value': 'long', 'value-required': False}}]}})
@@ -205,8 +229,7 @@ if 'no_mapping' not in mode:
     metadata['properties']['schema.name-mapping.default'] = json.dumps(mapping)
 json.dump(metadata, open(path, 'w'))
 " "$TMP_DIR/no_ids" "$mode"
-    local_query "SELECT * FROM icebergLocal('$TMP_DIR/no_ids') ORDER BY event_time, user LIMIT 3" 2>&1 \
-        | sed -E 's/^Code: [0-9]+\..* (data files without field ids have to be read through the name mapping, which is not supported).*\(([A-Z_]+)\).*$/\2: \1/'
+    local_query_or_refusal "SELECT * FROM icebergLocal('$TMP_DIR/no_ids') ORDER BY event_time, user LIMIT 3"
 done
 
 # Format version 2 snapshots whose `schema-id` is absent or null: the data files keep the schema of their manifest, and time travel
