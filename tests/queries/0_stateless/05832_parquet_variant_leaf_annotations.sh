@@ -9,7 +9,8 @@ WORK_DIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 mkdir -p "$WORK_DIR"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-$CLICKHOUSE_LOCAL -q "SELECT 5::Dynamic AS v FORMAT Parquet" > "$WORK_DIR/annotated.parquet"
+# A `NULL` is written as an unshredded `VARIANT`: only `metadata` and `value`, no `typed_value`.
+$CLICKHOUSE_LOCAL -q "SELECT NULL::Dynamic AS v FORMAT Parquet" > "$WORK_DIR/annotated.parquet"
 $CLICKHOUSE_LOCAL -q "
     SELECT (unhex('010000'), unhex('00'))::Tuple(metadata String, value String) AS v
     SETTINGS output_format_parquet_string_as_string = 0 FORMAT Parquet" > "$WORK_DIR/structural.parquet"
