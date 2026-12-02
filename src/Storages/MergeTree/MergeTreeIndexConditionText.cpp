@@ -16,6 +16,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/NestedUtils.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/MultiSearchImpl.h>
@@ -1175,6 +1176,44 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
     return buf.str();
 }
 
+/// A type-specific subcolumn (`path.:`Type``) reads `path` as `Type`, or the default of `Type` where the path is
+/// missing or has another type, unless `Type` can hold NULL. The index stores nothing for such a granule, so a
+/// predicate that the default satisfies cannot prune it. A subcolumn of the read, such as `.size0`, is not the
+/// value the index stores at all.
+struct TypedRead
+{
+    bool is_subcolumn_of_read = false;
+    DataTypePtr type;  /// null when it is not a typed read or `Type` can hold NULL
+};
+
+static TypedRead classifyTypedRead(const RPNBuilderTreeNode & node)
+{
+    const auto subcolumn = node.isFunction() ? node.toFunctionNode().getArgumentAt(0) : node;
+    const auto & name = subcolumn.getColumnName();
+    const auto type_start = name.find(":`");
+    if (type_start == String::npos)
+        return {};
+
+    TypedRead read;
+    const auto type_end = name.find('`', type_start + 2);
+    read.is_subcolumn_of_read = type_end == String::npos || type_end + 1 != name.size();
+    const auto * dag_node = subcolumn.getDAGNode();
+    if (!read.is_subcolumn_of_read && dag_node && !canContainNull(*dag_node->result_type))
+        read.type = dag_node->result_type;
+    return read;
+}
+
+static bool typedReadIsSafeToPrune(const TypedRead & read, const String & function_name, const String & needle_text)
+{
+    if (read.is_subcolumn_of_read)
+        return false;
+    if (!read.type)
+        return true;
+    if (function_name != "equals")
+        return false;
+    return needle_text != serializeFieldAsText(read.type->getDefault(), read.type);
+}
+
 static bool isCastOrToString(const RPNBuilderTreeNode & node)
 {
     if (!node.isFunction())
@@ -1192,6 +1231,21 @@ static const ActionsDAG::Node * stringConversionOfJSONPath(const RPNBuilderTreeN
     return dag_node && WhichDataType(*removeLowCardinalityAndNullable(dag_node->result_type)).isString() ? dag_node : nullptr;
 }
 
+/// Whether the type is `FixedString` or a `Variant` with a `FixedString` alternative.
+static bool hasFixedString(const DataTypePtr & type)
+{
+    const auto plain = removeLowCardinalityAndNullable(type);
+    const auto which = WhichDataType(*plain);
+    if (which.isFixedString())
+        return true;
+    if (!which.isVariant())
+        return false;
+    for (const auto & alternative : assert_cast<const DataTypeVariant &>(*plain).getVariants())
+        if (WhichDataType(*removeLowCardinalityAndNullable(alternative)).isFixedString())
+            return true;
+    return false;
+}
+
 /// A `JSONAllValues` index stores the value as rendered at the declared default format settings. `argument` is the
 /// predicate's argument as written, `node` is what the index matches after unwrapping a lossless conversion of it.
 static bool conversionOfJSONPathIsSafeToPrune(
@@ -1201,15 +1255,26 @@ static bool conversionOfJSONPathIsSafeToPrune(
     const JSONIndexArgumentTypes & json_argument_types,
     const ContextPtr & context)
 {
-    auto path_type = getTypedPathType(json_info, json_argument_types);
+    const auto path_type = getTypedPathType(json_info, json_argument_types);
 
-    /// A conversion of a `Nullable` typed path to a non-nullable type fails on a missing value, and pruning the
-    /// granule would turn that failure into a result.
-    if (path_type && isNullableOrLowCardinalityNullable(*path_type) && argument.isFunction())
+    /// A conversion of a `Nullable` subcolumn to a non-nullable type fails on a NULL, and pruning the granule would
+    /// turn that failure into a result. Every conversion down to the subcolumn counts, not the outer one alone.
+    const auto subcolumn = node.isFunction() ? node.toFunctionNode().getArgumentAt(0) : node;
+    const auto * subcolumn_dag = subcolumn.getDAGNode();
+    const bool nullable_subcolumn = (subcolumn_dag && isNullableOrLowCardinalityNullable(subcolumn_dag->result_type))
+        || (path_type && isNullableOrLowCardinalityNullable(*path_type));
+    if (nullable_subcolumn)
     {
-        const auto * dag_node = argument.getDAGNode();
-        if (!dag_node || !isNullableOrLowCardinalityNullable(dag_node->result_type))
-            return false;
+        for (auto current = argument; current.isFunction() && current.getDAGNode() != subcolumn_dag;)
+        {
+            const auto * dag_node = current.getDAGNode();
+            if (!dag_node || !isNullableOrLowCardinalityNullable(dag_node->result_type))
+                return false;
+            const auto function = current.toFunctionNode();
+            if (function.getArgumentsSize() == 0)
+                break;
+            current = function.getArgumentAt(0);
+        }
     }
 
     const auto * conversion = stringConversionOfJSONPath(argument);
@@ -1222,8 +1287,8 @@ static bool conversionOfJSONPathIsSafeToPrune(
         return true;
     if (hasNonDefaultFormatSettings(context->getSettingsRef()))
         return false;
-    /// The index keeps the trailing zero bytes of a typed `FixedString` path that the conversion drops.
-    return !path_type || !WhichDataType(*removeLowCardinalityAndNullable(*path_type)).isFixedString();
+    /// The index keeps the trailing zero bytes of a `FixedString` that the conversion drops.
+    return !path_type || !hasFixedString(*path_type);
 }
 
 static void validateRegexpPatterns(const Array & patterns, const Settings & settings)
@@ -1398,7 +1463,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         direct_read_mode = getHintOrNoneMode();
         candidate_for_exact_mode = false;
     }
-    else if (auto json_info = tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types))
+    else if (auto json_info = tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types, {}, true))
     {
         if (!conversionOfJSONPathIsSafeToPrune(argument_node, index_column_node, *json_info, json_argument_types, getContext()))
             return false;
@@ -1420,6 +1485,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             value_field = serializeFieldAsText(value_field, value_type);
             value_type = std::make_shared<DataTypeString>();
         }
+
+        if (!typedReadIsSafeToPrune(classifyTypedRead(index_column_node), function_name, serializeFieldAsText(value_field, value_type)))
+            return false;
     }
 
     if (!has_index_column && !has_map_keys_column && !has_map_values_column)
@@ -2669,6 +2737,7 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
     /// The index is built on the argument itself, not on `mapValues` of its map, the array of `arrayJoin` or a JSON path.
     bool has_index_for_argument = false;
     bool padded = false;
+    std::optional<RPNBuilderTreeNode> json_node;
 
     auto has_index = [&](const RPNBuilderTreeNode & argument)
     {
@@ -2686,8 +2755,13 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
             has_index_for_argument = true;
             return true;
         }
-        if (auto json_info = tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types))
-            return conversionOfJSONPathIsSafeToPrune(argument, node, *json_info, json_argument_types, getContext());
+        if (auto json_info = tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types, {}, true))
+        {
+            if (!conversionOfJSONPathIsSafeToPrune(argument, node, *json_info, json_argument_types, getContext()))
+                return false;
+            json_node = node;
+            return true;
+        }
         return false;
     };
 
@@ -2745,6 +2819,22 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
 
     if (!WhichDataType(set_column_values.getDataType()).isStringOrFixedString())
         return false;
+
+    /// A type-specific subcolumn reads the type default where the path is missing or has another type:
+    /// an element equal to the text of that default may match a granule the index has no token of.
+    if (json_node)
+    {
+        const auto read = classifyTypedRead(*json_node);
+        if (read.is_subcolumn_of_read)
+            return false;
+        if (read.type)
+        {
+            const auto default_text = serializeFieldAsText(read.type->getDefault(), read.type);
+            for (size_t i = 0; i < set_column_values.size(); ++i)
+                if (String(set_column_values.getDataAt(i)) == default_text)
+                    return false;
+        }
+    }
 
     size_t total_row_count = prepared_set->getTotalRowCount();
     const bool set_is_fixed_string = WhichDataType(set_column_values.getDataType()).isFixedString();

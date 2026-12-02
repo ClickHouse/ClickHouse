@@ -3,8 +3,8 @@
 -- into toString(): toString() renders the value's text representation, which is exactly what
 -- JSONAllValues stores (string values as-is, other types as text), same as an explicit CAST.
 -- The pruning is declined where the predicate does not compare the indexed text or may fail on a row:
--- non-default format settings, typed FixedString paths, casts to a type other than String, and casts of
--- a typed Nullable path to a non-nullable type.
+-- non-default format settings, typed FixedString paths, casts to a type other than String, casts of a
+-- Nullable subcolumn to a non-nullable type, and type-specific reads of a path (path.:`Type`).
 SET enable_json_type = 1;
 
 DROP TABLE IF EXISTS test_tostring_json_text_index;
@@ -201,8 +201,108 @@ SELECT 'index condition: Nullable path, CAST-wrapped (no pruning)';
 SELECT groupArray(line) FROM (
     SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_nullable WHERE CAST(data.s, 'String') = 'ab')
 ) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'index condition: Nullable path, toNullable(CAST-wrapped) (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_nullable WHERE toNullable(CAST(data.s, 'String')) = 'ab')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
 
 DROP TABLE test_tostring_json_text_index_nullable;
+
+SELECT 'Nullable JSON column: a path reads as Nullable while the column is NULL';
+DROP TABLE IF EXISTS test_tostring_json_text_index_nullable_json;
+CREATE TABLE test_tostring_json_text_index_nullable_json
+(
+    id UInt32,
+    data Nullable(JSON(s String)),
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_nullable_json (id, data) VALUES (1, NULL), (2, '{"s": "ab"}');
+
+SELECT 'results: Nullable JSON column, toString-wrapped (index used)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_nullable_json WHERE toString(data.s) = 'ab';
+SELECT groupArray(id) FROM test_tostring_json_text_index_nullable_json WHERE toString(data.s) = 'ab' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: Nullable JSON column, toString-wrapped (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_nullable_json WHERE toString(data.s) = 'ab')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'index condition: Nullable JSON column, CAST-wrapped (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_nullable_json WHERE CAST(data.s, 'String') = 'ab')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+DROP TABLE test_tostring_json_text_index_nullable_json;
+
+SELECT 'typed Variant path with a FixedString alternative: the index keeps the trailing zero bytes';
+DROP TABLE IF EXISTS test_tostring_json_text_index_variant;
+CREATE TABLE test_tostring_json_text_index_variant
+(
+    id UInt32,
+    data JSON(x Variant(FixedString(3), UInt64)),
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_variant (id, data) VALUES (1, '{"x": "a"}'), (2, '{"x": 5}');
+
+SELECT 'results: Variant path, FixedString value';
+SELECT groupArray(id) FROM test_tostring_json_text_index_variant WHERE toString(data.x) = 'a';
+SELECT groupArray(id) FROM test_tostring_json_text_index_variant WHERE toString(data.x) = 'a' SETTINGS use_skip_indexes = 0;
+
+SELECT 'index condition: Variant path with a FixedString alternative (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_variant WHERE toString(data.x) = 'a')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+DROP TABLE test_tostring_json_text_index_variant;
+
+SELECT 'type-specific read of a path: a missing or other-typed path reads the type default';
+DROP TABLE IF EXISTS test_tostring_json_text_index_typed_read;
+CREATE TABLE test_tostring_json_text_index_typed_read
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_typed_read (id, data) VALUES (1, '{}'), (2, '{"x": "str"}'), (3, '{"x": [1, 2]}');
+
+SELECT 'results: type-specific read, needle equal to the default text (no pruning)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_typed_read WHERE toString(data.x.:`Array(Int64)`) = '[]';
+SELECT groupArray(id) FROM test_tostring_json_text_index_typed_read WHERE toString(data.x.:`Array(Int64)`) = '[]' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_typed_read WHERE toString(data.x.:`Array(Int64)`) IN ('[]', 'zz');
+SELECT groupArray(id) FROM test_tostring_json_text_index_typed_read WHERE toString(data.x.:`Array(Int64)`) IN ('[]', 'zz') SETTINGS use_skip_indexes = 0;
+
+SELECT 'results: length of a type-specific read (no pruning)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_typed_read WHERE toString(data.x.:`Array(Nullable(Int64))`.size0) = '2';
+SELECT groupArray(id) FROM test_tostring_json_text_index_typed_read WHERE toString(data.x.:`Array(Nullable(Int64))`.size0) = '2' SETTINGS use_skip_indexes = 0;
+
+SELECT 'results: type-specific read, needle other than the default (index used)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_typed_read WHERE toString(data.x.:`Array(Nullable(Int64))`) = '[1,2]';
+SELECT groupArray(id) FROM test_tostring_json_text_index_typed_read WHERE toString(data.x.:`Array(Nullable(Int64))`) = '[1,2]' SETTINGS use_skip_indexes = 0;
+
+SELECT 'index condition: type-specific read, needle equal to the default (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_typed_read WHERE toString(data.x.:`Array(Int64)`) = '[]')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'index condition: length of a type-specific read (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_typed_read WHERE toString(data.x.:`Array(Nullable(Int64))`.size0) = '2')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'index condition: type-specific read, needle other than the default (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_typed_read WHERE toString(data.x.:`Array(Nullable(Int64))`) = '[1,2]')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+DROP TABLE test_tostring_json_text_index_typed_read;
 
 SELECT 'a format setting that changes the rendering: the index keeps the default rendering';
 DROP TABLE IF EXISTS test_tostring_json_text_index_float;

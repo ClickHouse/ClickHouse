@@ -58,6 +58,40 @@ index condition: Nullable path, toString-wrapped (index used)
 ['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 3/3','Name: vals','Condition: (mode: All; tokens: ["ab"])','Parts: 1/1','Granules: 1/3']
 index condition: Nullable path, CAST-wrapped (no pruning)
 ['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+index condition: Nullable path, toNullable(CAST-wrapped) (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+Nullable JSON column: a path reads as Nullable while the column is NULL
+results: Nullable JSON column, toString-wrapped (index used)
+[2]
+[2]
+index condition: Nullable JSON column, toString-wrapped (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["ab"])','Parts: 1/1','Granules: 1/2']
+index condition: Nullable JSON column, CAST-wrapped (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+typed Variant path with a FixedString alternative: the index keeps the trailing zero bytes
+results: Variant path, FixedString value
+[1]
+[1]
+index condition: Variant path with a FixedString alternative (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+type-specific read of a path: a missing or other-typed path reads the type default
+results: type-specific read, needle equal to the default text (no pruning)
+[1,2,3]
+[1,2,3]
+[1,2,3]
+[1,2,3]
+results: length of a type-specific read (no pruning)
+[3]
+[3]
+results: type-specific read, needle other than the default (index used)
+[3]
+[3]
+index condition: type-specific read, needle equal to the default (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+index condition: length of a type-specific read (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+index condition: type-specific read, needle other than the default (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 3/3','Name: vals','Condition: (mode: All; tokens: ["[1,2]"])','Parts: 1/1','Granules: 1/3']
 a format setting that changes the rendering: the index keeps the default rendering
 results: Array(Float64) path, output_format_float_precision = 1
 [1]
