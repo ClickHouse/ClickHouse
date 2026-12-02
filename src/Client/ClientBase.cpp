@@ -5425,15 +5425,15 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
                     return local_value;
                 return std::min(local_value, server_value);
             };
-            current[Setting::max_execution_time] = Poco::Timespan(stricter(
-                current[Setting::max_execution_time].totalMicroseconds(), server_values[Setting::max_execution_time].totalMicroseconds()));
-            current[Setting::max_execution_time_leaf] = Poco::Timespan(stricter(
+            current.set(Setting::max_execution_time, Poco::Timespan(stricter(
+                current[Setting::max_execution_time].totalMicroseconds(), server_values[Setting::max_execution_time].totalMicroseconds())));
+            current.set(Setting::max_execution_time_leaf, Poco::Timespan(stricter(
                 current[Setting::max_execution_time_leaf].totalMicroseconds(),
-                server_values[Setting::max_execution_time_leaf].totalMicroseconds()));
-            current[Setting::max_memory_usage] = stricter(
-                current[Setting::max_memory_usage].value, server_values[Setting::max_memory_usage].value);
-            current[Setting::max_memory_usage_for_user] = stricter(
-                current[Setting::max_memory_usage_for_user].value, server_values[Setting::max_memory_usage_for_user].value);
+                server_values[Setting::max_execution_time_leaf].totalMicroseconds())));
+            current.set(Setting::max_memory_usage, stricter(
+                current[Setting::max_memory_usage].value, server_values[Setting::max_memory_usage].value));
+            current.set(Setting::max_memory_usage_for_user, stricter(
+                current[Setting::max_memory_usage_for_user].value, server_values[Setting::max_memory_usage_for_user].value));
         }
 
         const auto tighten = [&](std::string_view name, UInt64 current_value, UInt64 limit)
