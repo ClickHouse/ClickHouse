@@ -48,6 +48,20 @@ def run_with_retry(check_result, func, retries=120):
     raise RuntimeError(f"{last} did not match expectations in {retries} retries")
 
 
+def assert_each_file_inserted_once(node, dst_table_name, expected_files):
+    # Every generated file has exactly one row, and the destination table
+    # materializes `_path`, so a lost file together with a duplicated one keeps
+    # `count()` intact but changes the number of distinct paths.
+    total, distinct = map(
+        int,
+        node.query(f"SELECT count(), uniqExact(_path) FROM {dst_table_name}").split(),
+    )
+    assert (total, distinct) == (expected_files, expected_files), (
+        f"expected {expected_files} files each inserted once, "
+        f"got {total} rows from {distinct} distinct paths"
+    )
+
+
 def test_file_is_retried_after_foreign_processing_node_disappears(started_cluster):
     """A file whose `processing` node belongs to another processor must stay retryable.
 
@@ -127,6 +141,7 @@ def test_file_is_retried_after_foreign_processing_node_disappears(started_cluste
 
         # It must now be picked up: the cached `Processing` state is only a hint.
         run_with_retry(lambda x: x == files_to_generate, get_count)
+        assert_each_file_inserted_once(node, dst_table_name, files_to_generate)
     finally:
         node.query(
             f"""
@@ -194,6 +209,7 @@ def test_file_is_retried_in_ordered_mode(started_cluster):
         # The file is retried when the cached observation expires: it was not
         # swallowed by the max processed path of the files committed around it.
         run_with_retry(lambda x: x == files_to_generate, get_count)
+        assert_each_file_inserted_once(node, dst_table_name, files_to_generate)
     finally:
         node.query(
             f"""
@@ -259,6 +275,7 @@ def test_later_files_do_not_advance_past_foreign_held_file_in_ordered_mode(start
         # The held file is retried when the cached observation expires,
         # and the files after it follow.
         run_with_retry(lambda x: x == files_to_generate, get_count)
+        assert_each_file_inserted_once(node, dst_table_name, files_to_generate)
     finally:
         node.query(
             f"""
@@ -466,6 +483,7 @@ def test_foreign_processing_node_cache_ttl_is_alterable(started_cluster):
             == "0"
         )
         run_with_retry(lambda x: x == files_to_generate, get_count)
+        assert_each_file_inserted_once(node, dst_table_name, files_to_generate)
     finally:
         node.query(
             f"""
@@ -927,6 +945,7 @@ def test_later_files_wait_for_unresolved_set_processing_with_multiple_threads(st
         # count would stay at two.
         zk.delete(f"{keeper_path}/processing/{conflict_node}")
         run_with_retry(lambda x: x == files_to_generate, get_count)
+        assert_each_file_inserted_once(node, dst_table_name, files_to_generate)
     finally:
         node.query(f"SYSTEM DISABLE FAILPOINT {SET_PROCESSING_PAUSE_FAILPOINT}")
         node.query(
@@ -1100,7 +1119,7 @@ def test_files_dropped_by_the_replay_cap_are_not_skipped_in_ordered_mode(started
         # Every file is ingested exactly once: the files dropped by the cap are listed again
         # by a later pass instead of being cut off by an advanced `processed` pointer.
         run_with_retry(lambda x: x == files_to_generate, get_count, retries=180)
-        assert get_count() == files_to_generate
+        assert_each_file_inserted_once(node, dst_table_name, files_to_generate)
     finally:
         node.query(
             f"""
@@ -1175,6 +1194,7 @@ def test_evicted_statuses_do_not_starve_the_listing(started_cluster):
             f"ALTER TABLE {table_name} MODIFY SETTING s3queue_processing_state_cache_ttl_seconds = 0"
         )
         run_with_retry(lambda x: x == files_to_generate, get_count, retries=60)
+        assert_each_file_inserted_once(node, dst_table_name, files_to_generate)
     finally:
         node.query(
             f"""
@@ -1257,7 +1277,7 @@ def test_foreign_processing_rechecks_are_capped(started_cluster):
             f"ALTER TABLE {table_name} MODIFY SETTING s3queue_processing_state_cache_ttl_seconds = 0"
         )
         run_with_retry(lambda x: x == files_to_generate, get_count, retries=120)
-        assert get_count() == files_to_generate
+        assert_each_file_inserted_once(node, dst_table_name, files_to_generate)
     finally:
         node.query(
             f"""
@@ -1354,7 +1374,7 @@ def test_ordering_barriers_are_capped_in_ordered_mode(started_cluster):
             f"ALTER TABLE {table_name} MODIFY SETTING s3queue_processing_state_cache_ttl_seconds = 0"
         )
         run_with_retry(lambda x: x == len(files), get_count, retries=180)
-        assert get_count() == len(files)
+        assert_each_file_inserted_once(node, dst_table_name, len(files))
     finally:
         node.query(
             f"""
@@ -1437,7 +1457,7 @@ def test_files_are_not_lost_after_bucket_acquisition_failure_in_ordered_mode(sta
             lambda: node.contains_in_log("Failpoint-triggered failure to acquire bucket"),
         )
         run_with_retry(lambda x: x == files_to_generate, get_count)
-        assert get_count() == files_to_generate
+        assert_each_file_inserted_once(node, dst_table_name, files_to_generate)
     finally:
         node.query(f"SYSTEM DISABLE FAILPOINT {BUCKET_ACQUISITION_FAILPOINT}")
         node.query(
@@ -1519,6 +1539,7 @@ def test_files_are_not_lost_after_ordering_barrier_hand_off_failure(started_clus
         zk.delete(f"{keeper_path}/processing/{conflict_node}")
 
         run_with_retry(lambda x: x == files_to_generate, get_count)
+        assert_each_file_inserted_once(node, dst_table_name, files_to_generate)
     finally:
         node.query(f"SYSTEM DISABLE FAILPOINT {ORDERING_BARRIER_HAND_OFF_FAILPOINT}")
         node.query(
@@ -1591,6 +1612,7 @@ def test_pending_rechecks_survive_a_failed_batch_extraction(started_cluster):
             zk.delete(f"{keeper_path}/processing/{conflict_node}")
 
         run_with_retry(lambda x: x == files_to_generate, get_count)
+        assert_each_file_inserted_once(node, dst_table_name, files_to_generate)
     finally:
         node.query(f"SYSTEM DISABLE FAILPOINT {RECHECK_BATCH_EXTRACTION_FAILPOINT}")
         node.query(
