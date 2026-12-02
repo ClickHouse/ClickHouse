@@ -5,6 +5,8 @@
 #include <Formats/ReadSchemaUtils.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 
+#include <span>
+
 namespace DB
 {
 
@@ -25,6 +27,8 @@ public:
 
     Data next() override;
 
+    std::optional<size_t> tryAppendRemainingSchemas(FileSchemas & schemas) override;
+
     void setNumRowsToLastFile(size_t num_rows) override;
 
     void setSchemaToLastFile(const ColumnsDescription & columns) override;
@@ -38,10 +42,11 @@ public:
     std::unique_ptr<ReadBuffer> recreateLastReadBuffer() override;
 
 private:
+    std::unique_ptr<ReadBuffer> openReadBuffer(ObjectInfo & object, bool skip_empty_files) const;
+
     [[nodiscard]] SchemaCache::Key getKeyForSchemaCache(const ObjectInfo & object_info, const String & format_name) const;
     [[nodiscard]] SchemaCache::Keys getKeysForSchemaCache() const;
-    std::optional<ColumnsDescription> tryGetColumnsFromCache(
-        const ObjectInfos::iterator & begin, const ObjectInfos::iterator & end);
+    std::optional<ColumnsDescription> tryGetColumnsFromCache(std::span<const ObjectInfoPtr> objects);
 
     ObjectStoragePtr object_storage;
     const StorageObjectStorageConfigurationPtr configuration;

@@ -1,16 +1,30 @@
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/setThreadName.h>
+#include <Common/threadPoolCallbackRunner.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
 #include <IO/ReadBufferFromFileBase.h>
+#include <IO/SharedThreadPools.h>
+#include <IO/WithFileSize.h>
 #include <Interpreters/Context.h>
+#include <Processors/Formats/ISchemaReader.h>
 #include <Storages/ObjectStorage/ReadBufferIterator.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <base/scope_guard.h>
+
+#include <algorithm>
+#include <exception>
+#include <future>
 
 namespace DB
 {
+static const String PARQUET_FORMAT = "Parquet";
+
 namespace Setting
 {
+    extern const SettingsMaxThreads max_download_threads;
     extern const SettingsSchemaInferenceMode schema_inference_mode;
     extern const SettingsSnappyMode snappy_mode;
     extern const SettingsInt64 zstd_window_log_max;
@@ -20,6 +34,12 @@ namespace ErrorCodes
 {
     extern const int CANNOT_EXTRACT_TABLE_STRUCTURE;
     extern const int CANNOT_DETECT_FORMAT;
+}
+
+static bool isKnownEmptyObject(const ObjectInfo & object)
+{
+    const auto & metadata = object.relative_path_with_metadata.metadata;
+    return metadata && metadata->is_size_known && metadata->size_bytes == 0;
 }
 
 ReadBufferIterator::ReadBufferIterator(
@@ -62,9 +82,7 @@ SchemaCache::Keys ReadBufferIterator::getKeysForSchemaCache() const
     return DB::getKeysForSchemaCache(sources, *format, format_settings, getContext());
 }
 
-std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
-    const ObjectInfos::iterator & begin,
-    const ObjectInfos::iterator & end)
+std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(std::span<const ObjectInfoPtr> objects)
 {
     /// The cache key does not include the compression method, and a cache hit never opens the object.
     /// Under an explicit `compression_method` the same object can decode differently (or fail), so schemas
@@ -72,9 +90,8 @@ std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
     if (!query_settings.schema_inference_use_cache || !isCompressionMethodHintAuto(configuration->compression_method))
         return std::nullopt;
 
-    for (auto it = begin; it < end; ++it)
+    for (const auto & object_info : objects)
     {
-        const auto & object_info = (*it);
         /// A cached schema is served without reading the object, so a hit is authorized first (once per object, as the
         /// callback runs only on a hit), see `authorizeObjectRead`.
         bool needs_read_authorization = true;
@@ -167,21 +184,163 @@ String ReadBufferIterator::getLastFilePath() const
 
 std::unique_ptr<ReadBuffer> ReadBufferIterator::recreateLastReadBuffer()
 {
-    auto context = getContext();
+    return openReadBuffer(*current_object_info, /*skip_empty_files=*/ false);
+}
 
-    const auto & path = current_object_info->isArchive() ? current_object_info->getPathToArchive() : current_object_info->getPath();
+std::unique_ptr<ReadBuffer> ReadBufferIterator::openReadBuffer(ObjectInfo & object, bool skip_empty_files) const
+{
+    const auto local_context = getContext();
+    const auto compression_method = chooseCompressionMethod(object.getFileName(), configuration->compression_method);
     std::unique_ptr<ReadBuffer> impl;
     using ObjectInfoInArchive = StorageObjectStorageSource::ArchiveIterator::ObjectInfoInArchive;
-    if (const auto * object_info_in_archive = dynamic_cast<const ObjectInfoInArchive *>(current_object_info.get()))
+    if (const auto * object_info_in_archive = dynamic_cast<const ObjectInfoInArchive *>(&object))
         impl = object_info_in_archive->readFile();
     else
-        impl = createReadBuffer(current_object_info->relative_path_with_metadata, object_storage, context, getLogger("ReadBufferIterator"));
+        impl = createReadBuffer(object.relative_path_with_metadata, object_storage, local_context, getLogger("ReadBufferIterator"));
 
-    const auto compression_method = chooseCompressionMethod(current_object_info->getFileName(), configuration->compression_method);
-    const auto & settings_ref = context->getSettingsRef();
+    if (skip_empty_files && impl->eof())
+        return {};
+
+    const auto & settings_ref = local_context->getSettingsRef();
     const auto zstd_window = static_cast<int>(settings_ref[Setting::zstd_window_log_max]);
 
     return wrapReadBufferWithCompressionMethod(std::move(impl), compression_method, zstd_window, settings_ref[Setting::snappy_mode]);
+}
+
+namespace
+{
+struct ParquetFileSchema
+{
+    NamesAndTypesList columns;
+    std::optional<size_t> num_rows;
+};
+
+ParquetFileSchema readParquetSchema(
+    ReadBuffer & buffer, const ContextPtr & context, const std::optional<FormatSettings> & settings)
+{
+    const auto size = tryGetFileSizeFromReadBuffer(buffer);
+    if (size ? *size == 0 : buffer.eof())
+        throw Exception(
+            ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+            "The table structure cannot be extracted from a {} format file: the file is empty. You can specify the structure manually",
+            PARQUET_FORMAT);
+
+    try
+    {
+        auto reader = FormatFactory::instance().getSchemaReader(PARQUET_FORMAT, buffer, context, settings);
+        return {reader->readSchema(), reader->readNumberOrRows()};
+    }
+    catch (...)
+    {
+        throw Exception(
+            ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+            "The table structure cannot be extracted from a {} format file. "
+            "Error:\n{}.\nYou can specify the structure manually",
+            PARQUET_FORMAT,
+            getCurrentExceptionMessage(false));
+    }
+}
+}
+
+std::optional<size_t> ReadBufferIterator::tryAppendRemainingSchemas(FileSchemas & schemas)
+{
+    const auto local_context = getContext();
+    const size_t max_threads = local_context->getSettingsRef()[Setting::max_download_threads];
+    if (format != PARQUET_FORMAT || max_threads <= 1 || configuration->getType() != ObjectStorageType::S3
+        || configuration->isArchive() || configuration->isDataLakeConfiguration())
+        return std::nullopt;
+
+    auto & pool = getIOThreadPool().get();
+    const auto batch_size = std::min(max_threads, pool.getMaxThreads());
+    if (batch_size <= 1)
+        return std::nullopt;
+
+    auto settings = format_settings;
+    if (!settings)
+        settings = getFormatSettings(local_context);
+    settings->log_full_buffer_fallback_during_schema_inference = true;
+
+    using PendingSchema = std::future<std::optional<ParquetFileSchema>>;
+    struct Item
+    {
+        ObjectInfoPtr object;
+        std::optional<ColumnsDescription> cached_schema;
+        PendingSchema pending_schema;
+    };
+
+    size_t files_read = 0;
+    auto schedule = threadPoolCallbackRunnerUnsafe<std::optional<ParquetFileSchema>>(pool, ThreadName::PARALLEL_READ);
+    VectorWithMemoryTracking<Item> batch;
+    do
+    {
+        batch.clear();
+        /// On error, wait for workers before their settings go out of scope.
+        SCOPE_EXIT({
+            for (auto & item : batch)
+                if (item.pending_schema.valid())
+                    item.pending_schema.wait();
+        });
+
+        std::exception_ptr next_file_error;
+        try
+        {
+            while (batch.size() < batch_size)
+            {
+                current_object_info = file_iterator->next(0);
+                if (!current_object_info)
+                    break;
+                if (query_settings.skip_empty_files && isKnownEmptyObject(*current_object_info))
+                    continue;
+
+                /// Allocate the slot before scheduling so the guard can always wait for a submitted task.
+                auto & item = batch.emplace_back(current_object_info, tryGetColumnsFromCache({&current_object_info, 1}), PendingSchema{});
+                if (!item.cached_schema)
+                    item.pending_schema = schedule(
+                        [this, object = current_object_info->clone(), local_context, &settings]() -> std::optional<ParquetFileSchema>
+                        {
+                            if (auto buffer = openReadBuffer(*object, query_settings.skip_empty_files))
+                                return readParquetSchema(*buffer, local_context, settings);
+                            return std::nullopt;
+                        },
+                        Priority{});
+            }
+        }
+        catch (...)
+        {
+            /// Report errors from already scheduled files before a later listing or scheduling error.
+            next_file_error = std::current_exception();
+        }
+
+        auto last_listed_object = std::move(current_object_info);
+        for (auto & item : batch)
+        {
+            current_object_info = std::move(item.object);
+            if (item.cached_schema)
+            {
+                schemas.emplace_back(item.cached_schema->getAll(), current_object_info->getPath());
+                continue;
+            }
+
+            if (!item.pending_schema.valid())
+                continue;
+
+            if (auto schema = item.pending_schema.get())
+            {
+                if (schema->num_rows)
+                    setNumRowsToLastFile(*schema->num_rows);
+                if (!schema->columns.empty())
+                    setSchemaToLastFile(ColumnsDescription(schema->columns));
+                schemas.emplace_back(std::move(schema->columns), current_object_info->getPath());
+                ++files_read;
+            }
+        }
+
+        current_object_info = std::move(last_listed_object);
+        if (next_file_error)
+            std::rethrow_exception(next_file_error);
+    } while (current_object_info);
+
+    return files_read;
 }
 
 ReadBufferIterator::Data ReadBufferIterator::next()
@@ -207,7 +366,7 @@ ReadBufferIterator::Data ReadBufferIterator::next()
         /// For default mode check cached columns for currently read keys on first iteration.
         if (first && getContext()->getSettingsRef()[Setting::schema_inference_mode] == SchemaInferenceMode::DEFAULT)
         {
-            if (auto cached_columns = tryGetColumnsFromCache(read_keys.begin(), read_keys.end()))
+            if (auto cached_columns = tryGetColumnsFromCache(read_keys))
             {
                 return {nullptr, cached_columns, format};
             }
@@ -243,8 +402,6 @@ ReadBufferIterator::Data ReadBufferIterator::next()
             return {nullptr, std::nullopt, format};
         }
 
-        const auto filename = current_object_info->getFileName();
-
         /// file iterator could get new keys after new iteration
         if (read_keys.size() > prev_read_keys_size)
         {
@@ -266,7 +423,7 @@ ReadBufferIterator::Data ReadBufferIterator::next()
             /// Check new files in schema cache if schema inference mode is default.
             if (getContext()->getSettingsRef()[Setting::schema_inference_mode] == SchemaInferenceMode::DEFAULT)
             {
-                auto columns_from_cache = tryGetColumnsFromCache(read_keys.begin() + prev_read_keys_size, read_keys.end());
+                auto columns_from_cache = tryGetColumnsFromCache(std::span{read_keys}.subspan(prev_read_keys_size));
                 if (columns_from_cache)
                     return {nullptr, columns_from_cache, format};
             }
@@ -274,48 +431,22 @@ ReadBufferIterator::Data ReadBufferIterator::next()
             prev_read_keys_size = read_keys.size();
         }
 
-        if (query_settings.skip_empty_files && current_object_info->getObjectMetadata()
-            && current_object_info->getObjectMetadata()->size_bytes == 0
-            && current_object_info->getObjectMetadata()->is_size_known)
+        if (query_settings.skip_empty_files && isKnownEmptyObject(*current_object_info))
             continue;
 
         /// In union mode, check cached columns only for current key.
         if (getContext()->getSettingsRef()[Setting::schema_inference_mode] == SchemaInferenceMode::UNION)
         {
-            ObjectInfos objects{current_object_info};
-            if (auto columns_from_cache = tryGetColumnsFromCache(objects.begin(), objects.end()))
+            if (auto columns_from_cache = tryGetColumnsFromCache({&current_object_info, 1}))
             {
                 first = false;
                 return {nullptr, columns_from_cache, format};
             }
         }
 
-        std::unique_ptr<ReadBuffer> read_buf;
-        CompressionMethod compression_method = {};
-        using ObjectInfoInArchive = StorageObjectStorageSource::ArchiveIterator::ObjectInfoInArchive;
-        if (const auto * object_info_in_archive = dynamic_cast<const ObjectInfoInArchive *>(current_object_info.get()))
-        {
-            compression_method = chooseCompressionMethod(filename, configuration->compression_method);
-            read_buf = object_info_in_archive->readFile();
-        }
-        else
-        {
-            compression_method = chooseCompressionMethod(filename, configuration->compression_method);
-            read_buf = createReadBuffer(
-                current_object_info->relative_path_with_metadata, object_storage, getContext(), getLogger("ReadBufferIterator"));
-        }
-
-        if (!query_settings.skip_empty_files || !read_buf->eof())
+        if (auto read_buf = openReadBuffer(*current_object_info, query_settings.skip_empty_files))
         {
             first = false;
-
-            const auto & settings_ref = getContext()->getSettingsRef();
-            read_buf = wrapReadBufferWithCompressionMethod(
-                std::move(read_buf),
-                compression_method,
-                static_cast<int>(settings_ref[Setting::zstd_window_log_max]),
-                settings_ref[Setting::snappy_mode]);
-
             return {std::move(read_buf), std::nullopt, format};
         }
     }

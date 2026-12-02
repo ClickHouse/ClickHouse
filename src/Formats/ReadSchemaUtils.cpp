@@ -123,7 +123,7 @@ try
     FormatFactory & format_factory = FormatFactory::instance();
 
     NamesAndTypesList names_and_types;
-    SchemaInferenceMode mode = context->getSettingsRef()[Setting::schema_inference_mode];
+    const SchemaInferenceMode mode = context->getSettingsRef()[Setting::schema_inference_mode];
     if (format_name && mode == SchemaInferenceMode::UNION && !format_factory.checkIfFormatSupportsSubsetOfColumns(*format_name, context, format_settings))
     {
         String additional_message;
@@ -152,7 +152,7 @@ try
     if (!format_name || format_factory.checkIfFormatHasSchemaReader(*format_name))
     {
         IReadBufferIterator::Data iterator_data;
-        std::vector<std::pair<NamesAndTypesList, String>> schemas_for_union_mode;
+        IReadBufferIterator::FileSchemas schemas_for_union_mode;
         std::string exception_messages;
         size_t max_rows_to_read = format_settings ? format_settings->max_rows_to_read_for_schema_inference
                                                   : context->getSettingsRef()[Setting::input_format_max_rows_to_read_for_schema_inference];
@@ -161,6 +161,15 @@ try
         size_t iterations = 0;
         while (true)
         {
+            if (mode == SchemaInferenceMode::UNION && schemas_for_union_mode.size() == 1)
+            {
+                if (auto files_read = read_buffer_iterator.tryAppendRemainingSchemas(schemas_for_union_mode))
+                {
+                    iterations += *files_read;
+                    break;
+                }
+            }
+
             /// When we finish working with current buffer we should put it back to iterator.
             SCOPE_EXIT(if (iterator_data.buf) read_buffer_iterator.setPreviousReadBuffer(std::move(iterator_data.buf)));
             bool is_eof = false;
@@ -200,15 +209,9 @@ try
                 if (!iterator_data.buf)
                     break;
 
-                /// We just want to check for eof, but eof() can be pretty expensive.
-                /// So we use getFileSize() when available, which has better worst case.
-                /// (For remote files, typically eof() would read 1 MB from S3, which may be much
-                ///  more than what the schema reader and even data reader will read).
+                /// Prefer the known size. Calling `eof` on a remote file can read a data block.
                 auto size = tryGetFileSizeFromReadBuffer(*iterator_data.buf);
-                if (size.has_value())
-                    is_eof = *size == 0;
-                else
-                    is_eof = iterator_data.buf->eof();
+                is_eof = size ? *size == 0 : iterator_data.buf->eof();
             }
             catch (Exception & e)
             {

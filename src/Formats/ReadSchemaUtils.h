@@ -1,9 +1,12 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/ReadBuffer.h>
 #include <Formats/FormatSettings.h>
 #include <Storages/Cache/SchemaCache.h>
 #include <Storages/ColumnsDescription.h>
+
+#include <utility>
 
 namespace DB
 {
@@ -38,6 +41,12 @@ struct IReadBufferIterator
     };
 
     virtual Data next() = 0;
+
+    using FileSchemas = VectorWithMemoryTracking<std::pair<NamesAndTypesList, String>>;
+
+    /// After the first schema in `UNION` mode, append the remaining schemas in file order.
+    /// Return the count of files read, excluding cache hits, or nullopt if unsupported.
+    virtual std::optional<size_t> tryAppendRemainingSchemas(FileSchemas &) { return std::nullopt; }
 
     /// Set read buffer returned in previous iteration.
     virtual void setPreviousReadBuffer(std::unique_ptr<ReadBuffer> /* buffer */) {}

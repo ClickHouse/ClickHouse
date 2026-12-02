@@ -1,0 +1,15 @@
+id	Nullable(UInt64)
+x	Nullable(String)
+y	Nullable(String)
+id	Nullable(UInt64)
+x	Nullable(String)
+y	Nullable(String)
+1	first	\N
+2	\N	second
+3	third	\N
+id	Nullable(UInt64)
+x	Nullable(String)
+y	Nullable(String)
+a.parquet	id Nullable(UInt64), x Nullable(String)	1
+b.parquet	id Nullable(UInt64), y Nullable(String)	1
+c.parquet	id Nullable(UInt64), x Nullable(String)	1
