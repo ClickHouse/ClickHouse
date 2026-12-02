@@ -1228,9 +1228,9 @@ void considerEnablingParallelReplicas(
     /// result of a scalar subquery, and reading a large value to hash it would cost more than the rest of planning. The
     /// keys above stay what the statistics and the boundary are stored under: the boundary remembered from them can
     /// only decline.
-    const auto nopr_matching_hashes = calculateHashTableCacheKeys(root, /*large_constants_by_identity=*/true);
+    const auto nopr_matching_hashes = calculateHashTableCacheKeys(root, /*for_autopr_plan_matching=*/true);
     const auto pr_node_hashes
-        = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode(), /*large_constants_by_identity=*/true);
+        = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode(), /*for_autopr_plan_matching=*/true);
     single_replica_plan_boundary
         = findCorrespondingNodeInSingleNodePlan(pr_node_hashes.at(replicas_plan_boundary), root, nopr_matching_hashes).first;
     if (!single_replica_plan_boundary)

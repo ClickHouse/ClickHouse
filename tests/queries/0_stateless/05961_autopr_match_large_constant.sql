@@ -31,7 +31,9 @@ SETTINGS log_comment = 'large_scalar_1';
 SELECT count() FROM t_autopr_large_constant WHERE s > (SELECT concat('0', repeat('7', 2000)))
 SETTINGS log_comment = 'large_scalar_2';
 
--- A lambda is identified by its body: the two lambdas below differ only in it, so the plans do not match.
+-- A lambda is identified by its body as well. `getSetting` is folded into the body, so the body is
+-- `toInt64(length(x))` in the single-node plan and `-toInt64(length(x))` in the plan with parallel replicas, which is
+-- built with another `automatic_parallel_replicas_mode`: the plans must not match.
 SELECT sum(arraySum(arrayMap(x -> if(getSetting('automatic_parallel_replicas_mode'), toInt64(length(x)), -toInt64(length(x))), [s])))
 FROM t_autopr_large_constant
 SETTINGS log_comment = 'large_lambda_1';

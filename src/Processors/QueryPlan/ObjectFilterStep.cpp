@@ -41,7 +41,7 @@ void ObjectFilterStep::serialize(Serialization & ctx) const
 {
     /// Position, not name, for a cache key - see `FilterStep::serialize`.
     if (ctx.for_cache_key)
-        writeIntBinary(actions_dag.getOutputIdentity(filter_column_name, ctx.input_header, ctx.registry.large_constants_by_identity), ctx.out);
+        writeIntBinary(actions_dag.getOutputIdentity(filter_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching), ctx.out);
     else
         writeStringBinary(filter_column_name, ctx.out);
 
