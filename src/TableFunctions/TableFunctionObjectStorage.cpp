@@ -369,6 +369,7 @@ public:
         else
             configuration = std::make_shared<StorageS3Configuration>();
 
+        configuration->is_replayed_definition = arguments_from_stored_definition;
         StorageObjectStorageConfiguration::initialize(*configuration, args, context, /* with_structure */ true);
     }
 
