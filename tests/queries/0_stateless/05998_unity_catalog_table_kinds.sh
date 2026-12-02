@@ -4,7 +4,8 @@
 
 # What a Unity catalog database does with tables that it cannot read as Delta tables, with listing answers
 # that carry an empty page token or no `tables` field, and with existence checks that the catalog refuses.
-# Both implementations are checked: `use_unity_catalog_v2` 0 and 1. A mock Unity server stands in for the
+# Both implementations are checked: `use_unity_catalog_v2` 0 and 1. The old one sends the token of
+# `catalog_credential`, the new one sends the header of `auth_header`. A mock Unity server stands in for the
 # catalog, and no query reads table data.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -24,6 +25,7 @@ mkfifo "$PORT_FIFO"
 # - `nokind`: a table with neither `data_source_format` nor `securable_kind`.
 # Schema `empty` answers its listing without a `tables` field. A table of schema `denied` answers 403.
 # A table of schema `locked` answers 404, and the schema itself answers 403.
+# A request without the token of the catalog answers 401.
 python3 -u -c "
 import json, sys
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -53,7 +55,9 @@ class Handler(BaseHTTPRequestHandler):
         params = parse_qs(url.query)
         path = url.path[len(PREFIX):] if url.path.startswith(PREFIX) else url.path
         body, code = {}, 404
-        if path == '/schemas':
+        if self.headers.get('Authorization') != 'Bearer unity_token':
+            body, code = {'error_code': 'UNAUTHENTICATED'}, 401
+        elif path == '/schemas':
             # An empty page token ends the listing, as an absent one does.
             body, code = {'schemas': schemas, 'next_page_token': ''}, 200
         elif path == '/tables':
@@ -99,12 +103,14 @@ trap cleanup EXIT
 # Reading the FIFO is the handshake with the mock: it writes the port only after its socket is bound.
 read -r -t 60 PORT < "$PORT_FIFO"
 
+AUTH=("catalog_credential = 'unity_token'" "auth_header = 'Authorization: Bearer unity_token'")
+
 for v2 in 0 1; do
     echo "use_unity_catalog_v2 = ${v2}"
     db="${DB}_${v2}"
     ${CLICKHOUSE_CLIENT} --allow_database_unity_catalog=1 --query "
         CREATE DATABASE ${db} ENGINE = DataLakeCatalog('http://127.0.0.1:${PORT}/api/2.1/unity-catalog')
-        SETTINGS catalog_type = 'unity', warehouse = 'wh', use_unity_catalog_v2 = ${v2}, vended_credentials = 0"
+        SETTINGS catalog_type = 'unity', warehouse = 'wh', use_unity_catalog_v2 = ${v2}, vended_credentials = 0, ${AUTH[$v2]}"
 
     echo "-- listed tables"
     ${CLICKHOUSE_CLIENT} --query "SHOW TABLES FROM ${db}" | sort
