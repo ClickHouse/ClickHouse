@@ -55,10 +55,11 @@ def test_tmp_data_no_leftovers(start_cluster):
         "SELECT ignore(*) FROM numbers(10 * 1024 * 1024) ORDER BY sipHash64(number)",
         settings=settings,
     )
-    # These never finish, so they still hold their temporary files at the kill
+    # These never finish, so they still hold their temporary files at the kill. A `DISTINCT` over a source
+    # that never ends stays in memory, so its input has an end, far beyond the point where the test kills it.
     unbounded = {
         "ExternalAggregationCompressedBytes": "SELECT * FROM system.numbers GROUP BY ALL",
-        "ExternalDistinctCompressedBytes": "SELECT DISTINCT * FROM system.numbers",
+        "ExternalDistinctCompressedBytes": "SELECT DISTINCT * FROM numbers(1000000000000000) SETTINGS max_rows_to_read = 0",
         "ExternalSetCompressedBytes": "SELECT count() FROM numbers(10) WHERE number IN (SELECT number FROM system.numbers)",
     }
     query_ids = {event: str(uuid.uuid4()) for event in unbounded}
