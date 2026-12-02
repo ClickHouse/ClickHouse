@@ -63,6 +63,10 @@ bool canAggregateOnDevice(
     const DataTypes & result_types,
     const std::vector<GPUAggregationKind> & aggregations);
 
+/// Whether `CudfGroupBy` aggregates as ClickHouse does, with keys or without: an aggregate of a column of `argument_type`, or
+/// of none for a `count`, into `result_type`.
+bool canGroupOnDevice(const IDataType * argument_type, const IDataType & result_type, GPUAggregationKind aggregation);
+
 std::string_view rawValuesOf(const IColumn & column, size_t num_rows, size_t element_size);
 
 HostColumnView resizeForElementType(IColumn & column, size_t num_rows, GPUElementType element_type);
