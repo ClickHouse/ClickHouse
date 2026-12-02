@@ -71,7 +71,8 @@ constexpr size_t KEEPER_BATCH_SIZE = 100;
 /// Adding new parts
 /// ---------------------------------------------------------------------------------------------------------------------
 
-std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(std::vector<NewPart> & parts, Int64 metadata_version_to_check, ContextPtr query_context)
+std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
+    std::vector<NewPart> & parts, Int64 metadata_version_to_check, ContextPtr query_context, const NameSet & blocks_of_removed_parts)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::commitNewParts");
     if (parts.empty())
@@ -156,6 +157,8 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(std::vecto
     });
 
     /// For every request: the index of the part and the index of the block identifier, or -1 if the request is not about a block identifier.
+    /// `REMOVAL_OF_BLOCK` instead of the index of the block identifier is for the removal of the node of a block that refers to a removed part.
+    static constexpr ssize_t REMOVAL_OF_BLOCK = -2;
     std::vector<std::pair<ssize_t, ssize_t>> request_origins;
 
     auto set_new_names = [&](Int64 first_block_number)
@@ -208,8 +211,26 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(std::vecto
 
                 for (size_t j = 0; j < parts[i].block_ids.size(); ++j)
                 {
-                    ops.emplace_back(zkutil::makeCreateRequest(
-                        fs::path(zookeeper_path) / "blocks" / parts[i].block_ids[j], new_names[i], zkutil::CreateMode::Persistent));
+                    const String block_path = fs::path(zookeeper_path) / "blocks" / parts[i].block_ids[j];
+
+                    /// The node of a block that refers to a removed part is replaced. It is checked here once more: if this transaction
+                    /// succeeds, no block numbers were allocated since the block number was read, so no INSERT has created the block
+                    /// again in the meantime (the node of a block is created by the transaction that allocates a block number).
+                    if (blocks_of_removed_parts.contains(parts[i].block_ids[j]))
+                    {
+                        String existing_part_name;
+                        if (zookeeper->tryGet(block_path, existing_part_name))
+                        {
+                            auto existing_info = MergeTreePartInfo::tryParsePartName(existing_part_name, format_version);
+                            if (existing_info && isPartRemovedFromCommonSet(zookeeper, *existing_info))
+                            {
+                                ops.emplace_back(zkutil::makeRemoveRequest(block_path, -1));
+                                request_origins.emplace_back(i, REMOVAL_OF_BLOCK);
+                            }
+                        }
+                    }
+
+                    ops.emplace_back(zkutil::makeCreateRequest(block_path, new_names[i], zkutil::CreateMode::Persistent));
                     request_origins.emplace_back(i, j);
                 }
             }
@@ -258,8 +279,19 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(std::vecto
                 return commitNewParts(parts, metadata_version_to_check, query_context);
 
             /// The new parts are skipped as duplicates only if the data of the earlier inserts is not lost.
-            if (!ensureDuplicatesAreNotLost(zookeeper, parts, headers, conflicts, query_context))
-                return commitNewParts(parts, metadata_version_to_check, query_context);
+            NameSet new_blocks_of_removed_parts;
+            const bool are_duplicates = ensureDuplicatesAreNotLost(zookeeper, parts, headers, conflicts, new_blocks_of_removed_parts, query_context);
+
+            /// The blocks that refer to the removed parts are not duplicates: their data is inserted again.
+            if (!new_blocks_of_removed_parts.empty())
+                for (auto & block_ids : conflicts)
+                    std::erase_if(block_ids, [&](const String & block_id) { return new_blocks_of_removed_parts.contains(block_id); });
+
+            /// If there are other duplicates, they are returned: the caller commits the rest of the data again,
+            /// and the blocks that refer to the removed parts are found again and replaced by that transaction.
+            const bool has_duplicates = std::ranges::any_of(conflicts, [](const Strings & ids) { return !ids.empty(); });
+            if (!are_duplicates || !has_duplicates)
+                return commitNewParts(parts, metadata_version_to_check, query_context, new_blocks_of_removed_parts);
 
             if (quorum > 1)
             {
@@ -287,6 +319,10 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(std::vecto
 
             return conflicts;
         }
+
+        /// The node of a block that refers to a removed part was removed in the meantime, try again.
+        if (code == Coordination::Error::ZNONODE && block_index == REMOVAL_OF_BLOCK)
+            return commitNewParts(parts, metadata_version_to_check, query_context);
 
         if (code == Coordination::Error::ZBADVERSION && part_index < 0)
             throw Exception(ErrorCodes::METADATA_MISMATCH,
@@ -356,6 +392,7 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
     std::vector<NewPart> & parts,
     const std::vector<String> & headers,
     const std::vector<Strings> & conflicts,
+    NameSet & blocks_of_removed_parts,
     ContextPtr query_context)
 {
     /// A replica registers itself for an inserted part by the transaction that creates the part in the common set,
@@ -387,8 +424,8 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
             for (const auto & block_id : conflicts[i])
                 block_paths.push_back(fs::path(zookeeper_path) / "blocks" / block_id);
 
-            /// The parts that the blocks were inserted with, and a block of every part.
-            std::map<String, String> existing_parts;
+            /// The parts that the blocks were inserted with, and the blocks of every part.
+            std::map<String, Strings> existing_parts;
             auto block_responses = zookeeper->tryGet(block_paths);
             for (size_t j = 0; j < block_paths.size(); ++j)
             {
@@ -399,10 +436,10 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                 if (block_responses[j].error != Coordination::Error::ZOK)
                     throw Coordination::Exception::fromPath(block_responses[j].error, block_paths[j]);
 
-                existing_parts.emplace(block_responses[j].data, block_paths[j]);
+                existing_parts[block_responses[j].data].push_back(conflicts[i][j]);
             }
 
-            for (const auto & [existing_part_name, block_path] : existing_parts)
+            for (const auto & [existing_part_name, block_ids_of_existing_part] : existing_parts)
             {
                 const auto existing_info = MergeTreePartInfo::fromPartName(existing_part_name, format_version);
                 const String existing_part_path = getPartPath(existing_info, existing_part_name);
@@ -415,10 +452,16 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                 Coordination::Stat stat;
                 if (!zookeeper->tryGet(existing_part_path, data, &stat))
                 {
-                    /// The part is replaced by the result of a merge or a mutation, or it is removed along with its range of blocks.
-                    /// But if the part was lost and removed from the common set, its blocks were removed by the same transaction.
-                    if (!zookeeper->exists(block_path))
-                        return false;
+                    /// If the part is replaced by the result of a merge or a mutation, its data is in the part that contains it,
+                    /// and the block is a duplicate.
+                    if (!isPartRemovedFromCommonSet(zookeeper, existing_info))
+                        continue;
+
+                    /// Otherwise the part was removed, and its data can be inserted again. It was removed as a lost part
+                    /// (then its blocks were removed by the same transaction) or along with its range of blocks. In the latter case
+                    /// the blocks are removed after the parts, and the query could be interrupted in between.
+                    /// The blocks are replaced by the transaction that commits the new parts.
+                    blocks_of_removed_parts.insert(block_ids_of_existing_part.begin(), block_ids_of_existing_part.end());
                     continue;
                 }
 
@@ -526,6 +569,27 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
         std::unique_lock lock(state_mutex);
         state_changed.wait_for(lock, std::chrono::milliseconds(100));
     }
+}
+
+bool StorageSimpleReplicatedMergeTree::isPartRemovedFromCommonSet(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info) const
+{
+    Strings names;
+    const String partition_path = getPartitionPath(info.getPartitionId());
+    auto code = zookeeper->tryGetChildren(partition_path, names);
+    if (code == Coordination::Error::ZNONODE)
+        return true;
+    if (code != Coordination::Error::ZOK)
+        throw Coordination::Exception::fromPath(code, partition_path);
+
+    for (const auto & name : names)
+    {
+        /// A marker of a removed range tells that the parts inside it are removed.
+        auto common_info = MergeTreePartInfo::tryParsePartName(name, format_version);
+        if (common_info && !isDropMarker(*common_info) && common_info->contains(info))
+            return false;
+    }
+
+    return true;
 }
 
 void StorageSimpleReplicatedMergeTree::waitForQuorum(
@@ -855,12 +919,14 @@ void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<S
     }
     syncWithKeeper(zookeeper);
 
-    if (query_context->getSettingsRef()[Setting::alter_sync] >= 2)
-        waitForDropMarkersOnReplicas(zookeeper, marker_infos, markers, query_context);
+    const UInt64 alter_sync = query_context->getSettingsRef()[Setting::alter_sync];
+    if (alter_sync >= 2)
+        waitForDropMarkersOnReplicas(zookeeper, marker_infos, markers, /*only_active=*/ alter_sync == 3, query_context);
 }
 
 void StorageSimpleReplicatedMergeTree::waitForDropMarkersOnReplicas(
-    const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & marker_infos, const Strings & markers, ContextPtr query_context)
+    const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & marker_infos, const Strings & markers,
+    bool only_active, ContextPtr query_context)
 {
     const Int64 inactive_timeout_seconds = query_context->getSettingsRef()[Setting::replication_wait_for_inactive_replica_timeout];
     Stopwatch watch;
@@ -892,6 +958,10 @@ void StorageSimpleReplicatedMergeTree::waitForDropMarkersOnReplicas(
         for (const auto & replica : unfinished_replicas)
             if (zookeeper->exists(fs::path(zookeeper_path) / "replicas" / replica / "is_active"))
                 has_active_unfinished_replica = true;
+
+        /// The inactive replicas will remove the data when they become active.
+        if (!has_active_unfinished_replica && only_active)
+            return;
 
         if (!has_active_unfinished_replica && inactive_timeout_seconds >= 0 && watch.elapsedSeconds() >= static_cast<double>(inactive_timeout_seconds))
             throw Exception(ErrorCodes::UNFINISHED,
@@ -947,8 +1017,9 @@ void StorageSimpleReplicatedMergeTree::dropPartImpl(const String & part_name, bo
     }
     syncWithKeeper(zookeeper);
 
-    if (query_context->getSettingsRef()[Setting::alter_sync] >= 2)
-        waitForDropMarkersOnReplicas(zookeeper, {marker_info}, {marker}, query_context);
+    const UInt64 alter_sync = query_context->getSettingsRef()[Setting::alter_sync];
+    if (alter_sync >= 2)
+        waitForDropMarkersOnReplicas(zookeeper, {marker_info}, {marker}, /*only_active=*/ alter_sync == 3, query_context);
 }
 
 void StorageSimpleReplicatedMergeTree::processDropMarkers(const zkutil::ZooKeeperPtr & zookeeper, const Strings & markers)

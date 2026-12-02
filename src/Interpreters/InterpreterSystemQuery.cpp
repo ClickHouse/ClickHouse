@@ -1758,7 +1758,8 @@ void InterpreterSystemQuery::restartReplicas(ContextMutablePtr system_context)
 
         for (auto it = elem.second->getTablesIterator(getContext()); it->isValid(); it->next())
         {
-            if (castStorage<StorageReplicatedMergeTree>(it->table(), DeferredTable::Skip))
+            if (castStorage<StorageReplicatedMergeTree>(it->table(), DeferredTable::Skip)
+                || castStorage<StorageSimpleReplicatedMergeTree>(it->table(), DeferredTable::Skip))
             {
                 if (!access_is_granted_globally && !access->isGranted(AccessType::SYSTEM_RESTART_REPLICA, elem.first, it->name()))
                 {
@@ -2058,7 +2059,9 @@ DatabasePtr InterpreterSystemQuery::restoreDatabaseFromKeeperPath(
         }
 
         const String & engine_name = create_query_ast->storage->engine->name;
-        if (!engine_name.starts_with("Replicated") || !engine_name.ends_with("MergeTree"))
+        const bool has_replica_in_keeper = (engine_name.starts_with("Replicated") || engine_name.starts_with("SimpleReplicated"))
+            && engine_name.ends_with("MergeTree");
+        if (!has_replica_in_keeper)
         {
             LOG_TRACE(log, "Engine of the table '{}' is not ReplicatedMergeTree: '{}', skip restoring", table_name, engine_name);
             continue;

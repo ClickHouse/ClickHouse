@@ -691,18 +691,31 @@ private:
     /// that already exist in the table, and nothing is added.
     /// If `metadata_version_to_check` is not negative, it is the version of the metadata that the parts are written with:
     /// the parts are added only if nothing was dropped or renamed in the table since that version, see `incompatible_alter`.
-    std::vector<Strings> commitNewParts(std::vector<NewPart> & parts, Int64 metadata_version_to_check, ContextPtr query_context);
+    ///
+    /// `blocks_of_removed_parts` are the identifiers of blocks that were found to refer to the parts that are removed from the common set.
+    /// The transaction that commits the new parts replaces the nodes of such blocks, see `ensureDuplicatesAreNotLost`.
+    std::vector<Strings> commitNewParts(
+        std::vector<NewPart> & parts, Int64 metadata_version_to_check, ContextPtr query_context, const NameSet & blocks_of_removed_parts = {});
     void waitForQuorum(const zkutil::ZooKeeperPtr & zookeeper, const Strings & part_names, size_t quorum, UInt64 timeout_ms, ContextPtr query_context);
     /// The blocks `conflicts` of the new parts are already inserted. Makes sure that the data of those inserts is not lost,
     /// so the new parts can be skipped as duplicates: the replica must have the parts that the blocks were inserted with
     /// (if needed, it stores the new part under the name of the existing part or waits until the existing part is fetched).
     /// Returns false if the blocks are not duplicates anymore, and the parts have to be committed again.
+    ///
+    /// A block can refer to a part that was removed along with its range of blocks: a query removes the blocks after the parts
+    /// (see `removeBlocksOfRemovedParts`), and it can be interrupted in between. The data of such a block can be inserted again.
+    /// The identifiers of such blocks are put into `blocks_of_removed_parts`.
     bool ensureDuplicatesAreNotLost(
         const zkutil::ZooKeeperPtr & zookeeper,
         std::vector<NewPart> & parts,
         const std::vector<String> & headers,
         const std::vector<Strings> & conflicts,
+        NameSet & blocks_of_removed_parts,
         ContextPtr query_context);
+
+    /// Whether there is no part with the data of the part `info` in the common set of parts in Keeper:
+    /// neither the part itself nor a part that contains it.
+    bool isPartRemovedFromCommonSet(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info) const;
 
     /// Replace all parts of the partitions in the common set with the markers of the removed ranges.
     /// If `detach` is set, the replicas copy the removed parts to the `detached` directory.
@@ -710,7 +723,8 @@ private:
     void dropPartImpl(const String & part_name, bool detach, bool throw_if_noop, ContextPtr query_context);
     void removeBlocksOfRemovedParts(const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & removed_ranges_infos);
     void waitForDropMarkersOnReplicas(
-        const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & marker_infos, const Strings & markers, ContextPtr query_context);
+        const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & marker_infos, const Strings & markers,
+        bool only_active, ContextPtr query_context);
     /// Remove the local parts covered by the markers of removed ranges and tell that the markers are processed by this replica.
     void processDropMarkers(const zkutil::ZooKeeperPtr & zookeeper, const Strings & markers);
 
