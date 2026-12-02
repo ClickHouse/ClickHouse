@@ -7300,6 +7300,13 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "ALTER MODIFY PRIMARY KEY is not supported for default-partitioned tables created with the old syntax");
         }
+        /// The definition of the primary key is published by the ALTER of the engine along with the sorting key and
+        /// the previous keys. An engine that does not do it must not get this command at all, even if the command
+        /// repeats the primary key of the table and starts no new version of the keys.
+        if (command.type == AlterCommand::MODIFY_PRIMARY_KEY && !supportsSortingKeyVersions())
+        {
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ALTER MODIFY PRIMARY KEY is not supported by {}", getName());
+        }
         if (command.type == AlterCommand::MODIFY_TTL && !is_custom_partitioned)
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
