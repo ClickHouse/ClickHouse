@@ -1493,6 +1493,8 @@ struct ConvertThroughParsing
 
     static bool isAllRead(ReadBuffer & in)
     {
+        const auto * parsed_end = in.position();
+
         /// In case of FixedString, skip zero padding at the end.
         if constexpr (std::is_same_v<FromDataType, DataTypeFixedString>)
         {
@@ -1514,22 +1516,18 @@ struct ConvertThroughParsing
         /// Special case, that allows to parse string with DateTime or DateTime64 as Date or Date32.
         if constexpr (std::is_same_v<ToDataType, DataTypeDate> || std::is_same_v<ToDataType, DataTypeDate32>)
         {
-            if (!in.eof() && (*in.position() == ' ' || *in.position() == 'T'))
+            if (*parsed_end == ' ' || *parsed_end == 'T')
             {
-                if (in.buffer().size() == strlen("YYYY-MM-DD hh:mm:ss"))
-                    return true;
-
-                if (in.buffer().size() >= strlen("YYYY-MM-DD hh:mm:ss.x")
-                    && in.buffer().begin()[19] == '.')
+                const char * begin = in.buffer().begin();
+                size_t size = in.buffer().size();
+                if constexpr (std::is_same_v<FromDataType, DataTypeFixedString>)
                 {
-                    in.position() = in.buffer().begin() + 20;
-
-                    while (!in.eof() && isNumericASCII(*in.position()))
-                        ++in.position();
-
-                    if (in.eof())
-                        return true;
+                    while (size > 0 && begin[size - 1] == 0)
+                        --size;
                 }
+
+                if (isDateTimeText({begin, size}))
+                    return true;
             }
         }
 
