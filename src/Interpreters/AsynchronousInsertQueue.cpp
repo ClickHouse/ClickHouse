@@ -1401,7 +1401,7 @@ try
         }
 
         if (!key.current_database.empty())
-            insert_context->setCurrentDatabase(key.current_database);
+            insert_context->setCurrentDatabaseUnchecked(key.current_database);
     }
     catch (...)
     {
