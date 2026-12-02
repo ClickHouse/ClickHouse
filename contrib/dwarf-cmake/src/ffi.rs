@@ -705,6 +705,8 @@ pub unsafe extern "C" fn ch_dwarf_file_open(
     bytes: *const u8,
     len: usize,
     options: *const ChDwarfOptions,
+    cancel_cb: ChDwarfCancelFn,
+    opaque: *mut c_void,
     out_file: *mut *mut ChDwarfFile,
     error: *mut c_char,
 ) -> i32 {
@@ -720,6 +722,7 @@ pub unsafe extern "C" fn ch_dwarf_file_open(
         if options.flags != 0 || options.reserved != 0 {
             return Err(DwarfError::invalid_arg("unsupported option flags"));
         }
+        let cancel_cb = cancel_cb.ok_or_else(|| DwarfError::invalid_arg("cancel_cb is null"))?;
         if bytes.is_null() && len != 0 {
             return Err(DwarfError::invalid_arg(
                 "bytes is null with non-zero length",
@@ -731,7 +734,8 @@ pub unsafe extern "C" fn ch_dwarf_file_open(
             // SAFETY: `bytes` is non-null and the caller guarantees `len` readable bytes.
             unsafe { core::slice::from_raw_parts(bytes, len) }
         };
-        let inner = FileInner::open(input, bytes as usize)?;
+        let mut control = FfiControl { cancel_cb, opaque };
+        let inner = FileInner::open(input, bytes as usize, &mut control)?;
         let handle = Box::new(ChDwarfFile {
             inner,
             input: bytes,

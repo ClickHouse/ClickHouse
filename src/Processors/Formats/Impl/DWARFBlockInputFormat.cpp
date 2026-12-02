@@ -664,12 +664,23 @@ void DWARFBlockInputFormat::initializeIfNeeded()
 
     ErrorBuffer error;
     {
+        /// The unit index grows with the number of units in the input; the callback checks the memory limit
+        /// while it is built.
+        RustCallbackContext context(is_stopped);
         ChDwarfOptions options{};
         ChDwarfFile * raw_file = nullptr;
-        int32_t status = ch_dwarf_file_open(input_data, input_size, &options, &raw_file, error.data);
+        int32_t status = ch_dwarf_file_open(input_data, input_size, &options, chDwarfCancel, &context, &raw_file, error.data);
         file.reset(raw_file); /// Owned from here on, even on error.
+        if (status == CH_DWARF_CANCELLED)
+        {
+            if (!is_stopped)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "The DWARF parser reported cancellation, but the read was not cancelled");
+            return;
+        }
         if (status != CH_DWARF_OK)
-            throwDwarfStatus(status, error, nullptr);
+            throwDwarfStatus(status, error, &context);
+        if (context.exception)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A DWARF parser callback failed, but the parser reported success");
         if (!file)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The DWARF parser returned no file handle");
     }

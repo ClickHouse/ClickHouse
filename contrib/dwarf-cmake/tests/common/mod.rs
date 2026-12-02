@@ -186,6 +186,11 @@ pub unsafe extern "C" fn reserve_cb(
     CH_DWARF_RESERVE_OK
 }
 
+/// A cancel callback that never stops, for calls without a `Collector`.
+pub unsafe extern "C" fn continue_cb(_opaque: *mut c_void) -> i32 {
+    CH_DWARF_CANCEL_CONTINUE
+}
+
 pub unsafe extern "C" fn cancel_cb(opaque: *mut c_void) -> i32 {
     let st = &mut *opaque.cast::<Collector>();
     st.polls += 1;
@@ -468,6 +473,8 @@ pub fn open_raw(bytes: &[u8]) -> (i32, String, *mut ChDwarfFile) {
             bytes.as_ptr(),
             bytes.len(),
             &opts,
+            Some(continue_cb),
+            std::ptr::null_mut(),
             &mut file,
             err.as_mut_ptr(),
         )

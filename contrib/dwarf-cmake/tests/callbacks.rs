@@ -408,6 +408,8 @@ fn open_and_free_argument_checks() {
                 bytes.as_ptr(),
                 16,
                 &opts,
+                Some(continue_cb),
+                std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 err.as_mut_ptr()
             ),
@@ -418,13 +420,23 @@ fn open_and_free_argument_checks() {
                 bytes.as_ptr(),
                 16,
                 std::ptr::null(),
+                Some(continue_cb),
+                std::ptr::null_mut(),
                 &mut file,
                 err.as_mut_ptr()
             ),
             ERR_INVALID_ARG
         );
         assert_eq!(
-            ch_dwarf_file_open(std::ptr::null(), 16, &opts, &mut file, err.as_mut_ptr()),
+            ch_dwarf_file_open(
+                std::ptr::null(),
+                16,
+                &opts,
+                Some(continue_cb),
+                std::ptr::null_mut(),
+                &mut file,
+                err.as_mut_ptr()
+            ),
             ERR_INVALID_ARG
         );
         let flagged = ChDwarfOptions {
@@ -432,12 +444,40 @@ fn open_and_free_argument_checks() {
             reserved: 0,
         };
         assert_eq!(
-            ch_dwarf_file_open(bytes.as_ptr(), 16, &flagged, &mut file, err.as_mut_ptr()),
+            ch_dwarf_file_open(
+                bytes.as_ptr(),
+                16,
+                &flagged,
+                Some(continue_cb),
+                std::ptr::null_mut(),
+                &mut file,
+                err.as_mut_ptr()
+            ),
+            ERR_INVALID_ARG
+        );
+        assert_eq!(
+            ch_dwarf_file_open(
+                bytes.as_ptr(),
+                16,
+                &opts,
+                None,
+                std::ptr::null_mut(),
+                &mut file,
+                err.as_mut_ptr()
+            ),
             ERR_INVALID_ARG
         );
         // Zero length input is an ELF error, not an argument error; a null error buffer is fine.
         assert_eq!(
-            ch_dwarf_file_open(std::ptr::null(), 0, &opts, &mut file, std::ptr::null_mut()),
+            ch_dwarf_file_open(
+                std::ptr::null(),
+                0,
+                &opts,
+                Some(continue_cb),
+                std::ptr::null_mut(),
+                &mut file,
+                std::ptr::null_mut()
+            ),
             ERR_ELF
         );
         assert!(file.is_null());
@@ -456,6 +496,60 @@ fn open_and_free_argument_checks() {
 }
 
 #[test]
+#[test]
+fn open_polls_while_indexing_units() {
+    // Many small units, so that building the unit index reallocates it and crosses work quanta.
+    let decls = [abbrev(1, CU, false, &[])];
+    let abbrevs = abbrev_table(&decls);
+    let mut info = Vec::new();
+    let units = 10_000;
+    for _ in 0..units {
+        info.extend(unit(4, Fmt::Dwarf32, 8, 0, &die(1, &[])));
+    }
+    let bytes = Elf::new(info, abbrevs).build();
+    let opts = ChDwarfOptions {
+        flags: 0,
+        reserved: 0,
+    };
+    let open = |st: &mut Collector| {
+        let mut file: *mut ChDwarfFile = std::ptr::null_mut();
+        let mut err = [0 as c_char; 256];
+        let rc = unsafe {
+            ch_dwarf_file_open(
+                bytes.as_ptr(),
+                bytes.len(),
+                &opts,
+                Some(cancel_cb),
+                (st as *mut Collector).cast::<c_void>(),
+                &mut file,
+                err.as_mut_ptr(),
+            )
+        };
+        let count = if file.is_null() {
+            None
+        } else {
+            let mut count = 0usize;
+            assert_eq!(unsafe { ch_dwarf_file_unit_count(file, &mut count) }, OK);
+            unsafe { ch_dwarf_file_free(file) };
+            Some(count)
+        };
+        (rc, count)
+    };
+
+    let mut st = Collector::new();
+    assert_eq!(open(&mut st), (OK, Some(units)));
+    // At least one poll per work quantum, plus one per reallocation of the index.
+    assert!(st.polls >= units / 4096 + 10, "polls: {}", st.polls);
+
+    // The owner can stop the indexing, or fail it (for example on its memory limit).
+    let mut st = Collector::new();
+    st.stop_at_poll = Some(1);
+    assert_eq!(open(&mut st), (CANCELLED, None));
+    let mut st = Collector::new();
+    st.fail_at_poll = Some(1);
+    assert_eq!(open(&mut st), (ERR_CALLBACK, None));
+}
+
 fn units_move_between_threads_and_files_can_be_reopened() {
     struct SendUnit(*mut ChDwarfUnit);
     unsafe impl Send for SendUnit {}

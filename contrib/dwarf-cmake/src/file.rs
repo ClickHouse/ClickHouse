@@ -12,6 +12,7 @@
 //!   `.debug_line_str`, `.debug_str_offsets`, and the `.debug_addr` pool used by indexed
 //!   `attr_int` values.
 
+use crate::control::{Control, Work};
 use crate::error::{DwarfError, Result};
 use crate::probe::{describe, Probe, ProbeFlags};
 use gimli::{Abbreviations, DebugAbbrev, DebugAbbrevOffset, DebugInfo, Encoding, LittleEndian};
@@ -200,8 +201,9 @@ impl SectionTable {
 
 impl FileInner {
     /// `raw_ptr` is the address of `bytes`; it is recorded so later calls can prove they were given
-    /// the same input.
-    pub fn open(bytes: &[u8], raw_ptr: usize) -> Result<Arc<Self>> {
+    /// the same input. `ctl` is polled while the unit index is built: the index grows with the
+    /// number of units in the input, so a growth past the owner's memory limit fails here.
+    pub fn open(bytes: &[u8], raw_ptr: usize, ctl: &mut dyn Control) -> Result<Arc<Self>> {
         let table = Self::parse_elf(bytes)?;
 
         let (info_idx, debug_info) = table
@@ -233,6 +235,7 @@ impl FileInner {
         let abbrev_len = abbrev_bytes.len() as u64;
         let mut abbrev_uses: BTreeMap<u64, usize> = BTreeMap::new();
         let mut units = Vec::new();
+        let mut work = Work::new(ctl);
         let mut headers = DebugInfo::new(info_bytes, LittleEndian).units();
         while let Some(header) = headers.next().map_err(|e| {
             DwarfError::dwarf(format!("malformed DWARF unit header: {}", describe(&e)))
@@ -275,13 +278,17 @@ impl FileInner {
             }
             *abbrev_uses.entry(abbrev_offset).or_insert(0) += 1;
 
-            units.push(UnitDescriptor {
-                unit_offset,
-                header_size,
-                end_offset,
-                encoding,
-                abbrev_offset,
-            });
+            work.push_scratch(
+                &mut units,
+                UnitDescriptor {
+                    unit_offset,
+                    header_size,
+                    end_offset,
+                    encoding,
+                    abbrev_offset,
+                },
+            )?;
+            work.tick(1)?;
         }
 
         let shared_abbrevs = abbrev_uses

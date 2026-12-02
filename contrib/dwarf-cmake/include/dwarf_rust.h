@@ -172,11 +172,17 @@ typedef int32_t (*ChDwarfCancelFn)(void * opaque);
  * mapped, immutable, and at the same address until `ch_dwarf_file_free(*out_file)` returns. All
  * unit handles opened from `*out_file` must be freed with `ch_dwarf_unit_free` before
  * `ch_dwarf_file_free(*out_file)`, and no call on `*out_file` or its units may overlap a free.
+ *
+ * `cancel_cb(opaque)` is called while the unit index is built, at least every work quantum and
+ * whenever the index is reallocated, so that the owner can stop the call or fail it (for example
+ * on its memory limit). A stop is reported as `CH_DWARF_CANCELLED`.
  */
 int32_t ch_dwarf_file_open(
     const uint8_t * bytes,
     size_t len,
     const ChDwarfOptions * options,
+    ChDwarfCancelFn cancel_cb,
+    void * opaque,
     ChDwarfFile ** out_file,
     char error[CH_DWARF_ERROR_BUF_SIZE]);
 

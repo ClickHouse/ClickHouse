@@ -373,7 +373,7 @@ fn layout_source() -> String {
     );
     // The exported functions must be assignable from the header prototypes.
     s += "\nvoid check_prototypes(void)\n{\n";
-    s += "    int32_t (*open)(const uint8_t *, size_t, const ChDwarfOptions *, ChDwarfFile **, char *) = ch_dwarf_file_open;\n";
+    s += "    int32_t (*open)(const uint8_t *, size_t, const ChDwarfOptions *, ChDwarfCancelFn, void *, ChDwarfFile **, char *) = ch_dwarf_file_open;\n";
     s += "    int32_t (*count)(const ChDwarfFile *, size_t *) = ch_dwarf_file_unit_count;\n";
     s += "    int32_t (*unit_open)(const ChDwarfFile *, size_t, ChDwarfUnit **, uint64_t *, char *) = ch_dwarf_unit_open;\n";
     s += "    int32_t (*parse)(const ChDwarfFile *, ChDwarfUnit *, const ChDwarfProjection *, ChDwarfBatchSinks *, ChDwarfReserveFn, ChDwarfCancelFn, void *, size_t, ChDwarfProgress *, char *) = ch_dwarf_unit_parse_chunk;\n";
@@ -441,6 +441,8 @@ fn exported_function_types() {
         *const u8,
         usize,
         *const ChDwarfOptions,
+        ChDwarfCancelFn,
+        *mut c_void,
         *mut *mut ChDwarfFile,
         *mut c_char,
     ) -> i32;
