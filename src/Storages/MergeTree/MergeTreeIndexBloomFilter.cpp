@@ -1291,14 +1291,14 @@ static bool isTypeErasedConstantForDate(const DataTypePtr & value_type, const Da
 
 /// The search functions compare a `Date32` with a `DateTime` as their least supertype, a `DateTime64` in the
 /// session time zone, while a direct conversion to the `DateTime` reads the date in that type's time zone.
-static Field convertConstantLikeSearchFunction(
-    const Field & field, const DataTypePtr & value_type, const DataTypePtr & actual_type, bool cast_to_supertype)
+/// A `LowCardinality` element is matched by a direct cast, but only by one equal to the constant in that supertype.
+static Field convertConstantLikeSearchFunction(const Field & field, const DataTypePtr & value_type, const DataTypePtr & actual_type)
 {
     if (isTypeErasedConstantForDate(value_type, actual_type))
         return {};
 
     const DataTypePtr value = value_type ? removeLowCardinalityAndNullable(value_type) : nullptr;
-    if (cast_to_supertype && value && isDate32(value) && isDateTime(actual_type))
+    if (value && isDate32(value) && isDateTime(actual_type))
     {
         const DataTypePtr supertype = getLeastSupertype(DataTypes{actual_type, value});
         const Field supertype_value = convertFieldToType(field, *supertype, value.get());
@@ -1339,7 +1339,7 @@ static Field convertConstantForArrayIndexFunction(
         return std::move(*enum_value);
 
     if (WhichDataType(removeNullable(nested_type)).isString() || !searchFunctionCoercesConstant(value_type, actual_type))
-        return convertConstantLikeSearchFunction(value_field, value_type, actual_type, /*cast_to_supertype=*/ !nested_type->lowCardinality());
+        return convertConstantLikeSearchFunction(value_field, value_type, actual_type);
 
     return coerceStringFieldLikeSearchFunction(value_field, value_type, actual_type, /*cast_to_supertype=*/ !nested_type->lowCardinality());
 }
@@ -1379,7 +1379,7 @@ static ColumnPtr createColumnFromConstantArray(
         else if (coerce)
             converted = coerceStringFieldLikeSearchFunction(f, element_type, actual_type, /*cast_to_supertype=*/ true);
         else
-            converted = convertConstantLikeSearchFunction(f, element_type, actual_type, /*cast_to_supertype=*/ true);
+            converted = convertConstantLikeSearchFunction(f, element_type, actual_type);
         if (converted.isNull())
             return nullptr;
 
@@ -1622,7 +1622,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                 return true;
             }
 
-            auto converted_field = convertConstantLikeSearchFunction(value_field, value_type, actual_type, /*cast_to_supertype=*/ true);
+            auto converted_field = convertConstantLikeSearchFunction(value_field, value_type, actual_type);
             if (converted_field.isNull())
                 return false;
 
@@ -1774,7 +1774,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                     if (missing_in_supertype.isNull() || constant_in_supertype.isNull() || missing_in_supertype == constant_in_supertype)
                         return false;
 
-                    map_value_field = convertConstantLikeSearchFunction(value_field, value_type, map_value_type, /*cast_to_supertype=*/ true);
+                    map_value_field = convertConstantLikeSearchFunction(value_field, value_type, map_value_type);
                     if (map_value_field.isNull())
                         return false;
                 }

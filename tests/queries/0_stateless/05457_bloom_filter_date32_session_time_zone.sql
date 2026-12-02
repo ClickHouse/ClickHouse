@@ -68,3 +68,32 @@ SELECT count() FROM t_bf_date32_tz_keys WHERE mv['missing'] = toDate32('1970-01-
 SELECT count() FROM t_bf_date32_tz_keys WHERE mv32['missing'] = toDate32('1970-01-01');
 
 DROP TABLE t_bf_date32_tz_keys;
+
+-- A `LowCardinality` element: the direct cast of `1970-01-01` to the Moscow time zone is clamped to the epoch.
+SET allow_suspicious_low_cardinality_types = 1;
+DROP TABLE IF EXISTS t_bf_date32_tz_lc;
+
+CREATE TABLE t_bf_date32_tz_lc
+(
+    id UInt64,
+    arr Array(LowCardinality(DateTime('Europe/Moscow'))),
+    mk Map(LowCardinality(DateTime('Europe/Moscow')), UInt8),
+    mv Map(String, LowCardinality(DateTime('Europe/Moscow'))),
+    INDEX i_arr arr TYPE bloom_filter GRANULARITY 1,
+    INDEX i_mk mapKeys(mk) TYPE bloom_filter GRANULARITY 1,
+    INDEX i_mv mapValues(mv) TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+
+INSERT INTO t_bf_date32_tz_lc SELECT number, [x], map(x, 1), map('k', x) FROM (SELECT number, toDateTime(number * 86400, 'Europe/Moscow') AS x FROM numbers(16));
+
+SELECT count() FROM t_bf_date32_tz_lc WHERE has(arr, toDate32('1970-01-01'));
+SELECT count() FROM t_bf_date32_tz_lc WHERE indexOf(arr, toDate32('1970-01-01')) = 1;
+SELECT count() FROM t_bf_date32_tz_lc WHERE mapContainsKey(mk, toDate32('1970-01-01'));
+SELECT count() FROM t_bf_date32_tz_lc WHERE mapContainsValue(mv, toDate32('1970-01-01'));
+-- The index still prunes: some, but not all, granules are selected.
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_bf_date32_tz_lc WHERE has(arr, toDate32('1970-01-01'))) WHERE explain LIKE '%Granules: %/%' AND toUInt64OrZero(extract(explain, 'Granules: (\d+)/')) > 0 AND toUInt64OrZero(extract(explain, 'Granules: (\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \d+/(\d+)'));
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_bf_date32_tz_lc WHERE mapContainsKey(mk, toDate32('1970-01-01'))) WHERE explain LIKE '%Granules: %/%' AND toUInt64OrZero(extract(explain, 'Granules: (\d+)/')) > 0 AND toUInt64OrZero(extract(explain, 'Granules: (\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \d+/(\d+)'));
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_bf_date32_tz_lc WHERE mapContainsValue(mv, toDate32('1970-01-01'))) WHERE explain LIKE '%Granules: %/%' AND toUInt64OrZero(extract(explain, 'Granules: (\d+)/')) > 0 AND toUInt64OrZero(extract(explain, 'Granules: (\d+)/')) < toUInt64OrZero(extract(explain, 'Granules: \d+/(\d+)'));
+
+DROP TABLE t_bf_date32_tz_lc;
