@@ -348,19 +348,15 @@ IcebergWriteSession::IcebergWriteSession(
     readLatestMetadata();
 }
 
-void IcebergWriteSession::addConsumedRows(UInt64 rows)
+bool IcebergWriteSession::claimEarlySnapshot(UInt64 read_rows, UInt64 total_rows_to_read)
 {
-    consumed_rows.fetch_add(rows);
-}
-
-bool IcebergWriteSession::claimEarlySnapshot(UInt64 total_rows_to_read)
-{
-    const UInt64 consumed = consumed_rows.load();
+    /// The snapshots whose shares were read since the last claim are committed as one.
+    const UInt64 due = static_cast<UInt64>(std::min<UInt128>(
+        static_cast<UInt128>(read_rows) * snapshots_count / total_rows_to_read, snapshots_count - 1));
     UInt64 claimed = early_snapshots.load();
-    while (claimed + 1 < snapshots_count
-           && static_cast<UInt128>(consumed) * snapshots_count >= static_cast<UInt128>(total_rows_to_read) * (claimed + 1))
+    while (claimed < due)
     {
-        if (early_snapshots.compare_exchange_weak(claimed, claimed + 1))
+        if (early_snapshots.compare_exchange_weak(claimed, due))
             return true;
     }
     return false;
@@ -648,13 +644,11 @@ void IcebergStorageSink::consume(Chunk & chunk)
     new_chunk.setChunkInfos(chunk.getChunkInfos());
     chunk = std::move(new_chunk);
 
-    commitEarlyIfDue(chunk.getNumRows());
+    commitEarlyIfDue();
 }
 
-void IcebergStorageSink::commitEarlyIfDue(size_t rows)
+void IcebergStorageSink::commitEarlyIfDue()
 {
-    session->addConsumedRows(rows);
-
     /// The cursor of an incremental refresh commits atomically with all the data of the refresh.
     if (context->getStreamingCursor())
         return;
@@ -662,11 +656,12 @@ void IcebergStorageSink::commitEarlyIfDue(size_t rows)
     auto process_list_element = context->getProcessListElement();
     if (!process_list_element)
         return;
-    const UInt64 total_rows_to_read = process_list_element->getProgressIn().total_rows_to_read;
-    if (total_rows_to_read == 0)
+    /// The progress of reading, not the rows the sinks consume: a filter or an aggregation changes the number of rows.
+    const auto progress = process_list_element->getProgressIn();
+    if (progress.total_rows_to_read == 0)
         return;
 
-    if (!session->claimEarlySnapshot(total_rows_to_read))
+    if (!session->claimEarlySnapshot(progress.read_rows, progress.total_rows_to_read))
         return;
 
     for (auto & [partition_key, pending_file] : sorted_pending_file_per_partition_key)
@@ -788,68 +783,84 @@ void IcebergWriteSession::commitWriters(
     if (writers.empty())
         return;
 
-    /// The previous snapshot of this insert advanced the table: base the next one on it, and on the catalog pointer to it.
-    if (committed_any_snapshot)
-        readLatestMetadata();
+    /// The files of the failed snapshot may still be published, and a later commit would reset the state that keeps them.
+    if (commit_failed)
+        throw Exception(
+            ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Cannot commit a snapshot of the insert into the Iceberg table {}: the commit of an earlier one failed",
+            table_id.getNameForLogs());
 
-    writers_to_commit = std::move(writers);
-    total_rows = 0;
-    total_chunks_size = 0;
-    committed = false;
-    manifest_entries_in_storage.clear();
-    statistics_file_path.reset();
-    written_manifests.clear();
-
-    for (auto * partition_writer : writers_to_commit)
+    try
     {
-        partition_writer->in_commit = true;
-        for (UInt64 rows : partition_writer->writer.getDataFileRowCounts())
-            total_rows += static_cast<Int64>(rows);
-        total_chunks_size += static_cast<Int64>(partition_writer->writer.getResultBytes());
-    }
-
-    snapshot_id = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateSnapshotId();
-
-    const auto & settings = context->getSettingsRef();
-    const UInt64 max_backoff_ms = settings[Setting::iceberg_insert_commit_retry_max_backoff_ms];
-    UInt64 backoff_ms = std::min<UInt64>(settings[Setting::iceberg_insert_commit_retry_initial_backoff_ms], max_backoff_ms);
-
-    for (size_t attempt = 0; attempt < MAX_TRANSACTION_RETRIES; ++attempt)
-    {
-        if (attempt > 0)
-        {
-            /// The writers that lost the same race would otherwise look up the new base and commit at the same moment
-            /// again, and only one of them would win again. The delay is taken before the lookup, so that the base
-            /// the next attempt commits on is as recent as possible.
-            UInt64 delay_ms = 0;
-            if (backoff_ms > 0)
-            {
-                delay_ms = std::uniform_int_distribution<UInt64>(0, backoff_ms)(thread_local_rng);
-                backoff_ms = backoff_ms > max_backoff_ms / 2 ? max_backoff_ms : backoff_ms * 2;
-            }
-            waitBeforeCommitRetry(delay_ms);
-
+        /// The previous snapshot of this insert advanced the table: base the next one on it, and on the catalog pointer to it.
+        if (committed_any_snapshot)
             readLatestMetadata();
-        }
 
-        if (initializeMetadata(sketches))
+        writers_to_commit = std::move(writers);
+        commit_outcome_unknown = false;
+        total_rows = 0;
+        total_chunks_size = 0;
+        committed = false;
+        manifest_entries_in_storage.clear();
+        statistics_file_path.reset();
+        written_manifests.clear();
+
+        for (auto * partition_writer : writers_to_commit)
         {
-            for (auto * partition_writer : writers_to_commit)
-            {
-                partition_writer->in_commit = false;
-                partition_writer->committed = true;
-            }
-            writers_to_commit.clear();
-            manifest_entries_in_storage.clear();
-            statistics_file_path.reset();
-            committed_any_snapshot = true;
-            return;
+            partition_writer->in_commit = true;
+            for (UInt64 rows : partition_writer->writer.getDataFileRowCounts())
+                total_rows += static_cast<Int64>(rows);
+            total_chunks_size += static_cast<Int64>(partition_writer->writer.getResultBytes());
         }
-    }
 
-    /// The last conflict kept the files for a retry that will not happen.
-    removeDataFilesAndManifests();
-    throw Exception(ErrorCodes::DATALAKE_DATABASE_ERROR, "Write into iceberg was not successful");
+        snapshot_id = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateSnapshotId();
+
+        const auto & settings = context->getSettingsRef();
+        const UInt64 max_backoff_ms = settings[Setting::iceberg_insert_commit_retry_max_backoff_ms];
+        UInt64 backoff_ms = std::min<UInt64>(settings[Setting::iceberg_insert_commit_retry_initial_backoff_ms], max_backoff_ms);
+
+        for (size_t attempt = 0; attempt < MAX_TRANSACTION_RETRIES; ++attempt)
+        {
+            if (attempt > 0)
+            {
+                /// The writers that lost the same race would otherwise look up the new base and commit at the same moment
+                /// again, and only one of them would win again. The delay is taken before the lookup, so that the base
+                /// the next attempt commits on is as recent as possible.
+                UInt64 delay_ms = 0;
+                if (backoff_ms > 0)
+                {
+                    delay_ms = std::uniform_int_distribution<UInt64>(0, backoff_ms)(thread_local_rng);
+                    backoff_ms = backoff_ms > max_backoff_ms / 2 ? max_backoff_ms : backoff_ms * 2;
+                }
+                waitBeforeCommitRetry(delay_ms);
+
+                readLatestMetadata();
+            }
+
+            if (initializeMetadata(sketches))
+            {
+                for (auto * partition_writer : writers_to_commit)
+                {
+                    partition_writer->in_commit = false;
+                    partition_writer->committed = true;
+                }
+                writers_to_commit.clear();
+                manifest_entries_in_storage.clear();
+                statistics_file_path.reset();
+                committed_any_snapshot = true;
+                return;
+            }
+        }
+
+        /// The last conflict kept the files for a retry that will not happen.
+        removeDataFilesAndManifests();
+        throw Exception(ErrorCodes::DATALAKE_DATABASE_ERROR, "Write into iceberg was not successful");
+    }
+    catch (...)
+    {
+        commit_failed = true;
+        throw;
+    }
 }
 
 void IcebergWriteSession::waitBeforeCommitRetry(UInt64 delay_ms)

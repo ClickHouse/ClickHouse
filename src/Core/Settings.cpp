@@ -10934,13 +10934,14 @@ per snapshot the `INSERT` commits, see `iceberg_insert_snapshots_count`.
 )", 0, \
         {"26.11", false, false, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_snapshots_count, 1, R"(
-The number of snapshots an `INSERT` into an Iceberg table commits. With `N` greater than `1`, every time the insert
-streams together consume the next `1/N` of the rows the query is estimated to read, the stream that consumed the last
-of them commits the data files it has written, and the rest are committed at the end, so the inserted rows become
-visible before the `INSERT` ends. With `max_insert_threads` greater than `1`, a snapshot holds the files of one stream,
+The number of snapshots an `INSERT` into an Iceberg table commits. With `N` greater than `1`, every time the query
+reads the next `1/N` of the rows it is estimated to read, the next insert stream to consume a block commits the data
+files it has written, and the rest are committed at the end, so the inserted rows become visible before the `INSERT`
+ends. The progress is of the rows read, not of the rows inserted, so a filter or an aggregation in the `SELECT` does not
+change when the snapshots are committed. With `max_insert_threads` greater than `1`, a snapshot holds the files of one stream,
 and the rows of the other streams become visible in a later one. An `INSERT` without the estimate of the rows to read, such as `INSERT ... VALUES`, and an incremental
 refresh of a materialized view commit one snapshot. A failure of the `INSERT` does not roll back the snapshots
-it has committed.
+it has committed, and once the commit of a snapshot fails, the `INSERT` commits no more snapshots.
 )", 0, \
         {"26.12", 1, 1, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_max_partitions, 100, R"(

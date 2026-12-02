@@ -102,11 +102,9 @@ public:
     /// Commits the finished files of `writers` of a sink in a snapshot of their own, before the insert ends. Thread-safe.
     void commitEarly(std::vector<PartitionWriter *> writers, IcebergColumnSketches * sketches);
 
-    /// The rows the sinks have consumed, for `iceberg_insert_snapshots_count`. Thread-safe.
-    void addConsumedRows(UInt64 rows);
-    /// True for the one sink that is to commit the next of the `iceberg_insert_snapshots_count` snapshots, once the sinks
-    /// together have consumed its share of `total_rows_to_read`. Thread-safe.
-    bool claimEarlySnapshot(UInt64 total_rows_to_read);
+    /// True for the one sink that is to commit the next of the `iceberg_insert_snapshots_count` snapshots, once the query
+    /// has read its share of `total_rows_to_read`. Thread-safe.
+    bool claimEarlySnapshot(UInt64 read_rows, UInt64 total_rows_to_read);
 
     const String & getWriteFormat() const { return write_format; }
 
@@ -166,6 +164,8 @@ private:
     std::mutex commit_mutex;
     /// A snapshot of the insert was committed, so the next one is based on the metadata read after it.
     bool committed_any_snapshot = false;
+    /// The commit of a snapshot of the insert threw. The state below stays of that snapshot, which may still be published.
+    bool commit_failed = false;
     /// The state below, up to `written_manifests`, is of the snapshot being committed, and is reset after its commit.
     Int64 total_rows = 0;
     Int64 total_chunks_size = 0;
@@ -195,7 +195,6 @@ private:
     const DataLakeStorageSettingsPtr data_lake_settings;
     const String write_format;
     const UInt64 snapshots_count;
-    std::atomic<UInt64> consumed_rows = 0;
     std::atomic<UInt64> early_snapshots = 0;
 };
 
@@ -253,7 +252,7 @@ private:
     MultipleFileWriter & getWriter(const ChunkPartitioner::PartitionKey & partition_key);
     void writePendingFile(const ChunkPartitioner::PartitionKey & partition_key, SortedPendingFile & pending_file);
     /// Commits the rows consumed so far in a snapshot, if the next of the `iceberg_insert_snapshots_count` snapshots is due.
-    void commitEarlyIfDue(size_t rows);
+    void commitEarlyIfDue();
     void finalizeBuffers();
     void releaseBuffers();
     void cancelBuffers();
