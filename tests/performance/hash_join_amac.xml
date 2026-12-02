@@ -1,8 +1,8 @@
 <!-- The hash join probe on a hash table bigger than L2 plus L3, where `enable_amac_in_hash_join = 'auto'` looks up
      the left rows in an AMAC ring. The right table has 2^24 keys, so the cells of its hash table take at least 512 MiB,
-     more than the caches of the m7i (2 MiB L2 + 105 MiB L3) and m8g (2 MiB L2 + 36 MiB L3) runners. The join algorithm
-     and layout are the defaults. The swap is off so that the right table stays the build side, and the runtime filter
-     is off so that the left rows without a match reach the probe. -->
+     more than the caches of the m7i (2 MiB L2 + 105 MiB L3) and m8g (2 MiB L2 + 36 MiB L3) runners. The swap is off so
+     that the right table stays the build side, and the runtime filter is off so that the left rows without a match
+     reach the probe. -->
 <test>
     <settings>
         <query_plan_join_swap_table>0</query_plan_join_swap_table>
@@ -14,9 +14,9 @@
     <create_query>CREATE TABLE amac_left_wide (k UInt64, s String) ENGINE = Memory</create_query>
 
     <fill_query>INSERT INTO amac_right SELECT intHash64(number), number % 7, number FROM numbers_mt(16777216)</fill_query>
-    <!-- Each left row has a key of its own on the right (an odd multiplier maps distinct numbers to distinct keys
-         modulo 2^24) and a 600-byte string. -->
-    <fill_query>INSERT INTO amac_left_wide SELECT intHash64(number * 2654435761 % 16777216), repeat(hex(cityHash64(number)), 38) FROM numbers_mt(4194304)</fill_query>
+    <!-- `INNER ANY` gives a right row to one left row only, so each left row has a key of its own on the right: an odd
+         multiplier maps distinct numbers to distinct keys modulo 2^24. -->
+    <fill_query>INSERT INTO amac_left_wide SELECT intHash64(number * 2654435761 % 16777216), repeat('x', 600) FROM numbers_mt(4194304)</fill_query>
 
     <!-- The left keys are drawn from 2^25 values, and the right table has the first 2^24: half the left rows find their key. -->
     <query>SELECT l.k, r.v FROM (SELECT intHash64(cityHash64(number) % 33554432) AS k FROM numbers_mt(100000000)) AS l INNER ANY JOIN amac_right AS r ON l.k = r.k FORMAT Null</query>

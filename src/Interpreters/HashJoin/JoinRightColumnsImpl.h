@@ -183,7 +183,7 @@ public:
             added.matched_rows.resize(rows);
             matched = added.matched_rows.data();
         }
-        if constexpr (!indexed && Handling::need_replication)
+        if constexpr (ordered && Handling::need_replication)
         {
             added.offsets_to_replicate.resize(rows);
             offsets = added.offsets_to_replicate.data();
@@ -235,8 +235,8 @@ public:
             added.matched_rows.resize_assume_reserved(matched_count);
         if constexpr (selected)
         {
-            /// `HashJoinResult` copies the left rows in this order. When every row is kept, the rows go back in row order
-            /// instead, and `ScatteredBlock::filter` keeps the left block as is.
+            /// `HashJoinResult` copies the left rows in the order of `matched_rows`. When every row is kept, put them
+            /// back in row order instead, so that `ScatteredBlock::filter` keeps the left block as is.
             if (matched_count == data.batch_rows)
                 putRowsInOrder();
             else
@@ -272,7 +272,7 @@ private:
             static_assert(!keep);
         else if constexpr (indexed)
         {
-            /// A kept anti-join row has no right ref. Use a nonzero token until offsets are built.
+            /// A kept anti-join row has no right ref. Use a nonzero token, so that the post pass keeps the row.
             if constexpr (Handling::keeps_rows_without_match)
                 words[i] = keep;
             else
