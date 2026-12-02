@@ -13,6 +13,10 @@ hash_sharding_key_localized
 string_hash_sharding_key_localized
 160	6320
 negative_guards_keep_global_materialization
+shared_subquery_prewhere_and_select_equivalence
+300
+300
+row_policy_skips_localization
 key_declared_type_conversion_preserved
 6
 6

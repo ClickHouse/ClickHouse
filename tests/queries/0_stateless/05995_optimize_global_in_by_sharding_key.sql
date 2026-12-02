@@ -342,6 +342,50 @@ SETTINGS optimize_global_in_by_sharding_key = 1, max_rows_to_transfer = 10; -- {
 SELECT countIf(k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)) FROM l_dist_direct_05995
 SETTINGS optimize_global_in_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
+-- Same GLOBAL IN subquery in both PREWHERE and WHERE, or in both SELECT and WHERE:
+-- PREWHERE / SELECT stay GLOBAL IN (materialized) while WHERE is localized, without interfering.
+SELECT count()
+FROM l_dist_direct_05995
+PREWHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+WHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+SETTINGS optimize_global_in_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT countIf(k GLOBAL IN (SELECT rk FROM r_dist_direct_05995))
+FROM l_dist_direct_05995
+WHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+SETTINGS optimize_global_in_by_sharding_key = 1, max_rows_to_transfer = 10; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT 'shared_subquery_prewhere_and_select_equivalence';
+SELECT count()
+FROM l_dist_direct_05995
+PREWHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+WHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+SETTINGS optimize_global_in_by_sharding_key = 1;
+
+SELECT countIf(k GLOBAL IN (SELECT rk FROM r_dist_direct_05995))
+FROM l_dist_direct_05995
+WHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+SETTINGS optimize_global_in_by_sharding_key = 1;
+
+SELECT 'row_policy_skips_localization';
+-- Row policy on a Distributed table cannot be applied remotely and throws ILLEGAL_PREWHERE on the
+-- original GLOBAL IN path; skipping localization ensures the policy is not silently bypassed.
+DROP ROW POLICY IF EXISTS rp_05995 ON r_dist_direct_05995;
+CREATE ROW POLICY rp_05995 ON r_dist_direct_05995 USING (rk < 100) TO ALL;
+SELECT count() FROM l_dist_direct_05995 WHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+SETTINGS optimize_global_in_by_sharding_key = 0; -- { serverError ILLEGAL_PREWHERE }
+SELECT count() FROM l_dist_direct_05995 WHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+SETTINGS optimize_global_in_by_sharding_key = 1; -- { serverError ILLEGAL_PREWHERE }
+DROP ROW POLICY rp_05995 ON r_dist_direct_05995;
+
+DROP ROW POLICY IF EXISTS rp_l_05995 ON l_dist_direct_05995;
+CREATE ROW POLICY rp_l_05995 ON l_dist_direct_05995 USING (k < 100) TO ALL;
+SELECT count() FROM l_dist_direct_05995 WHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+SETTINGS optimize_global_in_by_sharding_key = 0; -- { serverError ILLEGAL_PREWHERE }
+SELECT count() FROM l_dist_direct_05995 WHERE k GLOBAL IN (SELECT rk FROM r_dist_direct_05995)
+SETTINGS optimize_global_in_by_sharding_key = 1; -- { serverError ILLEGAL_PREWHERE }
+DROP ROW POLICY rp_l_05995 ON l_dist_direct_05995;
+
 SELECT 'key_declared_type_conversion_preserved';
 -- Physical rk is UInt16(256, 257, 258), declared UInt8 -> wraps to 0, 1, 2 (matching k = 0, 1, 2 on each shard = 6 rows).
 -- Disable `enable_add_distinct_to_in_subqueries` here because `optimize_skip_unused_shards = 1` +
