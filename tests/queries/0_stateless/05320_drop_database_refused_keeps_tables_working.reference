@@ -17,3 +17,7 @@ transaction	rmt	1	5
 transaction	0
 dropped	0
 replicated	['t','t2']
+mutation	['big','small']
+mutation	1	1
+mutation	2	2
+mutation	0

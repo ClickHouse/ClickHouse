@@ -74,3 +74,18 @@ DROP DATABASE {CLICKHOUSE_DATABASE_2:Identifier} SETTINGS max_table_size_to_drop
 CREATE TABLE {CLICKHOUSE_DATABASE_2:Identifier}.t2 (id UInt64) ENGINE = MergeTree ORDER BY id;
 SELECT 'replicated', groupArray(name) FROM (SELECT name FROM system.tables WHERE database = {CLICKHOUSE_DATABASE_2:String} ORDER BY name);
 DROP DATABASE {CLICKHOUSE_DATABASE_2:Identifier};
+
+-- A DROP DATABASE refused by the size of one table leaves the mutations of the other tables running (#136260).
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.small (id UInt32, x UInt32) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.big (id UInt64, s String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.small SELECT number, 0 FROM numbers(10);
+INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.big SELECT number, randomString(1000) FROM numbers(10000);
+ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.small UPDATE x = 1 WHERE id = 1 SETTINGS mutations_sync = 1;
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier} SETTINGS max_table_size_to_drop = 1000000; -- { serverError TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT }
+SELECT 'mutation', groupArray(name) FROM (SELECT name FROM system.tables WHERE database = {CLICKHOUSE_DATABASE_1:String} ORDER BY name);
+-- `max_execution_time` bounds the wait, so a mutation that never runs fails the test instead of hanging it.
+ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.small UPDATE x = 2 WHERE id = 2 SETTINGS mutations_sync = 1, max_execution_time = 60;
+SELECT 'mutation', id, x FROM {CLICKHOUSE_DATABASE_1:Identifier}.small WHERE x != 0 ORDER BY id;
+SELECT 'mutation', countIf(NOT is_done) FROM system.mutations WHERE database = {CLICKHOUSE_DATABASE_1:String} AND table = 'small';
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
