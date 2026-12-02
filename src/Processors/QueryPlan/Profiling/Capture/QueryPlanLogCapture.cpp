@@ -7,6 +7,7 @@
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
+#include <Processors/QueryPlan/PlanStepIndex.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <IO/WriteBufferFromString.h>
@@ -18,6 +19,8 @@
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
+
+#include <algorithm>
 #include <Interpreters/PreparedSets.h>
 #include <QueryPipeline/QueryPipeline.h>
 
@@ -195,15 +198,15 @@ void QueryPlanLogCapture::capturePlanStructure(const PlanWalk & walk, const Pret
     captured->collected = collected;
 }
 
-void QueryPlanLogCapture::captureStatistics(QueryPipeline & pipeline)
+void QueryPlanLogCapture::captureStatistics(const QueryPipeline & pipeline)
 {
     const StepProfilerPtr profiler = pipeline.getStepProfiler();
 
     if (!captured || !profiler)
         return;
 
-    /// Runs on the query-finish path after the client has already received the result. An exception
-    /// here would fail a query that had already succeeded, so diagnostics must not propagate.
+    /// Runs on the logging path of a query that has finished or failed. An exception here would
+    /// replace the query's own outcome, so diagnostics must not propagate.
     ///
     /// The memory of the analysis is tracked: with work intervals collected, it allocates in proportion to
     /// the number of tasks the query ran, so it must stay within the query and user limits. Running
@@ -231,6 +234,44 @@ void QueryPlanLogCapture::captureStatistics(QueryPipeline & pipeline)
         captured->execution_time_ns = stats.getExecutionTimeNs();
         captured->max_threads = stats.getMaxThreads();
         captured->execution_time_breakdown = stats.executionTimeBreakdown();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
+}
+
+void QueryPlanLogCapture::captureFailure(const QueryPipeline & pipeline)
+{
+    const StepProfilerPtr profiler = pipeline.getStepProfiler();
+
+    if (!captured || !profiler)
+        return;
+
+    if (profiler->hasExecutionStopped())
+        captureStatistics(pipeline);
+
+    /// Runs on the exception path, which must report the query's own exception rather than one of
+    /// its diagnostics.
+    try
+    {
+        /// The captured plan is the server's, see `dropCapturedPlan`. This also keeps the query's
+        /// limits, which it may have failed by exceeding, from applying to it.
+        ServerOwnedMemoryScope server_owned;
+
+        auto failure = profiler->getFailure();
+        if (!failure)
+            return;
+
+        /// The document references nodes by id, so an id that is not one of them is not written.
+        const UInt64 step_index = failure->step_index;
+        const bool is_node = step_index != PlanStepIndex::NONE
+            && std::ranges::any_of(captured->nodes, [&](const CapturedStep & node) { return node.id == step_index; });
+
+        captured->failure = CapturedFailure{
+            .node_id = is_node ? std::optional<UInt64>(step_index) : std::nullopt,
+            .group_id = failure->step_group,
+            .processor_name = std::move(failure->processor_name)};
     }
     catch (...)
     {

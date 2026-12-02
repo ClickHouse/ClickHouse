@@ -281,6 +281,18 @@ JSONBuilder::ItemPtr capturedPlanToJSON(const CapturedPlan & captured)
     collected->add(PlanJSONKeys::collected_join_matches, captured.collected.join_matches);
     result->add(PlanJSONKeys::collected, std::move(collected));
 
+    if (captured.failure)
+    {
+        auto failure = std::make_unique<JSONBuilder::JSONMap>();
+        if (captured.failure->node_id)
+        {
+            failure->add("NodeId", *captured.failure->node_id);
+            failure->add("GroupId", captured.failure->group_id);
+        }
+        failure->add("Processor", captured.failure->processor_name);
+        result->add("Failure", std::move(failure));
+    }
+
     auto output_array = std::make_unique<JSONBuilder::JSONArray>();
     for (const auto & column : captured.output)
         output_array->add(column);

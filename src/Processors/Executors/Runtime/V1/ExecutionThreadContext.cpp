@@ -13,6 +13,7 @@
 #include <base/defines.h>
 #include <base/scope_guard.h>
 #include <Common/Logger.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
@@ -236,6 +237,24 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     {
         setException(std::current_exception());
         success = false;
+    }
+
+    /// Taken on the thread that ran the work, which is the only one writing it. Checked before it is
+    /// taken, so that a job that passed nothing on costs no more than the check.
+    if (step_profiler && processor->hasPassedOnException())
+    {
+        /// A diagnostic: the exception is already on its way, and is what the query must fail with,
+        /// even if it is the one of running out of memory. The memory is the query's, as is the
+        /// profiler that keeps it, so it stays counted; only its limits are not to fail this.
+        LockMemoryExceptionInThread lock_memory_exception;
+        try
+        {
+            step_profiler->addPassedOnException(processor->takePassedOnException(), *processor);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+        }
     }
 
     UInt64 elapsed_ns = 0;
