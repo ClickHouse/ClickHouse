@@ -381,8 +381,11 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 const bool database_exists_so_nothing_is_created
                     = (mode != Mode::CHECK_ACCESS_ONLY) && DatabaseCatalog::instance().isDatabaseExist(database_name);
 
-                if (!context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]
-                    && !database_exists_so_nothing_is_created && database_info.create_database_query)
+                const bool engines_replaced_to_null = context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]
+                    && (mode != Mode::CHECK_ACCESS_ONLY
+                        || restore_settings.core_settings.tryGet(REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING) != nullptr);
+
+                if (!engines_replaced_to_null && !database_exists_so_nothing_is_created && database_info.create_database_query)
                 {
                     const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
                     if (create.storage && create.storage->engine && create.storage->engine->name == "Backup"
@@ -480,7 +483,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist)
             {
                 required_access.append_range(StorageFactory::instance().getCreateAccess(create));
-                required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context->getUserName()));
+                required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context));
             }
 
             /// A skipped database creates none of its tables, so their targets are never written to.

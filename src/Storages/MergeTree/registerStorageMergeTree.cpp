@@ -1042,22 +1042,26 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     || metadata.add_minmax_index_for_block_offset_column;
                 if (using_auto_minmax_index && index_name.starts_with(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX))
                 {
-                    /// A backup made before 25.12 has the implicit indices too.
-                    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE)
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create table because index {} uses a reserved index name", index_name);
-
                     /// Backward compatibility: older versions (before 25.12) stored implicit indices on disk
                     /// as regular indices. Skip one identical to the index generated below, keep any other one.
                     String col_name = index_name.substr(strlen(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX));
+                    bool is_legacy_implicit_index = false;
                     if (columns.has(col_name))
                     {
                         const auto & col_type = columns.get(col_name).type;
-                        if (((metadata.add_minmax_index_for_numeric_columns && isNumber(col_type))
+                        is_legacy_implicit_index
+                            = ((metadata.add_minmax_index_for_numeric_columns && isNumber(col_type))
                                 || (metadata.add_minmax_index_for_string_columns && isString(col_type))
                                 || (metadata.add_minmax_index_for_temporal_columns && isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(col_type)))
-                            && index->formatWithSecretsOneLine() == createImplicitMinMaxIndexAST(col_name)->formatWithSecretsOneLine())
-                            continue;
+                            && index->formatWithSecretsOneLine() == createImplicitMinMaxIndexAST(col_name)->formatWithSecretsOneLine();
                     }
+
+                    /// A backup made before 25.12 has the implicit indices too.
+                    if (is_fresh_definition && (args.mode != LoadingStrictnessLevel::RESTORE || !is_legacy_implicit_index))
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create table because index {} uses a reserved index name", index_name);
+
+                    if (is_legacy_implicit_index)
+                        continue;
                 }
 
                 metadata.secondary_indices.push_back(IndexDescription::getIndexFromAST(index, columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context));
@@ -1256,8 +1260,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     }
 
     /// Before construction, which creates directories and Keeper nodes that a rejected definition would leave behind.
-    /// Not on server startup, which never checked it: a table stored before a check was added must keep loading.
-    if (!isLoadingFromExistingMetadata(args.mode))
+    /// Only for a fresh definition: a stored one is checked after construction, as before, only by the queries that
+    /// checked it, so a table stored before a check was added keeps loading on startup and on `ATTACH DATABASE`.
+    if (is_fresh_definition)
         validateColumnsAgainstVirtuals(
             metadata.columns,
             MergeTreeData::createVirtuals(metadata.hasPartitionKey() ? &metadata.partition_key : nullptr),

@@ -110,7 +110,7 @@ public:
 
     /// The grants that the stated `SQL SECURITY` of a view requires, checked where the query is not executed by the user
     /// (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
-    static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const String & current_user_name);
+    static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_);
 
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
     static void processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view = false, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE);

@@ -19,3 +19,16 @@ GROUP BY table ORDER BY table;
 
 DROP TABLE src;
 DROP TABLE dst;
+
+-- An explicit setting of the new table wins over an inherited one also when it is spelled as an alias.
+CREATE TABLE src (x UInt64) ENGINE = MergeTree ORDER BY x
+SETTINGS enable_block_number_column = 0, enable_block_number_column = 1;
+CREATE TABLE dst AS src SETTINGS allow_experimental_block_number_column = 0;
+INSERT INTO dst VALUES (1);
+INSERT INTO dst VALUES (2);
+OPTIMIZE TABLE dst FINAL;
+SELECT count() FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 'dst' AND column = '_block_number' AND active;
+
+DROP TABLE src;
+DROP TABLE dst;

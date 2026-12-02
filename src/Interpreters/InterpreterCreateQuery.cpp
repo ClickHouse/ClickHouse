@@ -1318,7 +1318,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             copied_columns->set(copied_columns->columns, formatColumns(properties.columns));
             if (auto codec_declarations = formatCodecDeclarations(properties.columns); !codec_declarations->children.empty())
                 copied_columns->set(copied_columns->codec_declarations, codec_declarations);
-            getColumnsDescription(*copied_columns, getContext(), mode, is_restore_from_backup, /*check_defaults_over_virtual_columns=*/ true);
+            /// The copy keeps the types of the source, so they are not made `Nullable` here either.
+            auto validation_context = Context::createCopy(getContext());
+            validation_context->setSetting("data_type_default_nullable", false);
+            getColumnsDescription(*copied_columns, validation_context, mode, is_restore_from_backup, /*check_defaults_over_virtual_columns=*/ true);
         }
 
         if (!create.comment && !as_storage_metadata->comment.empty())
@@ -1816,13 +1819,14 @@ namespace
 
         /// A later occurrence of a repeated source setting replaces the earlier one, as it does in the source table.
         /// It moves to the end, so it also stays after an alias of the same setting, which is applied in order too.
+        /// An explicit setting wins over an inherited one also when either is spelled as an alias.
         std::unordered_set<String> explicit_names;
         for (const auto & change : storage.settings->changes)
-            explicit_names.insert(change.name);
+            explicit_names.emplace(MergeTreeSettings::resolveName(change.name));
         auto & changes = storage.settings->changes;
         for (const auto & change : source_settings->changes)
         {
-            if (explicit_names.contains(change.name))
+            if (explicit_names.contains(String(MergeTreeSettings::resolveName(change.name))))
                 continue;
             std::erase_if(changes, [&](const SettingChange & existing) { return existing.name == change.name; });
             changes.push_back(change);
@@ -3878,6 +3882,10 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create,
     /// authorized against the user-visible name the table will be published under instead.
     const bool target_is_temporary = !published_table_name.empty();
 
+    /// The data comes from the backup. A definition there may still say `AS SELECT`, `POPULATE` or `CLONE AS`.
+    if (is_restore_from_backup)
+        return {};
+
     /// If the query is a CREATE SELECT, insert the data into the table.
     if (create.isCreateQueryWithImmediateInsertSelect())
     {
@@ -4462,7 +4470,7 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
             required_access.emplace_back(AccessType::CREATE_TEMPORARY_VIEW);
         else
             required_access.emplace_back(AccessType::CREATE_VIEW, create.getDatabase(), create.getTable());
-        required_access.append_range(getSQLSecurityAccess(create, getContext()->getUserName()));
+        required_access.append_range(getSQLSecurityAccess(create, getContext()));
     }
     else
     {
@@ -4639,16 +4647,38 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
     }
 }
 
-AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreateQuery & create, const String & current_user_name)
+AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_)
 {
     AccessRightsElements required_access;
-    if (!create.sql_security)
+
+    /// The same defaults as `execute` and `processSQLSecurityOption` apply where the view is created.
+    const auto * sql_security = create.sql_security ? &create.sql_security->as<const ASTSQLSecurity &>() : nullptr;
+    if (!sql_security
+        && (!create.supportSQLSecurity()
+            || (!create.refresh_strategy && context_->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query])))
         return required_access;
-    const auto & sql_security = create.sql_security->as<const ASTSQLSecurity &>();
-    if (sql_security.type == SQLSecurityType::NONE)
+
+    std::optional<SQLSecurityType> type = sql_security ? sql_security->type : std::nullopt;
+    bool definer_is_current_user = sql_security && sql_security->is_definer_current_user;
+    String definer = sql_security && sql_security->definer ? sql_security->definer->toString() : "";
+
+    const auto & settings = context_->getSettingsRef();
+    if (!type)
+    {
+        type = create.is_materialized_view ? settings[Setting::default_materialized_view_sql_security]
+                                           : settings[Setting::default_normal_view_sql_security];
+        if (*type == SQLSecurityType::DEFINER)
+        {
+            const String & default_definer = settings[Setting::default_view_definer];
+            definer_is_current_user = default_definer == "CURRENT_USER";
+            definer = definer_is_current_user ? "" : default_definer;
+        }
+    }
+
+    if (*type == SQLSecurityType::NONE)
         required_access.emplace_back(AccessType::ALLOW_SQL_SECURITY_NONE);
-    if (sql_security.definer && !sql_security.is_definer_current_user && sql_security.definer->toString() != current_user_name)
-        required_access.emplace_back(AccessType::SET_DEFINER, sql_security.definer->toString());
+    if (!definer.empty() && !definer_is_current_user && definer != context_->getUserName())
+        required_access.emplace_back(AccessType::SET_DEFINER, definer);
     return required_access;
 }
 

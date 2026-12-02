@@ -249,15 +249,17 @@ StorageTimeSeries::StorageTimeSeries(
     else
     {
         auto normalized_create_query = makeNormalizedCreateQuery(query, local_context, mode, is_restore_from_backup);
-        targets = buildTargets(*normalized_create_query, table_id, local_context, mode, is_restore_from_backup);
 
         /// Load TimeSeries settings from the `SETTINGS` clause.
         if (normalized_create_query->storage)
             settings->loadFromQuery(*normalized_create_query->storage);
 
         /// The normalization checks a new table only, and `RESTORE` creates one from a definition in the backup.
+        /// Before `buildTargets`, which creates the inner tables that a rejected definition would leave behind.
         if (isFreshDefinition(mode))
             checkTimeSeriesSettings(*settings);
+
+        targets = buildTargets(*normalized_create_query, table_id, local_context, mode, is_restore_from_backup);
 
         /// Re-derive columns from the normalized AST rather than trusting the `columns` argument.
         /// For CREATE / RESTORE the query arrives already normalized.
