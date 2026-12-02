@@ -9606,6 +9606,9 @@ void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(zkutil::ZooKeeperP
 
 bool StorageReplicatedMergeTree::hasLightweightUpdatesInProgress() const
 {
+    /// It is called from `checkAlterIsPossible`, before `alter` sets its component.
+    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::hasLightweightUpdatesInProgress");
+
     /// The block numbers of the updates of all replicas are in Keeper.
     auto zookeeper = getZooKeeper();
     std::optional<PartitionIdsHint> partition_ids_hint;
