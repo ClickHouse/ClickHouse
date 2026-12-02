@@ -963,18 +963,33 @@ public:
 
     MutableDataPartsVector tryLoadPartsToAttach(const PartitionCommand & command, ContextPtr context, PartsTemporaryRename & renamed_parts);
 
+    /// Throws if the parts that `CLEAR COLUMN` of `_block_number` / `_block_offset` (see `isClearOfBlockColumns`) affects
+    /// have unapplied patch parts.
+    void assertNoPatchesForClearOfBlockColumns(const AlterCommand & command, ContextPtr local_context) const;
+
     bool assertNoPatchesForParts(const DataPartsVector & parts, const DataPartsVector & patches, std::string_view command, bool throw_on_error = true) const;
 
-    /// The same rejection for `parts` and `patches` that may span several partitions: a patch part
-    /// covers the base parts of its own partition only, so every partition is checked on its own.
-    /// `command` names the statement adopting the parts (`ATTACH` or `REPLACE`); the message of
-    /// `assertNoPatchesForParts` repeats it per partition as "<command> PARTITION <id> FROM".
-    void assertNoPatchesForPartitionedParts(const DataPartsVector & parts, const DataPartsVector & patches, std::string_view command) const;
+    /// Metadata mutations (RENAME/DROP COLUMN) are applied to a part on read, as alter conversions derived from the
+    /// table's own mutation history, which a clone into another table leaves behind. Call on the SOURCE table of a
+    /// cross-table clone. Refuses a part only if a column the table has would read through a lost conversion.
+    void assertNoUnappliedMetadataMutationsForParts(
+        const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot, std::string_view command) const;
 
-    /// Rejects when any partition of this table has unapplied patch parts, which the commands adopting
-    /// the parts (`ATTACH PARTITION ALL FROM`) do not carry. Reads the visible base parts and the patch
-    /// parts under one parts lock, so a concurrent `APPLY PATCHES` cannot tear the two lists.
-    void assertNoUnappliedPatchesInAllPartitions(std::string_view command, ContextPtr query_context);
+    /// The rejections above for `parts` and `patches` that may span several partitions: a patch part covers
+    /// the base parts of its own partition only, so every partition is checked on its own.
+    /// `command` names the statement adopting the parts (`ATTACH` or `REPLACE`); the messages repeat it per
+    /// partition as "<command> PARTITION <id> FROM".
+    void assertNoUnappliedPatchesOrMetadataMutationsForPartitionedParts(
+        const DataPartsVector & parts,
+        const DataPartsVector & patches,
+        const StorageMetadataPtr & metadata_snapshot,
+        std::string_view command) const;
+
+    /// Rejects when any partition of this table has unapplied patch parts or metadata mutations, which the
+    /// commands adopting the parts (`ATTACH PARTITION ALL FROM`) do not carry. Reads the visible base parts
+    /// and their patch parts under one parts lock, so a concurrent `APPLY PATCHES` cannot tear the two lists.
+    void assertNoUnappliedPatchesOrMetadataMutationsInAllPartitions(
+        const StorageMetadataPtr & metadata_snapshot, std::string_view command, ContextPtr query_context);
 
     /// If the table contains too many active parts, sleep for a while to give them time to merge.
     /// If until is non-null, wake up from the sleep earlier if the event happened.
@@ -2211,8 +2226,8 @@ protected:
     void checkTableCanBeDropped(ContextPtr query_context) const override;
     void checkTableSizeBelowDropLimit(ContextPtr query_context) const override;
 
-    /// Tries to drop part in background without any waits or throwing exceptions in case of errors.
-    virtual void dropPartNoWaitNoThrow(const String & part_name) = 0;
+    /// Tries to drop parts in background without any waits or throwing exceptions in case of errors.
+    virtual void dropPartsNoWaitNoThrow(const Strings & part_names) = 0;
 
     virtual void dropPart(const String & part_name, bool detach, ContextPtr context) = 0;
     virtual void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) = 0;
@@ -2311,6 +2326,9 @@ protected:
             const DiskPtr disk;
 
             bool is_loaded = false;
+            /// Set from the ancestor that loaded `Active` and therefore covers this part.
+            bool covering_part_is_non_transactional = false;
+            String covering_part_name;
             std::map<MergeTreePartInfo, std::shared_ptr<Node>> children;
         };
 
@@ -2580,6 +2598,7 @@ private:
         const MergeTreePartInfo & part_info,
         const String & part_name,
         const DiskPtr & part_disk_ptr,
+        const PartLoadingTree::NodePtr & part_loading_node,
         MergeTreeDataPartState to_state,
         DB::SharedMutex & part_loading_mutex,
         bool is_last_attempt);
@@ -2588,6 +2607,7 @@ private:
         const MergeTreePartInfo & part_info,
         const String & part_name,
         const DiskPtr & part_disk_ptr,
+        const PartLoadingTree::NodePtr & part_loading_node,
         MergeTreeDataPartState to_state,
         DB::SharedMutex & part_loading_mutex,
         size_t backoff_ms,
