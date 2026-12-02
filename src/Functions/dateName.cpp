@@ -163,7 +163,12 @@ public:
             {
                 if constexpr (std::is_same_v<DataType, DataTypeDateTime64>)
                 {
-                    const auto components = DecimalUtils::split(times_data[i], scale);
+                    auto components = DecimalUtils::split(times_data[i], scale);
+                    /// The whole part is truncated towards zero; round it towards negative infinity instead, as
+                    /// `TransformDateTime64` does, so that a value before the epoch with a fractional part is not moved
+                    /// to the next second, which can be in the next day, week or year.
+                    if (times_data[i].value < 0 && components.fractional)
+                        --components.whole;
                     writer.write(buffer, static_cast<Int64>(components.whole), time_zone);
                 }
                 else
