@@ -46,8 +46,13 @@ echo '--- SELECT on the local TimeSeries table only'
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.ts_local TO ${user}"
 all
 
+# The shards are read remotely, so without READ ON REMOTE the Distributed table can't even be described.
+echo '--- SELECT on all tables without READ ON REMOTE'
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${user}"
+all
+
 echo '--- with grants'
-${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${user}; GRANT READ ON REMOTE TO ${user}"
+${CLICKHOUSE_CLIENT} --query "GRANT READ ON REMOTE TO ${user}"
 all
 
 ${CLICKHOUSE_CLIENT} --query "DROP USER ${user}"
