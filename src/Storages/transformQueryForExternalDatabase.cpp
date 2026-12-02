@@ -3,6 +3,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/EnabledRowPolicies.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -10,6 +11,7 @@
 #include <Columns/ColumnConst.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Functions/FunctionFactory.h>
@@ -21,6 +23,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/Context.h>
@@ -41,6 +44,7 @@ namespace Setting
 {
     extern const SettingsBool external_table_strict_query;
     extern const SettingsBool external_storage_push_down_limit;
+    extern const SettingsBool external_storage_push_down_plan_filter;
     extern const SettingsUInt64 parallel_replicas_count;
 }
 
@@ -1012,6 +1016,149 @@ bool containsSourceColumn(const ASTPtr & node, const SourceColumnNames & source_
     return false;
 }
 
+/// Converts a node of a filter `ActionsDAG` into an AST over the columns of the external table.
+/// Returns `nullptr` for a node that has no direct SQL form (a set, an array join, a constant of a type
+/// whose text form differs between databases, etc.), so that the condition containing it stays local.
+/// A DAG shares its common subexpressions, but the conversion visits a shared node once per path, so the work
+/// is limited by `budget` (the number of nodes left to visit): when it is used up, the condition stays local.
+ASTPtr convertFilterNodeToAST(const ActionsDAG::Node & node, size_t & budget)
+{
+    checkStackSize();
+
+    if (budget == 0)
+        return nullptr;
+    --budget;
+
+    switch (node.type)
+    {
+        case ActionsDAG::ActionType::INPUT:
+            return make_intrusive<ASTIdentifier>(node.result_name);
+        case ActionsDAG::ActionType::ALIAS:
+            return convertFilterNodeToAST(*node.children.at(0), budget);
+        case ActionsDAG::ActionType::COLUMN:
+        {
+            if (!node.column || !isColumnConst(*node.column))
+                return nullptr;
+
+            /// Only the constants whose text form is the same in every database are converted, as
+            /// `isCompatible` and `replaceConstantExpressions` expect from the `WHERE` of a direct query.
+            const WhichDataType which(removeNullable(node.result_type));
+
+            if (!which.isNativeInt() && !which.isNativeUInt() && !which.isFloat() && !which.isString())
+                return nullptr;
+            if (isBool(removeNullable(node.result_type)))
+                return nullptr;
+
+            Field value = assert_cast<const ColumnConst &>(*node.column).getField();
+            if (value.isNull())
+                return nullptr;
+            if (value.getType() == Field::Types::Float64 && !std::isfinite(value.safeGet<Float64>()))
+                return nullptr;
+
+            return make_intrusive<ASTLiteral>(std::move(value));
+        }
+        case ActionsDAG::ActionType::FUNCTION:
+        {
+            auto function = make_intrusive<ASTFunction>();
+            function->name = node.function_base->getName();
+            function->arguments = make_intrusive<ASTExpressionList>();
+            function->children.push_back(function->arguments);
+
+            for (const auto * child : node.children)
+            {
+                auto argument = convertFilterNodeToAST(*child, budget);
+                if (!argument)
+                    return nullptr;
+                function->arguments->children.push_back(std::move(argument));
+            }
+            return function;
+        }
+        case ActionsDAG::ActionType::ARRAY_JOIN:
+        case ActionsDAG::ActionType::PLACEHOLDER:
+            return nullptr;
+    }
+}
+
+/// Splits `node` by the top-level `and`, looking through aliases.
+void collectFilterConjuncts(const ActionsDAG::Node & node, VectorWithMemoryTracking<const ActionsDAG::Node *> & conjuncts)
+{
+    const auto * current = &node;
+    while (current->type == ActionsDAG::ActionType::ALIAS)
+        current = current->children.at(0);
+
+    if (current->type == ActionsDAG::ActionType::FUNCTION && current->function_base->getName() == "and")
+    {
+        for (const auto * child : current->children)
+            collectFilterConjuncts(*child, conjuncts);
+        return;
+    }
+
+    conjuncts.push_back(current);
+}
+
+/// The column name does not depend on how an expression is going to be formatted (`a > b` or `greater(a, b)`).
+void collectConjunctTexts(const ASTPtr & where, NameSet & texts)
+{
+    if (!where)
+        return;
+
+    const auto * function = where->as<ASTFunction>();
+    if (function && function->name == "and" && function->arguments)
+    {
+        for (const auto & child : function->arguments->children)
+            collectConjunctTexts(child, texts);
+        return;
+    }
+
+    texts.insert(where->getColumnName());
+}
+
+/// Builds the condition for the external database from the filter that the plan applies over the read of
+/// the table: the conjuncts that can be written as SQL and are not in `original_where` yet.
+/// Returns `nullptr` when there is nothing to add.
+ASTPtr buildPlanFilterWhere(const ActionsDAG & plan_filter, const ASTPtr & original_where)
+{
+    const auto & outputs = plan_filter.getOutputs();
+    if (outputs.size() != 1)
+        return nullptr;
+
+    VectorWithMemoryTracking<const ActionsDAG::Node *> conjuncts;
+    collectFilterConjuncts(*outputs.front(), conjuncts);
+
+    NameSet known_texts;
+    collectConjunctTexts(original_where, known_texts);
+
+    constexpr size_t max_nodes_to_convert = 10000;
+    size_t budget = max_nodes_to_convert;
+
+    ASTs new_conjuncts;
+    for (const auto * conjunct : conjuncts)
+    {
+        auto ast = convertFilterNodeToAST(*conjunct, budget);
+
+        /// A condition that is a bare constant selects nothing in particular and is not valid as a `WHERE` in every
+        /// database (`WHERE 1.5`), so it is only applied by ClickHouse.
+        if (!ast || ast->as<ASTLiteral>())
+            continue;
+
+        if (known_texts.insert(ast->getColumnName()).second)
+            new_conjuncts.push_back(std::move(ast));
+    }
+
+    if (new_conjuncts.empty())
+        return nullptr;
+    if (new_conjuncts.size() == 1)
+        return new_conjuncts.front();
+
+    auto function = make_intrusive<ASTFunction>();
+    function->name = "and";
+    function->setIsOperator(true);
+    function->arguments = make_intrusive<ASTExpressionList>();
+    function->children.push_back(function->arguments);
+    function->arguments->children = std::move(new_conjuncts);
+    return function;
+}
+
 String transformQueryForExternalDatabaseImpl(
     ASTPtr clone_query,
     Names used_columns,
@@ -1026,7 +1173,8 @@ String transformQueryForExternalDatabaseImpl(
     const NameSet & unsupported_functions,
     const NameSet & local_only_columns,
     bool require_dialect_neutral_literals,
-    bool allow_limit_push_down)
+    bool allow_limit_push_down,
+    const ActionsDAG * plan_filter)
 {
     bool strict = context->getSettingsRef()[Setting::external_table_strict_query];
     bool push_down_limit = allow_limit_push_down && context->getSettingsRef()[Setting::external_storage_push_down_limit];
@@ -1061,6 +1209,19 @@ String transformQueryForExternalDatabaseImpl(
     ASTPtr original_where = original_select.where();
     if (const auto & original_prewhere = original_select.prewhere())
         original_where = original_where ? makeASTOperator("and", original_where, original_prewhere) : original_prewhere;
+
+    /// A filter that the plan applies over the read, for example from a view, is not in the query. It is only
+    /// a hint (ClickHouse filters the rows again), so it goes through the same checks as the `WHERE`, and a
+    /// condition that cannot be pushed down is just not sent. Under `strict` it would have to be rejected,
+    /// which is not known for a condition that the query does not contain, so it is not used.
+    if (plan_filter && !strict && context->getSettingsRef()[Setting::external_storage_push_down_plan_filter])
+    {
+        if (auto plan_where = buildPlanFilterWhere(*plan_filter, original_where))
+        {
+            original_where = original_where ? makeASTOperator("and", original_where, plan_where) : plan_where;
+            limit_push_down_allowed = false;
+        }
+    }
 
     /// Since WHERE subexpressions are removed "in-place" (keeping pointers to externally-known subexpressions),
     /// we can check if the original WHERE is fully copied by comparing the ASTs' dumps.
@@ -1269,7 +1430,8 @@ String transformQueryForExternalDatabase(
     const NameSet & unsupported_functions,
     const NameSet & local_only_columns,
     bool require_dialect_neutral_literals,
-    bool allow_limit_push_down)
+    bool allow_limit_push_down,
+    const ActionsDAG * plan_filter)
 {
     allow_limit_push_down = allow_limit_push_down && !hasLocalFilterAppliedBeforeLimit(query_info, context);
 
@@ -1302,7 +1464,8 @@ String transformQueryForExternalDatabase(
             unsupported_functions,
             local_only_columns,
             require_dialect_neutral_literals,
-            allow_limit_push_down);
+            allow_limit_push_down,
+            plan_filter);
     }
 
     auto clone_query = query_info.query->clone();
@@ -1320,7 +1483,8 @@ String transformQueryForExternalDatabase(
         unsupported_functions,
         local_only_columns,
         require_dialect_neutral_literals,
-        allow_limit_push_down);
+        allow_limit_push_down,
+        plan_filter);
 }
 
 void rejectOuterFilterForQueryBackedExternalSourceIfStrict(
