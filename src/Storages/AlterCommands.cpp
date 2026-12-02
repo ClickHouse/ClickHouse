@@ -24,6 +24,7 @@
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/RenameColumnVisitor.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -107,6 +108,36 @@ namespace MergeTreeSetting
 
 namespace
 {
+
+/// Throws if the default expression of the column `column_name` references a subcolumn of the column itself, e.g.
+/// `` `c.n.x` `` from inside `c Tuple(b UInt8, n Tuple(x UInt8))`. Such a default can never be evaluated. The owner
+/// of a subcolumn is chosen as the analyzer does it (see `tryGetColumnOwningSubcolumn`), from the final columns: a
+/// reference may be owned by another column with a dotted name (`c.n`) when the default is set, while a later
+/// `MODIFY COLUMN` of the same query changes the type of `c` and keeps the default, so that `c` owns it instead.
+void checkDefaultDoesNotReferenceOwnSubcolumn(const ColumnsDescription & columns, const String & column_name)
+{
+    auto column_default = columns.getDefault(column_name);
+    if (!column_default || !column_default->expression)
+        return;
+
+    auto expression = column_default->expression->clone();
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(expression);
+
+    for (const auto & name : data.requiredColumns())
+    {
+        /// An exact column name takes precedence over a subcolumn.
+        if (name == column_name || columns.has(name))
+            continue;
+
+        auto owner = tryGetColumnOwningSubcolumn(columns, name);
+        if (owner && owner->first == column_name)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The default expression of column {} references its own subcolumn {}. "
+                "A default expression cannot depend on the column it defines.",
+                backQuote(column_name), backQuote(name));
+    }
+}
 
 /// Whether the two names name one setting: a `MergeTree` or a `DataLakeStorageSettings` setting can have several names.
 bool isSameSetting(const String & left, const String & right)
@@ -1976,6 +2007,24 @@ void AlterCommands::apply(
     {
         if (!command.ignore)
             command.apply(metadata_copy, context, share_nested_offsets, &metadata.columns, settings_defaults);
+    }
+
+    /// Checked once all commands are applied: a later command may change the type of the column and keep its default.
+    for (const AlterCommand & command : *this)
+    {
+        if (command.ignore)
+            continue;
+
+        String name;
+        if (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::MODIFY_COLUMN)
+            name = command.column_name;
+        else if (command.type == AlterCommand::RENAME_COLUMN)
+            name = command.rename_to;
+        else
+            continue;
+
+        if (metadata_copy.columns.has(name))
+            checkDefaultDoesNotReferenceOwnSubcolumn(metadata_copy.columns, name);
     }
 
     const bool columns_changed = metadata_copy.columns != metadata.columns;

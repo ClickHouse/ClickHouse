@@ -8,6 +8,8 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
+#include <utility>
 
 namespace DB
 {
@@ -47,6 +49,11 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     ContextPtr context,
     bool save_unneeded_columns = true,
     bool null_as_default = false);
+
+/// Finds the column of `columns` that owns the subcolumn `name` (the shortest prefix of `name` naming a column whose
+/// type has the rest of `name` as a subcolumn, as the analyzer resolves it), and the name of the subcolumn inside it.
+/// `ALIAS` columns are considered as well.
+std::optional<std::pair<String, String>> tryGetColumnOwningSubcolumn(const ColumnsDescription & columns, const String & name);
 
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
