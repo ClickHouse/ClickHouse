@@ -4222,7 +4222,7 @@ void Changelog::writeThread()
     bool batch_append_ok = true;
     size_t pending_appends = 0;
 
-    /// Highest index a flush may report as durable: lowered by a failed append, raised by successful ones.
+    /// End of the written prefix a flush may report as durable: lowered by a failed append, raised only by writing the next index.
     uint64_t durable_write_ceiling = std::numeric_limits<uint64_t>::max();
 
     /// Flush request that we delay to batch it with more appends and to limit the flush frequency.
@@ -4335,10 +4335,10 @@ void Changelog::writeThread()
                 chassert(current_writer);
 
                 batch_append_ok = current_writer->appendRecord(buildRecord(append_log->index, append_log->log_entry));
-                if (batch_append_ok)
-                    durable_write_ceiling = std::max(durable_write_ceiling, append_log->index);
-                else
+                if (!batch_append_ok)
                     durable_write_ceiling = std::min(durable_write_ceiling, append_log->index - 1);
+                else if (append_log->index == durable_write_ceiling + 1)
+                    durable_write_ceiling = append_log->index;
                 ++pending_appends;
             }
             else

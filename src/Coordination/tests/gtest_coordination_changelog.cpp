@@ -371,10 +371,12 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFai
     changelog.append(entry);
     EXPECT_FALSE(changelog.flush());
 
+    /// Entry 1 was never written, so the later entries are not durable.
     for (size_t i = 0; i < 10; ++i)
     {
         changelog.append(entry);
-        EXPECT_TRUE(changelog.flush());
+        EXPECT_FALSE(changelog.flush());
+        EXPECT_EQ(changelog.last_durable_index(), 0);
     }
 }
 
@@ -401,6 +403,10 @@ TEST_P(CoordinationTestWithCompression, ChangelogCompactDoesNotReportFailedAppen
 
     changelog.compact(0);
     EXPECT_EQ(changelog.last_durable_index(), 0);
+
+    changelog.write_at(1, entry);
+    EXPECT_TRUE(changelog.flush());
+    EXPECT_EQ(changelog.last_durable_index(), 1);
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestFile)
