@@ -64,6 +64,10 @@ compare 0
 compare 54498
 compare 54499
 
+# The contract checked here is that the output is backward-compatible: every revision gets the bytes of a plain column.
+# Only the revision-0 dump is read back, because `NativeInputFormat` (`INSERT ... FORMAT Native`, `--input-format Native`)
+# always parses revision-0 blocks, independently of this feature: a non-zero revision adds `BlockInfo` and may use the
+# size-stream `String` layout, so its dumps are not accepted by the input format even for a plain table.
 # A revision-0 dump is exactly what a `Native` reader without custom serialization support expects,
 # so it can be read back to prove the materialized fallback is not only identical, but also correct.
 echo 'revision 0 round-trip'
