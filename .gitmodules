@@ -101,9 +101,6 @@
 [submodule "contrib/msgpack-c"]
 	path = contrib/msgpack-c
 	url = https://github.com/ClickHouse/msgpack-c
-[submodule "contrib/libcpuid"]
-	path = contrib/libcpuid
-	url = https://github.com/anrieff/libcpuid
 [submodule "contrib/openldap"]
 	path = contrib/openldap
 	url = https://github.com/openldap/openldap
@@ -149,9 +146,6 @@
 [submodule "contrib/libstemmer_c"]
 	path = contrib/libstemmer_c
 	url = https://github.com/ClickHouse/libstemmer_c
-[submodule "contrib/wordnet-blast"]
-	path = contrib/wordnet-blast
-	url = https://github.com/ClickHouse/wordnet-blast
 [submodule "contrib/libpqxx"]
 	path = contrib/libpqxx
 	url = https://github.com/ClickHouse/libpqxx
@@ -306,12 +300,6 @@
 [submodule "contrib/double-conversion"]
 	path = contrib/double-conversion
 	url = https://github.com/google/double-conversion
-[submodule "contrib/mongo-cxx-driver"]
-	path = contrib/mongo-cxx-driver
-	url = https://github.com/ClickHouse/mongo-cxx-driver.git
-[submodule "contrib/mongo-c-driver"]
-	path = contrib/mongo-c-driver
-	url = https://github.com/ClickHouse/mongo-c-driver
 [submodule "contrib/sz3"]
 	path = contrib/sz3
 	url = https://github.com/ClickHouse/SZ3.git
@@ -324,9 +312,6 @@
 [submodule "contrib/delta-kernel-rs"]
 	path = contrib/delta-kernel-rs
 	url = https://github.com/ClickHouse/delta-kernel-rs.git
-[submodule "contrib/SHA3IUF"]
-	path = contrib/SHA3IUF
-	url = https://github.com/brainhub/SHA3IUF.git
 [submodule "contrib/xgboost"]
 	path = contrib/xgboost
 	url = https://github.com/ClickHouse/xgboost
@@ -354,15 +339,9 @@
 [submodule "contrib/darts-clone"]
 	path = contrib/darts-clone
 	url = https://github.com/s-yata/darts-clone
-[submodule "contrib/libcotp"]
-	path = contrib/libcotp
-	url = https://github.com/paolostivanin/libcotp.git
 [submodule "contrib/clickstack"]
 	path = contrib/clickstack
 	url = https://github.com/ClickHouse/clickhouse-clickstack.git
-[submodule "contrib/ipcrypt2"]
-	path = contrib/ipcrypt2
-	url = https://github.com/jedisct1/ipcrypt2.git
 [submodule "contrib/heks"]
 	path = contrib/heks
 	url = https://github.com/ClickHouse/heks.git
