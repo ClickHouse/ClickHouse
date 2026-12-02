@@ -14,7 +14,7 @@ SELECT sum(length(c)) FROM (SELECT number AS k, max(arrayMap(x -> repeat(toStrin
 SELECT sum(length(c.1)) FROM (SELECT number % 1024 AS k, max(tuple(repeat('a', if(number < 1024, 1, 65000)))) AS c FROM numbers(2048) GROUP BY k); -- { serverError MEMORY_LIMIT_EXCEEDED }
 SELECT sum(length(c.1)) FROM (SELECT number % 1024 AS k, min(tuple(repeat(if(number < 1024, 'b', 'a'), if(number < 1024, 1, 65000)))) AS c FROM numbers(2048) GROUP BY k); -- { serverError MEMORY_LIMIT_EXCEEDED }
 SELECT sum(length(c)) FROM (SELECT number AS k, any(repeat(toString(number % 2), 65000)) RESPECT NULLS AS c FROM numbers(1024) GROUP BY k); -- { serverError MEMORY_LIMIT_EXCEEDED }
-SELECT sum(length(c.String)) FROM (SELECT number AS k, anyLast(CAST(repeat(toString(number % 2), 65000), 'Dynamic')) RESPECT NULLS AS c FROM numbers(1024) GROUP BY k); -- { serverError MEMORY_LIMIT_EXCEEDED }
+SELECT sum(length(c.String)) FROM (SELECT number AS k, anyLast(CAST(repeat('a', 65000), 'Dynamic')) RESPECT NULLS AS c FROM numbers(1024) GROUP BY k); -- { serverError MEMORY_LIMIT_EXCEEDED }
 SELECT sum(length(c.1)) FROM (SELECT number AS k, any(CAST(arrayResize([0.5], 32768), 'QBit(Float32, 32768)')) RESPECT NULLS AS c FROM numbers(512) GROUP BY k); -- { serverError MEMORY_LIMIT_EXCEEDED }
 
 -- One granule per table, so that every column is read in one block on any storage.
