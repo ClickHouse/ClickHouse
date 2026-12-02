@@ -2914,6 +2914,36 @@ def test_insert_rejects_integers_out_of_the_range_of_a_wide_integer_column(start
     node.query("DROP TABLE db.insert_wide_integers", password="123")
 
 
+def test_insert_rejects_numbers_inside_composite_columns(started_cluster):
+    """The numbers inside a `Tuple`, a `Map` or a `Variant` of an existing column are read without a
+    range or a scale check, so a value of such a column is rejected; one without numbers is not."""
+    node = cluster.instances["node"]
+    node.query("CREATE DATABASE IF NOT EXISTS db", password="123")
+    node.query("DROP TABLE IF EXISTS db.insert_composites", password="123")
+    node.query(
+        "CREATE TABLE db.insert_composites (id Int32, t Tuple(Int32), d Tuple(Decimal32(1)), "
+        "m Array(Map(String, Int32)), s Tuple(String)) ENGINE = MergeTree ORDER BY id",
+        password="123",
+    )
+    collection = make_client()["db"]["insert_composites"]
+    for document in [
+        {"id": 1, "t": [2147483648]},
+        {"id": 1, "t": [1]},
+        {"id": 1, "d": [1.25]},
+        {"id": 1, "m": [{"k": 2147483648}]},
+    ]:
+        with pytest.raises(pymongo.errors.OperationFailure, match="inside a Tuple, a Map or a Variant"):
+            collection.insert_one(document)
+    assert collection.count_documents({}) == 0
+
+    collection.insert_one({"id": 2, "s": ["abc"]})
+    assert (
+        node.query("SELECT id, s FROM db.insert_composites FORMAT TSV", password="123").strip()
+        == "2\t('abc')"
+    )
+    node.query("DROP TABLE db.insert_composites", password="123")
+
+
 def test_document_sequence_before_the_body(started_cluster):
     """`OP_MSG` allows its sections in any order, so a document sequence may come before the body."""
     collection = make_client()["db"]["sequence_before_body"]

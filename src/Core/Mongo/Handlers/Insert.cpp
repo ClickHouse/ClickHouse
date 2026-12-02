@@ -5,6 +5,10 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
@@ -444,6 +448,9 @@ struct IntegerRange
     std::optional<String> inexact_in_float64;
     std::optional<String> inexact_in_float32;
     std::optional<String> inexact_in_bfloat16;
+    /// The field holds a nested document inside an array, which goes into a `Tuple`, a `Map` or a
+    /// `JSON` element of the column, see `checkValuesFitColumns`.
+    bool has_document = false;
 };
 
 /** The integer a string is the text of: the `JSONEachRow` reader reads a quoted number into a number
@@ -534,6 +541,12 @@ void recordNumbers(
         return;
     }
 
+    if (value.IsObject())
+    {
+        integer_ranges[name].has_document = true;
+        return;
+    }
+
     std::optional<WideInteger> number;
     if (value.IsInt64())
         number = WideInteger::fromInt128(value.GetInt64());
@@ -600,6 +613,36 @@ void recordNumberRanges(
         recordNumbers(it->name.GetString(), it->value, integer_ranges, decimal_scales);
 }
 
+/// Whether a value of `type` holds a number anywhere inside it.
+bool hasNumber(const DataTypePtr & type)
+{
+    if (WhichDataType(type).isNumber())
+        return true;
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
+        return hasNumber(nullable_type->getNestedType());
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+        return hasNumber(low_cardinality_type->getDictionaryType());
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+        return hasNumber(array_type->getNestedType());
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
+        return hasNumber(map_type->getKeyType()) || hasNumber(map_type->getValueType());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        for (const auto & element : tuple_type->getElements())
+            if (hasNumber(element))
+                return true;
+        return false;
+    }
+    if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get()))
+    {
+        for (const auto & alternative : variant_type->getVariants())
+            if (hasNumber(alternative))
+                return true;
+        return false;
+    }
+    return false;
+}
+
 /// The range of the values of an integer type, nothing for any other type.
 std::optional<std::pair<WideInteger, WideInteger>> getIntegerTypeRange(const DataTypePtr & type)
 {
@@ -655,6 +698,12 @@ std::optional<std::pair<WideInteger, WideInteger>> getIntegerTypeRange(const Dat
   * a small first value becomes `-2147483648`. So the integers of every field - the values and the
   * elements of the arrays - are checked against the range of the integer type of its column the
   * same way, before anything is written, and so are the integers of a later insert.
+  *
+  * Only a column whose values are numbers, or arrays of them, has a type to check a value against.
+  * The numbers inside a `Tuple`, a `Map` or a `Variant` - the members of `Tuple(Int32)` written as
+  * `[2147483648]`, or the values of the documents of an array going into `Array(Map(String, Int32))`
+  * - are read by the same unchecked readers, so a value of such a column with a number in its type
+  * is rejected rather than stored wrapped around or rounded.
   */
 void checkValuesFitColumns(
     const CollectionRef & collection,
@@ -716,8 +765,28 @@ void checkValuesFitColumns(
         return type;
     };
 
+    for (const auto & name : field_names)
+    {
+        auto it = column_types.find(name);
+        if (it == column_types.end())
+            continue;
+        auto value_type = get_value_type(it->second);
+        const WhichDataType which(value_type);
+        if ((which.isTuple() || which.isMap() || which.isVariant()) && hasNumber(value_type))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The field '{}' holds a value for its column of the type {}, which has numbers inside a Tuple, a Map or a Variant: "
+                "such a value is not checked to fit the column, so it cannot be stored",
+                name,
+                it->second);
+    }
+
     for (const auto & [name, range] : integer_ranges)
     {
+        /// A nested document of an array has no number of its own to check, see above.
+        if (!range.min && !range.non_integer)
+            continue;
+
         auto it = column_types.find(name);
         if (it == column_types.end())
             throw Exception(
@@ -766,6 +835,8 @@ void checkValuesFitColumns(
                 *range.non_integer,
                 it->second);
 
+        if (!range.min)
+            continue;
         if (*range.min < type_min || type_max < *range.max)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
