@@ -1085,7 +1085,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
         if (data.getContext()->getSettingsRef()[Setting::in_null_as_unknown]
             && (node.name == "in" || node.name == "notIn" || node.name == "globalIn" || node.name == "globalNotIn"))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Setting 'in_null_as_unknown' currently requires the new analyzer");
+                "Setting 'in_null_as_unknown' currently requires the analyzer");
         /// Let's find the type of the first argument (then getActionsImpl will be called again and will not affect anything).
         visit(node.arguments->children.at(0), data);
 
