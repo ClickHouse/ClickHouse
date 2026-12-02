@@ -29,8 +29,8 @@ size_t MergeTreeReaderCompactMultipleBuffers::readRows(
     MutableColumns & res_columns, Columns & shared_columns)
 try
 {
-    init();
-
+    /// The streams are created by `readGranule` when a granule is read from the part: if the columns cache serves all
+    /// the granules, no stream is needed, and creating one would load the marks (see `shouldUseSharedStream`).
     if (continue_reading)
         from_mark = next_mark;
 
@@ -57,6 +57,8 @@ catch (...)
 void MergeTreeReaderCompactMultipleBuffers::readGranule(
     size_t mark, size_t rows_to_read, MutableColumns & res_columns, const std::vector<bool> * columns_mask)
 {
+    init();
+
     auto is_selected = [&](size_t pos) { return res_columns[pos] && (!columns_mask || (*columns_mask)[pos]); };
 
     deserialize_binary_bulk_state_map.clear();
