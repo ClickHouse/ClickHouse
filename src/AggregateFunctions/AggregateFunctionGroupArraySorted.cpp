@@ -296,7 +296,7 @@ public:
                 else
                 {
                     writeBinary(true, buf);
-                    serialization->serializeBinary(element, buf, {});
+                    serialization->serializeBinary(element, buf, getDefaultFormatSettings());
                 }
             }
         }
@@ -332,7 +332,7 @@ public:
                 bool has_value = false;
                 readBinary(has_value, buf);
                 if (has_value)
-                    serialization->deserializeBinary(element, buf, {});
+                    serialization->deserializeBinary(element, buf, getDefaultFormatSettings());
             }
         }
         else
