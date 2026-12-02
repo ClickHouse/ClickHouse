@@ -1172,7 +1172,6 @@ void LocalServer::cleanup()
         if (global_context)
         {
             /// A refresh creates and exchanges tables, so none may run once the databases shut down.
-            /// Stopped before the table load stops and joined after it, as in the server.
             global_context->getRefreshSet().setRefreshesStopped(true);
             /// Wait for the running jobs of the asynchronous table load and cancel the pending ones,
             /// so that they do not race with the shutdown of the databases, as in the server.
