@@ -29,7 +29,8 @@ public:
     void addProducerRank(UInt64 rank)
     {
         held = true;
-        rank_sum += rank;
+        if (!ranks_combine_by_max)
+            rank_sum += rank;
         rank_max = std::max(rank_max, rank);
     }
 
