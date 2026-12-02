@@ -483,6 +483,18 @@ void MySQLReplicationHandler::rollbackToSavepoint(const String & savepoint)
             scheduleSnapshot(table,
                 "a part of a transaction was rolled back after it had been written to the table, "
                 "because the transaction was larger than the buffer of the replication");
+
+        /// The rows of the transaction which are in the buffers were added after that part was written, so after
+        /// the savepoint as well (a savepoint which is set later is known): they are rolled back, in every table.
+        for (auto & [table, buffer] : buffers)
+        {
+            if (!buffer.transaction_rows)
+                continue;
+            for (auto & column : buffer.columns)
+                column->popBack(buffer.transaction_rows);
+            buffered_rows -= std::min(buffered_rows, buffer.transaction_rows);
+            buffer.transaction_rows = 0;
+        }
         return;
     }
 
@@ -668,7 +680,11 @@ void MySQLReplicationHandler::processQuery(const QueryEvent & event, const Event
     try
     {
         statement = parseStatement(
-            query, event.sql_mode, StatementSource{.is_mariadb = server_info.is_mariadb, .version = server_info.version_number});
+            query, event.sql_mode,
+            StatementSource{
+                .is_mariadb = server_info.is_mariadb,
+                .version = server_info.version_number,
+                .explicit_defaults_for_timestamp = event.explicit_defaults_for_timestamp});
     }
     catch (const Exception & e)
     {
@@ -951,8 +967,7 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
             };
 
             /// The tables of the statement: the one whose rows it changes, or, if the statement is not of a form which
-            /// tells it, every table which it names. A name which is written with a name before it (`a.b`) is a table `b`
-            /// of a database `a` (or a column `b` of a table `a`, which is not a table of ours then).
+            /// tells it, every table which it names.
             size_t stopped_tables = 0;
             for (const auto & changed : statement.tables)
             {
@@ -1039,6 +1054,15 @@ void MySQLReplicationHandler::applyCreateTable(const Statement & statement, cons
 
         dropNestedTable(table);
         forgetTable(table);
+    }
+
+    if (statement.has_timestamp_with_unknown_nullability)
+    {
+        /// The structure is taken from MySQL then, together with the rows.
+        scheduleSnapshot(table,
+            "the table is created with a `TIMESTAMP` column without `NULL` and without `NOT NULL`: whether it is nullable "
+            "depends on `explicit_defaults_for_timestamp` of the session, which the binary log of this server does not have");
+        return;
     }
 
     if (!statement.parse_error.empty())

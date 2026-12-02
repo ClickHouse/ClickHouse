@@ -314,6 +314,8 @@ public:
 
     /// The mode of the session which has executed the statement.
     UInt64 sql_mode = 0;
+    /// `explicit_defaults_for_timestamp` of that session, if it is known.
+    std::optional<bool> explicit_defaults_for_timestamp;
 
     [[nodiscard]] bool eof() const { return pos >= tokens.size(); }
 
@@ -331,23 +333,91 @@ public:
         return res;
     }
 
-    /// All the names of the statement, each with the name before it if they are written with a dot between them
-    /// (`db.t`, and also `t.column`).
-    [[nodiscard]] VectorWithMemoryTracking<TableName> getNames() const
+    /// The names which stand where a table stands in a statement which reads or changes several tables: after `UPDATE`,
+    /// `FROM`, `JOIN`, `INTO`, `TABLE`, `USING`, and after a comma in such a list. The aliases, the columns
+    /// and the names of the common table expressions of the statement are not among them.
+    [[nodiscard]] VectorWithMemoryTracking<TableName> getTableNames() const
     {
         auto is_name = [](const Token & token) { return token.type == Token::Type::Word || token.type == Token::Type::QuotedIdentifier; };
+        auto is_symbol = [](const Token & token, char symbol)
+        {
+            return token.type == Token::Type::Symbol && token.value.size() == 1 && token.value[0] == symbol;
+        };
+        auto is_one_of = [](const Token & token, std::initializer_list<std::string_view> keywords)
+        {
+            return token.type == Token::Type::Word
+                && std::ranges::any_of(keywords, [&](std::string_view keyword) { return equalsCaseInsensitive(token.value, keyword); });
+        };
+
+        /// `WITH name AS (...)`: the name is not a table in the rest of the statement.
+        Strings expressions;
+        for (size_t i = 0; i + 2 < tokens.size(); ++i)
+            if (is_name(tokens[i]) && is_one_of(tokens[i + 1], {"AS"}) && is_symbol(tokens[i + 2], '('))
+                expressions.push_back(tokens[i].value);
 
         VectorWithMemoryTracking<TableName> names;
+        /// Whether a comma is followed by one more table, here and outside of every open parenthesis.
+        bool in_list = false;
+        VectorWithMemoryTracking<bool> outer_lists;
+        bool expect_table = false;
+
         for (size_t i = 0; i < tokens.size(); ++i)
         {
-            if (!is_name(tokens[i]))
-                continue;
+            const Token & token = tokens[i];
 
-            TableName name;
-            name.table = tokens[i].value;
-            if (i >= 2 && tokens[i - 1].type == Token::Type::Symbol && tokens[i - 1].value == "." && is_name(tokens[i - 2]))
-                name.database = tokens[i - 2].value;
-            names.push_back(std::move(name));
+            if (is_symbol(token, '('))
+            {
+                outer_lists.push_back(in_list);
+                in_list = false;
+                expect_table = false;
+            }
+            else if (is_symbol(token, ')'))
+            {
+                if (!outer_lists.empty())
+                {
+                    in_list = outer_lists.back();
+                    outer_lists.pop_back();
+                }
+                expect_table = false;
+            }
+            else if (is_symbol(token, ','))
+            {
+                expect_table = in_list;
+            }
+            else if (is_one_of(token, {"UPDATE", "FROM", "JOIN", "STRAIGHT_JOIN", "INTO", "TABLE", "USING"}))
+            {
+                in_list = true;
+                expect_table = true;
+            }
+            else if (expect_table && is_one_of(token, {"LOW_PRIORITY", "IGNORE", "QUICK", "LATERAL", "ONLY"}))
+            {
+                /// A modifier before the table.
+            }
+            else if (expect_table && is_name(token))
+            {
+                TableName name;
+                name.table = token.value;
+                if (i + 2 < tokens.size() && is_symbol(tokens[i + 1], '.') && is_name(tokens[i + 2]))
+                {
+                    name.database = token.value;
+                    name.table = tokens[i + 2].value;
+                    i += 2;
+                }
+
+                /// A call of a function which gives a table (`JSON_TABLE(...)`) is not a table.
+                const bool is_function = i + 1 < tokens.size() && is_symbol(tokens[i + 1], '(');
+                const bool is_expression = name.database.empty() && std::ranges::find(expressions, name.table) != expressions.end();
+                if (!is_function && !is_expression)
+                    names.push_back(std::move(name));
+                expect_table = false;
+            }
+            else
+            {
+                /// An alias, or a clause which ends the list of the tables.
+                if (is_one_of(token, {"SET", "WHERE", "ON", "GROUP", "ORDER", "HAVING", "LIMIT", "VALUES", "VALUE", "SELECT", "WINDOW", "UNION"}))
+                    in_list = false;
+                expect_table = false;
+            }
         }
         return names;
     }
@@ -907,6 +977,9 @@ struct ParsedColumn
     ColumnDefinition definition;
     ColumnDefaultValue column_default;
     bool has_null_attribute = false;
+    /// A `TIMESTAMP` column without `NULL` and without `NOT NULL`, of a session whose `explicit_defaults_for_timestamp`
+    /// is not known.
+    bool nullability_is_unknown = false;
     bool primary_key = false;
     bool unique = false;
 };
@@ -997,6 +1070,7 @@ ParsedColumn parseColumnDefinition(TokenStream & tokens, String name, bool in_al
     res.definition.name = std::move(name);
 
     bool serial = false;
+    bool has_not_null_attribute = false;
     parseDataType(tokens, res.definition, serial);
     if (serial)
     {
@@ -1017,7 +1091,10 @@ ParsedColumn parseColumnDefinition(TokenStream & tokens, String name, bool in_al
         else if (tokens.accept("NOT"))
         {
             if (tokens.accept("NULL"))
+            {
                 res.definition.nullable = false;
+                has_not_null_attribute = true;
+            }
         }
         else if (tokens.accept("NULL"))
         {
@@ -1118,6 +1195,16 @@ ParsedColumn parseColumnDefinition(TokenStream & tokens, String name, bool in_al
 
     if (res.primary_key)
         res.definition.nullable = false;
+
+    /// A `TIMESTAMP` column without `NULL` is not nullable for a session without `explicit_defaults_for_timestamp`.
+    if (res.definition.type.kind == ColumnDataType::Kind::Timestamp && res.definition.nullable
+        && !res.has_null_attribute && !has_not_null_attribute)
+    {
+        if (!tokens.explicit_defaults_for_timestamp)
+            res.nullability_is_unknown = true;
+        else if (!*tokens.explicit_defaults_for_timestamp)
+            res.definition.nullable = false;
+    }
 
     return res;
 }
@@ -1227,6 +1314,7 @@ void parseCreateDefinitions(TokenStream & tokens, Statement & statement)
             }
             if (column.unique)
                 unique_keys.push_back(UniqueKey{.name = column.definition.name, .columns = {column.definition.name}});
+            statement.has_timestamp_with_unknown_nullability |= column.nullability_is_unknown;
             statement.columns.push_back(std::move(column.definition));
         }
 
@@ -1973,6 +2061,7 @@ ColumnDataType parseColumnDataType(std::string_view text)
 Statement parseStatement(std::string_view query, UInt64 sql_mode, const StatementSource & source)
 {
     TokenStream tokens(tokenize(query, sql_mode, source), sql_mode);
+    tokens.explicit_defaults_for_timestamp = source.explicit_defaults_for_timestamp;
     Statement res;
 
     if (tokens.eof())
@@ -2187,10 +2276,10 @@ Statement parseStatement(std::string_view query, UInt64 sql_mode, const Statemen
         }
 
         /// The forms with several tables, with a common table expression, with the table after `DELETE`:
-        /// it is not told here which tables are changed. They are among the names of the statement.
+        /// it is not told here which tables are changed. They are among the tables which the statement names.
         if (res.tables.empty())
         {
-            res.tables = tokens.getNames();
+            res.tables = tokens.getTableNames();
             res.tables_are_candidates = true;
         }
     }

@@ -177,6 +177,9 @@ struct Statement
     std::optional<TableName> like_table;
     /// The table is created from a query (`CREATE TABLE ... SELECT`): `columns` may be not the whole structure.
     bool as_select = false;
+    /// `CreateTable`: there is a `TIMESTAMP` column without `NULL` and without `NOT NULL`, and it is not known whether
+    /// it is nullable: it depends on `explicit_defaults_for_timestamp` of the session, which the statement did not come with.
+    bool has_timestamp_with_unknown_nullability = false;
 
     /// `AlterTable`
     VectorWithMemoryTracking<AlterAction> actions;
@@ -185,7 +188,7 @@ struct Statement
     VectorWithMemoryTracking<TableName> tables;
     bool if_exists = false;
     /// `ChangeData`: the statement is not of a form with one table whose rows it changes (it has several tables,
-    /// a common table expression before it, and so on). `tables` are all the names of the statement then:
+    /// a common table expression before it, and so on). `tables` are all the tables which the statement names then:
     /// the tables whose rows it changes are among them.
     bool tables_are_candidates = false;
 
@@ -211,6 +214,10 @@ struct StatementSource
     bool is_mariadb = false;
     /// The version as one number: 80046 is 8.0.46 and 100434 is 10.4.34. Zero if it is not known.
     UInt32 version = 0;
+    /// `explicit_defaults_for_timestamp` of the session of the statement, if the binary log has it (MySQL 8.0 writes
+    /// it for the statements which define `TIMESTAMP` columns). Without it a `TIMESTAMP` column without `NULL`
+    /// is not nullable.
+    std::optional<bool> explicit_defaults_for_timestamp = std::nullopt;
 };
 
 /// `sql_mode` is the mode of the session which has executed the statement: it is in the event of the binary log.

@@ -113,6 +113,26 @@ TEST(MySQLTransactionPayloadReader, DeclaredSize)
     EXPECT_FALSE(thrown);
 }
 
+TEST(MySQLTransactionPayloadReader, TruncatedCompressedData)
+{
+    const String events = makeEvent(30) + makeEvent(50);
+    const String payload = compress(events);
+    bool thrown = false;
+
+    readSizes(payload, Compression::ZSTD, events.size(), thrown);
+    EXPECT_FALSE(thrown);
+
+    /// The end of the frame is missing: it is not the end of the events, whatever was decompressed.
+    for (size_t missing = 1; missing <= 4; ++missing)
+    {
+        const String truncated = payload.substr(0, payload.size() - missing);
+        readSizes(truncated, Compression::ZSTD, events.size(), thrown);
+        EXPECT_TRUE(thrown) << missing;
+        readSizes(truncated, Compression::ZSTD, std::nullopt, thrown);
+        EXPECT_TRUE(thrown) << missing;
+    }
+}
+
 TEST(MySQLTransactionPayloadReader, SizeOfEvent)
 {
     /// An event which tells that it is of 4 GiB: the memory is not allocated for what is not there.

@@ -271,9 +271,9 @@ DatabaseMaterializedMySQL::getTablesForBackup(const FilterByNameFunction & filte
         if (table.status == "broken")
             throw Exception(ErrorCodes::CANNOT_BACKUP_TABLE,
                 "Cannot back up the table {}.{}: its replication has stopped, so it does not have what the table of MySQL "
-                "has ({}). `SYSTEM RESTART REPLICA {}.{}` reads the table from MySQL again; "
-                "to back up the database without the table, add `EXCEPT TABLES {}.{}` to the query",
-                backQuote(getDatabaseName()), backQuote(table.name), table.message,
+                "has (the reason is in the `system.materialized_mysql_tables` table). `SYSTEM RESTART REPLICA {}.{}` reads "
+                "the table from MySQL again; to back up the database without the table, add `EXCEPT TABLES {}.{}` to the query",
+                backQuote(getDatabaseName()), backQuote(table.name),
                 backQuote(getDatabaseName()), backQuote(table.name), backQuote(getDatabaseName()), backQuote(table.name));
     }
 

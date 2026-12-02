@@ -192,6 +192,18 @@ TEST(MySQLDDLParser, ChangedTable)
         EXPECT_FALSE(has_name(statement, "", "t"));
     }
     EXPECT_TRUE(parseStatement("LOAD INDEX INTO CACHE t").tables_are_candidates);
+
+    /// Only the names which stand where a table stands: not the columns, the aliases and the common table expressions.
+    {
+        const auto statement = parseStatement(
+            "WITH c AS (SELECT 1 AS id) UPDATE LOW_PRIORITY db.real r JOIN (SELECT id FROM other o, third WHERE id IN (1, 2)) d "
+            "ON r.id = d.id SET value = (SELECT id FROM c), name = CONCAT(a, b) WHERE id = 1");
+        EXPECT_TRUE(statement.tables_are_candidates);
+        EXPECT_EQ(statement.tables.size(), 3);
+        EXPECT_TRUE(has_name(statement, "db", "real"));
+        EXPECT_TRUE(has_name(statement, "", "other"));
+        EXPECT_TRUE(has_name(statement, "", "third"));
+    }
 }
 
 TEST(MySQLDDLParser, Strings)
@@ -302,6 +314,30 @@ TEST(MySQLDDLParser, ValuesOfEnumAndSet)
         alter(schema, "ALTER TABLE t ADD f ENUM('y ') CHARACTER SET latin1, MODIFY e ENUM('x ', 'z ') CHARACTER SET utf8mb4");
         EXPECT_EQ(describe(schema), "e enum('x','z') CHARSET utf8mb4, f enum('y') CHARSET latin1");
     }
+}
+
+TEST(MySQLDDLParser, TimestampWithoutAttributes)
+{
+    const char * query = "CREATE TABLE t (ts TIMESTAMP, other TIMESTAMP NULL, third TIMESTAMP NOT NULL, UNIQUE KEY (ts))";
+
+    /// Without `explicit_defaults_for_timestamp` such a column is not nullable, so it can be the key.
+    {
+        const auto statement = parseStatement(query, 0, StatementSource{.explicit_defaults_for_timestamp = false});
+        EXPECT_FALSE(statement.has_timestamp_with_unknown_nullability);
+        EXPECT_FALSE(statement.columns.at(0).nullable);
+        EXPECT_TRUE(statement.columns.at(1).nullable);
+        EXPECT_FALSE(statement.columns.at(2).nullable);
+        EXPECT_EQ(statement.key_columns, Strings{"ts"});
+    }
+    {
+        const auto statement = parseStatement(query, 0, StatementSource{.explicit_defaults_for_timestamp = true});
+        EXPECT_FALSE(statement.has_timestamp_with_unknown_nullability);
+        EXPECT_TRUE(statement.columns.at(0).nullable);
+        EXPECT_TRUE(statement.key_columns.empty());
+    }
+    /// The setting is not known: the structure has to be asked from the server.
+    EXPECT_TRUE(parseStatement(query).has_timestamp_with_unknown_nullability);
+    EXPECT_FALSE(parseStatement("CREATE TABLE t (ts TIMESTAMP NULL, third TIMESTAMP NOT NULL, d DATETIME)").has_timestamp_with_unknown_nullability);
 }
 
 TEST(MySQLDDLParser, AttributesOfColumns)

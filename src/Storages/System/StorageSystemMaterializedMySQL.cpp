@@ -25,17 +25,6 @@ namespace
 /// The text which is shown instead of a message which can have the names of the tables which the user is not allowed to see.
 constexpr auto hidden_text = "(it is shown to the users who are allowed to see all the tables of the database)";
 
-/// The reason why the replication of a table has stopped can have the statement which has stopped it,
-/// and the statement can have the names of other tables.
-String removeStatement(const String & message)
-{
-    static constexpr std::string_view marker = " The statement: ";
-    const size_t position = message.find(marker);
-    if (position == String::npos)
-        return message;
-    return message.substr(0, position + marker.size()) + hidden_text;
-}
-
 template <typename F>
 void forEachDatabase(ContextPtr context, F && function)
 {
@@ -143,8 +132,8 @@ ColumnsDescription StorageSystemMaterializedMySQLTables::getColumnsDescription()
             "The state of the replication of the table: `replicating`, `snapshot` (the table is to be read from MySQL), "
             "`broken` (the replication of the table has stopped, see `message`) or `skipped` (the table cannot be replicated, see `message`)."},
         {"message", std::make_shared<DataTypeString>(),
-            "Why the table is broken or skipped, or why it is read from MySQL again. The statement which has stopped the replication "
-            "of a table is in the message only for the users who are allowed to see all the tables of the database: it can name other tables."},
+            "Why the table is broken or skipped, or why it is read from MySQL again. It can name other tables, "
+            "so it is shown to the users who are allowed to see all the tables of the database."},
         {"rows_read", std::make_shared<DataTypeUInt64>(),
             "The number of the rows which the last reading of the whole table from MySQL has read since the start of the server: "
             "it grows while the table is in the `snapshot` state."},
@@ -171,7 +160,9 @@ void StorageSystemMaterializedMySQLTables::fillData(
             res_columns[index++]->insert(name);
             res_columns[index++]->insert(table.name);
             res_columns[index++]->insert(table.status);
-            res_columns[index++]->insert(all_tables_are_visible ? table.message : removeStatement(table.message));
+            /// The reason can name other tables: in the statement which has stopped the table, or in itself
+            /// (the other table of an exchange of a partition).
+            res_columns[index++]->insert(all_tables_are_visible || table.message.empty() ? table.message : String(hidden_text));
             res_columns[index++]->insert(table.rows_read);
             res_columns[index++]->insert(table.rows_written);
         }

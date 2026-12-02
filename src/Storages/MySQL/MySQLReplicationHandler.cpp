@@ -1781,7 +1781,8 @@ void MySQLReplicationHandler::processCommands()
                         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "The table {} does not exist in the database {} of MySQL", table, connection_parameters.database);
                     if (it->second.status != TableState::Status::Replicating)
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The table {} cannot be replicated: {}", table, it->second.message);
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "The table {} cannot be replicated: the reason is in the `system.materialized_mysql_tables` table", table);
                     break;
                 }
             }

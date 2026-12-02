@@ -1133,8 +1133,13 @@ size_t TransactionPayloadReader::makeAvailable(size_t size)
         buffer.resize(old_size + output.pos);
 
         /// Nothing more can be produced: the input is consumed and the decoder has flushed everything.
+        /// The decoder tells whether it is at the end of a frame: if it is not, a part of the data is missing.
         if (decompressor->input.pos == decompressor->input.size && output.pos < chunk)
+        {
+            if (code != 0)
+                throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "The compressed data of a TRANSACTION_PAYLOAD_EVENT is truncated");
             decompressor->finished = true;
+        }
     }
 
     return std::min(size, buffer.size());
