@@ -84,9 +84,10 @@ void writeValueAsJSON(const IColumn & column, const DataTypePtr & type, size_t r
         const auto & nested_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
         const auto & offsets = array->getOffsets();
         writeChar('[', out);
-        for (size_t i = offsets[row - 1]; i < offsets[row]; ++i)
+        const size_t begin = offsets[static_cast<ssize_t>(row) - 1];
+        for (size_t i = begin; i < offsets[row]; ++i)
         {
-            if (i != offsets[row - 1])
+            if (i != begin)
                 writeChar(',', out);
             writeValueAsJSON(array->getData(), nested_type, i, out, settings);
         }
