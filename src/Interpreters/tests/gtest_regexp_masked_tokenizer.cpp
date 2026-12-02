@@ -650,7 +650,7 @@ TEST(RegexpMaskedTokenizer, CustomMasksMatchTheirRegexps)
 {
     const std::vector<String> patterns = {
         /// A leading run followed by a byte outside it.
-        "[a-z.]+/x", "[a-z]+\\.[a-z]+", "\\d+\\s+\\d+", "[.]+x", "[0-9a-f]{3,}-", "\\w{2,}=\\d", "[^ ]+/",
+        "[a-z.]+/x", "[a-z]+\\.[a-z]+", R"(\d+\s+\d+)", "[.]+x", "[0-9a-f]{3,}-", "\\w{2,}=\\d", "[^ ]+/",
         /// A leading run followed by a nullable rest, or by a rest that can begin with the run.
         "x+[:.]*x?", "[0-9]+[a-z]*", "_+", "[a-z.]+[.]x", "k+", ".+x",
         /// A character, then a run.
@@ -709,7 +709,7 @@ TEST(RegexpMaskedTokenizer, JITTokenMatcherMatchesRE2)
 {
     std::vector<String> patterns = {
         "0x[0-9a-f]+", "req-\\d+", "[a-z]+\\.[a-z]+", "x+[:.]*x?", "a\\.*b?", "a[, ]*b?", "ab?", "foo,? ?b?", "ab-+(?:cd)?",
-        "id=\\d+(?:\\.\\d+)?", "[0-9a-f]{8}-[0-9a-f]{4}", "\\d{1,3}\\.\\d{1,3}", "[0-9]+[a-z]*", "_+", "[.]+x", "a,?,?",
+        R"(id=\d+(?:\.\d+)?)", "[0-9a-f]{8}-[0-9a-f]{4}", R"(\d{1,3}\.\d{1,3})", "[0-9]+[a-z]*", "_+", "[.]+x", "a,?,?",
         /// The first match is not the longest one.
         "(?:a)?(?:ab)?b", "(?:ab)?(?:a)?b?", "x(?:yz)?(?:y)?",
         /// Case folding of `k` and `s` reaches non-ASCII code points in UTF-8 mode.

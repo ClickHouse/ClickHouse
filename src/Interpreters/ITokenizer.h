@@ -859,7 +859,7 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
     }
 
 private:
-    const ByteSetLookup & getSeparators() const
+    [[nodiscard]] const ByteSetLookup & getSeparators() const
     {
         if (base->getType() == Type::SplitByNonAlpha)
             return SplitByNonAlphaTokenizer::separator_chars;

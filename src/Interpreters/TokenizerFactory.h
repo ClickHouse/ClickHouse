@@ -48,7 +48,7 @@ public:
 private:
     TokenizerFactory();
 
-    std::unique_ptr<ITokenizer> create(
+    [[nodiscard]] std::unique_ptr<ITokenizer> create(
         std::string_view name,
         const ASTs & args,
         const std::set<ITokenizer::Type> & allowed = {}) const;
