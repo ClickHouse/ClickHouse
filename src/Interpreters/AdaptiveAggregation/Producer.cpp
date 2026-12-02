@@ -943,14 +943,14 @@ AdaptiveStagedBytes NO_INLINE Aggregator::stageDelayedRecords(
 
     auto & partitions = *adaptive.partitions;
     auto * tails = adaptive.tails ? &assert_cast<AdaptivePartitionTails<RecordKey> &>(*adaptive.tails) : nullptr;
-    char ** const record_positions = tails ? tails->startBatch(misses.getHashes().data(), total) : nullptr;
 
-    /// The records that the combining lines hold go to the chunks before a batch whose positions point there.
-    if (record_positions)
+    /// Open tails take the positions of the batch's records, which must point into the chunks (see `startBatch`).
+    if (tails && tails->gate.isOpen())
         partitions.stopCombining();
     else if constexpr (!is_keys_and_packed_string<RecordKey> && !adaptive_key_stages_bytes<RecordKey>)
     {
         if (is_simple_count || !adaptive_argument_layout)
+        {
             if (const auto staged = appendCombinedKeyBatch<Method>(
                     adaptive_argument_layout.get(),
                     is_simple_count,
@@ -958,9 +958,18 @@ AdaptiveStagedBytes NO_INLINE Aggregator::stageDelayedRecords(
                     partitions,
                     adaptive.session->layout,
                     misses))
+            {
+                /// Closed tails watch the batch instead.
+                if (tails)
+                {
+                    [[maybe_unused]] char ** const record_positions = tails->startBatch(misses.getHashes().data(), total);
+                    chassert(!record_positions);
+                }
                 return *staged;
+            }
+        }
     }
-    return appendDelayedRecords<Method>(aggregate_instructions, adaptive, local_find_state, scratch_pool, record_positions);
+    return appendDelayedRecords<Method>(aggregate_instructions, adaptive, local_find_state, scratch_pool);
 }
 
 template <typename Method, typename State>
@@ -968,8 +977,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     const AggregateFunctionInstruction * aggregate_instructions,
     AdaptiveAggregationProducer & adaptive,
     State & local_find_state,
-    Arena & scratch_pool,
-    char ** const record_positions) const
+    Arena & scratch_pool) const
 {
     using RecordKey = AdaptiveRecordKey<Method>;
 
@@ -1007,6 +1015,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     /// positions: the appends wait on memory, so every instruction that a record does not need shortens how
     /// many records' cache misses overlap.
     auto * tails = adaptive.tails ? &assert_cast<AdaptivePartitionTails<RecordKey> &>(*adaptive.tails) : nullptr;
+    char ** const record_positions = tails ? tails->startBatch(hashes, total) : nullptr;
 
     /// The appends go to random partitions, so the loops below prefetch the append position of
     /// the record `adaptive_append_prefetch_distance` ahead.

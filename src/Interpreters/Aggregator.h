@@ -1279,15 +1279,14 @@ private:
     /// `AdaptiveRowSelection`). The records of byte-staged keys also carry a hash and lengths; those of
     /// fixed-width keys recover the hash from the key when drained. The tails of the producer's partitions
     /// learn where the records went while they are open, and their gate watches the batch while they are
-    /// closed (see `AdaptivePartitionTails::startBatch`), which returned `record_positions`. Returns what it
-    /// staged for the accounting of the batch (see `accountStagedBatch`).
+    /// closed (see `AdaptivePartitionTails::startBatch`). Returns what it staged for the accounting of the
+    /// batch (see `accountStagedBatch`).
     template <typename Method, typename State>
     AdaptiveStagedBytes appendDelayedRecords(
         const AggregateFunctionInstruction * aggregate_instructions,
         AdaptiveAggregationProducer & adaptive,
         State & local_find_state,
-        Arena & scratch_pool,
-        char ** record_positions) const;
+        Arena & scratch_pool) const;
 
     /// Stages the producer's batch of misses: the count and key-only records of a fixed-width key go through
     /// the partitions' combining lines while the tails take no positions, the others to `appendDelayedRecords`.
