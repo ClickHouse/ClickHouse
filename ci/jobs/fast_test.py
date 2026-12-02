@@ -325,7 +325,7 @@ def main():
                 -DBUILD_STRIPPED_BINARY=1 \
                 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 \
                 -DENABLE_JEMALLOC=1 -DENABLE_LIBURING=1 -DENABLE_YAML_CPP=1 -DENABLE_RUST=1 \
-                -DENABLE_PARQUET=1 \
+                -DENABLE_PARQUET=1 -DENABLE_EMBEDDED_CA_CERTIFICATES=0 \
                 -B {build_dir_normalized}",
                 workdir=repo_path_normalized,
             )
