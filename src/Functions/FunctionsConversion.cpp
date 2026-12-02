@@ -731,13 +731,13 @@ FunctionCast::WrapperType FunctionCast::createFixedStringWrapper(const DataTypeP
 
                 const auto encoded = source->getDataAt(i);
                 if (SerializationFixedStringWithTextRepresentation::tryDecode(
-                        text_representation, N, std::string_view(encoded.data(), encoded.size()), &result_chars[i * N]))
+                        text_representation, N, encoded, &result_chars[i * N]))
                     continue;
 
                 if (!exception_mode_null)
                     throw Exception(ErrorCodes::INCORRECT_DATA,
                         "Cannot parse '{}' as {}: expected a valid {} representation of exactly {} bytes",
-                        std::string_view(encoded.data(), std::min<size_t>(encoded.size(), 128)), to_type->getName(),
+                        encoded.substr(0, 128), to_type->getName(),
                         fixedStringTextRepresentationToString(text_representation), N);
 
                 memset(&result_chars[i * N], 0, N);
