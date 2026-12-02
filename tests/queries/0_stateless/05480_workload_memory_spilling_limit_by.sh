@@ -22,14 +22,13 @@ CREATE OR REPLACE RESOURCE memory (MEMORY RESERVATION);
 CREATE WORKLOAD $workload SETTINGS max_memory = '2Gi', max_memory_before_spill = '16Mi';
 "
 
-# Only workload pressure can trigger spilling: the per-query thresholds and the adaptive scheduler are disabled.
+# Only workload pressure can trigger spilling: the per-query thresholds are disabled.
 settings=(
     --workload "$workload"
     --max_bytes_before_external_limit_by 0
     --max_bytes_ratio_before_external_limit_by 0
     --max_bytes_before_external_sort 0
     --max_bytes_ratio_before_external_sort 0
-    --enable_adaptive_memory_spill_scheduler 0
     --enable_parallel_replicas 0
     --max_threads 1
     --max_block_size 32768

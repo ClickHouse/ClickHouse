@@ -156,7 +156,15 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// `IMPORTANT`, so a peer at this version that does not know the name yet rejects the plan instead of
 /// skipping the name and aggregating with another method.
 /// Version 21 also adds `min_string_column_bytes_for_hash_join_row_store` to the join step settings.
-/// Version 22 adds the `max_bytes_before_external_limit_by` and `max_bytes_ratio_before_external_limit_by` plan
+/// Version 22 adds the `window_sliding_aggregation_min_frame_rows` plan setting, written only towards a peer at this
+/// version or above. A peer below it adds the rows of every window frame again, which can change only the speed, the
+/// memory use and the last digits of floating-point results.
+/// Version 22 also registers the `adaptive_aggregator_combine_arg_min_max` plan setting, written only towards a peer
+/// at this version or above. A peer below it stages every missed row, which changes only the speed and the memory.
+/// Version 22 also introduces version 1 of the `Window` step, which carries the `IntervalKind` of INTERVAL window frame
+/// offsets. A change to the bytes of a step does not need this version by itself, but release 26.11 shipped at
+/// version 21 with only version 0 of `Window`, so its version 1 needs a value that 26.11 does not have.
+/// Version 22 also adds the `max_bytes_before_external_limit_by` and `max_bytes_ratio_before_external_limit_by` plan
 /// settings and version 1 of the `LimitBy` step, which carries the input order of a `LIMIT BY` that can spill. A peer
 /// below it receives neither and keeps its `LIMIT BY` in memory, which keeps the input order.
 /// Version 22 also adds version 1 of the `Join` step, which carries the set operation of a join that runs
@@ -209,6 +217,9 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION
 /// First query-plan serialization version that registers a "Window" step. Used to gate serializing a
 /// `WindowStep` for `make_distributed_plan`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_STEP = 4;
+/// First query-plan serialization version that knows the `window_sliding_aggregation_min_frame_rows` plan setting
+/// name. Gates writing it in `WindowStep::serializeSettings`.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_SLIDING_AGGREGATION = 22;
 /// First query-plan serialization version that knows the `enable_packed_string_keys_in_aggregation`
 /// plan setting name. Gates writing it in `AggregatingStep::serializeSettings` /
 /// `MergingAggregatedStep::serializeSettings`.
@@ -226,6 +237,9 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_SI
 /// First query-plan serialization version that knows the `enable_fixed_and_packed_string_keys_in_aggregation`
 /// plan setting name. Gates writing it in the `serializeSettings` of the aggregation steps.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING = 21;
+/// First query-plan serialization version that knows the `adaptive_aggregator_combine_arg_min_max` plan setting
+/// name. Gates writing it in `AggregatingStep::serializeSettings`.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ARG_MIN_MAX = 22;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_BLOBS_LIST_PARTS = 10;
 /// First query-plan serialization version that preserves plan-level `max_threads` and `concurrency_control`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS = 11;
@@ -280,6 +294,11 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_L
 /// name is not written: the older peer does not store `String` columns in the hash join row store, so the setting has
 /// no effect there.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_STORE_STRING_COLUMN_BYTES = 21;
+/// First global query-plan version that writes version 1 of `Window`, which carries the `IntervalKind`
+/// of INTERVAL window frame offsets. A frame with an INTERVAL offset cannot be shipped to a peer below
+/// this version: the peer would read the count of units as a plain offset, so `WindowStep::serialize`
+/// rejects it instead.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_FRAME_INTERVAL = 22;
 /// First query-plan serialization version that carries the set operation of `Join` and the `skip_deduplication` and
 /// `deduplicates_except_join` flags of `Distinct`. Below it, the join of a set operation is not sent.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN = 22;
@@ -414,6 +433,12 @@ static constexpr auto DBMS_MIN_REVISION_WITH_INSERT_RETURNING = 54495;
 /// `INSERT`) after it has received all the data. Older initiators do not expect it.
 static constexpr auto DBMS_MIN_PROTOCOL_VERSION_WITH_PROFILE_EVENTS_IN_SECONDARY_INSERT = 54496;
 
+/// Send the number of rows of a block that has no columns. Such a block is not empty: its rows carry
+/// no values, which is what a shard produces for a query whose intermediate result needs nothing from
+/// it, e.g. `SELECT count() OVER () FROM distributed_table WHERE x > 0`. The count cannot be derived
+/// from the columns, and an older receiver rejects a column-less block that declares rows.
+static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT = 54498;
+
 
 /// Version of ClickHouse TCP protocol.
 ///
@@ -422,5 +447,5 @@ static constexpr auto DBMS_MIN_PROTOCOL_VERSION_WITH_PROFILE_EVENTS_IN_SECONDARY
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54497;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54498;
 }

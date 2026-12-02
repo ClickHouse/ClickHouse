@@ -1151,9 +1151,9 @@ void ExternalGroupLimitTransform<Traits>::connectMerge(PreparedMerge & prepared,
     processors.emplace_back(prepared.merger);
     for (const auto & processor : prepared.order_restoration)
     {
+        processors.emplace_back(processor);
         connect(*output, processor->getInputs().front());
         output = &processor->getOutputs().front();
-        processors.emplace_back(processor);
     }
 
     inputs.emplace_back(*spill_layout->getMergedHeader(), this);
@@ -1169,31 +1169,31 @@ void ExternalGroupLimitTransform<Traits>::connectRunSource(PreparedRun & prepare
 
     chassert(merge_registration);
     auto & merger = *merge_registration->merger;
+    processors.emplace_back(prepared.source);
     merger.addInput(prepared.source->getPort().getHeader());
     connect(prepared.source->getPort(), merger.getInputs().back());
-    processors.emplace_back(prepared.source);
 }
 
 template <typename Traits>
 OutputPort & ExternalGroupLimitTransform<Traits>::connectRun(PreparedRun & prepared, Processors & processors)
 {
     connectRunSource(prepared, processors);
+    processors.emplace_back(prepared.sink);
     outputs.emplace_back(prepared.sink->getPort().getHeader(), this);
     connect(outputs.back(), prepared.sink->getPort());
-    processors.emplace_back(prepared.sink);
     return outputs.back();
 }
 
 template <typename Traits>
-IProcessor::PipelineUpdate ExternalGroupLimitTransform<Traits>::updatePipeline()
+void ExternalGroupLimitTransform<Traits>::updatePipeline(PipelineUpdate & update)
 {
-    Processors processors;
+    auto & processors = update.to_add;
     if (!spilled_runs.empty())
     {
         for (auto & run : spilled_runs)
             connectRunSource(run, processors);
         spilled_runs.clear();
-        return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
+        return;
     }
 
     std::visit([this, &processors]<typename Phase>(Phase & phase)
@@ -1235,20 +1235,18 @@ IProcessor::PipelineUpdate ExternalGroupLimitTransform<Traits>::updatePipeline()
         {
             chassert(merge_registration);
             auto source = std::move(phase.source);
+            processors.emplace_back(source);
             auto & merger = *merge_registration->merger;
             merger.addInput(*spill_layout->getInputRunHeader());
             connect(source->getPort(), merger.getInputs().back());
             merger.setHaveAllInputs();
             auto & input = merge_registration->input;
             merge_registration.reset();
-            processors.emplace_back(std::move(source));
             state.template emplace<Merging>(input, Chunk{});
         }
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "External {} has no pipeline update in state {}", Traits::operator_name, state.index());
     }, state);
-
-    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 template class ExternalGroupLimitTransform<ExternalDistinctTraits>;

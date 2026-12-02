@@ -7,8 +7,6 @@
 SET max_bytes_ratio_before_external_limit_by = 0;
 SET max_bytes_before_external_limit_by = 1;
 SET max_untracked_memory = 0;
--- An enabled adaptive memory scheduler selects the spilling transform even without a threshold.
-SET enable_adaptive_memory_spill_scheduler = 0;
 SET enable_parallel_replicas = 0;
 SET allow_experimental_shuffle_query = 1;
 

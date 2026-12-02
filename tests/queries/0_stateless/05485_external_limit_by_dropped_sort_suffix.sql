@@ -8,8 +8,6 @@ SET max_bytes_ratio_before_external_limit_by = 0;
 SET max_bytes_before_external_limit_by = 1;
 SET max_untracked_memory = 0;
 SET max_block_size = 1000;
--- An enabled adaptive memory scheduler selects the spilling transform even without a threshold.
-SET enable_adaptive_memory_spill_scheduler = 0;
 SET enable_parallel_replicas = 0;
 
 CREATE VIEW sort_suffix_rows AS SELECT number % 2 AS s, number % 1000 AS k, number AS v FROM numbers(20000);
