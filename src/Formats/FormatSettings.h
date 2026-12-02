@@ -505,7 +505,6 @@ struct FormatSettings : FormatSettingsEnums
         bool is_server = false;
         std::string output_format_schema;
         /// Runs the schema query of `format_schema_source = 'query'` when the thread has no user.
-        /// Set only by a `Kafka` table with `SQL SECURITY DEFINER`, for its background consumer.
         ContextPtr definer_context;
     } schema{};
 
