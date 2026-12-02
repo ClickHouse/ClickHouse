@@ -264,8 +264,7 @@ struct AdaptiveAggregationSession
     std::atomic<size_t> frozen_producers = 0;
     size_t thawed_producers = 0;
 
-    /// The frozen producers that thawed on their own staged records so far, which a frozen producer may follow (see
-    /// `Aggregator::advanceAdaptiveProducer`).
+    /// The frozen producers that thawed on their own staged records so far (see `Aggregator::advanceAdaptiveProducer`).
     std::atomic<size_t> self_thawed_producers = 0;
 
     /// The cells of the producers' tables, published under the same mutex.

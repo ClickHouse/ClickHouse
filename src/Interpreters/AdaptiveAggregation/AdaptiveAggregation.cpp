@@ -228,9 +228,8 @@ bool Aggregator::advanceAdaptiveProducer(
         adaptive.session->self_thawed_producers.fetch_add(1);
     }
 
-    /// Once at least half of the producers that froze have thawed on their own staged records, the share of thawed
-    /// producers at which the run's verdict is repeat-dominated (see `adaptiveStagingVerdict`), a frozen producer whose
-    /// staged stream repeats its keys more than twice thaws as well. Its thaw does not count toward the half.
+    /// A frozen producer follows once half of the frozen producers thawed on their own records, the share at which the
+    /// run's verdict is repeat-dominated (see `adaptiveStagingVerdict`). A follower's thaw does not count toward the half.
     if (adaptive.isFrozen() && params.adaptiveMayThaw() && !params.adaptiveTopKPrunes() && !adaptive.session->hasLoneProducer())
     {
         /// Sequentially consistent, own thaws first: a newer frozen count only makes the quorum stricter.
