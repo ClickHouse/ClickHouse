@@ -204,8 +204,6 @@ std::string determineDefaultTimeZone()
 
 const DateLUTImpl & DateLUT::instance()
 {
-    const auto & date_lut = getInstance();
-
     std::optional<std::string> timezone_from_context;
     if (DB::CurrentThread::isInitialized())
     {
@@ -225,7 +223,7 @@ const DateLUTImpl & DateLUT::instance()
     }
 
     if (timezone_from_context.has_value() && !timezone_from_context->empty())
-        return date_lut.getImplementation(*timezone_from_context);
+        return instance(*timezone_from_context);
 
     return serverTimezoneInstance();
 }
