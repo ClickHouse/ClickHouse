@@ -671,6 +671,12 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
 {
     using Maps = typename Handling::Maps;
     MatchAdder<Handling, layout> adder(data);
+    /// The used flags take one byte per cell. Prefetching one costs the ring one more step for each match, and pays only
+    /// when the flags do not fit in the L2 cache.
+    const UInt8 * flags_to_prefetch = nullptr;
+    if constexpr (Handling::used_flag_action != UsedFlagAction::None)
+        if (data.tables[0]->bufferSizeInCells() > getMinBytesForPrefetchInJoin())
+            flags_to_prefetch = data.used_flags.offsetFlags();
     for (size_t begin = 0; begin < data.batch_rows; begin += data.search_batch_rows)
     {
         const size_t size = std::min(data.search_batch_rows, data.batch_rows - begin);
@@ -681,7 +687,7 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
             .disjunct = disjunct,
             .rows = {.first = first, .rows = nullptr, .size = size},
             .enable_prefetch = data.added_columns.enable_prefetch,
-            .used_flags = data.used_flags.offsetFlags()};
+            .used_flags = flags_to_prefetch};
         if constexpr (!Lookup::retires_rows_in_order)
             if (data.functions.prepare_keys_first)
                 data.functions.prepare_keys_first(args);

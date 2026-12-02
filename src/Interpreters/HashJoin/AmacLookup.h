@@ -281,6 +281,8 @@ struct AmacFindPolicy
             else if constexpr (prefetch_used_flags)
             {
                 const size_t offset = cellOffset(ring, s, cell);
+                if (!used_flags)
+                    return emitHit(ring, s, cell, offset);
                 __builtin_prefetch(used_flags + offset, 0, 3);
                 ring.pending_offsets[s] = offset;
                 return AmacStepResult::Advance;

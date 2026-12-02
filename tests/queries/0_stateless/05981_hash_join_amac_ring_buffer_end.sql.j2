@@ -95,7 +95,7 @@ SETTINGS enable_amac_in_hash_join = 'on', hash_join_layout = 'serial', max_threa
     query_plan_max_limit_for_join_lazy_indexing = 0, query_plan_min_columns_for_join_lazy_indexing = {{ lazy }};
 {% endfor -%}
 {% endfor %}
--- `auto` uses the ring only for a hash table larger than the L2 and L3 caches.
+-- `auto` uses the ring only for a hash table larger than the L2 cache.
 INSERT INTO results SELECT 'left any, auto', count(), sum(cityHash64(l.x, r.v)) FROM l LEFT ANY JOIN r ON l.k = r.k
 SETTINGS enable_amac_in_hash_join = 'auto', hash_join_layout = 'serial', log_comment = 'amac ring buffer end|auto';
 SELECT (SELECT (rows, checksum) FROM results WHERE kind = 'left any, auto') = (SELECT any((rows, checksum)) FROM results WHERE kind = 'left any');
