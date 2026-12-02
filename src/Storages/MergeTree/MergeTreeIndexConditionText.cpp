@@ -1368,9 +1368,6 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     RPNElement & out,
     bool ascii_case_folding) const
 {
-    if (preprocessorMakesNull(value_field))
-        return false;
-
     auto direct_read_mode = getDirectReadMode(function_name);
 
     /// The index knows the expression under the conversion, e.g. `m.key_<key>` in `equals(_CAST(m.key_<key>, 'String'), 'value')`.
@@ -1450,6 +1447,10 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (!tryNormalizeNeedlePadding(value_field, value_type, context))
             return false;
     }
+
+    /// Only the needle of an argument of this index, as it is searched after the conversions above.
+    if (preprocessorMakesNull(value_field))
+        return false;
 
     const auto & settings = getContext()->getSettingsRef();
 

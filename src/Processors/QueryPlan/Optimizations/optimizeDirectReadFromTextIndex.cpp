@@ -604,7 +604,8 @@ private:
     }
 
     /// Returns the nodes for which NULL and 0 select the same rows: the filter node and the arguments of `and` and
-    /// `or` reached from it, if nothing else uses them. A text-search function there need not keep its NULLs.
+    /// `or` reached from it, if nothing else uses them. A text-search function there need not keep its NULLs, unless its
+    /// replacement is 1 for them, see `processFunctionNode`.
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> collectNodesWithNullAsFalse(const ActionsDAG::Node * filter_node) const
     {
         UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> result;
@@ -654,6 +655,13 @@ private:
         }
 
         return result;
+    }
+
+    /// Whether the preprocessor of the index maps a NULL to NULL, which has no tokens and is not a match.
+    static bool preprocessorKeepsNull(const SelectedCondition & condition)
+    {
+        auto preprocessor = typeid_cast<const MergeTreeIndexConditionText &>(*condition.info->condition).getPreprocessor();
+        return !preprocessor || preprocessor->keepsNull();
     }
 
     /// Returns the haystack whose NULLs are the NULLs of the function, or nullptr if it has none. The needles are
@@ -784,7 +792,8 @@ private:
     ///
     /// The replacement is NULL exactly where the function is NULL on its own arguments, whether it reads the index or
     /// applies the preprocessor and postprocessor to the haystack. They only decide which values match, and a NULL
-    /// they produce has no tokens, as in the index. `null_as_false` tells that NULL and 0 select the same rows here.
+    /// they produce has no tokens, as in the index. `null_as_false` tells that NULL and 0 select the same rows here, so
+    /// the NULLs need not be restored where the replacement is not 1 for them.
     const ActionsDAG::Node * processFunctionNode(const ActionsDAG::Node & function_node, bool null_as_false, const ContextPtr & context)
     {
         if (function_node.type != ActionsDAG::ActionType::FUNCTION || !function_node.function || !function_node.function_base)
@@ -804,6 +813,9 @@ private:
         auto selected_conditions = selectConditions(function_node, context);
         if (selected_conditions.empty())
             return &function_node;
+
+        /// A preprocessor that makes a value for a NULL, e.g. `ifNull(s, 'a')`, matches that value in place of the NULL.
+        null_as_false = null_as_false && std::ranges::all_of(selected_conditions, preprocessorKeepsNull);
 
         const ActionsDAG::Node * node = &function_node;
         const ActionsDAG::Node * nullable_haystack = null_as_false ? nullptr : getNullableHaystack(function_node);

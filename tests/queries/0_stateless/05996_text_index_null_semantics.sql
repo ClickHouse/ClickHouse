@@ -229,6 +229,61 @@ SELECT 'hasAnyTokens(s, \'hello\')', 'no skip indexes',
 SETTINGS use_skip_indexes = 0;
 DROP TABLE tab;
 
+SELECT 'Nullable(String), preprocessor = ifNull(s, \'hello\') makes a match of NULL';
+CREATE TABLE tab (id UInt32, s Nullable(String)) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 2;
+INSERT INTO tab VALUES (11, 'Hello world'), (12, NULL), (13, 'foo'), (14, ''), (15, 'hello there');
+ALTER TABLE tab ADD INDEX idx s TYPE text(tokenizer = splitByNonAlpha, preprocessor = ifNull(s, 'hello'));
+INSERT INTO tab VALUES (1, 'Hello world'), (2, NULL), (3, 'foo'), (4, ''), (5, 'hello there');
+SELECT 'hasToken(s, \'hello\')', 'direct read, PREWHERE',
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE NOT hasToken(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE hasToken(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE isNull(hasToken(s, 'hello')) ORDER BY id)),
+    (SELECT arrayStringConcat(groupArray(ifNull(toString(v), 'N'))) FROM (SELECT hasToken(s, 'hello') AS v FROM tab ORDER BY id))
+SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, optimize_move_to_prewhere = 1;
+SELECT 'hasToken(s, \'hello\')', 'direct read, WHERE',
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE NOT hasToken(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE hasToken(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE isNull(hasToken(s, 'hello')) ORDER BY id)),
+    (SELECT arrayStringConcat(groupArray(ifNull(toString(v), 'N'))) FROM (SELECT hasToken(s, 'hello') AS v FROM tab ORDER BY id))
+SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, optimize_move_to_prewhere = 0;
+SELECT 'hasToken(s, \'hello\')', 'no direct read',
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE NOT hasToken(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE hasToken(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE isNull(hasToken(s, 'hello')) ORDER BY id)),
+    (SELECT arrayStringConcat(groupArray(ifNull(toString(v), 'N'))) FROM (SELECT hasToken(s, 'hello') AS v FROM tab ORDER BY id))
+SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 0;
+SELECT 'hasToken(s, \'hello\')', 'no skip indexes',
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE NOT hasToken(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE hasToken(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE isNull(hasToken(s, 'hello')) ORDER BY id)),
+    (SELECT arrayStringConcat(groupArray(ifNull(toString(v), 'N'))) FROM (SELECT hasToken(s, 'hello') AS v FROM tab ORDER BY id))
+SETTINGS use_skip_indexes = 0;
+SELECT 'hasAnyTokens(s, \'hello\')', 'direct read, PREWHERE',
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE NOT hasAnyTokens(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE hasAnyTokens(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE isNull(hasAnyTokens(s, 'hello')) ORDER BY id)),
+    (SELECT arrayStringConcat(groupArray(ifNull(toString(v), 'N'))) FROM (SELECT hasAnyTokens(s, 'hello') AS v FROM tab ORDER BY id))
+SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, optimize_move_to_prewhere = 1;
+SELECT 'hasAnyTokens(s, \'hello\')', 'direct read, WHERE',
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE NOT hasAnyTokens(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE hasAnyTokens(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE isNull(hasAnyTokens(s, 'hello')) ORDER BY id)),
+    (SELECT arrayStringConcat(groupArray(ifNull(toString(v), 'N'))) FROM (SELECT hasAnyTokens(s, 'hello') AS v FROM tab ORDER BY id))
+SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, optimize_move_to_prewhere = 0;
+SELECT 'hasAnyTokens(s, \'hello\')', 'no direct read',
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE NOT hasAnyTokens(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE hasAnyTokens(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE isNull(hasAnyTokens(s, 'hello')) ORDER BY id)),
+    (SELECT arrayStringConcat(groupArray(ifNull(toString(v), 'N'))) FROM (SELECT hasAnyTokens(s, 'hello') AS v FROM tab ORDER BY id))
+SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 0;
+SELECT 'hasAnyTokens(s, \'hello\')', 'no skip indexes',
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE NOT hasAnyTokens(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE hasAnyTokens(s, 'hello') ORDER BY id)),
+    (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE isNull(hasAnyTokens(s, 'hello')) ORDER BY id)),
+    (SELECT arrayStringConcat(groupArray(ifNull(toString(v), 'N'))) FROM (SELECT hasAnyTokens(s, 'hello') AS v FROM tab ORDER BY id))
+SETTINGS use_skip_indexes = 0;
+DROP TABLE tab;
+
 SELECT 'Nullable(String), preprocessor = nullIf(s, \'\')';
 CREATE TABLE tab (id UInt32, s Nullable(String)) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 2;
 INSERT INTO tab VALUES (11, 'Hello world'), (12, NULL), (13, 'foo'), (14, ''), (15, 'hello there');
@@ -480,4 +535,27 @@ INSERT INTO tab VALUES (1, {'hello': 'a'}), (2, {'world': 'b'});
 SELECT groupArray(id) FROM (SELECT id FROM tab WHERE m['hello'] = 'a' ORDER BY id) SETTINGS use_skip_indexes = 1;
 SELECT groupArray(id) FROM (SELECT id FROM tab WHERE m['hello'] = 'a' ORDER BY id) SETTINGS use_skip_indexes = 0;
 SELECT groupArray(id) FROM (SELECT id FROM tab WHERE mapContainsKey(m, 'hello') ORDER BY id) SETTINGS use_skip_indexes = 1;
+DROP TABLE tab;
+
+SELECT 'A needle of a column without the index is not preprocessed';
+CREATE TABLE tab (id UInt32, s String, other String, INDEX idx s TYPE text(tokenizer = splitByNonAlpha, preprocessor = toString(toUInt64(s))))
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO tab VALUES (1, '1', 'hello');
+SELECT groupArray(id) FROM (SELECT id FROM tab WHERE other = 'hello' ORDER BY id) SETTINGS use_skip_indexes = 1;
+DROP TABLE tab;
+
+SELECT 'JSONAllValues(j), preprocessor = nullIf(JSONAllValues(j), \'123\') makes the text of a number NULL';
+CREATE TABLE tab (id UInt32, j JSON, INDEX idx JSONAllValues(j) TYPE text(tokenizer = splitByNonAlpha, preprocessor = nullIf(JSONAllValues(j), '123')))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO tab VALUES (1, '{"a":123}'), (2, '{"a":456}');
+SELECT groupArray(id) FROM (SELECT id FROM tab WHERE j.a = 123 ORDER BY id) SETTINGS use_skip_indexes = 1;
+SELECT groupArray(id) FROM (SELECT id FROM tab WHERE j.a = 123 ORDER BY id) SETTINGS use_skip_indexes = 0;
+DROP TABLE tab;
+
+SELECT 'FixedString(8), preprocessor = nullIf(s, concat(\'hello\', \'\0\0\0\')) makes the padded needle NULL';
+CREATE TABLE tab (id UInt32, s FixedString(8), INDEX idx s TYPE text(tokenizer = splitByNonAlpha, preprocessor = nullIf(s, concat('hello', '\0\0\0'))))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO tab VALUES (1, 'hello'), (2, 'world');
+SELECT groupArray(id) FROM (SELECT id FROM tab WHERE s = 'hello' ORDER BY id) SETTINGS use_skip_indexes = 1;
+SELECT groupArray(id) FROM (SELECT id FROM tab WHERE s = 'hello' ORDER BY id) SETTINGS use_skip_indexes = 0;
 DROP TABLE tab;

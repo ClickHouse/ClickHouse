@@ -38,6 +38,10 @@ public:
     /// Whether the preprocessor can make a non-NULL value NULL, e.g. `nullIf(s, '')`. Such a value has no tokens.
     [[nodiscard]] bool canProduceNull() const { return can_produce_null; }
 
+    /// Whether the preprocessor maps a NULL of the index column to NULL, e.g. `lower(s)`, but not `ifNull(s, 'a')`.
+    /// Otherwise the index has the tokens of the value it makes for the NULL rows.
+    [[nodiscard]] bool keepsNull() const { return keeps_null; }
+
     /// Copy of the index expression; for an `Array` index the analysis that builds `original_actions` rewrites it in place.
     [[nodiscard]] const ASTPtr & getIndexExpressionAST() const { return index_expression_ast; }
 
@@ -46,6 +50,7 @@ private:
     /// (no nested transformations, and not the UTF-8 variants).
     bool is_ascii_lower_or_upper = false;
     bool can_produce_null = false;
+    bool keeps_null = true;
     /// The name of the column on which the index is defined.
     String index_column_name;
     /// The type of the column on which the index is defined.

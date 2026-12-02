@@ -139,6 +139,24 @@ bool outputCanBeNull(const ActionsDAG::Node & output)
     return canContainNull(*node->result_type);
 }
 
+/// Whether the actions map a NULL of the input to NULL. Unknown, so false, if they throw on NULL, as in `mayBeTrueOnDefaultValue`
+/// of `MergeTreeIndexConditionText`. Then the index build throws on a NULL row too.
+bool mapsNullToNull(const ExpressionActions & actions, const DataTypePtr & input_type)
+{
+    ColumnPtr output_column;
+    try
+    {
+        output_column = executeUnaryExpressionActions(
+            actions, input_type->createColumnConstWithDefaultValue(1), input_type, preprocessor_column_name, 1);
+    }
+    catch (const Exception &)
+    {
+        return false;
+    }
+
+    return output_column->isNullAt(0);
+}
+
 }
 
 MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression_ast, const IndexDescription & index_description)
@@ -167,6 +185,10 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
     /// The actions for a constant take a non-Nullable `String`, so only the expression can make a NULL.
     if (!actions_for_constant.getActions().empty())
         can_produce_null = outputCanBeNull(*actions_for_constant.getActionsDAG().getOutputs().front());
+
+    /// The default value of a `Nullable` column is NULL. An `Array` or `Map` column has no NULL rows.
+    if (!actions_for_index_column.getActions().empty() && canContainNull(*index_column_type))
+        keeps_null = mapsNullToNull(actions_for_index_column, index_column_type);
 
     if (expression_ast)
     {
