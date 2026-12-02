@@ -309,6 +309,10 @@ std::optional<Field> convertLiteralForPushDown(
         case TypeId::INT4:
         case TypeId::INT8:
         case TypeId::INT_N:
+            /// A `Bool` column holds 0 or 1 for any number of SQL Server that is not zero.
+            if (isBool(type))
+                return {};
+
             /// `tinyint` is from 0 to 255.
             if (remote_type.size == 1)
                 return check_integer(which.isNativeUInt() || which.isInt16() || which.isInt32() || which.isInt64());
@@ -706,8 +710,8 @@ private:
 
     void start(const Block & header)
     {
-        /// Connecting may take time, so it is done without the mutex.
-        auto entry = pool->get();
+        /// Connecting may take time: the connection is made reachable for `onCancel` first, and it is connected without the mutex.
+        auto entry = pool->getNotConnected();
         {
             std::lock_guard lock(connection_mutex);
             connection.emplace(std::move(entry));
@@ -716,6 +720,7 @@ private:
         }
 
         auto & session = **connection;
+        session.ensureConnected();
 
         WriteBufferFromOwnString select;
         select << "SELECT TOP 0 ";

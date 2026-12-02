@@ -34,6 +34,10 @@ bulk load into sink: 10 rows
 (NETWORK_ERROR)
 --- Nobody listens
 (NETWORK_ERROR)
+--- A query is interrupted while its connection is being made, long before the timeout of the connection
+the query failed
+it did not wait for the timeout of the connection
+1
 --- A named collection
 5
 5

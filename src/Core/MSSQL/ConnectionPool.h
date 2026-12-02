@@ -19,6 +19,11 @@ public:
     /// Returns a connection that is ready for a request. Waits for a free one if all of them are in use.
     Entry get();
 
+    /// Returns a connection that may be not connected: `Connection::ensureConnected` has to be called before a request.
+    /// It is for a caller that can interrupt the connection from another thread (`Connection::cancel`): it makes
+    /// the connection reachable for that first, and connects it then.
+    Entry getNotConnected();
+
     [[nodiscard]] const ConnectionParameters & getParameters() const { return parameters; }
 
 private:

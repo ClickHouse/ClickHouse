@@ -53,7 +53,11 @@ $CLIENT -q "
     SELECT id, name, _table FROM mssql_numbers ORDER BY id;
     SHOW CREATE TABLE mssql_numbers FORMAT TSVRaw;
     DROP TABLE mssql_numbers;
-    SELECT toTypeName(name) FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) LIMIT 1 SETTINGS external_table_functions_use_nulls = 0;" \
+    SELECT toTypeName(name) FROM mssql($SOURCE, 'numbers', $LOGIN, $OPTIONS) LIMIT 1 SETTINGS external_table_functions_use_nulls = 0;
+    CREATE TABLE mssql_bool (c_tinyint Bool, c_int Nullable(Bool)) ENGINE = MSSQL($SOURCE, 'types', $LOGIN) $OPTIONS;
+    SELECT c_tinyint, toUInt8(c_tinyint), c_tinyint = 1, c_int, toUInt8(c_int) FROM mssql_bool;
+    SELECT count() FROM mssql_bool WHERE c_tinyint = 1 OR c_int = true;
+    DROP TABLE mssql_bool;" \
     | sed "s/127.0.0.1:$MSSQL_PORT/127.0.0.1:PORT/; s/^CREATE TABLE [a-zA-Z0-9_]*\./CREATE TABLE /"
 
 echo "--- Many rows and values that span packets; a query instead of a table"

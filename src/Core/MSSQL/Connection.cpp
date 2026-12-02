@@ -65,6 +65,10 @@ constexpr UInt8 FEATURE_TERMINATOR = 0xFF;
 constexpr size_t MAX_LOGGED_SERVER_MESSAGES = 100;
 constexpr size_t MAX_LOGGED_SERVER_MESSAGE_SIZE = 1000;
 
+/// SQL Server itself keeps idle connections, but what is between us and it (a load balancer, the gateway of Azure SQL)
+/// drops them silently after a few minutes, so that the next request would wait for a timeout.
+constexpr UInt64 MAX_IDLE_SECONDS = 60;
+
 /// A name of a host is at most 253 characters.
 constexpr size_t MAX_HOST_NAME_SIZE = 255;
 
@@ -426,36 +430,47 @@ void Connection::connectTo(const String & host, UInt16 port, const Stopwatch & w
 
     const auto addresses = DNSResolver::instance().resolveAddressList(host, port);
 
-    Poco::Net::StreamSocket new_socket;
+    auto throw_if_cancelled = [&]
+    {
+        std::lock_guard lock(socket_mutex);
+        if (cancelled)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "The connection to SQL Server at {} was cancelled", getDescription());
+    };
+
     for (size_t i = 0; i < addresses.size(); ++i)
     {
         const Poco::Timespan timeout = get_remaining_time();
+
+        /// The socket is made known before it is connected, so that `cancel` interrupts the connecting too.
+        Poco::Net::StreamSocket new_socket(addresses[i].family());
+        {
+            std::lock_guard lock(socket_mutex);
+            if (cancelled)
+                throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "The connection to SQL Server at {} was cancelled", getDescription());
+            socket = new_socket;
+            socket_is_open = true;
+        }
+
         try
         {
-            new_socket = Poco::Net::StreamSocket();
             new_socket.connect(addresses[i], timeout);
             break;
         }
         catch (const Poco::Exception & e)
         {
+            throw_if_cancelled();
             if (i + 1 == addresses.size())
                 throw NetException(ErrorCodes::NETWORK_ERROR,
                     "Cannot connect to SQL Server at {}:{} ({}): {}", host, port, addresses[i].toString(), e.displayText());
         }
     }
 
-    new_socket.setNoDelay(true);
-    new_socket.setKeepAlive(true);
-    new_socket.setReceiveTimeout(parameters.connect_timeout);
-    new_socket.setSendTimeout(parameters.connect_timeout);
+    throw_if_cancelled();
 
-    {
-        std::lock_guard lock(socket_mutex);
-        socket = new_socket;
-        socket_is_open = true;
-        if (cancelled)
-            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "The connection to SQL Server at {} was cancelled", getDescription());
-    }
+    socket.setNoDelay(true);
+    socket.setKeepAlive(true);
+    socket.setReceiveTimeout(parameters.connect_timeout);
+    socket.setSendTimeout(parameters.connect_timeout);
 
     socket_in = std::make_unique<ReadBufferFromPocoSocket>(socket);
     socket_out = std::make_unique<WriteBufferFromPocoSocket>(socket);
@@ -560,14 +575,27 @@ void Connection::disconnect()
     pending_error.reset();
 }
 
-void Connection::reconnect()
+void Connection::ensureConnected()
 {
+    if (isUsable() && getIdleSeconds() < MAX_IDLE_SECONDS)
+        return;
+
     disconnect();
+    connect();
+}
+
+void Connection::resetCancellation()
+{
     {
         std::lock_guard lock(socket_mutex);
-        cancelled = false;
+        if (!cancelled)
+            return;
     }
-    connect();
+
+    disconnect();
+
+    std::lock_guard lock(socket_mutex);
+    cancelled = false;
 }
 
 void Connection::cancel()

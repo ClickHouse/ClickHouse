@@ -1009,6 +1009,11 @@ class Session:
 
 def serve(sock, args, tls_context):
     try:
+        if args.silent:
+            log("connection: accepted, no answer")
+            while sock.recv(65536):
+                pass
+            return
         Session(sock, args, tls_context).run()
     except ConnectionClosed:
         pass
@@ -1032,6 +1037,8 @@ def main():
     parser.add_argument("--redirect-host", default="127.0.0.1")
     # Takes a port and does not listen on it: connecting is refused, and nobody else gets the port meanwhile.
     parser.add_argument("--bind-only", action="store_true")
+    # Accepts connections and never answers.
+    parser.add_argument("--silent", action="store_true")
     args = parser.parse_args()
 
     log_fd = os.open(os.path.join(args.dir, "log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
