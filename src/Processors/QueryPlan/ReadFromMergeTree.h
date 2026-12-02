@@ -479,9 +479,8 @@ public:
     ///     granules at all;
     ///   - the filter actions, or the reader has no condition to record, so the query condition cache is
     ///     never populated and every later query over the same predicate misses it;
-    ///   - `limit`, which nothing in `ReadFromMergeTree` reads today - the ordered read takes its bound
-    ///     from `query_info.input_order_info` - but which the pass does produce, so a read that skipped
-    ///     the pass is missing it and would diverge here the moment that changes.
+    ///   - `limit`, which decides whether a vertical `FINAL` read may emit partial selections
+    ///     (`spreadMarkRangesAmongStreamsFinal`), so a read that skipped the pass is missing it.
     /// They are adopted together rather than one at a time as each turns out to be needed.
     /// Taken over wholesale rather than only where this read has nothing: it is called together with
     /// `setAnalyzedResult`, which replaces the ranges outright, and these are the conditions those ranges
