@@ -24,7 +24,7 @@ CREATE TABLE t_sibling_marker_modify (k UInt64, d DateTime, c String TTL d + INT
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     ratio_of_defaults_for_sparse_serialization = 1.0,
-    skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+    skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns', min_bytes_for_full_part_storage = 0;
 -- `g` is all type-default, so the part records it as a marker only.
 INSERT INTO t_sibling_marker_modify SELECT number, '2000-01-01 00:00:00', toString(number * 3), 0 FROM numbers(64);
 SELECT count() = 0 FROM system.parts_columns WHERE database = currentDatabase()
@@ -66,7 +66,7 @@ CREATE TABLE t_sibling_marker_cleared (k UInt64, d DateTime, c String TTL d + IN
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     ratio_of_defaults_for_sparse_serialization = 1.0,
-    skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+    skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns', min_bytes_for_full_part_storage = 0;
 INSERT INTO t_sibling_marker_cleared SELECT number, '2000-01-01 00:00:00', toString(number * 3), 0 FROM numbers(64);
 SELECT count() = 0 FROM system.parts_columns WHERE database = currentDatabase()
     AND table = 't_sibling_marker_cleared' AND active AND column = 'g';
