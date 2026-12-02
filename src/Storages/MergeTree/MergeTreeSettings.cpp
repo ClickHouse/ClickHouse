@@ -278,6 +278,11 @@ For such a table this setting is used instead of `min_bytes_for_full_part_storag
 
 A mutation of a part in packed storage rewrites all of its columns, because the files of such a part
 cannot be shared with the new part one by one.
+
+The data of a part in packed storage is kept in memory until the part is written completely, so an
+insert, a merge or a mutation that writes such a part takes more memory, up to the compressed size of
+the part. The setting `max_bytes_to_buffer_for_packed_part` limits this memory by moving the data to
+temporary files.
 )", 0, \
         {"26.12", 0, default_min_bytes_for_full_part_storage_on_object_storage, "New setting. A table that writes new data parts to object storage keeps the parts smaller than 1 GiB in packed storage by default. The previous value (0) keeps `min_bytes_for_full_part_storage` in effect for such tables, so older `compatibility` modes preserve the previous behavior."}) \
     DECLARE(UInt32, min_level_for_full_part_storage, 0, R"(

@@ -91,6 +91,8 @@ A table that writes new parts to object storage, that is, a table whose storage 
 
 A mutation of a part in Packed storage rewrites all of its columns, because the files of such a part cannot be shared with the new part one by one.
 
+The data of a part in Packed storage is kept in memory until the part is written completely, so an insert, a merge or a mutation that writes such a part takes more memory, up to the compressed size of the part. The MergeTree setting `max_bytes_to_buffer_for_packed_part` limits this memory by moving the data to temporary files; it is `0` (no limit) by default.
+
 <Info>
 **Downgrade compatibility**
 
