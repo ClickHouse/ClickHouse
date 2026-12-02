@@ -86,6 +86,9 @@ private:
     void loadSystemAccessTables();
     void checkAccessForObjectsFoundInBackup() const;
 
+    /// Applies the settings constraints check of `CREATE [OR REPLACE] USER/ROLE/SETTINGS PROFILE` to the entities to restore.
+    void checkSettingsOfAccessEntitiesToRestore() const;
+
     void createAndCheckDatabases();
     void createAndCheckDatabase(const String & database_name);
     void createAndCheckDatabaseImpl(const String & database_name);
