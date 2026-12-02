@@ -17,3 +17,8 @@ real, own view   accepted
 cluster no view  UNKNOWN_TABLE on the initiator
 -- no data leaked: none of the denied bodies was stored
 rows, leaked     1	0
+-- the query of a view with a TO table is checked against the columns of that table, so it needs SHOW COLUMNS on it
+to, absent name  ACCESS_DENIED
+to, present name ACCESS_DENIED
+to, on cluster   ACCESS_DENIED
+to, insert grant accepted

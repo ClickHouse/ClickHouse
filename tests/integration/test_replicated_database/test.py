@@ -2727,3 +2727,28 @@ def test_attach_mv_replays_on_replica_without_source(started_cluster):
     for node in [main_node, dummy_node]:
         node.query("DROP DATABASE attach_mv_db SYNC")
     main_node.query("DROP DATABASE attach_mv_src SYNC")
+
+
+def test_mv_modify_query_replays_on_replica_without_target_column(started_cluster):
+    # The initiator checks the new query of MODIFY QUERY against the TO table, a follower replays it as is.
+    for i, node in enumerate([main_node, dummy_node]):
+        node.query("CREATE DATABASE modify_query_dst")
+        node.query(
+            f"CREATE DATABASE modify_query_db ENGINE = Replicated('/test/modify_query_db', 'shard1', 'replica{i + 1}')"
+        )
+    main_node.query("CREATE TABLE modify_query_dst.dst (n Int32, m Int32) ENGINE = MergeTree ORDER BY n")
+    dummy_node.query("CREATE TABLE modify_query_dst.dst (n Int32) ENGINE = MergeTree ORDER BY n")
+    main_node.query("CREATE TABLE modify_query_db.src (n Int32) ENGINE = ReplicatedMergeTree ORDER BY n")
+    main_node.query(
+        "CREATE MATERIALIZED VIEW modify_query_db.mv TO modify_query_dst.dst AS SELECT n FROM modify_query_db.src"
+    )
+    main_node.query("ALTER TABLE modify_query_db.mv MODIFY QUERY SELECT n, n AS m FROM modify_query_db.src")
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA modify_query_db", timeout=60)
+    assert "AS m" in dummy_node.query(
+        "SELECT as_select FROM system.tables WHERE database = 'modify_query_db' AND name = 'mv'"
+    )
+    assert not dummy_node.contains_in_log("DDLWorker(modify_query_db): Unexpected error")
+
+    for node in [main_node, dummy_node]:
+        node.query("DROP DATABASE modify_query_db SYNC")
+        node.query("DROP DATABASE modify_query_dst SYNC")

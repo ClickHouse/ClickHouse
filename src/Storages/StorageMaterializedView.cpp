@@ -21,6 +21,7 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterDropQuery.h>
@@ -1080,9 +1081,9 @@ void StorageMaterializedView::alter(
     }
     else
     {
-        if (modifies_query)
+        /// The column check of `CREATE MATERIALIZED VIEW ... TO`. As there, a replica replaying the query does not repeat it.
+        if (modifies_query && !isSecondaryDDLReplay(local_context))
         {
-            /// The column check of `CREATE MATERIALIZED VIEW ... TO`.
             const bool allow_bad_select = local_context->getSettingsRef()[Setting::allow_materialized_view_with_bad_select];
             if (auto target_table = allow_bad_select ? tryGetTargetTable() : getTargetTable())
             {

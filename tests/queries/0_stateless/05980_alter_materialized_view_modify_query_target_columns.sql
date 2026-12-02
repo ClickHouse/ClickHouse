@@ -42,3 +42,12 @@ FROM payments AS p INNER JOIN orders AS o ON p.order_id = o.order_id; -- { serve
 ALTER TABLE rmv MODIFY QUERY
 SELECT p.payment_id AS payment_id, o.order_id AS order_id, o.created_at AS created_at, o.customer AS customer, p.amount * 2 AS amount
 FROM payments AS p INNER JOIN orders AS o ON p.order_id = o.order_id;
+
+-- As in CREATE, a nonexistent target table is an error unless the setting is set.
+CREATE TABLE gone AS enriched;
+CREATE MATERIALIZED VIEW mv_gone TO gone AS SELECT payment_id FROM payments;
+DROP TABLE gone;
+SET allow_materialized_view_with_bad_select = 0;
+ALTER TABLE mv_gone MODIFY QUERY SELECT payment_id FROM payments WHERE payment_id > 0; -- { serverError UNKNOWN_TABLE }
+SET allow_materialized_view_with_bad_select = 1;
+ALTER TABLE mv_gone MODIFY QUERY SELECT payment_id FROM payments WHERE payment_id > 0;

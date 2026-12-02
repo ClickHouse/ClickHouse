@@ -47,6 +47,7 @@
 #include <Storages/PartitionCommands.h>
 #include <Storages/ExecuteCommands.h>
 #include <Storages/StorageKeeperMap.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageProxy.h>
@@ -984,6 +985,16 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
+
+        /// The new query is checked against the columns of the `TO` table, so the outcome reveals their names.
+        if (command.type == ASTAlterCommand::MODIFY_QUERY)
+        {
+            if (auto view = castStorage<StorageMaterializedView>(storage, DeferredTable::Load); view && !view->hasInnerTable())
+            {
+                const auto target_id = view->getTargetTableId();
+                required_access.emplace_back(AccessType::SHOW_COLUMNS, target_id.database_name, target_id.table_name);
+            }
+        }
     }
 
     return required_access;

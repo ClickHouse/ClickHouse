@@ -111,11 +111,25 @@ ${CLICKHOUSE_CLIENT} --user "$author" --query "INSERT INTO $db.src VALUES (1)"
 echo -n 'rows, leaked     '
 ${CLICKHOUSE_CLIENT} --user "$author" --query "SELECT count(), countIf(secret != '') FROM $db.mv_foreign"
 
+echo '-- the query of a view with a TO table is checked against the columns of that table, so it needs SHOW COLUMNS on it'
+${CLICKHOUSE_CLIENT} --query "
+CREATE TABLE $db.dst (id UInt64) ENGINE = MergeTree ORDER BY id;
+CREATE MATERIALIZED VIEW $db.mv_to TO $db.dst DEFINER = $author SQL SECURITY DEFINER AS SELECT id FROM $db.src;
+GRANT ALTER VIEW MODIFY QUERY ON $db.mv_to TO $author;
+"
+run 'to, absent name ' "ALTER TABLE $db.mv_to MODIFY QUERY SELECT id AS guess FROM $db.src"
+run 'to, present name' "ALTER TABLE $db.mv_to MODIFY QUERY SELECT id FROM $db.src"
+run 'to, on cluster  ' "ALTER TABLE $db.mv_to ON CLUSTER test_shard_localhost MODIFY QUERY SELECT id AS guess FROM $db.src"
+${CLICKHOUSE_CLIENT} --query "GRANT INSERT ON $db.dst TO $author"
+run 'to, insert grant' "ALTER TABLE $db.mv_to MODIFY QUERY SELECT id FROM $db.src"
+
 ${CLICKHOUSE_CLIENT} --query "
 DROP TABLE $db.mv_foreign SYNC;
 DROP TABLE $db.mv_none SYNC;
 DROP TABLE $db.mv_migrate SYNC;
 DROP TABLE $db.mv_real SYNC;
+DROP TABLE $db.mv_to SYNC;
+DROP TABLE $db.dst SYNC;
 DROP USER $author, $definer;
 "
 # Dropping its last view also removes a definer named <user>:definer.
