@@ -43,6 +43,7 @@
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -5203,18 +5204,22 @@ bool expressionsReadSameColumns(const QueryTreeNodePtr & lhs, const QueryTreeNod
 {
     using NodePair = std::pair<const IQueryTreeNode *, const IQueryTreeNode *>;
 
-    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, const IQueryTreeNode *> lhs_node_to_rhs_node;
+    /// A node can be used in several places of an expression, and the other expression can have different nodes there.
+    /// So the pairs of the nodes are remembered, not the nodes.
+    SetWithMemoryTracking<NodePair> visited_pairs;
     VectorWithMemoryTracking<NodePair> column_sources;
     VectorWithMemoryTracking<NodePair> nodes_to_process;
     nodes_to_process.emplace_back(lhs.get(), rhs.get());
 
     while (!nodes_to_process.empty())
     {
-        auto [lhs_node, rhs_node] = nodes_to_process.back();
+        auto node_pair = nodes_to_process.back();
         nodes_to_process.pop_back();
 
-        if (!lhs_node_to_rhs_node.emplace(lhs_node, rhs_node).second)
+        if (!visited_pairs.insert(node_pair).second)
             continue;
+
+        auto [lhs_node, rhs_node] = node_pair;
 
         const auto * lhs_column_node = lhs_node->as<ColumnNode>();
         const auto * rhs_column_node = rhs_node->as<ColumnNode>();
@@ -5239,13 +5244,10 @@ bool expressionsReadSameColumns(const QueryTreeNodePtr & lhs, const QueryTreeNod
         }
     }
 
-    for (const auto & [lhs_source, rhs_source] : column_sources)
+    for (const auto & sources : column_sources)
     {
-        if (lhs_source == rhs_source)
-            continue;
-
-        auto it = lhs_node_to_rhs_node.find(lhs_source);
-        if (it == lhs_node_to_rhs_node.end() || it->second != rhs_source)
+        /// The same table expression, or the sources are inside of the expressions, at the same place.
+        if (sources.first != sources.second && !visited_pairs.contains(sources))
             return false;
     }
 
@@ -5295,14 +5297,25 @@ bool hasNullableGroupByKeys(
         if (!visited_nodes.insert(current_node.get()).second)
             continue;
 
-        if (tryGetOriginalOfNullableGroupByKey(current_node, nullable_group_by_keys))
-            return true;
-
         /// The child of a column is the expression of an `ALIAS` column, which is calculated when the table is read.
         auto node_type = current_node->getNodeType();
         if (node_type != QueryTreeNodeType::COLUMN && node_type != QueryTreeNodeType::FUNCTION
             && node_type != QueryTreeNodeType::LAMBDA && node_type != QueryTreeNodeType::LIST)
             continue;
+
+        /// The lookup calculates the hash of the whole subtree, so it is done only where it can succeed: a key that was
+        /// converted has a Nullable type, and a key with converted keys inside has such a key below.
+        /// A function that is not resolved yet, like the ones in the body of a lambda, is not a converted key.
+        bool can_be_converted_key = false;
+        if (node_type == QueryTreeNodeType::COLUMN)
+            can_be_converted_key = true;
+        else if (const auto * function_node = current_node->as<FunctionNode>())
+            can_be_converted_key = function_node->isResolved();
+
+        if (can_be_converted_key
+            && isNullableOrLowCardinalityNullable(current_node->getResultType())
+            && tryGetOriginalOfNullableGroupByKey(current_node, nullable_group_by_keys))
+            return true;
 
         for (const auto & child : current_node->getChildren())
         {
