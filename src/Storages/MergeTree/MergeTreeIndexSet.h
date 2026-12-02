@@ -115,7 +115,8 @@ public:
 
     /// A `set(N)` granule with more than N values is stored empty, after which `mayBeTrueOnGranule` keeps
     /// the rest of the part unevaluated (#101832), so only `set(0)` gives the per-granule result in bulk.
-    [[nodiscard]] bool bulkFilteringPreservesPartialDisjunctions() const override { return max_rows == 0; }
+    /// Not with `LowCardinality`: a filtered batch keeps its whole dictionary, and a range of it materializes the whole batch.
+    [[nodiscard]] bool bulkFilteringPreservesPartialDisjunctions() const override;
 
     [[nodiscard]] std::string getDescription() const override;
 

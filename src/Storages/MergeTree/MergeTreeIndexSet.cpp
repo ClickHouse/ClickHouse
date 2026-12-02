@@ -463,6 +463,14 @@ std::string MergeTreeIndexConditionSet::getDescription() const
     return condition.getDescription().condition;
 }
 
+bool MergeTreeIndexConditionSet::bulkFilteringPreservesPartialDisjunctions() const
+{
+    return max_rows == 0
+        && std::ranges::none_of(
+               index_data_types,
+               [](const DataTypePtr & type) { return anyInTypeTree(*type, [](const IDataType & subtype) { return subtype.lowCardinality(); }); });
+}
+
 MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPossibleGranules(
     const MergeTreeIndexBulkGranulesPtr & idx_granules,
     const CreateUpdatePartialDisjunctionResultFn & create_update_partial_disjunction_result_fn) const
@@ -507,9 +515,8 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
     {
         const size_t num_index_columns = block.columns() - 1;
         Columns index_columns(num_index_columns);
-        /// Also inside a `Tuple`, because `ColumnLowCardinality::getExtremes` materializes the whole column on each call.
         for (size_t i = 0; i < num_index_columns; ++i)
-            index_columns[i] = recursiveRemoveLowCardinality(block.getByPosition(i).column->convertToFullColumnIfConst());
+            index_columns[i] = block.getByPosition(i).column->convertToFullColumnIfConst();
 
         const auto & granule_nums = assert_cast<const ColumnUInt64 &>(*block.getByPosition(num_index_columns).column).getData();
         IColumn::Filter filter(block_size, 1);
@@ -540,15 +547,8 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         {
             for (size_t i = 0; i < block.columns(); ++i)
             {
-                auto & elem = block.getByPosition(i);
-                elem.column = elem.column->filter(filter, -1);
-                /// `filter` keeps a LowCardinality dictionary whole and `actions` evaluate it, so keep only the remaining values.
-                if (anyInTypeTree(*elem.type, [](const IDataType & type) { return type.lowCardinality(); }))
-                {
-                    auto compacted = elem.column->cloneEmpty();
-                    compacted->insertRangeFrom(*elem.column, 0, elem.column->size());
-                    elem.column = std::move(compacted);
-                }
+                auto & column = block.getByPosition(i).column;
+                column = column->filter(filter, -1);
             }
 
             block_size = block.rows();
