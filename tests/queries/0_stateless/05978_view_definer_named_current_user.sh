@@ -49,3 +49,22 @@ DROP TABLE $db.v2;
 DROP TABLE $db.v3;
 DROP USER \`CURRENT_USER\`, \`current_user@h05978\`;
 EOF
+
+# A definition stored unquoted by an earlier version fails to load with an error instead of aborting the server.
+WORKING_DIR="${CLICKHOUSE_TMP:?}/${CLICKHOUSE_TEST_UNIQUE_NAME:?}"
+rm -rf "${WORKING_DIR}"
+
+function check_stored_definer()
+{
+    local name=$1 create=$2 query=$3
+    local dir="${WORKING_DIR}/${name}"
+    $CLICKHOUSE_LOCAL --path "${dir}" -q "CREATE DATABASE db; ${create}"
+    sed -i -e 's/^SQL SECURITY INVOKER$/DEFINER = CURRENT_USER SQL SECURITY DEFINER/' -e 's/^SQL SECURITY NONE$/DEFINER = CURRENT_USER SQL SECURITY DEFINER/' "${dir}/metadata/db/${name}.sql"
+    echo "${name}: $($CLICKHOUSE_LOCAL --path "${dir}" -q "${query}" 2>&1 | grep -o -m 1 -F 'Cannot resolve DEFINER = CURRENT_USER')"
+}
+
+check_stored_definer v "CREATE VIEW db.v SQL SECURITY INVOKER AS SELECT 1 AS x" "SELECT * FROM db.v"
+check_stored_definer mv "CREATE TABLE db.source (x Int64) ENGINE = Memory; CREATE MATERIALIZED VIEW db.mv ENGINE = Memory SQL SECURITY NONE AS SELECT x FROM db.source" "SELECT * FROM db.mv"
+check_stored_definer r "CREATE TABLE db.r (query String) ENGINE = QueryRunner SQL SECURITY INVOKER" "INSERT INTO db.r VALUES ('SELECT 1')"
+
+rm -rf "${WORKING_DIR}"

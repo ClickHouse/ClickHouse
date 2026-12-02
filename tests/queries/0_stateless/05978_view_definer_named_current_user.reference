@@ -9,3 +9,6 @@ v3	CURRENT_USER
 1
 2
 3
+v: Cannot resolve DEFINER = CURRENT_USER
+mv: Cannot resolve DEFINER = CURRENT_USER
+r: Cannot resolve DEFINER = CURRENT_USER
