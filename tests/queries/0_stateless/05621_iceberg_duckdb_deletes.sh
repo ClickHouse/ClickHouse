@@ -11,6 +11,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # The table locations are relative (`data/persistent/<table>`), so the queries run from the directory containing `data`.
+# A directory for a modified copy of some tables, absolute because of the `cd` below.
+COPY="$(realpath "${CLICKHOUSE_TMP}")/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+
 cd "$CUR_DIR/data_iceberg/duckdb" || exit 1
 
 # For metadata that has to be refused: prints `rejected` for an exception, but not for a raw Poco exception,
@@ -65,6 +68,29 @@ for t in equality_delete_cross_partition equality_delete_extra_column
 do
     echo "$t $(rejected "SELECT * FROM icebergLocal('data/persistent/$t/warehouse/ns/t', SETTINGS iceberg_metadata_file_path = 'metadata/vfinal.metadata.json')")"
 done
+# The same tables with the snapshot id changed to fit `long`, in a copy, to check the equality deletes themselves.
+# The table locations are relative, so the copy keeps the layout `data/persistent/<table>`.
+for t in equality_delete_cross_partition equality_delete_extra_column
+do
+    mkdir -p "$COPY/data/persistent"
+    cp -r "data/persistent/$t" "$COPY/data/persistent/"
+    M="$COPY/data/persistent/$t/warehouse/ns/t/metadata"
+    # Only the numbers, not the name of the manifest list `snap-9876543210123456789-...`.
+    sed -E 's/([^-0-9])9876543210123456789([^-0-9])/\1987654321012345678\2/g' "$M/vfinal.metadata.json" > "$M/v91.metadata.json"
+done
+(
+    cd "$COPY" || exit 1
+    $CLICKHOUSE_LOCAL -q "
+    SELECT 'equality_delete_cross_partition with a valid snapshot id';
+    SELECT part, key, val FROM icebergLocal('data/persistent/equality_delete_cross_partition/warehouse/ns/t', SETTINGS iceberg_metadata_file_path = 'metadata/v91.metadata.json') ORDER BY part, key;
+    SELECT 'equality_delete_extra_column with a valid snapshot id';
+    SELECT id, val FROM icebergLocal('data/persistent/equality_delete_extra_column/warehouse/ns/t', SETTINGS iceberg_metadata_file_path = 'metadata/v91.metadata.json') ORDER BY id;
+    SELECT count() FROM icebergLocal('data/persistent/equality_delete_extra_column/warehouse/ns/t', SETTINGS iceberg_metadata_file_path = 'metadata/v91.metadata.json');
+    SELECT val FROM icebergLocal('data/persistent/equality_delete_extra_column/warehouse/ns/t', SETTINGS iceberg_metadata_file_path = 'metadata/v91.metadata.json') ORDER BY val;
+    "
+)
+rm -rf "$COPY"
+
 # The table before the equality delete is valid.
 $CLICKHOUSE_LOCAL -q "
 SELECT 'equality_delete_extra_column before the delete';

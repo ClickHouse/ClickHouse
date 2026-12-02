@@ -37,6 +37,16 @@ equality_deletes	d
 equality_deletes	e
 equality_delete_cross_partition rejected
 equality_delete_extra_column rejected
+equality_delete_cross_partition with a valid snapshot id
+0	999	p0-k999
+1	100	p1-k100
+1	888	p1-k888
+equality_delete_extra_column with a valid snapshot id
+1	a
+3	c
+2
+a
+c
 equality_delete_extra_column before the delete
 1	a
 2	b
