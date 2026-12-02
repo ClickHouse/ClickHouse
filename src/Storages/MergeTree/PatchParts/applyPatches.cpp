@@ -352,7 +352,7 @@ struct MergeOnKeyGroup
     const KeyDescription * sorting_key = nullptr;
     std::vector<const Names *> updated_columns;
     std::vector<const Block *> blocks;
-    std::vector<bool> sorted_by_identity;
+    VectorWithMemoryTracking<bool> sorted_by_identity;
 };
 
 /// Combined patches, one per distinct set of updated columns.
@@ -445,7 +445,7 @@ struct EqualRunScratch
     absl::flat_hash_map<UInt128, UInt32, UInt128Hash> run_map;
     PaddedPODArray<RunEntry> run_entries;
     /// Rows [first, second) of each cursor in the run that may match a main row.
-    std::vector<std::pair<size_t, size_t>> patch_ranges;
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> patch_ranges;
 };
 
 /// Emits a matched pair of a result row and a patch row into `patch`.
