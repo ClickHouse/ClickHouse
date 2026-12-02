@@ -125,6 +125,44 @@ static ASTPtr parsePreviousSortingKeys(const String & previous_sorting_keys)
     return previous_keys ? previous_keys->ptr() : nullptr;
 }
 
+/// Whether two lists of previous sorting keys, as they are written in the metadata, are the same keys: the same expressions
+/// with the same directions. The text can differ: a previous primary key that is not written explicitly is the same
+/// as one that repeats the previous sorting key.
+static bool arePreviousSortingKeysTheSame(
+    const String & lhs,
+    const String & rhs,
+    const ColumnsDescription & columns,
+    const VirtualColumnsDescription & virtuals,
+    const ContextPtr & context)
+{
+    if (lhs == rhs)
+        return true;
+
+    auto parse = [&](const String & previous_sorting_keys)
+    {
+        StorageInMemoryMetadata metadata;
+        metadata.columns = columns;
+        metadata.virtuals = virtuals;
+        metadata.setPreviousSortingKeysFromAST(parsePreviousSortingKeys(previous_sorting_keys), context);
+        return metadata;
+    };
+
+    const auto lhs_metadata = parse(lhs);
+    const auto rhs_metadata = parse(rhs);
+
+    auto is_same_key = [](const KeyDescription & lhs_key, const KeyDescription & rhs_key)
+    {
+        return KeyDescription::isSortedBy(lhs_key, rhs_key) && KeyDescription::isSortedBy(rhs_key, lhs_key);
+    };
+
+    return std::ranges::equal(
+        lhs_metadata.previous_sorting_keys, rhs_metadata.previous_sorting_keys,
+        [&](const auto & lhs_key, const auto & rhs_key)
+        {
+            return is_same_key(lhs_key.sorting_key, rhs_key.sorting_key) && is_same_key(lhs_key.primary_key, rhs_key.primary_key);
+        });
+}
+
 void ReplicatedMergeTreeTableMetadata::setKeys(const StorageInMemoryMetadata & metadata)
 {
     /// This code may looks strange, but previously we had only one entity: PRIMARY KEY (or ORDER BY, it doesn't matter)
@@ -472,7 +510,8 @@ bool ReplicatedMergeTreeTableMetadata::checkEquals(
         is_equal = false;
     }
 
-    if (previous_sorting_keys != from_zk.previous_sorting_keys)
+    /// The keys are compared, not their text: a replica can be created with the same previous keys written in another way.
+    if (!arePreviousSortingKeysTheSame(previous_sorting_keys, from_zk.previous_sorting_keys, columns, virtuals, context))
     {
         handleTableMetadataMismatch(table_name_for_error_message, "previous sorting keys", from_zk.previous_sorting_keys, "", previous_sorting_keys, strict_check, logger);
         is_equal = false;
