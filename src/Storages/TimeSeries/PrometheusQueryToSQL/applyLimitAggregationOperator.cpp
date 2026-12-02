@@ -211,7 +211,9 @@ namespace
             makeASTFunction("arrayStringConcat",
                 makeASTFunction("arrayMap",
                     makeASTLambda({"t"}, std::move(label)),
-                    makeASTFunction("arraySort", makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(ColumnNames::Group))))));
+                    makeASTFunction("arraySort", makeASTFunction("_CAST",
+                        makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(ColumnNames::Group)),
+                        make_intrusive<ASTLiteral>("Array(Tuple(String, String))"))))));
     }
 
     /// Whether a series is kept for ratio `r`, given its sampling offset off = labels_hash / 2^64 in [0, 1):
