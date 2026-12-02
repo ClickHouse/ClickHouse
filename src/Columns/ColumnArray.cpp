@@ -891,41 +891,6 @@ void ColumnArray::insertFromEither(
         return;
     }
 
-    /// Appends the elements of the selected arrays from two columns of contiguous fixed-size values to `res`.
-    auto insert_selected = [&](IColumn & res, const IColumn & from_true, const IColumn & from_false)
-    {
-        const size_t value_size = res.sizeOfValueIfFixed();
-        const char * true_data = from_true.getRawData().data();
-        const char * false_data = from_false.getRawData().data();
-
-        const size_t old_size = res.size();
-        res.insertManyDefaults(elements);
-        char * out = const_cast<char *>(res.getRawData().data()) + old_size * value_size;
-        for (size_t i = 0; i < rows; ++i)
-        {
-            const char * src = condition_data[i] ? true_data + true_offsets[true_row(i) - 1] * value_size
-                                                 : false_data + false_offsets[false_row(i) - 1] * value_size;
-            const size_t bytes = (res_offsets[old_rows + i] - res_offsets[static_cast<ssize_t>(old_rows + i) - 1]) * value_size;
-            memcpy(out, src, bytes);
-            out += bytes;
-        }
-    };
-
-    if (getData().isFixedAndContiguous())
-    {
-        insert_selected(getData(), src_true.getData(), src_false.getData());
-        return;
-    }
-
-    if (auto * res_nullable = typeid_cast<ColumnNullable *>(&getData()); res_nullable && res_nullable->getNestedColumn().isFixedAndContiguous())
-    {
-        const auto & true_nullable = assert_cast<const ColumnNullable &>(src_true.getData());
-        const auto & false_nullable = assert_cast<const ColumnNullable &>(src_false.getData());
-        insert_selected(res_nullable->getNestedColumn(), true_nullable.getNestedColumn(), false_nullable.getNestedColumn());
-        insert_selected(res_nullable->getNullMapColumn(), true_nullable.getNullMapColumn(), false_nullable.getNullMapColumn());
-        return;
-    }
-
     /// The elements of the two sources do not line up with the rows, so the nested column cannot use `insertFromEither`.
     /// Instead, the elements of both sources are concatenated and the result is gathered from them with `index`: a
     /// constant number of virtual calls instead of one per row.
