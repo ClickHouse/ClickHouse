@@ -81,6 +81,7 @@ namespace CoordinationSetting
     extern const CoordinationSettingsMilliseconds container_gc_period_ms;
     extern const CoordinationSettingsNonZeroUInt64 container_gc_batch_size;
     extern const CoordinationSettingsMilliseconds container_gc_max_never_used_interval_ms;
+    extern const CoordinationSettingsUInt64 configuration_change_tries_count;
     extern const CoordinationSettingsUInt64 max_request_queue_size;
     extern const CoordinationSettingsUInt64 max_requests_batch_bytes_size;
     extern const CoordinationSettingsNonZeroUInt64 max_requests_batch_size;
@@ -767,11 +768,20 @@ void KeeperDispatcher::clusterUpdateThread()
             return;
         const auto & action = update.action;
 
-        if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change); res == Accepted)
+        /// `rcfg` waits for the configuration and queues the add again by itself. Other adds stay queued until the
+        /// server is in the configuration, because its join can fail, for at most `configuration_change_tries_count` joins.
+        if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
+            res == Accepted || (res == JoinStarted && update.accepted))
         {
             LOG_DEBUG(log, "Processing config update {}: accepted", action);
             if (update.accepted)
                 update.accepted->store(true);
+        }
+        else if (res == JoinStarted
+            && ++update.joins_started >= keeper_context->getCoordinationSettings()[CoordinationSetting::configuration_change_tries_count])
+        {
+            LOG_WARNING(log, "Not waiting for config update {} anymore: started {} joins (configuration_change_tries_count), "
+                "the server is added only if the last one succeeds", action, update.joins_started);
         }
         else
         {
