@@ -1,0 +1,9 @@
+<test>
+    <settings>
+        <hash_join_layout>serial</hash_join_layout>
+        <query_plan_join_swap_table>0</query_plan_join_swap_table>
+        <max_block_size>8192</max_block_size>
+    </settings>
+
+    <query>SELECT count() FROM numbers_mt(10000000) AS a INNER JOIN (SELECT number AS k FROM numbers_mt(100000000) WHERE number % 100 = 0) AS b ON a.number = b.k FORMAT Null</query>
+</test>
