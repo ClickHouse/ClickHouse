@@ -571,6 +571,11 @@ void NamedCollectionFactory::updateFunc()
 void NamedCollectionFactory::addDependency(const String & collection_name, const StorageID & table_id)
 {
     std::lock_guard lock(mutex);
+    /// A table whose construction fails after resolving the collection registers it again on every retry.
+    auto [first, last] = dependencies.get<TableName>().equal_range(std::make_tuple(table_id.database_name, table_id.table_name));
+    for (auto it = first; it != last; ++it)
+        if (it->collection_name == collection_name && it->table_id.uuid == table_id.uuid)
+            return;
     LOG_TRACE(log, "Adding dependency: collection={}, table={}", collection_name, table_id.getNameForLogs());
     dependencies.emplace(collection_name, table_id);
 }
