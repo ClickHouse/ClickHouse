@@ -3360,6 +3360,22 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
             /// without turning the result into Nullable.
             auto nested_arguments = arguments;
             nested_arguments[1] = columnGetNested(arguments[1]);
+
+            /// A map with FixedString(N, 'representation') keys parses a String index. The nested String of a NULL row is empty
+            /// and is not a valid text representation, so cast the whole nullable index, which skips the NULL rows.
+            if (const auto * map_type = typeid_cast<const DataTypeMap *>(arguments[0].type.get()))
+            {
+                const auto key_type = removeLowCardinality(map_type->getKeyType());
+                const auto * fixed_string_key_type = typeid_cast<const DataTypeFixedString *>(key_type.get());
+                if (fixed_string_key_type && fixed_string_key_type->hasCustomTextRepresentation()
+                    && isString(removeNullable(removeLowCardinality(arguments[1].type))))
+                {
+                    const auto nullable_key_type = makeNullable(key_type);
+                    nested_arguments[1] = {castColumn(arguments[1], nullable_key_type), nullable_key_type, arguments[1].name};
+                    nested_arguments[1] = columnGetNested(nested_arguments[1]);
+                }
+            }
+
             auto result = executeImpl(nested_arguments, removeNullableOrLowCardinalityNullable(result_type), input_rows_count);
             /// `Nullable` inside `LowCardinality` lives in the dictionary, so the promotion is a dictionary
             /// rewrite, not an added null map. The only source that declares such a result here is a JSON

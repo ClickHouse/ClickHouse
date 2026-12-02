@@ -226,3 +226,32 @@ SELECT CAST(base64Encode(repeat('x', 10000)) AS FixedString(3, 'Base64')); -- { 
 
 SELECT '-- Raw is the default';
 SELECT CAST('ab' AS FixedString(3, 'Raw')) = CAST('ab' AS FixedString(3)), toTypeName([CAST('ab' AS FixedString(3, 'Raw')), CAST('ab' AS FixedString(3))]);
+
+SELECT '-- NULL rows are not parsed in comparisons and Map lookups';
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT x = arrayJoin(['6162', NULL]);
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT x != arrayJoin(['6162', NULL]);
+WITH map(CAST('6162' AS FixedString(2, 'Hex')), 1) AS m SELECT m[arrayJoin(['6162', NULL])];
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT x = arrayJoin(['6162', 'zz']); -- { serverError INCORRECT_DATA }
+
+SELECT '-- A String in IN with FixedString values and with a subquery';
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x, CAST('6364' AS FixedString(2, 'Hex')) AS y
+SELECT '6162' = x, '6162' IN (x, y), '6162' IN (SELECT x UNION ALL SELECT y), '6566' IN (x, y);
+
+SELECT '-- Nested values that are already decoded are not parsed again';
+SELECT CAST([CAST('6162' AS FixedString(2, 'Hex'))] AS Dynamic) = CAST([CAST('6162' AS FixedString(2, 'Hex'))] AS Dynamic);
+SELECT CAST([CAST('6162' AS FixedString(2, 'Hex'))] AS Dynamic) = [CAST('6162' AS FixedString(2, 'Hex'))];
+SELECT [CAST('6162' AS FixedString(2, 'Hex'))] = $$['6162']$$;
+SELECT (CAST('6162' AS FixedString(2, 'Hex')), 1) = $$('6162', 1)$$;
+
+SELECT '-- A bloom filter index does not skip the rows matched by a decoded value';
+DROP TABLE IF EXISTS t_fs_bloom;
+CREATE TABLE t_fs_bloom (s Array(String), v UInt64, INDEX idx s TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 1;
+INSERT INTO t_fs_bloom VALUES (['abcd'], 1), (['6364'], 2), (['ABCD'], 3);
+SELECT v FROM t_fs_bloom WHERE has(s, CAST('abcd' AS FixedString(2, 'Hex'))) ORDER BY v SETTINGS use_skip_indexes = 1;
+SELECT v FROM t_fs_bloom WHERE has(s, CAST('abcd' AS FixedString(2, 'Hex'))) ORDER BY v SETTINGS use_skip_indexes = 0;
+SELECT v FROM t_fs_bloom WHERE hasAny(s, [CAST('abcd' AS FixedString(2, 'Hex')), CAST('6364' AS FixedString(2, 'Hex'))]) ORDER BY v SETTINGS use_skip_indexes = 1;
+DROP TABLE t_fs_bloom;
+
+SELECT '-- Base58 is limited to a size where the quadratic conversion is cheap';
+SELECT toString(CAST(base58Encode(repeat('a', 1000)) AS FixedString(1000, 'Base58'))) = base58Encode(repeat('a', 1000)) SETTINGS allow_suspicious_fixed_string_types = 1;
+SELECT CAST('a', 'FixedString(1025, \'Base58\')') SETTINGS allow_suspicious_fixed_string_types = 1; -- { serverError ARGUMENT_OUT_OF_BOUND }

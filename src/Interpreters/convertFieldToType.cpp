@@ -590,6 +590,8 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     return which.isUInt256() ? nullptr : std::make_shared<DataTypeUInt256>();
 }
 
+}
+
 /// FixedString(N, 'representation') parses String values but keeps the bytes of FixedString values,
 /// so the type of nested values is passed down when the target type contains it.
 bool hasFixedStringWithTextRepresentation(const IDataType & type)
@@ -608,6 +610,9 @@ bool hasFixedStringWithTextRepresentation(const IDataType & type)
         return hasFixedStringWithTextRepresentation(*map->getKeyType()) || hasFixedStringWithTextRepresentation(*map->getValueType());
     return false;
 }
+
+namespace
+{
 
 /// The type of nested values of `from_type_hint` to pass to the conversion of nested values to `nested_type`, or nullptr.
 const IDataType * getNestedTypeHint(const IDataType * from_type_hint, const IDataType & nested_type, auto && get_nested_hint)
@@ -1187,6 +1192,25 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     return src_str_extended;
                 }
             }
+            else if (which_type.isString() && from_type_hint)
+            {
+                /// The bytes of FixedString(N, 'representation') are converted to String as the text representation,
+                /// like CAST and toString do, so that `'encoded' IN (fixed_string_value, ...)` matches.
+                const auto hint = removeLowCardinalityAndNullable(from_type_hint->getPtr());
+                if (const auto * fixed_string_hint = typeid_cast<const DataTypeFixedString *>(hint.get());
+                    fixed_string_hint && fixed_string_hint->hasCustomTextRepresentation())
+                {
+                    const auto & bytes = src.safeGet<String>();
+                    const size_t n = fixed_string_hint->getN();
+                    if (bytes.size() == n)
+                    {
+                        String encoded(SerializationFixedStringWithTextRepresentation::maxEncodedSize(fixed_string_hint->getTextRepresentation(), n), '\0');
+                        encoded.resize(SerializationFixedStringWithTextRepresentation::encode(
+                            fixed_string_hint->getTextRepresentation(), n, reinterpret_cast<const UInt8 *>(bytes.data()), encoded.data()));
+                        return encoded;
+                    }
+                }
+            }
             return src;
         }
 
@@ -1633,7 +1657,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return {};
         }
 
-        return convertFieldToType(parsed, type, from_type_hint, format_settings);
+        /// The parsed value is already of the target type: a FixedString(N, 'representation') in it holds bytes, not text.
+        return convertFieldToType(parsed, type, hasFixedStringWithTextRepresentation(type) ? &type : from_type_hint, format_settings);
     }
 
     throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch in IN or VALUES section. Expected: {}. Got: {}",

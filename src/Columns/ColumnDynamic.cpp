@@ -335,9 +335,10 @@ void ColumnDynamic::get(size_t n, Field & res) const
         variant_col.get(n, res);
         if (!res.isNull())
         {
-            /// A value of FixedString(N, 'representation') holds bytes, which must not be parsed as its text representation.
+            /// A value of FixedString(N, 'representation'), also nested in an Array, Tuple or Map, holds bytes,
+            /// which must not be parsed as its text representation.
             auto type = getTypeAt(n);
-            res = convertFieldToType(res, *type, isFixedString(type) ? type.get() : nullptr);
+            res = convertFieldToType(res, *type, hasFixedStringWithTextRepresentation(*type) ? type.get() : nullptr);
         }
         return;
     }

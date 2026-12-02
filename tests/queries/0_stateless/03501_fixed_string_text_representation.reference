@@ -170,3 +170,27 @@ ff
 010203	010203
 -- Raw is the default
 1	Array(FixedString(3))
+-- NULL rows are not parsed in comparisons and Map lookups
+1
+\N
+0
+\N
+1
+\N
+-- A String in IN with FixedString values and with a subquery
+1	1	1	0
+-- Nested values that are already decoded are not parsed again
+1
+1
+1
+1
+-- A bloom filter index does not skip the rows matched by a decoded value
+1
+3
+1
+3
+1
+2
+3
+-- Base58 is limited to a size where the quadratic conversion is cheap
+1

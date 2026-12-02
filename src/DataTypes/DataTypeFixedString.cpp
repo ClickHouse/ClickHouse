@@ -19,6 +19,10 @@
 namespace DB
 {
 
+/// The generic Base58 conversion is quadratic in the size of the value, and the text representation of a column cannot stop it.
+static constexpr size_t MAX_FIXEDSTRING_SIZE_WITH_BASE58 = 1024;
+
+
 namespace ErrorCodes
 {
     extern const int ARGUMENT_OUT_OF_BOUND;
@@ -64,6 +68,13 @@ DataTypeFixedString::DataTypeFixedString(size_t n_, FixedStringTextRepresentatio
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "FixedString size must be positive");
     if (n > MAX_FIXEDSTRING_SIZE)
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "FixedString size is too large");
+    if (text_representation == FixedStringTextRepresentation::Base58 && n > MAX_FIXEDSTRING_SIZE_WITH_BASE58)
+        throw Exception(
+            ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+            "FixedString size {} is too large for the 'Base58' text representation, the maximum is {}: "
+            "the conversion time is quadratic in the size",
+            n,
+            MAX_FIXEDSTRING_SIZE_WITH_BASE58);
 }
 
 std::string DataTypeFixedString::doGetName() const
@@ -252,7 +263,7 @@ Where `representation` is one of (case-insensitive):
 - `'Hex'` — hexadecimal digits, `2 * N` characters. On input, an optional `0x` prefix and uppercase digits are accepted. On output, lowercase digits are used.
 - `'Base64'` — Base64 with padding, like the [base64Encode](/reference/functions/regular-functions/encoding-functions#base64Encode) function.
 - `'Base64URL'` — URL-safe Base64 without padding, like the [base64URLEncode](/reference/functions/regular-functions/encoding-functions#base64URLEncode) function. Padding is optional on input.
-- `'Base58'` — Base58 with the Bitcoin alphabet, like the [base58Encode](/reference/functions/regular-functions/encoding-functions#base58Encode) function. Encoding of 32 and 64 bytes values is specialized.
+- `'Base58'` — Base58 with the Bitcoin alphabet, like the [base58Encode](/reference/functions/regular-functions/encoding-functions#base58Encode) function. Encoding of 32 and 64 bytes values is specialized. The size `N` is at most 1024, because the conversion time grows with the square of the size.
 
 The value is always stored as exactly `N` raw bytes: the storage, the binary formats (`Native`, `RowBinary`, `Parquet`, ...) and the comparison of values
 are the same as for `FixedString(N)`. The representation only changes the conversion from and to text:

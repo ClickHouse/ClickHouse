@@ -1257,6 +1257,20 @@ static Field coerceStringFieldLikeSearchFunction(
     return Field(std::move(value));
 }
 
+/// A constant of FixedString(N, 'representation') is compared with the String values of the index after parsing them
+/// as the text representation. Different texts parse to the same bytes (`6162` and `6162` in upper case, Base64 with
+/// and without padding), so the hash of one text cannot match all of them, and the index cannot be used.
+static bool isTextRepresentationConstantForStringIndex(const DataTypePtr & value_type, const DataTypePtr & actual_type)
+{
+    if (!value_type || !actual_type)
+        return false;
+
+    const DataTypePtr value_nested = removeLowCardinalityAndNullable(value_type);
+    const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(value_nested.get());
+    return fixed_string_type && fixed_string_type->hasCustomTextRepresentation()
+        && WhichDataType(removeLowCardinalityAndNullable(actual_type)).isString();
+}
+
 /// True for the element/constant types whose comparison `coerceStringFieldLikeSearchFunction`
 /// replicates. Numeric elements take `executeIntegral`, which compares without coercing.
 static bool searchFunctionCoercesConstant(const DataTypePtr & value_type, const DataTypePtr & actual_type)
@@ -1303,6 +1317,10 @@ static Field convertConstantForArrayIndexFunction(
     if (auto enum_value = tryConvertEnumNameConstant(value_field, value_type, actual_type))
         return std::move(*enum_value);
 
+    /// A null `Field` makes the caller decline the index.
+    if (isTextRepresentationConstantForStringIndex(value_type, actual_type))
+        return {};
+
     if (WhichDataType(removeNullable(nested_type)).isString() || !searchFunctionCoercesConstant(value_type, actual_type))
         return convertFieldToType(value_field, *actual_type, value_type.get());
 
@@ -1323,6 +1341,9 @@ static ColumnPtr createColumnFromConstantArray(
     if (value_type)
         if (const auto * value_array_type = typeid_cast<const DataTypeArray *>(removeLowCardinalityAndNullable(value_type).get()))
             element_type = value_array_type->getNestedType();
+
+    if (isTextRepresentationConstantForStringIndex(element_type, actual_type))
+        return nullptr;
 
     const bool coerce = coerce_like_search_function && element_type && searchFunctionCoercesConstant(element_type, actual_type);
     const bool is_nullable = actual_type->isNullable();
@@ -1593,6 +1614,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                 return true;
             }
 
+            if (isTextRepresentationConstantForStringIndex(value_type, actual_type))
+                return false;
+
             auto converted_field = convertFieldToType(value_field, *actual_type, value_type.get());
             if (converted_field.isNull())
                 return false;
@@ -1660,6 +1684,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
 
         /// Without the `Map` type the padded and the coerced form cannot be told apart.
         if (!element_type && searchFunctionCoercesConstant(value_type, actual_type))
+            return false;
+
+        if (isTextRepresentationConstantForStringIndex(value_type, actual_type))
             return false;
 
         Field converted_field = element_type

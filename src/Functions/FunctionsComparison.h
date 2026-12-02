@@ -1016,6 +1016,26 @@ public:
     explicit FunctionComparison(ComparisonParams params_) : params(std::move(params_)) {}
 
     [[nodiscard]] bool ALWAYS_INLINE  useDefaultImplementationForNulls() const override { return is_null_safe_cmp_mode ? false : true; }
+
+    /// Parsing a String as FixedString(N, 'representation') throws on an invalid text, and the empty string below a NULL is invalid.
+    /// So do not run the comparison on the rows behind a NULL: the default implementation for Nullable filters them out.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.size() != 2)
+            return true;
+
+        const auto is_text_representation = [](const DataTypePtr & type)
+        {
+            const DataTypePtr nested = removeNullable(type);
+            const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(nested.get());
+            return fixed_string && fixed_string->hasCustomTextRepresentation();
+        };
+        const auto is_string = [](const DataTypePtr & type) { return WhichDataType(removeNullable(type)).isString(); };
+
+        const auto & left = arguments[0].type;
+        const auto & right = arguments[1].type;
+        return !((is_text_representation(left) && is_string(right)) || (is_string(left) && is_text_representation(right)));
+    }
     [[nodiscard]] bool ALWAYS_INLINE  useDefaultImplementationForVariant() const override { return is_null_safe_cmp_mode ? false : params.use_variant_default_implementation; }
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
 private:

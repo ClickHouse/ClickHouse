@@ -90,6 +90,11 @@ Field convertFieldToType(
     bool strict = false,
     bool convert_inexact_floats = false);
 
+/// Whether the type is, or contains in Array, Tuple, Map, Nullable or LowCardinality, a FixedString(N, 'representation').
+/// A String value converted to such a type is parsed as the text representation, and a FixedString value keeps its bytes,
+/// so the type of a value that already holds bytes must be passed as `from_type_hint`.
+bool hasFixedStringWithTextRepresentation(const IDataType & type);
+
 /// Same as convertFieldToType but returns empty Field in case of an exception.
 Field tryConvertFieldToType(const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint = nullptr, const FormatSettings & format_settings = {}, bool strict = false, bool convert_inexact_floats = false);
 
