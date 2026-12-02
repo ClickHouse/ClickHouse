@@ -97,7 +97,6 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsTextIndexPostingListCodec text_index_posting_list_codec;
     extern const MergeTreeSettingsMergeTreeTextIndexSerializationVersion text_index_serialization_version;
     extern const MergeTreeSettingsBool allow_experimental_text_index_phrase_search;
-    extern const MergeTreeSettingsBool allow_experimental_text_index_dictionary_ngram_filter;
 }
 
 namespace Setting
@@ -3071,17 +3070,10 @@ void textIndexValidator(const IndexDescription & index, bool /*attach*/, const M
             "Text index argument '{}' is experimental. Enable it with the MergeTree setting "
             "`allow_experimental_text_index_phrase_search = 1`.", ARGUMENT_POSITIONS);
 
-    if (auto dictionary_ngram_filter = extractFieldOption<UInt64>(options, ARGUMENT_DICTIONARY_NGRAM_FILTER))
-    {
-        if (*dictionary_ngram_filter < TextIndexNgramFilter::MIN_NGRAM_SIZE || *dictionary_ngram_filter > TextIndexNgramFilter::MAX_NGRAM_SIZE)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' is the n-gram size and must be between {} and {}, but got {}",
-                ARGUMENT_DICTIONARY_NGRAM_FILTER, TextIndexNgramFilter::MIN_NGRAM_SIZE, TextIndexNgramFilter::MAX_NGRAM_SIZE, *dictionary_ngram_filter);
-
-        if (!settings[MergeTreeSetting::allow_experimental_text_index_dictionary_ngram_filter])
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "Text index argument '{}' is experimental. Enable it with the MergeTree setting "
-                "`allow_experimental_text_index_dictionary_ngram_filter = 1`.", ARGUMENT_DICTIONARY_NGRAM_FILTER);
-    }
+    auto dictionary_ngram_filter = extractFieldOption<UInt64>(options, ARGUMENT_DICTIONARY_NGRAM_FILTER);
+    if (dictionary_ngram_filter && (*dictionary_ngram_filter < TextIndexNgramFilter::MIN_NGRAM_SIZE || *dictionary_ngram_filter > TextIndexNgramFilter::MAX_NGRAM_SIZE))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' is the n-gram size and must be between {} and {}, but got {}",
+            ARGUMENT_DICTIONARY_NGRAM_FILTER, TextIndexNgramFilter::MIN_NGRAM_SIZE, TextIndexNgramFilter::MAX_NGRAM_SIZE, *dictionary_ngram_filter);
 
     if (auto position_increment_gap = extractFieldOption<UInt64>(options, ARGUMENT_POSITION_INCREMENT_GAP))
     {
