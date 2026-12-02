@@ -1381,10 +1381,6 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     if (!(dst_storage->isMergeTree() || dst_storage->isDataLake()) || !dst_storage->supportsReplication())
         return {};
 
-    /// A non-trivial INSERT ... SELECT is never distributed here (the same check gates the
-    /// parallel-replica route below). Testing it before the WITH clause is expanded skips that
-    /// expansion - exponential for many cross-referencing elements - for a query that only falls
-    /// back to a local insert. Expansion only ever makes a query less trivial, never more.
     if (!isInsertSelectTrivialEnoughForDistributedExecution(query))
         return {};
 
