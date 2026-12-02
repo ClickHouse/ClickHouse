@@ -17,6 +17,7 @@ handling is unchanged.
 """
 
 import json
+import signal
 import traceback
 
 from ci.jobs.scripts.find_tests import (
@@ -28,6 +29,24 @@ from ci.praktika.cidb import CIDBTimeoutError
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.utils import Shell
+
+# The pre-hook runs before the job's `job.timeout` watchdog starts (that
+# watchdog covers only the container run, see ci/praktika/runner.py), so a
+# stalled selector — a hung smoke process or an unresponsive CIDB/GitHub — would
+# otherwise run unbounded, past the job's hard timeout, without starting any
+# test. Bound the whole selection with a wall-clock alarm; on expiry the job
+# skips and reruns, exactly as it does for a slow CIDB.
+PREHOOK_SELECTION_TIMEOUT_SECONDS = 10 * 60
+
+
+class _SelectionTimeout(Exception):
+    pass
+
+
+def _raise_selection_timeout(signum, frame):
+    raise _SelectionTimeout(
+        f"test selection exceeded the {PREHOOK_SELECTION_TIMEOUT_SECONDS}s pre-hook timeout"
+    )
 
 
 def check():
@@ -45,6 +64,8 @@ def check():
     targeter = Targeting(info=info)
     assert targeter.job_type, f"Unsupported job type for [{info.job_name}]"
 
+    signal.signal(signal.SIGALRM, _raise_selection_timeout)
+    signal.alarm(PREHOOK_SELECTION_TIMEOUT_SECONDS)
     try:
         # The selector self-test must pass before any live CIDB query: a selector
         # regression it catches (e.g. a coverage-query file-pruning bug) would
@@ -67,19 +88,19 @@ def check():
             "selection_result": Result.to_dict(selection_result),
         }
         print(f"[{info.job_name}] selected {len(tests)} tests")
-    except (CIDBTimeoutError, GitHubUnavailableError) as ex:
-        payload = {
-            "status": (
-                "cidb_timeout"
-                if isinstance(ex, CIDBTimeoutError)
-                else "github_unavailable"
-            ),
-            "message": str(ex),
-        }
+    except (CIDBTimeoutError, _SelectionTimeout) as ex:
+        # A slow or stalled selection is transient: skip and rerun (not cached),
+        # as the job does for a CIDB timeout.
+        payload = {"status": "cidb_timeout", "message": str(ex)}
+        print(f"WARNING: [{info.job_name}] test selection unavailable: {ex}")
+    except GitHubUnavailableError as ex:
+        payload = {"status": "github_unavailable", "message": str(ex)}
         print(f"WARNING: [{info.job_name}] test selection unavailable: {ex}")
     except Exception as ex:  # noqa: BLE001 - classified and handed to the job
         payload = {"status": "error", "message": f"{ex}\n{traceback.format_exc()}"}
         print(f"ERROR: [{info.job_name}] test selection failed: {ex}")
+    finally:
+        signal.alarm(0)
 
     PREHOOK_SELECTION_MANIFEST.parent.mkdir(parents=True, exist_ok=True)
     PREHOOK_SELECTION_MANIFEST.write_text(json.dumps(payload) + "\n")
