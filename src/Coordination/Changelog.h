@@ -104,9 +104,10 @@ struct ChangelogFileDescription
     /// Unknown-version move marker retained with an unselected startup recovery copy.
     std::optional<std::string> recovery_marker_path;
 
-    /// Every location a move of this changelog wrote to, guarded by file_mutex. A retained recovery
-    /// copy at one of them was overwritten by this file, so it may have been removed with it.
-    std::vector<std::pair<DiskPtr, std::string>> move_destinations;
+    /// Sources of background moves of this changelog that published the destination but could not
+    /// remove the source, guarded by file_mutex. They are stale copies of the range that are retired
+    /// with it.
+    std::vector<std::pair<DiskPtr, std::string>> leftover_move_sources;
 
     /// True for a recovery copy made for the source of a move that published its destination but
     /// failed to remove the source. The failure may have happened after the file was unlinked, while
@@ -191,7 +192,8 @@ struct ChangelogFileDescription
     }
 
     /// Waits for the background operations on this file and rethrows the first error of a move,
-    /// including the error of a move whose operation already expired.
+    /// including the error of a move whose operation already expired. A failed `writeAt` terminates
+    /// Keeper, see `KeeperLogStore::write_at`.
     void waitAllAsyncOperations();
 
     /// Records the failure of a background move of this file. `file_operations` holds weak pointers,
@@ -795,6 +797,11 @@ private:
     /// The leftover source of a move is removed. A copy that startup inventoried is detached instead,
     /// see `detachRetainedChangelogCopy`.
     void removeRetainedChangelogCopies(uint64_t from_log_index, ChangelogFileDescription & registered);
+    /// Retires one recovery copy of the range of `registered`, whoever retires it (synchronously or in
+    /// the background removal of a superseded or compacted range). The copy is skipped if it is the
+    /// registered file itself. A file that Keeper wrote for the range, a leftover move source, is removed.
+    /// A copy that startup inventoried is detached.
+    void retireRetainedChangelogCopy(ChangelogFileDescription & copy, ChangelogFileDescription & registered);
     /// Moves a recovery copy that startup inventoried into the detached directory of its disk, where
     /// restart does not look for changelogs. Its contents were never compared with the selected
     /// changelog, so it can hold entries that the selected one lacks, and is kept for manual recovery.

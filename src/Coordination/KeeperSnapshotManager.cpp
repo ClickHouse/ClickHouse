@@ -567,7 +567,7 @@ SnapshotFileInfoPtr selectRecoveryCandidate(
                 it->info->path,
                 it->info->disk->getName(),
                 *it->marker_path);
-            removeKeeperFileIfExists(it->info->disk, *it->marker_path);
+            keepKeeperFileAndRemoveMoveMarker(it->info->disk, it->info->path, it->info->disk, *it->marker_path);
             it->marker_path.reset();
             ++it;
             continue;
@@ -581,7 +581,7 @@ SnapshotFileInfoPtr selectRecoveryCandidate(
                 it->info->path,
                 it->info->disk->getName(),
                 *it->marker_path);
-            removeKeeperFileIfExists(it->info->disk, *it->marker_path);
+            keepKeeperFileAndRemoveMoveMarker(it->info->disk, it->info->path, it->info->disk, *it->marker_path);
             it->marker_path.reset();
             ++it;
             continue;
@@ -1505,6 +1505,10 @@ bool KeeperSnapshotManager::moveSnapshotCandidate(
         return pending.disk == candidate.target_disk && pending.path == candidate.target_path;
     };
 
+    /// Copied before the destination is owned, so that nothing allocates between taking the ownership and
+    /// installing the guard below, which hands the source over to the cleanup list without allocating.
+    std::string leftover_source_path = candidate.source_path;
+
     {
         /// A destination left by an earlier failed move is removed only while it is in the list,
         /// under its mutex, and a move starts only after its destination has left the list. So a retried
@@ -1533,8 +1537,6 @@ bool KeeperSnapshotManager::moveSnapshotCandidate(
     bool target_touched = true;
     /// Whether the move published the destination but could not remove the source.
     bool source_removal_failed = false;
-    /// Prepared here, so that handing the source over to the cleanup list below does not allocate.
-    std::string leftover_source_path = candidate.source_path;
     {
         /// Settle the ownership on every way out, without allocating: a published or untouched
         /// destination leaves the list, an unpublished one stays in it for the removal. When the

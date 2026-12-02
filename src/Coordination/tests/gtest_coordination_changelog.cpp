@@ -15,6 +15,8 @@
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/tests/gtest_global_context.h>
+#include <Disks/registerDisks.h>
+#include <Server/CloudPlacementInfo.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
@@ -344,6 +346,48 @@ public:
     mutable std::atomic<size_t> failed_size_requests{0};
     std::atomic<size_t> remaining_remove_failures{0};
     std::atomic<size_t> failed_remove_requests{0};
+};
+
+/// Lists the files of a directory in the order of their names, or in the reverse order, instead of the
+/// unspecified order of the file system.
+class OrderedDirectoryDisk final : public DB::DiskLocal
+{
+public:
+    OrderedDirectoryDisk(const String & disk_name, const String & path, bool descending_)
+        : DB::DiskLocal(disk_name, path)
+        , descending(descending_)
+    {
+    }
+
+    DB::DirectoryIteratorPtr iterateDirectory(const String & path) const override
+    {
+        return std::make_unique<OrderedIterator>(DB::DiskLocal::iterateDirectory(path), descending);
+    }
+
+private:
+    class OrderedIterator final : public DB::IDirectoryIterator
+    {
+    public:
+        OrderedIterator(DB::DirectoryIteratorPtr impl, bool descending_)
+        {
+            for (; impl->isValid(); impl->next())
+                entries.emplace_back(impl->name(), impl->path());
+            std::ranges::sort(entries);
+            if (descending_)
+                std::ranges::reverse(entries);
+        }
+
+        void next() override { ++position; }
+        bool isValid() const override { return position < entries.size(); }
+        std::string path() const override { return entries[position].second; }
+        std::string name() const override { return entries[position].first; }
+
+    private:
+        std::vector<std::pair<std::string, std::string>> entries;
+        size_t position = 0;
+    };
+
+    bool descending;
 };
 
 }
@@ -1421,14 +1465,54 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReuseEmptyLogWithOtherCompr
         EXPECT_EQ(changelog.size(), 6);
     }
 
-    /// The records are written in the encoding of the current setting, into a file whose extension matches it.
-    EXPECT_FALSE(fs::exists(stale_successor));
-    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
+    /// The file keeps the encoding of its extension, so the stale successor holds the entry.
+    EXPECT_TRUE(fs::exists(stale_successor));
+    EXPECT_FALSE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
 
     DB::KeeperLogStore changelog_reader(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
     changelog_reader.init(0, 0);
     EXPECT_EQ(changelog_reader.size(), 6);
     EXPECT_EQ(changelog_reader.last_entry()->get_term(), 60);
+}
+
+TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtAfterCompressionChange)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    const auto make_settings = [](bool compress_logs)
+    { return DB::LogFileSettings{.force_sync = true, .compress_logs = compress_logs, .rotate_interval = 5}; };
+
+    {
+        DB::KeeperLogStore changelog(make_settings(this->enable_compression), DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        for (size_t i = 0; i < 8; ++i)
+        {
+            auto entry = getLogEntry(std::to_string(i) + "_hello_world", (i + 1) * 10);
+            changelog.append(entry);
+        }
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+    }
+
+    /// The rewrite goes into the first changelog, which keeps the encoding of its extension whatever the setting is.
+    {
+        DB::KeeperLogStore changelog(make_settings(!this->enable_compression), DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        EXPECT_EQ(changelog.size(), 8);
+        auto entry = getLogEntry("rewritten", 5555);
+        changelog.write_at(3, entry);
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+    }
+
+    DB::KeeperLogStore changelog_reader(make_settings(!this->enable_compression), DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog_reader.init(0, 0);
+    EXPECT_EQ(changelog_reader.size(), 3);
+    EXPECT_EQ(changelog_reader.next_slot(), 4);
+    EXPECT_EQ(changelog_reader.entry_at(1)->get_term(), 10);
+    EXPECT_EQ(changelog_reader.entry_at(2)->get_term(), 20);
+    EXPECT_EQ(changelog_reader.entry_at(3)->get_term(), 5555);
 }
 
 namespace
@@ -5830,11 +5914,14 @@ TYPED_TEST(CoordinationChangelogTest, SuffixReplacementAfterStartupMoveOntoRetai
     EXPECT_TRUE(regular_disk->existsFile(String(duplicated_path)));
     EXPECT_TRUE(latest_disk->existsFile(String(duplicated_path)));
 
-    /// Replacing the suffix removes the range together with its retained copy.
+    /// Replacing the suffix removes the range and detaches its retained copy: it was never compared with the
+    /// selected one.
     recovered.writeAt(5, getLogEntry("rewrite_5", 2));
     recovered.flush();
     EXPECT_FALSE(regular_disk->existsFile(String(duplicated_path)));
     EXPECT_FALSE(latest_disk->existsFile(String(duplicated_path)));
+    EXPECT_EQ(countDetachedFiles(regular.path), 1);
+    EXPECT_EQ(countDetachedFiles(latest.path), 0);
     EXPECT_FALSE(regular_disk->existsFile("changelog_21_30.bin"));
     EXPECT_FALSE(latest_disk->existsFile("changelog_21_30.bin"));
     EXPECT_EQ(recovered.getNextEntryIndex(), 6);
@@ -6632,6 +6719,7 @@ TYPED_TEST(CoordinationChangelogTest, RetriedDetachOfRecoveryCopySynchronizesThe
         EXPECT_FALSE(regular_disk->existsFile(String(copy_path)));
         EXPECT_EQ(regular_disk->successful_syncs, 0);
 
+        /// The write thread reaches the same retry when `removeRetainedChangelogCopiesSupersededByWriter` fails.
         /// The directory of the copy and `detached`, which links it, are both synchronized.
         ASSERT_NO_THROW(recovered.writeAt(3, getLogEntry("rewrite_3", 2)));
         EXPECT_EQ(regular_disk->successful_syncs, 2);
@@ -6697,6 +6785,7 @@ TYPED_TEST(CoordinationChangelogTest, DetachOfRecoveryCopySynchronizesTheDetache
     EXPECT_EQ(regular_disk->successful_syncs, 1);
     EXPECT_FALSE(regular_disk->existsFile(String(copy_path)));
 
+    /// The write thread reaches the same retry when `removeRetainedChangelogCopiesSupersededByWriter` fails.
     ASSERT_NO_THROW(recovered.writeAt(3, getLogEntry("rewrite_3", 2)));
     EXPECT_EQ(regular_disk->failed_syncs, 1);
     EXPECT_EQ(regular_disk->successful_syncs, 3);
@@ -6882,10 +6971,21 @@ TYPED_TEST(CoordinationChangelogTest, FailedCleanupOfBackgroundMoveFailsRewriteA
         EXPECT_THROW(changelog.writeAt(3, getLogEntry("rewritten_3", 2)), std::exception);
     }
 
-    DB::Changelog restarted(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-    ASSERT_NO_THROW(restarted.readChangelogAndInitWriter(0, 0));
-    EXPECT_EQ(restarted.getNextEntryIndex(), 12);
-    EXPECT_EQ(restarted.entryAt(3)->get_term(), 1);
+    {
+        DB::Changelog restarted(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        ASSERT_NO_THROW(restarted.readChangelogAndInitWriter(0, 0));
+        EXPECT_EQ(restarted.getNextEntryIndex(), 12);
+        EXPECT_EQ(restarted.entryAt(3)->get_term(), 1);
+
+        /// Keeper terminates after the failed rewrite, and the rewrite is repeated after the restart.
+        restarted.writeAt(3, getLogEntry("rewritten_3", 2));
+        restarted.flush();
+    }
+
+    DB::Changelog restarted_again(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    ASSERT_NO_THROW(restarted_again.readChangelogAndInitWriter(0, 0));
+    EXPECT_EQ(restarted_again.getNextEntryIndex(), 4);
+    EXPECT_EQ(restarted_again.entryAt(3)->get_term(), 2);
 }
 
 TYPED_TEST(CoordinationChangelogTest, FailedCleanupOfSupersededBackgroundMoveFailsEarlierRewrite)
@@ -6947,10 +7047,184 @@ TYPED_TEST(CoordinationChangelogTest, FailedCleanupOfSupersededBackgroundMoveFai
         EXPECT_THROW(changelog.writeAt(3, getLogEntry("rewritten_3", 2)), std::exception);
     }
 
+    {
+        DB::Changelog restarted(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        ASSERT_NO_THROW(restarted.readChangelogAndInitWriter(0, 0));
+        EXPECT_EQ(restarted.getNextEntryIndex(), 17);
+        EXPECT_EQ(restarted.entryAt(3)->get_term(), 1);
+
+        /// Keeper terminates after the failed rewrite, and the rewrite is repeated after the restart.
+        restarted.writeAt(3, getLogEntry("rewritten_3", 2));
+        restarted.flush();
+    }
+
+    DB::Changelog restarted_again(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    ASSERT_NO_THROW(restarted_again.readChangelogAndInitWriter(0, 0));
+    EXPECT_EQ(restarted_again.getNextEntryIndex(), 4);
+    EXPECT_EQ(restarted_again.entryAt(3)->get_term(), 2);
+}
+
+TYPED_TEST(CoordinationChangelogTest, FailedMoveOfActiveChangelogSupersededByRewriteLeavesNoCopy)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "the move failure behavior is independent of compression";
+
+    /// A rewrite in the previous changelog supersedes the active one, which is removed right after. It must
+    /// not be finalized and moved before: if the move failed its validation and the removal of the unpublished
+    /// copy failed too, a complete copy matching its move marker would stay on the regular disk, and restart
+    /// would select it and replay the obsolete entries after the rewritten range.
+    ChangelogDirTest regular("./logs_failed_active_move_regular");
+    ChangelogDirTest latest("./logs_failed_active_move_latest");
+    auto regular_disk = std::make_shared<ChangelogSizeFailingDisk>("regular", regular.path);
+    DB::DiskPtr latest_disk = std::make_shared<DB::DiskLocal>("latest", latest.path);
+    const DB::LogFileSettings log_file_settings{
+        .force_sync = false,
+        .compress_logs = false,
+        .rotate_interval = 5,
+        .startup_read_max_streams = 4,
+    };
+    constexpr std::string_view first_path = "changelog_1_5.bin";
+    constexpr std::string_view active_path_after_move = "changelog_6_7.bin";
+
+    this->keeper_context->setLogDisk(regular_disk);
+    this->keeper_context->setLatestLogDisk(latest_disk);
+    {
+        DB::Changelog changelog(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.readChangelogAndInitWriter(0, 0);
+
+        /// The rotation after entry 5 copies the first changelog, but the validation of the copy fails, so it
+        /// stays on the latest disk, and the rewrite below needs no move of it.
+        regular_disk->remaining_failures = 1;
+        for (uint64_t index = 1; index <= 7; ++index)
+            changelog.appendEntry(index, getLogEntry("entry_" + std::to_string(index), 1));
+        changelog.flush();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while ((regular_disk->failed_size_requests.load() != 1 || regular_disk->existsFile(String(first_path)))
+               && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ASSERT_EQ(regular_disk->failed_size_requests.load(), 1);
+        ASSERT_FALSE(regular_disk->existsFile(String(first_path)));
+        ASSERT_TRUE(latest_disk->existsFile(String(first_path)));
+
+        /// The move of the active changelog would fail in the same way.
+        regular_disk->remaining_failures = 1;
+        regular_disk->remaining_remove_failures = 1;
+        changelog.writeAt(3, getLogEntry("rewritten_3", 2));
+        changelog.flush();
+        EXPECT_FALSE(regular_disk->existsFile(String(active_path_after_move)));
+    }
+    regular_disk->remaining_failures = 0;
+    regular_disk->remaining_remove_failures = 0;
+    EXPECT_FALSE(regular_disk->existsFile(String(active_path_after_move)));
+
     DB::Changelog restarted(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
     ASSERT_NO_THROW(restarted.readChangelogAndInitWriter(0, 0));
-    EXPECT_EQ(restarted.getNextEntryIndex(), 17);
-    EXPECT_EQ(restarted.entryAt(3)->get_term(), 1);
+    EXPECT_EQ(restarted.getNextEntryIndex(), 4);
+    EXPECT_EQ(restarted.entryAt(2)->get_term(), 1);
+    EXPECT_EQ(restarted.entryAt(3)->get_term(), 2);
+}
+
+TYPED_TEST(CoordinationChangelogTest, SourceOfBackgroundMoveThatFailedToBeRemovedIsRetiredBySupersedingRewrite)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "the move failure behavior is independent of compression";
+
+    /// A background move publishes the changelog 6-10 on the regular disk, but the removal of its source on the
+    /// latest disk fails. A rewrite in the first changelog supersedes the range, and its removal must also retire
+    /// the surviving source: otherwise restart replays its obsolete entries after the rewritten range.
+    ChangelogDirTest regular("./logs_background_move_source_regular");
+    ChangelogDirTest latest("./logs_background_move_source_latest");
+    DB::DiskPtr regular_disk = std::make_shared<DB::DiskLocal>("regular", regular.path);
+    auto latest_disk = std::make_shared<SourceRemovalFailingDisk>("latest", latest.path);
+    const DB::LogFileSettings log_file_settings{
+        .force_sync = false,
+        .compress_logs = false,
+        .rotate_interval = 5,
+        .startup_read_max_streams = 4,
+    };
+    constexpr std::string_view first_path = "changelog_1_5.bin";
+    constexpr std::string_view superseded_path = "changelog_6_10.bin";
+
+    auto coordination_settings = std::make_shared<DB::CoordinationSettings>();
+    (*coordination_settings)[DB::CoordinationSetting::disk_move_retries_during_init] = 1;
+    (*coordination_settings)[DB::CoordinationSetting::disk_move_retries_wait_ms] = 0;
+    this->keeper_context = std::make_shared<DB::KeeperContext>(true, coordination_settings);
+    this->keeper_context->setLocalLogsPreprocessed();
+    this->keeper_context->setLogDisk(regular_disk);
+    this->keeper_context->setLatestLogDisk(latest_disk);
+    {
+        DB::Changelog changelog(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.readChangelogAndInitWriter(0, 0);
+
+        /// The rotation after entry 5 moves the first changelog successfully.
+        for (uint64_t index = 1; index <= 6; ++index)
+            changelog.appendEntry(index, getLogEntry("entry_" + std::to_string(index), 1));
+        changelog.flush();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (latest_disk->existsFile(String(first_path)) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ASSERT_FALSE(latest_disk->existsFile(String(first_path)));
+
+        /// The rotation after entry 10 publishes the second changelog on the regular disk, but the removal of its
+        /// source fails.
+        latest_disk->remaining_failures = 1;
+        for (uint64_t index = 7; index <= 11; ++index)
+            changelog.appendEntry(index, getLogEntry("entry_" + std::to_string(index), 1));
+        changelog.flush();
+        while (latest_disk->failed_removals.load() != 1 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ASSERT_EQ(latest_disk->failed_removals.load(), 1);
+        EXPECT_TRUE(regular_disk->existsFile(String(superseded_path)));
+        EXPECT_TRUE(latest_disk->existsFile(String(superseded_path)));
+
+        changelog.writeAt(3, getLogEntry("rewritten_3", 2));
+        changelog.flush();
+        EXPECT_FALSE(regular_disk->existsFile(String(superseded_path)));
+        EXPECT_FALSE(latest_disk->existsFile(String(superseded_path)));
+    }
+
+    DB::Changelog restarted(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    ASSERT_NO_THROW(restarted.readChangelogAndInitWriter(0, 0));
+    EXPECT_EQ(restarted.getNextEntryIndex(), 4);
+    EXPECT_EQ(restarted.entryAt(2)->get_term(), 1);
+    EXPECT_EQ(restarted.entryAt(3)->get_term(), 2);
+}
+
+TYPED_TEST(CoordinationChangelogTest, StartupSelectsLongerChangelogOfEqualPrecedenceRegardlessOfDirectoryOrder)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "the selection of recovery copies is independent of compression";
+
+    /// Two changelogs with one start index on one disk: a partial one that an older version left, and the complete one.
+    const DB::LogFileSettings log_file_settings{
+        .force_sync = false,
+        .compress_logs = false,
+        .rotate_interval = 5,
+        .startup_read_max_streams = 4,
+    };
+
+    for (const bool descending : {false, true})
+    {
+        SCOPED_TRACE(fmt::format("descending = {}", descending));
+        ChangelogDirTest partial("./logs_same_start_partial");
+        ChangelogDirTest complete("./logs_same_start_complete");
+
+        for (const auto & [dir, entries] : {std::pair{partial.path, 3}, std::pair{complete.path, 5}})
+        {
+            this->keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", dir));
+            DB::Changelog writer(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+            writer.readChangelogAndInitWriter(0, 0);
+            for (int index = 1; index <= entries; ++index)
+                writer.appendEntry(index, getLogEntry("entry_" + std::to_string(index), 1));
+            writer.flush();
+        }
+        fs::copy_file(fs::path(partial.path) / "changelog_1_5.bin", fs::path(complete.path) / "changelog_1_3.bin");
+
+        this->keeper_context->setLogDisk(std::make_shared<OrderedDirectoryDisk>("OrderedLogDisk", complete.path, descending));
+        DB::Changelog restarted(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        ASSERT_NO_THROW(restarted.readChangelogAndInitWriter(0, 0));
+        EXPECT_EQ(restarted.getNextEntryIndex(), 6);
+    }
 }
 
 TYPED_TEST(CoordinationChangelogTest, FailedStartupPlacementMoveRemovesUnpublishedDestination)
@@ -7210,4 +7484,40 @@ TYPED_TEST(CoordinationChangelogTest, FailedCleanupOfStartupPlacementMoveFailsRe
 
         EXPECT_THROW(changelog.writeAt(3, getLogEntry("rewritten_3", 2)), std::exception);
     }
+}
+
+TEST(KeeperContextDisks, RejectsTwoDisksOnOneDirectory)
+{
+    getContext(); /// needed for the disk selector
+    DB::registerDisks(/*global_skip_access_check=*/ true);
+    SCOPE_EXIT({ DB::clearDiskRegistry(); });
+
+    const auto initialize = [](const std::string & root, const std::string & old_log_disk_path)
+    {
+        Poco::AutoPtr<Poco::Util::MapConfiguration> config(new Poco::Util::MapConfiguration);
+        config->setString("keeper_server.storage_path", root);
+        config->setString("storage_configuration.disks.old_logs.path", old_log_disk_path);
+        config->setString("keeper_server.old_log_storage_disk", "old_logs");
+        DB::PlacementInfo::PlacementInfo::instance().initialize(*config);
+        DB::KeeperContext keeper_context(true, std::make_shared<DB::CoordinationSettings>());
+        keeper_context.initialize(*config, nullptr);
+    };
+
+    ChangelogDirTest root("./keeper_context_disks");
+    fs::create_directories(fs::path(root.path) / "logs");
+    fs::create_directories(fs::path(root.path) / "old_logs");
+
+    /// The log disk made of `storage_path` and a named disk are two disks on one directory, which Keeper would
+    /// scan twice and take for two copies of every changelog.
+    try
+    {
+        initialize(root.path, root.path + "/logs/");
+        FAIL() << "Expected an exception";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_NE(e.message().find("in the same directory"), std::string::npos) << e.message();
+    }
+
+    EXPECT_NO_THROW(initialize(root.path, root.path + "/old_logs/"));
 }

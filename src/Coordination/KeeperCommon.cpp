@@ -257,6 +257,16 @@ void removeKeeperFileIfExists(const DiskPtr & disk, const std::string & path)
     syncLocalParentDirectory(disk, path);
 }
 
+void keepKeeperFileAndRemoveMoveMarker(
+    const DiskPtr & file_disk, const std::string & file_path, const DiskPtr & marker_disk, const std::string & marker_path)
+{
+    /// The file was validated through the page cache, so it may not be durable yet: the marker is its only
+    /// record of an unfinished move.
+    if (const auto * local_disk = dynamic_cast<const DiskLocal *>(file_disk.get()))
+        local_disk->syncFile(file_path);
+    removeKeeperFileIfExists(marker_disk, marker_path);
+}
+
 void syncKeeperParentDirectory(const DiskPtr & disk, const std::string & path)
 {
     syncLocalParentDirectory(disk, path);

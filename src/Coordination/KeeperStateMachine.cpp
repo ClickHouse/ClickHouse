@@ -204,11 +204,17 @@ void KeeperStateMachine::init()
         }
         catch (...)
         {
+            /// The info is null if the file is missing, which can be the cause of the failure itself.
+            const auto failed_snapshot_info = snapshot_manager.getLatestSnapshotInfo();
+            const auto location = failed_snapshot_info
+                ? fmt::format(" ({} on disk {})", failed_snapshot_info->path, failed_snapshot_info->disk->getName())
+                : std::string{};
             throw Exception(
                 ErrorCodes::CORRUPTED_DATA,
-                "Failure to load from latest snapshot with index {}: {}. Manual intervention is necessary for recovery. Problematic "
-                "snapshot can be removed but it will lead to data loss",
+                "Failure to load from latest snapshot with index {}{}: {}. Manual intervention is necessary for recovery. "
+                "Problematic snapshot can be removed but it will lead to data loss",
                 latest_log_index,
+                location,
                 getCurrentExceptionMessage(/* with_stacktrace= */ false, /* check_embedded_stacktrace= */ true));
             }
     }
