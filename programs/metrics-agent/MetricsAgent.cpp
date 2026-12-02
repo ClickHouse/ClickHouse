@@ -490,9 +490,10 @@ public:
 
     ~SignalThread()
     {
-        /// Wake up the thread if no signal was received. The signal is blocked, so it is consumed by `sigwait`.
+        /// Wake up the thread if no signal was received. The signal is blocked, so it is consumed by `sigwait`
+        /// and does not terminate the thread.
         /// If the thread has already received a signal and finished, it is not joined yet, so its id is still valid.
-        pthread_kill(thread.native_handle(), SIGTERM);
+        pthread_kill(thread.native_handle(), SIGTERM); // NOLINT(bugprone-bad-signal-to-kill-thread,cert-pos44-c)
         thread.join();
     }
 
@@ -505,7 +506,7 @@ public:
     }
 
 private:
-    sigset_t signals;
+    sigset_t signals{};
     std::mutex mutex;
     std::condition_variable cv;
     bool stop_requested = false;
