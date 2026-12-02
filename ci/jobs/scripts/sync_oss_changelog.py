@@ -196,7 +196,7 @@ def main():
     git("config", "user.email", "robot-clickhouse@users.noreply.github.com")
     git("switch", "-c", BRANCH, head or master)
     if head:
-        git("merge", "--no-commit", "--no-ff", master)
+        git("merge", "--no-commit", "--no-ff", "-X", "theirs", master)
     Path(path).write_bytes(output)
     git("add", "--", path)
     git("diff", "--cached", "--check")
