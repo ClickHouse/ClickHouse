@@ -1004,7 +1004,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
             auto view = castStorage<StorageMaterializedView>(altered_storage, DeferredTable::Load);
             if (view && !view->hasInnerTable())
             {
-                /// Checked before `SHOW COLUMNS`, as `StorageAlias::alter` checks it, so a refusal never names the `TO` table of a view the user may not alter.
+                /// Before `SHOW COLUMNS`, so a refusal never names the `TO` table of a view the user may not alter.
                 for (const auto & [database, table] : alias_chain)
                     required_access.emplace_back(AccessType::ALTER, database, table);
                 const auto target_id = view->getTargetTableId();
