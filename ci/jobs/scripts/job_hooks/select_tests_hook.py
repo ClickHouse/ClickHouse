@@ -39,7 +39,13 @@ from ci.praktika.utils import Shell
 PREHOOK_SELECTION_TIMEOUT_SECONDS = 10 * 60
 
 
-class _SelectionTimeout(Exception):
+class _SelectionTimeout(BaseException):
+    # Deliberately NOT an `Exception`: the selection runs inside layers that
+    # `except Exception` and retry (the CIDB request retry loop in
+    # `ci/praktika/cidb.py`) or reclassify (`get_previously_failed_tests_with_info`'s
+    # strict wrapper turns a non-timeout `Exception` into a `RuntimeError`). As a
+    # `BaseException` the alarm propagates past all of them, straight to the
+    # handler below, so the deadline is actually enforced as a `cidb_timeout`.
     pass
 
 
