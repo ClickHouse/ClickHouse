@@ -1,6 +1,9 @@
 -- Tests for query_cache_use_only_when_data_was_not_changed (issue #108713).
 -- When enabled, a cached query result is reused only while the referenced tables are unchanged.
 
+-- Disable force_primary_key_reverse_order: the ALTER MODIFY ORDER BY below would change the sort direction of the key column, which is rejected.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t;
 CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO t VALUES (1), (2);
