@@ -1,8 +1,7 @@
 #include <TableFunctions/TableFunctionTimeSeriesSelector.h>
 
-#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -64,12 +63,11 @@ ColumnsDescription TableFunctionTimeSeriesSelector::getActualTableStructure(Cont
                 {TimeSeriesColumnNames::Value, config.table_value_type}
             });
 
-        /// The column `tags`: the tags of a time series as an array of pairs (name, value) sorted by name, one row per time series.
+        /// The column `tags`: the tags of a time series as a map sorted by name, like the `tags` column of a `TimeSeries` table, one row per time series.
         case ReturnColumns::Series:
             return ColumnsDescription({
                 {TimeSeriesColumnNames::ID, config.table_id_type},
-                {TimeSeriesColumnNames::Tags, std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
-                    DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()}))}
+                {TimeSeriesColumnNames::Tags, std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())}
             });
     }
     UNREACHABLE();

@@ -257,7 +257,7 @@ or the tags in the columns chosen by the argument `return_columns`:
 - `'timestamp_and_value'` - the columns `timestamp` and `value` with one float sample per row.
 - `'samples_without_tags'` - the same as `'samples'`, but the tags of the time series are not registered for the function `timeSeriesIdToTags`.
   Use it when only `id` and the samples are needed.
-- `'series'` - the column `tags` with the tags of a time series (including `__name__`) as an array of tuples `(name, value)` sorted by name,
+- `'series'` - the column `tags` of type `Map(String, String)` with the tags of a time series (including `__name__`) sorted by name,
   instead of the samples. The function returns one row per time series and reads only the tags table, so it can return a time series without samples
   in the specified interval. The tags don't depend on the server, so the result can be joined with the result of the function with `'samples_without_tags'` by `id`.
 
