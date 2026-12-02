@@ -82,6 +82,7 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/InterpreterSelectQuery.h>
+#include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -513,6 +514,7 @@ namespace ErrorCodes
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
     extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
     extern const int INFINITE_LOOP;
+    extern const int CANNOT_UPDATE_COLUMN;
 }
 
 namespace FailPoints
@@ -7745,46 +7747,6 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
     const bool is_secondary_replay = isSecondaryDDLReplay(local_context);
 
-    /// Lightweight updates identify rows by (`_block_number`, `_block_offset`), and the existing parts keep the columns
-    /// they were written with, whatever the settings become later. For example, parts merged with only
-    /// `enable_block_offset_column` enabled store `_block_offset` without `_block_number`, so the pair is not unique
-    /// in them. So the two settings are fixed when the table is created and cannot be changed afterwards.
-    /// The only exception is disabling both of them at once on a table that has both: it cannot be undone,
-    /// and without the settings there are no lightweight updates.
-    if (!is_secondary_replay)
-    {
-        const bool disables_both
-            = (*settings_from_storage)[MergeTreeSetting::enable_block_number_column]
-            && (*settings_from_storage)[MergeTreeSetting::enable_block_offset_column]
-            && !(*alter_effective_settings)[MergeTreeSetting::enable_block_number_column]
-            && !(*alter_effective_settings)[MergeTreeSetting::enable_block_offset_column];
-
-        auto is_block_column_setting = [](std::string_view name)
-        {
-            const auto resolved_name = MergeTreeSettings::resolveName(name);
-            return resolved_name == "enable_block_number_column" || resolved_name == "enable_block_offset_column";
-        };
-
-        for (const auto & command : commands)
-        {
-            if (command.type != AlterCommand::MODIFY_SETTING && command.type != AlterCommand::RESET_SETTING)
-                continue;
-
-            const bool is_changed = std::ranges::any_of(command.settings_changes, [&](const auto & change) { return is_block_column_setting(change.name); })
-                || std::ranges::any_of(command.settings_resets, is_block_column_setting);
-
-            if (is_changed && !disables_both)
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "Cannot change `enable_block_number_column` and `enable_block_offset_column` for table {}: "
-                    "these settings can be set only when the table is created, and the only allowed change is to disable both of them at once. "
-                    "Otherwise existing rows may share the same (`_block_number`, `_block_offset`), "
-                    "so lightweight updates and deletes would affect more rows than intended. This leads to data loss. "
-                    "Create a new table with the required settings and copy the data into it",
-                    getStorageID().getNameForLogs());
-        }
-    }
-
     /// A declaration that could not be analyzed is not in the analyzed set the checks below iterate, so an ALTER
     /// that invalidates it (dropping or retyping a column it uses) would be accepted and then persisted next to a
     /// table it no longer matches. `DROP PROJECTION` and `CLEAR PROJECTION` share a command type and cannot do that.
@@ -11638,9 +11600,8 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(cons
 }
 
 /// The date part of a string that a conversion to `Date` or `Date32` reads, such as `toDate` or `CAST`. Like
-/// `ConvertThroughParsing::isAllRead`, they ignore what follows the date, without checking it, if it starts with a space
-/// or `T` and the string has the length of `YYYY-MM-DD hh:mm:ss`, optionally followed by a fraction of a second. So
-/// `toDate('2024-02-29 25:00:00')` is `2024-02-29`, while `toDate('2024-02-2/')` is an error.
+/// `ConvertThroughParsing::isAllRead`, they ignore the time of day after a space or `T` if the whole string is a
+/// `DateTime64`. So `toDate('2024-02-29 25:00:00')` is `2024-02-29`, while `toDate('2024-02-2/')` is an error.
 static std::string_view getDatePartOfDateText(std::string_view text)
 {
     LocalDate date;
@@ -11648,12 +11609,8 @@ static std::string_view getDatePartOfDateText(std::string_view text)
     if (!tryReadDateText(date, in) || in.eof() || (*in.position() != ' ' && *in.position() != 'T'))
         return text;
 
-    const size_t date_size = in.count();
-    if (text.size() == strlen("YYYY-MM-DD hh:mm:ss"))
-        return text.substr(0, date_size);
-    if (text.size() >= strlen("YYYY-MM-DD hh:mm:ss.x") && text[19] == '.'
-        && std::all_of(text.begin() + 20, text.end(), [](char c) { return isNumericASCII(c); }))
-        return text.substr(0, date_size);
+    if (isDateTimeText(text))
+        return text.substr(0, in.count());
     return text;
 }
 
@@ -14282,18 +14239,6 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         if (need_primary_key_max_column && !part->index_granularity->hasFinalMark())
             return {};
 
-        /// The settings may have changed since the part was loaded or mutated.
-        /// Only use metadata counting when the visible row count is known for every selected part.
-        if (part->hasLightweightDelete())
-        {
-            if (!part->existing_rows_count.has_value())
-                return {};
-
-            /// Preserve empty-input semantics, including `empty_result_for_aggregation_by_empty_set`.
-            if (part->existing_rows_count.value() == 0)
-                continue;
-        }
-
         real_parts.push_back(part);
         filter_column_data.back() = 1;
     }
@@ -14389,10 +14334,7 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         for (const auto & part : real_parts)
         {
             auto & column = assert_cast<ColumnAggregateFunction &>(*partition_minmax_count_columns.back());
-            if (part->hasLightweightDelete())
-                insert(column, part->existing_rows_count.value());
-            else
-                insert(column, part->rows_count);
+            insert(column, part->rows_count);
         }
     }
 
@@ -15834,30 +15776,14 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() con
     if (!(*data_settings)[MergeTreeSetting::enable_block_number_column])
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with materialized _block_number column. "
-            "Create a new table with both `enable_block_number_column` and `enable_block_offset_column` enabled and copy the data into it"));
+            "Run 'MODIFY SETTING enable_block_number_column = 1' command to enable it"));
 
     if (!(*data_settings)[MergeTreeSetting::enable_block_offset_column])
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with materialized _block_offset column. "
-            "Create a new table with both `enable_block_number_column` and `enable_block_offset_column` enabled and copy the data into it"));
+            "Run 'MODIFY SETTING enable_block_offset_column = 1' command to enable it"));
 
     return {};
-}
-
-bool MergeTreeData::isSettingEnabledInDefinition(const StorageInMemoryMetadata & metadata, std::string_view setting_name)
-{
-    if (!metadata.hasSettingsChanges())
-        return false;
-
-    /// A definition can state the setting more than once, under different names. The last one is in effect.
-    bool enabled = false;
-    for (const auto & change : metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes)
-    {
-        if (MergeTreeSettings::resolveName(change.name) == setting_name)
-            enabled = SettingFieldBool(change.value).value;
-    }
-
-    return enabled;
 }
 
 std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
@@ -15865,21 +15791,53 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
     if (auto supports = supportsPatchParts(); !supports)
         return supports;
 
-    /// A setting enabled only by the server configuration could have been disabled when the existing parts
-    /// were written, and then (`_block_number`, `_block_offset`) does not identify a row in them.
-    /// `CREATE TABLE` writes these settings to the definition if they are enabled by the server configuration.
+    /// Patch parts read these virtual columns by name, so a table column with the same name hides them.
     const auto metadata = getInMemoryMetadataPtr(getContext(), false);
-    for (const auto * setting_name : {"enable_block_number_column", "enable_block_offset_column"})
+    const auto & columns = metadata->getColumns();
+    for (const auto & column : getAllPatchPartSystemColumns())
     {
-        if (!isSettingEnabledInDefinition(*metadata, setting_name))
+        if (columns.has(column.name))
             return std::unexpected(PreformattedMessage::create(
-                "Lightweight updates are supported only for tables with the setting `{}` enabled in the table definition, "
-                "but for this table it is enabled only by the server configuration. "
-                "Create a new table with both `enable_block_number_column` and `enable_block_offset_column` enabled and copy the data into it",
-                setting_name));
+                "Lightweight updates are not supported for tables with a column named {}, "
+                "because lightweight updates use the virtual column with this name. "
+                "Rename the column to use lightweight updates",
+                backQuote(column.name)));
     }
 
     return {};
+}
+
+std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdateOfColumns(
+    const StorageInMemoryMetadata & metadata, const NameSet & updated_columns, const ContextPtr & query_context)
+{
+    if (updated_columns.empty() || !metadata.hasAnyTTL())
+        return {};
+
+    /// A lightweight update also writes the MATERIALIZED columns it recalculates into the patch.
+    NameSet changed_columns = updated_columns;
+    const auto & columns = metadata.getColumns();
+    MaterializedColumnDependencies materialized_dependencies(columns, query_context);
+    for (const auto & column : columns.getMaterialized())
+    {
+        if (!materialized_dependencies.findColumnsToRecalculate(column.name, updated_columns).empty())
+            changed_columns.insert(column.name);
+    }
+
+    auto ttl_only = [](const String &, ColumnDependency::Kind) { return false; };
+    std::set<String> ttl_columns;
+    for (const auto & dependency : metadata.getColumnDependencies(changed_columns, /*include_ttl_target=*/ false, ttl_only))
+    {
+        if (dependency.kind == ColumnDependency::TTL_EXPRESSION && changed_columns.contains(dependency.column_name))
+            ttl_columns.insert(backQuote(dependency.column_name));
+    }
+
+    if (ttl_columns.empty())
+        return {};
+
+    return std::unexpected(PreformattedMessage::create(
+        "Cannot execute a lightweight update of columns {}, because a TTL expression depends on them "
+        "and a lightweight update does not recalculate TTL. Use ALTER TABLE ... UPDATE with alter_update_mode = 'heavy' instead",
+        fmt::join(ttl_columns, ", ")));
 }
 
 MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(const MutationCommands & commands, ContextPtr query_context)
@@ -15893,6 +15851,9 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
     NamesAndTypesList system_columns;
     MutationCommands commands_to_run;
     const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
+    if (auto supports = supportsLightweightUpdateOfColumns(*metadata_snapshot, commands.getAllUpdatedColumns(), query_context); !supports)
+        throw Exception(std::move(supports.error()), ErrorCodes::CANNOT_UPDATE_COLUMN);
+
     const MergeTreePatchPartsVersion patch_parts_version = (*getSettings())[MergeTreeSetting::patch_parts_version];
 
     switch (patch_parts_version)
@@ -16705,8 +16666,14 @@ void MergeTreeData::discardSharedStorageSnapshot(const ContextPtr & query_contex
     if (!query_metadata_cache)
         return;
 
-    auto [cache, lock] = query_metadata_cache->getStorageSnapshotCache();
-    cache->erase(this);
+    {
+        auto [cache, lock] = query_metadata_cache->getStorageSnapshotCache();
+        cache->erase(this);
+    }
+    {
+        auto [cache, lock] = query_metadata_cache->getStorageMetadataCache();
+        cache->erase(this);
+    }
 }
 
 StorageSnapshotPtr
