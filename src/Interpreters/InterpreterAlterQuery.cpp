@@ -586,18 +586,6 @@ void checkNoRowPolicyForExport(const ASTAlterQuery & alter, const String & datab
     }
 }
 
-/// The storage that an `ALTER` of `storage` changes: an `Alias` forwards it to the last table of its chain.
-StoragePtr resolveAlteredStorage(const StoragePtr & storage, const ContextPtr & context)
-{
-    auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load);
-    if (!alias)
-        return storage;
-    const auto chain = alias->getTargetChain();
-    if (chain.empty())
-        return nullptr;
-    return DatabaseCatalog::instance().tryGetTable(StorageID(chain.back().first, chain.back().second), context);
-}
-
 }
 
 InterpreterAlterQuery::InterpreterAlterQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_) : WithMutableContext(context_), query_ptr(query_ptr_)
@@ -1002,9 +990,23 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         /// The new query is checked against the columns of the `TO` table, so the outcome reveals their names.
         if (command.type == ASTAlterCommand::MODIFY_QUERY)
         {
-            auto view = castStorage<StorageMaterializedView>(resolveAlteredStorage(storage, getContext()), DeferredTable::Load);
+            /// An `ALTER` through an `Alias` changes the last table of its chain.
+            std::vector<std::pair<String, String>> alias_chain;
+            StoragePtr altered_storage = storage;
+            if (auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load))
+            {
+                alias_chain = alias->getTargetChain();
+                altered_storage = alias_chain.empty()
+                    ? nullptr
+                    : DatabaseCatalog::instance().tryGetTable(StorageID(alias_chain.back().first, alias_chain.back().second), getContext());
+            }
+
+            auto view = castStorage<StorageMaterializedView>(altered_storage, DeferredTable::Load);
             if (view && !view->hasInnerTable())
             {
+                /// Checked before `SHOW COLUMNS`, as `StorageAlias::alter` checks it, so a refusal never names the `TO` table of a view the user may not alter.
+                for (const auto & [database, table] : alias_chain)
+                    required_access.emplace_back(AccessType::ALTER, database, table);
                 const auto target_id = view->getTargetTableId();
                 required_access.emplace_back(AccessType::SHOW_COLUMNS, target_id.database_name, target_id.table_name);
                 /// An `Alias` reports the columns of its target, so seeing them takes the privilege on every table it resolves through.

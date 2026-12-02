@@ -23,6 +23,7 @@ to, present name ACCESS_DENIED
 to, on cluster   ACCESS_DENIED
 to, insert grant accepted
 -- the same holds through an Alias: as the TO table, or as the name the view is altered by
+via alias, no ALTER ACCESS_DENIED, names the view: yes, names its TO table: no
 to alias         ACCESS_DENIED
 via alias        ACCESS_DENIED
 to alias, grant  accepted

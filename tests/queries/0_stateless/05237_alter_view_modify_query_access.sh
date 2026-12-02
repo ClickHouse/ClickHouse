@@ -124,7 +124,6 @@ ${CLICKHOUSE_CLIENT} --query "GRANT INSERT ON $db.dst TO $author"
 run 'to, insert grant' "ALTER TABLE $db.mv_to MODIFY QUERY SELECT id FROM $db.src"
 
 echo '-- the same holds through an Alias: as the TO table, or as the name the view is altered by'
-# An ALTER through an Alias takes the whole ALTER grant on its target, ALTER DATABASE included.
 ${CLICKHOUSE_CLIENT} --query "
 CREATE TABLE $db.hidden (id UInt64) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.hidden_alias ENGINE = Alias('$db', 'hidden');
@@ -134,6 +133,13 @@ GRANT SHOW COLUMNS ON $db.hidden_alias TO $author;
 CREATE MATERIALIZED VIEW $db.mv_to_hidden TO $db.hidden DEFINER = $author SQL SECURITY DEFINER AS SELECT id FROM $db.src;
 CREATE TABLE $db.mv_alias ENGINE = Alias('$db', 'mv_to_hidden');
 GRANT ALTER VIEW MODIFY QUERY ON $db.mv_alias TO $author;
+"
+# Without ALTER on the view an Alias resolves to, the refusal names that view, never the view's TO table.
+out=$(${CLICKHOUSE_CLIENT} --user "$author" --query "ALTER TABLE $db.mv_alias MODIFY QUERY SELECT id AS guess FROM $db.src" 2>&1)
+names() { echo "$out" | grep -qw -- "$1" && echo yes || echo no; }
+echo "via alias, no ALTER $(echo "$out" | grep -o -m1 -E '\([A-Z_]+\)' | tr -d '()'), names the view: $(names "$db.mv_to_hidden"), names its TO table: $(names "$db.hidden")"
+# An ALTER through an Alias takes the whole ALTER grant on its target, ALTER DATABASE included.
+${CLICKHOUSE_CLIENT} --query "
 GRANT ALTER ON $db.mv_to_hidden TO $author;
 GRANT ALTER DATABASE ON $db.* TO $author;
 "
