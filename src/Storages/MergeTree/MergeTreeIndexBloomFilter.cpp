@@ -976,6 +976,27 @@ static bool bloomFilterSetHashDomainMatches(
     return bloomFilterHashDomainMatches(set_type, nested_type, float_zeros_checked);
 }
 
+/// `equals`, `has` and `mapContainsValue` compare an `Enum` with a number numerically, including a
+/// floating-point, a wide integer or a `Decimal` constant, while `convertFieldToType` brings to an
+/// `Enum` only an `Int64`, a `UInt64` and the name of an enum value, and throws `TYPE_MISMATCH` for the
+/// rest. The index declines for those instead of making a query fail that succeeds without it.
+static bool isConstantUnconvertibleToEnum(const Field & value_field, const IDataType & actual_type)
+{
+    if (!isEnum(actual_type))
+        return false;
+
+    switch (value_field.getType())
+    {
+        case Field::Types::Null:
+        case Field::Types::UInt64:
+        case Field::Types::Int64:
+        case Field::Types::String:
+            return false;
+        default:
+            return true;
+    }
+}
+
 /// The recipe `equals` uses to hash a constant against an index element: the comparison is
 /// padding-aware for the string family while the hash is over the exact bytes, so a constant that
 /// cannot be brought to the element's exact byte form has to make the index decline instead of
@@ -984,6 +1005,9 @@ static bool bloomFilterSetHashDomainMatches(
 static Field coerceConstantForBloomFilterHash(
     const Field & value_field, const DataTypePtr & value_type, const DataTypePtr & actual_type)
 {
+    if (isConstantUnconvertibleToEnum(value_field, *actual_type))
+        return {};
+
     if (isStringOrFixedString(actual_type) && value_field.getType() == Field::Types::String)
     {
         /// A `Variant` or `Dynamic` constant carries the nested padded value under its
@@ -1615,6 +1639,9 @@ static Field convertConstantForArrayIndexFunction(
     if (auto enum_value = tryConvertEnumNameConstant(value_field, value_type, actual_type))
         return std::move(*enum_value);
 
+    if (isConstantUnconvertibleToEnum(value_field, *actual_type))
+        return {};
+
     if (WhichDataType(removeNullable(nested_type)).isString() || !searchFunctionCoercesConstant(value_type, actual_type))
         return convertFieldToType(value_field, *actual_type, value_type.get());
 
@@ -1644,6 +1671,9 @@ static ColumnPtr createColumnFromConstantArray(
     for (const auto & f : value_field.safeGet<Array>())
     {
         if ((f.isNull() && !is_nullable) || f.isDecimal(f.getType())) /// NOLINT(readability-static-accessed-through-instance)
+            return nullptr;
+
+        if (isConstantUnconvertibleToEnum(f, *actual_type))
             return nullptr;
 
         /// `has`, `hasAny` and `hasAll` compare a `String` or `FixedString` constant with an `Enum` by the name
@@ -1951,6 +1981,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
 
         /// Without the `Map` type the padded and the coerced form cannot be told apart.
         if (!element_type && searchFunctionCoercesConstant(value_type, actual_type))
+            return false;
+
+        if (isConstantUnconvertibleToEnum(value_field, *actual_type))
             return false;
 
         Field converted_field = element_type
