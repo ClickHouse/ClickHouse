@@ -4302,6 +4302,37 @@ QueryTreeNodePtr QueryAnalyzer::tryResolveExpressionArgumentBeforeAggregation(
 namespace
 {
 
+/** A lambda of a higher-order function that was resolved before can be resolved again, with other types of its arguments.
+  * For example, with `group_by_use_nulls`, an expression that was resolved as it is before the aggregation is resolved again
+  * as it is after the aggregation, where the GROUP BY keys are Nullable:
+  *
+  * SELECT arrayMap(a -> a + 1, [x]) AS e FROM table GROUP BY ROLLUP(e, x) SETTINGS group_by_use_nulls = 1;
+  *
+  * The body of such a lambda has the columns of its arguments instead of identifiers, with the types that the arguments had.
+  * Returns the argument that the lambda has now, if the column is an argument of a lambda that is being resolved.
+  */
+QueryTreeNodePtr tryGetArgumentOfLambdaInResolveProcess(const ColumnNode & column_node, const IdentifierResolveScope & scope)
+{
+    auto column_source = column_node.getColumnSourceOrNull();
+    if (!column_source || column_source->getNodeType() != QueryTreeNodeType::LAMBDA_ARGS)
+        return {};
+
+    for (const auto * scope_ptr = &scope; scope_ptr; scope_ptr = scope_ptr->parent_scope)
+    {
+        const auto * lambda_node = scope_ptr->scope_node->as<LambdaNode>();
+        if (!lambda_node || static_cast<const IQueryTreeNode *>(&lambda_node->getArguments()) != column_source.get())
+            continue;
+
+        auto argument_it = scope_ptr->expression_argument_name_to_node.find(column_node.getColumnName());
+        if (argument_it == scope_ptr->expression_argument_name_to_node.end())
+            return {};
+
+        return argument_it->second;
+    }
+
+    return {};
+}
+
 bool scopeHasTableExpression(const IdentifierResolveScope & scope, const QueryTreeNodePtr & table_expression)
 {
     return scope.registered_table_expression_nodes.contains(table_expression)
@@ -4805,6 +4836,9 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
         }
         case QueryTreeNodeType::COLUMN:
         {
+            if (auto lambda_argument = tryGetArgumentOfLambdaInResolveProcess(node->as<ColumnNode &>(), scope))
+                node = std::move(lambda_argument);
+
             auto & column_node = node->as<ColumnNode &>();
             if (column_node.hasExpression())
                 resolveColumnExpression(column_node, scope);
@@ -5179,102 +5213,24 @@ bool nodeSupportsConvertToNullable(const QueryTreeNodePtr & node)
     return node_type == QueryTreeNodeType::COLUMN || node_type == QueryTreeNodeType::CONSTANT || node_type == QueryTreeNodeType::FUNCTION;
 }
 
-/** Convert maximal subtrees that are GROUP BY keys to Nullable and recompute the types of all
-  * nodes above them. This mirrors what resolveExpressionNode does during bottom-up resolution
-  * of an expression containing GROUP BY keys as subexpressions: a subexpression equal to a key
-  * is replaced with a clone of the key converted to Nullable, and the functions above it are
-  * resolved with the new argument types.
-  * Returns true if any key was converted inside the given subtree.
-  */
-bool convertNestedGroupByKeysToNullable(
-    QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
-    const ContextPtr & context)
+/// The number of nodes in the tree.
+size_t getTreeSize(const QueryTreeNodePtr & root)
 {
-    /// The identifier resolve cache can make several references one node: change it in place only through its own copy.
-    if (node.use_count() > 1)
-        node = node->clone();
+    size_t size = 0;
+    QueryTreeNodes nodes_to_visit{root};
 
-    if (nodeSupportsConvertToNullable(node) && nullable_group_by_keys.contains(node))
+    while (!nodes_to_visit.empty())
     {
-        node->convertToNullable();
-        return true;
+        auto node = std::move(nodes_to_visit.back());
+        nodes_to_visit.pop_back();
+        ++size;
+
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes_to_visit.push_back(child);
     }
 
-    auto node_type = node->getNodeType();
-    if (node_type != QueryTreeNodeType::FUNCTION && node_type != QueryTreeNodeType::LAMBDA && node_type != QueryTreeNodeType::LIST)
-        return false;
-
-    bool converted = false;
-    for (auto & child : node->getChildren())
-    {
-        if (child && convertNestedGroupByKeysToNullable(child, nullable_group_by_keys, context))
-            converted = true;
-    }
-
-    if (!converted)
-        return false;
-
-    if (auto * function_node = node->as<FunctionNode>())
-    {
-        rerunFunctionResolve(function_node, context);
-    }
-    else if (auto * lambda_node = node->as<LambdaNode>())
-    {
-        const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node->getResultType().get());
-        if (!lambda_type)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Lambda node {} result type is not a function type",
-                lambda_node->formatASTForErrorMessage());
-
-        lambda_node->resolve(std::make_shared<DataTypeFunction>(lambda_type->getArgumentTypes(), lambda_node->getExpression()->getResultType()));
-    }
-
-    return true;
-}
-
-/** Register GROUP BY keys in scope.nullable_group_by_keys in every shape in which an expression
-  * equal to a key can arrive at the lookup in resolveExpressionNode, so that the lookup can use
-  * exact comparison (including types):
-  * - the original form, for keys resolved from scratch;
-  * - the form with every maximal proper sub-key already converted to Nullable and the types of
-  *   the nodes above recomputed, for keys that contain other keys as subexpressions;
-  * - the form converted to Nullable itself, for already converted expressions resolved again
-  *   (for example, reused through an alias).
-  * All shapes are mapped to the original key node.
-  */
-void registerNullableGroupByKeys(const QueryTreeNodes & group_by_keys, IdentifierResolveScope & scope)
-{
-    for (const auto & key : group_by_keys)
-        scope.nullable_group_by_keys.emplace(key, key);
-
-    for (const auto & key : group_by_keys)
-    {
-        if (key->as<FunctionNode>())
-        {
-            auto key_with_converted_sub_keys = key->clone();
-            bool converted = false;
-
-            for (auto & child : key_with_converted_sub_keys->getChildren())
-            {
-                if (child && convertNestedGroupByKeysToNullable(child, scope.nullable_group_by_keys, scope.context))
-                    converted = true;
-            }
-
-            if (converted)
-            {
-                rerunFunctionResolve(key_with_converted_sub_keys->as<FunctionNode>(), scope.context);
-                scope.nullable_group_by_keys.emplace(std::move(key_with_converted_sub_keys), key);
-            }
-        }
-
-        if (nodeSupportsConvertToNullable(key))
-        {
-            auto converted_key = key->clone();
-            converted_key->convertToNullable();
-            scope.nullable_group_by_keys.emplace(std::move(converted_key), key);
-        }
-    }
+    return size;
 }
 
 /// The columns `IfConstantConditionPass` may collapse `node` to: the branches of nested `if`/`multiIf`, whatever their conditions.
@@ -5303,6 +5259,47 @@ void registerCollapsedGroupByKeyColumns(const QueryTreeNodes & group_by_keys, Id
         registerConstantConditionBranchColumns(key, scope);
 }
 
+}
+
+/** Register GROUP BY keys in `scope.nullable_group_by_keys` in every form in which an expression equal to a key
+  * can arrive at the lookup in `convertGroupByKeyToNullableAfterAggregation`, so that the lookup can use exact comparison
+  * (including types):
+  * - the original form, for keys resolved from scratch;
+  * - the form that the key is resolved into after the aggregation, where the keys inside of it are Nullable,
+  *   for keys that contain other keys as subexpressions;
+  * - the form converted to Nullable itself, for already converted expressions resolved again
+  *   (for example, reused through an alias).
+  * All forms are mapped to the original key node.
+  */
+void QueryAnalyzer::registerNullableGroupByKeys(QueryTreeNodes group_by_keys, IdentifierResolveScope & scope)
+{
+    for (const auto & key : group_by_keys)
+        scope.nullable_group_by_keys.emplace(key, key);
+
+    /// A key that contains other keys is resolved after them: their forms have to be registered by then.
+    std::ranges::stable_sort(group_by_keys, {}, getTreeSize);
+
+    /// The copies of the keys must not consume `_subquery_N` projection names.
+    auto saved_subquery_counter = subquery_counter;
+    SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
+
+    for (const auto & key : group_by_keys)
+    {
+        if (key->as<FunctionNode>())
+        {
+            /// The same code resolves an expression equal to the key later, so the two are equal whatever the key is.
+            auto key_after_aggregation = key->clone();
+            resolveExpressionNode(key_after_aggregation, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+            scope.nullable_group_by_keys.emplace(std::move(key_after_aggregation), key);
+        }
+
+        if (nodeSupportsConvertToNullable(key))
+        {
+            auto converted_key = key->clone();
+            converted_key->convertToNullable();
+            scope.nullable_group_by_keys.emplace(std::move(converted_key), key);
+        }
+    }
 }
 
 /** Resolve GROUP BY clause.
