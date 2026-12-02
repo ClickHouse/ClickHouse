@@ -458,31 +458,22 @@ static Poco::JSON::Object::Ptr traverseMetadataAndFindNecessarySnapshotObject(
         throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "No snapshot set found in metadata for iceberg file");
     auto snapshots = metadata_object->get(f_snapshots).extract<Poco::JSON::Array::Ptr>();
 
-    if (schema_processor->isMetadataJSONProcessed(metadata_cell))
+    schema_processor->processMetadataJSONOnce(metadata_cell, [&]
     {
-        for (size_t i = snapshots->size(); i > 0; --i)
-        {
-            auto snapshot = snapshots->getObject(static_cast<UInt32>(i - 1));
-            if (snapshot->getValue<Int64>(f_metadata_snapshot_id) == snapshot_id)
-                return snapshot;
-        }
-        return nullptr;
-    }
+        ProfileEvents::increment(ProfileEvents::IcebergMetadataJSONSchemaRegistrations);
+        /// `schemas` is optional in format version 1, the table then has only the legacy `schema`.
+        if (!metadata_object->has(f_schemas))
+            schema_processor->addIcebergTableSchema(parseCurrentTableSchema(metadata_object).first);
+        schema_processor->registerMetadata(metadata_object);
+    });
 
-    ProfileEvents::increment(ProfileEvents::IcebergMetadataJSONSchemaRegistrations);
-    /// `schemas` is optional in format version 1, the table then has only the legacy `schema`.
-    if (!metadata_object->has(f_schemas))
-        schema_processor->addIcebergTableSchema(parseCurrentTableSchema(metadata_object).first);
-    schema_processor->registerMetadata(metadata_object);
-    Poco::JSON::Object::Ptr current_snapshot = nullptr;
-    for (size_t i = 0; i < snapshots->size(); ++i)
+    for (size_t i = snapshots->size(); i > 0; --i)
     {
-        const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
+        auto snapshot = snapshots->getObject(static_cast<UInt32>(i - 1));
         if (snapshot->getValue<Int64>(f_metadata_snapshot_id) == snapshot_id)
-            current_snapshot = snapshot;
+            return snapshot;
     }
-    schema_processor->markMetadataJSONProcessed(metadata_cell);
-    return current_snapshot;
+    return nullptr;
 }
 
 IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSON(
