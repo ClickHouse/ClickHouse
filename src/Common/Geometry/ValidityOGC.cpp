@@ -1275,7 +1275,7 @@ private:
 
     /// The touches of rings.
 
-    static size_t touchHash(Index ring, Index other)
+    NO_SANITIZE_UNSIGNED_OVERFLOW static size_t touchHash(Index ring, Index other)
     {
         UInt64 key = (static_cast<UInt64>(ring) << 32) | other;
         key ^= key >> 33;

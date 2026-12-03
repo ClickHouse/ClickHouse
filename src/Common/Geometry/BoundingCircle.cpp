@@ -3,6 +3,8 @@
 #include <Common/Exception.h>
 #include <Common/Geometry/ConvexHull.h>
 
+#include <base/defines.h>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -98,13 +100,20 @@ Circle circleOfThree(const Point & a, const Point & b, const Point & c)
     return circle;
 }
 
+/// The next state of the linear congruential generator of `shufflePoints`. Its arithmetic is modulo 2^64:
+/// the product and the sum wrap around on purpose.
+NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 nextShuffleState(UInt64 state)
+{
+    return state * 6364136223846793005ULL + 1442695040888963407ULL;
+}
+
 /// The same order for the same points on every run and every platform.
 void shufflePoints(Point * points, size_t count)
 {
     UInt64 state = 0x9E3779B97F4A7C15ULL;
     for (size_t i = count; i > 1; --i)
     {
-        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        state = nextShuffleState(state);
         const size_t other = static_cast<size_t>((state >> 33) % i);
         std::swap(points[i - 1], points[other]);
     }

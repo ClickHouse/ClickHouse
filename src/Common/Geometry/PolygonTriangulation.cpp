@@ -4,6 +4,8 @@
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/TriangulationPredicates.h>
 
+#include <base/defines.h>
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -1240,6 +1242,12 @@ private:
         return a < b ? (UInt64(a) << 32) | b : (UInt64(b) << 32) | a;
     }
 
+    /// The first slot of a key in a table of 2^(64 - shift) slots: the multiplicative hash, which wraps around.
+    NO_SANITIZE_UNSIGNED_OVERFLOW static size_t edgeSlot(UInt64 key, int shift)
+    {
+        return static_cast<size_t>((key * 0x9E3779B97F4A7C15ULL) >> shift);
+    }
+
     /// Connects the triangles that have an edge in common. An edge is known by its two vertices.
     void buildNeighbors()
     {
@@ -1263,7 +1271,7 @@ private:
                 const UInt32 to = triangles[3 * triangle + (edge + 1) % 3];
                 const UInt64 key = edgeKey(from, to);
 
-                size_t slot = static_cast<size_t>((key * 0x9E3779B97F4A7C15ULL) >> shift);
+                size_t slot = edgeSlot(key, shift);
                 while (edge_keys[slot] != empty_key && edge_keys[slot] != key)
                     slot = (slot + 1) & mask;
 

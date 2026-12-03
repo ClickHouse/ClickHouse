@@ -4,6 +4,8 @@
 #include <Common/Geometry/PolygonTriangulation.h>
 #include <Common/Geometry/Predicates.h>
 
+#include <base/defines.h>
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -31,7 +33,8 @@ namespace
 class RandomGenerator
 {
 public:
-    explicit RandomGenerator(UInt64 seed)
+    /// The arithmetic of the generator is modulo 2^64.
+    NO_SANITIZE_UNSIGNED_OVERFLOW explicit RandomGenerator(UInt64 seed)
     {
         for (UInt64 & word : state)
         {
@@ -43,7 +46,7 @@ public:
         }
     }
 
-    UInt64 next()
+    NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 next()
     {
         const UInt64 value = std::rotl(state[1] * 5, 7) * 9;
         const UInt64 shifted = state[1] << 17;
