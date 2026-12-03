@@ -96,6 +96,8 @@ public:
         std::shared_ptr<const DB::KeyDescription> partition_key;
     };
 
+    /// `legacy_schema_scope_` is the one of the metadata.json that the manifest is read for, see
+    /// `IcebergSchemaProcessor::LegacySchemaScope`. Without it, a manifest that names no schema is not read with the legacy `schema`.
     static std::shared_ptr<ManifestFileIterator> create(
         std::shared_ptr<AvroForIcebergDeserializer> manifest_file_deserializer,
         const IcebergPathFromMetadata & path_to_manifest_file,
@@ -107,7 +109,8 @@ public:
         Int32 partition_spec_id,
         DB::ContextPtr context,
         std::shared_ptr<const ActionsDAG> filter_dag_,
-        Int32 table_snapshot_schema_id_);
+        Int32 table_snapshot_schema_id_,
+        IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope_ = nullptr);
 
     ManifestFileEntriesHandle getFilesWithoutDeletedHandle() const;
 
@@ -142,6 +145,7 @@ private:
         DB::ContextPtr context,
         Int32 manifest_schema_id,
         bool manifest_schema_covers_all_entries,
+        IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope,
         std::shared_ptr<const PartitionSpecification> common_partition_specification,
         std::optional<DB::KeyDescription> partition_key_description,
         size_t partition_spec_fields_count,
@@ -166,6 +170,8 @@ private:
     const Int32 manifest_schema_id;
     /// Whether `manifest_schema_id` is the schema of every entry, not only of those added by `inherited_snapshot_id`.
     const bool manifest_schema_covers_all_entries;
+    /// Set if `manifest_schema_id` is the legacy `schema` of a table without `schemas`: the snapshots whose entries have it too.
+    const IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope;
     const std::shared_ptr<const PartitionSpecification> common_partition_specification;
     const std::shared_ptr<const DB::KeyDescription> partition_key_description;
     const size_t partition_spec_fields_count;
