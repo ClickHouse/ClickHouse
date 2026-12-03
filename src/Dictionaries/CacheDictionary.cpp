@@ -8,6 +8,7 @@
 #include <Common/HashTable/HashSet.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ProfiledLocks.h>
+#include <Common/ServerOwnedMemory.h>
 #include <base/sleep.h>
 
 #include <Dictionaries/DictionarySource.h>
@@ -714,6 +715,8 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
             {
                 /// Lock for cache modification
                 ProfiledExclusiveLock write_lock{rw_lock, ProfileEvents::DictCacheLockWriteNs};
+                /// The cache storage is the dictionary's memory, not the source query's.
+                ServerOwnedMemoryScope server_owned;
                 cache_storage_ptr->insertColumnsForKeys(found_keys_in_source, fetched_columns_during_update);
                 cache_storage_ptr->insertDefaultKeys(not_found_keys_in_source);
 
