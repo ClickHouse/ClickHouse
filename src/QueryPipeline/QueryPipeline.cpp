@@ -1,27 +1,21 @@
 #include <QueryPipeline/QueryPipeline.h>
 
-#include <algorithm>
 #include <iterator>
 #include <tuple>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/QueueWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Context.h>
-#include <Processors/DelayedPortsProcessor.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/IProcessor.h>
 #include <Processors/ISource.h>
 #include <Processors/LimitTransform.h>
-#include <Processors/LimitRangeTransform.h>
 #include <Processors/NegativeLimitTransform.h>
 #include <Processors/FractionalLimitTransform.h>
-#include <Processors/OffsetTransform.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/Sinks/EmptySink.h>
 #include <Processors/Sinks/SinkToStorage.h>
@@ -31,7 +25,6 @@
 #include <Processors/Sources/SourceFromChunks.h>
 #include <Processors/Transforms/AggregatingInOrderTransform.h>
 #include <Processors/Transforms/AggregatingTransform.h>
-#include <Processors/Transforms/ArrayJoinTransform.h>
 #include <Processors/Transforms/CountingTransform.h>
 #include <Processors/Transforms/CreatingSetsTransform.h>
 #include <Processors/Transforms/DroppingTransform.h>
@@ -43,10 +36,9 @@
 #include <Processors/Transforms/MergingAggregatedTransform.h>
 #include <Processors/Transforms/MergingAggregatedMemoryEfficientTransform.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
-#include <Processors/Transforms/RadixUniqExactTransform.h>
-#include <Processors/Transforms/ShuffleTransform.h>
 #include <Processors/Transforms/StreamInQueryResultCacheTransform.h>
 #include <Processors/Transforms/TotalsHavingTransform.h>
+#include <Processors/StepWallClockRegistry.h>
 #include <QueryPipeline/Chain.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/ReadProgressCallback.h>
@@ -166,7 +158,7 @@ static void checkCompleted(Processors & processors)
     }
 }
 
-static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputFormat * output_format)
+static void initRowsBeforeLimit(IOutputFormat * output_format)
 {
     RowsBeforeStepCounterPtr rows_before_limit_at_least;
     UnorderedSetWithMemoryTracking<IProcessor *> processors;
@@ -201,46 +193,6 @@ static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputF
         counted_inputs_by_limit[limit].emplace(static_cast<size_t>(input_port));
     };
 
-    /// Output -> the output whose rows it carries, through `DelayedPorts` and an `Offset` that skips nothing: they move the
-    /// rows of each input only to its paired output. An `Offset` that skips rows takes them from whichever input comes first.
-    UnorderedMapWithMemoryTracking<const OutputPort *, OutputPort *> paired_sources;
-    /// Producers of the `DelayedPorts` inputs without an output (the pipelines it waits for: sets, materialized CTEs,
-    /// block nested loop join build sides), followed from every output.
-    UnorderedMapWithMemoryTracking<const IProcessor *, VectorWithMemoryTracking<OutputPort *>> unpaired_sources;
-    /// Owners of `paired_sources`, a few per pipeline.
-    VectorWithMemoryTracking<const IProcessor *> paired_processors;
-    for (const auto & processor : pipeline_processors)
-    {
-        if (auto * offset = typeid_cast<OffsetTransform *>(processor.get()); offset && offset->getOffset() == 0)
-        {
-            paired_processors.push_back(offset);
-            for (auto & output : offset->getOutputs())
-                paired_sources.emplace(&output, &offset->getPairedInputPort(output).getOutputPort());
-        }
-        else if (auto * delayed = typeid_cast<DelayedPortsProcessor *>(processor.get()))
-        {
-            paired_processors.push_back(delayed);
-            for (auto & output : delayed->getOutputs())
-                paired_sources.emplace(&output, &delayed->getPairedInputPort(output).getOutputPort());
-            for (auto & input : delayed->getInputs())
-                if (!delayed->getPairedOutputPort(input))
-                    unpaired_sources[delayed].push_back(&input.getOutputPort());
-        }
-    }
-
-    auto push_child = [&](OutputPort & output, IProcessor * limit, ssize_t limit_port) ALWAYS_INLINE
-    {
-        OutputPort * port = &output;
-        while (std::ranges::contains(paired_processors, &port->getProcessor()))
-        {
-            if (auto unpaired = unpaired_sources.find(&port->getProcessor()); unpaired != unpaired_sources.end())
-                for (auto * source : unpaired->second)
-                    queue.push({ &source->getProcessor(), limit, limit_port });
-            port = paired_sources.at(port);
-        }
-        queue.push({ &port->getProcessor(), limit, limit_port });
-    };
-
     queue.push({ output_format, nullptr, -1 });
 
     while (!queue.empty())
@@ -256,7 +208,7 @@ static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputF
 
         /// Set counter based on the following cases:
         ///   1. Remote: Set counter on Remote
-        ///   2. `LimitTransform` ... `PartialSortingTransform`/`ReservoirSampleTransform`: Count before sorting/sampling
+        ///   2. Limit ... PartialSorting: Set counter on PartialSorting
         ///   3. Limit ... TotalsHaving(with filter) ... Remote: Set counter on the input port of Limit
         ///   4. Limit ... MergingAggregated ... Remote: Set counter on the input port of Limit
         ///   5. Limit ... Remote: Set counter on Remote
@@ -267,17 +219,6 @@ static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputF
         if ((typeid_cast<RemoteSource *>(processor) || typeid_cast<DelayedSource *>(processor)) && !limit_being_counted)
         {
             processors.emplace(processor);
-            continue;
-        }
-
-        if (typeid_cast<LimitRangeTransform *>(processor))
-        {
-            has_limit = true;
-            /// LimitRangeTransform is a single-input simple transform that keeps its own counter
-            /// over all rows it reads (i.e. rows before the AFTER/UNTIL range is applied). Like any
-            /// other limiting operation, it does not take the counter over from a limit downstream.
-            if (!limit_being_counted)
-                processors.emplace(processor);
             continue;
         }
 
@@ -305,12 +246,8 @@ static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputF
         }
         else if (limit_being_counted)
         {
-            /// a sort below `ARRAY JOIN` sees the rows before the expansion, so count at the limit (Case 7)
-            if (typeid_cast<ArrayJoinTransform *>(processor))
-                continue;
-
             /// Case 2.
-            if (typeid_cast<PartialSortingTransform *>(processor) || typeid_cast<ReservoirSampleTransform *>(processor))
+            if (typeid_cast<PartialSortingTransform *>(processor))
             {
                 processors.emplace(processor);
                 mark_limit_input_as_counted(limit_being_counted, limit_input_port);
@@ -352,7 +289,8 @@ static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputF
         /// Skip totals and extremes port for output format.
         if (auto * format = dynamic_cast<IOutputFormat *>(processor))
         {
-            push_child(format->getPort(IOutputFormat::PortKind::Main).getOutputPort(), limit_being_counted, limit_input_port);
+            auto * child_processor = &format->getPort(IOutputFormat::PortKind::Main).getOutputPort().getProcessor();
+            queue.push({ child_processor, limit_being_counted, limit_input_port });
 
             continue;
         }
@@ -366,7 +304,8 @@ static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputF
             ssize_t i = 0;
             for (auto & child_port : processor->getInputs())
             {
-                push_child(child_port.getOutputPort(), limit_being_counted, i);
+                auto * child_processor = &child_port.getOutputPort().getProcessor();
+                queue.push({ child_processor, limit_being_counted, i });
                 ++i;
             }
         }
@@ -374,7 +313,8 @@ static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputF
         {
             for (auto & child_port : processor->getInputs())
             {
-                push_child(child_port.getOutputPort(), limit_being_counted, limit_input_port);
+                auto * child_processor = &child_port.getOutputPort().getProcessor();
+                queue.push({ child_processor, limit_being_counted, limit_input_port });
             }
         }
     }
@@ -421,8 +361,7 @@ static void initRowsBeforeAggregation(std::shared_ptr<Processors> processors, IO
         RowsBeforeStepCounterPtr rows_before_aggregation = std::make_shared<RowsBeforeStepCounter>();
         for (const auto & processor : *processors)
         {
-            if (typeid_cast<AggregatingTransform *>(processor.get()) || typeid_cast<AggregatingInOrderTransform *>(processor.get())
-                || typeid_cast<RadixUniqExactRouteTransform *>(processor.get()))
+            if (typeid_cast<AggregatingTransform *>(processor.get()) || typeid_cast<AggregatingInOrderTransform *>(processor.get()))
             {
                 processor->setRowsBeforeAggregationCounter(rows_before_aggregation);
                 has_aggregation = true;
@@ -524,10 +463,8 @@ QueryPipeline::QueryPipeline(Chain chain)
         processors->emplace_back(std::move(processor));
 
     auto sink = std::make_shared<EmptySink>(chain.getOutputPort().getSharedHeader());
-    auto * sink_ptr = sink.get();
+    connect(chain.getOutputPort(), sink->getPort());
     processors->emplace_back(std::move(sink));
-
-    connect(chain.getOutputPort(), sink_ptr->getPort());
 
     input = &chain.getInputPort();
 }
@@ -542,21 +479,16 @@ QueryPipeline::QueryPipeline(std::shared_ptr<IOutputFormat> format)
     if (!totals)
     {
         auto source = std::make_shared<NullSource>(format_totals.getSharedHeader());
-        auto * source_ptr = source.get();
+        totals = &source->getPort();
         processors->emplace_back(std::move(source));
-        totals = &source_ptr->getPort();
     }
 
     if (!extremes)
     {
         auto source = std::make_shared<NullSource>(format_extremes.getSharedHeader());
-        auto * source_ptr = source.get();
+        extremes = &source->getPort();
         processors->emplace_back(std::move(source));
-        extremes = &source_ptr->getPort();
     }
-
-    output_format = format.get();
-    processors->emplace_back(std::move(format));
 
     connect(*totals, format_totals);
     connect(*extremes, format_extremes);
@@ -564,6 +496,10 @@ QueryPipeline::QueryPipeline(std::shared_ptr<IOutputFormat> format)
     input = &format_main;
     totals = nullptr;
     extremes = nullptr;
+
+    output_format = format.get();
+
+    processors->emplace_back(std::move(format));
 }
 
 /// Discards `totals`/`extremes` without adding a childless node; see `DroppingTransform`.
@@ -582,24 +518,22 @@ static void dropTotalsAndExtremesViaTransform(
         totals ? totals->getSharedHeader() : nullptr,
         extremes ? extremes->getSharedHeader() : nullptr);
 
-    auto * dropping_ptr = dropping.get();
-    processors.emplace_back(std::move(dropping));
-
-    connect(*output, dropping_ptr->getInputs().front());
+    connect(*output, dropping->getInputs().front());
 
     if (totals)
     {
-        connect(*totals, *dropping_ptr->getTotalsPort());
+        connect(*totals, *dropping->getTotalsPort());
         totals = nullptr;
     }
 
     if (extremes)
     {
-        connect(*extremes, *dropping_ptr->getExtremesPort());
+        connect(*extremes, *dropping->getExtremesPort());
         extremes = nullptr;
     }
 
-    output = &dropping_ptr->getOutputs().front();
+    output = &dropping->getOutputs().front();
+    processors.emplace_back(std::move(dropping));
 }
 
 QueryPipeline::QueryPipeline(std::shared_ptr<SinkToStorage> sink) : QueryPipeline(Chain(std::move(sink))) {}
@@ -611,10 +545,8 @@ void QueryPipeline::complete(std::shared_ptr<ISink> sink)
 
     dropTotalsAndExtremesViaTransform(output, totals, extremes, *processors);
 
-    auto * sink_ptr = sink.get();
+    connect(*output, sink->getPort());
     processors->emplace_back(std::move(sink));
-
-    connect(*output, sink_ptr->getPort());
     output = nullptr;
 }
 
@@ -631,11 +563,9 @@ void QueryPipeline::complete(Chain chain)
         processors->emplace_back(std::move(processor));
 
     auto sink = std::make_shared<EmptySink>(chain.getOutputPort().getSharedHeader());
-    auto * sink_ptr = sink.get();
-    processors->emplace_back(std::move(sink));
-
     connect(*output, chain.getInputPort());
-    connect(chain.getOutputPort(), sink_ptr->getPort());
+    connect(chain.getOutputPort(), sink->getPort());
+    processors->emplace_back(std::move(sink));
     output = nullptr;
 }
 
@@ -651,13 +581,11 @@ void QueryPipeline::complete(Pipe pipe)
 
     pipe.resize(1);
     pipe.dropTotalsAndExtremes();
-    auto * pipe_output = pipe.getOutputPort(0);
+    connect(*pipe.getOutputPort(0), *input);
+    input = nullptr;
 
     auto pipe_processors = Pipe::detachProcessors(std::move(pipe));
     processors->insert(processors->end(), pipe_processors.begin(), pipe_processors.end());
-
-    connect(*pipe_output, *input);
-    input = nullptr;
 }
 
 static void addMaterializing(OutputPort *& output, Processors & processors, bool remove_special_column_representations)
@@ -666,11 +594,9 @@ static void addMaterializing(OutputPort *& output, Processors & processors, bool
         return;
 
     auto materializing = std::make_shared<MaterializingTransform>(output->getSharedHeader(), remove_special_column_representations);
-    auto * materializing_ptr = materializing.get();
+    connect(*output, materializing->getInputPort());
+    output = &materializing->getOutputPort();
     processors.emplace_back(std::move(materializing));
-
-    connect(*output, materializing_ptr->getInputPort());
-    output = &materializing_ptr->getOutputPort();
 }
 
 void QueryPipeline::complete(std::shared_ptr<IOutputFormat> format)
@@ -693,21 +619,16 @@ void QueryPipeline::complete(std::shared_ptr<IOutputFormat> format)
     if (!totals)
     {
         auto source = std::make_shared<NullSource>(format_totals.getSharedHeader());
-        auto * source_ptr = source.get();
+        totals = &source->getPort();
         processors->emplace_back(std::move(source));
-        totals = &source_ptr->getPort();
     }
 
     if (!extremes)
     {
         auto source = std::make_shared<NullSource>(format_extremes.getSharedHeader());
-        auto * source_ptr = source.get();
+        extremes = &source->getPort();
         processors->emplace_back(std::move(source));
-        extremes = &source_ptr->getPort();
     }
-
-    auto * format_ptr = format.get();
-    processors->emplace_back(std::move(format));
 
     connect(*output, format_main);
     connect(*totals, format_totals);
@@ -717,16 +638,18 @@ void QueryPipeline::complete(std::shared_ptr<IOutputFormat> format)
     totals = nullptr;
     extremes = nullptr;
 
-    initRowsBeforeLimit(*processors, format_ptr);
+    initRowsBeforeLimit(format.get());
     for (const auto & context : resources.interpreter_context)
     {
         if (context->getSettingsRef()[Setting::rows_before_aggregation])
         {
-            initRowsBeforeAggregation(processors, format_ptr);
+            initRowsBeforeAggregation(processors, format.get());
             break;
         }
     }
-    output_format = format_ptr;
+    output_format = format.get();
+
+    processors->emplace_back(std::move(format));
 }
 
 Block QueryPipeline::getHeader() const
@@ -750,11 +673,6 @@ SharedHeader QueryPipeline::getSharedHeader() const
 void QueryPipeline::setProgressCallback(const ProgressCallback & callback)
 {
     progress_callback = callback;
-}
-
-void QueryPipeline::setStepProfiler(StepProfilerPtr step_profiler_)
-{
-    step_profiler = std::move(step_profiler_);
 }
 
 void QueryPipeline::setProcessListElement(QueryStatusPtr elem)
@@ -785,12 +703,9 @@ void QueryPipeline::setLimitsAndQuota(const StreamLocalLimits & limits, std::sha
     auto transform = std::make_shared<LimitsCheckingTransform>(output->getSharedHeader(), limits);
     transform->setQuota(quota_);
     transform->setNormalizedQueryHash(normalized_query_hash);
-
-    auto * transform_ptr = transform.get();
+    connect(*output, transform->getInputPort());
+    output = &transform->getOutputPort();
     processors->emplace_back(std::move(transform));
-
-    connect(*output, transform_ptr->getInputPort());
-    output = &transform_ptr->getOutputPort();
 }
 
 bool QueryPipeline::tryGetResultRowsAndBytes(UInt64 & result_rows, UInt64 & result_bytes) const
@@ -801,6 +716,11 @@ bool QueryPipeline::tryGetResultRowsAndBytes(UInt64 & result_rows, UInt64 & resu
     result_rows = output_format->getResultRows();
     result_bytes = output_format->getResultBytes();
     return true;
+}
+
+void QueryPipeline::setStepWallClockRegistry(StepWallClockRegistryPtr step_wall_clock_registry_)
+{
+    step_wall_clock_registry = std::move(step_wall_clock_registry_);
 }
 
 void QueryPipeline::writeResultIntoQueryResultCache(std::shared_ptr<QueryResultCacheWriter> query_result_cache_writer)
@@ -818,11 +738,9 @@ void QueryPipeline::writeResultIntoQueryResultCache(std::shared_ptr<QueryResultC
             return;
 
         auto transform = std::make_shared<StreamInQueryResultCacheTransform>(out_port->getHeader(), query_result_cache_writer, chunk_type);
-        auto * transform_ptr = transform.get();
+        connect(*out_port, transform->getInputPort());
+        out_port = &transform->getOutputPort();
         processors->emplace_back(std::move(transform));
-
-        connect(*out_port, transform_ptr->getInputPort());
-        out_port = &transform_ptr->getOutputPort();
     };
 
     using enum QueryResultCacheWriter::ChunkType;
@@ -854,9 +772,8 @@ void QueryPipeline::readFromQueryResultCache(
     {
         if (!source_)
             return;
-        auto * source_ptr = source_.get();
+        out_port = &source_->getPort();
         processors->emplace_back(std::shared_ptr<SourceFromChunks>(std::move(source_)));
-        out_port = &source_ptr->getPort();
     };
 
     add_stream_from_query_result_cache_source(output, std::move(source));
@@ -867,17 +784,6 @@ void QueryPipeline::readFromQueryResultCache(
 void QueryPipeline::addStorageHolder(StoragePtr storage)
 {
     resources.storage_holders.emplace_back(std::move(storage));
-}
-
-Pipe QueryPipeline::toPipeWithOutputProcessor(QueryPipeline pipeline, ProcessorPtr output_processor, QueryPlanResourceHolder & resources_)
-{
-    if (!pipeline.completed())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Pipeline must be completed to be converted to a pipe with an output processor");
-
-    resources_ = std::move(pipeline.resources);
-    auto processors = std::move(pipeline.processors);
-    processors->emplace_back(std::move(output_processor));
-    return Pipe(std::move(processors));
 }
 
 void QueryPipeline::addCompletedPipeline(QueryPipeline && other)
@@ -919,11 +825,9 @@ static void addExpression(OutputPort *& port, ExpressionActionsPtr actions, Proc
     if (port)
     {
         auto transform = std::make_shared<ExpressionTransform>(port->getSharedHeader(), actions);
-        auto * transform_ptr = transform.get();
+        connect(*port, transform->getInputPort());
+        port = &transform->getOutputPort();
         processors.emplace_back(std::move(transform));
-
-        connect(*port, transform_ptr->getInputPort());
-        port = &transform_ptr->getOutputPort();
     }
 }
 
@@ -967,9 +871,6 @@ void QueryPipeline::convertStructureTo(const ColumnsWithTypeAndName & columns, c
 
 std::unique_ptr<ReadProgressCallback> QueryPipeline::getReadProgressCallback() const
 {
-    if (!report_read_progress)
-        return nullptr;
-
     auto callback = std::make_unique<ReadProgressCallback>();
 
     callback->setProgressCallback(progress_callback);
