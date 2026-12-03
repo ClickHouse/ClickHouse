@@ -4,6 +4,7 @@
 #include <Common/HiddenSecret.h>
 #include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/ASTIdentifier.h>
@@ -24,22 +25,61 @@ namespace DB
 namespace
 {
 
-/// A token that opens what is never closed: a quote or a multiline comment, which then runs to the end of the text,
-/// or a dollar sign by itself. The latter is what the lexer makes of the opening of a heredoc that is not closed
-/// (`$$qwerty`), and it has no other meaning in a query: only `JSONPath`, which is written inside a string literal, uses it.
+/// A token that begins with a quote or with the opening of a multiline comment
+/// and runs to the end of the text, because it is not closed.
 bool isNotClosed(TokenType type)
 {
     return type == TokenType::ErrorSingleQuoteIsNotClosed
         || type == TokenType::ErrorDoubleQuoteIsNotClosed
         || type == TokenType::ErrorBackQuoteIsNotClosed
-        || type == TokenType::ErrorMultilineCommentIsNotClosed
-        || type == TokenType::DollarSign;
+        || type == TokenType::ErrorMultilineCommentIsNotClosed;
+}
+
+/// Whether a token is what the lexer makes of the opening of a heredoc that is not closed: a dollar sign by itself
+/// for `$$qwerty` (it has no other meaning in a query: only `JSONPath`, which is written inside a string literal,
+/// uses it), and a word for `$tag$qwerty`.
+bool opensHeredoc(const Token & token)
+{
+    if (token.type == TokenType::DollarSign)
+        return true;
+
+    return token.type == TokenType::BareWord && *token.begin == '$' && std::find(token.begin + 1, token.end, '$') != token.end;
 }
 
 bool isQuoted(TokenType type)
 {
     return type == TokenType::StringLiteral || type == TokenType::HereDoc || type == TokenType::QuotedIdentifier;
 }
+
+/// A word, a number or something in quotes, as opposed to punctuation.
+bool isWordOrQuoted(TokenType type)
+{
+    return type == TokenType::BareWord || type == TokenType::Number || type == TokenType::ErrorWrongNumber
+        || type == TokenType::Error || isQuoted(type);
+}
+
+/** Tells, from the tokens of a text one after another, if the quotes of the text do not pair the way
+  * the author of the text meant them to, so that what the lexer takes for string literals is not what
+  * the author wrote as string literals:
+  *
+  * - a quote, a heredoc or a multiline comment is not closed;
+  * - a word touches a quote: `'Alice, 'qwerty') -- it's` has a quote missing after `Alice` and an even number of quotes,
+  *   and the lexer makes of it the string literal `'Alice, '`, the word `qwerty` and the string literal `') -- it'`.
+  *   A query has punctuation or whitespace next to a quote.
+  */
+class QuotePairing
+{
+public:
+    bool isBrokenAt(const Token & token)
+    {
+        const bool word_touches_quote = (isQuoted(prev_type) && isWordOrQuoted(token.type)) || (isWordOrQuoted(prev_type) && isQuoted(token.type));
+        prev_type = token.type;
+        return word_touches_quote || isNotClosed(token.type) || opensHeredoc(token);
+    }
+
+private:
+    TokenType prev_type = TokenType::Whitespace;
+};
 
 /// The size of the quote of a quoted name: the Unicode quotes take three bytes.
 size_t quoteSize(const Token & token)
@@ -104,6 +144,8 @@ String hideSecretsInUnparsedQuery(
     bool after_name_of_secret = false;              /// password "qwerty"
     bool after_name_of_secret_and_equals = false;   /// password = qwerty
 
+    QuotePairing quote_pairing;
+
     Lexer lexer(begin, end);
     while (true)
     {
@@ -112,19 +154,20 @@ String hideSecretsInUnparsedQuery(
             break;
 
         const bool in_result = from <= token.begin && token.begin < to;
+        const bool quotes_are_not_paired = quote_pairing.isBrokenAt(token);
 
-        if ((isQuoted(token.type) || isNotClosed(token.type)) && !first_quote)
+        if ((isQuoted(token.type) || quotes_are_not_paired) && !first_quote)
         {
             first_quote = token.begin;
             size_before_first_quote = res.size();
         }
 
-        if (isNotClosed(token.type))
+        if (quotes_are_not_paired)
         {
-            /// What it opens runs to the end of the text. It also means that the quotes do not pair the way the author
-            /// of the query meant them to, and this starts at some quote before, so what the lexer takes for string
-            /// literals up to here is not necessarily what the author wrote as string literals.
-            /// There is nothing to hide though if the text ends with this very quote.
+            /// The quotes do not pair the way the author of the query meant them to, and this starts at some quote
+            /// before, so what the lexer takes for string literals up to here, and after that, is not necessarily what
+            /// the author wrote as string literals.
+            /// There is nothing to hide though if the text ends with the very quote that is not closed.
             const size_t size_of_opening = token.type == TokenType::ErrorMultilineCommentIsNotClosed ? 2 : 1;
             if (first_quote == token.begin && token.size() <= size_of_opening && token.end == end)
             {
@@ -293,7 +336,7 @@ String valueOfToken(const Token & token)
     return "string " + String(token.begin, token.end);
 }
 
-/** The values that the AST hides when it is formatted for logging.
+/** What a query with secrets shows and what it hides when it is formatted for logging.
   *
   * The AST does not tell which of its nodes are secret: every node hides its own secrets while it is formatted
   * (`ASTFunction` asks the engine about its arguments, `ASTAuthenticationData` hides a password, and so on).
@@ -303,11 +346,20 @@ String valueOfToken(const Token & token)
   * Only the values are compared, not the keywords: a query that sets a password is formatted without
   * the whole `BY 'qwerty'`, and it is not `BY` that is secret there.
   */
-UnorderedMapWithMemoryTracking<String, bool> findHiddenValues(const IAST & ast)
+struct ValuesOfFormattedQuery
 {
+    /// The values that are hidden, and whether a token of the query has this value.
+    UnorderedMapWithMemoryTracking<String, bool> hidden;
+    /// Everything that the text without the secrets has: it is what the log of such a query has.
+    UnorderedSetWithMemoryTracking<String> shown;
+};
+
+ValuesOfFormattedQuery findValuesOfFormattedQuery(const IAST & ast)
+{
+    ValuesOfFormattedQuery res;
     UnorderedMapWithMemoryTracking<String, Int64> counts;
 
-    auto count_values = [&](bool show_secrets, Int64 weight)
+    auto read_values = [&](bool show_secrets)
     {
         WriteBufferFromOwnString buf;
         /// Every name is quoted, so that a name is told from a keyword.
@@ -317,18 +369,24 @@ UnorderedMapWithMemoryTracking<String, bool> findHiddenValues(const IAST & ast)
         const String & text = buf.str();
         Lexer lexer(text.data(), text.data() + text.size());
         for (Token token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken())
+        {
+            if (!carriesValue(token.type, /*is_formatted_query=*/ false))
+                continue;
+
+            String value = valueOfToken(token);
             if (carriesValue(token.type, /*is_formatted_query=*/ true))
-                counts[valueOfToken(token)] += weight;
+                counts[value] += show_secrets ? 1 : -1;
+            if (!show_secrets)
+                res.shown.insert(std::move(value));
+        }
     };
 
-    count_values(/*show_secrets=*/ true, 1);
-    count_values(/*show_secrets=*/ false, -1);
+    read_values(/*show_secrets=*/ true);
+    read_values(/*show_secrets=*/ false);
 
-    /// The value is whether a token of the query has this value.
-    UnorderedMapWithMemoryTracking<String, bool> res;
     for (const auto & [value, count] : counts)
         if (count > 0)
-            res.emplace(value, false);
+            res.hidden.emplace(value, false);
     return res;
 }
 
@@ -389,11 +447,12 @@ String hideSecretsInQueryWithSyntaxError(
 
     VectorWithMemoryTracking<Token> tokens;
     {
+        QuotePairing quote_pairing;
         Lexer lexer(begin, end);
         for (Token token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken())
         {
             /// It is unknown where the string literals are, so no part of the query is to be trusted.
-            if (isNotClosed(token.type))
+            if (quote_pairing.isBrokenAt(token))
                 return hideSecretsInUnparsedQuery(query);
 
             if (token.isSignificant())
@@ -486,23 +545,33 @@ String hideSecretsInQueryWithSyntaxError(
     VectorWithMemoryTracking<UInt8> hidden_tokens(num_parsed_tokens);
     if (ast && ast->hasSecretParts())
     {
-        auto hidden_values = findHiddenValues(*ast);
+        auto values = findValuesOfFormattedQuery(*ast);
 
         for (size_t i = 0; i < num_parsed_tokens; ++i)
         {
-            if (!carriesValue(tokens[i].type, /*is_formatted_query=*/ false))
+            const TokenType type = tokens[i].type;
+            if (!carriesValue(type, /*is_formatted_query=*/ false))
                 continue;
 
-            if (auto it = hidden_values.find(valueOfToken(tokens[i])); it != hidden_values.end())
+            const String value = valueOfToken(tokens[i]);
+            if (auto it = values.hidden.find(value); it != values.hidden.end())
             {
                 hidden_tokens[i] = true;
                 it->second = true;
+            }
+            else if ((type == TokenType::StringLiteral || type == TokenType::HereDoc) && !values.shown.contains(value))
+            {
+                /// A string literal that the query is formatted without. The parser has read it, and the AST does not
+                /// have it (the value of a setting that is set once more after that), or has it in another form.
+                /// A query with secrets is logged as the text that it is formatted to, so a query without a syntax error
+                /// does not have this literal in the log.
+                hidden_tokens[i] = true;
             }
         }
 
         /// A secret that no token of the query is found for: the parser has changed the value on the way to the AST.
         /// It is in the query in some other form, so no part of the query is to be trusted.
-        if (std::any_of(hidden_values.begin(), hidden_values.end(), [](const auto & value) { return !value.second; }))
+        if (std::any_of(values.hidden.begin(), values.hidden.end(), [](const auto & value) { return !value.second; }))
             num_parsed_tokens = 0;
     }
 

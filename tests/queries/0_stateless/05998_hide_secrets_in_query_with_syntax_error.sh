@@ -68,6 +68,16 @@ run "Customers | where Name == \"qwerty_05998_22\" and City == 'qwerty_05998_22a
 # No secrets: the query is logged as it is, up to the syntax error.
 run "SELECT 'shown' AS a FROM t WHERE b = 'also shown' ORDER name 'not shown'"
 
+# A string literal that the query is formatted without (the interval becomes a function of a number)
+# is not in the log of a query without a syntax error, so it is hidden.
+run "SELECT INTERVAL '1 day', 'shown' FROM remote('127.0.0.1', 'db', 'tbl', 'user', 'qwerty_05998_24') LIMIT"
+
+# A quote is missing after 'user', and one more quote in the comment makes all the quotes paired:
+# the lexer takes the secret for a word between two string literals.
+run "SELECT * FROM remote('127.0.0.1', 'db', 'tbl', 'user, 'qwerty_05998_25') -- it's a comment"
+# A heredoc with a tag is not closed: the lexer takes it for a word.
+run "SELECT * FROM remote('127.0.0.1', 'db', 'tbl', 'user', \$pw\$qwerty_05998_26\$pw) WHERE"
+
 # A query gets to the logs after the response to it is sent (https://github.com/ClickHouse/ClickHouse/issues/84364),
 # so the logs are flushed until all the queries are there.
 for _ in {1..120}; do

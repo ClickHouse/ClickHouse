@@ -17,8 +17,9 @@ namespace DB
   * everything that is likely to be one is hidden:
   *
   * - every string literal: secrets are written as string literals;
-  * - everything from the first quote, if some quote, heredoc or multiline comment is not closed:
-  *   it is unknown then where the string literals are
+  * - everything from the first quote, if the quotes do not pair the way the author of the query meant them to:
+  *   some quote, heredoc or multiline comment is not closed, or a word touches a quote.
+  *   It is unknown then where the string literals are
   *   (in `SELECT 'a FROM t WHERE password = 'qwerty'` the lexer takes `qwerty` for a name);
   * - a value that is not a string literal (a name, a quoted name or a number), if it is assigned to
   *   a name that speaks of a secret (`password = "qwerty"`, `secret_access_key = qwerty`),
@@ -53,7 +54,8 @@ String hideSecretsInUnparsedQuery(std::string_view query, bool hide_quoted_ident
   * the brackets that are left open are closed, the keyword `VALUES` is added to an `INSERT` that has stopped
   * before its data, and a few tokens at the end are dropped if it does not parse still.
   * The AST of that query tells what is secret in this part: the values that are hidden in a query
-  * without a syntax error are hidden, and nothing else is:
+  * without a syntax error are hidden, and so are the string literals that such a query is logged without,
+  * because its AST does not have them. Nothing else is:
   *
   *     SELECT * FROM mysql('host:3306', 'db', 'table', 'user', 'qwerty') WHERE name = 'Alice' ORDER name
   *     SELECT * FROM mysql('host:3306', 'db', 'table', 'user', '[HIDDEN]') WHERE name = 'Alice' ORDER name
