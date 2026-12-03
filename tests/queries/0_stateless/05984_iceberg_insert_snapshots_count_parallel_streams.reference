@@ -1,8 +1,0 @@
---- four streams
-4	400000
-1
-400000	79999800000
---- more streams than snapshots
-4	400000
-1
-400000	79999800000

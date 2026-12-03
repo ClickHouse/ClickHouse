@@ -1,6 +1,5 @@
 #pragma once
 
-#include <atomic>
 #include <list>
 #include <mutex>
 #include <unordered_map>
@@ -20,6 +19,7 @@
 #include <Poco/Dynamic/Var.h>
 #include <Poco/UUIDGenerator.h>
 #include <Common/Config/ConfigProcessor.h>
+#include <Common/Stopwatch.h>
 
 #if USE_AVRO
 
@@ -58,7 +58,7 @@ String stringifyJSON(const Poco::Dynamic::Var & json, unsigned indent = 0);
 Poco::JSON::Object::Ptr getCurrentSchema(const Poco::JSON::Object::Ptr & metadata);
 
 /// One insert into an Iceberg table: reads the table metadata at the start, and commits the files written by its sinks.
-/// A sink may commit its files early in a snapshot of their own, see `iceberg_insert_snapshots_count`; the rest are committed in one snapshot.
+/// A sink may commit its files early in a snapshot of their own, see `iceberg_insert_snapshot_interval_seconds`; the rest are committed in one snapshot.
 class IcebergWriteSession final : public IStorageWriteSession, public std::enable_shared_from_this<IcebergWriteSession>
 {
 public:
@@ -101,10 +101,6 @@ public:
 
     /// Commits the finished files of `writers` of a sink in a snapshot of their own, before the insert ends. Thread-safe.
     void commitEarly(std::vector<PartitionWriter *> writers, IcebergColumnSketches * sketches);
-
-    /// True for the one sink that is to commit the next of the `iceberg_insert_snapshots_count` snapshots, once the query
-    /// has read its share of `total_rows_to_read`. Thread-safe.
-    bool claimEarlySnapshot(UInt64 read_rows, UInt64 total_rows_to_read);
 
     const String & getWriteFormat() const { return write_format; }
 
@@ -194,8 +190,6 @@ private:
     const std::shared_ptr<const Iceberg::IcebergPathResolver> path_resolver;
     const DataLakeStorageSettingsPtr data_lake_settings;
     const String write_format;
-    const UInt64 snapshots_count;
-    std::atomic<UInt64> early_snapshots = 0;
 };
 
 class IcebergStorageSink final : public SinkToStorage
@@ -248,10 +242,14 @@ private:
     std::unordered_map<ChunkPartitioner::PartitionKey, SortedPendingFile, ChunkPartitioner::PartitionKeyHasher> sorted_pending_file_per_partition_key;
     /// Bytes of all pending files; writing the largest early bounds it by `iceberg_insert_max_sort_buffer_bytes`.
     size_t pending_bytes = 0;
+    /// `iceberg_insert_snapshot_interval_seconds`, zero if the sink commits its files only at the end of the insert.
+    const UInt64 snapshot_interval_ns;
+    /// Since the sink began or started the last commit of its files.
+    Stopwatch snapshot_watch;
 
     MultipleFileWriter & getWriter(const ChunkPartitioner::PartitionKey & partition_key);
     void writePendingFile(const ChunkPartitioner::PartitionKey & partition_key, SortedPendingFile & pending_file);
-    /// Commits the rows consumed so far in a snapshot, if the next of the `iceberg_insert_snapshots_count` snapshots is due.
+    /// Commits the rows consumed so far in a snapshot, if `iceberg_insert_snapshot_interval_seconds` has passed since the last one.
     void commitEarlyIfDue();
     void finalizeBuffers();
     void releaseBuffers();

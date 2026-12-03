@@ -10928,22 +10928,20 @@ or Unity catalog throws.
     DECLARE(Bool, iceberg_insert_single_manifest_for_all_partitions, false, R"(
 An `INSERT` into a partitioned Iceberg table writes one manifest file for all the partitions it touches, like Spark
 and PyIceberg, instead of one manifest file per partition. The insert streams commit together, so it is one manifest
-per snapshot the `INSERT` commits, see `iceberg_insert_snapshots_count`.
+per snapshot the `INSERT` commits, see `iceberg_insert_snapshot_interval_seconds`.
 `OPTIMIZE TABLE ... MANIFEST` then also merges manifests of different partitions into one.
 `ALTER TABLE ... DROP PARTITION` cannot drop a partition whose manifest is shared with other partitions.
 )", 0, \
         {"26.11", false, false, "New setting."}) \
-    DECLARE(UInt64, iceberg_insert_snapshots_count, 1, R"(
-The number of snapshots an `INSERT` into an Iceberg table commits. With `N` greater than `1`, every time the query
-reads the next `1/N` of the rows it is estimated to read, the next insert stream to consume a block commits the data
-files it has written, and the rest are committed at the end, so the inserted rows become visible before the `INSERT`
-ends. The progress is of the rows read, not of the rows inserted, so a filter or an aggregation in the `SELECT` does not
-change when the snapshots are committed. With `max_insert_threads` greater than `1`, a snapshot holds the files of one stream,
-and the rows of the other streams become visible in a later one. An `INSERT` without the estimate of the rows to read, such as `INSERT ... VALUES`, and an incremental
-refresh of a materialized view commit one snapshot. A failure of the `INSERT` does not roll back the snapshots
-it has committed, and once the commit of a snapshot fails, the `INSERT` commits no more snapshots.
+    DECLARE(Seconds, iceberg_insert_snapshot_interval_seconds, 0, R"(
+How often an `INSERT` into an Iceberg table commits the rows it has inserted so far, so they become visible before the
+`INSERT` ends. Every insert stream commits the data files it has written in a snapshot of their own at the first block it
+consumes once this interval has passed since it began or started its last commit, and the rest are committed at the end. So with
+`max_insert_threads` greater than `1`, every stream commits its own snapshots. With `0`, the `INSERT` commits one snapshot.
+An incremental refresh of a materialized view always commits one snapshot. A failure of the `INSERT` does not roll back the
+snapshots it has committed, and once the commit of a snapshot fails, the `INSERT` commits no more snapshots.
 )", 0, \
-        {"26.12", 1, 1, "New setting."}) \
+        {"26.12", 0, 0, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_max_partitions, 100, R"(
 Max allowed partitions count per one insert operation for Iceberg table engine.
 )", 0, \

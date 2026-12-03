@@ -1026,10 +1026,10 @@ def test_insert(started_cluster):
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}` ORDER BY ALL") == "\\N\tAAPL\t193.24\t193.31\t('bot')\n\\N\tPavel Ivanov (pudge1000-7) pereezhai v amsterdam\t193.24\t193.31\t('bot')\n"
 
 
-def test_insert_snapshots_count(started_cluster):
+def test_insert_snapshot_interval(started_cluster):
     node = started_cluster.instances["node1"]
 
-    test_ref = f"test_insert_snapshots_count_{uuid.uuid4()}"
+    test_ref = f"test_insert_snapshot_interval_{uuid.uuid4()}"
     table_name = f"{test_ref}_table"
     root_namespace = f"{test_ref}_namespace"
     table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
@@ -1049,16 +1049,16 @@ def test_insert_snapshots_count(started_cluster):
     node.query(f"INSERT INTO {table_ref} SELECT number FROM numbers(1000)", settings=write_settings)
     node.query(
         f"INSERT INTO {table_ref} SELECT number + 1000 FROM numbers(1000)",
-        settings={**write_settings, "iceberg_insert_snapshots_count": 4},
+        settings={**write_settings, "iceberg_insert_snapshot_interval_seconds": 0.00001},
     )
 
     catalog = load_catalog_impl(started_cluster)
     table = catalog.load_table(f"{root_namespace}.{table_name}")
     snapshots = table.metadata.snapshots
-    assert len(snapshots) == 5
+    assert len(snapshots) == 11
     for parent, child in zip(snapshots, snapshots[1:]):
         assert child.parent_snapshot_id == parent.snapshot_id
-    assert [int(s.summary["added-records"]) for s in snapshots] == [1000, 300, 200, 300, 200]
+    assert [int(s.summary["added-records"]) for s in snapshots] == [1000] + [100] * 10
     assert table.metadata.current_snapshot_id == snapshots[-1].snapshot_id
     assert len(table.scan().to_arrow()) == 2000
 

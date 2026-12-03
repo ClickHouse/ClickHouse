@@ -106,7 +106,7 @@ namespace Setting
     extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
     extern const SettingsUInt64 iceberg_insert_max_data_files_in_upload;
     extern const SettingsUInt64 iceberg_insert_max_sort_buffer_bytes;
-    extern const SettingsUInt64 iceberg_insert_snapshots_count;
+    extern const SettingsSeconds iceberg_insert_snapshot_interval_seconds;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 iceberg_insert_commit_retry_initial_backoff_ms;
     extern const SettingsUInt64 iceberg_insert_commit_retry_max_backoff_ms;
@@ -339,27 +339,9 @@ IcebergWriteSession::IcebergWriteSession(
     , path_resolver(std::make_shared<const Iceberg::IcebergPathResolver>(persistent_table_components_.path_resolver))
     , data_lake_settings(configuration_->getDataLakeSettings())
     , write_format(configuration_->format)
-    , snapshots_count(context_->getSettingsRef()[Setting::iceberg_insert_snapshots_count])
 {
-    if (snapshots_count == 0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The setting `iceberg_insert_snapshots_count` must be greater than 0");
-
     /// Once per insert, whatever the number of its sinks is.
     readLatestMetadata();
-}
-
-bool IcebergWriteSession::claimEarlySnapshot(UInt64 read_rows, UInt64 total_rows_to_read)
-{
-    /// The snapshots whose shares were read since the last claim are committed as one.
-    const UInt64 due = static_cast<UInt64>(std::min<UInt128>(
-        static_cast<UInt128>(read_rows) * snapshots_count / total_rows_to_read, snapshots_count - 1));
-    UInt64 claimed = early_snapshots.load();
-    while (claimed < due)
-    {
-        if (early_snapshots.compare_exchange_weak(claimed, due))
-            return true;
-    }
-    return false;
 }
 
 void IcebergWriteSession::readLatestMetadata()
@@ -566,6 +548,7 @@ IcebergStorageSink::IcebergStorageSink(
     , partitioner(std::move(partitioner_))
     , data_file_uploads(max_data_files_in_upload)
     , column_sketches(session->createColumnSketches())
+    , snapshot_interval_ns(context->getSettingsRef()[Setting::iceberg_insert_snapshot_interval_seconds].totalMicroseconds() * 1000)
 {
 }
 
@@ -653,15 +636,7 @@ void IcebergStorageSink::commitEarlyIfDue()
     if (context->getStreamingCursor())
         return;
 
-    auto process_list_element = context->getProcessListElement();
-    if (!process_list_element)
-        return;
-    /// The progress of reading, not the rows the sinks consume: a filter or an aggregation changes the number of rows.
-    const auto progress = process_list_element->getProgressIn();
-    if (progress.total_rows_to_read == 0)
-        return;
-
-    if (!session->claimEarlySnapshot(progress.read_rows, progress.total_rows_to_read))
+    if (snapshot_interval_ns == 0 || snapshot_watch.elapsedNanoseconds() < snapshot_interval_ns)
         return;
 
     for (auto & [partition_key, pending_file] : sorted_pending_file_per_partition_key)
@@ -680,6 +655,7 @@ void IcebergStorageSink::commitEarlyIfDue()
     writer_per_partition_key.clear();
 
     auto sketches = std::exchange(column_sketches, session->createColumnSketches());
+    snapshot_watch.restart();
     session->commitEarly(std::move(writers), sketches.get());
 }
 

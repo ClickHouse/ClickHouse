@@ -20,15 +20,14 @@ SETTINGS
     part_minmax_index_columns = 'with_block_number_offset';
 INSERT INTO src SELECT number FROM numbers(1000);
 
-SELECT '--- a refresh in four snapshots';
+SELECT '--- a refresh in a snapshot per block';
 CREATE TABLE dst (x Int64) ENGINE = IcebergLocal({CLICKHOUSE_DATABASE:String} || '/dst/', 'Parquet');
 CREATE MATERIALIZED VIEW mv REFRESH EVERY 10 YEAR APPEND TO dst EMPTY
 AS SELECT x FROM src
-SETTINGS allow_insert_into_iceberg = 1, iceberg_insert_snapshots_count = 4,
+SETTINGS allow_insert_into_iceberg = 1, iceberg_insert_snapshot_interval_seconds = 0.00001,
     max_threads = 1, max_insert_threads = 1, max_block_size = 100, min_insert_block_size_rows = 100, min_insert_block_size_bytes = 0;
 SYSTEM REFRESH VIEW mv;
 SYSTEM WAIT VIEW mv;
--- How the rows split between the snapshots depends on when the source reports the rows it has read.
 SELECT count(), sum(toUInt64(summary['added-records'])), countIf(toUInt64(summary['added-records']) = 0)
 FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'dst';
 SELECT count() FROM system.iceberg_history
@@ -40,7 +39,7 @@ SELECT '--- an incremental refresh in one snapshot, with its cursor';
 CREATE TABLE dst_incremental (x Int64) ENGINE = IcebergLocal({CLICKHOUSE_DATABASE:String} || '/dst_incremental/', 'Parquet');
 CREATE MATERIALIZED VIEW mv_incremental REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO dst_incremental EMPTY
 AS SELECT x FROM src
-SETTINGS allow_insert_into_iceberg = 1, iceberg_insert_snapshots_count = 4,
+SETTINGS allow_insert_into_iceberg = 1, iceberg_insert_snapshot_interval_seconds = 0.00001,
     max_threads = 1, max_insert_threads = 1, max_block_size = 100, min_insert_block_size_rows = 100, min_insert_block_size_bytes = 0;
 SYSTEM REFRESH VIEW mv_incremental;
 SYSTEM WAIT VIEW mv_incremental;
@@ -52,14 +51,14 @@ FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'dst_
 ORDER BY toUInt64(summary['total-records']);
 SELECT count(), sum(x) FROM dst_incremental;
 
-SELECT '--- a refresh into a partitioned table: four snapshots, a data file per partition in each';
+SELECT '--- a refresh into a partitioned table: a snapshot per block, a data file per partition in each';
 CREATE TABLE src_partitioned (x Int64, p Int64) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 100;
 INSERT INTO src_partitioned SELECT number, number % 3 FROM numbers(1000);
 CREATE TABLE dst_partitioned (x Int64, p Int64) ENGINE = IcebergLocal({CLICKHOUSE_DATABASE:String} || '/dst_partitioned/', 'Parquet')
 PARTITION BY p;
 CREATE MATERIALIZED VIEW mv_partitioned REFRESH EVERY 10 YEAR APPEND TO dst_partitioned EMPTY
 AS SELECT x, p FROM src_partitioned
-SETTINGS allow_insert_into_iceberg = 1, iceberg_insert_snapshots_count = 4,
+SETTINGS allow_insert_into_iceberg = 1, iceberg_insert_snapshot_interval_seconds = 0.00001,
     max_threads = 1, max_insert_threads = 1, max_block_size = 100, min_insert_block_size_rows = 100, min_insert_block_size_bytes = 0;
 SYSTEM REFRESH VIEW mv_partitioned;
 SYSTEM WAIT VIEW mv_partitioned;

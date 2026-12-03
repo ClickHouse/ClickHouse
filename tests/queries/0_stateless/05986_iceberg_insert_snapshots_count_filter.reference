@@ -1,6 +1,0 @@
---- a filter inserts fewer rows than it reads
-4	1000
-1000	4995000
---- arrayJoin inserts more rows than it reads
-4	2000
-2000	999000
