@@ -265,7 +265,6 @@ bool HashJoinTable::tryConvertToFixedHashMapImpl(Maps & maps_)
         key_type = range_type;
         key_range = {min_key, range};
         maps_.template mapOf<source_type>().reset();
-        /// The AMAC lookup does not take a direct-addressed map.
         amac_support = AmacSupport::Unsupported;
         return true;
     };

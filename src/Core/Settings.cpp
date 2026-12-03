@@ -8659,7 +8659,7 @@ Used by the aggregate projection matcher (and any future projection matcher that
 )", 0, \
         {"26.6", 0, 10000, "Added new setting that bounds the cost of content-hashing IN-clause sets in the projection matcher (today: aggregate projection). Sets larger than the limit are treated as non-matching. Zero disables content-hash comparison entirely (compatibility value: projection match never succeeds for nodes with IN-sets)."}) \
     DECLARE(HashJoinAmacMode, enable_amac_in_hash_join, HashJoinAmacMode::AUTO, R"(
-Controls asynchronous memory access chaining (AMAC) for hash join lookups. AMAC keeps the lookups of several left rows in flight and prefetches the next hash table cell of each, which hides memory latency.
+Controls asynchronous memory access chaining (AMAC) for hash join lookups. AMAC keeps several left-row lookups in flight and prefetches each lookup's next hash table cell to hide memory latency.
 
 Possible values:
 
@@ -8669,7 +8669,7 @@ Possible values:
 
 Does not apply to:
 
-- 1- and 2-byte keys;
+- a single 1- or 2-byte numeric key;
 - flat-array tables (`enable_join_fixed_hash_table_conversion`);
 - hash tables with only some parts in the Robin Hood mode (`enable_robin_hood_hash_for_joins`);
 - a single `LowCardinality(String)` or `LowCardinality(FixedString)` key in the `serial` layout;

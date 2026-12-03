@@ -1,11 +1,7 @@
--- The AMAC ring of a hash join probe walks the collision chain of a key itself, and must go on from the last cell of the
--- buffer to the first. The present keys below have their home cell in the last 10 cells of a buffer of 256 cells,
--- and in the last of the 256 parts of a split hash table: their `intHashCRC32`, the hash of a `UInt64` join key, has
--- the high byte 255 and the low byte 246 or more. The 100 keys fill the last 10 cells and the first 90 cells, and the
--- absent keys have their home cells in the same last 10 cells, so their lookups walk past the end of the buffer.
--- The joins must give what ordinary lookup gives. Then the joins that may return the left rows in any order must keep
--- every left row whole when they return the rows in the order in which the ring finished them, and `auto` must not use
--- the ring for this small hash table.
+-- Hash joins must agree across `enable_amac_in_hash_join` (`on`, `off`, `auto`) and `hash_join_layout` (`serial`,
+-- `parallel`) when linear probing wraps past the end of a 256-cell buffer. Each `UInt64` key below has `intHashCRC32`
+-- high byte 255 (the last of 256 parts) and low byte >= 246 (the last 10 of 256 cells). The 100 present keys fill
+-- those 10 cells and cells 0..89, so lookups of the 100 absent keys also wrap to cell 0.
 
 SET enable_join_fixed_hash_table_conversion = 0;
 SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
@@ -46,14 +42,13 @@ SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0
 CREATE TABLE r (k UInt64, v UInt64) ENGINE = Memory;
 INSERT INTO r SELECT arrayJoin({{ present_keys }}) AS k, k;
 
--- Even rows have a present key and odd rows an absent one. Every key is in 10 rows. `c` checks that a row stays whole.
+-- `c` hashes `(x, k)` to verify that left columns stay aligned per row.
 CREATE TABLE l (x UInt64, k UInt64, kn Nullable(UInt64), c UInt64) ENGINE = Memory;
 INSERT INTO l
     SELECT number AS x, if(x % 2 = 0, {{ present_keys }}[1 + intDiv(x, 2) % 100], {{ absent_keys }}[1 + intDiv(x, 2) % 100]) AS k, k, cityHash64(x, k)
     FROM numbers(2000) SETTINGS max_block_size = 2000, max_threads = 1, max_insert_threads = 1;
 
-{# Name, join, `ON`, checksum, and computed without a join: rows, checksum. A `Nullable` key without `NULL` keys still
-   makes the ring check each row for a `NULL` key. #}
+{# `kn` has no `NULL` values, testing a `Nullable` key column when no rows are `NULL`. #}
 {% set kinds = [
     ('left any', 'LEFT ANY JOIN', 'l.k = r.k', 'sum(cityHash64(l.x, r.v))', 'count()', 'sum(cityHash64(x, if(x % 2 = 0, k, 0)))'),
     ('left any, Nullable key', 'LEFT ANY JOIN', 'l.kn = r.k', 'sum(cityHash64(l.x, r.v))', 'count()', 'sum(cityHash64(x, if(x % 2 = 0, k, 0)))'),
@@ -73,16 +68,15 @@ INSERT INTO results SELECT '{{ kind }}', count(), {{ checksum }} FROM l {{ join 
 {% endfor -%}
 {% endfor -%}
 {% endfor %}
--- Every join of a kind, with each layout and `enable_amac_in_hash_join`, gives the result computed without a join.
+-- All 4 runs of each join must return the same `(rows, checksum)` and match the values computed without a join.
 {% for kind, join, on, checksum, expected_rows, expected_checksum in kinds -%}
 SELECT '{{ kind }}', count(), uniqExact(rows, checksum), any(rows) = (SELECT {{ expected_rows }} FROM l),
     any(checksum) = (SELECT {{ expected_checksum }} FROM l)
 FROM results WHERE kind = '{{ kind }}';
 {% endfor %}
--- A join that may return the left rows in any order returns them in the order in which the ring finished them, which
--- is not the order of the rows here. `INNER ANY` still gives each key to its first left row. With a `LIMIT` after the
--- join and `query_plan_min_columns_for_join_lazy_indexing = 1`, the join indexes the left columns instead of copying
--- them. Each left row must stay whole.
+-- With `enable_amac_in_hash_join = 'on'`, `INNER ANY JOIN` and `LEFT SEMI JOIN` finish lookups out of input order
+-- (`xs != arraySort(xs)`). `INNER ANY JOIN` still picks each key's first left row. Every row must keep `(x, k, c, v)`
+-- aligned (`broken = 0`), including under `LIMIT` with `query_plan_min_columns_for_join_lazy_indexing = 1`.
 {% for kind, join, right_column, rows in [('inner any', 'INNER ANY JOIN', 'r.v', 'range(0, 200, 2)'), ('left semi', 'LEFT SEMI JOIN', 'l.k', 'range(0, 2000, 2)')] -%}
 {% for lazy in [0, 1] -%}
 SELECT '{{ kind }}', {{ lazy }}, arraySort(xs) = {{ rows }}, xs != arraySort(xs), broken
@@ -95,12 +89,12 @@ SETTINGS enable_amac_in_hash_join = 'on', hash_join_layout = 'serial', max_threa
     query_plan_max_limit_for_join_lazy_indexing = 0, query_plan_min_columns_for_join_lazy_indexing = {{ lazy }};
 {% endfor -%}
 {% endfor %}
--- `auto` uses the ring only for a hash table larger than the L2 cache.
+-- `enable_amac_in_hash_join = 'auto'` uses AMAC only when the hash table exceeds the L2 cache.
 INSERT INTO results SELECT 'left any, auto', count(), sum(cityHash64(l.x, r.v)) FROM l LEFT ANY JOIN r ON l.k = r.k
 SETTINGS enable_amac_in_hash_join = 'auto', hash_join_layout = 'serial', log_comment = 'amac ring buffer end|auto';
 SELECT (SELECT (rows, checksum) FROM results WHERE kind = 'left any, auto') = (SELECT any((rows, checksum)) FROM results WHERE kind = 'left any');
 
--- With `on`, the ring looks up all 2000 left rows.
+-- `JoinProbeAmacRows` is `2000` with `on`, and `0` with `off` and `auto` on this small table.
 SYSTEM FLUSH LOGS query_log;
 SELECT splitByChar('|', log_comment)[2] AS mode, count(), groupUniqArray(ProfileEvents['JoinProbeAmacRows'])
 FROM system.query_log

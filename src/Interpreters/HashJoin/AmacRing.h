@@ -9,11 +9,9 @@ namespace DB
 {
 
 /// AMAC (asynchronous memory access chaining): each visit of an in-flight row takes one memory-dependent step and prefetches the next.
-/// A core can keep only a limited number of cache misses outstanding, and the ring needs about that many rows: fewer leave memory
-/// idle, and more add nothing. The CPU does not report that number, so one size serves every CPU.
+/// The size matches the cache misses one core can keep in flight. CPUs do not report that limit, so one constant serves every CPU.
 constexpr size_t amac_ring_size = 32;
-/// `amacRun` keeps the active slots in a 64-bit mask.
-static_assert(amac_ring_size <= 64);
+static_assert(amac_ring_size <= 64, "`amacRun` keeps active slots in a 64-bit mask");
 
 enum class AmacStepResult : UInt8
 {
@@ -21,12 +19,12 @@ enum class AmacStepResult : UInt8
     Done,
 };
 
-/// `start` fills a slot, or returns `false` if it handled the row synchronously. `step` advances or completes an active slot.
-/// `amacRun` copies the policy, so the policy writes results through pointers or references. The `Policy::Ring` starts value-initialized.
+/// `start` fills a slot, or returns `false` if it handled the row synchronously.
+/// `amacRun` copies `policy_arg`, so `Policy` must write outputs through pointers or references.
 template <typename Policy>
 void amacRun(Policy & policy_arg, size_t rows)
 {
-    /// The local copy keeps the fields in registers: behind `Policy &`, a store through a pointer in `start` or `step` could alias them.
+    /// A local copy keeps `Policy` fields in registers. Pointer stores in `start` or `step` could otherwise alias `policy_arg`.
     Policy policy = policy_arg;
 
     typename Policy::Ring ring{};
@@ -47,7 +45,7 @@ void amacRun(Policy & policy_arg, size_t rows)
     for (size_t s = 0; s < amac_ring_size && refill(s, next); ++s)
         active |= UInt64{1} << s;
 
-    /// A refill leaves a slot inactive only after it exhausts the input. While rows remain, every slot is active.
+    /// `refill` leaves a slot inactive only after exhausting the input, so every slot is active when each pass starts.
     while (next < rows)
     {
         for (size_t s = 0; s < amac_ring_size; ++s)

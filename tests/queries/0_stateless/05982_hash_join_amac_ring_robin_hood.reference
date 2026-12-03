@@ -4,3 +4,4 @@ UInt64 keys, INNER ANY	1	1
 String keys	1	1
 Nullable String keys	1	1
 Nullable packed String keys	1	1
+Mixed Robin Hood parts	1	1

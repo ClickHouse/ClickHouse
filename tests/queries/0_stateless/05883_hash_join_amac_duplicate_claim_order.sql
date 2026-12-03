@@ -1,5 +1,5 @@
--- With one thread, `INNER ANY JOIN` must join each key to its first left row, the zero key included, also when two
--- lookups of one key are in the 32-slot AMAC ring at once: in each group of 64 left rows, each key recurs 31 rows later.
+-- With `max_threads = 1` and `enable_amac_in_hash_join = 'on'`, `INNER ANY JOIN` must match every key to its first left row, including key `0`.
+-- In each 64-row group, keys repeat 31 rows apart so AMAC has duplicate lookups in flight together.
 
 SET join_algorithm = 'hash', hash_join_layout = 'serial', any_join_distinct_right_table_keys = 0;
 SET max_threads = 1, max_block_size = 4097, query_plan_join_swap_table = 0, enable_join_runtime_filters = 0;

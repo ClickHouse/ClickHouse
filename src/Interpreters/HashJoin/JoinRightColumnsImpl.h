@@ -12,7 +12,6 @@
 #include <Common/ProfileEvents.h>
 
 #include <limits>
-#include <numeric>
 
 /// The single pass and the match steps of the hash join probe, `selectFunctions` and `probeBlock`. Only
 /// `HashJoinMethodsImpl.h` includes it, so only the files that instantiate the methods of a join kind compile it.
@@ -140,8 +139,7 @@ struct MatchRules
         keeps_rows_without_match, Features::need_filter>;
 };
 
-/// Adds the output of a join with one disjunct, one row at a time and in row order, as the pass finds the keys. A found row
-/// that loses its claim or has no ASOF row is a miss.
+/// Adds the output of a join with one disjunct, one row at a time and in row order, as the pass finds the keys.
 template <typename Handling>
 class MatchAdder
 {
@@ -313,16 +311,15 @@ private:
     IColumn::Offset offset = 0;
 };
 
-/// How `AmacMatchAdder` lays out the output of the pass.
 enum class MatchLayout : uint8_t
 {
     Fixed, /// One output row per left row, at its position. A miss gets a default row.
-    Selected, /// The kept left rows, in the order in which the lookup finished them. Only for a join without replication.
+    Selected, /// Kept left rows, in the order their lookups finish.
     Indexed, /// One match word per left row, at its position, for the second pass (`AmacPostPass.cpp`) that keeps the row order.
     MarkOnly, /// The pass outputs no row; it only sets the used flags.
 };
 
-/// Writes matches as the ring completes them, which need not be in left-row order.
+/// Records each row as its ring lookup finishes, possibly out of left-row order.
 template <typename Handling, MatchLayout layout>
 class AmacMatchAdder
 {
@@ -386,13 +383,12 @@ public:
             write<true>(i, 1);
     }
 
-    ALWAYS_INLINE void addMiss(size_t i)
-    {
-        write<false>(i, 0);
-    }
+    ALWAYS_INLINE void addMiss(size_t i) { write<false>(i, 0); }
 
     ALWAYS_INLINE size_t finish()
     {
+        if constexpr (layout == MatchLayout::MarkOnly)
+            return data.batch_rows;
         auto & added = data.added_columns;
         if constexpr (indexed)
         {
@@ -405,22 +401,23 @@ public:
         if constexpr (selected)
         {
             added.matched_rows.resize_assume_reserved(matched_count);
-            /// `HashJoinResult` copies the left rows in the order of `matched_rows`. When every row is kept, put them
-            /// back in row order instead, so that `ScatteredBlock::filter` keeps the left block as is.
+            /// When every left row is kept, `ScatteredBlock::filter` leaves the left block in place, so put the
+            /// right refs in left-row order instead of gathering.
             if (matched_count == data.batch_rows)
-                putRowsInOrder();
+            {
+                if (record_row_refs && !Handling::keeps_rows_without_match)
+                    putAmacRowsInOrder(matched, words, matched_count);
+            }
             else
-                added.lazy_output.probe_output = ProbeOutput::Selected;
+                added.lazy_output.gather_selected_rows = true;
         }
-        if constexpr (layout == MatchLayout::Fixed)
-            kept = data.batch_rows;
         if (record_row_refs)
         {
-            added.lazy_output.row_refs.resize_assume_reserved(kept);
-            added.lazy_output.row_count = kept;
-            added.lazy_output.hash_table_matches = Handling::add_missing ? matches : added.lazy_output.row_count;
+            const size_t output_rows = selected ? matched_count : data.batch_rows;
+            added.lazy_output.row_refs.resize_assume_reserved(output_rows);
+            added.lazy_output.row_count = output_rows;
+            added.lazy_output.hash_table_matches = Handling::add_missing ? matches : output_rows;
 #ifndef NDEBUG
-            /// The pass writes the row refs itself, not through `AddedColumns::appendFromBlock`, which checks each one.
             for (MatchWord word : added.lazy_output.row_refs)
                 if (word)
                     added.checkColumnsOfRef(word);
@@ -438,7 +435,7 @@ private:
             static_assert(!keep);
         else if constexpr (indexed)
         {
-            /// A kept `LEFT ANTI` row has no right ref. A nonzero token makes the post pass keep it.
+            /// A kept `LEFT ANTI` row has no right ref. A nonzero word marks it for `compactAmacMatches`.
             if constexpr (Handling::keeps_rows_without_match)
                 words[i] = keep;
             else
@@ -457,31 +454,9 @@ private:
         }
         else if constexpr (selected && keep)
         {
-            matched[matched_count++] = i;
             if (record_row_refs)
-                words[kept++] = word;
-        }
-    }
-
-    /// Requires `matched` to hold every row once. Puts each word in the slot of its row and leaves `matched` as 0, 1, 2, ...
-    void putRowsInOrder()
-    {
-        /// A kept `LEFT ANTI` row has the zero word, so the words need no new order.
-        if (!record_row_refs || Handling::keeps_rows_without_match)
-        {
-            std::iota(matched, matched + matched_count, 0);
-            return;
-        }
-        /// Swaps along the cycles of the permutation, with no buffer. The lookup finishes rows close to their order, so the
-        /// cycles are short.
-        for (size_t j = 0; j < matched_count; ++j)
-        {
-            while (matched[j] != j)
-            {
-                const size_t row = matched[j];
-                std::swap(words[j], words[row]);
-                std::swap(matched[j], matched[row]);
-            }
+                words[matched_count] = word;
+            matched[matched_count++] = i;
         }
     }
 
@@ -494,7 +469,6 @@ private:
     UInt8 * filter = nullptr;
     UInt64 * matched = nullptr;
     size_t matched_count = 0;
-    size_t kept = 0;
     size_t matches = 0;
 };
 
@@ -569,11 +543,8 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
                 /// RIGHT ANY and RIGHT SEMI claim each right row they add: several keys can reach it, and only one left row
                 /// may emit it.
                 JoinStuff::JoinUsedFlags * claim_flags = Rules::used_flag_action == UsedFlagAction::SetUsedOnce ? &used_flags : nullptr;
-                /// The call takes the address of `offset`, so `current_offset` can stay in a register.
-                IColumn::Offset offset = current_offset;
-                addFoundRowAllWithFlagPerRow(
-                    RowRefList::fromWord(word), added_columns, offset, known_rows, claim_flags, k + 1 == num_disjuncts, new_known_rows);
-                current_offset = offset;
+                current_offset
+                    += addFoundRowAllWithFlagPerRow(word, added_columns, known_rows, claim_flags, k + 1 == num_disjuncts, new_known_rows);
             }
             else if constexpr (Rules::on_match == OnMatch::FirstRowOfKey)
             {
@@ -852,29 +823,27 @@ AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type)
     UNREACHABLE();
 }
 
-template <HashJoin::Type TYPE, bool fast_path, typename Handling, MatchLayout layout, typename Lookup>
+template <HashJoin::Type TYPE, bool robin_hood, bool fast_path, typename Handling, MatchLayout layout>
 NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
 {
     using Maps = typename Handling::Maps;
+    constexpr bool prefetch_used_flags = Handling::used_flag_action != UsedFlagAction::None;
     AmacMatchAdder<Handling, layout> adder(data);
     ProfileEvents::increment(ProfileEvents::JoinProbeAmacRows, data.batch_rows);
     /// The used flags take one byte per cell. Prefetching one costs the ring one more step for each match, and pays only
     /// when the flags do not fit in the L2 cache.
     const UInt8 * flags_to_prefetch = nullptr;
-    if constexpr (Handling::used_flag_action != UsedFlagAction::None)
+    if constexpr (prefetch_used_flags)
         if (data.tables[0]->bufferSizeInCells() > getMinBytesForPrefetchInJoin())
             flags_to_prefetch = data.used_flags.offsetFlags();
     for (size_t begin = 0; begin < data.batch_rows; begin += data.search_batch_rows)
     {
         const size_t size = std::min(data.search_batch_rows, data.batch_rows - begin);
         const size_t first = data.batch_first_row + begin;
-        DisjunctState & disjunct = data.left_block_state.disjuncts[0];
         const FindKeysArgs args{
             .table = *data.tables[0],
-            .disjunct = disjunct,
-            .rows = {.first = first, .rows = nullptr, .size = size},
-            .enable_prefetch = data.added_columns.enable_prefetch,
-            .used_flags = flags_to_prefetch};
+            .disjunct = data.left_block_state.disjuncts[0],
+            .rows = {.first = first, .rows = nullptr, .size = size}};
         const auto on_row = [&](size_t i, size_t source_row, const auto & result) ALWAYS_INLINE
         {
             if (result.isFound())
@@ -882,26 +851,28 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
             else
                 adder.addMiss(begin + i);
         };
-        Lookup::template run<TYPE, Maps, fast_path, /*row_list=*/false>(args, on_row);
+        AmacLookup<robin_hood, prefetch_used_flags>::template run<TYPE, Maps, fast_path>(args, on_row, flags_to_prefetch);
     }
     return adder.finish();
 }
 
-template <typename Handling, MatchLayout layout, typename Lookup>
-AddMatchesFn selectFindKeysAndAddAmacMatches(HashJoin::Type key_type, bool fast_path)
+template <typename Handling, MatchLayout layout>
+AddMatchesFn selectFindKeysAndAddAmacMatches(HashJoin::Type key_type, bool robin_hood, bool fast_path)
 {
-    const auto of_type = [&]<HashJoin::Type TYPE>() -> AddMatchesFn
+    constexpr bool prefetch_used_flags = Handling::used_flag_action != UsedFlagAction::None;
+    const auto of_type = [&]<HashJoin::Type TYPE, bool robin>() -> AddMatchesFn
     {
-        if constexpr (Lookup::template supports<TYPE, typename Handling::Maps>)
-            return fast_path ? &findKeysAndAddAmacMatches<TYPE, true, Handling, layout, Lookup>
-                             : &findKeysAndAddAmacMatches<TYPE, false, Handling, layout, Lookup>;
+        if constexpr (AmacLookup<robin, prefetch_used_flags>::template supports<TYPE, typename Handling::Maps>)
+            return fast_path ? &findKeysAndAddAmacMatches<TYPE, robin, true, Handling, layout>
+                             : &findKeysAndAddAmacMatches<TYPE, robin, false, Handling, layout>;
         return nullptr;
     };
     switch (key_type)
     {
 #define M(TYPE) \
     case HashJoin::Type::TYPE: \
-        return of_type.template operator()<HashJoin::Type::TYPE>();
+        return robin_hood ? of_type.template operator()<HashJoin::Type::TYPE, true>() \
+                          : of_type.template operator()<HashJoin::Type::TYPE, false>();
         APPLY_FOR_JOIN_VARIANTS(M)
 #undef M
     }
@@ -911,7 +882,7 @@ AddMatchesFn selectFindKeysAndAddAmacMatches(HashJoin::Type key_type, bool fast_
 /// With several disjuncts, the most rows of a batch of `runProbe`.
 constexpr size_t max_disjunct_batch_rows = 8192;
 
-/// Picked per block, because the build can change the key type and the join strictness.
+/// Picks functions per left block: `fast_path` depends on the block, and the build can change `key_type` and strictness.
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps>
 Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path, const AddedColumns & added, size_t rows)
 {
@@ -937,7 +908,7 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
             functions.max_batch_rows = std::numeric_limits<size_t>::max();
             if (num_disjuncts == 1 && rows && tables.front()->shouldUseAmacLookup(added.amac_mode))
                 functions.find_keys_first
-                    = selectMixedAmacKeys(key_type, tables.front()->bucketsAreRobinHood(), functions.records_key_offsets);
+                    = selectMixedAmacKeys(key_type, tables.front()->bucketsAreRobinHood(), fast_path, functions.records_key_offsets);
             if (!functions.find_keys_first)
                 functions.find_keys_first = select_find_keys(
                     functions.records_key_offsets ? FindKeysMode::WordsAndKeyOffsetsUpToRowLimit : FindKeysMode::WordsUpToRowLimit);
@@ -970,30 +941,23 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     }
 
     using Handling = typename Rules::Handling;
-    constexpr bool mark_only = Handling::on_match == OnMatch::NoOutput && !Handling::add_missing
-        && !Handling::keeps_rows_without_match;
-    constexpr bool fixed = Handling::add_missing && !Handling::need_replication
-        && (Handling::on_match == OnMatch::FirstRowOfKey || Handling::on_match == OnMatch::AsofRow);
-
     if (rows && tables.front()->shouldUseAmacLookup(added.amac_mode))
     {
-        const auto use_layout = [&]<MatchLayout layout>()
-        {
-            constexpr bool prefetch_used_flags = Handling::used_flag_action != UsedFlagAction::None;
-            functions.add_matches = tables.front()->bucketsAreRobinHood()
-                ? selectFindKeysAndAddAmacMatches<Handling, layout, AmacLookup<true, prefetch_used_flags>>(key_type, fast_path)
-                : selectFindKeysAndAddAmacMatches<Handling, layout, AmacLookup<false, prefetch_used_flags>>(key_type, fast_path);
-        };
+        const bool robin_hood = tables.front()->bucketsAreRobinHood();
+        constexpr bool mark_only = Handling::on_match == OnMatch::NoOutput && !Handling::add_missing && !Handling::keeps_rows_without_match;
+        constexpr bool fixed = Handling::add_missing && !Handling::need_replication
+            && (Handling::on_match == OnMatch::FirstRowOfKey || Handling::on_match == OnMatch::AsofRow);
+
         if constexpr (mark_only)
-            use_layout.template operator()<MatchLayout::MarkOnly>();
+            functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::MarkOnly>(key_type, robin_hood, fast_path);
         else if constexpr (fixed)
-            use_layout.template operator()<MatchLayout::Fixed>();
+            functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Fixed>(key_type, robin_hood, fast_path);
         else if constexpr (Handling::need_replication)
-            use_layout.template operator()<MatchLayout::Indexed>();
+            functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Indexed>(key_type, robin_hood, fast_path);
         else if (added.allow_reordering)
-            use_layout.template operator()<MatchLayout::Selected>();
+            functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Selected>(key_type, robin_hood, fast_path);
         else
-            use_layout.template operator()<MatchLayout::Indexed>();
+            functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Indexed>(key_type, robin_hood, fast_path);
 
         if (functions.add_matches)
             return functions;

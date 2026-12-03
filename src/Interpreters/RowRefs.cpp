@@ -165,7 +165,7 @@ public:
     void prefetchSearch() const override
     {
         __builtin_prefetch(entries.data() + entries.size() / 2, 0, 3);
-        /// Which row ref matches is known only after the search, so they are prefetched only when one cache line holds them all.
+        /// Only the search knows which `RowRef` matches, so prefetch `row_refs` only when it fits in one cache line.
         if (row_refs.size() <= CH_CACHE_LINE_SIZE / sizeof(RowRef))
             __builtin_prefetch(row_refs.data(), 0, 3);
     }

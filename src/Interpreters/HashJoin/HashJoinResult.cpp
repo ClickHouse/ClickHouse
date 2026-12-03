@@ -175,7 +175,7 @@ static void appendRightColumns(
         else
         {
             const auto & left_column = block.getByName(properties.required_right_keys_sources[i]);
-            const auto * filter_ptr = properties.need_filter || filter.empty() ? nullptr : &filter;
+            const auto * filter_ptr = properties.need_filter ? nullptr : &filter;
             right_col = copyLeftKeyColumnToRight(right_key.type, right_col_name, left_column, filter_ptr);
         }
         block.insert(std::move(right_col));
@@ -396,8 +396,6 @@ HashJoinResult::HashJoinResult(
     , matched_rows(std::move(matched_rows_))
     , matched_right_rows(matched_right_rows_)
 {
-    if (lazy_output.probe_output == ProbeOutput::Selected)
-        scattered_block->gather(std::move(matched_rows), properties.enable_lazy_columns_indexing);
 }
 
 HashJoinResult::~HashJoinResult() = default;
@@ -451,7 +449,9 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
     {
         /// Note: need_filter flag cannot be replaced with !added_columns.need_filter.empty()
         /// This is because e.g. for ALL LEFT JOIN filter is used to replace non-matched right keys to defaults.
-        if (properties.need_filter && lazy_output.probe_output == ProbeOutput::Default)
+        if (lazy_output.gather_selected_rows)
+            scattered_block->gather(std::move(matched_rows), properties.enable_lazy_columns_indexing);
+        else if (properties.need_filter)
             scattered_block->filter(std::span<UInt64>{matched_rows});
         scattered_block->filterBySelector(properties.enable_lazy_columns_indexing);
 

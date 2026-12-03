@@ -1,12 +1,9 @@
 -- Tags: long
--- A part of a split hash join table switches to the Robin Hood mode once it has more than 32768 keys, and the AMAC ring
--- of the probe takes the table only when every part has switched. Each of the 256 parts gets 32800 of the 8396800
--- numbers below, and about 35000 of the 9000000 strings. In the Robin Hood mode a lookup of an absent key stops at a
--- cell that is closer to its own home cell than the key would be. The joins check the ring with `UInt64`, `String`
--- and packed `String` keys, with `NULL` keys, with the used flags of `INNER ANY`, and past the end of the cells of a
--- part. The 100 present keys below are in part 42 with their home cell in the last 32 of its 65536 cells (their
--- `intHashCRC32` has the high byte 42 and the low 16 bits 65504 or more), and so are the 100 absent keys.
--- Each join runs once, with `on`, and its result must match the one computed without a join.
+-- With `hash_join_layout = 'parallel'` and `enable_robin_hood_hash_for_joins = 1`, each of the 256 parts switches to
+-- Robin Hood mode past 32768 keys. Hash joins with `enable_amac_in_hash_join = 'on'` must match join-free results,
+-- using AMAC only when all 256 parts share one mode. Each part gets 32800 of the 8396800 numbers below and about 35000
+-- of the 9000000 strings, while `rm` puts 32769 strings into part 42 alone. The 100 present and 100 absent keys target
+-- part 42's last 32 of 65536 cells (`intHashCRC32` high byte 42, low 16 bits >= 65504).
 
 SET enable_join_fixed_hash_table_conversion = 0;
 SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
@@ -47,6 +44,8 @@ SET hash_join_layout = 'parallel', enable_robin_hood_hash_for_joins = 1, enable_
 
 CREATE TABLE li (x UInt64, k UInt64, kn Nullable(UInt64)) ENGINE = Memory;
 CREATE TABLE ls (x UInt64, s String, sn Nullable(String) DEFAULT if(x % 5 = 0, NULL, s)) ENGINE = Memory;
+CREATE TABLE rm ENGINE = Memory AS
+    SELECT toString(number + 1) AS s FROM numbers(9000000) WHERE bitAnd(bitShiftRight(cityHash64(s), 24), 255) = 42 LIMIT 32769;
 {% set half_hits = 'if(x % 16 = 8, 0, if(intDiv(x, 3) % 2 = 0, x * 7919 % 8396800, 8396800 + x * 7919))' -%}
 {% set offset = namespace(rows = 0) -%}
 {% for rows, key in [
@@ -69,34 +68,36 @@ INSERT INTO ls (x, s) SELECT {{ loop.index0 * 300 }} + number AS x,
 {% set packed = 'enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0' -%}
 {% set present = '(k < 8396800 OR has(' ~ present_keys ~ ', k))' -%}
 {% set present_string = "(s != '' AND toUInt64(s) < 9000000)" -%}
-{# Name, settings, left table, join, checksum, and computed without a join: rows, checksum. #}
 {% set joins = [
     ('UInt64 keys', '', 'li', 'LEFT ANY JOIN ' ~ numbers ~ ' ON l.k = r.k', 'sum(cityHash64(l.x, r.v))',
-        'count()', 'sum(cityHash64(x, if(' ~ present ~ ', k, 0)))'),
+        'count()', 'sum(cityHash64(x, if(' ~ present ~ ', k, 0)))', 1),
     ('Nullable UInt64 keys', '', 'li', 'LEFT ANY JOIN ' ~ numbers ~ ' ON l.kn = r.k', 'sum(cityHash64(l.x, r.v))',
-        'count()', 'sum(cityHash64(x, if(kn IS NOT NULL AND ' ~ present ~ ', k, 0)))'),
+        'count()', 'sum(cityHash64(x, if(kn IS NOT NULL AND ' ~ present ~ ', k, 0)))', 1),
     ('UInt64 keys, INNER ANY', '', 'li', 'INNER ANY JOIN ' ~ numbers ~ ' ON l.k = r.k', 'sum(cityHash64(r.v))',
-        'uniqExactIf(k, ' ~ present ~ ')', 'arraySum(arrayMap(v -> cityHash64(v), groupUniqArrayIf(k, ' ~ present ~ ')))'),
+        'uniqExactIf(k, ' ~ present ~ ')', 'arraySum(arrayMap(v -> cityHash64(v), groupUniqArrayIf(k, ' ~ present ~ ')))', 1),
     ('String keys', unpacked, 'ls', 'LEFT SEMI JOIN ' ~ strings ~ ' ON l.s = r.s', 'sum(cityHash64(l.x))',
-        'countIf(' ~ present_string ~ ')', 'sumIf(cityHash64(x), ' ~ present_string ~ ')'),
+        'countIf(' ~ present_string ~ ')', 'sumIf(cityHash64(x), ' ~ present_string ~ ')', 1),
     ('Nullable String keys', unpacked, 'ls', 'LEFT SEMI JOIN ' ~ strings ~ ' ON l.sn = r.s', 'sum(cityHash64(l.x))',
-        'countIf(sn IS NOT NULL AND ' ~ present_string ~ ')', 'sumIf(cityHash64(x), sn IS NOT NULL AND ' ~ present_string ~ ')'),
+        'countIf(sn IS NOT NULL AND ' ~ present_string ~ ')', 'sumIf(cityHash64(x), sn IS NOT NULL AND ' ~ present_string ~ ')', 1),
     ('Nullable packed String keys', packed, 'ls', 'LEFT SEMI JOIN ' ~ strings ~ ' ON l.sn = r.s', 'sum(cityHash64(l.x))',
-        'countIf(sn IS NOT NULL AND ' ~ present_string ~ ')', 'sumIf(cityHash64(x), sn IS NOT NULL AND ' ~ present_string ~ ')'),
+        'countIf(sn IS NOT NULL AND ' ~ present_string ~ ')', 'sumIf(cityHash64(x), sn IS NOT NULL AND ' ~ present_string ~ ')', 1),
+    ('Mixed Robin Hood parts', unpacked, 'ls', 'LEFT SEMI JOIN rm AS r ON l.s = r.s', 'sum(cityHash64(l.x))',
+        'countIf(s IN (SELECT s FROM rm))', 'sumIf(cityHash64(x), s IN (SELECT s FROM rm))', 0),
 ] -%}
 
 CREATE TABLE results (name String, rows UInt64, checksum UInt64) ENGINE = Memory;
-{% for name, settings, left, join, checksum, expected_rows, expected_checksum in joins %}
+{% for name, settings, left, join, checksum, expected_rows, expected_checksum, amac in joins %}
 INSERT INTO results SELECT '{{ name }}', count(), {{ checksum }} FROM {{ left }} AS l {{ join }}
 SETTINGS log_comment = 'amac ring robin hood|{{ name }}'{% if settings %}, {{ settings }}{% endif %};
 {%- endfor %}
 
--- The result of each join, and whether the ring looked up every row.
+-- Each join returns `1, 1`: matching `(rows, checksum)`, parallel layout, and `JoinProbeAmacRows` (all left rows, or `0` on `rm`).
 SYSTEM FLUSH LOGS query_log;
-{% for name, settings, left, join, checksum, expected_rows, expected_checksum in joins -%}
+{% for name, settings, left, join, checksum, expected_rows, expected_checksum, amac in joins -%}
 SELECT '{{ name }}',
     (SELECT rows = (SELECT {{ expected_rows }} FROM {{ left }}) AND checksum = (SELECT {{ expected_checksum }} FROM {{ left }}) FROM results WHERE name = '{{ name }}'),
-    (SELECT ProfileEvents['JoinProbeAmacRows'] = (SELECT count() FROM {{ left }})
+    (SELECT ProfileEvents['HashJoinBuiltWithParallelLayout'] = 1
+        AND ProfileEvents['JoinProbeAmacRows'] = {% if amac %}(SELECT count() FROM {{ left }}){% else %}0{% endif %}
      FROM system.query_log
      WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND query_kind = 'Insert'
         AND log_comment = 'amac ring robin hood|{{ name }}');

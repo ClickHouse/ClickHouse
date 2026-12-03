@@ -254,20 +254,19 @@ ColumnPtr buildAdditionalFilter(
 
 }
 
-/// Not inlined, even by ThinLTO across files: when it is inlined, the row loop of `addMatchesOfDisjuncts` spills registers,
-/// also for the rows without a match.
-NO_INLINE void addFoundRowAllWithFlagPerRow(
-    const RowRefList & mapped,
+/// Keep out of line under ThinLTO: inlining spills registers in `addMatchesOfDisjuncts`, even on unmatched rows.
+NO_INLINE size_t addFoundRowAllWithFlagPerRow(
+    MatchWord word,
     AddedColumns & added,
-    IColumn::Offset & current_offset,
     KnownRowsHolder & known_rows,
     JoinStuff::JoinUsedFlags * claim_flags,
     bool is_last_disjunct,
     PODArray<UInt64> & new_known_rows)
 {
     new_known_rows.clear();
+    size_t appended = 0;
 
-    for (const UInt64 ref_word : refsOf(mapped.word))
+    for (const UInt64 ref_word : refsOf(word))
     {
         if (known_rows.isKnown(ref_word))
             continue;
@@ -276,13 +275,14 @@ NO_INLINE void addFoundRowAllWithFlagPerRow(
             continue;
 
         added.appendFromBlock(ref_word);
-        ++current_offset;
+        ++appended;
         if (!is_last_disjunct)
             new_known_rows.push_back(ref_word);
     }
 
     if (!is_last_disjunct)
         known_rows.add(new_known_rows.begin(), new_known_rows.end());
+    return appended;
 }
 
 ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data)
@@ -304,8 +304,6 @@ ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data)
     {
         if (num_disjuncts == 1)
         {
-            /// No fast path for a single row is needed: a single ref lives inline in the cell word, and the iterator
-            /// decodes it without touching the arena node.
             if (const MatchWord word = data.matchWordsOf(0)[i])
                 for (const UInt64 ref_word : refsOf(word))
                     selected_rows.push_back(ref_word);

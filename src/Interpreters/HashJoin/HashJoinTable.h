@@ -290,8 +290,7 @@ public:
         dispatchType([&]<Type TYPE>() { typedMap<TYPE, Maps>(*this).forEachMapped(std::forward<F>(f)); });
     }
 
-    /// Lists the cells of every bucket, computes the min/max bounds of a direct-addressed map, and decides whether the AMAC
-    /// lookup may take the table. Call it after the last insert.
+    /// Computes bucket cell ranges and prefix sums, direct-addressed min/max bounds, and AMAC support. Call after the last `insert`.
     void freezeForProbing();
 
     bool shouldUseAmacLookup(HashJoinAmacMode mode) const

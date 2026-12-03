@@ -223,7 +223,6 @@ extern template FindKeysFn selectFindKeys<HashJoin::MapsOne, PrefetchingLookup>(
 extern template FindKeysFn selectFindKeys<HashJoin::MapsAll, PrefetchingLookup>(HashJoin::Type, FindKeysMode, bool);
 extern template FindKeysFn selectFindKeys<HashJoin::MapsSet, PrefetchingLookup>(HashJoin::Type, FindKeysMode, bool);
 
-/// One disjunct with an additional filter: records every hit by source row, without claiming or counting it in retirement order.
-FindKeysFn selectMixedAmacKeys(HashJoin::Type key_type, bool robin_hood, bool key_offsets);
-
+/// Searches `MapsAll` via `AmacLookup`, counting `max_output_rows` in left-row order after each ring batch drains.
+FindKeysFn selectMixedAmacKeys(HashJoin::Type key_type, bool robin_hood, bool fast_path, bool key_offsets);
 }

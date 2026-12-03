@@ -110,13 +110,12 @@ public:
     /// `bucket_cells_prefix[b]` is the number of cells in the buckets before `b`. See `computeBucketPrefix`.
     std::vector<size_t> bucket_cells_prefix;
 
-    /// The cells of one bucket, for a lookup that walks the cells itself (`Interpreters/HashJoin/AmacLookup.h`).
-    /// 32 bytes and aligned to 32, so that an entry is in one cache line.
+    /// Bucket metadata for cell-walking lookups; 32 bytes aligned to 32 so each entry fits in one cache line.
     struct alignas(32) BucketCells
     {
         const Cell * cells;
         const Cell * cells_end;
-        size_t mask;   /// the home cell of a key is the cell `hash & mask`
+        size_t mask; /// home cell is `cells[hash & mask]`
         size_t prefix; /// `bucket_cells_prefix` of the bucket
     };
 
@@ -127,7 +126,7 @@ public:
         Mixed,
     };
 
-    /// Set by `computeBucketPrefix`. Valid until the next insert, which may move the cells of a bucket.
+    /// Set by `computeBucketPrefix`; invalidated by any insert.
     DB::VectorWithMemoryTracking<BucketCells> bucket_cells;
     RobinHoodBuckets robin_hood_buckets = RobinHoodBuckets::None;
 
@@ -461,9 +460,8 @@ public:
         return res;
     }
 
-    /// Fills `bucket_cells_prefix`, the prefix sums that `offsetInternal` uses to number cells across all buckets,
-    /// and `bucket_cells` and `robin_hood_buckets`.
-    /// Call it after the last insert and before reading offsets, never while another thread reads them.
+    /// Fills `bucket_cells_prefix` (for `offsetInternal`), `bucket_cells`, and `robin_hood_buckets`.
+    /// Call it after the last insert and before reading them, never concurrently with readers.
     void computeBucketPrefix()
     {
         bucket_cells_prefix.assign(NUM_BUCKETS, 0);

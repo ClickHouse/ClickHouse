@@ -1,5 +1,7 @@
 #include <Interpreters/HashJoin/JoinRightColumns.h>
 
+#include <utility>
+
 namespace DB::JoinProbe
 {
 
@@ -54,9 +56,7 @@ size_t replicateAmacMatches(JoinRightColumnsData & data)
     return rows;
 }
 
-/// Writes the left rows with a nonzero match word to `matched_rows`, in row order, so that `ScatteredBlock::filter`
-/// keeps the left block as is when every row is kept. For `LEFT ANTI`, the word of a kept row is a nonzero token, not a
-/// right row, so its row ref is 0.
+/// When `keeps_rows_without_match` (`LEFT ANTI`), `row_refs` holds a nonzero word to mark a kept row rather than a right-row ref.
 template <bool keeps_rows_without_match>
 size_t compactAmacMatches(JoinRightColumnsData & data)
 {
@@ -91,6 +91,20 @@ size_t compactAmacMatches(JoinRightColumnsData & data)
 #endif
     }
     return rows;
+}
+
+/// Permutes in place along cycles of `matched`; each swap fixes `matched[row]`, so at most `rows` swaps run.
+void putAmacRowsInOrder(UInt64 * matched, MatchWord * words, size_t rows)
+{
+    for (size_t j = 0; j < rows; ++j)
+    {
+        while (matched[j] != j)
+        {
+            const size_t row = matched[j];
+            std::swap(words[j], words[row]);
+            std::swap(matched[j], matched[row]);
+        }
+    }
 }
 
 template size_t replicateAmacMatches<false>(JoinRightColumnsData &);
