@@ -2,7 +2,6 @@ import os
 
 import pytest
 
-from helpers.ci_logs_export import without_sender_user
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import TSV
 
@@ -178,17 +177,13 @@ def test_introspection():
             "[]",
         ],
     ]
-    # Row policies are generated for every user of the users config when the
-    # access control improvements are disabled, and the CI logs export adds the
-    # `ci_logs_sender` user to every instance, see helpers/ci_logs_export.py
-    assert without_sender_user(
-        node.query("SELECT * from system.row_policies ORDER BY short_name, database, table")
+    assert node.query(
+        "SELECT * from system.row_policies ORDER BY short_name, database, table"
     ) == TSV(policies)
 
 
 def test_dcl_introspection():
-    # See the comment in test_introspection about `without_sender_user`
-    assert without_sender_user(node.query("SHOW POLICIES")) == TSV(
+    assert node.query("SHOW POLICIES") == TSV(
         [
             "another ON mydb.filtered_table1",
             "another ON mydb.filtered_table2",
@@ -201,13 +196,11 @@ def test_dcl_introspection():
         ]
     )
 
-    assert without_sender_user(
-        node.query("SHOW POLICIES ON mydb.filtered_table1")
-    ) == TSV(["another", "default"])
-    assert without_sender_user(node.query("SHOW POLICIES ON mydb.local")) == TSV(
+    assert node.query("SHOW POLICIES ON mydb.filtered_table1") == TSV(
         ["another", "default"]
     )
-    assert without_sender_user(node.query("SHOW POLICIES ON mydb.*")) == TSV(
+    assert node.query("SHOW POLICIES ON mydb.local") == TSV(["another", "default"])
+    assert node.query("SHOW POLICIES ON mydb.*") == TSV(
         [
             "another ON mydb.filtered_table1",
             "another ON mydb.filtered_table2",
@@ -253,15 +246,13 @@ def test_dcl_introspection():
             "CREATE ROW POLICY default ON mydb.local FOR SELECT USING 1 TO default",
         ]
     )
-    assert without_sender_user(
-        node.query("SHOW CREATE POLICIES ON mydb.filtered_table1")
-    ) == TSV(
+    assert node.query("SHOW CREATE POLICIES ON mydb.filtered_table1") == TSV(
         [
             "CREATE ROW POLICY another ON mydb.filtered_table1 FOR SELECT USING 1 TO another",
             "CREATE ROW POLICY default ON mydb.filtered_table1 FOR SELECT USING a = 1 TO default",
         ]
     )
-    assert without_sender_user(node.query("SHOW CREATE POLICIES ON mydb.*")) == TSV(
+    assert node.query("SHOW CREATE POLICIES ON mydb.*") == TSV(
         [
             "CREATE ROW POLICY another ON mydb.filtered_table1 FOR SELECT USING 1 TO another",
             "CREATE ROW POLICY another ON mydb.filtered_table2 FOR SELECT USING 1 TO another",
@@ -273,7 +264,7 @@ def test_dcl_introspection():
             "CREATE ROW POLICY default ON mydb.local FOR SELECT USING 1 TO default",
         ]
     )
-    assert without_sender_user(node.query("SHOW CREATE POLICIES")) == TSV(
+    assert node.query("SHOW CREATE POLICIES") == TSV(
         [
             "CREATE ROW POLICY another ON mydb.filtered_table1 FOR SELECT USING 1 TO another",
             "CREATE ROW POLICY another ON mydb.filtered_table2 FOR SELECT USING 1 TO another",
@@ -296,10 +287,10 @@ def test_dcl_introspection():
         "CREATE ROW POLICY default ON mydb.filtered_table3 FOR SELECT USING c = 1 TO default\n"
         "CREATE ROW POLICY default ON mydb.local FOR SELECT USING 1 TO default\n"
     )
-    assert expected_access in without_sender_user(node.query("SHOW ACCESS"))
+    assert expected_access in node.query("SHOW ACCESS")
 
     copy_policy_xml("all_rows.xml")
-    assert without_sender_user(node.query("SHOW POLICIES")) == TSV(
+    assert node.query("SHOW POLICIES") == TSV(
         [
             "another ON mydb.filtered_table1",
             "another ON mydb.filtered_table2",
@@ -323,7 +314,7 @@ def test_dcl_introspection():
     )
 
     copy_policy_xml("no_rows.xml")
-    assert without_sender_user(node.query("SHOW POLICIES")) == TSV(
+    assert node.query("SHOW POLICIES") == TSV(
         [
             "another ON mydb.filtered_table1",
             "another ON mydb.filtered_table2",

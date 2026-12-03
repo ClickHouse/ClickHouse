@@ -1,16 +1,10 @@
 
-#include <ranges>
 #include <algorithm>
-#include <chrono>
 #include <Common/StringUtils.h>
-#include <Common/ZooKeeper/KeeperFeatureFlags.h>
 #include <Common/ZooKeeper/KeeperClientCLI/Commands.h>
 #include <Common/ZooKeeper/KeeperClientCLI/KeeperClient.h>
-#include <future>
 #include <queue>
-#include <expected>
 
-#include <Common/FieldVisitorConvertToNumber.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
@@ -31,30 +25,7 @@ bool LSCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> &
         return true;
 
     node->args.push_back(std::move(path));
-
-    String watch_id;
-    if (parseKeeperArg(pos, expected, watch_id))
-        node->args.push_back(std::move(watch_id));
-
     return true;
-}
-
-namespace
-{
-template <typename Result, typename Callback>
-std::expected<Result, String> withWatch(const String & watch_id, KeeperClientBase * client, Callback && call)
-{
-    if (client->watches.contains(watch_id))
-        return std::unexpected(fmt::format("Watch '{}' already exists", watch_id));
-
-    auto promise = std::make_shared<std::promise<Coordination::WatchResponse>>();
-    auto fut = promise->get_future();
-    auto res
-        = call(std::make_shared<Coordination::WatchCallback>([p = std::move(promise)](const auto & response) { p->set_value(response); }));
-
-    client->watches.emplace(watch_id, std::move(fut));
-    return res;
-}
 }
 
 void LSCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client) const
@@ -65,24 +36,7 @@ void LSCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client)
     else
         path = client->cwd;
 
-    Strings children;
-    if (query->args.size() == 2)
-    {
-        auto watch_id = query->args[1].safeGet<String>();
-        auto res = withWatch<Strings>(
-            watch_id, client, [&](auto watch) { return client->zookeeper->getChildrenWatch(path, nullptr, std::move(watch)); });
-
-        if (!res)
-        {
-            client->cerr << res.error() << "\n";
-            return;
-        }
-
-        children = res.value();
-    }
-    else
-        children = client->zookeeper->getChildren(path);
-
+    auto children = client->zookeeper->getChildren(path);
     std::sort(children.begin(), children.end());
 
     bool need_space = false;
@@ -95,72 +49,6 @@ void LSCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client)
     }
 
     client->cout << "\n";
-}
-
-bool LSRCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
-{
-    String path;
-    if (!pos->isEnd() && pos->type != TokenType::Number && parseKeeperPath(pos, expected, path))
-        node->args.push_back(std::move(path));
-
-    ASTPtr limit_literal;
-    if (ParserUnsignedInteger{}.parse(pos, limit_literal, expected))
-        node->args.push_back(limit_literal->as<ASTLiteral &>().value);
-
-    return true;
-}
-
-void LSRCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client) const
-{
-    if (!client->zookeeper->isFeatureEnabled(DB::KeeperFeatureFlag::GET_CHILDREN_RECURSIVE))
-    {
-        client->cerr << "ListRecursive is not supported by this Keeper cluster.\n";
-        return;
-    }
-
-    String path;
-    uint32_t children_limit = LSR_DEFAULT_LIMIT;
-
-    if (!query->args.empty() && query->args[0].getType() == Field::Types::String)
-    {
-        path = client->getAbsolutePath(query->args[0].safeGet<String>());
-        if (query->args.size() >= 2)
-        {
-            UInt64 lim = query->args[1].safeGet<UInt64>();
-            if (lim > LSR_DEFAULT_LIMIT)
-            {
-                client->cerr << "Limit exceeds maximum.\n";
-                return;
-            }
-            children_limit = static_cast<uint32_t>(lim);
-        }
-    }
-    else
-    {
-        path = client->cwd;
-        if (!query->args.empty())
-        {
-            UInt64 lim = query->args[0].safeGet<UInt64>();
-            if (lim > LSR_DEFAULT_LIMIT)
-            {
-                client->cerr << "Limit exceeds maximum.\n";
-                return;
-            }
-            children_limit = static_cast<uint32_t>(lim);
-        }
-    }
-
-    Strings children;
-    auto err = client->zookeeper->tryListRecursive(path, children, children_limit);
-    if (err != Coordination::Error::ZOK)
-    {
-        client->cerr << "Coordination error: " << Coordination::errorMessage(err) << ", path " << path << '\n';
-        return;
-    }
-
-    std::sort(children.begin(), children.end());
-    for (const auto & child : children)
-        client->cout << child << '\n';
 }
 
 bool CDCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
@@ -193,7 +81,7 @@ bool SetCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> 
     node->args.push_back(std::move(path));
 
     String arg;
-    if (!parseKeeperValue(pos, expected, arg))
+    if (!parseKeeperArg(pos, expected, arg))
         return false;
     node->args.push_back(std::move(arg));
 
@@ -223,7 +111,7 @@ bool CreateCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuer
     node->args.push_back(std::move(path));
 
     String arg;
-    if (!parseKeeperValue(pos, expected, arg))
+    if (!parseKeeperArg(pos, expected, arg))
         return false;
     node->args.push_back(std::move(arg));
 
@@ -281,34 +169,12 @@ bool GetCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> 
         return false;
     node->args.push_back(std::move(path));
 
-    String watch_id;
-    if (parseKeeperArg(pos, expected, watch_id))
-        node->args.push_back(std::move(watch_id));
-
     return true;
 }
 
 void GetCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client) const
 {
-    auto path = client->getAbsolutePath(query->args[0].safeGet<String>());
-    String value;
-    if (query->args.size() == 2)
-    {
-        auto watch_id = query->args[1].safeGet<String>();
-        auto res
-            = withWatch<String>(watch_id, client, [&](auto watch) { return client->zookeeper->getWatch(path, nullptr, std::move(watch)); });
-
-        if (!res)
-        {
-            client->cerr << res.error() << "\n";
-            return;
-        }
-
-        value = res.value();
-    }
-    else
-        value = client->zookeeper->get(path);
-    client->cout << value << "\n";
+    client->cout << client->zookeeper->get(client->getAbsolutePath(query->args[0].safeGet<String>())) << "\n";
 }
 
 bool ExistsCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, DB::Expected & expected) const
@@ -318,101 +184,12 @@ bool ExistsCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuer
         return false;
     node->args.push_back(std::move(path));
 
-    String watch_id;
-    if (parseKeeperArg(pos, expected, watch_id))
-        node->args.push_back(std::move(watch_id));
-
     return true;
 }
 
 void ExistsCommand::execute(const DB::ASTKeeperQuery * query, DB::KeeperClientBase * client) const
 {
-    auto path = client->getAbsolutePath(query->args[0].safeGet<String>());
-    bool result = false;
-    if (query->args.size() == 2)
-    {
-        auto watch_id = query->args[1].safeGet<String>();
-        auto res = withWatch<bool>(
-            watch_id, client, [&](auto watch) { return client->zookeeper->existsWatch(path, nullptr, std::move(watch)); });
-
-        if (!res)
-        {
-            client->cerr << res.error() << "\n";
-            return;
-        }
-
-        result = res.value();
-    }
-    else
-        result = client->zookeeper->exists(path);
-    client->cout << result << "\n";
-}
-
-namespace
-{
-
-String watchEventTypeToString(int32_t type)
-{
-    switch (type)
-    {
-        case Coordination::CREATED: return "CREATED";
-        case Coordination::DELETED: return "DELETED";
-        case Coordination::CHANGED: return "CHANGED";
-        case Coordination::CHILD: return "CHILD";
-        case Coordination::SESSION: return "SESSION";
-        case Coordination::NOTWATCHING: return "NOTWATCHING";
-        default: return "UNKNOWN(" + std::to_string(type) + ")";
-    }
-}
-
-}
-
-bool WaitWatchCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
-{
-    String watch_id;
-    expected.add(pos, "watch_id");
-    if (!parseKeeperArg(pos, expected, watch_id))
-        return false;
-    node->args.push_back(std::move(watch_id));
-
-    ASTPtr timeout;
-    if (ParserNumber{}.parse(pos, timeout, expected))
-        node->args.push_back(timeout->as<ASTLiteral &>().value);
-
-    return true;
-}
-
-void WaitWatchCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client) const
-{
-    auto watch_id = query->args[0].safeGet<String>();
-    auto it = client->watches.find(watch_id);
-    if (it == client->watches.end())
-    {
-        client->cerr << "No watch with id '" << watch_id << "'\n";
-        return;
-    }
-
-    if (!it->second.valid())
-        throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Stale future for watch '{}'", watch_id);
-
-    if (query->args.size() == 2)
-    {
-        double timeout_seconds = applyVisitor(FieldVisitorConvertToNumber<Float64>(), query->args[1]);
-        auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::duration<double>(timeout_seconds));
-        if (it->second.wait_for(duration) == std::future_status::timeout)
-        {
-            client->cerr << "Watch '" << watch_id << "' timed out\n";
-            return; /// watch stays in the map and can be checked by the command later
-        }
-    }
-
-    auto fut = std::move(it->second);
-    client->watches.erase(it);
-
-    auto response = fut.get();
-
-    client->cout << "path: " << response.path << "\n";
-    client->cout << "type: " << watchEventTypeToString(response.type) << "\n";
+    client->cout << client->zookeeper->exists(client->getAbsolutePath(query->args[0].safeGet<String>())) << "\n";
 }
 
 bool GetStatCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
@@ -771,7 +548,7 @@ bool ReconfigCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQu
     ParserKeyword s_remove(Keyword::REMOVE);
     ParserKeyword s_set(Keyword::SET);
 
-    ReconfigCommand::Operation operation = {};
+    ReconfigCommand::Operation operation;
     if (s_add.ignore(pos, expected))
         operation = ReconfigCommand::Operation::ADD;
     else if (s_remove.ignore(pos, expected))
@@ -785,7 +562,7 @@ bool ReconfigCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQu
     ParserToken{TokenType::Whitespace}.ignore(pos);
 
     String arg;
-    if (!parseKeeperValue(pos, expected, arg))
+    if (!parseKeeperArg(pos, expected, arg))
         return false;
     node->args.push_back(std::move(arg));
 
@@ -833,38 +610,15 @@ void SyncCommand::execute(const DB::ASTKeeperQuery * query, DB::KeeperClientBase
     client->cout << client->zookeeper->sync(client->getAbsolutePath(query->args[0].safeGet<String>())) << "\n";
 }
 
-bool HelpCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
+bool HelpCommand::parse(IParser::Pos & /* pos */, boost::intrusive_ptr<ASTKeeperQuery> & /* node */, Expected & /* expected */) const
 {
-    String command_name;
-    if (parseKeeperArg(pos, expected, command_name))
-        node->args.push_back(std::move(command_name));
-
     return true;
 }
 
-void HelpCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client) const
+void HelpCommand::execute(const ASTKeeperQuery * /* query */, KeeperClientBase * client) const
 {
-    if (query->args.empty())
-    {
-        for (const auto & pair : KeeperClientBase::commands)
-            client->cout << pair.second->generateHelpString() << "\n";
-        return;
-    }
-
-    const auto & command_name = query->args[0].safeGet<String>();
-    auto it = KeeperClientBase::commands.find(command_name);
-    if (it == KeeperClientBase::commands.end())
-    {
-        /// Any other word of four letters is sent to Keeper as a four-letter-word command, see `KeeperParser`.
-        if (command_name.size() == 4)
-            client->cout << "`" << command_name << "` is sent to Keeper as a four-letter-word command, the same as `flwc "
-                << command_name << "`\n";
-        else
-            client->cerr << "The command `" << command_name << "` is unknown\n";
-        return;
-    }
-
-    client->cout << it->second->generateHelpString() << "\n";
+    for (const auto & pair : KeeperClientBase::commands)
+        client->cout << pair.second->generateHelpString() << "\n";
 }
 
 bool FourLetterWordCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
@@ -928,7 +682,7 @@ void GetAllChildrenNumberCommand::execute(const ASTKeeperQuery * query, KeeperCl
     Coordination::Stat stat;
     client->zookeeper->get(path, &stat);
 
-    int total_num_children = stat.numChildren;
+    int totalNumChildren = stat.numChildren;
     while (!queue.empty())
     {
         auto next_path = queue.front();
@@ -941,12 +695,12 @@ void GetAllChildrenNumberCommand::execute(const ASTKeeperQuery * query, KeeperCl
 
         for (size_t i = 0; i < response.size(); ++i)
         {
-            total_num_children += response[i].stat.numChildren;
+            totalNumChildren += response[i].stat.numChildren;
             queue.push(children[i]);
         }
     }
 
-    client->cout << total_num_children << "\n";
+    client->cout << totalNumChildren << "\n";
 }
 
 namespace
@@ -962,9 +716,9 @@ public:
     {
     }
 
-    [[nodiscard]] bool isTryLimitReached() const { return failed_tries_count >= kTryLimit; }
+    bool isTryLimitReached() const { return failed_tries_count >= kTryLimit; }
 
-    [[nodiscard]] bool isCompleted() const { return is_completed; }
+    bool isCompleted() const { return is_completed; }
 
     void perform()
     {
@@ -1053,9 +807,9 @@ public:
     {
     }
 
-    [[nodiscard]] bool isTryLimitReached() const { return failed_tries_count >= kTryLimit; }
+    bool isTryLimitReached() const { return failed_tries_count >= kTryLimit; }
 
-    [[nodiscard]] bool isCompleted() const { return is_completed; }
+    bool isCompleted() const { return is_completed; }
 
     void perform()
     {
