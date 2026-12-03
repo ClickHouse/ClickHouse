@@ -23,18 +23,16 @@
 namespace DB
 {
 
-namespace GPU
-{
-class GPUUploadCheck;
-}
-
 /** The rows that the steps of a plan on the GPU pass each other: the columns of the step's header on the device, of the
   * element types of `GPU::uploadTypeOrThrow`, and of a filter, the mask of the rows it keeps. The work on them is queued
   * on `stream`, and the memory they view is freed in its order once the chunk is gone.
   *
   * Between the processors of the steps, a chunk of no columns carries it in its chunk info, see `toChunk`.
   */
-class GPUChunk
+class GPUChunk;
+using GPUChunkPtr = std::shared_ptr<GPUChunk>;
+
+class GPUChunk : public std::enable_shared_from_this<GPUChunk>
 {
 public:
     GPUChunk(std::shared_ptr<GPU::StreamPtr> stream_, size_t rows_);
@@ -49,52 +47,46 @@ public:
 
     const std::vector<GPU::DeviceColumnView> & columns() const { return device_columns; }
     const GPU::DeviceColumnView & column(size_t position) const;
-    void addColumn(const GPU::DeviceColumnView & column);
+    /// A column of the rows, of the memory that `memory` holds: kept until the chunk is gone, as a `ColumnPtr` on the CPU.
+    void addColumn(const GPU::DeviceColumnView & column, std::shared_ptr<const void> memory);
 
     /// The rows the columns keep: all of them, unless a filter masked some out.
     GPU::DeviceBitmask filterMask() const { return filter_mask; }
-    /// Once: a filter of a filter is one filter of both. The columns keep all their rows, the mask tells which are kept.
-    void applyFilter(GPU::DeviceBitmask mask);
+    /// Once: a filter of a filter is one filter of both. The columns keep all their rows, the mask, of the memory that
+    /// `memory` holds, tells which are kept.
+    void applyFilter(GPU::DeviceBitmask mask, std::shared_ptr<const void> memory);
+    /// The rows the mask keeps, compacted into a chunk of their own on the stream of this one, which it holds; none if it
+    /// keeps none. The stream is waited for, to count the rows.
+    GPUChunkPtr filtered() const;
 
-    /// Keeps `memory`, which the columns or the mask view, until the chunk is gone, and frees it after what was held after it.
-    void holdMemory(std::shared_ptr<const void> memory);
-
-    /// The check of the upload of the rows, or of those the rows were made of, which the device fills: see `checkUploads`.
-    void addUploadCheck(std::shared_ptr<const GPU::GPUUploadCheck> check);
-    void addUploadChecksOf(const GPUChunk & other);
-    /// Once the stream of the chunk is done, before the rows leave the device: throws unless the data they were read from
-    /// is as it should be.
-    void checkUploads() const;
 
     /// Makes `to` the stream of the chunk: the work queued on it from now on waits on the device for the work queued on the
     /// stream of the chunk until now, and the stream the chunk was made on waits for it before it frees the memory. Once.
     void switchStream(std::shared_ptr<GPU::StreamPtr> to);
 
 private:
-    /// The stream the chunk was made on, which outlives what is held, and the one it is on now.
+    /// The stream the chunk was made on, which outlives the memory of its columns, and the one it is on now.
     const std::shared_ptr<GPU::StreamPtr> allocation_stream;
     std::shared_ptr<GPU::StreamPtr> current_stream;
     const size_t num_rows;
     std::vector<GPU::DeviceColumnView> device_columns;
     GPU::DeviceBitmask filter_mask;
-    std::vector<std::shared_ptr<const void>> held;
-    std::vector<std::shared_ptr<const GPU::GPUUploadCheck>> upload_checks;
+    /// Of the columns and the mask: what holds the memory they view, freed in the order of the stream the chunk was made on.
+    std::vector<std::shared_ptr<const void>> memory_of_columns;
 };
 
-using GPUChunkPtr = std::shared_ptr<GPUChunk>;
-
-/// An expression that a processor launches over the rows of chunks, whose kernel stays loaded until the streams of the
-/// chunks are done with it: they are synchronized when it is gone.
-class GPUExpressionLaunches
+/// An expression that a processor evaluates over the rows of chunks, its kernel loaded until the streams of the chunks are
+/// done with it: they are synchronized when it is gone.
+class LoadedGPUExpression
 {
 public:
-    explicit GPUExpressionLaunches(GPU::CompiledGPUExpression compiled_) : compiled(std::move(compiled_)) { }
-    ~GPUExpressionLaunches();
+    explicit LoadedGPUExpression(GPU::CompiledGPUExpression compiled_) : compiled(std::move(compiled_)) { }
+    ~LoadedGPUExpression();
 
-    GPUExpressionLaunches(const GPUExpressionLaunches &) = delete;
-    GPUExpressionLaunches & operator=(const GPUExpressionLaunches &) = delete;
+    LoadedGPUExpression(const LoadedGPUExpression &) = delete;
+    LoadedGPUExpression & operator=(const LoadedGPUExpression &) = delete;
 
-    /// Of the columns of `chunk` at `positions`, as the expression reads them, for a launch on the stream of `chunk`.
+    /// Of the columns of `chunk` at `positions`, as the expression reads them, to evaluate it on the stream of `chunk`.
     std::vector<GPU::GPUExpressionInput> inputsOn(const GPUChunk & chunk, const std::vector<size_t> & positions);
 
     const GPU::GPUExpression & expression() const { return compiled.expression; }

@@ -26,17 +26,17 @@ using QueryStatusPtr = std::shared_ptr<QueryStatus>;
 class GPUReadPool
 {
 public:
-    explicit GPUReadPool(std::vector<ReadFromGPUCompressedColumns::PartToRead> tasks_) : tasks(std::move(tasks_)) { }
+    explicit GPUReadPool(RangesInDataParts tasks_) : tasks(std::move(tasks_)) { }
 
     /// The next task no source took yet, if any.
-    const ReadFromGPUCompressedColumns::PartToRead * take()
+    const RangesInDataPart * take()
     {
         const size_t index = next.fetch_add(1);
         return index < tasks.size() ? &tasks[index] : nullptr;
     }
 
 private:
-    const std::vector<ReadFromGPUCompressedColumns::PartToRead> tasks;
+    const RangesInDataParts tasks;
     std::atomic<size_t> next{0};
 };
 

@@ -2,8 +2,8 @@
 
 #if USE_GPU
 
+#include <GPU/CudfGroupBy.cuh>
 #include <GPU/GPUColumns.h>
-#include <GPU/GPUDeviceBatch.h>
 #include <GPU/GPUFuture.h>
 
 #include <Core/Block.h>
@@ -22,6 +22,13 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// What the columns a filter keeps view: its own, or where it keeps every row, those of the chunk it filtered.
+struct KeptRows
+{
+    std::shared_ptr<const GPU::CudfRowFilter> filter;
+    std::shared_ptr<const GPUChunk> source;
+};
 
 struct GPUChunkInfo : public ChunkInfoCloneable<GPUChunkInfo>
 {
@@ -53,8 +60,8 @@ GPUChunk::~GPUChunk()
         }
     }
 
-    while (!held.empty())
-        held.pop_back();
+    while (!memory_of_columns.empty())
+        memory_of_columns.pop_back();
 }
 
 const GPU::DeviceColumnView & GPUChunk::column(size_t position) const
@@ -64,41 +71,44 @@ const GPU::DeviceColumnView & GPUChunk::column(size_t position) const
     return device_columns[position];
 }
 
-void GPUChunk::addColumn(const GPU::DeviceColumnView & column)
+void GPUChunk::addColumn(const GPU::DeviceColumnView & column, std::shared_ptr<const void> memory)
 {
     if (column.rows() != num_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A column of {} rows among {} rows on the GPU", column.rows(), num_rows);
+    if (!memory)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A column on the GPU of no memory");
     device_columns.push_back(column);
+    memory_of_columns.push_back(std::move(memory));
 }
 
-void GPUChunk::applyFilter(GPU::DeviceBitmask mask)
+void GPUChunk::applyFilter(GPU::DeviceBitmask mask, std::shared_ptr<const void> memory)
 {
     if (!filter_mask.keepsAll())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU filtered twice");
     if (!mask.keepsAll() && mask.rows != num_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A filter of {} rows over {} rows on the GPU", mask.rows, num_rows);
     filter_mask = mask;
+    memory_of_columns.push_back(std::move(memory));
 }
 
-void GPUChunk::holdMemory(std::shared_ptr<const void> memory)
+GPUChunkPtr GPUChunk::filtered() const
 {
-    held.push_back(std::move(memory));
-}
+    std::vector<GPU::GPUElementType> types;
+    types.reserve(device_columns.size());
+    for (const auto & column : device_columns)
+        types.push_back(column.type());
 
-void GPUChunk::addUploadCheck(std::shared_ptr<const GPU::GPUUploadCheck> check)
-{
-    upload_checks.push_back(std::move(check));
-}
+    /// Holds the rows it keeps, or views the columns of this chunk where it keeps them all.
+    auto kept = std::make_shared<GPU::CudfRowFilter>(types, stream());
+    const size_t kept_rows = kept->filter(device_columns, filter_mask);
+    if (kept_rows == 0)
+        return nullptr;
 
-void GPUChunk::addUploadChecksOf(const GPUChunk & other)
-{
-    upload_checks.insert(upload_checks.end(), other.upload_checks.begin(), other.upload_checks.end());
-}
-
-void GPUChunk::checkUploads() const
-{
-    for (const auto & check : upload_checks)
-        check->check();
+    auto result = std::make_shared<GPUChunk>(current_stream, kept_rows);
+    const auto memory = std::make_shared<const KeptRows>(KeptRows{.filter = kept, .source = shared_from_this()});
+    for (size_t i = 0; i < types.size(); ++i)
+        result->addColumn(kept->value(i), memory);
+    return result;
 }
 
 void GPUChunk::switchStream(std::shared_ptr<GPU::StreamPtr> to)
@@ -125,13 +135,13 @@ GPUChunkPtr extractGPUChunk(Chunk & chunk, std::string_view processor)
     return info->chunk;
 }
 
-GPUExpressionLaunches::~GPUExpressionLaunches()
+LoadedGPUExpression::~LoadedGPUExpression()
 {
     for (const auto & stream : streams)
         cudaStreamSynchronize(stream->get());
 }
 
-std::vector<GPU::GPUExpressionInput> GPUExpressionLaunches::inputsOn(const GPUChunk & chunk, const std::vector<size_t> & positions)
+std::vector<GPU::GPUExpressionInput> LoadedGPUExpression::inputsOn(const GPUChunk & chunk, const std::vector<size_t> & positions)
 {
     /// `evaluateGPUExpression` checks them against the kernel.
     std::vector<GPU::GPUExpressionInput> inputs;

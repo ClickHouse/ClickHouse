@@ -49,7 +49,7 @@ public:
         size_t kept;
     };
 
-    /// Reads the `ranges` of `part`, one range of every row where there are none, as the compressed blocks of its columns.
+    /// Reads the `ranges` of `part` as the compressed blocks of its columns.
     MergeTreeCompressedColumnsReader(
         const IMergeTreeDataPart & part,
         const std::vector<NameAndTypePair> & columns,
@@ -69,7 +69,7 @@ public:
     /// piece of each column, for a part opened ahead. Reading prefetches the next piece of a column after each one.
     void prefetchStart();
 
-    /// The stream of `column` of a wide part at `substream_path`, read by its `ranges`, every mark where there are none.
+    /// The stream of `column` of a wide part at `substream_path`, read by its `ranges`.
     static std::unique_ptr<MergeTreeReaderStream> openStream(
         const IMergeTreeDataPart & part,
         const NameAndTypePair & column,

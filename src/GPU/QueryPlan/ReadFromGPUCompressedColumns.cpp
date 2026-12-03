@@ -13,6 +13,8 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Common/typeid_cast.h>
 #include <Common/JSONBuilder.h>
 
 #include <cuda_runtime_api.h>
@@ -34,7 +36,6 @@ namespace
 /// column, and larger reads take fewer requests for the same bytes.
 constexpr size_t remote_read_buffer_bytes = 4UL << 20;
 
-using PartToRead = ReadFromGPUCompressedColumns::PartToRead;
 
 /// The batches of all readers take at most this share of the memory of the device. A reader holds about three batches
 /// there: one expanding, one waiting for a lane, one being grouped. 32 readers of 256 MiB of `GROUP BY l_shipmode` over S3
@@ -49,14 +50,45 @@ constexpr size_t max_batch_rows = (1UL << 31) - 1;
 /// took cold queries of TPC-H 30-45% longer than of 4, too few to keep 32 readers busy to the end.
 constexpr size_t batches_per_task = 4;
 
-size_t partsReadInRanges(const std::vector<PartToRead> & parts)
+/// A read of few rows is cut into batches of fewer rows, down to this many, so that every reader has some: the 23M rows of
+/// TPC-H A15 that a skip index leaves made two tasks of the batches by bytes, which two of the 32 readers read in 1.1 s.
+constexpr size_t min_batch_rows = 1UL << 18;
+
+/// The reader reads the columns of a part as they are stored. The read on the CPU changes them as it reads them where a
+/// mutation is not applied to the part yet: an `UPDATE`, an `ALTER` of a type, a `DROP COLUMN` of a column added again since,
+/// whose obsolete values are still in the part, a patch part or a lightweight delete. So none of them may be pending.
+void checkNoPendingMutations(const StorageSnapshotPtr & storage_snapshot, const RangesInDataParts & parts)
 {
-    return std::ranges::count_if(parts, [](const auto & part) { return !part.ranges.empty(); });
+    const auto * snapshot_data
+        = storage_snapshot ? typeid_cast<const MergeTreeData::SnapshotData *>(storage_snapshot->data.get()) : nullptr;
+    if (!snapshot_data || !snapshot_data->mutations_snapshot)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU without the mutations snapshot of its table");
+
+    const auto & mutations = *snapshot_data->mutations_snapshot;
+    if (mutations.hasDataMutations() || mutations.hasAlterMutations() || mutations.hasMetadataMutations() || mutations.hasPatchParts()
+        || mutations.hasLightweightDeletedMask())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU of a table with mutations, patch parts or a lightweight delete mask");
+
+    for (const auto & part : parts)
+    {
+        if (part.data_part->hasLightweightDelete() || !mutations.getOnFlyMutationCommandsForPart(part.data_part).empty()
+            || !mutations.getPatchesForPart(part.data_part).empty())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "A read on the GPU of part {}, which has a lightweight delete, a mutation to apply on the fly or a patch",
+                part.data_part->name);
+    }
+}
+
+/// Of the parts, those of which the ranges leave out some rows.
+size_t partsReadInRanges(const RangesInDataParts & parts)
+{
+    return std::ranges::count_if(parts, [](const RangesInDataPart & part) { return part.getRowsCount() != part.data_part->rows_count; });
 }
 
 /// The rows of a batch of at most `batch_bytes`, and fewer if the batches of all `readers` would take more than their share
 /// of the device. A `String` row takes its bytes and its size there, its bytes as many as an average row of the parts.
-size_t batchRowsOf(const std::vector<PartToRead> & parts, const GPUReadSettings & read, size_t batch_bytes, size_t readers)
+size_t batchRowsOf(const RangesInDataParts & parts, const GPUReadSettings & read, size_t batch_bytes, size_t readers)
 {
     size_t free_bytes = 0;
     size_t total_bytes = 0;
@@ -65,7 +97,7 @@ size_t batchRowsOf(const std::vector<PartToRead> & parts, const GPUReadSettings 
 
     size_t rows = 0;
     for (const auto & part : parts)
-        rows += part.part->rows_count;
+        rows += part.data_part->rows_count;
 
     double row_bytes = 0;
     for (size_t i = 0; i < read.columns.size(); ++i)
@@ -77,7 +109,7 @@ size_t batchRowsOf(const std::vector<PartToRead> & parts, const GPUReadSettings 
         }
         size_t bytes = 0;
         for (const auto & part : parts)
-            bytes += part.part->getColumnSize(read.columns[i].name).data_uncompressed;
+            bytes += part.data_part->getColumnSize(read.columns[i].name).data_uncompressed;
         const double average = rows == 0 ? 0 : static_cast<double>(bytes) / static_cast<double>(rows);
         row_bytes += std::max(average, 1.0 + sizeof(UInt64));
     }
@@ -86,17 +118,17 @@ size_t batchRowsOf(const std::vector<PartToRead> & parts, const GPUReadSettings 
     return std::clamp<size_t>(static_cast<size_t>(batch_rows), 1, max_batch_rows);
 }
 
-/// The ranges of the parts, or all their marks, cut into batches of at most `batch_rows` rows and at least a granule, so
-/// that every column of a batch starts and ends at a mark, and the batches into tasks of `batches_per_task`.
-std::vector<PartToRead> tasksOf(const std::vector<PartToRead> & parts, size_t batch_rows)
+/// The ranges of the parts cut into batches of at most `batch_rows` rows and at least a granule, so that every column of a
+/// batch starts and ends at a mark, and the batches into tasks of `task_batches`: each the part with the ranges of its
+/// batches.
+RangesInDataParts tasksOf(const RangesInDataParts & parts, size_t batch_rows, size_t task_batches)
 {
-    std::vector<PartToRead> tasks;
+    RangesInDataParts tasks;
     for (const auto & part : parts)
     {
-        const auto & granularity = *part.part->index_granularity;
-        const MarkRanges whole = part.ranges.empty() ? MarkRanges{MarkRange(0, granularity.getMarksCountWithoutFinal())} : part.ranges;
+        const auto & granularity = *part.data_part->index_granularity;
         MarkRanges batches;
-        for (const MarkRange & range : whole)
+        for (const MarkRange & range : part.ranges)
         {
             for (size_t begin = range.begin; begin < range.end;)
             {
@@ -108,10 +140,12 @@ std::vector<PartToRead> tasksOf(const std::vector<PartToRead> & parts, size_t ba
                 begin = end;
             }
         }
-        for (size_t i = 0; i < batches.size(); i += batches_per_task)
+        for (size_t i = 0; i < batches.size(); i += task_batches)
         {
-            const auto end = batches.begin() + std::min(i + batches_per_task, batches.size());
-            tasks.push_back({.part = part.part, .ranges = MarkRanges(batches.begin() + i, end)});
+            const auto end = batches.begin() + std::min(i + task_batches, batches.size());
+            RangesInDataPart & task = tasks.emplace_back(part);
+            task.ranges = MarkRanges(batches.begin() + i, end);
+            task.exact_ranges.clear();
         }
     }
     return tasks;
@@ -121,7 +155,7 @@ std::vector<PartToRead> tasksOf(const std::vector<PartToRead> & parts, size_t ba
 
 ReadFromGPUCompressedColumns::ReadFromGPUCompressedColumns(
     SharedHeader output_header_,
-    std::vector<PartToRead> parts_,
+    RangesInDataParts parts_,
     StorageSnapshotPtr storage_snapshot_,
     ContextPtr context_,
     std::shared_ptr<const StorageLimitsList> storage_limits_,
@@ -139,6 +173,7 @@ ReadFromGPUCompressedColumns::ReadFromGPUCompressedColumns(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU of no columns");
     if (num_readers == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A read on the GPU of no readers");
+    checkNoPendingMutations(storage_snapshot, parts);
 }
 
 void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
@@ -156,7 +191,13 @@ void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pip
         read->column_types.push_back(GPU::uploadTypeOrThrow(*column.type));
     }
 
-    std::vector<PartToRead> tasks = tasksOf(parts, batchRowsOf(parts, *read, batch_bytes, num_readers));
+    const size_t rows_to_read = parts.getRowsCountAllParts();
+    /// At least two batches a reader, and tasks of fewer batches where there would be fewer tasks than readers.
+    const size_t batch_rows
+        = std::min(batchRowsOf(parts, *read, batch_bytes, num_readers), std::max(min_batch_rows, rows_to_read / (2 * num_readers)));
+    const size_t num_batches = (rows_to_read + batch_rows - 1) / batch_rows;
+    const size_t task_batches = std::clamp<size_t>(num_batches / num_readers, 1, batches_per_task);
+    RangesInDataParts tasks = tasksOf(parts, batch_rows, task_batches);
     const size_t num_sources = std::max<size_t>(1, std::min(num_readers, tasks.size()));
     auto pool = std::make_shared<GPUReadPool>(std::move(tasks));
     Pipes sources;

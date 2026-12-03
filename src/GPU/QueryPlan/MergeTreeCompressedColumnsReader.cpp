@@ -231,7 +231,7 @@ MergeTreeCompressedColumnsReader::MergeTreeCompressedColumnsReader(
     const MergeTreeReaderSettings & settings,
     const MarkRanges & ranges_)
     : part(part_)
-    , ranges(ranges_.empty() ? MarkRanges{MarkRange(0, part_.index_granularity->getMarksCountWithoutFinal())} : ranges_)
+    , ranges(ranges_)
     , prefetches(part_.isStoredOnRemoteDisk() && settings.read_settings.remote_fs_settings.prefetch)
 {
     for (size_t i = 0; i < columns.size(); ++i)
@@ -308,7 +308,7 @@ std::unique_ptr<MergeTreeReaderStream> MergeTreeCompressedColumnsReader::openStr
         *stream_name,
         ".bin",
         marks_count,
-        ranges.empty() ? MarkRanges{MarkRange(0, marks_count)} : ranges,
+        ranges,
         settings,
         /*uncompressed_cache=*/ nullptr,
         part.getFileSizeOrZero(*stream_name + ".bin"),

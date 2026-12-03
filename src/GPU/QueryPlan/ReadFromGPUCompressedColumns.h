@@ -5,8 +5,8 @@
 #if USE_GPU
 
 #include <Processors/QueryPlan/ISourceStep.h>
-#include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/StorageSnapshot.h>
 
 namespace DB
@@ -22,16 +22,10 @@ namespace DB
 class ReadFromGPUCompressedColumns : public ISourceStep
 {
 public:
-    /// A part to read: the ranges of its marks, or every row where there are none.
-    struct PartToRead
-    {
-        DataPartPtr part;
-        MarkRanges ranges;
-    };
-
+    /// Reads the ranges of marks of `parts_`, as `ReadFromMergeTree` reads them.
     ReadFromGPUCompressedColumns(
         SharedHeader output_header_,
-        std::vector<PartToRead> parts_,
+        RangesInDataParts parts_,
         StorageSnapshotPtr storage_snapshot_,
         ContextPtr context_,
         std::shared_ptr<const StorageLimitsList> storage_limits_,
@@ -46,7 +40,7 @@ public:
     void describeActions(JSONBuilder::JSONMap & map) const override;
 
 private:
-    std::vector<PartToRead> parts;
+    RangesInDataParts parts;
     StorageSnapshotPtr storage_snapshot;
     ContextPtr context;
     /// The limits of the rows and bytes read, of the read on the CPU this one replaces.
