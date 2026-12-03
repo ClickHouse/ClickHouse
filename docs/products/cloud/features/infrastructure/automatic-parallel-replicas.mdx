@@ -96,7 +96,9 @@ TO analyst;
 `enable_parallel_replicas = 2` forces parallel replicas for a query and turns the automatic decision off.
 Use it for a query that you know benefits from parallel replicas.
 
-To turn the automatic decision off for one query, add `SETTINGS automatic_parallel_replicas_mode = 0` to it.
+To run one query on a single replica whatever the decision, add `SETTINGS enable_parallel_replicas = 0` to it.
+`SETTINGS automatic_parallel_replicas_mode = 0` is not the same: it turns the automatic decision off, and with
+`enable_parallel_replicas = 1` the query then uses parallel replicas whenever it supports them.
 
 ## Examples {#examples}
 
@@ -300,7 +302,7 @@ Run the query a few times, then look at its events with the [query above](#obser
 ### A query got slower after switching to parallel replicas {#a-query-got-slower-after-switching-to-parallel-replicas}
 
 Confirm with `AutoParallelReplicasApplied` that the query switched, then compare with the query on one
-replica by adding `SETTINGS automatic_parallel_replicas_mode = 0`. If one replica is faster, keep that
+replica by adding `SETTINGS enable_parallel_replicas = 0`. If one replica is faster, keep that
 setting for the query and report the case on [GitHub](https://github.com/ClickHouse/ClickHouse/issues)
 with the `comp-parallel-replicas` label.
 
