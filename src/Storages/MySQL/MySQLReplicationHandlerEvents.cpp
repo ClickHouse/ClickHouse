@@ -309,6 +309,18 @@ void MySQLReplicationHandler::processEvent(const Event & event)
     if (event.header.timestamp)
         last_event_time = event.header.timestamp;
 
+    if (const auto * partial = std::get_if<PartialRowsEvent>(&event.body))
+    {
+        processPartialRows(*partial);
+        return;
+    }
+
+    /// The parts of a rows event follow each other.
+    if (partial_rows_received && !std::holds_alternative<HeartbeatEvent>(event.body))
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The binary log has an event of the type {} after the part {} of {} of a rows event: the parts must follow each other",
+            static_cast<UInt32>(event.header.type), partial_rows_received, partial_rows_total);
+
     if (const auto * rotate = std::get_if<RotateEvent>(&event.body))
     {
         processRotate(*rotate);
@@ -354,6 +366,51 @@ void MySQLReplicationHandler::processEvent(const Event & event)
             "The MySQL server tells that some events are lost from its binary log ({}). The data in ClickHouse cannot be trusted "
             "to correspond to the data in MySQL anymore: the database has to be created again", incident->message);
     }
+}
+
+void MySQLReplicationHandler::processPartialRows(const PartialRowsEvent & event)
+{
+    auto throw_bad_parts = [&](const char * what)
+    {
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The binary log has a part of a rows event which does not follow the previous ones ({}): the part {} of {}, "
+            "after the part {} of {}",
+            what, event.sequence_number, event.total_fragments, partial_rows_received, partial_rows_total);
+    };
+
+    if (event.sequence_number == 1)
+    {
+        if (partial_rows_received)
+            throw_bad_parts("the previous event is not finished");
+        if (!event.original_event_size || event.total_fragments == 0)
+            throw_bad_parts("the first part does not have the size of the event");
+
+        partial_rows_data.clear();
+        partial_rows_total = event.total_fragments;
+        partial_rows_size = *event.original_event_size;
+    }
+    else if (event.sequence_number != partial_rows_received + 1 || event.total_fragments != partial_rows_total)
+    {
+        throw_bad_parts("the numbers of the parts");
+    }
+
+    if (event.data.size() > partial_rows_size - partial_rows_data.size())
+        throw_bad_parts("the parts are larger than the event");
+
+    partial_rows_data.append(event.data);
+    partial_rows_received = event.sequence_number;
+
+    if (partial_rows_received < partial_rows_total)
+        return;
+
+    partial_rows_received = 0;
+    if (partial_rows_data.size() != partial_rows_size)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The parts of a rows event have {} bytes together, and the event has {} bytes", partial_rows_data.size(), partial_rows_size);
+
+    const Event rows_event = parser.parseReassembledRows(partial_rows_data);
+    processRows(std::get<RowsEvent>(rows_event.body));
+    partial_rows_data.clear();
 }
 
 void MySQLReplicationHandler::processRotate(const RotateEvent & event)
@@ -871,17 +928,41 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
         }
         case Statement::Kind::RenameTable:
         {
+            /// The names of this database which the statement takes away and gives.
+            Names names;
+            for (const auto & [from, to] : statement.renames)
+            {
+                for (const auto & name : {from, to})
+                {
+                    const auto [is_ours, table] = resolve(name);
+                    if (is_ours && (state.tables.contains(table) || isTableWanted(table))
+                        && std::ranges::find(names, table) == names.end())
+                        names.push_back(table);
+                }
+            }
+            if (names.empty())
+                break;
+
+            /// The pairs are applied one after another, and each one renames a table of ClickHouse at once, while
+            /// the position is saved after the whole statement. A statement which is applied again after a failure
+            /// would find the tables under the names of the middle of it, and the names can be the same ones
+            /// (`a TO tmp, b TO a, tmp TO b`). So the names are saved before the first pair and are removed
+            /// from the state together with the position: see `recoverUnfinishedRename`.
+            flush();
+            state.tables_of_unfinished_rename = names;
+            saveState();
+
             for (const auto & [from, to] : statement.renames)
             {
                 const auto [from_is_ours, from_table] = resolve(from);
                 const auto [to_is_ours, to_table] = resolve(to);
                 const bool from_is_tracked = from_is_ours && state.tables.contains(from_table);
                 if (from_is_tracked || (to_is_ours && isTableWanted(to_table)))
-                {
-                    flush();
                     applyRenameTable(from_table, from_is_tracked, to_table, to_is_ours);
-                }
             }
+
+            state.tables_of_unfinished_rename.clear();
+            state_is_changed = true;
             break;
         }
         case Statement::Kind::TruncateTable:
@@ -1194,6 +1275,14 @@ void MySQLReplicationHandler::applyAlterTable(
         return;
     }
 
+    if (statement.ignores_errors)
+    {
+        /// The rows which repeat a value of a new unique key are deleted by the server, without events about them.
+        scheduleSnapshot(table, "the table is changed by `ALTER IGNORE TABLE`, which can delete and change its rows "
+            "without writing it to the binary log");
+        return;
+    }
+
     if (!statement.parse_error.empty())
     {
         markTableBroken(table, fmt::format(
@@ -1390,6 +1479,23 @@ void MySQLReplicationHandler::applyRenameTable(const String & from, bool from_is
 {
     /// A table with a name which the engine uses for its own tables is not kept.
     const bool to_is_wanted = to_is_ours && isTableWanted(to) && !to.starts_with(temporary_table_prefix);
+
+    /// The table with the new name was read from MySQL after this statement: it is what MySQL has under this name,
+    /// and the table with the old name, if it is not such a one too, is not there under that name after the statement.
+    if (to_is_wanted)
+    {
+        auto to_it = state.tables.find(to);
+        if (to_it != state.tables.end() && isCoveredBySnapshot(to_it->second))
+        {
+            auto from_it = from_is_tracked ? state.tables.find(from) : state.tables.end();
+            if (from_it != state.tables.end() && !isCoveredBySnapshot(from_it->second))
+            {
+                dropNestedTable(from);
+                forgetTable(from);
+            }
+            return;
+        }
+    }
 
     if (from_is_tracked && state.tables.contains(from))
     {

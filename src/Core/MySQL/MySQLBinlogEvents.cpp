@@ -303,6 +303,10 @@ const char * EventParser::getEventTypeName(UInt8 type)
         case 166: return "WRITE_ROWS_COMPRESSED_EVENT_V1";
         case 167: return "UPDATE_ROWS_COMPRESSED_EVENT_V1";
         case 168: return "DELETE_ROWS_COMPRESSED_EVENT_V1";
+        case 169: return "WRITE_ROWS_COMPRESSED_EVENT";
+        case 170: return "UPDATE_ROWS_COMPRESSED_EVENT";
+        case 171: return "DELETE_ROWS_COMPRESSED_EVENT";
+        case 172: return "PARTIAL_ROW_DATA_EVENT";
         default: return "event of an unknown type";
     }
 }
@@ -377,6 +381,13 @@ Event EventParser::parseImpl(std::string_view data, bool has_checksum)
     if (post_header_lengths.empty() && type != EventType::Rotate && type != EventType::Heartbeat && type != EventType::HeartbeatV2)
         throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
             "Received a {} before the format description event", getEventTypeName(event.header.type));
+
+    /// An event of a type which is not interpreted here.
+    if (!isInterpretedType(type))
+    {
+        checkEventCanBeIgnored(event.header);
+        return event;
+    }
 
     switch (type)
     {
@@ -453,11 +464,126 @@ Event EventParser::parseImpl(std::string_view data, bool has_checksum)
         case EventType::Stop:
             event.body = StopEvent{};
             break;
+        case EventType::MariaDBPartialRowData:
+        {
+            /// The number of the parts, the number of this one, the flags; the first part has the size of the whole event.
+            PayloadReader in(body);
+            PartialRowsEvent partial;
+            partial.total_fragments = in.readUInt32();
+            partial.sequence_number = in.readUInt32();
+            const UInt8 flags = in.readUInt8();
+            constexpr UInt8 flag_original_event_size = 1;
+            if (flags & flag_original_event_size)
+                partial.original_event_size = in.readUInt64();
+            partial.data = in.readRest();
+            event.body = partial;
+            break;
+        }
         case EventType::Unknown:
         case EventType::FormatDescription:
             break;
     }
 
+    return event;
+}
+
+bool EventParser::isInterpretedType(EventType type)
+{
+    switch (type)
+    {
+        case EventType::Query:
+        case EventType::Stop:
+        case EventType::Rotate:
+        case EventType::FormatDescription:
+        case EventType::Xid:
+        case EventType::ExecuteLoadQuery:
+        case EventType::TableMap:
+        case EventType::WriteRowsV1:
+        case EventType::UpdateRowsV1:
+        case EventType::DeleteRowsV1:
+        case EventType::Incident:
+        case EventType::Heartbeat:
+        case EventType::WriteRows:
+        case EventType::UpdateRows:
+        case EventType::DeleteRows:
+        case EventType::GTID:
+        case EventType::AnonymousGTID:
+        case EventType::PreviousGTIDs:
+        case EventType::XAPrepare:
+        case EventType::PartialUpdateRows:
+        case EventType::TransactionPayload:
+        case EventType::HeartbeatV2:
+        case EventType::GTIDTagged:
+        case EventType::MariaDBGTID:
+        case EventType::MariaDBQueryCompressed:
+        case EventType::MariaDBWriteRowsCompressedV1:
+        case EventType::MariaDBUpdateRowsCompressedV1:
+        case EventType::MariaDBDeleteRowsCompressedV1:
+        case EventType::MariaDBPartialRowData:
+            return true;
+        case EventType::Unknown:
+            return false;
+    }
+    /// The number of the type is not one of the above.
+    return false;
+}
+
+void EventParser::checkEventCanBeIgnored(const EventHeader & header)
+{
+    /// The events which have nothing about the rows and the structure of the tables: the values for the statements which
+    /// are written as statements and the content of the files of `LOAD DATA` (such statements are not executed here),
+    /// the text of the statements of the rows events, the events of the group replication, the lists of the positions
+    /// of MariaDB. The types between them were used by the versions which are not supported.
+    static constexpr UInt8 ignored_types[] =
+    {
+        1, /// START_EVENT_V3
+        5, /// INTVAR_EVENT
+        6, 7, 8, 9, 10, 11, 12, /// The events of `LOAD DATA` of the old versions; APPEND_BLOCK_EVENT is still used.
+        13, /// RAND_EVENT
+        14, /// USER_VAR_EVENT
+        17, /// BEGIN_LOAD_QUERY_EVENT
+        28, /// IGNORABLE_LOG_EVENT
+        29, /// ROWS_QUERY_LOG_EVENT
+        36, /// TRANSACTION_CONTEXT_EVENT
+        37, /// VIEW_CHANGE_EVENT
+        160, /// ANNOTATE_ROWS_EVENT
+        161, /// BINLOG_CHECKPOINT_EVENT
+        163, /// GTID_LIST_EVENT
+    };
+
+    if (std::ranges::find(ignored_types, header.type) != std::end(ignored_types))
+        return;
+
+    /// A server marks the events which a reader may skip when it does not know them.
+    constexpr UInt16 flag_ignorable = 0x80;
+    if (header.flags & flag_ignorable)
+        return;
+
+    throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+        "The binary log has an event of the type {} ({}), which is not known and which the server does not mark as one "
+        "that can be skipped: what it changes is not known, so the replication cannot go on",
+        static_cast<UInt32>(header.type), getEventTypeName(header.type));
+}
+
+Event EventParser::parseReassembledRows(std::string_view data)
+{
+    Event event;
+    event.header = parseHeader(data);
+
+    const auto type = static_cast<EventType>(event.header.type);
+    if (type != EventType::WriteRowsV1 && type != EventType::UpdateRowsV1 && type != EventType::DeleteRowsV1
+        && type != EventType::WriteRows && type != EventType::UpdateRows && type != EventType::DeleteRows)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The parts of a rows event make an event of the type {} ({}), which is not a rows event",
+            static_cast<UInt32>(event.header.type), getEventTypeName(event.header.type));
+
+    /// The header has the size of the event as it was before it was divided: with a checksum, if the server writes them.
+    if (event.header.event_size != data.size() && event.header.event_size != data.size() + checksum_size)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The size of a rows event which is put together from its parts ({}) differs from the size in its header ({})",
+            data.size(), event.header.event_size);
+
+    event.body = parseRows(data.substr(EventHeader::size), event.header.type);
     return event;
 }
 

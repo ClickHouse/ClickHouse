@@ -7,6 +7,7 @@
 #include <Core/MySQL/MySQLBinlogEvents.h>
 #include <Core/MySQL/MySQLCharset.h>
 #include <Core/MySQL/MySQLReplicationReader.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteBufferFromString.h>
@@ -52,7 +53,8 @@ String makeEventWithBody(EventType type, const String & body)
 }
 
 /// Parses an event as a parser does it after the format description event of a server which does not write checksums.
-Event parseEvent(EventType type, const String & body)
+/// The body of a format description event of a server which does not write checksums.
+String makeFormatDescription()
 {
     String description;
     description += String("\x04\x00", 2);
@@ -62,10 +64,18 @@ Event parseEvent(EventType type, const String & body)
     description += String(4, '\0');
     description += static_cast<char>(EventHeader::size);
     description += String(200, '\0');
+    return description;
+}
 
+/// An event refers to the data which it is parsed from (the strings of it are views): the data of the events
+/// which the tests parse is kept here, in a container which does not move its elements.
+DequeWithMemoryTracking<String> data_of_parsed_events;
+
+Event parseEvent(EventType type, const String & body)
+{
     EventParser parser;
-    parser.parse(makeEventWithBody(EventType::FormatDescription, description));
-    return parser.parse(makeEventWithBody(type, body));
+    parser.parse(makeEventWithBody(EventType::FormatDescription, makeFormatDescription()));
+    return parser.parse(data_of_parsed_events.emplace_back(makeEventWithBody(type, body)));
 }
 
 String fromHex(std::string_view hex)
@@ -277,6 +287,57 @@ TEST(MySQLEventParser, TransactionPayloadIsTheRestOfTheEvent)
     /// An event with bytes after the payload, and an event which ends before the end of the payload.
     EXPECT_THROW(parseEvent(EventType::TransactionPayload, header + "123456"), Exception);
     EXPECT_THROW(parseEvent(EventType::TransactionPayload, header + "1234"), Exception);
+}
+
+TEST(MySQLEventParser, EventsOfUnknownTypes)
+{
+    /// The events which are known not to change the tables.
+    for (const UInt8 type : {UInt8(5), UInt8(14), UInt8(29), UInt8(160), UInt8(161), UInt8(163)})
+        EXPECT_NO_THROW(parseEvent(static_cast<EventType>(type), "any")) << static_cast<int>(type);
+
+    /// An event of a type which is not known: it is skipped only if the server marks it as one which can be skipped.
+    EXPECT_THROW(parseEvent(static_cast<EventType>(200), "any"), Exception);
+    EXPECT_THROW(parseEvent(static_cast<EventType>(43), "any"), Exception);
+    EXPECT_THROW(parseEvent(static_cast<EventType>(171), "any"), Exception);
+    {
+        String event = makeEventWithBody(static_cast<EventType>(200), "any");
+        event[17] = static_cast<char>(0x80);
+        EventParser parser;
+        parser.parse(makeEventWithBody(EventType::FormatDescription, makeFormatDescription()));
+        EXPECT_NO_THROW(parser.parse(event));
+    }
+}
+
+TEST(MySQLEventParser, PartsOfRowsEventOfMariaDB)
+{
+    /// The number of the parts, the number of the part, the flags; the first part has the size of the whole event.
+    {
+        const Event event = parseEvent(EventType::MariaDBPartialRowData,
+            String("\x05\x00\x00\x00\x01\x00\x00\x00\x01\x24\x10\x00\x00\x00\x00\x00\x00", 17) + "data");
+        const auto & partial = std::get<PartialRowsEvent>(event.body);
+        EXPECT_EQ(partial.total_fragments, 5);
+        EXPECT_EQ(partial.sequence_number, 1);
+        EXPECT_EQ(partial.original_event_size, 4132);
+        EXPECT_EQ(partial.data, "data");
+    }
+    {
+        const Event event = parseEvent(EventType::MariaDBPartialRowData, String("\x05\x00\x00\x00\x02\x00\x00\x00\x00", 9) + "more");
+        const auto & partial = std::get<PartialRowsEvent>(event.body);
+        EXPECT_EQ(partial.sequence_number, 2);
+        EXPECT_FALSE(partial.original_event_size.has_value());
+        EXPECT_EQ(partial.data, "more");
+    }
+    EXPECT_THROW(parseEvent(EventType::MariaDBPartialRowData, String("\x05\x00\x00\x00\x02", 5)), Exception);
+
+    /// What the parts make must be a rows event of the size which its header tells (with or without a checksum).
+    EventParser parser;
+    parser.parse(makeEventWithBody(EventType::FormatDescription, makeFormatDescription()));
+    EXPECT_THROW(parser.parseReassembledRows(makeEventWithBody(EventType::Query, "any")), Exception);
+    {
+        String event = makeEventWithBody(EventType::WriteRowsV1, String(20, '\0'));
+        unalignedStoreLittleEndian<UInt32>(event.data() + 9, static_cast<UInt32>(event.size() + 9));
+        EXPECT_THROW(parser.parseReassembledRows(event), Exception);
+    }
 }
 
 TEST(MySQLEventParser, MariaDBGTIDWithXA)

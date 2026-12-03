@@ -48,6 +48,8 @@ enum class EventType : UInt8
     MariaDBWriteRowsCompressedV1 = 166,
     MariaDBUpdateRowsCompressedV1 = 167,
     MariaDBDeleteRowsCompressedV1 = 168,
+    /// A part of a rows event which is larger than `binlog_row_event_fragment_threshold` (MariaDB 12.3 and newer).
+    MariaDBPartialRowData = 172,
 };
 
 /// The types of the columns as they are written in the table map event (`enum_field_types` of MySQL).
@@ -155,6 +157,18 @@ struct QueryEvent
 
     /// Set if `query` does not refer to the buffer of the event (the compressed events of MariaDB).
     std::shared_ptr<const StringWithMemoryTracking> query_holder;
+};
+
+/// A part of a rows event of MariaDB: the parts follow each other, and together they are the rows event
+/// with its header and without a checksum.
+struct PartialRowsEvent
+{
+    UInt32 total_fragments = 0;
+    /// From one.
+    UInt32 sequence_number = 0;
+    /// The size of the whole rows event: the first part has it.
+    std::optional<UInt64> original_event_size;
+    std::string_view data;
 };
 
 struct XidEvent
@@ -294,6 +308,7 @@ struct Event
 
     std::variant<
         IgnoredEvent,
+        PartialRowsEvent,
         FormatDescriptionEvent,
         RotateEvent,
         QueryEvent,
@@ -331,6 +346,10 @@ public:
     /// Parses an event from the payload of a transaction payload event: such events have no checksums.
     Event parseEmbedded(std::string_view data);
 
+    /// Parses a rows event which is put together from its parts (`PartialRowsEvent`). It has no checksum,
+    /// while the size in its header is the one which it had with a checksum.
+    Event parseReassembledRows(std::string_view data);
+
     static EventHeader parseHeader(std::string_view data);
 
     /// Parses the description of the columns of a table map event.
@@ -341,6 +360,11 @@ public:
 
 private:
     Event parseImpl(std::string_view data, bool has_checksum);
+
+    /// Whether the events of the type are interpreted by `parseImpl`.
+    static bool isInterpretedType(EventType type);
+    /// Throws if an event of a type which is not interpreted here can change the tables.
+    static void checkEventCanBeIgnored(const EventHeader & header);
 
     [[nodiscard]] size_t getPostHeaderLength(UInt8 type) const;
 

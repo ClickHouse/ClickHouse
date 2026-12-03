@@ -757,7 +757,7 @@ The table is read from MySQL again, automatically, if a statement changes it in 
 - a column is added with a default value which is an expression, or a generated column is added or redefined;
 - a column is added with a default value which MySQL converts to the type of the column (a `CHAR` with spaces at the end, a `SET` whose values are not in the order of the type, a number with more digits than the type has, a date which is not written in full), with `AUTO_INCREMENT`, or as a `TIMESTAMP` without `NULL` and without `DEFAULT` (what it is depends on `explicit_defaults_for_timestamp` of the session, which only the newer versions of MySQL write to the binary log);
 - a column is dropped and added again, or columns are renamed to the names of each other, by one statement;
-- the rows are changed without events in the binary log: `ALTER TABLE ... DROP PARTITION`, `TRUNCATE PARTITION`, `EXCHANGE PARTITION` (both tables of it), `IMPORT TABLESPACE`;
+- the rows are changed without events in the binary log: `ALTER TABLE ... DROP PARTITION`, `TRUNCATE PARTITION`, `EXCHANGE PARTITION` (both tables of it), `IMPORT TABLESPACE`, and `ALTER IGNORE TABLE` of MariaDB, which deletes the rows that do not fit a new unique key;
 - a table which is not replicated is renamed to a table which is.
 
 If a statement which changes a table cannot be interpreted, or the changes of a table in the binary log do not correspond to its structure, the replication of this table stops, while the other tables go on. The table keeps the data which it has. The reason is in the `system.materialized_mysql_tables` table and in the log of the server. To read the table from MySQL again and to continue its replication, run:
@@ -860,6 +860,8 @@ If the connection to MySQL is lost, or MySQL is restarted, or anything else goes
 The position is saved after the changes are written to the tables. After a failure of ClickHouse some changes are read and applied again, which does not change the result.
 
 If MySQL has removed the binary log files which are needed to continue, the replication cannot go on: the database has to be dropped and created again.
+
+If the binary log has an event of a type which this version of ClickHouse does not know, and the server does not mark the event as one which a reader may skip, the replication stops with an error instead of skipping what could be a change of the tables: the events of the newer versions of the servers need a newer version of ClickHouse. The rows events which MariaDB divides into parts (`binlog_row_event_fragment_threshold`) are supported.
 
 TLS is used if the MySQL server offers it. The certificates and the key can be specified with the `ssl_ca_pem`, `ssl_cert_pem`, `ssl_key_pem` and `ssl_key_passphrase` arguments after the password, or in a named collection.
 

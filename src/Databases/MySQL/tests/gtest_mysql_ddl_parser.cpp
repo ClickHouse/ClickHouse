@@ -149,6 +149,28 @@ TEST(MySQLDDLParser, StatementsWhichChangeRows)
     }
 }
 
+TEST(MySQLDDLParser, EscapesOfPatternsAndAlterIgnore)
+{
+    /// `\%` and `\_` are for the patterns of `LIKE`: in a string both characters stay (the other characters lose the backslash).
+    {
+        const auto statement = parseStatement(R"(ALTER TABLE t ADD v VARCHAR(10) DEFAULT 'a\%', ADD w VARCHAR(10) DEFAULT 'b\_c\x\\%')");
+        ASSERT_EQ(statement.actions.size(), 2);
+        EXPECT_EQ(statement.actions[0].column_default.value, R"(a\%)");
+        EXPECT_EQ(statement.actions[1].column_default.value, R"(b\_cx\%)");
+    }
+    {
+        const auto statement = parseStatement(R"(CREATE TABLE t (id INT PRIMARY KEY, e ENUM('a\%', 'b\_c', 'd\n')))");
+        ASSERT_EQ(statement.columns.size(), 2);
+        EXPECT_EQ(statement.columns[1].type.values, (Strings{R"(a\%)", R"(b\_c)", "d\n"}));
+    }
+
+    /// `ALTER IGNORE TABLE` of MariaDB deletes the rows which do not fit the change.
+    EXPECT_TRUE(parseStatement("ALTER IGNORE TABLE t ADD UNIQUE KEY u (v)").ignores_errors);
+    EXPECT_TRUE(parseStatement("ALTER ONLINE IGNORE TABLE db.t MODIFY v INT").ignores_errors);
+    EXPECT_FALSE(parseStatement("ALTER TABLE t ADD UNIQUE KEY u (v)").ignores_errors);
+    EXPECT_EQ(parseStatement("ALTER IGNORE TABLE t ADD UNIQUE KEY u (v)").kind, Kind::AlterTable);
+}
+
 TEST(MySQLDDLParser, ForeignKeys)
 {
     EXPECT_FALSE(parseStatement("CREATE TABLE t (id INT PRIMARY KEY, parent_id INT, KEY (parent_id))").has_foreign_key);

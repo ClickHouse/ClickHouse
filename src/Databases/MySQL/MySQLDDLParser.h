@@ -189,6 +189,11 @@ struct Statement
     VectorWithMemoryTracking<TableName> tables;
     bool if_exists = false;
 
+    /// `AlterTable`: `ALTER IGNORE TABLE` (MariaDB, MySQL before 5.7). The server does not refuse the change because
+    /// of the rows which do not fit it: the rows which repeat a value of a new unique key are deleted, and no events
+    /// tell about it.
+    bool ignores_errors = false;
+
     /// `CreateTable`, `AlterTable`: the statement defines a foreign key. The actions of a foreign key
     /// (`ON DELETE CASCADE` and so on) change the rows of the table when the rows of another table are changed.
     bool has_foreign_key = false;

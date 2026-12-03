@@ -81,6 +81,12 @@ String readQuoted(const char *& pos, const char * end, char quote, bool backslas
                 case 'r': res += '\r'; break;
                 case 't': res += '\t'; break;
                 case 'Z': res += '\x1a'; break;
+                /// These two are for the patterns of `LIKE`: in a string they are the backslash and the character.
+                case '%':
+                case '_':
+                    res += '\\';
+                    res += escaped;
+                    break;
                 default: res += escaped; break;
             }
             pos += 2;
@@ -1979,10 +1985,11 @@ Statement parseStatement(std::string_view query, UInt64 sql_mode, const Statemen
     {
         if (!tokens.accept("ONLINE"))
             tokens.accept("OFFLINE");
-        tokens.accept("IGNORE");
+        const bool ignore = tokens.accept("IGNORE");
 
         if (tokens.accept("TABLE"))
         {
+            res.ignores_errors = ignore;
             try
             {
                 parseAlterTable(tokens, res);

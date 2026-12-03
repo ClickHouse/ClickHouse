@@ -306,6 +306,8 @@ void MySQLReplicationHandler::runAttempt()
     in_transaction = false;
     restart_stream = false;
     parser = EventParser();
+    partial_rows_data.clear();
+    partial_rows_received = 0;
 
     setStatus("Connecting");
 
@@ -342,6 +344,7 @@ void MySQLReplicationHandler::runAttempt()
     last_save_time = last_flush_time;
 
     dropTemporaryTables();
+    recoverUnfinishedRename();
 
     /// The lists of the tables could be changed while the replication did not work: they are taken from the settings
     /// of the database at every start.
@@ -837,6 +840,29 @@ void MySQLReplicationHandler::resetBuffer(const String & table)
     it->second.transaction_rows = 0;
     it->second.transaction_is_partially_written = false;
     updateBufferedSizes();
+}
+
+void MySQLReplicationHandler::recoverUnfinishedRename()
+{
+    if (state.tables_of_unfinished_rename.empty())
+        return;
+
+    /// The server has stopped while a `RENAME TABLE` statement was being applied: some tables of ClickHouse are renamed
+    /// and some are not, and the saved state is of the time before the statement. Which table of ClickHouse is which
+    /// is not known anymore, so the tables with the names of the statement are dropped. The ones which MySQL has
+    /// under these names now are found as new tables and are read; the statement, which is read from the binary log
+    /// again, does not touch what is read after it.
+    LOG_WARNING(log, "A statement which renames the tables {} was not applied to its end: these tables are read from MySQL again",
+        fmt::join(state.tables_of_unfinished_rename, ", "));
+
+    for (const auto & table : state.tables_of_unfinished_rename)
+    {
+        dropNestedTable(table);
+        forgetTable(table);
+    }
+
+    state.tables_of_unfinished_rename.clear();
+    saveState();
 }
 
 void MySQLReplicationHandler::updateBufferedSizes()

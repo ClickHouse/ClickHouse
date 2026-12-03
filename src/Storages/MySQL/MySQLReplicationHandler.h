@@ -268,6 +268,10 @@ private:
     String getUnsupportedReason(const String & table, const MySQLReplication::TableSchema & schema) const;
     TableBuffer & getBuffer(const String & table);
     void resetBuffer(const String & table);
+    /// Drops the tables of a `RENAME TABLE` statement which was being applied when the server stopped.
+    void recoverUnfinishedRename();
+    /// A part of a rows event of MariaDB: the rows event is processed when its last part comes.
+    void processPartialRows(const MySQLReplication::PartialRowsEvent & event);
     /// Counts the rows and the bytes of all the buffers again: after some rows are removed from the buffers
     /// (a rollback, a table which is stopped), so that the limits of the buffers are compared with what is there.
     void updateBufferedSizes();
@@ -364,6 +368,12 @@ private:
     UnorderedMapWithMemoryTracking<String, UInt64> rows_read;
     size_t buffered_rows = 0;
     size_t buffered_bytes = 0;
+
+    /// The parts of a rows event which have come (MariaDB divides a large rows event into parts).
+    StringWithMemoryTracking partial_rows_data;
+    UInt32 partial_rows_total = 0;
+    UInt32 partial_rows_received = 0;
+    UInt64 partial_rows_size = 0;
     std::chrono::steady_clock::time_point last_flush_time;
     std::chrono::steady_clock::time_point last_save_time;
 

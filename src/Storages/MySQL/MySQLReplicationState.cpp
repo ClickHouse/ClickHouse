@@ -125,6 +125,14 @@ String ReplicationState::toJSON() const
     object.set("next_version", next_version);
     object.set("database_charset", database_charset);
 
+    if (!tables_of_unfinished_rename.empty())
+    {
+        Poco::JSON::Array names;
+        for (const auto & name : tables_of_unfinished_rename)
+            names.add(name);
+        object.set("tables_of_unfinished_rename", names);
+    }
+
     Poco::JSON::Object tables_object;
     for (const auto & [name, table] : tables)
     {
@@ -171,6 +179,10 @@ ReplicationState ReplicationState::fromJSON(const String & json)
         res.position = positionFromJSON(object->getObject("position"));
         res.next_version = object->getValue<UInt64>("next_version");
         res.database_charset = object->optValue<String>("database_charset", "");
+
+        if (auto names = object->getArray("tables_of_unfinished_rename"))
+            for (size_t i = 0; i < names->size(); ++i)
+                res.tables_of_unfinished_rename.push_back(names->getElement<String>(static_cast<unsigned>(i)));
 
         auto tables_object = object->getObject("tables");
         for (const auto & name : tables_object->getNames())

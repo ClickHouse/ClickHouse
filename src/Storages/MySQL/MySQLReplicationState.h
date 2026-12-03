@@ -5,6 +5,7 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <base/types.h>
 #include <Core/MySQL/MySQLGTIDSet.h>
+#include <Core/Names.h>
 #include <Databases/MySQL/MySQLTableSchema.h>
 
 namespace DB::MySQLReplication
@@ -88,6 +89,12 @@ struct ReplicationState
     String database_charset;
 
     MapWithMemoryTracking<String, TableState> tables;
+
+    /// The tables of a `RENAME TABLE` statement which is being applied: the names which it takes away and gives.
+    /// The statement renames the tables of ClickHouse one after another, while the position is still before it.
+    /// If the state is loaded with these names, the server has stopped in the middle: the tables with these names
+    /// are neither what they were before the statement nor what they are after it, and they are read from MySQL again.
+    Names tables_of_unfinished_rename;
 
     [[nodiscard]] String toJSON() const;
     static ReplicationState fromJSON(const String & json);
