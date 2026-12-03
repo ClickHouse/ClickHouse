@@ -166,9 +166,14 @@ bool IcebergRESTCatalogWarehouse::namespaceExists(const IcebergNamespaceName & n
     return store->namespaceExists(ns);
 }
 
-std::optional<std::map<String, String>> IcebergRESTCatalogWarehouse::getNamespaceProperties(const IcebergNamespaceName & ns) const
+IcebergRESTCatalogWarehouse::DropNamespaceResult IcebergRESTCatalogWarehouse::dropNamespace(const IcebergNamespaceName & ns) const
 {
-    return store->getNamespaceProperties(ns);
+    return store->dropNamespace(ns);
+}
+
+std::optional<IcebergNamespaceState> IcebergRESTCatalogWarehouse::getNamespace(const IcebergNamespaceName & ns) const
+{
+    return store->getNamespace(ns);
 }
 
 std::optional<UpdateNamespacePropertiesResult> IcebergRESTCatalogWarehouse::updateNamespaceProperties(
@@ -183,10 +188,14 @@ std::vector<IcebergNamespaceName> IcebergRESTCatalogWarehouse::listNamespaces(co
 }
 
 IcebergRESTCatalogWarehouse::CreateTableOutcome IcebergRESTCatalogWarehouse::createTable(
-    const IcebergNamespaceName & ns, const String & table, const IcebergTablePointer & pointer, const String & table_root) const
+    const IcebergNamespaceName & ns,
+    const String & namespace_uuid,
+    const String & table,
+    const IcebergTablePointer & pointer,
+    const String & table_root) const
 {
     validateLocation(table_root);
-    return store->createTable(ns, table, pointer, table_root);
+    return store->createTable(ns, namespace_uuid, table, pointer, table_root);
 }
 
 std::optional<IcebergRESTCatalogWarehouse::CreateTableOutcome> IcebergRESTCatalogWarehouse::checkForLocationConflict(
