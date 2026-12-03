@@ -236,7 +236,7 @@ namespace QueryPlanFormat
             {
                 WriteBufferFromOwnString buf;
                 writeChar('\'', buf);
-                node->result_type->getDefaultSerialization()->serializeText(*data_col, 0, buf, {});
+                node->result_type->getDefaultSerialization()->serializeText(*data_col, 0, buf, getDefaultFormatSettings());
                 writeChar('\'', buf);
                 return buf.str();
             }
