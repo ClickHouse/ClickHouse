@@ -8,6 +8,7 @@
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/HashTable/HashTable.h>
 #include <Common/HashTable/TwoLevelHashTableBucketAllocator.h>
+#include <Common/MemoryTrackerUtils.h>
 #include <base/arithmeticOverflow.h>
 
 
@@ -169,7 +170,9 @@ protected:
     /// and the table continues as a table with independent buckets: they leave the shared area one by one as they grow,
     /// and each gives its part of the area back (see `TwoLevelHashTableBucketAllocator`). Otherwise a query that worked under
     /// a memory limit (for example, with external aggregation that spills at a smaller threshold) could fail
-    /// with `MEMORY_LIMIT_EXCEEDED`. The grouped growth is also disabled without transparent huge pages.
+    /// with `MEMORY_LIMIT_EXCEEDED`. It is the same for the room below the threshold of external aggregation, which
+    /// `Aggregator` sets with `TwoLevelHashTableGroupedGrowthMemoryThreshold`: otherwise a table that stays in memory
+    /// with independent growth would be spilled. The grouped growth is also disabled without transparent huge pages.
     ///
     /// For an insert, the buckets grow together only when the table as a whole is at its fill limit: when the average
     /// number of elements in a bucket reaches the fill limit of `bucket`. Before that, `bucket` grows on its own
@@ -211,9 +214,14 @@ protected:
             throw DB::Exception(DB::ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Integer overflow trying to allocate memory for TwoLevelHashTable");
 
         /// Leave at least half of the remaining memory for everything else, including the old buffers.
+        /// The same for the room below the threshold of external aggregation: the buckets that grow together take
+        /// more memory than the buckets that grow on their own, and crossing the threshold spills the table.
         /// Without transparent huge pages the shared area brings nothing, see `HugePageAllocator`.
+        auto exceeds_half_of = [&](Int64 room) { return total_bytes > static_cast<size_t>(std::max<Int64>(room, 0)) / 2; };
+        const size_t spill_threshold = TwoLevelHashTableGroupedGrowthMemoryThreshold::get();
         if (HugePageAllocator::hugePageSize() == 0
-            || total_bytes > static_cast<size_t>(std::max<Int64>(CurrentMemoryTracker::getHeadroom(), 0)) / 2)
+            || exceeds_half_of(CurrentMemoryTracker::getHeadroom())
+            || (spill_threshold && exceeds_half_of(static_cast<Int64>(spill_threshold) - getCurrentQueryMemoryUsage())))
         {
             grouped_growth = false;
             return false;

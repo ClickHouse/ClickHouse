@@ -31,3 +31,14 @@ FROM
     GROUP BY k
 )
 SETTINGS max_threads = 1, max_block_size = 8192, max_bytes_before_external_group_by = 33554432, max_bytes_ratio_before_external_group_by = 0, max_memory_usage = 536870912, max_temporary_data_on_disk_size_for_query = 1048576, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000;
+
+-- Here the buckets are on average above their fill limit, but those that grow on their own stay below the threshold
+-- of external aggregation, while the buckets that grow together would cross it.
+SELECT count(), sum(s)
+FROM
+(
+    SELECT toLowCardinality(cityHash64(number % 525000)) AS k, sum(number) AS s
+    FROM numbers(2625000)
+    GROUP BY k
+)
+SETTINGS max_threads = 1, max_block_size = 8192, max_bytes_before_external_group_by = 58720256, max_bytes_ratio_before_external_group_by = 0, max_memory_usage = 1073741824, max_temporary_data_on_disk_size_for_query = 1048576, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000;

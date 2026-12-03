@@ -133,6 +133,28 @@ public:
     }
 };
 
+/// The threshold of the memory usage of the query above which the current thread spills its hash tables to disk
+/// (`max_bytes_before_external_group_by` of `Aggregator`), or 0 if there is none. It is set for the scope in which
+/// the thread inserts into its tables, see `TwoLevelHashTable::growAllBuckets`.
+class TwoLevelHashTableGroupedGrowthMemoryThreshold
+{
+    static inline thread_local size_t current = 0;
+    size_t previous;
+
+public:
+    explicit TwoLevelHashTableGroupedGrowthMemoryThreshold(size_t threshold)
+        : previous(std::exchange(current, threshold))
+    {
+    }
+
+    ~TwoLevelHashTableGroupedGrowthMemoryThreshold() { current = previous; }
+
+    TwoLevelHashTableGroupedGrowthMemoryThreshold(const TwoLevelHashTableGroupedGrowthMemoryThreshold &) = delete;
+    TwoLevelHashTableGroupedGrowthMemoryThreshold & operator=(const TwoLevelHashTableGroupedGrowthMemoryThreshold &) = delete;
+
+    static size_t get() { return current; }
+};
+
 template <typename T>
 constexpr bool is_two_level_hash_table_bucket_allocator = false;
 
