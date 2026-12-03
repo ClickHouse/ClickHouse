@@ -102,3 +102,33 @@ TEST(QueryResultCacheCoalescingKey, SeparatesTopLevelAndSubqueryHerds)
     EXPECT_TRUE(key_subquery == key_subquery_2);
     EXPECT_EQ(hashOf(key_subquery), hashOf(key_subquery_2));
 }
+
+TEST(QueryResultCacheCoalescingKey, SeparatesBackends)
+{
+    /// `ast_hash` ignores the settings which select the backends of the query result cache, so queries which differ only in them
+    /// have the same hash. A waiter must not coalesce with an executor which does not write to a backend it reads from: it would
+    /// wait for the whole execution and then execute the query anyway.
+    auto make_key = [](bool serve_from_memory, const String & on_disk_cache_name)
+    {
+        QueryResultCache::CoalescingKey key{ast_hash_1, user_a, {}, /*share_between_users=*/ false};
+        key.serve_from_memory = serve_from_memory;
+        key.on_disk_cache_name = on_disk_cache_name;
+        return key;
+    };
+
+    const auto memory_only = make_key(true, "");
+    const auto disk_only = make_key(false, "cache_for_query_results");
+    const auto other_disk_only = make_key(false, "other_cache");
+    const auto memory_and_disk = make_key(true, "cache_for_query_results");
+
+    EXPECT_FALSE(memory_only == disk_only);
+    EXPECT_NE(hashOf(memory_only), hashOf(disk_only));
+    EXPECT_FALSE(disk_only == other_disk_only);
+    EXPECT_NE(hashOf(disk_only), hashOf(other_disk_only));
+    EXPECT_FALSE(memory_only == memory_and_disk);
+    EXPECT_FALSE(disk_only == memory_and_disk);
+
+    const auto disk_only_2 = make_key(false, "cache_for_query_results");
+    EXPECT_TRUE(disk_only == disk_only_2);
+    EXPECT_EQ(hashOf(disk_only), hashOf(disk_only_2));
+}

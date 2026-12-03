@@ -3702,6 +3702,7 @@ static BlockIO executeQueryImpl(
                         .current_user_roles = context->getCurrentRoles(),
                         .share_between_users = settings[Setting::query_cache_share_between_users],
                         .is_subquery = false};
+                    setQueryResultCacheHerdBackends(herd_key, context, query_result_cache_on_disk);
 
                     /// The probes do not record a miss: it is recorded once, by the query that is executed instead (see
                     /// `query_result_cache_miss_pending`), and a waiter served from the cache records only the hit.

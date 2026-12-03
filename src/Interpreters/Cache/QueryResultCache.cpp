@@ -65,6 +65,7 @@ namespace Setting
     extern const SettingsBool enable_writes_to_query_cache;
     extern const SettingsBool extremes;
     extern const SettingsString obfuscate_seed;
+    extern const SettingsString query_cache_on_disk_cache_name;
     extern const SettingsUInt64 max_result_bytes;
     extern const SettingsUInt64 max_result_rows;
     extern const SettingsQueryResultCacheNondeterministicFunctionHandling query_cache_nondeterministic_function_handling;
@@ -352,6 +353,15 @@ bool canServeQueryResultCacheHerdWaiters(ContextPtr context, QueryResultCacheOnD
     if (context->getSettingsRef()[Setting::enable_reads_from_query_cache] && canWriteToQueryResultCacheInMemory(context))
         return true;
     return on_disk_cache && on_disk_cache->readsEnabled() && canWriteToQueryResultCacheOnDisk(context, on_disk_cache);
+}
+
+void setQueryResultCacheHerdBackends(QueryResultCache::CoalescingKey & key, ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache)
+{
+    const Settings & settings = context->getSettingsRef();
+    key.serve_from_memory = settings[Setting::enable_reads_from_query_cache] && canWriteToQueryResultCacheInMemory(context);
+    key.on_disk_cache_name.clear();
+    if (on_disk_cache && on_disk_cache->readsEnabled() && canWriteToQueryResultCacheOnDisk(context, on_disk_cache))
+        key.on_disk_cache_name = settings[Setting::query_cache_on_disk_cache_name];
 }
 
 bool hasQueryResultCacheWriteBackend(ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache)
@@ -773,6 +783,8 @@ bool QueryResultCache::CoalescingKey::operator==(const CoalescingKey & other) co
     return ast_hash == other.ast_hash
         && is_subquery == other.is_subquery
         && share_between_users == other.share_between_users
+        && serve_from_memory == other.serve_from_memory
+        && on_disk_cache_name == other.on_disk_cache_name
         && (share_between_users || (user_id == other.user_id && current_user_roles == other.current_user_roles));
 }
 
@@ -782,6 +794,8 @@ size_t QueryResultCache::CoalescingKeyHasher::operator()(const CoalescingKey & k
     hash.update(key.ast_hash.low64);
     hash.update(key.is_subquery);
     hash.update(key.share_between_users);
+    hash.update(key.serve_from_memory);
+    hash.update(key.on_disk_cache_name);
     if (!key.share_between_users)
     {
         hash.update(key.user_id.has_value());

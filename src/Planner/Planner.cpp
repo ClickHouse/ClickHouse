@@ -651,6 +651,7 @@ static bool coalesceSubqueryQueryResultCacheHerd(
             .current_user_roles = query_context->getCurrentRoles(),
             .share_between_users = settings[Setting::query_cache_share_between_users],
             .is_subquery = true};
+        setQueryResultCacheHerdBackends(herd_key, query_context, query_result_cache_on_disk);
 
         /// The miss of this query has been recorded by the first probe of the caller.
         auto try_read_from_query_result_cache = [&]
