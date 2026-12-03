@@ -112,7 +112,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_ArenaAllocChunks` ([UInt64](/reference/data-types/int-uint)) — Number of chunks allocated for memory Arena (used for GROUP BY and similar operations)
 - `ProfileEvent_ArenaAllocBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes allocated for memory Arena (used for GROUP BY and similar operations)
 - `ProfileEvent_FiberStackAllocs` ([UInt64](/reference/data-types/int-uint)) — Number of stacks allocated for fibers (fibers are used for asynchronous communication with remote replicas).
-- `ProfileEvent_FiberStackAllocBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes allocated for fiber stacks, including guard pages (guard pages are only used in debug and sanitizer builds).
+- `ProfileEvent_FiberStackAllocBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes allocated for fiber stacks, including guard pages.
 - `ProfileEvent_FiberStackAllocNanoseconds` ([UInt64](/reference/data-types/int-uint)) — Amount of time spent allocating fiber stacks. Nanoseconds are used because a single allocation is normally faster than a microsecond, unless the allocator or the kernel is contended.
 - `ProfileEvent_FiberStackFreeNanoseconds` ([UInt64](/reference/data-types/int-uint)) — Amount of time spent deallocating fiber stacks.
 - `ProfileEvent_FunctionExecute` ([UInt64](/reference/data-types/int-uint)) — Number of SQL ordinary function calls (SQL functions are called on per-block basis, so this number represents the number of blocks).
@@ -950,6 +950,39 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_WriteBufferFromS3Bytes` ([UInt64](/reference/data-types/int-uint)) — Bytes written to S3.
 - `ProfileEvent_WriteBufferFromS3RequestsErrors` ([UInt64](/reference/data-types/int-uint)) — Number of exceptions while writing to S3.
 - `ProfileEvent_WriteBufferFromS3WaitInflightLimitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent on waiting while some of the current requests are done when its number reached the limit defined by s3_max_inflight_parts_for_one_file.
+- `ProfileEvent_GCSGetObject` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API ReadObject calls (native google-cloud-cpp backend).
+- `ProfileEvent_GCSWriteObject` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API resumable upload (WriteObject) calls.
+- `ProfileEvent_GCSInsertObject` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API single-request upload (InsertObject) calls, used for objects not larger than `max_single_part_upload_size`.
+- `ProfileEvent_GCSGetObjectMetadata` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API GetObjectMetadata calls.
+- `ProfileEvent_GCSListObjects` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API ListObjects calls.
+- `ProfileEvent_GCSDeleteObjects` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API DeleteObject calls.
+- `ProfileEvent_GCSCopyObject` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API RewriteObject calls.
+- `ProfileEvent_DiskGCSGetObject` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API ReadObject calls for a GCS disk.
+- `ProfileEvent_DiskGCSWriteObject` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API resumable upload (WriteObject) calls for a GCS disk.
+- `ProfileEvent_DiskGCSInsertObject` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API single-request upload (InsertObject) calls for a GCS disk.
+- `ProfileEvent_DiskGCSGetObjectMetadata` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API GetObjectMetadata calls for a GCS disk.
+- `ProfileEvent_DiskGCSListObjects` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API ListObjects calls for a GCS disk.
+- `ProfileEvent_DiskGCSDeleteObjects` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API DeleteObject calls for a GCS disk.
+- `ProfileEvent_DiskGCSCopyObject` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API RewriteObject calls for a GCS disk.
+- `ProfileEvent_GCSGetRequestThrottlerCount` ([UInt64](/reference/data-types/int-uint)) — Number of native GCS GET requests passed through throttler: blocked and not blocked.
+- `ProfileEvent_GCSGetRequestThrottlerBlocked` ([UInt64](/reference/data-types/int-uint)) — Number of native GCS GET requests blocked by throttler.
+- `ProfileEvent_GCSGetRequestThrottlerSleepMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time a query was sleeping to conform native GCS GET request throttling.
+- `ProfileEvent_GCSPutRequestThrottlerCount` ([UInt64](/reference/data-types/int-uint)) — Number of native GCS PUT, POST and PATCH requests (uploads, copies) passed through throttler: blocked and not blocked.
+- `ProfileEvent_GCSPutRequestThrottlerBlocked` ([UInt64](/reference/data-types/int-uint)) — Number of native GCS PUT, POST and PATCH requests (uploads, copies) blocked by throttler.
+- `ProfileEvent_GCSPutRequestThrottlerSleepMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time a query was sleeping to conform native GCS PUT, POST and PATCH request throttling.
+- `ProfileEvent_DiskGCSGetRequestThrottlerCount` ([UInt64](/reference/data-types/int-uint)) — Number of native GCS disk GET requests passed through throttler: blocked and not blocked.
+- `ProfileEvent_DiskGCSGetRequestThrottlerBlocked` ([UInt64](/reference/data-types/int-uint)) — Number of native GCS disk GET requests blocked by throttler.
+- `ProfileEvent_DiskGCSGetRequestThrottlerSleepMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time a query was sleeping to conform native GCS disk GET request throttling.
+- `ProfileEvent_DiskGCSPutRequestThrottlerCount` ([UInt64](/reference/data-types/int-uint)) — Number of native GCS disk PUT, POST and PATCH requests (uploads, copies) passed through throttler: blocked and not blocked.
+- `ProfileEvent_DiskGCSPutRequestThrottlerBlocked` ([UInt64](/reference/data-types/int-uint)) — Number of native GCS disk PUT, POST and PATCH requests (uploads, copies) blocked by throttler.
+- `ProfileEvent_DiskGCSPutRequestThrottlerSleepMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time a query was sleeping to conform native GCS disk PUT, POST and PATCH request throttling.
+- `ProfileEvent_ReadBufferFromGCSMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent on reading from GCS.
+- `ProfileEvent_ReadBufferFromGCSInitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent opening a GCS object read stream, which includes connecting.
+- `ProfileEvent_ReadBufferFromGCSBytes` ([UInt64](/reference/data-types/int-uint)) — Bytes read from GCS.
+- `ProfileEvent_ReadBufferFromGCSRequestsErrors` ([UInt64](/reference/data-types/int-uint)) — Number of exceptions while reading from GCS.
+- `ProfileEvent_WriteBufferFromGCSMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent on writing to GCS.
+- `ProfileEvent_WriteBufferFromGCSBytes` ([UInt64](/reference/data-types/int-uint)) — Bytes written to GCS.
+- `ProfileEvent_WriteBufferFromGCSRequestsErrors` ([UInt64](/reference/data-types/int-uint)) — Number of exceptions while writing to GCS.
 - `ProfileEvent_QueryMemoryLimitExceeded` ([UInt64](/reference/data-types/int-uint)) — Number of times when memory limit exceeded for query.
 - `ProfileEvent_GlobalMemoryLimitExceeded` ([UInt64](/reference/data-types/int-uint)) — Number of times the global memory limit was exceeded.
 - `ProfileEvent_MemoryAllocatedWithoutCheck` ([UInt64](/reference/data-types/int-uint)) — Number of times memory has been allocated without checking for memory constraints.
@@ -1029,7 +1062,8 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_FilesystemCacheBackgroundEvictedFileSegments` ([UInt64](/reference/data-types/int-uint)) — Number of file segments evicted by background thread
 - `ProfileEvent_FilesystemCacheBackgroundEvictedBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes evicted by background thread
 - `ProfileEvent_FilesystemCacheIdleClientEvictions` ([UInt64](/reference/data-types/int-uint)) — Number of times all cache entries of an idle distributed-cache client (`user_id`) were purged because no access happened within `idle_client_ttl_sec`.
-- `ProfileEvent_FilesystemCacheBackgroundRemovedInvalidatedEntries` ([UInt64](/reference/data-types/int-uint)) — Number of invalidated (lazily-removed) priority queue entries purged by the background cleanup thread
+- `ProfileEvent_FilesystemCacheBackgroundRemovedInvalidatedEntries` ([UInt64](/reference/data-types/int-uint)) — Number of invalidated (lazily-removed) priority queue entries purged by the background maintenance task
+- `ProfileEvent_FilesystemCacheMaintenanceTaskWakeUps` ([UInt64](/reference/data-types/int-uint)) — Number of times the background maintenance task of a filesystem cache was started ahead of its schedule, because enough invalidated priority queue entries accumulated or because a setting of the invalidated entries cleanup or of idle client eviction was changed
 - `ProfileEvent_FilesystemCacheClientsMapLockWaitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent waiting on a contended per-client (`user_id`) usage map shard lock in the overcommit cache policy
 - `ProfileEvent_FilesystemCacheInvalidatedEntriesCleanupThreadWorkMilliseconds` ([UInt64](/reference/data-types/int-uint)) — Time for which the background thread executed the invalidated priority queue entries cleanup job
 - `ProfileEvent_FilesystemCacheCheckCorrectness` ([UInt64](/reference/data-types/int-uint)) — Number of times FileCache::assertCacheCorrectness was called
@@ -1791,7 +1825,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_VortexScanEmptySplits` ([UInt64](/reference/data-types/int-uint)) — Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it
 - `ProfileEvent_VortexReadRequests` ([UInt64](/reference/data-types/int-uint)) — Number of read requests a Vortex scan issued through the ClickHouse read buffer
 - `ProfileEvent_VortexReadBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes a Vortex scan read through the ClickHouse read buffer
-- `ProfileEvent_VortexConvertMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent turning the Arrow arrays a Vortex scan delivers into ClickHouse columns
+- `ProfileEvent_VortexConvertMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent exporting decoded Vortex splits into ClickHouse chunks
 - `ProfileEvent_VortexReadWaitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time the pipeline spent waiting for a Vortex scan to deliver the next split
 - `ProfileEvent_ParquetRowsDecodedAsDictionaryIndexes` ([UInt64](/reference/data-types/int-uint)) — Number of rows of Parquet PREWHERE input columns read as dictionary indexes, so that the functions applied to such a column are evaluated once per dictionary value
 - `ProfileEvent_FilterTransformPassedRows` ([UInt64](/reference/data-types/int-uint)) — Number of rows that passed the filter in the query
