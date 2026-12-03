@@ -37,10 +37,7 @@ CORE_BLOCKING_JOB_NAMES = [
             "_asan_ubsan, db disk, distributed plan, targeted",
         )
     )
-] + [
-    job.name
-    for job in JobConfigs.unittest_jobs
-]
+] + [job.name for job in JobConfigs.unittest_jobs]
 
 # Starts right after its build, like the gate, but is not part of it: its coverage-based
 # selection grows with the PR, and on the largest PRs it ran 100-160 minutes, which delayed
@@ -347,8 +344,10 @@ workflow = Workflow.Config(
     ),
 )
 
-# Temporary: run every job to the end, a failure blocks nothing
-workflow.jobs = [job.set_allow_failure() for job in workflow.jobs]
+# Temporary: run every job to the end, no failure blocks or drops another job
+workflow.jobs = [
+    job.set_allow_failure().set_run_after([], reset=True) for job in workflow.jobs
+]
 
 # `should_skip_job` skips these builds together with the stress tests that use them, so
 # no other job may require their binaries: it would find no artifact to download.
@@ -358,12 +357,12 @@ _SINGLE_ARCH_SKIPPED_ARTIFACTS = {
     if job.name in PR_SINGLE_ARCH_SKIPPED_BUILDS
     for artifact in job.provides
 }
-assert len(UNGATED_INTEGRATION_JOB_NAMES) == 1, (
-    "the ASan targeted integration job is not found by its name"
-)
-assert len(_SINGLE_ARCH_SKIPPED_ARTIFACTS) == len(PR_SINGLE_ARCH_SKIPPED_BUILDS), (
-    "every build in PR_SINGLE_ARCH_SKIPPED_BUILDS must be in the PR workflow"
-)
+assert (
+    len(UNGATED_INTEGRATION_JOB_NAMES) == 1
+), "the ASan targeted integration job is not found by its name"
+assert len(_SINGLE_ARCH_SKIPPED_ARTIFACTS) == len(
+    PR_SINGLE_ARCH_SKIPPED_BUILDS
+), "every build in PR_SINGLE_ARCH_SKIPPED_BUILDS must be in the PR workflow"
 _SINGLE_ARCH_SKIPPED_ARTIFACT_USERS = [
     job.name
     for job in workflow.jobs
