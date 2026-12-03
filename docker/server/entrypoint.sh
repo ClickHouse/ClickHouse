@@ -116,18 +116,17 @@ function write_default_user_xml() {
 }
 
 # Whether the server lets the user with the given name in with an empty password. The answer is in
-# `CLICKHOUSE_USER_HAS_NO_PASSWORD`, and it is the one of the server itself: `clickhouse extract-from-config` reads the
-# authentication methods of the user with the parser of the server (the fields of the user, or the elements of
-# `auth_methods`, any of which lets the user in) and asks its check of the credentials. So `no_password`, an empty
-# `password` (as in the configuration shipped in the image) and the hash of an empty password are no password, and
-# a user that also needs a one-time password is protected.
-# A user that does not exist has nothing to protect.
+# `CLICKHOUSE_USER_HAS_NO_PASSWORD`, and it is the one of the server itself: `clickhouse extract-from-config` loads the
+# users configuration as the server does (the encrypted elements decrypted), reads the authentication methods of the
+# user with the parser of the server (the fields of the user, or the elements of `auth_methods`, any of which lets
+# the user in) and asks its check of the credentials. So `no_password`, an empty `password` (as in the configuration
+# shipped in the image) and the hash of an empty password are no password (1), and a user that also needs a one-time
+# password is protected (0), as a user that does not exist: it has nothing to protect.
+# The answer is empty if the user cannot be read: the server would not load it either, or its authentication is in
+# ZooKeeper, which is not read here. The error is printed by `clickhouse extract-from-config`.
 function check_user_password() {
-    if ! CLICKHOUSE_USER_HAS_NO_PASSWORD=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --user-accepts-empty-password "$1"); then
-        echo >&2 "$0: error: cannot read the user '$1' from the configuration;" \
-            "set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself"
-        exit 1
-    fi
+    CLICKHOUSE_USER_HAS_NO_PASSWORD=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --user-accepts-empty-password "$1") \
+        || CLICKHOUSE_USER_HAS_NO_PASSWORD=
 }
 
 function manage_clickhouse_user() {
@@ -267,6 +266,7 @@ EOT
     fi
     for CHECKED_USER in "${CHECKED_USERS[@]}"; do
         check_user_password "$CHECKED_USER"
+        # Only the answer that the user is protected, for every user, opens the server to other hosts.
         if [ "$CLICKHOUSE_USER_HAS_NO_PASSWORD" == "1" ] && [ -n "$CLICKHOUSE_PASSWORD" ]; then
             echo "$0: user '$CHECKED_USER' has no password, although CLICKHOUSE_PASSWORD is set: the configuration overrides" \
                 "or does not use the user written to /etc/clickhouse-server/users.d/default-user.xml." \
@@ -276,6 +276,10 @@ EOT
             echo "$0: user '$CHECKED_USER' has no password: the server listens only on localhost." \
                 "Set CLICKHOUSE_PASSWORD to accept connections from other hosts," \
                 "or CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users"
+            return
+        elif [ "$CLICKHOUSE_USER_HAS_NO_PASSWORD" != "0" ]; then
+            echo "$0: user '$CHECKED_USER' cannot be checked, see the error above: the server listens only on localhost." \
+                "Set CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users"
             return
         fi
     done

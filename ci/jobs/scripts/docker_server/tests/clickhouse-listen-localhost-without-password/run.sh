@@ -10,8 +10,9 @@
 # password: any of the methods lets the user in, and a `default` whose password is given as the hash of an empty
 # password. A restarted container stays the same:
 # the file that the entrypoint wrote at the first start must not look like a user that somebody took care of.
-# A server with a password is the control: its ports are open. So are the ports of a server whose `default` has no
-# password but needs a one-time password: the server does not let a client in without the code.
+# A server with a password is the control: its ports are open. So are the ports of a server whose password hash is
+# encrypted in the configuration (the entrypoint has to read it as the server does, decrypted), and of a server
+# whose `default` has no password but needs a one-time password: the server does not let a client in without the code.
 # The last two cases are servers whose users are not the ones that `CLICKHOUSE_PASSWORD` protects: the server
 # arguments select another configuration file with another users file, or the configuration has a second users file,
 # both with the `default` user of the image, without a password and open to any address. `entrypoint.sh` cannot check
@@ -70,6 +71,12 @@ cids[user_overridden]="$(docker run -d -e CLICKHOUSE_USER=listen_test_user -e CL
 cids[methods]="$(docker run -d -v "$dir/auth-methods.xml":/etc/clickhouse-server/users.d/auth-methods.xml:ro --name "$(cname)" "$image")"
 cids[hash]="$(docker run -d -v "$dir/empty-password-hash.xml":/etc/clickhouse-server/users.d/empty-password-hash.xml:ro --name "$(cname)" "$image")"
 cids[password]="$(docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password --name "$(cname)" "$image")"
+cids[encrypted]="$(
+  docker run -d \
+    -v "$dir/encryption-key.xml":/etc/clickhouse-server/config.d/encryption-key.xml:ro \
+    -v "$dir/encrypted-password.xml":/etc/clickhouse-server/users.d/encrypted-password.xml:ro \
+    --name "$(cname)" "$image"
+)"
 cids[otp]="$(docker run -d -v "$dir/one-time-password.xml":/etc/clickhouse-server/users.d/one-time-password.xml:ro --name "$(cname)" "$image")"
 cids[alternate]="$(
   docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password \
@@ -88,9 +95,9 @@ cids[several]="$(
 
 declare -A users=(
   [none]=default [user]=listen_test_user [access]=default [mounted]=default [overridden]=default
-  [user_overridden]=listen_test_user [methods]=default [hash]=default [password]=default
+  [user_overridden]=listen_test_user [methods]=default [hash]=default [password]=default [encrypted]=default
 )
-declare -A passwords=([password]=listen_test_password)
+declare -A passwords=([password]=listen_test_password [encrypted]=listen_test_password)
 
 localQuery() {
   local name="$1"
@@ -133,7 +140,7 @@ checkPorts() {
   done
 }
 
-for name in none user access mounted overridden user_overridden methods hash password; do
+for name in none user access mounted overridden user_overridden methods hash password encrypted; do
   waitForServer "$name"
   [ "$(localQuery "$name" 'SELECT currentUser()')" = "${users[$name]}" ]
 done
@@ -142,6 +149,7 @@ for name in none user access mounted overridden user_overridden methods hash; do
   checkPorts "$name" closed
 done
 checkPorts password open
+checkPorts encrypted open
 
 # The mounted file is still in effect.
 [ "$(localQuery mounted "SELECT value FROM system.settings WHERE name = 'readonly'")" = 1 ]

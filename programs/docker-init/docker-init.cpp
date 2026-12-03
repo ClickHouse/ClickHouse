@@ -391,19 +391,34 @@ std::vector<std::string> getMultipleConfigKeys(const std::string & config_file, 
     return children;
 }
 
-/// Whether the server lets a user of the users configuration file in with an empty password. The file is read as the
-/// server loads it: with its `.d` directory, includes and substitutions applied. The answer is the one of the server
-/// itself: its parser of the users configuration gives the authentication methods of the user (its own fields, or the
-/// elements of `auth_methods`, any of which lets the user in), and its check of the credentials tells whether a method
-/// accepts an empty password. So `no_password`, an empty `password` and the hash of an empty password are no
-/// password, and a user that also needs a one-time password is protected.
+/// The first of the given users that the server lets in with an empty password, or an empty string if there is none.
+/// The users configuration file is read as the server loads it: with its `.d` directory, includes and substitutions
+/// applied, and with the encrypted elements decrypted, for which the keys are in the main configuration. The answer
+/// is the one of the server itself: its parser of the users configuration gives the authentication methods of a user
+/// (its own fields, or the elements of `auth_methods`, any of which lets the user in), and its check of the
+/// credentials tells whether a method accepts an empty password. So `no_password`, an empty `password` and the hash
+/// of an empty password are no password, and a user that also needs a one-time password is protected.
 /// A user that does not exist has nothing to protect.
-bool userHasNoPassword(const std::string & users_file, const std::string & user_name)
+/// Throws if a user cannot be read: the server would not load it either, or its authentication or the keys are in
+/// ZooKeeper, which is not read here. An element that cannot be decrypted is never taken for a value.
+std::string findUserWithoutPassword(
+    const std::string & config_file, const std::string & users_file, const std::vector<std::string> & user_names)
 {
-    DB::ConfigProcessor processor(users_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
-    const auto loaded = processor.loadConfig(/* allow_zk_includes = */ true);
-    const auto methods = DB::UsersConfigParser::parseUserAuthenticationMethods(*loaded.configuration, user_name);
-    return std::ranges::any_of(methods, DB::Authentication::acceptsEmptyPassword);
+    DB::ConfigProcessor config_processor(config_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
+    auto config = config_processor.loadConfig(/* allow_zk_includes = */ true);
+    DB::ConfigProcessor::decryptConfig(config, /* skip_zk_encryption_keys = */ true);
+
+    DB::ConfigProcessor users_processor(users_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
+    auto users = users_processor.loadConfig(/* allow_zk_includes = */ true);
+    DB::ConfigProcessor::decryptConfig(users);
+
+    for (const auto & user_name : user_names)
+    {
+        const auto methods = DB::UsersConfigParser::parseUserAuthenticationMethods(*users.configuration, user_name);
+        if (std::ranges::any_of(methods, DB::Authentication::acceptsEmptyPassword))
+            return user_name;
+    }
+    return {};
 }
 
 /// Append every property of `config` under `prefix` to `out` as `--key=value`, except the top-level keys rejected by `keep`.
@@ -900,19 +915,19 @@ bool manageClickHouseUser(
     std::string user_without_password;
     try
     {
-        if (userHasNoPassword(abs_users_xml, "default"))
-            user_without_password = "default";
-        else if (has_custom_user && userHasNoPassword(abs_users_xml, clickhouse_user))
-            user_without_password = clickhouse_user;
+        std::vector<std::string> checked_users = {"default"};
+        if (has_custom_user)
+            checked_users.push_back(clickhouse_user);
+        user_without_password = findUserWithoutPassword(config_file, abs_users_xml, checked_users);
     }
     catch (...)
     {
-        /// Fail closed: without the answer, the server cannot be opened to other hosts, and a server that listens only
-        /// on localhost because of an error is not what was requested either.
-        std::cerr << "docker-init: error: cannot read the users from " << abs_users_xml << ": "
-                  << DB::getCurrentExceptionMessage(false)
-                  << "; set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself\n";
-        return false;
+        /// Without the answer, the server is not opened to other hosts. It is not a reason to stop: the server may
+        /// load these users with what is not read here, such as the values included from ZooKeeper.
+        std::cerr << "docker-init: the users in " << abs_users_xml << " cannot be checked: "
+                  << DB::getCurrentExceptionMessage(false) << ". The server listens only on localhost. "
+                     "Set CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users\n";
+        return true;
     }
     if (!user_without_password.empty() && has_password)
         std::cerr << "docker-init: user '" << user_without_password << "' has no password, although CLICKHOUSE_PASSWORD is set: "

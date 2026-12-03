@@ -29,6 +29,7 @@ namespace DB
 {
     namespace ErrorCodes
     {
+        extern const int BAD_ARGUMENTS;
         extern const int CANNOT_LOAD_CONFIG;
     }
 }
@@ -95,7 +96,12 @@ static std::vector<std::string> extactFromConfigAccordingToGlobs(DB::Configurati
 }
 
 
-static DB::ConfigurationPtr get_configuration(const std::string & config_path, bool process_zk_includes, bool throw_on_bad_include_from)
+/// With `decrypt`, the elements with the `encrypted_by` attribute are decrypted, as the server does when it loads a
+/// configuration: with the keys of this configuration, if it has them, or with the keys of a configuration loaded
+/// before. With `skip_zk_encryption_keys`, a configuration whose keys are to be taken from ZooKeeper is left as is.
+static DB::ConfigurationPtr get_configuration(
+    const std::string & config_path, bool process_zk_includes, bool throw_on_bad_include_from,
+    bool decrypt = false, bool skip_zk_encryption_keys = false)
 {
     DB::ConfigProcessor processor(config_path,
         /* throw_on_bad_incl = */ false,
@@ -116,7 +122,14 @@ static DB::ConfigurationPtr get_configuration(const std::string & config_path, b
         zkutil::ZooKeeperNodeCache zk_node_cache([&] { return zookeeper; });
         config_xml = processor.processConfig(&has_zk_includes, &zk_node_cache);
     }
-    return DB::ConfigurationPtr(new Poco::Util::XMLConfiguration(config_xml));
+    DB::ConfigurationPtr configuration(new Poco::Util::XMLConfiguration(config_xml));
+    if (decrypt)
+    {
+        DB::ConfigProcessor::LoadedConfig loaded_config{configuration, has_zk_includes, /* loaded_from_preprocessed = */ false, config_xml, config_path};
+        DB::ConfigProcessor::decryptConfig(loaded_config, skip_zk_encryption_keys);
+        configuration = loaded_config.configuration;
+    }
+    return configuration;
 }
 
 
@@ -124,7 +137,13 @@ static std::vector<std::string> extractFromConfig(
     const std::string & config_path, const std::string & key, bool process_zk_includes, bool ignore_errors, bool get_users, bool list_subkeys,
     const std::optional<std::string> & user_to_check)
 {
-    DB::ConfigurationPtr configuration = get_configuration(config_path, process_zk_includes, !ignore_errors);
+    /// The check of a user reads the users configuration as the server does, with the encrypted elements decrypted.
+    /// The keys are usually in the main configuration. If they are to be taken from ZooKeeper and it is not read,
+    /// they are not loaded, and an encrypted element of the users configuration is an error: it is never taken
+    /// for a value.
+    const bool decrypt = user_to_check.has_value();
+    DB::ConfigurationPtr configuration = get_configuration(
+        config_path, process_zk_includes, !ignore_errors, decrypt, /* skip_zk_encryption_keys = */ !process_zk_includes);
 
     if (get_users || user_to_check)
     {
@@ -136,7 +155,7 @@ static std::vector<std::string> extractFromConfig(
         const auto config_dir = fs::path{config_path}.remove_filename().string();
         if (fs::path(users_config_path).is_relative() && fs::exists(fs::path(config_dir) / users_config_path))
             users_config_path = fs::path(config_dir) / users_config_path;
-        configuration = get_configuration(users_config_path, process_zk_includes, !ignore_errors);
+        configuration = get_configuration(users_config_path, process_zk_includes, !ignore_errors, decrypt);
     }
 
     /// Whether the server lets the user in with an empty password. It is answered by the code of the server: the
@@ -230,6 +249,13 @@ int mainEntryClickHouseExtractFromConfig(int argc, char ** argv)
                  config_path, key, process_zk_includes, ignore_errors, get_users, list_subkeys,
                  check_user ? std::make_optional(user_to_check) : std::nullopt))
             std::cout << value << std::endl;
+    }
+    catch (const po::error & e)
+    {
+        /// A wrong command line is not a logical error, although `po::error` is a `std::logic_error`,
+        /// which `getCurrentExceptionMessage` takes for a failed assertion in debug and sanitizer builds.
+        std::cerr << "Bad arguments: " << e.what() << std::endl;
+        return DB::ErrorCodes::BAD_ARGUMENTS;
     }
     catch (...)
     {
