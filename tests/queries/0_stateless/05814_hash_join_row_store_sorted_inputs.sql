@@ -6,6 +6,7 @@ SET join_algorithm = 'hash';
 SET query_plan_join_swap_table = 0;
 SET max_rows_in_set_to_optimize_join = 0;
 SET enable_hash_join_row_store = 1;
+SET enable_join_in_memory_compression = 0; -- it disables the row store
 SET min_rows_ratio_for_hash_join_row_store = 0;
 SET collect_hash_table_stats_during_joins = 0;
 SET allow_experimental_join_right_table_sorting = 0;
