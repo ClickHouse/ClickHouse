@@ -1948,7 +1948,8 @@ def test_register_and_unregister_table(started_cluster):
 def test_register_table_rejects_bad_requests(started_cluster):
     ns = f"register_bad_{uuid.uuid4().hex[:8]}"
     create_namespace([ns])
-    loc1 = create_table(ns, "t").json()["metadata-location"]
+    created = create_table(ns, "t").json()
+    loc1 = created["metadata-location"]
 
     def assert_refused(metadata_location, message, error_type="BadRequestException", **extra):
         response = register_table(ns, "t3", metadata_location, expected_code=400, **extra)
@@ -1964,6 +1965,12 @@ def test_register_table_rejects_bad_requests(started_cluster):
     key = f"my_warehouse/{ns}/json/metadata/v1.metadata.json"
     cluster.minio_client.put_object(BUCKET, key, io.BytesIO(b'{"a": 1}'), 8)
     assert_refused(f"s3://{BUCKET}/{key}", "table-uuid")
+
+    # Commits maintain version 2 metadata only, so other versions are refused.
+    data = json.dumps({**created["metadata"], "format-version": 3}).encode()
+    key = f"my_warehouse/{ns}/v3/metadata/v1.metadata.json"
+    cluster.minio_client.put_object(BUCKET, key, io.BytesIO(data), len(data))
+    assert_refused(f"s3://{BUCKET}/{key}", "Only format-version 2", error_type="UnsupportedOperationException")
 
     # Two tables cannot share a location, so the same file cannot be registered twice.
     assert_refused(loc1, "overlaps")

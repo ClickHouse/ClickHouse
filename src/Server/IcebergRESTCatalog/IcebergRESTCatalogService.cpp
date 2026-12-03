@@ -1171,15 +1171,16 @@ IcebergRESTResponse IcebergRESTCatalogService::handleRegisterTable(const RoutedR
         return makeBadRequestError(fmt::format("Metadata file does not exist: {}", metadata_location));
 
     /// Step 3. Read the metadata file. It holds the uuid and the location of the table.
-    /// Another catalog wrote the file, so only three keys are checked. They tell Iceberg metadata from a random JSON object.
+    /// Another catalog wrote the file, so only three keys are read. They tell Iceberg metadata from a random JSON object.
     Poco::JSON::Object::Ptr metadata;
     String uuid;
     String location;
+    Int64 format_version = 0;
     try
     {
         metadata = readTableMetadata(request.warehouse, {.uuid = {}, .metadata_location = metadata_location});
         uuid = getString(*metadata, Iceberg::f_table_uuid);
-        getInteger(*metadata, Iceberg::f_format_version);
+        format_version = getInteger(*metadata, Iceberg::f_format_version);
         location = stripTrailingSlashes(getString(*metadata, Iceberg::f_location));
     }
     catch (const Exception & e)
@@ -1188,6 +1189,14 @@ IcebergRESTResponse IcebergRESTCatalogService::handleRegisterTable(const RoutedR
             throw;
         return makeBadRequestError(fmt::format("Metadata file {} is not Iceberg table metadata: {}", metadata_location, e.message()));
     }
+
+    /// Commits maintain version 2 metadata only. A version 3 append would leave `next-row-id` stale.
+    /// TODO: support format versions 1 and 3. Both need changes in `addSnapshot`.
+    if (format_version != 2)
+        return makeIcebergError(
+            Poco::Net::HTTPResponse::HTTP_BAD_REQUEST,
+            "UnsupportedOperationException",
+            fmt::format("Only format-version 2 is supported, got {}", format_version));
 
     /// Step 4. Create the table in Keeper. The table location must be inside the warehouse and away from other tables.
     using CreateTableResult = IcebergRESTCatalogWarehouse::CreateTableResult;
