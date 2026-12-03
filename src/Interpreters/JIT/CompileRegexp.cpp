@@ -217,6 +217,24 @@ CharSet firstBytes(const std::vector<Op> & ops, bool case_insensitive)
     return first;
 }
 
+/// Whether `RegexpEmitter::emitConsumeRun` tests 16 bytes at once for `set` (the set or its complement is small).
+bool isScannedWithSimd(const CharSet & set)
+{
+    const size_t count = set.count();
+    return count <= SIMD_MEMBERS_MAX || 256 - count <= SIMD_MEMBERS_MAX;
+}
+
+/// Whether to skip the bytes of `skip` before each attempt, if the first operation that moves the cursor is `first_op`.
+/// If it is a quantifier with `min > 0`, an attempt at such a byte fails after testing just that byte, so a skip that
+/// tests a byte at a time only repeats the test (`\d\d+x`). Before an unbounded quantifier, whose run scan tests 16 bytes
+/// at once like the skip, the scan waits for the skip, while failed attempts at successive bytes overlap (`\s+` on ARM).
+bool isFirstByteSkipFaster(const Op * first_op, const CharSet & skip)
+{
+    if (!first_op || first_op->kind != OpKind::CharQuant || first_op->min == 0)
+        return true;
+    return first_op->max != UNBOUNDED && isScannedWithSimd(skip);
+}
+
 /// Emits LLVM IR for the per-string matcher described by a `RegexpProgram`.
 ///
 /// The matcher is a depth-first, greedy, backtracking search over the program's operations,
@@ -291,14 +309,16 @@ public:
             /// every offset and are quadratic. This shortcut is sound only for `max == UNBOUNDED`: a finite
             /// `max` can still match by aligning its bounded window later in the run. Every other quantifier
             /// avoids rescanning with `emitKnownRunEnd`, which keeps the whole search linear.
+            const Op * first_op = nullptr;
             for (const Op & op : top_ops)
             {
                 if (isZeroWidthOp(op))
                     continue; /// does not move the cursor, so it does not affect the run the quantifier consumes
-                if (op.kind == OpKind::CharQuant && op.max == UNBOUNDED)
-                    leading_quant_op = &op;
+                first_op = &op;
                 break; /// the first cursor-advancing operation decides
             }
+            if (first_op && first_op->kind == OpKind::CharQuant && first_op->max == UNBOUNDED)
+                leading_quant_op = first_op;
 
             auto * loop = newBB("start_loop");
             b.CreateBr(loop);
@@ -319,9 +339,9 @@ public:
             if (!isNullable(top_ops))
             {
                 CharSet skip = firstBytes(top_ops, program.case_insensitive);
-                if (skip.count() != 256)
+                skip.invert();
+                if (skip.count() != 0 && isFirstByteSkipFaster(first_op, skip))
                 {
-                    skip.invert();
                     start = emitConsumeRun(start, skip, end_arg);
                     auto * found = newBB("start_found");
                     b.CreateCondBr(b.CreateICmpEQ(start, end_arg), ret0, found);
@@ -498,20 +518,16 @@ private:
         /// Pick the cheaper set to test with SIMD: the members themselves, or the stop set (complement).
         bool stop_when_member = false;
         std::vector<uint8_t> members;
-        bool use_simd = true;
+        const bool use_simd = isScannedWithSimd(set);
         if (in_count <= SIMD_MEMBERS_MAX)
         {
             members = listMembers(set, /* complement */ false);
             stop_when_member = false; /// stop at the first byte that is NOT one of the members.
         }
-        else if (256 - in_count <= SIMD_MEMBERS_MAX)
+        else if (use_simd)
         {
             members = listMembers(set, /* complement */ true);
             stop_when_member = true; /// stop at the first byte that IS a stop member.
-        }
-        else
-        {
-            use_simd = false;
         }
 
         auto * set_table = bakeSetTable(set);
