@@ -752,6 +752,12 @@ private:
                     sub);
             }
             case 8:
+                /// `indexHint` keeps whole granules, so its rows depend on how merges lay out the parts
+                if (deterministic_only)
+                {
+                    return predicate(t, alias, virtuals);
+                }
+                deterministic = false;
                 return fmt::format("indexHint({})", predicate(t, alias, virtuals));
             case 9:
                 return fmt::format("({} OR {})", predicate(t, alias, virtuals), predicate(t, alias, virtuals));
