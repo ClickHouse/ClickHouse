@@ -121,6 +121,40 @@ Chunk MergeSorter::read()
 }
 
 
+size_t MergeSorter::byteSizeOfMergedRows(
+    const Block & header, const Chunks & chunks, const SortDescription & description, size_t rows)
+{
+    /// A merge over copies of the chunks: it converts their columns to the form the cursors need. The columns are
+    /// shared, only the chunks are copied.
+    Chunks inputs;
+    inputs.reserve(chunks.size());
+    for (const auto & chunk : chunks)
+        inputs.emplace_back(chunk.getColumns(), chunk.getNumRows());
+
+    MergeSorter sorter(std::make_shared<const Block>(header), std::move(inputs), description, rows, rows);
+
+    return sorter.queue_variants.callOnBatchVariant(
+        [&](auto & queue)
+        {
+            size_t bytes = 0;
+            size_t left = std::min(rows, sorter.total_input_rows);
+            while (left && queue.isValid())
+            {
+                auto [current_ptr, batch_size] = queue.current();
+                const auto & current = *current_ptr;
+                const size_t batch_rows = std::min(batch_size, left);
+                const size_t first_row = current->getRow();
+                for (size_t row = first_row; row < first_row + batch_rows; ++row)
+                    for (const auto * column : current->all_columns)
+                        bytes += column->byteSizeAt(row);
+                left -= batch_rows;
+                queue.next(batch_rows);
+            }
+            return bytes;
+        });
+}
+
+
 template <MergeSorter::Mode merge_mode, typename TSortingQueue>
 Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
 {

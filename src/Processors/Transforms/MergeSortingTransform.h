@@ -73,12 +73,12 @@ private:
     /// Rows of the chunks accumulated since the previous re-merge or spill: before and after the partial sort.
     size_t sort_input_rows = 0;
     size_t rows_after_partial_sort = 0;
-    /// The largest chunk held since the last spill: the rows a re-merge keeps may be its rows.
-    size_t largest_chunk_bytes = 0;
-    /// Set when a re-merge at the lowered threshold did not pay off; the full threshold is used from then on.
-    bool use_full_remerge_threshold = false;
-    /// Set together with it until the next re-merge: that one waits for this many bytes in total, kept chunk counted.
-    size_t fallback_window_bytes = 0;
+    /// What the sort would hold without the lowered threshold: the chunk its last re-merge kept, as that re-merge
+    /// made it, and the bytes of the chunks accumulated since (as they arrived). A re-merge at the lowered threshold
+    /// leaves both as they are: the re-merge and the spill are decided on this window, so they happen where they
+    /// happen without the lowering.
+    size_t full_threshold_kept_bytes = 0;
+    size_t full_threshold_new_bytes = 0;
     double remerge_lowered_memory_bytes_ratio;
     size_t max_bytes_in_block_before_external_sort;
     size_t max_bytes_in_query_before_external_sort;
@@ -96,10 +96,15 @@ private:
     /// If remerge doesn't save memory at least several times, mark it as useless and don't do it anymore.
     bool remerge_is_useful = true;
 
-    /// Merge all accumulated blocks to keep no more than limit rows.
-    void remerge();
+    /// Merge all accumulated blocks to keep no more than limit rows. `at_full_threshold` is set for a re-merge the
+    /// sort makes without the lowered threshold; only that one is judged by the ratio.
+    void remerge(bool at_full_threshold);
 
     size_t remergeThreshold() const;
+
+    /// Whether a re-merge at the lowered threshold is due: it holds its input and its result at once, and is made
+    /// only when its result is known to pay off and to fit, both found before the merge.
+    bool loweredThresholdRemergeDue(size_t bytes_for_remerge) const;
 
     bool isSpillDue() const;
 
