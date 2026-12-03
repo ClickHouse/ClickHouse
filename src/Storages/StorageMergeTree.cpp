@@ -18,6 +18,7 @@
 #include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <Disks/DiskRoot.h>
 #include <Disks/DiskType.h>
 #include <Disks/supportWritingWithAppend.h>
 #include <IO/SharedThreadPools.h>
@@ -338,6 +339,8 @@ StorageMergeTree::StorageMergeTree(
         /// (`pinned_storage_policy`), so a configuration reload cannot add a disk to it later.
         for (const auto & disk : getDisks())
         {
+            /// An `encrypted` disk has the description of the disk under it, so it is accepted on top of a disk that
+            /// is: its files are in the object storage of that disk, inside the path of the encrypted disk.
             auto description = disk->getDataSourceDescription();
             /// `Azure` is intentionally not accepted yet: the lease protocol's conditional-write
             /// and error-mapping behavior is backend-specific and is currently only covered by
@@ -407,18 +410,29 @@ StorageMergeTree::StorageMergeTree(
         /// the disks are validated above: see the registration of the reader below.
 
         /// The first disk should be the main data disk.
-        ObjectStoragePtr object_storage = getDisks().front()->getObjectStorage();
+        const DiskPtr lease_disk = getDisks().front();
+        ObjectStoragePtr object_storage = lease_disk->getObjectStorage();
 
         auto heartbeat_ms = (*getSettings())[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds();
         auto session_timeout_ms = (*getSettings())[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds();
 
         /// The lease is accessed through the object storage directly, not through the disk's
-        /// metadata, so resolve its key inside the disk's configured key prefix the same way the
-        /// data objects are: otherwise a disk configured with an endpoint like `.../bucket/team-a/data/`
+        /// metadata, so resolve its key inside the root of the disk the same way the paths of the
+        /// disk are: otherwise a disk configured with an endpoint like `.../bucket/team-a/data/`
         /// would keep its lease at the bucket root, outside the prefix its credentials may be
         /// restricted to, and disks with different prefixes would share one lease namespace.
+        /// The root is the key prefix of the object storage and, for an `encrypted` disk, the path of
+        /// the disk inside the disk under it (see `getDiskRoot`): the object storage of an `encrypted` disk
+        /// is the one of the disk under it, so with its key prefix alone two tables with `table_disk` on
+        /// encrypted disks with different paths over one disk would share one lease, and only one of them
+        /// would ever be writable.
+        const auto lease_disk_root = getDiskRoot(lease_disk);
+        if (!lease_disk_root)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Disk '{}' of a table with `leader_election` has no root in the object storage", lease_disk->getName());
+
         String lease_path = ObjectStorageKey::createAsRelative(
-            object_storage->getCommonKeyPrefix(), relative_data_path_for_lease + "leader_election").serialize();
+            lease_disk_root->path, relative_data_path_for_lease + "leader_election").serialize();
 
         leader_election_ptr = std::make_unique<MergeTreeLeaderElection>(
             getStorageID(),
