@@ -299,8 +299,6 @@ Possible values:
 If enabled along with [exclude_deleted_rows_for_part_size_in_merge](/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge),
 deleted rows count for existing data parts will be calculated during table
 starting up. Note that it may slow down start up table loading.
-These exact row counts also allow implicit projections to optimize ungrouped
-`count` queries on parts with lightweight deletes.
 
 Possible values:
 - `true`
@@ -565,6 +563,26 @@ Possible values:
 `(sorting_key_columns..., _block_number, _block_offset)`. Memory usage during apply is bounded by the largest equal-sort-key run.
 
 Old-format patches on disk remain readable regardless of this setting.
+
+## persist_ttl_merge_times {#persist_ttl_merge_times}
+<SettingsInfoBlock type="Bool" default_value="0" />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting to store the time of the last TTL merge in the parts, so that `merge_with_ttl_timeout` survives a restart."}]}]}/>
+
+Store the time of the last merge with delete TTL and of the last merge with recompression TTL in the
+`ttl.txt` file of the parts, and count `merge_with_ttl_timeout` and `merge_with_recompression_ttl_timeout`
+from it. Without it, the time is kept only in memory: after a server restart every partition with expired
+rows gets a TTL merge at once, and every replica of a `ReplicatedMergeTree` table counts the timeout
+from the TTL merges it assigned itself.
+
+When disabled, the stored times are ignored, and the merges and the mutations that write `ttl.txt` again
+do not carry them over to the new parts.
+
+Enable it only after all replicas are upgraded to a version that knows this setting: the older versions
+write `ttl.txt` without the time, so a TTL merge executed by them is not byte-identical to the same merge
+executed with this setting, and the replica that commits it later has to fetch the merged part.
+
+Use the same value on all replicas: `ALTER TABLE ... MODIFY SETTING` is not replicated, so use `ON CLUSTER`.
+With different values, a merged or mutated part can get a different checksum, and the replica has to fetch it.
 
 ## propagate_types_serialization_versions_to_nested_types {#propagate_types_serialization_versions_to_nested_types}
 <SettingsInfoBlock type="Bool" default_value="1" />
