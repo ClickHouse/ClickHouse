@@ -2544,8 +2544,13 @@ if __name__ == "__main__":
         if not title:
             print(f"ERROR: Empty title in {args.title_file}")
             sys.exit(1)
-        if args.related and args.related not in body:
+        # The URL must not continue past its end: a link to `pull/420` is not one to `pull/42`.
+        if args.related and not re.search(re.escape(args.related) + r"(?![\w-])", body):
             body = body.rstrip() + f"\n\nRelated: {args.related}\n"
+        # `create_issue` truncates a longer body, which can cut the `Related:` line.
+        if len(body) > 65536:
+            print(f"ERROR: The body is {len(body)} characters long, GitHub allows 65536")
+            sys.exit(1)
         url = GH.create_issue(
             title=title, body=body, labels=args.labels, repo=args.repo or "", verbose=True
         )
