@@ -309,7 +309,7 @@ LoadTaskPtrs loadMetadata(ContextMutablePtr context, const String & default_data
             restoring_database_for_table_dropping_names.insert(name);
     }
 
-    auto mode = getLoadingStrictnessLevel(/* attach */ true, /* force_attach */ true, has_force_restore_data_flag, /* secondary */ false);
+    auto mode = getLoadingStrictnessLevel(/* attach */ true, /* force_attach */ true, has_force_restore_data_flag, /* secondary */ false, /* full_definition */ false, /* restore */ false);
     TablesLoader loader{context, std::move(loaded_databases), mode};
     auto load_tasks = loader.loadTablesAsync();
     auto startup_tasks = loader.startupTablesAsync();
@@ -555,7 +555,6 @@ static void maybeConvertOrdinaryDatabaseToAtomic(ContextMutablePtr context, cons
         executeTrivialBlockIO(res, context);
 
         /// Unlock UUID mapping, because it will be locked again on database reload.
-        /// It's safe to do during metadata loading, because cleanup task is not started yet.
         DatabaseCatalog::instance().removeUUIDMappingFinally(db_uuid);
         for (const auto & uuid : tables_uuids)
             DatabaseCatalog::instance().removeUUIDMappingFinally(uuid);

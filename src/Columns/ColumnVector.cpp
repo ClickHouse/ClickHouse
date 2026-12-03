@@ -8,6 +8,7 @@
 #include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/CompressTable.h>
 #include <Columns/MaskOperations.h>
 #include <Columns/RadixSortHelper.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
@@ -891,60 +892,9 @@ ALWAYS_INLINE UInt8x16 shuffleBytes(UInt8x16 source, UInt8x16 control)
 #endif
 }
 
-#if defined(__AVX2__)
-using UInt32x8 = UInt32 __attribute__((vector_size(32)));
-using UInt8x8 = UInt8 __attribute__((vector_size(8)));
-
-/// Returns `source[control[i]]` in lane `i`. Clang lowers this loop to a single `vpermd`.
-ALWAYS_INLINE UInt32x8 permuteDwords(UInt32x8 source, UInt32x8 control)
-{
-    UInt32x8 res{};
-    for (size_t i = 0; i < 8; ++i)
-        res[i] = source[control[i]];
-    return res;
-}
-
-/// 4 and 8-byte elements are permuted as dwords in a 32-byte vector (`vpermd`), which moves twice as many rows per lookup.
-/// It needs AVX2: without it the 32-byte permute is split or scalarized and is slower than two 16-byte shuffles.
-/// NEON has no such permute, so ARM keeps the 16-byte shuffle.
-template <size_t ELEMENT_WIDTH>
-constexpr bool COMPRESS_DWORDS = ELEMENT_WIDTH >= 4;
-#else
-template <size_t ELEMENT_WIDTH>
-constexpr bool COMPRESS_DWORDS = false;
-#endif
-
-/// One shuffle handles 8 rows of 1-byte elements (a 256-entry table of 16 bytes would be too large for 16 rows),
-/// otherwise the rows of a 16-byte vector (32-byte for `COMPRESS_DWORDS`).
-template <size_t ELEMENT_WIDTH>
-constexpr size_t COMPRESS_ROWS = ELEMENT_WIDTH == 1 ? 8 : (COMPRESS_DWORDS<ELEMENT_WIDTH> ? 32 : 16) / ELEMENT_WIDTH;
-
 /// One shuffle stores a whole vector of `COMPRESS_ROWS` elements from the current count, which can be past all selected rows.
 template <size_t ELEMENT_WIDTH>
 constexpr size_t COMPRESS_MAX_OVERWRITE = COMPRESS_ROWS<ELEMENT_WIDTH> * ELEMENT_WIDTH;
-
-/// For each mask of `COMPRESS_ROWS` rows, the control that moves the selected elements to the front: byte indices,
-/// or dword indices for `COMPRESS_DWORDS`.
-template <size_t ELEMENT_WIDTH>
-alignas(16) constexpr auto compress_table = []
-{
-    constexpr size_t rows = COMPRESS_ROWS<ELEMENT_WIDTH>;
-    constexpr size_t units = COMPRESS_DWORDS<ELEMENT_WIDTH> ? ELEMENT_WIDTH / 4 : ELEMENT_WIDTH;
-    std::array<std::array<UInt8, 16>, 1 << rows> table{};
-    for (size_t mask = 0; mask < table.size(); ++mask)
-    {
-        size_t out = 0;
-        for (size_t row = 0; row < rows; ++row)
-        {
-            if ((mask >> row) & 1)
-            {
-                for (size_t unit = 0; unit < units; ++unit)
-                    table[mask][out++] = static_cast<UInt8>(row * units + unit);
-            }
-        }
-    }
-    return table;
-}();
 
 /// Writes the rows of the block at `data_pos` selected by `mask` to `res` and returns their number. Mixed blocks are compressed
 /// with a table-driven byte shuffle. Up to `COMPRESS_MAX_OVERWRITE` bytes past the returned count may be written.
@@ -985,7 +935,7 @@ ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
             memcpy(&source, data_pos + i, sizeof(source));
             UInt8x8 control_bytes;
             memcpy(&control_bytes, compress_table<ELEMENT_WIDTH>[rows_mask].data(), sizeof(control_bytes));
-            const UInt32x8 compressed = permuteDwords(source, __builtin_convertvector(control_bytes, UInt32x8));
+            const UInt32x8 compressed = permute(source, __builtin_convertvector(control_bytes, UInt32x8));
             memcpy(res + count, &compressed, sizeof(compressed));
             count += std::popcount(rows_mask);
             continue;
@@ -1040,6 +990,19 @@ void doFilterAlignedShuffle(const UInt8 *& filt_pos, const UInt8 *& filt_end_ali
 }
 }
 #endif
+
+template <typename T>
+void ColumnVector<T>::insertFromEither(
+    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, const IColumn::Filter & condition)
+{
+    insertFromEitherFixedSize(
+        data,
+        assert_cast<const Self &>(src_true).getData(),
+        src_true_is_const,
+        assert_cast<const Self &>(src_false).getData(),
+        src_false_is_const,
+        condition);
+}
 
 template <typename T>
 ColumnPtr ColumnVector<T>::filter(const IColumn::Filter & filt, ssize_t result_size_hint) const
@@ -1193,7 +1156,7 @@ MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, [[may
     {
         for (size_t i = 0; i < size; ++i)
         {
-            size_t span_size = (offsets[i] - offsets[i - 1]);
+            size_t span_size = (offsets[i] - offsets[static_cast<ssize_t>(i) - 1]);
             if (!span_size)
                 continue;
             /// We will do block writes of "padding_elements" size from left to write, so writing more bytes than necessary is ok
@@ -1206,7 +1169,7 @@ MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, [[may
             it = result + offsets[i];
 
             if constexpr (use_window)
-                if (i + window_size - 1 < size && offsets[i] == offsets[i + window_size - 1])
+                if (i + window_size - 1 < size && offsets[i] == offsets[static_cast<ssize_t>(i + window_size) - 1])
                     i += window_size - 1;
         }
     }
@@ -1218,7 +1181,7 @@ MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, [[may
             std::fill(it, span_end, data[i]);
             it = span_end;
             if constexpr (use_window)
-                if (i + window_size - 1 < size && offsets[i] == offsets[i + window_size - 1])
+                if (i + window_size - 1 < size && offsets[i] == offsets[static_cast<ssize_t>(i + window_size) - 1])
                     i += window_size - 1;
         }
     }
@@ -1239,7 +1202,7 @@ ColumnPtr ColumnVector<T>::replicate(const IColumn::Offsets & offsets) const
 
     auto res = this->create(offsets.back());
 
-    /// This formula provides the optimum for a very simplified and probably wrong model for the number of additional checks (offsets[i] == offsets[i + window - 1])
+    /// This formula provides the optimum for a very simplified and probably wrong model for the number of additional checks (offsets[i] == offsets[static_cast<ssize_t>(i + window) - 1])
     /// The threshold of 16 is chosen experimentally, based on the case when all offsets are 0 and we spend no time doing actual copying (i.e. the overhead
     /// from these additional checks is pronounced the most).
     const size_t window_size = static_cast<size_t>(sqrt(1 + size / offsets.back()));
