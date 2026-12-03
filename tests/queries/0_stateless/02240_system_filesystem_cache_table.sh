@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: long, no-fasttest, no-parallel, no-object-storage, no-random-settings
+# Tags: long, no-fasttest, no-parallel, no-object-storage, no-random-settings, no-flaky-check
+# Tag no-flaky-check -- the queries to system.filesystem_cache are too slow there: they read the caches filled by the other
+# tests of the check, and the test does not fit into the timeout with sanitizers
 # min_bytes_for_full_part_storage = 0: the test checks the file segments of the separate files of a part,
 # and on object storage a small part is in packed storage by default.
 
