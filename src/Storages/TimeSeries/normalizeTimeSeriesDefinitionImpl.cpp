@@ -66,6 +66,7 @@ namespace TimeSeriesSetting
     extern const TimeSeriesSettingsBool store_min_time_and_max_time;
     extern const TimeSeriesSettingsBool store_time_ranges;
     extern const TimeSeriesSettingsUInt64 tags_bucket_step_seconds;
+    extern const TimeSeriesSettingsASTFunction tags_partition_by;
     extern const TimeSeriesSettingsUInt64 tags_index_granularity;
     extern const TimeSeriesSettingsMap tags_to_columns;
     extern const TimeSeriesSettingsUInt64 version;
@@ -697,7 +698,6 @@ namespace
     }
 
     /// The generated partition key of a tags table with a row per time bucket: one partition per month, as for the samples table.
-    /// The buckets are aligned to the days of UTC (see `tags_bucket_step_seconds`), so a bucket never spans two partitions.
     ASTPtr getDefaultTagsPartitionKey()
     {
         return getDefaultSamplesPartitionKey();
@@ -819,7 +819,7 @@ namespace
         if (new_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS)
             old_settings.removeSetting("store_time_ranges");
         else
-            old_settings.removeSetting("tags_bucket_step_seconds");
+            old_settings.removeSettings({"tags_bucket_step_seconds", "tags_partition_by"});
 
         /// The settings of the buckets of samples exist from version MIN_WITH_BUCKETED_SAMPLES (see TimeSeriesVersion.h),
         /// so they aren't copied into a table pinned to an earlier version.
@@ -1451,8 +1451,17 @@ namespace
                     {"index_granularity", settings[TimeSeriesSetting::tags_index_granularity].value},
                     {"allow_dimensions_outside_sorting_key", static_cast<UInt64>(1)}});
 
-                if (bucketed && partitioning_equals(getDefaultTagsPartitionKey()->formatWithSecretsOneLine()))
-                    inner_engine.reset(inner_engine.partition_by);
+                /// The partition key of a table with a row per time bucket is the `tags_partition_by` setting if set, otherwise the default one.
+                /// The tables of earlier versions were generated without a partition key.
+                if (bucketed)
+                {
+                    const auto & partition_by = settings[TimeSeriesSetting::tags_partition_by].value;
+                    String expected_partition_by = partition_by
+                        ? partition_by->formatWithSecretsOneLine()
+                        : getDefaultTagsPartitionKey()->formatWithSecretsOneLine();
+                    if (partitioning_equals(expected_partition_by))
+                        inner_engine.reset(inner_engine.partition_by);
+                }
                 break;
             }
 
@@ -2162,9 +2171,18 @@ namespace
                     set_engine_setting("allow_dimensions_outside_sorting_key", 1);
                 }
 
-                /// One partition per month, as for the samples table: the tags of a month can be dropped together with its samples.
-                if (settings.hasBucketedTags() && is_merge_tree() && !has_partition_by())
+                if (const auto & partition_by = settings[TimeSeriesSetting::tags_partition_by].value)
+                {
+                    /// An explicitly set `tags_partition_by` overrides the partition key from the engine declaration.
+                    require_merge_tree("The setting `tags_partition_by`");
+                    set_partition_by(partition_by->clone());
+                }
+                else if (settings.hasBucketedTags() && is_merge_tree() && !has_partition_by())
+                {
+                    /// Otherwise a declared partition key is kept; if there is none, the default one is used. It is one partition per month,
+                    /// as for the samples table: the tags of a month can be dropped together with its samples.
                     set_partition_by(getDefaultTagsPartitionKey());
+                }
                 break;
             }
 

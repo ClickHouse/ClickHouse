@@ -26,6 +26,9 @@ CREATE TABLE ts_1d ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
 CREATE TABLE ts_6h ENGINE = TimeSeries SETTINGS tags_bucket_step_seconds = 21600, recent_samples_ttl_seconds = 0;
 CREATE TABLE ts_no_cache ENGINE = TimeSeries SETTINGS tags_deduplication_cache_size_bytes = 0, recent_samples_ttl_seconds = 0;
 CREATE TABLE ts_months ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
+CREATE TABLE ts_days ENGINE = TimeSeries
+    SETTINGS tags_partition_by = 'toYYYYMMDD(toDateTime(bucket, \'UTC\'))', tags_bucket_step_seconds = 345600, recent_samples_ttl_seconds = 0
+    TAGS INNER ENGINE = ReplacingMergeTree PARTITION BY toYear(toDateTime(bucket, 'UTC'));
 "
 
 # The rows of the tags table without the deduplication cache are counted before a merge.
@@ -41,16 +44,19 @@ SELECT name, extract(create_table_query, 'version = [0-9]+'), extract(create_tab
 FROM system.tables WHERE database = currentDatabase() AND name IN ('ts_1d', 'ts_6h') ORDER BY name;
 "
 
+echo '-- definition of the tags table with the setting tags_partition_by: it overrides the partition key of the engine declaration'
+$CLIENT -q "SELECT engine_full FROM system.tables WHERE database = currentDatabase() AND name = '$(inner_table ts_days tags)'"
+
 echo '-- time ranges tables: version 12, version 13'
 inner_table ts_v12 timeranges | wc -l
 inner_table ts_1d timeranges | wc -l
 
-echo '-- rejected: the time ranges table, the step of the buckets for an earlier version, a zero step, a step not dividing a day'
+echo '-- rejected: the time ranges table, the settings of the buckets of the tags table for an earlier version, a zero step'
 $CLIENT -q "CREATE TABLE ts_rejected ENGINE = TimeSeries SETTINGS store_time_ranges = 1" 2>&1 | grep -o -m1 'INVALID_SETTING_VALUE'
 $CLIENT -q "CREATE TABLE ts_rejected ENGINE = TimeSeries TIME RANGES INNER ENGINE = AggregatingMergeTree" 2>&1 | grep -o -m1 'INCORRECT_QUERY'
 $CLIENT -q "CREATE TABLE ts_rejected ENGINE = TimeSeries SETTINGS version = 12, tags_bucket_step_seconds = 86400" 2>&1 | grep -o -m1 'INVALID_SETTING_VALUE'
+$CLIENT -q "CREATE TABLE ts_rejected ENGINE = TimeSeries SETTINGS version = 12, tags_partition_by = 'toYYYYMM(bucket)'" 2>&1 | grep -o -m1 'INVALID_SETTING_VALUE'
 $CLIENT -q "CREATE TABLE ts_rejected ENGINE = TimeSeries SETTINGS tags_bucket_step_seconds = 0" 2>&1 | grep -o -m1 'INVALID_SETTING_VALUE'
-$CLIENT -q "CREATE TABLE ts_rejected ENGINE = TimeSeries SETTINGS tags_bucket_step_seconds = 345600" 2>&1 | grep -o -m1 'INVALID_SETTING_VALUE'
 
 # The buckets of one day start at 0, 86400, and 345600. The buckets of six hours start at 0, 86400, and 388800.
 inserts=""
@@ -88,6 +94,15 @@ INSERT INTO ts_months (metric_name, tags, samples) VALUES
 SELECT DISTINCT partition FROM system.parts WHERE database = currentDatabase() AND table = '$(inner_table ts_1d tags)' AND active ORDER BY partition;
 SELECT toUnixTimestamp(bucket) FROM timeSeriesTags(ts_months) ORDER BY ALL;
 SELECT DISTINCT partition FROM system.parts WHERE database = currentDatabase() AND table = '$(inner_table ts_months tags)' AND active ORDER BY partition;
+"
+
+echo '-- partitions of the tags table with the setting tags_partition_by: buckets of four days, one partition per day'
+$CLIENT -nm -q "
+INSERT INTO ts_days (metric_name, tags, samples) VALUES
+    ('cpu', map('job', 'a'), [(toDateTime64(1000, 3), 1.), (toDateTime64(87400, 3), 2.), (toDateTime64(400000, 3), 3.)]);
+SELECT toUnixTimestamp(bucket) FROM timeSeriesTags(ts_days) ORDER BY ALL;
+SELECT DISTINCT partition FROM system.parts WHERE database = currentDatabase() AND table = '$(inner_table ts_days tags)' AND active ORDER BY partition;
+SELECT tags, value FROM prometheusQuery(ts_days, 'cpu', 400010) ORDER BY ALL;
 "
 
 function compare_all()
@@ -190,4 +205,5 @@ DROP TABLE ts_1d;
 DROP TABLE ts_6h;
 DROP TABLE ts_no_cache;
 DROP TABLE ts_months;
+DROP TABLE ts_days;
 "

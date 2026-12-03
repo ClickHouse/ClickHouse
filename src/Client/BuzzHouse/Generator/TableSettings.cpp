@@ -1252,6 +1252,7 @@ static std::unordered_map<String, CHSetting> timeSeriesTableSettings = {
     {"tags_deduplication_cache_expiration_seconds", timeSeriesSecondsSetting},
     {"tags_deduplication_cache_size_bytes", bytesRangeSetting},
     {"tags_index_granularity", highRangeNonZeroSetting},
+    {"tags_partition_by", timeSeriesPartitionBySetting},
     {"tags_to_columns",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)

@@ -6,10 +6,12 @@ bucket	DateTime64(3)
 ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, \'UTC\')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192
 ts_1d	version = 13	tags_bucket_step_seconds = 86400	1
 ts_6h	version = 13	tags_bucket_step_seconds = 21600	1
+-- definition of the tags table with the setting tags_partition_by: it overrides the partition key of the engine declaration
+ReplacingMergeTree PARTITION BY toYYYYMMDD(toDateTime(bucket, \'UTC\')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192
 -- time ranges tables: version 12, version 13
 1
 0
--- rejected: the time ranges table, the step of the buckets for an earlier version, a zero step, a step not dividing a day
+-- rejected: the time ranges table, the settings of the buckets of the tags table for an earlier version, a zero step
 INVALID_SETTING_VALUE
 INCORRECT_QUERY
 INVALID_SETTING_VALUE
@@ -45,6 +47,12 @@ mixed_hist	2	388800	1
 2678400
 197001
 197002
+-- partitions of the tags table with the setting tags_partition_by: buckets of four days, one partition per day
+0
+345600
+19700101
+19700105
+[('__name__','cpu'),('job','a')]	3
 -- instant query in the first bucket
 [('__name__','cpu'),('instance','1'),('job','a')]	1
 [('__name__','cpu'),('instance','2'),('job','a')]	10

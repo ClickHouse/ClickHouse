@@ -1587,18 +1587,24 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         timestamps_arrays.push_back({*histograms->outer_offsets, histograms->timestamps});
 
     /// Step 3. Push the tags block without the time series already written to the "tags" table.
-    /// A table with a row per time bucket identifies a row by the time series and the bucket.
-    std::optional<size_t> bucket_column_index;
-    if (tags_bucket_step.value)
-    {
+    const bool has_bucketed_tags = (tags_bucket_step.value != 0);
+    if (has_bucketed_tags)
         tags_block = splitTagsBlockByBuckets(tags_block, filter, timestamps_arrays, timestamp_type, tags_bucket_step);
-        bucket_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::Bucket);
-    }
 
     if (tags_deduplication_cache)
-        tags_block = tags_deduplication_cache->filterOutWrittenRows(
-            tags_block, /* key_column_index = */ tags_block.getPositionByName(TimeSeriesColumnNames::ID), pending_tags,
-            /* filter = */ {}, bucket_column_index);
+    {
+        const size_t id_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::ID);
+        if (has_bucketed_tags)
+        {
+            /// A table with a row per time bucket identifies a row by the time series and the bucket.
+            const size_t bucket_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::Bucket);
+            tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, std::pair{id_column_index, bucket_column_index}, pending_tags);
+        }
+        else
+        {
+            tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, id_column_index, pending_tags);
+        }
+    }
 
     /// Tags are pushed first so that if the samples insert fails,
     /// we don't end up with sample rows referencing IDs that were never written to the tags table.

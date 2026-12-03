@@ -57,8 +57,8 @@ namespace DB
 ///       versions store no histograms.
 ///  13 - The "tags" target table stores a row of a time series for each time bucket with samples of the series (the column
 ///       `bucket`, the setting `tags_bucket_step_seconds`). An inner "tags" table is partitioned by the month of `bucket`
-///       and ordered by `(bucket, metric_name, id)`. The time series are filtered by time with the `bucket` column,
-///       so there is no "time ranges" target table and no `store_time_ranges` setting.
+///       (the setting `tags_partition_by`) and ordered by `(bucket, metric_name, id)`. The time series are filtered by time
+///       with the `bucket` column, so there is no "time ranges" target table and no `store_time_ranges` setting.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
