@@ -250,7 +250,7 @@ template <typename Maps>
 BuildResult
 HashJoinTable::insert(const InsertSettings & settings, const InsertRows & rows, size_t stream, absl::FunctionRef<void(size_t)> add_bytes)
 {
-    return dispatchType([&]<Type TYPE>() { return insertTyped<TYPE, Maps>(settings, rows, arena(stream), add_bytes); });
+    return HashJoin::dispatchBuildType(key_type, [&]<Type TYPE>() { return insertTyped<TYPE, Maps>(settings, rows, arena(stream), add_bytes); });
 }
 
 template <HashJoin::Type TYPE, typename Maps>

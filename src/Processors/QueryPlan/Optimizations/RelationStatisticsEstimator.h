@@ -27,4 +27,10 @@ struct RelationStatsOptions
 /// rooted at `node`, keyed by the subtree's output column names.
 RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions options = {});
 
+/// Rows available to a single local probe, through projections and full sorts of a known read.
+std::optional<UInt64> getFingerprintProbeRows(const QueryPlan::Node & probe, const FindSingleNodeRead & find_single_node_read);
+
+/// Whether a late rewrite still leaves an unrestricted source feeding this probe.
+bool hasUnfilteredFingerprintProbeSource(const QueryPlan::Node & probe);
+
 }

@@ -38,6 +38,8 @@ struct LeftBlockState
     VectorWithMemoryTracking<DisjunctState> disjuncts;
     /// The key type of the first call. The types of the kept key getters follow from it.
     HashJoin::Type key_type{};
+    /// Local to this probe. Other blocks can still benefit from active indexes in the same table.
+    bool use_ordinary_fingerprint_lookup = false;
     /// The last batch that the key search ran on: the block rows `[first_row, end_row)`. When the row limit stops a call
     /// inside this batch, the next call of the block starts with the rest of its rows and does not look them up again.
     struct LookedUpRows

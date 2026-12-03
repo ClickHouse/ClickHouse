@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/HashJoin/FingerprintLookupStats.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/SpillableAdapter.h>
@@ -16,6 +17,7 @@
 #include <base/defines.h>
 
 #include <mutex>
+#include <optional>
 
 namespace DB
 {
@@ -64,6 +66,7 @@ class GraceHashJoin final : public IJoin
         size_t right_spilled_compressed_bytes = 0;
 
         UInt64 left_rows_total = 0;
+        FingerprintLookupStats fingerprints;
         MatchedRowsAccumulator matched_left;
         MatchedRowsAccumulator matched_right;
 
@@ -99,6 +102,7 @@ public:
     bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
     void checkTypesOfKeys(const Block & block) const override;
     JoinResultPtr joinBlock(Block block) override;
+    JoinResultPtr joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * history) override;
 
     void setTotals(const Block & block) override;
     const Block & getTotals() const override;
@@ -120,6 +124,8 @@ public:
     bool hasDelayedBlocks() const override { return true; }
 
     void onBuildPhaseFinish() override;
+    bool hasPostBuildPhase() const override;
+    void runPostBuildPhase() override;
 
     static bool isSupported(const std::shared_ptr<TableJoin> & table_join);
 
@@ -151,6 +157,7 @@ private:
     /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
     void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context);
     bool canForceRepartition() const;
+    void finalizeBucketForProbe();
 
     /// Check that join satisfies limits on rows/bytes in table_join.
     bool hasMemoryOverflow(size_t total_rows, size_t total_bytes) const;
@@ -224,6 +231,11 @@ private:
     /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
     SharedMutex load_mutex;
     std::unique_ptr<ThreadPool> load_pool;
+
+    bool initial_build_finished = false;
+
+    /// A sealed bucket can add optional probe metadata. Only its original build bytes survive in the hard cap.
+    std::optional<size_t> finalized_bucket_build_bytes;
 
     /// What the buckets built and already released held, for the `max_rows_in_join` /
     /// `max_bytes_in_join` check. The bucket in memory right now is added on top, see `checkSizeLimits`.

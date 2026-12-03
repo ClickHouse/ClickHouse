@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bitset>
+
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <Interpreters/HashJoin/BuildSlots.h>
 #include <Interpreters/HashJoin/HashJoin.h>
@@ -7,12 +9,14 @@
 #include <Interpreters/HashJoin/KeyGetter.h>
 #include <Interpreters/JoinUtils.h>
 #include <Columns/IColumn.h>
+#include <Columns/ColumnsNumber.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/Prefetching.h>
 
 #include <absl/functional/function_ref.h>
 
 #include <any>
+#include <array>
 #include <functional>
 #include <optional>
 #include <span>
@@ -193,7 +197,7 @@ public:
         const HashJoinBuildLayout & layout,
         bool robin_hood_allowed);
 
-    /// The key type of the maps. Only `tryConvertToFixedHashMap` changes it.
+    /// The key type of the maps. `tryConvertToFixedHashMap` and `prepareFingerprintIndex` may change it before probing.
     Type type() const { return key_type; }
 
     /// The key range of a direct-addressed map. Only `tryConvertToFixedHashMap` sets it.
@@ -296,6 +300,30 @@ public:
     size_t bufferBytes() const;
     size_t bufferSizeInCells() const;
     size_t cellSize() const;
+
+    using FingerprintBucketMask = std::bitset<NUM_HASH_TABLE_BUCKETS>;
+    struct FingerprintBucket
+    {
+        size_t keys = 0;
+        size_t capacity = 0;
+        [[nodiscard]] bool canPrepare() const { return keys != 0 && capacity >= FingerprintHashTableDetails::group_width; }
+    };
+    /// Report each ordinary bucket independently. A serial map has a single bucket.
+    [[nodiscard]] bool canPrepareFingerprintIndex() const;
+    [[nodiscard]] std::vector<FingerprintBucket> fingerprintBuckets() const;
+    [[nodiscard]] size_t fingerprintWrapperBytes() const;
+    [[nodiscard]] size_t countFingerprintSampleHits(std::span<const UInt64> values) const;
+    /// Allocate all indexes before moving any cells. Called under the first-probe barrier.
+    static constexpr size_t fingerprint_bucket_monitor_bytes = NUM_HASH_TABLE_BUCKETS * sizeof(std::atomic<UInt64>);
+    void prepareFingerprintIndex(bool simd, const FingerprintBucketMask & buckets, bool monitor = false);
+    void activateLateFingerprintIndex(absl::FunctionRef<void(size_t)> account);
+    [[nodiscard]] size_t lateFingerprintBytes() const { return late_index_bytes.load(std::memory_order_relaxed); }
+    [[nodiscard]] size_t preparedFingerprintBuckets() const { return prepared_fingerprint_buckets.load(std::memory_order_relaxed); }
+    [[nodiscard]] size_t activeFingerprintBuckets() const { return active_fingerprint_buckets.load(std::memory_order_acquire); }
+    [[nodiscard]] bool fingerprintsEnabled(size_t bucket) const;
+    [[nodiscard]] bool disableFingerprints(size_t bucket);
+    /// Pool hit and within-block repeat counts over a window of this bucket's eligible probes.
+    bool shouldDisableFingerprintBucket(size_t bucket, size_t rows, size_t hits, size_t repeats);
 
     /// Replaces the map of a `key32` or `key64` table with a direct-addressed one if its keys span a small enough range. That
     /// map reads keys relative to the key range. Sets the key type and the key range of the table, and returns whether it did.
@@ -514,7 +542,14 @@ private:
     template <bool is_signed, typename Key, typename Maps>
     bool tryConvertToFixedHashMapImpl(Maps & maps_);
 
+    using IndexDeleter = FingerprintHashTableDetails::MetadataDeleter<HashTableAllocator>;
+    std::unique_ptr<uint8_t, IndexDeleter> late_index{nullptr, IndexDeleter{}};
+    std::atomic<size_t> late_index_bytes{0};
     Type key_type;
+    std::atomic<size_t> prepared_fingerprint_buckets{0};
+    std::atomic<size_t> active_fingerprint_buckets{0};
+    std::atomic<UInt64> serial_fingerprint_samples{0};
+    std::unique_ptr<std::atomic<UInt64>[]> fingerprint_bucket_samples;
     JoinKeyRange key_range;
     Sizes key_sizes;
     HashJoin::MapsVariant maps;

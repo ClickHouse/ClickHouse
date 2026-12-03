@@ -20,6 +20,7 @@ namespace ErrorCodes
 }
 
 class TableJoin;
+struct FingerprintProbeHistory;
 class NotJoinedBlocks;
 class IBlocksStream;
 using IBlocksStreamPtr = std::shared_ptr<IBlocksStream>;
@@ -195,11 +196,19 @@ public:
      */
     virtual void initialize(const Block & /* left_sample_block */) {}
 
+    /// Planning only. A filter or early stop can invalidate the whole-stream budget for automatic fingerprints.
+    virtual void invalidateAutoFingerprintProbeEstimate() {}
+
     virtual void checkTypesOfKeys(const Block & block) const = 0;
 
     /// Join the block with data from left hand of JOIN to the right hand data (that was previously built by calls to addBlockToJoin).
     /// Could be called from different threads in parallel.
     virtual JoinResultPtr joinBlock(Block block) = 0;
+    /// Optional per-stream statistics for joins that reconsider their probe strategy across blocks.
+    virtual JoinResultPtr joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * /*history*/)
+    {
+        return joinBlock(std::move(block));
+    }
 
     /** Set/Get totals for right table
       * Keep "totals" (separate part of dataset, see WITH TOTALS) to use later.

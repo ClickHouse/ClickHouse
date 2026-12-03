@@ -54,7 +54,8 @@ public:
         size_t max_num_buckets_,
         HashJoinBuildLayout build_layout_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
-        bool any_take_last_row_ = false);
+        bool any_take_last_row_ = false,
+        std::optional<UInt64> estimated_probe_rows_ = {});
 
     ~SpillingHashJoin() override;
 
@@ -84,6 +85,7 @@ public:
     void checkTypesOfKeys(const Block & block) const override;
     void initialize(const Block & sample_block) override;
     JoinResultPtr joinBlock(Block block) override;
+    JoinResultPtr joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * history) override;
 
     void setTotals(const Block & block) override;
     const Block & getTotals() const override;
@@ -127,6 +129,7 @@ public:
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
 
+    void invalidateAutoFingerprintProbeEstimate() override;
     void onBuildPhaseFinish() override;
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;
 
@@ -134,9 +137,8 @@ public:
     /// `HashJoin` still gets its post-build optimizations (right-table reranging, conversion to a
     /// fixed hash map, publishing the shared runtime filter).
     /// After a spill to `MergeJoin`, forwarding runs its post-build phase, which merges the right
-    /// blocks. After a spill to `GraceHashJoin`, which does not override these methods,
-    /// `GraceHashJoin` itself runs the post-build phase only when the right table ended up in a
-    /// single bucket. Multi-bucket spills skip it, because a hash table holding one bucket cannot
+    /// blocks. After a spill to `GraceHashJoin`, its post-build phase runs only when
+    /// the right table ended up in a single bucket. Multi-bucket spills skip it, because a hash table holding one bucket cannot
     /// produce a runtime filter valid for the whole right table.
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;

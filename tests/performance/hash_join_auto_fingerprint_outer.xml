@@ -1,0 +1,18 @@
+<test run_all_queries="1">
+    <settings>
+        <max_threads>2</max_threads>
+    </settings>
+    <create_query>CREATE TABLE fp_outer_dimension (k UInt64, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE fp_outer_facts (id UInt64, k UInt64) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO fp_outer_dimension SELECT intHash64(number + 17), number + 1 FROM numbers(32768)</fill_query>
+    <fill_query>
+        INSERT INTO fp_outer_facts
+        SELECT number, intHash64(if(number % 128 = 0, intDiv(number, 128), number + 32768) + 17)
+        FROM numbers(4194304)
+    </fill_query>
+    <!-- Each dimension key matches once. The left join also preserves every unmatched fact. -->
+    <query>SELECT count(), sum(f.id), sum(d.v) FROM fp_outer_facts AS f ALL LEFT JOIN fp_outer_dimension AS d ON f.k = d.k</query>
+    <query>SELECT count(), sum(f.id), sum(d.v) FROM fp_outer_facts AS f ALL INNER JOIN fp_outer_dimension AS d ON f.k = d.k</query>
+    <drop_query>DROP TABLE IF EXISTS fp_outer_facts</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fp_outer_dimension</drop_query>
+</test>

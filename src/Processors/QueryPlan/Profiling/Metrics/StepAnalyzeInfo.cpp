@@ -56,6 +56,9 @@ std::string_view toString(MetricKey key)
         case MetricKey::QError: return "q-error";
 
         case MetricKey::UniqueKeys: return "unique keys";
+        case MetricKey::FingerprintLookup: return "fingerprints";
+        case MetricKey::FingerprintBuckets: return "indexed buckets";
+        case MetricKey::ActiveFingerprintBuckets: return "active indexed buckets";
         case MetricKey::Memory: return "memory";
         case MetricKey::Bytes: return "bytes";
         case MetricKey::Buckets: return "buckets";
@@ -111,6 +114,7 @@ MetricFormat formatOf(MetricKey key)
         case MetricKey::Compressed:
         case MetricKey::Storage:
         case MetricKey::FilterType:
+        case MetricKey::FingerprintLookup:
         case MetricKey::ReplacedFilterType:
         case MetricKey::Reason:
             return MetricFormat::Raw;
@@ -126,6 +130,8 @@ MetricFormat formatOf(MetricKey key)
         case MetricKey::Matched:
         case MetricKey::UniqueKeys:
         case MetricKey::Buckets:
+        case MetricKey::FingerprintBuckets:
+        case MetricKey::ActiveFingerprintBuckets:
         case MetricKey::Rehashes:
         case MetricKey::Blocks:
         case MetricKey::Estimated:

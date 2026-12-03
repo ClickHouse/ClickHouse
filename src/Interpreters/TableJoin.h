@@ -151,6 +151,7 @@ private:
     const bool join_use_nulls = false;
     const UInt64 cross_join_min_rows_to_compress = 1000;
     const UInt64 cross_join_min_bytes_to_compress = 10000;
+    const size_t max_block_size = 0;
     const size_t max_joined_block_rows = 0;
     const size_t max_joined_block_bytes = 0;
     const bool joined_block_split_single_row = false;
@@ -174,6 +175,8 @@ private:
     const HashJoinLayout hash_join_layout = HashJoinLayout::AUTO;
     const bool enable_join_fixed_hash_table_conversion = false;
     const bool enable_join_key_only_hash_tables = false;
+    const UInt64 fingerprint_mode = 0;
+    const UInt64 fingerprint_probe_history_blocks = 0;
     const bool enable_robin_hood_hash_for_joins = false;
     const bool join_runtime_filter_from_fixed_hash_table = false;
     /// The planner turns it off for a join that is faster with exact keys, see `shouldPackStringJoinKeys` in `PlannerJoins.cpp`.
@@ -347,6 +350,7 @@ public:
     bool allowParallelNonJoinedRowsProcessing() const { return parallel_non_joined_rows_processing; }
     bool preferParallelHashLayout(
         HashJoinLayout layout, std::optional<UInt64> rhs_size_estimation, UInt64 parallel_hash_join_threshold) const;
+    size_t maxBlockSize() const { return max_block_size; }
     size_t maxJoinedBlockRows() const { return max_joined_block_rows; }
     size_t maxJoinedBlockBytes() const { return max_joined_block_bytes; }
     size_t maxRowsInRightBlock() const { return partial_merge_join_rows_in_right_blocks; }
@@ -362,6 +366,8 @@ public:
     HashJoinLayout hashJoinLayout() const { return hash_join_layout; }
     bool enableJoinFixedHashTableConversion() const { return enable_join_fixed_hash_table_conversion; }
     bool enableJoinKeyOnlyHashTables() const { return enable_join_key_only_hash_tables; }
+    [[nodiscard]] UInt64 getFingerprintMode() const { return fingerprint_mode; }
+    [[nodiscard]] UInt64 getFingerprintProbeHistoryBlocks() const { return fingerprint_probe_history_blocks; }
     bool enableRobinHoodHashForJoins() const { return enable_robin_hood_hash_for_joins; }
     bool joinRuntimeFilterFromFixedHashTable() const { return join_runtime_filter_from_fixed_hash_table; }
     bool enablePackedStringKeysInHashJoin() const { return enable_packed_string_keys_in_hash_join; }

@@ -51,7 +51,8 @@ SpillingHashJoin::SpillingHashJoin(
     size_t max_num_buckets_,
     HashJoinBuildLayout build_layout_,
     const HashJoinStatsCollectingParams & stats_collecting_params_,
-    bool any_take_last_row_)
+    bool any_take_last_row_,
+    std::optional<UInt64> estimated_probe_rows_)
     : log(getLogger("SpillingHashJoin"))
     , table_join(std::move(table_join_))
     , left_sample_block(std::move(left_sample_block_))
@@ -62,7 +63,7 @@ SpillingHashJoin::SpillingHashJoin(
     , any_take_last_row(any_take_last_row_)
     , max_bytes_before_external_join(table_join->maxBytesBeforeExternalJoin())
 {
-    hash_join = HashJoin::create(table_join, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
+    hash_join = HashJoin::create(table_join, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_, estimated_probe_rows_);
     /// Until the build phase ends this join may have to hand its right blocks to `GraceHashJoin`.
     hash_join->keepRightBlocksForAnotherAlgorithm();
     supports_parallel_non_joined_blocks_processing = hash_join->supportParallelNonJoinedBlocksProcessing();
@@ -376,6 +377,11 @@ void SpillingHashJoin::throwIfSwitchFailed() const
             switch_error_message);
 }
 
+void SpillingHashJoin::invalidateAutoFingerprintProbeEstimate()
+{
+    hash_join->invalidateAutoFingerprintProbeEstimate();
+}
+
 void SpillingHashJoin::onBuildPhaseFinish()
 {
     throwIfSwitchFailed();
@@ -409,7 +415,7 @@ void SpillingHashJoin::onBuildPhaseFinish()
     /// right blocks were kept in case it did are now dead weight for the whole probe phase, so a
     /// join that stores only the keys can drop them.
     if (state.load(std::memory_order_acquire) == State::IN_MEMORY_JOIN)
-        hash_join->dropRightBlocksKeptForAnotherAlgorithm();
+        hash_join->dropRightBlocksKeptForAnotherAlgorithm(max_bytes_before_external_join);
 }
 
 bool SpillingHashJoin::canPreserveLeftBlockOrder() const
@@ -503,14 +509,16 @@ void SpillingHashJoin::initialize(const Block & sample_block)
     hash_join->initialize(sample_block);
 }
 
-JoinResultPtr SpillingHashJoin::joinBlock(Block block)
+JoinResultPtr SpillingHashJoin::joinBlock(Block block) { return joinBlockWithProbeHistory(std::move(block), nullptr); }
+
+JoinResultPtr SpillingHashJoin::joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * history)
 {
     /// During header computation (transformHeader), `joinBlock` is called with an empty block
     /// before any data is added. Delegate to the appropriate join in COLLECTING state.
     if (state.load(std::memory_order_acquire) == State::COLLECTING)
-        return hash_join->joinBlock(std::move(block));
+        return hash_join->joinBlockWithProbeHistory(std::move(block), history);
 
-    return chosen_join->joinBlock(std::move(block));
+    return chosen_join->joinBlockWithProbeHistory(std::move(block), history);
 }
 
 void SpillingHashJoin::setTotals(const Block & block)

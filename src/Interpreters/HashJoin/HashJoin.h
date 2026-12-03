@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <exception>
 #include <bit>
 #include <deque>
 #include <memory>
@@ -11,6 +12,8 @@
 #include <vector>
 
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/HashJoin/LateFingerprintAdmission.h>
+#include <Interpreters/HashJoin/FingerprintLookupStats.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/RowRefs.h>
@@ -22,17 +25,24 @@
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/TableLockHolder.h>
+#include <Common/Exception.h>
 #include <Common/HashTable/FixedHashMap.h>
 #include <Common/HashTable/FixedHashSet.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/HashTableTraits.h>
 #include <Common/HashTable/PartitionedFixedHashTable.h>
+#include <Interpreters/HashJoin/NativeFingerprintJoinMap.h>
 #include <Common/HashTable/TwoLevelHashMap.h>
 #include <base/sanitizer_defs.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+extern const int LOGICAL_ERROR;
+}
 
 class TableJoin;
 class ExpressionActions;
@@ -45,6 +55,11 @@ namespace JoinStuff
 {
 /// Flags needed to implement RIGHT and FULL JOINs.
 class JoinUsedFlags;
+}
+
+namespace JoinProbe
+{
+struct LeftBlockState;
 }
 
 namespace JoinCommon
@@ -191,7 +206,8 @@ public:
         size_t reserve_num_,
         const String & instance_id_,
         HashJoinBuildLayout build_layout_,
-        const HashJoinStatsCollectingParams & stats_collecting_params_ = {});
+        const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
+        std::optional<UInt64> estimated_probe_rows_ = {});
 
     /// A join without a reserve or an instance id.
     static std::shared_ptr<HashJoin> create(
@@ -199,7 +215,8 @@ public:
         SharedHeader right_sample_block,
         HashJoinBuildLayout build_layout_,
         bool any_take_last_row_ = false,
-        const HashJoinStatsCollectingParams & stats_collecting_params_ = {})
+        const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
+        std::optional<UInt64> estimated_probe_rows_ = {})
     {
         return std::make_shared<HashJoin>(
             std::move(table_join_),
@@ -208,7 +225,7 @@ public:
             /*reserve_num_=*/0,
             /*instance_id_=*/"",
             build_layout_,
-            stats_collecting_params_);
+            stats_collecting_params_, estimated_probe_rows_);
     }
 
     ~HashJoin() override;
@@ -257,6 +274,8 @@ public:
       * Could be called from different threads in parallel.
       */
     JoinResultPtr joinBlock(Block block) override;
+    JoinResultPtr joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * history) override;
+    bool canCollectFingerprintProbeHistory() const;
 
     /// Check joinGet arguments and infer the return type.
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const;
@@ -299,9 +318,15 @@ public:
         size_t bucket_idx, size_t num_buckets) const override;
 
     void onBuildPhaseFinish() override;
+    void invalidateAutoFingerprintProbeEstimate() override
+    {
+        estimated_probe_rows.reset();
+    }
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override
     {
         hash_table_matches = matched_right_rows;
+        if (late_admission.awaitingMoreInput())
+            rejectAutoFingerprints("probe ended before late fingerprint admission");
         probe_phase_finished = true;
     }
 
@@ -317,6 +342,7 @@ public:
     /// Peak bytes the build occupied
     size_t getPeakBuildBytes() const { return peak_build_bytes; }
 
+    FingerprintLookupStats getFingerprintLookupStats() const;
     StepAnalysisReport getAnalysisReport() const override;
     const MatchedRowsStats * getMatchStats() const { return matched_rows_stats.get(); }
 
@@ -331,7 +357,7 @@ public:
     const ColumnWithTypeAndName & rightAsofKeyColumn() const;
 
     /// Different types of keys for maps.
-    #define APPLY_FOR_JOIN_VARIANTS(M) \
+    #define APPLY_FOR_JOIN_BUILD_VARIANTS(M) \
         M(key8)                        \
         M(key16)                       \
         M(key32)                       \
@@ -367,6 +393,20 @@ public:
         M(two_level_key_packed_string) \
         M(key_packed_string)
 
+    #define APPLY_FOR_JOIN_FINGERPRINT_VARIANTS(M) \
+        M(fingerprint_key32)           \
+        M(fingerprint_key64)           \
+        M(scalar_fingerprint_key32)    \
+        M(two_level_fingerprint_key32) \
+        M(two_level_fingerprint_key64) \
+        M(two_level_scalar_fingerprint_key32) \
+        M(two_level_scalar_fingerprint_key64) \
+        M(scalar_fingerprint_key64)
+
+    #define APPLY_FOR_JOIN_VARIANTS(M) \
+        APPLY_FOR_JOIN_BUILD_VARIANTS(M) \
+        APPLY_FOR_JOIN_FINGERPRINT_VARIANTS(M)
+
     /// Used for reading from StorageJoin and applying joinGet function. The single-LowCardinality-key
     /// maps store key values in maps physically identical to their non-LowCardinality counterparts, so
     /// they are read back the same way (the output key column is the parent LowCardinality type).
@@ -387,7 +427,11 @@ public:
         M(keys128)                             \
         M(keys256)                             \
         M(low_cardinality_key_string)          \
-        M(low_cardinality_key_fixed_string)
+        M(low_cardinality_key_fixed_string)    \
+        M(fingerprint_key32)                   \
+        M(fingerprint_key64)                   \
+        M(scalar_fingerprint_key32)            \
+        M(scalar_fingerprint_key64)
 
     /// The packed fixed-width maps, `keys32` to `keys256`, hold the keys of a clause if all of them are fixed-width
     /// and take at most this many bytes together.
@@ -399,6 +443,23 @@ public:
             APPLY_FOR_JOIN_VARIANTS(M)
         #undef M
     };
+
+    /// The indexed maps share one output loop. Ordinary maps retain their own probe specialization.
+    static constexpr Type shared_fingerprint_probe = Type::fingerprint_key64;
+
+    /// Fingerprint indexes are prepared from completed numeric maps at the start of probing.
+    template <typename F>
+    static decltype(auto) dispatchBuildType(Type type, F && f)
+    {
+        switch (type)
+        {
+#define M(NAME) case Type::NAME: return f.template operator()<Type::NAME>();
+            APPLY_FOR_JOIN_BUILD_VARIANTS(M)
+#undef M
+            default:
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot build into a prepared fingerprint map");
+        }
+    }
 
     /// True for the single-LowCardinality-column maps, whose key getter consumes the live
     /// ColumnLowCardinality (so the key column must not be materialized for them).
@@ -517,17 +578,28 @@ public:
         std::shared_ptr<JoinTwoLevelHashMap<UInt128, Mapped, UInt128HashCRC32>>   two_level_key_packed_string;
         std::shared_ptr<JoinHashMap<UInt128, Mapped, UInt128HashCRC32>>           key_packed_string;
 
+        std::unique_ptr<NativeFingerprintJoinMap<UInt32, Mapped, true, DEFAULT_BITS_FOR_BUCKET>> two_level_fingerprint_key32;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt64, Mapped, true, DEFAULT_BITS_FOR_BUCKET>> two_level_fingerprint_key64;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt32, Mapped, false, DEFAULT_BITS_FOR_BUCKET>> two_level_scalar_fingerprint_key32;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt64, Mapped, false, DEFAULT_BITS_FOR_BUCKET>> two_level_scalar_fingerprint_key64;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt32, Mapped, true>> fingerprint_key32;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt64, Mapped, true>> fingerprint_key64;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt32, Mapped, false>> scalar_fingerprint_key32;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt64, Mapped, false>> scalar_fingerprint_key64;
+
         void create(Type which, bool robin_hood_allowed)
         {
-            visit(which, [robin_hood_allowed]<typename Table>(std::shared_ptr<Table> & map)
+            dispatchBuildType(which, [&]<Type TYPE>()
             {
+                auto & map = mapOf<TYPE>();
+                using Table = typename std::remove_reference_t<decltype(map)>::element_type;
                 map = std::make_shared<Table>();
                 if constexpr (requires { map->setRobinHoodAllowed(robin_hood_allowed); })
                     map->setRobinHoodAllowed(robin_hood_allowed);
             });
         }
 
-        /// Calls `f` with the map of type `which`, a `std::shared_ptr` that is null until `create`.
+        /// Calls `f` with the owning pointer for map type `which`.
         template <typename Self, typename F>
         decltype(auto) visit(this Self && self, Type which, F && f)
         {
@@ -541,7 +613,7 @@ public:
             UNREACHABLE();
         }
 
-        /// The map of type `which`, a `std::shared_ptr` that is null until `create`.
+        /// The owning pointer for map type `which`.
         template <Type which, typename Self>
         auto & mapOf(this Self & self)
         {
@@ -757,6 +829,8 @@ private:
         SharedHeader right_sample_block_,
         HashJoinBuildLayout build_layout_) const
     {
+        /// A clone can probe just one primary-key range or swap the inputs. Only the planner
+        /// that estimates the actual probe relation can supply its fingerprint preparation budget.
         return std::make_shared<HashJoin>(table_join_, right_sample_block_, any_take_last_row, reserve_num, instance_id, build_layout_);
     }
 
@@ -771,6 +845,27 @@ private:
     const size_t reserve_num;
     const String instance_id;
     const HashJoinBuildLayout build_layout;
+
+    UInt64 fingerprint_mode = 0;
+    std::atomic<const char *> fingerprint_decision{nullptr};
+    size_t retained_fingerprint_byte_limit = 0;
+    std::optional<UInt64> estimated_probe_rows;
+    LateFingerprintAdmission late_admission;
+    bool late_cells_fit_in_l2 = false;
+    FingerprintProbeCounts observeFingerprintProbe(const ScatteredBlock & block, const FingerprintProbeHistory & stream) const;
+    bool evaluateLateFingerprints(const ScatteredBlock & block, const FingerprintProbeCounts & history);
+    std::once_flag fingerprint_once;
+    std::mutex fingerprint_empty_probe_mutex;
+    std::exception_ptr fingerprint_exception;
+
+    void rejectAutoFingerprints(const char * reason);
+    void selectAutoFingerprints(const ScatteredBlock & block, bool has_stream_history);
+    bool fingerprintIndexFits(size_t bytes, const ScatteredBlock & block, bool adopt_wrapper = true) const;
+    void selectPartitionedFingerprints(const ScatteredBlock & block, bool use_current_block);
+    bool monitorPartitionedFingerprints(const ScatteredBlock & block);
+    void disableFingerprintBucket(size_t bucket);
+    /// Whether this probe block can use the fused lookup on the original cells.
+    bool monitorAutoFingerprints(const ScatteredBlock & block);
     std::optional<TypeIndex> asof_type;
     const ASOFJoinInequality asof_inequality;
 
@@ -854,6 +949,11 @@ private:
     void initRightBlockStructure(Block & saved_block_sample);
 
     class ContinuationResult;
+    JoinResultPtr runJoinDispatch(
+        ScatteredBlock block,
+        JoinProbe::LeftBlockState & left_block_state,
+        FingerprintProbeHistory * stream,
+        FingerprintProbeCounts & observation);
 
     bool preferUseMapsAll() const;
 
@@ -870,7 +970,7 @@ public:
 
     /// Called once that algorithm can no longer take them - it has settled on this join. A join that
     /// stores only the keys reads nothing from them, so they can go.
-    void dropRightBlocksKeptForAnotherAlgorithm();
+    void dropRightBlocksKeptForAnotherAlgorithm(size_t retained_join_byte_limit = 0);
 
 private:
 

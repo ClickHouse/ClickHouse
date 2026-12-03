@@ -2,15 +2,20 @@
 
 #include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
+#include <Common/ProfileEvents.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/AddedColumns.h>
-#include <Interpreters/HashJoin/FindKeys.h>
+#include <Interpreters/HashJoin/InactiveFingerprintLookup.h>
 #include <Interpreters/HashJoin/JoinFeatures.h>
 #include <Interpreters/HashJoin/JoinRightColumns.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/HashJoin/KnownRowsHolder.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 
+#include <Columns/ColumnsNumber.h>
+
+#include <algorithm>
+#include <cstring>
 #include <type_traits>
 
 /// The single pass and the match steps of the hash join probe, `selectFunctions` and `probeBlock`. Only
@@ -850,6 +855,118 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     return left_rows;
 }
 
+/// Reuse earlier misses when a sequence of probe keys repeats. A candidate distance only nominates
+/// rows to compare. Every skipped key must equal a strictly earlier key known to have missed.
+struct ProbePeriodCandidate
+{
+    const char * first = nullptr;
+    size_t width = 0;
+    size_t anchor = 0;
+    size_t next_candidate = 0;
+
+    static constexpr size_t sample_rows = 128;
+
+    template <typename Key>
+    static size_t chooseAnchor(const Key * keys, size_t count)
+    {
+        /// Adjacent duplicate keys often make the first key a poor anchor. Pick the less frequent
+        /// of the first two distinct keys in the sample. Either one occurs again at a true period.
+        const auto * end = keys + count;
+        const auto * second = std::find_if(keys + 1, end, [&](Key key) { return key != keys[0]; });
+        if (second != end && std::count(second, end, *second) <= std::count(keys, end, keys[0]))
+            return static_cast<size_t>(second - keys);
+        return 0;
+    }
+
+    template <typename Key>
+    static size_t equalPrefix(const Key * left, const Key * right, size_t rows)
+    {
+        if (*left != *right)
+            return 0;
+        constexpr size_t chunk = 32;
+        size_t matched = 0;
+        while (rows - matched >= chunk && std::memcmp(left + matched, right + matched, chunk * sizeof(Key)) == 0)
+            matched += chunk;
+        const auto * end = left + matched + std::min(chunk, rows - matched);
+        return static_cast<size_t>(std::mismatch(left + matched, end, right + matched).first - left);
+    }
+
+    template <typename Key>
+    size_t extendMisses(size_t processed, size_t total_rows)
+    {
+        const auto * keys = reinterpret_cast<const Key *>(first);
+        if (!next_candidate)
+        {
+            anchor = chooseAnchor(keys, std::min(processed, sample_rows));
+            next_candidate = anchor + 1;
+        }
+        while (total_rows - processed >= sample_rows)
+        {
+            /// The anchor may nominate a distance by reading ahead. Only the source of the first
+            /// skipped row must be in the already-probed prefix, so distance may equal processed.
+            const size_t limit = std::min({processed, total_rows / 2, total_rows - 1 - anchor});
+            const auto * end = keys + anchor + limit + 1;
+            if (next_candidate >= static_cast<size_t>(end - keys))
+                break;
+            const auto * other = std::find(keys + next_candidate, end, keys[anchor]);
+            next_candidate = static_cast<size_t>(other - keys);
+            if (other == end)
+                break;
+            ++next_candidate;
+            if (anchor && other[-1] != keys[anchor - 1])
+                continue;
+            const size_t distance = static_cast<size_t>(other - (keys + anchor));
+            /// Overlap is valid: each equal key extends the prefix of known misses by one row.
+            const size_t matched = equalPrefix(keys + processed, keys + processed - distance, total_rows - processed);
+            processed += matched;
+            if (matched >= std::max(distance, sample_rows) && total_rows - processed >= sample_rows)
+            {
+                /// A long match ended here. Probe this key and use it to find the next repetition.
+                /// Since matched >= distance, the candidate cursor only moves forward.
+                anchor = processed;
+                next_candidate = anchor + 1;
+                break;
+            }
+        }
+        return processed;
+    }
+
+    size_t extendMisses(size_t processed, size_t total_rows)
+    {
+        if (!first || total_rows - processed < sample_rows)
+            return processed;
+        if (width == sizeof(UInt64))
+            return extendMisses<UInt64>(processed, total_rows);
+        return extendMisses<UInt32>(processed, total_rows);
+    }
+};
+
+inline ProbePeriodCandidate nominateProbePeriod(const JoinRightColumnsData & data)
+{
+    const size_t rows = data.batch_rows;
+    const auto type = data.tables[0]->type();
+    if (type != HashJoin::Type::fingerprint_key32 && type != HashJoin::Type::fingerprint_key64)
+        return {};
+    const size_t search_rows = data.search_batch_rows;
+    if (search_rows == 0 || search_rows > rows / 2)
+        return {};
+
+    const auto & columns = data.left_block_state.disjuncts[0].columns.key_columns;
+    if (columns.size() != 1)
+        return {};
+    const IColumn * column = columns.front();
+    size_t width = 0;
+    if (typeid_cast<const ColumnVector<UInt64> *>(column) || typeid_cast<const ColumnVector<Int64> *>(column))
+        width = sizeof(UInt64);
+    else if (typeid_cast<const ColumnVector<UInt32> *>(column) || typeid_cast<const ColumnVector<Int32> *>(column))
+        width = sizeof(UInt32);
+    else
+        return {};
+
+    const auto * first = column->getRawData().data() + data.batch_first_row * width;
+    return {first, width};
+}
+
 /// One disjunct and no additional filter: finds the keys and adds the output of each row in one pass, so that nothing is
 /// stored and loaded again. It searches the block in search batches, with one adder for the whole block.
 template <HashJoin::Type TYPE, bool fast_path, typename Handling, typename Lookup>
@@ -858,7 +975,12 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
     using Maps = typename Handling::Maps;
     static_assert(Lookup::retires_rows_in_order, "`MatchAdder` adds rows in row order");
     MatchAdder<Handling> adder(data);
-    for (size_t begin = 0; begin < data.batch_rows; begin += data.search_batch_rows)
+    constexpr bool check_period = fast_path && std::is_same_v<Lookup, FingerprintLookup>;
+    ProbePeriodCandidate period;
+    if constexpr (check_period)
+        period = nominateProbePeriod(data);
+    bool found [[maybe_unused]] = false;
+    for (size_t begin = 0; begin < data.batch_rows;)
     {
         const size_t size = std::min(data.search_batch_rows, data.batch_rows - begin);
         const size_t first = data.batch_first_row + begin;
@@ -871,25 +993,48 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
             {
                 if (!result.isFound())
                     return adder.addMiss(begin + i);
+                if constexpr (check_period)
+                    found = true;
                 size_t key_offset = 0;
                 if constexpr (Handling::used_flag_action != UsedFlagAction::None)
                     key_offset = result.getOffset();
                 adder.addFound(begin + i, key_offset, [&] ALWAYS_INLINE { return matchWordOf<Maps>(result); });
             });
+        begin += size;
+        if constexpr (check_period)
+        {
+            if (!found)
+            {
+                const size_t end = period.extendMisses(begin, data.batch_rows);
+                for (; begin < end; ++begin)
+                    adder.addMiss(begin);
+            }
+        }
     }
     return adder.finish();
 }
 
 template <typename Handling, bool fast_path>
-AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type)
+AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type, const HashJoinTable & table, bool use_ordinary_fingerprint_lookup)
 {
     switch (key_type)
     {
 #define M(TYPE) \
     case HashJoin::Type::TYPE: \
         return &findKeysAndAddMatches<HashJoin::Type::TYPE, fast_path, Handling, PrefetchingLookup>;
-        APPLY_FOR_JOIN_VARIANTS(M)
+        APPLY_FOR_JOIN_BUILD_VARIANTS(M)
 #undef M
+#define M(TYPE) case HashJoin::Type::TYPE:
+        APPLY_FOR_JOIN_FINGERPRINT_VARIANTS(M)
+#undef M
+            if constexpr (!std::is_same_v<typename Handling::Maps, HashJoin::MapsAsof>)
+            {
+                return selectFingerprintLookup(table, use_ordinary_fingerprint_lookup, []<HashJoin::Type TYPE, typename Lookup>()
+                {
+                    return &findKeysAndAddMatches<TYPE, fast_path, Handling, Lookup>;
+                });
+            }
+            UNREACHABLE();
     }
     UNREACHABLE();
 }
@@ -901,11 +1046,18 @@ constexpr size_t max_disjunct_batch_rows = 8192;
 /// `AddedColumns::need_filter`. Per block, it always sees the current key type and strictness: both may change after the
 /// build filled the tables.
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps>
-Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool has_additional_filter, bool fast_path, bool need_filter)
+Functions selectFunctions(
+    HashJoin::Type key_type,
+    const HashJoinTable & first_table,
+    size_t num_disjuncts,
+    bool has_additional_filter,
+    const LeftBlockState & left_block_state,
+    bool need_filter)
 {
     using Rules = MatchRules<KIND, STRICTNESS, Maps>;
     using Features = typename Rules::Features;
 
+    const bool fast_path = canUseFastPath(left_block_state);
     Functions functions;
     /// A template, so that it is instantiated only where it is called. An ASOF join never calls it, so its file does not
     /// instantiate `selectFindKeys` for `MapsAsof`.
@@ -922,8 +1074,8 @@ Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool ha
             /// only adds pairs.
             functions.records_key_offsets
                 = Features::need_flags && !Features::right && !Features::full && !Features::is_anti_join && num_disjuncts == 1;
-            functions.find_keys_first = select_find_keys(
-                functions.records_key_offsets ? FindKeysMode::WordsAndKeyOffsetsUpToRowLimit : FindKeysMode::WordsUpToRowLimit);
+            const auto mode = functions.records_key_offsets ? FindKeysMode::WordsAndKeyOffsetsUpToRowLimit : FindKeysMode::WordsUpToRowLimit;
+            functions.find_keys_first = selectFilterFindKeys(first_table, mode, fast_path, left_block_state.use_ordinary_fingerprint_lookup);
             functions.find_keys_later = select_find_keys(FindKeysMode::Words);
             /// The filter runs once per batch, so the batches have no cap of their own.
             functions.max_batch_rows = std::numeric_limits<size_t>::max();
@@ -959,8 +1111,9 @@ Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool ha
     }
 
     /// The pass reads `AddedColumns::need_filter` itself.
-    functions.add_matches = !fast_path ? selectFindKeysAndAddMatches<typename Rules::Handling, false>(key_type)
-                                       : selectFindKeysAndAddMatches<typename Rules::Handling, true>(key_type);
+    functions.add_matches = fast_path
+        ? selectFindKeysAndAddMatches<typename Rules::Handling, true>(key_type, first_table, left_block_state.use_ordinary_fingerprint_lookup)
+        : selectFindKeysAndAddMatches<typename Rules::Handling, false>(key_type, first_table, left_block_state.use_ordinary_fingerprint_lookup);
     return functions;
 }
 
@@ -977,9 +1130,10 @@ size_t probeBlock(
 {
     const auto functions = selectFunctions<KIND, STRICTNESS, Maps>(
         key_type,
+        *tables.front(),
         tables.size(),
         added_columns.additional_filter_expression != nullptr,
-        canUseFastPath(left_block_state),
+        left_block_state,
         added_columns.need_filter);
     return runProbe(functions, tables, used_flags, added_columns, left_block_state, selector);
 }

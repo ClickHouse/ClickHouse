@@ -31,6 +31,9 @@ public:
     /// Whether the step can execute this join type.
     static bool isSupportedJoinType(JoinKind kind, JoinStrictness strictness);
 
+    /// Both inputs count toward the same limit on materialized rows and bytes.
+    [[nodiscard]] bool canStopReadingEarly() const { return size_limits.hasLimits() && size_limits.overflow_mode == OverflowMode::BREAK; }
+
     [[nodiscard]] String getName() const override { return "InequalityJoin"; }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings &) override;

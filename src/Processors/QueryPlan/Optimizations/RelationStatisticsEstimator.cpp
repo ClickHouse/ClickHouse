@@ -33,7 +33,6 @@
 #include <Processors/QueryPlan/StreamInQueryResultCacheStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <QueryPipeline/SizeLimits.h>
-#include <QueryPipeline/StreamLocalLimits.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/RPNBuilder.h>
@@ -380,27 +379,6 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
 namespace
 {
 
-/// Whether a read limit with a non-throwing overflow mode can end the read early instead of failing the
-/// query. Row and byte limits, including the leaf ones, are checked against the progress of the whole query
-/// and `max_execution_time` against the elapsed time, so the read can stop however few rows it selects.
-/// These are the limits that the sources of the read enforce; leaf limits are set only on a leaf of a distributed
-/// query (`distributed_depth > 0`).
-bool mayStopReadingEarly(const SelectQueryInfo & query_info)
-{
-    if (!query_info.storage_limits)
-        return false;
-    return std::ranges::any_of(
-        *query_info.storage_limits,
-        [](const StorageLimits & limits)
-        {
-            const auto & local_limits = limits.local_limits;
-            return (local_limits.size_limits.overflow_mode != OverflowMode::THROW && local_limits.size_limits.hasLimits())
-                || (limits.leaf_limits.overflow_mode != OverflowMode::THROW && limits.leaf_limits.hasLimits())
-                || (local_limits.timeout_overflow_mode != OverflowMode::THROW
-                    && local_limits.speed_limits.max_execution_time.totalMicroseconds() != 0);
-        });
-}
-
 /// What a read does to the rows and values that the statistics of its source describe. A filter step above the read
 /// records its own row subset; it counts here only where the estimate of the read accounts for it.
 struct ReadCoverage
@@ -479,30 +457,42 @@ bool hasOnTheFlyDataChanges(const ReadFromMergeTree & reading)
         && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasAlterMutations() || mutations_snapshot->hasPatchParts());
 }
 
+bool readMayFilterRows(const ReadFromMergeTree & reading)
+{
+    const auto & query_info = reading.getQueryInfo();
+    return reading.getPrewhereInfo() || reading.getRowLevelFilter() || reading.getFilterActionsDAG()
+        || reading.getDeferredPrewhereInfo() || reading.getDeferredRowLevelFilter() || query_info.mayStopReadingEarly()
+        || query_info.isFinal() || query_info.isStream() || query_info.trivial_limit
+        || (query_info.table_expression_modifiers && query_info.table_expression_modifiers->hasSampleSizeRatio())
+        || reading.getVectorSearchParameters().has_value();
+}
+
 /// The coverage of a MergeTree read of `parts`. With `has_plan_time_filter`, the estimate accounts for a filter above
 /// the read, so it describes a subset of the rows as well.
 ReadCoverage analyzeReadCoverage(const ReadFromMergeTree & reading, const RangesInDataParts & parts, bool has_plan_time_filter)
 {
-    const auto & query_info = reading.getQueryInfo();
-    const bool has_predicates = has_plan_time_filter || reading.getPrewhereInfo() || reading.getRowLevelFilter()
-        || reading.getFilterActionsDAG() || reading.getDeferredPrewhereInfo() || reading.getDeferredRowLevelFilter();
-    const bool has_row_selecting_modifiers = query_info.isFinal() || query_info.isStream() || query_info.trivial_limit
-        || (query_info.table_expression_modifiers && query_info.table_expression_modifiers->hasSampleSizeRatio())
-        || reading.getVectorSearchParameters().has_value();
     /// A transaction snapshot is deliberately absent: the visible parts are the exact input of the read.
     const bool has_deleted_rows = hasLightweightDeletedRows(parts) || hasUniqueKeyDeletedRows(reading, parts);
     const bool has_on_the_fly_data_changes = hasOnTheFlyDataChanges(reading);
 
     return ReadCoverage{
-        .may_drop_rows = has_predicates || has_row_selecting_modifiers || has_deleted_rows || has_on_the_fly_data_changes
-            || mayStopReadingEarly(query_info),
+        .may_drop_rows = has_plan_time_filter || readMayFilterRows(reading) || has_deleted_rows || has_on_the_fly_data_changes,
         /// `FINAL` can synthesize values in `SummingMergeTree`, `AggregatingMergeTree` and `GraphiteMergeTree`; every
         /// `FINAL` read counts, so that new merge modes fail closed.
-        .may_rewrite_values = has_on_the_fly_data_changes || query_info.isFinal()
+        .may_rewrite_values = has_on_the_fly_data_changes || reading.getQueryInfo().isFinal()
             || reading.getMergeTreeData().hasEnabledMaskingPolicies(reading.getContext()) || hasPendingMetadataMutations(reading, parts),
         .top_k_limit
         = reading.isSelectedForTopKFilterOptimization() ? std::optional<UInt64>(reading.getTopKFilterInfo()->limit_n) : std::nullopt,
     };
+}
+
+/// Later planning can exempt the executed read from a throwing limit. An intermediate estimate
+/// must not enforce that limit or fix the ranges of the executed read.
+ReadFromMergeTree::AnalysisResultPtr analyzeRangesForRowEstimate(const ReadFromMergeTree & reading)
+{
+    return reading.hasThrowingReadRowLimit()
+        ? reading.selectRangesToReadForEstimation(/*allow_query_condition_cache_=*/true)
+        : reading.selectRangesToRead();
 }
 
 /// Statistics of a node that is estimated without first estimating a child: a read step or an
@@ -536,15 +526,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                 }
             }
             else
-            {
-                /// Range analysis normally enforces throwing read limits and memoizes its result.
-                /// At this stage, however, later planning may make the executed read exempt from those
-                /// limits. In that case use an estimation-only analysis; execution will analyze again
-                /// after its final read mode is known.
-                analyzed_result = reading->hasThrowingReadRowLimit()
-                    ? reading->selectRangesToReadForEstimation(/*allow_query_condition_cache_=*/true)
-                    : reading->selectRangesToRead();
-            }
+                analyzed_result = analyzeRangesForRowEstimate(*reading);
         }
 
         /// An exact empty range selection proves that the relation is empty. Other empty
@@ -681,7 +663,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         /// The manifest statistics describe every row of the remaining files, deleted rows included.
         const ReadCoverage coverage{
             .may_drop_rows = estimate->has_delete_files || reading->getFilterActionsDAG() || reading->getPrewhereInfo()
-                || reading->getRowLevelFilter() || mayStopReadingEarly(reading->getQueryInfo()),
+                || reading->getRowLevelFilter() || reading->getQueryInfo().mayStopReadingEarly(),
             .may_rewrite_values = false,
             .top_k_limit = std::nullopt};
 
@@ -728,7 +710,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         UInt64 estimated_rows = snapshot_data.rows;
         String table_display_name = reading->getStorage()->getName();
         const bool rows_exact = !filter && !reading->getFilterActionsDAG() && !reading->getPrewhereInfo() && !reading->getRowLevelFilter()
-            && !mayStopReadingEarly(reading->getQueryInfo())
+            && !reading->getQueryInfo().mayStopReadingEarly()
             && reading->getStorage()->supportsTrivialCountOptimization(reading->getStorageSnapshot(), reading->getContext());
         return RelationStats{
             .estimated_rows = estimated_rows,
@@ -748,7 +730,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
 
         if (auto total_rows = storage->totalRows(reading->getContext()))
         {
-            const bool rows_exact = !filter && !mayStopReadingEarly(reading->getQueryInfo());
+            const bool rows_exact = !filter && !reading->getQueryInfo().mayStopReadingEarly();
             return RelationStats{
                 .estimated_rows = *total_rows,
                 .table_name = storage->getStorageID().getTableName(),
@@ -833,6 +815,77 @@ RelationStats estimateRelationStatsUnderFilter(QueryPlan::Node & node, const Act
 RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions options)
 {
     return estimateRelationStatsUnderFilter(node, /*filter=*/nullptr, options);
+}
+
+static bool isUnrestrictedFingerprintRead(const ReadFromMergeTree & reading)
+{
+    return !reading.isParallelReadingFromReplicas() && !reading.getDistributedReadBucketCount()
+        && !(reading.getInputOrder() && reading.getInputOrder()->limit) && !readMayFilterRows(reading)
+        && !reading.isSelectedForTopKFilterOptimization() && reading.getJoinRuntimeFiltersForIndexAnalysis().empty();
+}
+
+/// Both planning and late invalidation follow the same physical input. Rechecking its shape after
+/// rewrites must not repeat range analysis or scan the parts of an unrelated build table.
+static const IQueryPlanStep * fingerprintProbeSource(const QueryPlan::Node & probe)
+{
+    const auto * node = &probe;
+    while (node->children.size() == 1)
+    {
+        const auto * step = node->step.get();
+        if (const auto * expression = typeid_cast<const ExpressionStep *>(step))
+        {
+            if (expression->getExpression().hasArrayJoin())
+                return nullptr;
+        }
+        else if (const auto * sort = typeid_cast<const SortingStep *>(step))
+        {
+            const auto & limits = sort->getSettings().size_limits;
+            if (sort->getLimit() || sort->hasLimitByHint() || (limits.hasLimits() && limits.overflow_mode == OverflowMode::BREAK))
+                return nullptr;
+        }
+        else if (!typeid_cast<const BuildRuntimeFilterStep *>(step))
+            return nullptr;
+
+        node = node->children.front();
+    }
+
+    if (const auto * memory = typeid_cast<const ReadFromMemoryStorageStep *>(node->step.get()))
+        return memory->getExactReadRows() ? memory : nullptr;
+
+    const auto * reading = typeid_cast<const ReadFromMergeTree *>(node->step.get());
+    return reading && isUnrestrictedFingerprintRead(*reading) ? reading : nullptr;
+}
+
+bool hasUnfilteredFingerprintProbeSource(const QueryPlan::Node & probe)
+{
+    return fingerprintProbeSource(probe) != nullptr;
+}
+
+std::optional<UInt64> getFingerprintProbeRows(const QueryPlan::Node & probe, const FindSingleNodeRead & find_single_node_read)
+{
+    const auto * source = fingerprintProbeSource(probe);
+    if (!source)
+        return std::nullopt;
+    if (const auto * memory = typeid_cast<const ReadFromMemoryStorageStep *>(source))
+        return memory->getExactReadRows();
+    const auto * reading = assert_cast<const ReadFromMergeTree *>(source);
+    /// A parallel-replicas probe plan can lack index conditions until it adopts the single-node read.
+    /// Only use cached range counts from these reads: choosing a lookup method need not analyze indexes.
+    auto analysis = reading->getAnalyzedResult();
+    if (!analysis && find_single_node_read)
+    {
+        reading = find_single_node_read(*reading);
+        if (!reading || !isUnrestrictedFingerprintRead(*reading))
+            return std::nullopt;
+        analysis = reading->getAnalyzedResult();
+    }
+    if (!analysis)
+        analysis = reading->getAnalyzedResultForEstimation();
+    if (!analysis || analysis->exact_ranges_excluded || analysis->index_analysis_was_already_done_on_initiator)
+        return std::nullopt;
+    if (analyzeReadCoverage(*reading, analysis->parts_with_ranges, /*has_plan_time_filter=*/false).mayDropRows(analysis->selected_rows))
+        return std::nullopt;
+    return analysis->selected_rows;
 }
 }
 }

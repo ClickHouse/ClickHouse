@@ -20,17 +20,20 @@ struct PrefetchingLookup
     template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
     ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
     {
-        using Map = const JoinMapOf<TYPE, Maps>;
-        using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
+        return runOnMap<TYPE, Maps, fast_path, row_list>(args, args.rows.size, args.table.mapOf<TYPE, Maps>(), std::forward<OnRow>(on_row));
+    }
+
+    template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename Map, typename OnRow>
+    ALWAYS_INLINE static size_t runOnMap(const FindKeysArgs & args, size_t size, const Map & map, OnRow && on_row)
+    {
+        using KeyGetter = typename KeyGetterForType<TYPE, const Map>::Type;
         using FindResult = typename KeyGetter::FindResult;
         constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
 
         chassert(row_list == (args.rows.rows != nullptr));
-        const Map & map = args.table.mapOf<TYPE, Maps>();
         decltype(auto) key_getter = keyGetterOf<KeyGetter, is_asof_join>(args);
 
         /// Locals, so that the stores in `on_row` do not make the loop reload them.
-        const size_t size = args.rows.size;
         const size_t first [[maybe_unused]] = args.rows.first;
         const UInt64 * const list [[maybe_unused]] = args.rows.rows;
         const auto row_of = [&](size_t i) ALWAYS_INLINE -> size_t
@@ -54,7 +57,14 @@ struct PrefetchingLookup
 
         bool use_prefetch = false;
         if constexpr (can_prefetch)
-            use_prefetch = shouldUseJoinPrefetch(args.enable_prefetch, &map);
+        {
+            constexpr bool has_serial_cells = requires { map.serialCells(); };
+            if constexpr (has_serial_cells && (TYPE == HashJoin::Type::fingerprint_key32 || TYPE == HashJoin::Type::fingerprint_key64))
+                use_prefetch = args.enable_prefetch
+                    && map.getBufferSizeInBytes() + args.table.lateFingerprintBytes() > getMinBytesForPrefetchInJoin();
+            else
+                use_prefetch = shouldUseJoinPrefetch(args.enable_prefetch, &map);
+        }
 
         /// `on_row` can stop the search, at the row limit, only if it returns `bool`.
         constexpr bool can_stop_early = std::is_same_v<decltype(on_row(size_t{}, size_t{}, std::declval<const FindResult &>())), bool>;
@@ -110,6 +120,69 @@ struct PrefetchingLookup
                 on_row(i, ind, result);
         }
         return size;
+    }
+};
+
+template <typename Maps>
+using NumericFindResult = typename KeyGetterForType<HashJoin::Type::key64, const JoinMapOf<HashJoin::Type::key64, Maps>>::Type::FindResult;
+
+template <typename Maps>
+struct FingerprintHit
+{
+    size_t position = 0;
+    NumericFindResult<Maps> result;
+};
+
+/// The loop for the physical map collects hits. The output code consumes each group and the misses between hits in row order.
+/// Its concrete key width, tag comparison and bucket count do not instantiate separate join output loops.
+template <typename Maps, bool fast_path, bool row_list>
+void findFingerprintHits(
+    const FindKeysArgs & args, bool may_stop, absl::FunctionRef<bool(std::span<const FingerprintHit<Maps>>, size_t)> consume);
+
+struct FingerprintLookup
+{
+    static constexpr bool retires_rows_in_order = true;
+    template <HashJoin::Type TYPE, typename Maps>
+    static constexpr bool supports = TYPE == HashJoin::shared_fingerprint_probe && !std::is_same_v<Maps, HashJoin::MapsAsof>;
+
+    template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
+    ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
+    {
+        static_assert(supports<TYPE, Maps>);
+        using Result = NumericFindResult<Maps>;
+        constexpr bool may_stop = std::is_same_v<decltype(on_row(size_t{}, size_t{}, std::declval<const Result &>())), bool>;
+        size_t visited = 0;
+        const Result missing;
+        const auto emit = [&](const Result & result) ALWAYS_INLINE
+        {
+            const size_t i = visited++;
+            const size_t ind = row_list ? args.rows.rows[i] : args.rows.first + i;
+            if constexpr (may_stop)
+                return on_row(i, ind, result);
+            else
+            {
+                on_row(i, ind, result);
+                return true;
+            }
+        };
+        findFingerprintHits<Maps, fast_path, row_list>(
+            args, may_stop,
+            [&](std::span<const FingerprintHit<Maps>> hits, size_t end)
+            {
+                for (const auto & hit : hits)
+                {
+                    while (visited < hit.position)
+                        if (!emit(missing))
+                            return false;
+                    if (!emit(hit.result))
+                        return false;
+                }
+                while (visited < end)
+                    if (!emit(missing))
+                        return false;
+                return true;
+            });
+        return visited;
     }
 };
 
@@ -173,28 +246,28 @@ FindKeysFn selectFindKeys(HashJoin::Type key_type, FindKeysMode mode, bool fast_
 {
     constexpr bool maps_all = std::is_same_v<Maps, HashJoin::MapsAll>;
 
-    const auto of_type = [&]<HashJoin::Type TYPE>() -> FindKeysFn
+    const auto of_type = [&]<HashJoin::Type TYPE, typename Method = Lookup>() -> FindKeysFn
     {
-        if constexpr (!Lookup::template supports<TYPE, Maps>)
+        if constexpr (!Method::template supports<TYPE, Maps>)
             return nullptr;
         else
         {
             const auto with = [&]<FindKeysMode m>() -> FindKeysFn
             {
-                return fast_path ? &findKeys<TYPE, Maps, true, m, Lookup> : &findKeys<TYPE, Maps, false, m, Lookup>;
+                return fast_path ? &findKeys<TYPE, Maps, true, m, Method> : &findKeys<TYPE, Maps, false, m, Method>;
             };
             switch (mode)
             {
                 case FindKeysMode::Words:
                     return with.template operator()<FindKeysMode::Words>();
                 case FindKeysMode::WordsUpToRowLimit:
-                    if constexpr (!Lookup::retires_rows_in_order)
+                    if constexpr (!Method::retires_rows_in_order)
                         return nullptr;
                     else if constexpr (maps_all)
                         return with.template operator()<FindKeysMode::WordsUpToRowLimit>();
                     break;
                 case FindKeysMode::WordsAndKeyOffsetsUpToRowLimit:
-                    if constexpr (!Lookup::retires_rows_in_order)
+                    if constexpr (!Method::retires_rows_in_order)
                         return nullptr;
                     else if constexpr (maps_all)
                         return with.template operator()<FindKeysMode::WordsAndKeyOffsetsUpToRowLimit>();
@@ -211,8 +284,15 @@ FindKeysFn selectFindKeys(HashJoin::Type key_type, FindKeysMode mode, bool fast_
 #define M(TYPE) \
     case HashJoin::Type::TYPE: \
         return of_type.template operator()<HashJoin::Type::TYPE>();
-        APPLY_FOR_JOIN_VARIANTS(M)
+        APPLY_FOR_JOIN_BUILD_VARIANTS(M)
 #undef M
+#define M(TYPE) case HashJoin::Type::TYPE:
+        APPLY_FOR_JOIN_FINGERPRINT_VARIANTS(M)
+#undef M
+        if constexpr (std::is_same_v<Lookup, PrefetchingLookup>)
+            return of_type.template operator()<HashJoin::shared_fingerprint_probe, FingerprintLookup>();
+        else
+            return nullptr;
     }
     UNREACHABLE();
 }

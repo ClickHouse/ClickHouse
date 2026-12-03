@@ -563,15 +563,14 @@ void GraceHashJoin::initialize(const Block & sample_block)
 
 JoinResultPtr GraceHashJoin::joinBlock(Block block)
 {
-    /// Check if hash join post build optimizations could be performed.
-    if (hash_join && getNumBuckets() <= 1)
-    {
-        std::lock_guard lock(hash_join_mutex);
-        hash_join->runPostBuildPhase();
-    }
+    /// Header calculation and callers outside the probe pipeline have no stream history.
+    return joinBlockWithProbeHistory(std::move(block), nullptr);
+}
 
+JoinResultPtr GraceHashJoin::joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * history)
+{
     if (block.rows() == 0)
-        return hash_join->joinBlock(block);
+        return IJoinResult::createFromBlock(output_sample_block.cloneEmpty());
 
     materializeBlockInplace(block);
 
@@ -584,8 +583,10 @@ JoinResultPtr GraceHashJoin::joinBlock(Block block)
     flushBlocksToBuckets<JoinTableSide::Left>(blocks, buckets);
     blocks.clear();
 
-    auto res = hash_join->joinBlock(std::move(block));
-    return res;
+    /// All rows went to disk. Leave first-probe initialization to a block with actual local lookups.
+    if (!block.rows())
+        return IJoinResult::createFromBlock(output_sample_block.cloneEmpty());
+    return hash_join->joinBlockWithProbeHistory(std::move(block), history);
 }
 
 void GraceHashJoin::setTotals(const Block & block)
@@ -623,6 +624,8 @@ void GraceHashJoin::GraceHashJoinStats::foldIn(const HashJoin & in_memory_join)
     UInt64 right_table_rows = in_memory_join.getRightTableRowCount();
     right_rows += right_table_rows;
     unique_keys += in_memory_join.getTotalRowCount();
+    /// Sum the final probe state of each retired bucket and the current state of the live bucket.
+    fingerprints.add(in_memory_join.getFingerprintLookupStats());
     peak_in_memory_bytes = std::max(peak_in_memory_bytes, in_memory_join.getPeakBuildBytes());
 
     if (const auto * match_stats = in_memory_join.getMatchStats())
@@ -666,6 +669,7 @@ StepAnalysisReport GraceHashJoin::getAnalysisReport() const
     hash_table_metrics.emplace_back(MetricKey::Memory, stats_snapshot.peak_in_memory_bytes);
     hash_table_metrics.emplace_back(MetricKey::Buckets, stats_snapshot.num_buckets);
     hash_table_metrics.emplace_back(MetricKey::Rehashes, stats_snapshot.num_rehashes);
+    stats_snapshot.fingerprints.appendTo(hash_table_metrics);
     report.push_back({MetricGroupKey::HashTable, std::move(hash_table_metrics)});
 
     MetricList spill_metrics;
@@ -713,6 +717,14 @@ GraceHashJoin::getNonJoinedBlocks(const Block & left_sample_block_, const Block 
 
 class GraceHashJoin::DelayedBlocks : public IBlocksStream
 {
+    /// The worker that drains a continuation can differ from the one that read its input.
+    /// Keep its stream history alive until the original block completes.
+    struct Probe
+    {
+        std::unique_ptr<FingerprintProbeHistory> history;
+        JoinResultPtr result;
+    };
+
 public:
     explicit DelayedBlocks(
         size_t current_bucket_,
@@ -731,31 +743,23 @@ public:
 
     Block nextImpl() override
     {
-        JoinResultPtr not_processed = nullptr;
+        Probe probe;
         std::shared_lock shared(eof_mutex);
-
-        while (true)
         {
-            if (not_processed)
-            {
-                auto res = not_processed->next();
-                chassert(!res.next_block);
-                if (!res.is_last)
-                {
-                    std::lock_guard lock(extra_block_mutex);
-                    not_processed_results.emplace_back(std::move(not_processed));
-                }
-
-                return std::move(res.block);
-            }
-
             std::lock_guard lock(extra_block_mutex);
-            if (not_processed_results.empty())
-                break;
-
-            not_processed = std::move(not_processed_results.front());
-            not_processed_results.pop_front();
+            if (!not_processed_results.empty())
+            {
+                probe = std::move(not_processed_results.front());
+                not_processed_results.pop_front();
+            }
+            else if (!available_histories.empty())
+            {
+                probe.history = std::move(available_histories.back());
+                available_histories.pop_back();
+            }
         }
+        if (probe.result)
+            return nextResult(std::move(probe));
 
         Block block;
         size_t num_buckets = buckets.size();
@@ -811,14 +815,28 @@ public:
             }
         } while (block.rows() == 0);
 
-        auto res = hash_join->joinBlock(block);
-        auto next = res->next();
+        if (!probe.history && hash_join->canCollectFingerprintProbeHistory())
+            probe.history = std::make_unique<FingerprintProbeHistory>();
+        probe.result = hash_join->joinBlockWithProbeHistory(std::move(block), probe.history.get());
+        return nextResult(std::move(probe));
+    }
+
+private:
+    Block nextResult(Probe probe)
+    {
+        auto next = probe.result->next();
 
         chassert(!next.next_block);
         if (!next.is_last)
         {
             std::lock_guard lock(extra_block_mutex);
-            not_processed_results.emplace_back(std::move(res));
+            not_processed_results.emplace_back(std::move(probe));
+        }
+        else if (probe.history && hash_join->canCollectFingerprintProbeHistory())
+        {
+            probe.result.reset();
+            std::lock_guard lock(extra_block_mutex);
+            available_histories.emplace_back(std::move(probe.history));
         }
 
         return std::move(next.block);
@@ -834,7 +852,8 @@ public:
     Names right_key_names;
 
     std::mutex extra_block_mutex;
-    std::list<JoinResultPtr> not_processed_results TSA_GUARDED_BY(extra_block_mutex);
+    std::list<Probe> not_processed_results TSA_GUARDED_BY(extra_block_mutex);
+    std::vector<std::unique_ptr<FingerprintProbeHistory>> available_histories TSA_GUARDED_BY(extra_block_mutex);
 
     SharedMutex eof_mutex;
 };
@@ -853,7 +872,8 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
         stats.foldIn(*hash_join);
         /// This bucket is about to be released, so its share of the hard cap has to survive it.
         accounted_right_rows += hash_join->getTotalRowCount();
-        accounted_right_bytes += hash_join->getTotalByteCount();
+        accounted_right_bytes += finalized_bucket_build_bytes.value_or(hash_join->getTotalByteCount());
+        finalized_bucket_build_bytes.reset();
     }
 
     if (stop_after_current_bucket)
@@ -911,6 +931,7 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
         if (!table_join->legacyJoinSizeLimitsTriggerSpilling() && !checkSizeLimits())
             stop_after_current_bucket = true;
 
+        finalizeBucketForProbe();
         LOG_TRACE(log, "Loaded bucket {} with {}(/{}) rows, {}",
             bucket_idx, hash_join->getTotalRowCount(), num_rows, ReadableSize(hash_join->getTotalByteCount()));
 
@@ -965,8 +986,7 @@ GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bu
     auto join = std::make_unique<HashJoin>(
         table_join, right_sample_block, any_take_last_row, reserve_num, bucket_id,
         parallel_streams > 0 ? HashJoinBuildLayout::twoLevel(parallel_streams) : HashJoinBuildLayout::oneBucket(max_threads));
-    /// A bucket that outgrows memory is rebucketed, which reads its right blocks back out - and that
-    /// can happen at any point, so these blocks are never dropped.
+    /// Building or repartitioning the bucket can still read its right blocks back out.
     join->keepRightBlocksForAnotherAlgorithm();
     return join;
 }
@@ -1013,7 +1033,7 @@ bool GraceHashJoin::canForceRepartition() const
 {
     /// A forced split must not fail the query, so skip it once the bucket count is at the limit. Nor
     /// after `join_overflow_mode = 'break'` latched: the halves it would flush are about to be dropped.
-    return hash_join && !stop_after_current_bucket && hash_join->getTotalRowCount() > 1
+    return !initial_build_finished && hash_join && !stop_after_current_bucket && hash_join->getTotalRowCount() > 1
         && getNumBuckets() * 2 <= max_num_buckets;
 }
 
@@ -1222,12 +1242,54 @@ GraceHashJoin::Buckets GraceHashJoin::getCurrentBuckets() const
     return buckets;
 }
 
+void GraceHashJoin::finalizeBucketForProbe()
+{
+    if (stop_after_current_bucket)
+        return;
+
+    size_t limit = table_join->sizeLimits().max_bytes;
+    if (limit && !table_join->legacyJoinSizeLimitsTriggerSpilling())
+    {
+        const size_t previous_build_bytes = accounted_right_bytes.load();
+        if (previous_build_bytes >= limit)
+            return;
+        limit -= previous_build_bytes;
+    }
+    if (external_join_threshold && (!limit || external_join_threshold < limit))
+        limit = external_join_threshold;
+
+    /// Repartitioning has finished for this map. Other buckets can still grow and split. Each
+    /// map sees only its actual probe blocks, which delayed replay scatters under the final modulus.
+    /// Preserve its original charge when it is released, including any blocks kept for repartition.
+    finalized_bucket_build_bytes = hash_join->getTotalByteCount();
+    hash_join->dropRightBlocksKeptForAnotherAlgorithm(limit);
+}
+
 void GraceHashJoin::onBuildPhaseFinish()
 {
-    // It cannot be called concurrently with other IJoin methods
+    /// Only build processors register the join with the spill scheduler. Seal the initial bucket
+    /// against any last forced split before its probe can start.
+    {
+        std::lock_guard lock(hash_join_mutex);
+        initial_build_finished = true;
+    }
     if (!hash_join)
         return;
 
     hash_join->onBuildPhaseFinish();
+    if (!hasPostBuildPhase())
+        finalizeBucketForProbe();
+}
+
+bool GraceHashJoin::hasPostBuildPhase() const
+{
+    /// A fixed map or shared runtime filter for just one of several partitions cannot represent the whole build.
+    return hash_join && getNumBuckets() == 1 && hash_join->hasPostBuildPhase();
+}
+
+void GraceHashJoin::runPostBuildPhase()
+{
+    hash_join->runPostBuildPhase();
+    finalizeBucketForProbe();
 }
 }

@@ -11279,6 +11279,28 @@ Enable converting the hash table to a flat array for joins when the key is a sin
 Use hash tables that store the join keys alone, without a reference to a right row, for joins whose result can never contain a value taken from a right row: `LEFT ANTI`, and `LEFT SEMI` when no right column is selected. Such a table has a smaller cell and lets the right blocks be dropped instead of stored.
 )", 0, \
         {"26.9", false, true, "New setting to store the join keys alone, without a reference to a right row, in the hash tables of joins whose result can never contain a value taken from a right row (`LEFT ANTI`, and `LEFT SEMI` when no right column is selected)."}) \
+    DECLARE(UInt64, experimental_join_fingerprint_mode, 4, R"(
+Experimental fingerprint lookup for hash joins with a single 32-bit or 64-bit integer key. Choose `0` for ordinary lookup, `1` for scalar fingerprint comparisons, `2` for SIMD fingerprint comparisons or `4` for automatic selection on Arm.
+
+Automatic mode samples keys that reach an eligible in-memory table. It considers table capacity, key reuse, match frequency and the number of probes available to repay construction. When the planner's row estimate is unavailable, the current probe block can supply a budget. A single in-memory map can reconsider a short initial budget after observing completed probe blocks (see `join_fingerprint_probe_history_blocks`). Before preparing the tags, automatic mode checks the extra bytes against the join limits and available query memory. Later blocks can switch back to ordinary lookup if matching or repeated keys become frequent. Direct-indexed tables use their existing lookup.
+
+With `allow_feature_tier` set to `1` or higher, SQL users inherit this experimental setting from their profile. The built-in default is `4`, including for sessions using an earlier `compatibility` version. To select ordinary lookup for users of the `default` profile, place this override in `users.d/join-fingerprints.xml`:
+
+```xml
+<clickhouse>
+    <profiles>
+        <default>
+            <experimental_join_fingerprint_mode>0</experimental_join_fingerprint_mode>
+        </default>
+    </profiles>
+</clickhouse>
+```
+)", EXPERIMENTAL, \
+        {"26.12", 0, 4, "New setting. Enable automatic fingerprint lookup for experimental comparison."}) \
+    DECLARE(UInt64, join_fingerprint_probe_history_blocks, 4, R"(
+Number of completed input blocks each probe stream accumulates before reporting its probe volume and sampled key matches to automatic fingerprint selection. After an initial volume decline on an eligible single hash table, the join can use this history and a fresh sample to build fingerprints. Smaller values share observations sooner. Zero disables this retry. Forced and ordinary modes ignore this setting.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 4, "New setting to configure the reporting interval for automatic fingerprint lookup."}) \
     DECLARE(Bool, enable_robin_hood_hash_for_joins, false, R"(
 Allow the hash tables of a hash join that splits its hash table into parts (see `hash_join_layout`) to switch to the Robin Hood mode when they become large, as the hash tables of aggregation do. A right table with more than about 8 million keys then takes up to two times less memory for its hash table, but the lookups of the join can be slower, depending on the keys.
 )", 0, \

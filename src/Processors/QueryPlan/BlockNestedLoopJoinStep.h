@@ -49,6 +49,7 @@ public:
     /// its right one the build side.
     [[nodiscard]] JoinKind getKind() const { return kind; }
     [[nodiscard]] JoinStrictness getStrictness() const { return strictness; }
+    [[nodiscard]] bool canStopReadingBuildEarly() const { return size_limits.hasLimits() && size_limits.overflow_mode == OverflowMode::BREAK; }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings &) override;
 

@@ -200,6 +200,8 @@ struct QueryPlanOptimizationSettings
     bool query_plan_join_multiway_merge;
     bool join_seal_gated_reading;
     bool query_plan_join_shard_by_partitions;
+    /// The final result cap is installed on the pipeline after plan optimization.
+    bool result_limit_can_stop_reading;
 
     bool enable_cascades_optimizer = false;
     bool cascades_aggregation_pushdown = true;

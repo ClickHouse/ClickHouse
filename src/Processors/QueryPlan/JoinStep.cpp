@@ -327,6 +327,8 @@ StepAnalysisReport buildShardedJoinReport(const UnorderedSetWithMemoryTracking<c
 
                 if (sum && quantity)
                     metric->value = *sum + *quantity;
+                else if (metric->key == MetricKey::FingerprintLookup && name && shard_name && *name != *shard_name)
+                    metric->value = std::string("mixed decisions across shards");
                 else if (!(name && shard_name && *name == *shard_name))
                     metric->value = std::monostate{};
             }

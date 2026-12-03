@@ -68,6 +68,7 @@ namespace Setting
     extern const SettingsUInt64 join_to_sort_maximum_table_rows;
     extern const SettingsUInt64 join_to_sort_minimum_perkey_rows;
     extern const SettingsBool join_use_nulls;
+    extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 max_bytes_in_join;
     extern const SettingsUInt64 max_joined_block_size_rows;
     extern const SettingsUInt64 max_joined_block_size_bytes;
@@ -86,6 +87,8 @@ namespace Setting
     extern const SettingsHashJoinLayout hash_join_layout;
     extern const SettingsBool enable_join_fixed_hash_table_conversion;
     extern const SettingsBool enable_join_key_only_hash_tables;
+    extern const SettingsUInt64 experimental_join_fingerprint_mode;
+    extern const SettingsUInt64 join_fingerprint_probe_history_blocks;
     extern const SettingsBool enable_robin_hood_hash_for_joins;
     extern const SettingsBool join_runtime_filter_from_fixed_hash_table;
     extern const SettingsBool enable_packed_string_keys_in_hash_join;
@@ -217,6 +220,7 @@ TableJoin::TableJoin(
     , join_use_nulls(settings[Setting::join_use_nulls])
     , cross_join_min_rows_to_compress(settings[Setting::cross_join_min_rows_to_compress])
     , cross_join_min_bytes_to_compress(settings[Setting::cross_join_min_bytes_to_compress])
+    , max_block_size(settings[Setting::max_block_size])
     , max_joined_block_rows(settings[Setting::max_joined_block_size_rows])
     , max_joined_block_bytes(settings[Setting::max_joined_block_size_bytes])
     , join_algorithms(settings[Setting::join_algorithm])
@@ -238,6 +242,8 @@ TableJoin::TableJoin(
     , hash_join_layout(settings[Setting::hash_join_layout])
     , enable_join_fixed_hash_table_conversion(settings[Setting::enable_join_fixed_hash_table_conversion])
     , enable_join_key_only_hash_tables(settings[Setting::enable_join_key_only_hash_tables])
+    , fingerprint_mode(settings[Setting::experimental_join_fingerprint_mode])
+    , fingerprint_probe_history_blocks(settings[Setting::join_fingerprint_probe_history_blocks])
     , enable_robin_hood_hash_for_joins(settings[Setting::enable_robin_hood_hash_for_joins])
     , join_runtime_filter_from_fixed_hash_table(settings[Setting::join_runtime_filter_from_fixed_hash_table])
     , enable_packed_string_keys_in_hash_join(settings[Setting::enable_packed_string_keys_in_hash_join])
@@ -254,6 +260,7 @@ TableJoin::TableJoin(const JoinSettings & settings, bool join_use_nulls_, Volume
     , join_use_nulls(join_use_nulls_)
     , cross_join_min_rows_to_compress(settings.cross_join_min_rows_to_compress)
     , cross_join_min_bytes_to_compress(settings.cross_join_min_bytes_to_compress)
+    , max_block_size(settings.max_block_size)
     , max_joined_block_rows(settings.max_joined_block_size_rows)
     , max_joined_block_bytes(settings.max_joined_block_size_bytes)
     , joined_block_split_single_row(settings.joined_block_split_single_row)
@@ -276,6 +283,8 @@ TableJoin::TableJoin(const JoinSettings & settings, bool join_use_nulls_, Volume
     , hash_join_layout(settings.hash_join_layout)
     , enable_join_fixed_hash_table_conversion(settings.enable_join_fixed_hash_table_conversion)
     , enable_join_key_only_hash_tables(settings.enable_join_key_only_hash_tables)
+    , fingerprint_mode(settings.experimental_join_fingerprint_mode)
+    , fingerprint_probe_history_blocks(settings.join_fingerprint_probe_history_blocks)
     , enable_robin_hood_hash_for_joins(settings.enable_robin_hood_hash_for_joins)
     , join_runtime_filter_from_fixed_hash_table(settings.join_runtime_filter_from_fixed_hash_table)
     , enable_packed_string_keys_in_hash_join(settings.enable_packed_string_keys_in_hash_join)

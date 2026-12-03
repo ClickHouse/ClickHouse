@@ -272,6 +272,7 @@ struct JoinAlgorithmParams
     std::chrono::milliseconds lock_acquire_timeout{};
 
     std::optional<UInt64> rhs_size_estimation;
+    std::optional<UInt64> probe_rows_estimation;
     bool keep_probe_width = false;
     std::optional<UInt64> result_rows_estimation;
 

@@ -36,6 +36,7 @@ public:
     /// Whether the set fill also feeds an external temporary table (`GLOBAL IN`), attached either at
     /// creation or at pipeline build time (recorded as `external_table_expected` in the latter case).
     [[nodiscard]] bool usesExternalTable() const { return set_and_key->external_table != nullptr || set_and_key->external_table_expected; }
+    [[nodiscard]] bool canStopReadingEarly() const;
 
     /// Deduplicate each input stream independently before the single set-filling transform. Correct for
     /// any input (the set deduplicates anyway); enabled when the input streams carry disjoint sets of the

@@ -1268,11 +1268,12 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                 params.grace_hash_join_max_buckets,
                 build_layout,
                 stats_collecting_params,
-                params.join_any_take_last_row);
+                params.join_any_take_last_row,
+                params.probe_rows_estimation);
         }
 
         return HashJoin::create(
-            table_join, right_table_expression_header, build_layout, params.join_any_take_last_row, stats_collecting_params);
+            table_join, right_table_expression_header, build_layout, params.join_any_take_last_row, stats_collecting_params, params.probe_rows_estimation);
     }
 
     /// `parallel_full_sorting_merge` uses the same `FullSortingMergeJoin`; the optimizer turns it into a
@@ -1329,14 +1330,15 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                 params.grace_hash_join_max_buckets,
                 build_layout,
                 stats_collecting_params,
-                params.join_any_take_last_row);
+                params.join_any_take_last_row,
+                params.probe_rows_estimation);
         }
 
         if (MergeJoin::isSupported(table_join))
             return std::make_shared<JoinSwitcher>(
-                table_join, right_table_expression_header, params.join_any_take_last_row, stats_collecting_params);
+                table_join, right_table_expression_header, params.join_any_take_last_row, stats_collecting_params, params.probe_rows_estimation);
         return HashJoin::create(
-            table_join, right_table_expression_header, build_layout, params.join_any_take_last_row, stats_collecting_params);
+            table_join, right_table_expression_header, build_layout, params.join_any_take_last_row, stats_collecting_params, params.probe_rows_estimation);
     }
 
     return nullptr;

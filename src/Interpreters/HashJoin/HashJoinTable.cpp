@@ -1,8 +1,10 @@
 #include <Interpreters/HashJoin/HashJoinTable.h>
+#include <Interpreters/HashJoin/AutoFingerprintPolicy.h>
 
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
+#include <Common/memory.h>
 #include <base/sanitizer_defs.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/joinDispatch.h>
@@ -10,6 +12,17 @@
 
 #include <limits>
 #include <numeric>
+
+namespace ProfileEvents
+{
+extern const Event HashJoinFingerprintTables;
+extern const Event HashJoinFingerprintBuckets;
+extern const Event HashJoinAutoFingerprintDisabled;
+extern const Event HashJoinAutoFingerprintDisabledBuckets;
+extern const Event HashJoinFingerprintSIMDTables;
+extern const Event HashJoinFingerprintRows;
+extern const Event HashJoinFingerprintBytes;
+}
 
 namespace DB
 {
@@ -152,8 +165,9 @@ void insertKey(MutableColumns & columns, const KeyLayout & layout, std::string_v
 
 void HashJoinTable::freezeForProbing()
 {
-    auto finish_fill = []<typename Table>(const std::shared_ptr<Table> & table)
+    auto finish_fill = [](const auto & table)
     {
+        using Table = std::remove_reference_t<decltype(*table)>;
         if (!table)
             return;
         table->computeBucketPrefix();
@@ -165,7 +179,8 @@ void HashJoinTable::freezeForProbing()
 
 size_t HashJoinTable::bufferBytes() const
 {
-    return std::visit([&](const auto & maps_) { return maps_.getTotalByteCountImpl(key_type); }, maps);
+    return std::visit([&](const auto & maps_) { return maps_.getTotalByteCountImpl(key_type); }, maps)
+        + late_index_bytes.load(std::memory_order_relaxed) + (fingerprint_bucket_samples ? fingerprint_bucket_monitor_bytes : 0);
 }
 
 size_t HashJoinTable::bufferSizeInCells() const
@@ -173,12 +188,290 @@ size_t HashJoinTable::bufferSizeInCells() const
     return std::visit([&](const auto & maps_) { return maps_.getBufferSizeInCells(key_type); }, maps);
 }
 
+namespace
+{
+
+/// ASOF retains a different mapped payload and cannot prepare a numeric probe index.
+template <typename MapsVariant, typename Func>
+decltype(auto) visitFingerprintMaps(MapsVariant & maps, Func && visit)
+{
+    using Result = decltype(visit(std::get<HashJoin::MapsAll>(maps)));
+    return std::visit([&](auto & map) -> Result
+    {
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(map)>, HashJoin::MapsAsof>)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot use hash join fingerprints with ASOF");
+        else
+            return visit(map);
+    }, maps);
+}
+
+template <typename Maps, typename Func>
+decltype(auto) visitNumericFingerprintSource(HashJoin::Type type, Maps & maps, Func && visit)
+{
+    using Type = HashJoin::Type;
+    switch (type)
+    {
+        case Type::key32: return visit(maps.key32);
+        case Type::key64: return visit(maps.key64);
+        case Type::two_level_key32: return visit(maps.two_level_key32);
+        case Type::two_level_key64: return visit(maps.two_level_key64);
+        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "No ordinary fingerprint source for map type {}", type);
+    }
+}
+
+template <typename Maps, typename Func>
+decltype(auto) visitPreparedFingerprintMap(HashJoin::Type type, Maps & maps, Func && visit)
+{
+    using Type = HashJoin::Type;
+    switch (type)
+    {
+        case Type::fingerprint_key32: return visit(maps.fingerprint_key32);
+        case Type::fingerprint_key64: return visit(maps.fingerprint_key64);
+        case Type::scalar_fingerprint_key32: return visit(maps.scalar_fingerprint_key32);
+        case Type::scalar_fingerprint_key64: return visit(maps.scalar_fingerprint_key64);
+        case Type::two_level_fingerprint_key32: return visit(maps.two_level_fingerprint_key32);
+        case Type::two_level_fingerprint_key64: return visit(maps.two_level_fingerprint_key64);
+        case Type::two_level_scalar_fingerprint_key32: return visit(maps.two_level_scalar_fingerprint_key32);
+        case Type::two_level_scalar_fingerprint_key64: return visit(maps.two_level_scalar_fingerprint_key64);
+        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "No prepared fingerprints for map type {}", type);
+    }
+}
+
+}
+
+bool HashJoinTable::canPrepareFingerprintIndex() const
+{
+    if (key_type != Type::key32 && key_type != Type::key64 && key_type != Type::two_level_key32 && key_type != Type::two_level_key64)
+        return false;
+    if (!keys() || bufferSizeInCells() < FingerprintHashTableDetails::group_width)
+        return false;
+    return visitFingerprintMaps(maps, [&](const auto & maps_)
+    {
+        return visitNumericFingerprintSource(key_type, maps_, [](const auto & map) { return map.use_count() == 1; });
+    });
+}
+
+std::vector<HashJoinTable::FingerprintBucket> HashJoinTable::fingerprintBuckets() const
+{
+    return visitFingerprintMaps(maps, [&](const auto & maps_)
+    {
+        return visitNumericFingerprintSource(key_type, maps_, [](const auto & map)
+        {
+            std::vector<FingerprintBucket> result;
+            result.reserve(map->NUM_BUCKETS);
+            for (const auto & bucket : map->impls)
+                result.push_back({bucket.size(), bucket.getBufferSizeInCells()});
+            return result;
+        });
+    });
+}
+
+size_t HashJoinTable::fingerprintWrapperBytes() const
+{
+    return visitFingerprintMaps(maps, [&](const auto & maps_)
+    {
+        return visitNumericFingerprintSource(key_type, maps_, [](const auto & map)
+        {
+            using Source = typename std::remove_cvref_t<decltype(map)>::element_type;
+            constexpr size_t bits = Source::NUM_BUCKETS == 1 ? 0 : DEFAULT_BITS_FOR_BUCKET;
+            using SIMDMap = NativeFingerprintJoinMap<typename Source::key_type, typename Source::mapped_type, true, bits>;
+            using ScalarMap = NativeFingerprintJoinMap<typename Source::key_type, typename Source::mapped_type, false, bits>;
+            static_assert(sizeof(SIMDMap) == sizeof(ScalarMap) && alignof(SIMDMap) == alignof(ScalarMap));
+            /// Account for the same aligned allocation as `make_unique` before transferring the cell buffers.
+            return ::Memory::getActualAllocationSize(sizeof(SIMDMap), std::align_val_t{alignof(SIMDMap)});
+        });
+    });
+}
+
+size_t HashJoinTable::countFingerprintSampleHits(std::span<const UInt64> values) const
+{
+    auto count_hits = [&](const auto & map)
+    {
+        using Key = typename std::remove_reference_t<decltype(*map)>::key_type;
+        size_t hits = 0;
+        for (UInt64 value : values)
+        {
+            const Key key = static_cast<Key>(value);
+            const auto & cells = std::as_const(*map);
+            if constexpr (requires { cells.findInBase(key); })
+                hits += cells.findInBase(key) != nullptr;
+            else
+                hits += cells.find(key) != nullptr;
+        }
+        return hits;
+    };
+    return visitFingerprintMaps(
+        maps,
+        [&](const auto & maps_)
+        {
+            if (key_type != Type::key32 && key_type != Type::key64 && key_type != Type::two_level_key32
+                && key_type != Type::two_level_key64)
+                return visitPreparedFingerprintMap(key_type, maps_, count_hits);
+            return visitNumericFingerprintSource(key_type, maps_, count_hits);
+        });
+}
+
+void HashJoinTable::prepareFingerprintIndex(bool simd, const FingerprintBucketMask & buckets, bool monitor)
+{
+    const bool standby = simd && buckets.none() && (key_type == Type::key32 || key_type == Type::key64);
+    if (!canPrepareFingerprintIndex() || (buckets.none() && !standby))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Fingerprint preparation requires an exclusively owned ordinary numeric map and selected buckets");
+    visitFingerprintMaps(maps, [&](auto & maps_)
+    {
+        auto adopt = [&](auto & ordinary, auto & indexed, Type new_type)
+        {
+            using IndexedMap = typename std::remove_reference_t<decltype(indexed)>::element_type;
+            size_t rows = 0;
+            for (size_t i = 0; i < IndexedMap::NUM_BUCKETS; ++i)
+                if (buckets[i])
+                    rows += ordinary->impls[i].size();
+            if constexpr (IndexedMap::NUM_BUCKETS == 1)
+                indexed = std::make_unique<IndexedMap>(*ordinary, std::bitset<1>{buckets.test(0)});
+            else
+            {
+                if (monitor)
+                    fingerprint_bucket_samples = std::make_unique<std::atomic<UInt64>[]>(IndexedMap::NUM_BUCKETS);
+                indexed = std::make_unique<IndexedMap>(*ordinary, buckets);
+            }
+            ordinary.reset();
+            key_type = new_type;
+            const size_t count = buckets.count();
+            prepared_fingerprint_buckets.store(count, std::memory_order_relaxed);
+            active_fingerprint_buckets.store(count, std::memory_order_relaxed);
+            if (!count)
+                return;
+            ProfileEvents::increment(ProfileEvents::HashJoinFingerprintTables);
+            if (simd)
+                ProfileEvents::increment(ProfileEvents::HashJoinFingerprintSIMDTables);
+            ProfileEvents::increment(ProfileEvents::HashJoinFingerprintBuckets, count);
+            ProfileEvents::increment(ProfileEvents::HashJoinFingerprintRows, rows);
+            ProfileEvents::increment(ProfileEvents::HashJoinFingerprintBytes, indexed->fingerprintBytes());
+        };
+        switch (key_type)
+        {
+            case Type::key32:
+                if (simd)
+                    adopt(maps_.key32, maps_.fingerprint_key32, Type::fingerprint_key32);
+                else
+                    adopt(maps_.key32, maps_.scalar_fingerprint_key32, Type::scalar_fingerprint_key32);
+                break;
+            case Type::key64:
+                if (simd)
+                    adopt(maps_.key64, maps_.fingerprint_key64, Type::fingerprint_key64);
+                else
+                    adopt(maps_.key64, maps_.scalar_fingerprint_key64, Type::scalar_fingerprint_key64);
+                break;
+            case Type::two_level_key32:
+                if (simd)
+                    adopt(maps_.two_level_key32, maps_.two_level_fingerprint_key32, Type::two_level_fingerprint_key32);
+                else
+                    adopt(maps_.two_level_key32, maps_.two_level_scalar_fingerprint_key32, Type::two_level_scalar_fingerprint_key32);
+                break;
+            case Type::two_level_key64:
+                if (simd)
+                    adopt(maps_.two_level_key64, maps_.two_level_fingerprint_key64, Type::two_level_fingerprint_key64);
+                else
+                    adopt(maps_.two_level_key64, maps_.two_level_scalar_fingerprint_key64, Type::two_level_scalar_fingerprint_key64);
+                break;
+            default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot prepare fingerprints on map type {}", key_type);
+        }
+    });
+}
+
+void HashJoinTable::activateLateFingerprintIndex(absl::FunctionRef<void(size_t)> account)
+{
+    chassert(!late_index && !preparedFingerprintBuckets());
+    visitFingerprintMaps(
+        maps,
+        [&](auto & concrete)
+        {
+            const auto install = [&](auto & map)
+            {
+                auto & bucket = map->impls[0];
+                const auto & cells = std::as_const(*map).serialCells();
+                auto index = std::remove_reference_t<decltype(bucket)>::prepareIndex(cells);
+                const size_t bytes = index.get_deleter().bytes;
+                ProfileEvents::increment(ProfileEvents::HashJoinFingerprintTables);
+                ProfileEvents::increment(ProfileEvents::HashJoinFingerprintSIMDTables);
+                ProfileEvents::increment(ProfileEvents::HashJoinFingerprintBuckets);
+                ProfileEvents::increment(ProfileEvents::HashJoinFingerprintRows, cells.size());
+                ProfileEvents::increment(ProfileEvents::HashJoinFingerprintBytes, bytes);
+                account(bytes);
+                late_index = std::move(index);
+                late_index_bytes.store(bytes, std::memory_order_relaxed);
+                bucket.publishBorrowedReadIndex(late_index);
+                prepared_fingerprint_buckets.store(1, std::memory_order_relaxed);
+                active_fingerprint_buckets.store(1, std::memory_order_release);
+            };
+            if (key_type == Type::fingerprint_key32)
+                install(concrete.fingerprint_key32);
+            else if (key_type == Type::fingerprint_key64)
+                install(concrete.fingerprint_key64);
+            else
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Late fingerprint admission requires a frozen single numeric map");
+        });
+}
+
+bool HashJoinTable::fingerprintsEnabled(size_t bucket) const
+{
+    if (!activeFingerprintBuckets())
+        return false;
+    return visitFingerprintMaps(maps, [&](const auto & maps_)
+    {
+        return visitPreparedFingerprintMap(key_type, maps_, [&](const auto & map) { return map->fingerprintsEnabled(bucket); });
+    });
+}
+
+bool HashJoinTable::disableFingerprints(size_t bucket)
+{
+    const bool disabled = visitFingerprintMaps(maps, [&](const auto & maps_)
+    {
+        return visitPreparedFingerprintMap(key_type, maps_, [&](const auto & map) { return map->disableFingerprints(bucket); });
+    });
+    if (disabled)
+    {
+        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintDisabledBuckets);
+        if (active_fingerprint_buckets.fetch_sub(1, std::memory_order_relaxed) == 1)
+            ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintDisabled);
+    }
+    return disabled;
+}
+
+bool HashJoinTable::shouldDisableFingerprintBucket(size_t bucket, size_t rows, size_t hits, size_t repeats)
+{
+    if (!rows)
+        return false;
+
+    /// Each partial window contains fewer than monitor_sample_rows rows. A repeat is counted only
+    /// when the exact key already occurred in the same block sample. Adding these counts across
+    /// readers gives a lower bound on repetition in the combined sample without retaining any keys.
+    static_assert(AutoFingerprintPolicy::monitor_sample_rows <= std::numeric_limits<UInt16>::max());
+    const auto retire = [](size_t sampled, size_t matched, size_t repeated)
+    {
+        return matched * AutoFingerprintPolicy::monitor_sample_rows >= AutoFingerprintPolicy::monitor_disable_hits * sampled
+            || AutoFingerprintPolicy::hasFrequentKeyReuse(sampled - repeated, sampled);
+    };
+    auto & counter = fingerprint_bucket_samples ? fingerprint_bucket_samples[bucket] : serial_fingerprint_samples;
+    UInt64 previous = counter.load(std::memory_order_relaxed);
+    while (true)
+    {
+        /// A complete sample observed with no pending rows leaves the counter at zero.
+        if (!previous && rows == AutoFingerprintPolicy::monitor_sample_rows)
+            return retire(rows, hits, repeats);
+        const size_t total_rows = (previous >> 32) + rows;
+        const size_t total_hits = static_cast<UInt16>(previous >> 16) + hits;
+        const size_t total_repeats = static_cast<UInt16>(previous) + repeats;
+        const bool complete = total_rows >= AutoFingerprintPolicy::monitor_sample_rows;
+        const UInt64 next = complete ? 0 : (static_cast<UInt64>(total_rows) << 32) | (static_cast<UInt64>(total_hits) << 16) | total_repeats;
+        if (counter.compare_exchange_weak(previous, next, std::memory_order_relaxed))
+            return complete && retire(total_rows, total_hits, total_repeats);
+    }
+}
+
 size_t HashJoinTable::cellSize() const
 {
-    return std::visit(
-        [&](const auto & maps_)
-        { return maps_.visit(key_type, []<typename Table>(const std::shared_ptr<Table> &) { return sizeof(typename Table::cell_type); }); },
-        maps);
+    auto cell_size = []<typename Ptr>(const Ptr &) { return sizeof(typename Ptr::element_type::cell_type); };
+    return std::visit([&](const auto & maps_) { return maps_.visit(key_type, cell_size); }, maps);
 }
 
 /// The keys are reinterpreted signed values, so the range is computed in wrapping unsigned arithmetic.
@@ -460,8 +753,9 @@ template <typename F>
 void visitAsofMapWithBucketBuffers(const HashJoin::MapsVariant & maps, HashJoin::Type type, F && f)
 {
     if (const auto * asof_maps = std::get_if<HashJoin::MapsAsof>(&maps))
-        asof_maps->visit(type, [&]<typename Table>(const std::shared_ptr<Table> & map)
+        asof_maps->visit(type, [&](const auto & map)
         {
+            using Table = std::remove_reference_t<decltype(*map)>;
             if constexpr (!is_partitioned_fixed_table<Table> && Table::NUM_BUCKETS > 1)
                 if (map)
                     f(*map);
@@ -497,6 +791,8 @@ void HashJoinTable::clearInParallel(size_t num_jobs, absl::FunctionRef<void(std:
 void HashJoinTable::releaseMaps()
 {
     std::visit([](auto & maps_) { maps_ = std::decay_t<decltype(maps_)>(); }, maps);
+    late_index.reset();
+    late_index_bytes.store(0, std::memory_order_relaxed);
 }
 
 }

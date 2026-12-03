@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mutex>
+#include <optional>
 
 #include <Core/Block.h>
 #include <Interpreters/HashTablesStatistics.h>
@@ -21,7 +22,8 @@ public:
         std::shared_ptr<TableJoin> table_join_,
         SharedHeader right_sample_block_,
         bool any_take_last_row_,
-        const HashJoinStatsCollectingParams & stats_collecting_params_ = {});
+        const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
+        std::optional<UInt64> estimated_probe_rows_ = {});
 
     std::string getName() const override { return "JoinSwitcher"; }
 
@@ -42,6 +44,11 @@ public:
     JoinResultPtr joinBlock(Block block) override
     {
         return join->joinBlock(block);
+    }
+
+    JoinResultPtr joinBlockWithProbeHistory(Block block, FingerprintProbeHistory * history) override
+    {
+        return join->joinBlockWithProbeHistory(std::move(block), history);
     }
 
     const Block & getTotals() const override
@@ -94,6 +101,8 @@ public:
     bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
+
+    void invalidateAutoFingerprintProbeEstimate() override { join->invalidateAutoFingerprintProbeEstimate(); }
 
     void onBuildPhaseFinish() override;
 

@@ -2,25 +2,42 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/GraceHashJoin.h>
+#include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/SpillingHashJoin.h>
+#include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/InequalityJoinStep.h>
+#include <Processors/QueryPlan/IntersectOrExceptStep.h>
+#include <Processors/QueryPlan/JoinStep.h>
+#include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/LimitByStep.h>
+#include <Processors/QueryPlan/LimitRangeStep.h>
+#include <Processors/QueryPlan/LimitStep.h>
+#include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Optimizer.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
+#include <Processors/QueryPlan/MultiwayMergeJoinStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/considerEnablingParallelReplicas.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromTimeSeries.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
-#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
+#include <Processors/Transforms/DistinctSetFilter.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <fmt/ranges.h>
@@ -65,6 +82,137 @@ extern const int PROJECTION_NOT_USED;
 
 namespace QueryPlanOptimizations
 {
+
+static bool canStopReadingInput(const IQueryPlanStep & step)
+{
+    if (typeid_cast<const LimitStep *>(&step))
+        return true;
+    /// A multiway inner merge finishes when any sorted input is exhausted.
+    if (typeid_cast<const MultiwayMergeJoinStep *>(&step))
+        return true;
+    /// The input of a prefilled join can end after its first chunk. Its build is already sealed.
+    if (const auto * filled_join = typeid_cast<const FilledJoinStep *>(&step))
+        return filled_join->getJoin()->alwaysReturnsEmptySet();
+    if (const auto * inequality = typeid_cast<const InequalityJoinStep *>(&step))
+        return inequality->canStopReadingEarly();
+    if (const auto * range = typeid_cast<const LimitRangeStep *>(&step))
+        return range->canStopReadingEarly();
+    if (const auto * creating_set = typeid_cast<const CreatingSetStep *>(&step))
+        return creating_set->canStopReadingEarly();
+    if (const auto * aggregation = typeid_cast<const AggregatingStep *>(&step))
+    {
+        const auto & params = aggregation->getParams();
+        return params.keys_size && params.max_rows_to_group_by && params.group_by_overflow_mode == OverflowMode::BREAK;
+    }
+    if (const auto * sorting = typeid_cast<const SortingStep *>(&step))
+    {
+        const auto & limits = sorting->getSettings().size_limits;
+        return limits.hasLimits() && limits.overflow_mode == OverflowMode::BREAK;
+    }
+    if (const auto * distinct = typeid_cast<const DistinctStep *>(&step))
+    {
+        const auto & limits = distinct->getSettings().set_size_limits;
+        return distinct->getLimitHint() || (limits.hasLimits() && limits.overflow_mode == OverflowMode::BREAK)
+            || calculateDistinctKeyColumnsPositions(*distinct->getInputHeaders().front(), distinct->getColumnNames()).empty();
+    }
+    if (const auto * limit_by = typeid_cast<const LimitByStep *>(&step))
+    {
+        const auto & header = *limit_by->getInputHeaders().front();
+        return !limit_by->alwaysReadTillEnd() && std::ranges::all_of(limit_by->getColumns(), [&](const auto & name)
+        {
+            const auto & column = header.getByName(name).column;
+            return column && isColumnConst(*column);
+        });
+    }
+    return false;
+}
+
+/// A multi-input parent may stop consuming one input while draining the other.
+static bool parentCanStopReadingInput(const Stack & stack)
+{
+    if (stack.size() < 2)
+        return false;
+    const auto & parent = *stack[stack.size() - 2].node;
+    const auto * child = stack.back().node;
+    if (const auto * set_op = typeid_cast<const IntersectOrExceptStep *>(parent.step.get()))
+    {
+        /// Both operators skip the right input when the left is empty. Only `INTERSECT`
+        /// can stop the left input when its right input is empty.
+        using Operator = IntersectOrExceptStep::Operator;
+        return child == parent.children[1] || set_op->getOperator() == Operator::INTERSECT_ALL
+            || set_op->getOperator() == Operator::INTERSECT_DISTINCT;
+    }
+    if (const auto * nested_loop = typeid_cast<const BlockNestedLoopJoinStep *>(parent.step.get()))
+        return child == parent.children[1] && nested_loop->canStopReadingBuildEarly();
+
+    const auto * step = typeid_cast<const JoinStep *>(parent.step.get());
+    if (!step)
+        return false;
+
+    const auto & join = step->getJoin();
+    const auto & table_join = join->getTableJoin();
+    const bool is_build_input = parent.children[step->swap_streams ? 0 : 1] == child;
+
+    /// A `PASTE JOIN` stops at the shorter input. A sorting-merge join only drains
+    /// the remaining cursor if unmatched rows from that side belong in the result.
+    if (join->pipelineType() == JoinPipelineType::YShaped)
+        return is_build_input ? !isRightOrFull(table_join.kind()) : !isLeftOrFull(table_join.kind());
+
+    /// A rewritten `INTERSECT DISTINCT` can stop either input when the other is empty.
+    /// A rewritten `EXCEPT DISTINCT` must consume its logical left input. Its logical right
+    /// input is the build of a `LEFT ANTI` join or the probe of a swapped `RIGHT ANTI` join.
+    if (table_join.setOperation() == JoinSetOperation::IntersectDistinct
+        || (table_join.setOperation() == JoinSetOperation::ExceptDistinct && is_build_input == isLeft(table_join.kind())))
+        return true;
+
+    if (!is_build_input)
+        return false;
+    const auto & limits = table_join.sizeLimits();
+    if (!limits.hasLimits() || limits.overflow_mode != OverflowMode::BREAK)
+        return false;
+
+    /// A legacy grace join uses these limits to repartition. A switcher or partial merge join
+    /// uses them to change algorithm or spill, and continues consuming its build input.
+    return typeid_cast<const HashJoin *>(join.get()) || typeid_cast<const SpillingHashJoin *>(join.get())
+        || typeid_cast<const ConstantJoin *>(join.get())
+        || (typeid_cast<const GraceHashJoin *>(join.get()) && !join->getTableJoin().legacyJoinSizeLimitsTriggerSpilling());
+}
+
+static void invalidateAutoFingerprintProbeEstimates(QueryPlan::Node & root, bool result_can_stop_early)
+{
+    /// A downstream limit can stop a join before it consumes its probe. A filter on that
+    /// join's probe can reduce its input. A filter or limit confined to its build side does neither.
+    Stack stack;
+    size_t early_stop_depth = 0;
+    traverseQueryPlan(stack, root, [&](auto & node)
+    {
+        if (!early_stop_depth && (canStopReadingInput(*node.step) || parentCanStopReadingInput(stack)))
+            early_stop_depth = stack.size();
+
+        auto invalid = [&](size_t probe_index)
+        {
+            return result_can_stop_early || early_stop_depth || node.children.size() <= probe_index
+                || !hasUnfilteredFingerprintProbeSource(*node.children[probe_index]);
+        };
+
+        if (auto * logical = typeid_cast<JoinStepLogical *>(node.step.get()))
+        {
+            if (logical->getJoinSettings().experimental_join_fingerprint_mode == 4 && invalid(0))
+                logical->invalidateAutoFingerprintProbeEstimate();
+        }
+        else if (const auto * physical = typeid_cast<const JoinStep *>(node.step.get()))
+        {
+            const auto & join = physical->getJoin();
+            if (join->getTableJoin().getFingerprintMode() == 4 && invalid(physical->swap_streams ? 1 : 0))
+                join->invalidateAutoFingerprintProbeEstimate();
+        }
+    }, [&](const auto &)
+    {
+        if (stack.size() == early_stop_depth)
+            early_stop_depth = 0;
+    });
+}
+
 
 /// A pass that runs an optimization has to hand it the query's real settings. A default-constructed
 /// `ExtraSettings` reads every field as zero, which silently turns the gated behaviour off - a filter that
@@ -466,6 +614,8 @@ void optimizeTreeSecondPass(
                 || optimization_settings.join_seal_gated_reading))
             traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFilters(stack); });
     }
+
+    invalidateAutoFingerprintProbeEstimates(root, optimization_settings.result_limit_can_stop_reading);
 
     /// The runtime `FilterStep`s added and pushed down just above are invisible to the
     /// `updateQueryConditionCache` walk at the beginning of this function, but they change the
@@ -1128,6 +1278,9 @@ void optimizeTreeSecondPass(
 
     /// Last: it reads the final consumers of every remote read.
     allowReadingShardsFromSeveralReplicas(root);
+
+    /// Later rewrites can add filters after physical join construction. Recheck the final probe budget.
+    invalidateAutoFingerprintProbeEstimates(root, optimization_settings.result_limit_can_stop_reading);
 }
 
 void addStepsToBuildSets(
