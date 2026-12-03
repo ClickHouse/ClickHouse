@@ -22,24 +22,6 @@ public:
         return *this;
     }
 
-    template <typename G, bool other_may_throw>
-    requires std::is_convertible_v<G, F>
-    constexpr BasicScopeGuard(BasicScopeGuard<G, other_may_throw> && src) : function{src.release()} {} // NOLINT(google-explicit-constructor, cppcoreguidelines-rvalue-reference-param-not-moved, cppcoreguidelines-noexcept-move-operations)
-
-    template <typename G, bool other_may_throw>
-    requires std::is_convertible_v<G, F>
-    constexpr BasicScopeGuard & operator=(BasicScopeGuard<G, other_may_throw> && src) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved, cppcoreguidelines-noexcept-move-operations)
-    {
-        if constexpr (std::is_same_v<G, F> && other_may_throw == may_throw)
-        {
-            if (this == &src)
-                return *this;
-        }
-        invoke();
-        function = src.release();
-        return *this;
-    }
-
     template <typename G>
     requires std::is_convertible_v<G, F>
     constexpr BasicScopeGuard(const G & function_) : function{function_} {} // NOLINT(google-explicit-constructor)
