@@ -10,16 +10,15 @@ DROP TABLE IF EXISTS t_autopr_filter_outer;
 CREATE TABLE t_autopr_filter_inner (s String) ENGINE = MergeTree ORDER BY s SETTINGS index_granularity = 128;
 CREATE TABLE t_autopr_filter_outer (k String, j String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
 
-INSERT INTO t_autopr_filter_inner SELECT leftPad(toString(number), 7, '0') FROM numbers(1000000)
-SETTINGS max_rows_to_read = 0;
-INSERT INTO t_autopr_filter_outer SELECT leftPad(toString(number), 7, '0'), leftPad(toString(999999 - number), 7, '0')
-FROM numbers(1000000) SETTINGS max_rows_to_read = 0;
+INSERT INTO t_autopr_filter_inner SELECT leftPad(toString(number), 6, '0') FROM numbers(100000);
+INSERT INTO t_autopr_filter_outer SELECT leftPad(toString(number), 6, '0'), leftPad(toString(99999 - number), 6, '0')
+FROM numbers(100000);
 
 SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
-    automatic_parallel_replicas_min_bytes_per_replica = 0, serialize_query_plan = 0, max_threads = 1,
-    max_rows_to_read = 0;
+    automatic_parallel_replicas_min_bytes_per_replica = 0, parallel_replicas_min_number_of_rows_per_replica = 0,
+    serialize_query_plan = 0, max_threads = 1, max_rows_to_read = 0;
 -- The cost model caps the reading threads at one per `merge_tree_min_bytes_per_task_for_remote_reading` read.
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
 -- Every execution builds the plan with parallel replicas, also after one that declined it.
@@ -39,7 +38,7 @@ JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
 WHERE o.k < '05'
 SETTINGS log_comment = 'same_2';
 
--- A constant computed from a setting: the result is 500000 whether or not the two analyses see the same value.
+-- A constant computed from a setting: the result is 50000 whether or not the two analyses see the same value.
 SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
 JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
 WHERE o.k < concat('0', toString(6 - getSetting('automatic_parallel_replicas_mode')))
@@ -53,11 +52,11 @@ SETTINGS log_comment = 'setting_2';
 -- own. Whichever key the filter selects, exactly one row has it.
 SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
 JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
-WHERE o.k = concat('0', toString(100000 + cityHash64(generateRandomStructure()) % 900000))
+WHERE o.k = concat('0', toString(10000 + cityHash64(generateRandomStructure()) % 90000))
 SETTINGS log_comment = 'random_1';
 SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
 JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
-WHERE o.k = concat('0', toString(100000 + cityHash64(generateRandomStructure()) % 900000))
+WHERE o.k = concat('0', toString(10000 + cityHash64(generateRandomStructure()) % 90000))
 SETTINGS log_comment = 'random_2';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
