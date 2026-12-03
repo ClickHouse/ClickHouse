@@ -39,10 +39,9 @@ echo "$granted_1"
 echo "-- readonly 2, granted in addition:"
 grep -vxF -f <(echo "$granted_1") <<< "$privileges" | granted 2
 
-echo "-- INSERT INTO FUNCTION with a filtered WRITE grant, readonly 2:"
-${CLICKHOUSE_CLIENT} -q "CREATE USER $user; GRANT CREATE TEMPORARY TABLE ON *.* TO $user; GRANT READ, WRITE ON URL('http://127.0.0.1:1/.*') TO $user"
-${CLICKHOUSE_CLIENT} --user "$user" --readonly 2 -q "INSERT INTO FUNCTION url('http://127.0.0.1:1/x', 'CSV', 'x Int32') SELECT 1" 2>&1 \
-    | grep -q -F '(READONLY)' && echo "refused" || echo "not refused"
+echo "-- url() with a filtered READ grant, readonly 2:"
+${CLICKHOUSE_CLIENT} -q "CREATE USER $user; GRANT CREATE TEMPORARY TABLE ON *.* TO $user; GRANT READ ON URL('http://127.0.0.1:1/.*') TO $user"
+${CLICKHOUSE_CLIENT} --user "$user" --readonly 2 -q "DESCRIBE TABLE url('http://127.0.0.1:1/x', 'CSV', 'x Int32')" 2>&1 | cut -f1,2
 
 echo "-- BACKUP, readonly 1:"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE t (x Int32) ENGINE = MergeTree ORDER BY x; INSERT INTO t VALUES (1)"

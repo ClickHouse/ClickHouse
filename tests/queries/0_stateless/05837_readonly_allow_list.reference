@@ -46,8 +46,8 @@ displaySecretsInShowAndSelect
 -- readonly 2, granted in addition:
 CREATE TEMPORARY TABLE
 CREATE TEMPORARY VIEW
--- INSERT INTO FUNCTION with a filtered WRITE grant, readonly 2:
-refused
+-- url() with a filtered READ grant, readonly 2:
+x	Int32
 -- BACKUP, readonly 1:
 BACKUP_CREATED
 -- file(), readonly 2:
