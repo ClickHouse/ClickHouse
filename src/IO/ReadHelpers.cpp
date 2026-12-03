@@ -2365,13 +2365,8 @@ void saveUpToPosition(ReadBuffer & in, Memory<> & memory, char * current)
     in.position() = current;
 }
 
-bool loadAtPosition(ReadBuffer & in, Memory<> & memory, char * & current)
+bool loadAtPositionSlow(ReadBuffer & in, Memory<> & memory, char * & current)
 {
-    chassert(current <= in.buffer().end());
-
-    if (current < in.buffer().end())
-        return true;
-
     saveUpToPosition(in, memory, current);
 
     bool loaded_more = !in.eof();
