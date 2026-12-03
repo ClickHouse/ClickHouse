@@ -6014,6 +6014,10 @@ size_t MergeTreeData::clearOldTemporaryDirectories(const String & root_path, siz
     if (!lock.try_lock())
         return 0;
 
+    /// The leadership epoch of this sweep under `leader_election`, sampled before the directories are listed:
+    /// see the check before the removal below. It is always zero without `leader_election`.
+    const UInt64 cleanup_epoch = currentLeadershipEpoch();
+
     time_t current_time = time(nullptr);
     ssize_t deadline = current_time - custom_directories_lifetime_seconds;
 
@@ -6069,6 +6073,22 @@ size_t MergeTreeData::clearOldTemporaryDirectories(const String & root_path, siz
                         /// due to a race condition with "Renaming temporary part" (temporary part holder could be already released, so the check above is not enough)
                         LOG_WARNING(log, "Temporary directory {} suddenly disappeared while iterating, assuming it was concurrently renamed to persistent", it->path());
                         continue;
+                    }
+
+                    /// Under `leader_election` the sweep can be suspended for longer than the lease lasts: the listing,
+                    /// the check of the age and every removal are requests to the object storage. The directory that
+                    /// was found old above can by now be another one with the same name, which the next leader has
+                    /// created: a directory in `moving/` has the name of its part, and the hold above coordinates only
+                    /// the threads of this server. So a directory is removed only while this node still holds the
+                    /// lease in the epoch in which the sweep has listed it and has checked its age, as a part is in
+                    /// `clearPartsFromFilesystemImplMaybeInParallel`. The other directories are left to the leader.
+                    /// Without `leader_election` the cleanup is always allowed, and the epoch does not change.
+                    if (!canRunDestructiveCleanup() || currentLeadershipEpoch() != cleanup_epoch)
+                    {
+                        LOG_INFO(log, "Not removing temporary directory {} and stopping the cleanup of temporary directories: "
+                            "the leadership lease went stale, or the leadership epoch has changed since the cleanup started "
+                            "(leader_election)", full_path);
+                        return cleared_count;
                     }
 
                     LOG_WARNING(log, "Removing temporary directory {}", full_path);
