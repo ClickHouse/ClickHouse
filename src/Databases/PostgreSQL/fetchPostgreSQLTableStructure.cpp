@@ -455,9 +455,10 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
     /// `pg_attribute`'s own description of itself - and when either is missing, drop the join and report
     /// every collation as deterministic (correct for both: old PostgreSQL has only deterministic
     /// collations, and ClickHouse String comparison is plain byte ordering).
-    const bool with_collation = tx.exec(
+    pqxx::result coll_support{tx.exec(
         "select current_setting('server_version_num')::int >= 120000 "
-        "and exists (select 1 from pg_attribute where attrelid = 1249 and attname = 'attcollation')")[0][0].as<bool>();
+        "and exists (select 1 from pg_attribute where attrelid = 1249 and attname = 'attcollation')")};
+    const bool with_collation = coll_support[0][0].as<bool>();
     const std::string collation_deterministic = with_collation ? "coalesce(c.collisdeterministic, true)" : "true";
     const std::string collation_join = with_collation ? "LEFT JOIN pg_collation c ON c.oid = a.attcollation" : "";
 
