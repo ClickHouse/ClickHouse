@@ -2217,8 +2217,26 @@ void Dictionary::appendRepeated(size_t idx, size_t n, IColumn & out)
             /// Offsets are reserved above, so a failed chars allocation leaves the column unchanged.
             chars.resize(old_size + len * n);
             const char * src = data.data() + start;
-            for (size_t i = 0; i < n; ++i)
-                memcpy(chars.data() + old_size + i * len, src, len);
+            auto * dst = chars.data() + old_size;
+            if (n < 16)
+            {
+                for (size_t i = 0; i < n; ++i)
+                    memcpy(dst + i * len, src, len);
+            }
+            else
+            {
+                /// Each memcpy copies the written prefix onto its end. Chunks are capped at ~4 KiB (a multiple
+                /// of len, so they start at a string boundary) to keep the source in L1.
+                memcpy(dst, src, len);
+                const size_t total = len * n;
+                const size_t max_chunk = std::max(len, 4096 / len * len);
+                for (size_t copied = len; copied < total;)
+                {
+                    size_t chunk = std::min({copied, max_chunk, total - copied});
+                    memcpy(dst + copied, dst, chunk);
+                    copied += chunk;
+                }
+            }
             col_offsets.resize_assume_reserved(old_rows + n);
             for (size_t i = 0; i < n; ++i)
                 col_offsets[old_rows + i] = old_size + (i + 1) * len;
