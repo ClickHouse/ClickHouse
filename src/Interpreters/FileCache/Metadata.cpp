@@ -1301,7 +1301,7 @@ void CacheMetadata::downloadImpl(FileSegment & file_segment, std::optional<Memor
         buf->seek(offset, SEEK_SET);
 
     FileCacheReserveAhead reserve_ahead;
-    /// A read can wait for the workload's limits, so stop between reads not to hold up the shutdown.
+    /// A read waits for the workload's limits, so stop between reads: a stop then waits for one read at most.
     while (size_to_download && !stop_flag && !download_queue->cancelled && !buf->eof())
     {
         const auto available = buf->available();
