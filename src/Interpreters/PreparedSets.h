@@ -356,6 +356,9 @@ public:
     /// e.g. a mutation of one part: see `findOrPromiseToBuild`.
     explicit PreparedSetsCache(std::shared_ptr<PreparedSetsCache> shared_cache_);
 
+    /// When false, a set still being built is not waited on: the builder may need the waiter's thread.
+    explicit PreparedSetsCache(bool wait_for_sets_being_built_);
+
     /// Lookup for set in the cache.
     /// If it is found, get the future to be able to wait for the set to be built.
     /// Otherwise create a promise, build the set and set the promise value.
@@ -367,6 +370,9 @@ public:
     /// not wait for a set that is not built yet: it gets a promise that is not in the cache, and builds the set
     /// once more. A task waits only when it builds nothing, so the task it waits for is not waiting.
     std::variant<std::promise<SetPtr>, SharedSet> findOrPromiseToBuild(const String & key);
+
+    /// Returns the set built under this key, or nullptr if there is none yet: never waits and never promises to build.
+    SetPtr findBuilt(const String & key);
 
 private:
     struct Entry
@@ -384,6 +390,9 @@ private:
     /// If set, the sets are looked up there, and `own_builds` are the futures of the sets this task promised to build.
     const std::shared_ptr<PreparedSetsCache> shared_cache;
     std::vector<SharedSet> own_builds;
+
+    /// When false, a set still being built is not waited on.
+    const bool wait_for_sets_being_built = true;
 };
 
 using PreparedSetsCachePtr = std::shared_ptr<PreparedSetsCache>;
