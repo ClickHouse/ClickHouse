@@ -5,8 +5,10 @@
 
 # The change data feed of a Delta Lake table (`delta_lake_snapshot_start_version`) read with `deltaLakeCluster`.
 # The change data feed is not distributed between the nodes of the cluster, so it must be read once,
-# by the initiator. It was read by every node of the cluster instead, and every change was returned
-# once per node.
+# by the initiator. When delta-kernel-rs read the data files of the change data feed, every node of the
+# cluster read it instead, and every change was returned once per node. When ClickHouse reads the data files,
+# the query failed with a logical error for a file with a deletion vector and for a file of the change data feed,
+# because the rows selected in the file and its additional columns are not sent to the nodes.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
