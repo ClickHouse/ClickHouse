@@ -110,6 +110,10 @@ String StorageObjectStorageCluster::getPathSample(ContextPtr context)
     /// the query during analysis. A key that is really needed for reading is probed again by the reader,
     /// which does report the error.
     query_settings.ignore_non_existent_file = true;
+    /// Force serial listing: see StorageObjectStorage::getPathSample. The sample path must be
+    /// deterministic (independent of `s3_list_object_parallelism`) so hive-partitioning detection
+    /// is stable.
+    query_settings.list_object_parallelism = 1;
     auto file_iterator = StorageObjectStorageSource::createFileIterator(
         configuration,
         query_settings,
@@ -260,6 +264,18 @@ SinkToStoragePtr StorageObjectStorageCluster::write(
         getPartitionedWriteAccessCheck());
 }
 
+StorageWriteSessionPtr StorageObjectStorageCluster::beginWrite(
+    const ASTPtr & query,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr local_context,
+    bool async_insert)
+{
+    if (auto session = StorageObjectStorage::createWriteSession(
+            configuration, object_storage, getStorageID(), format_settings, catalog, metadata_snapshot, local_context))
+        return session;
+    return IStorage::beginWrite(query, metadata_snapshot, local_context, async_insert);
+}
+
 bool StorageObjectStorageCluster::supportsParallelInsert() const
 {
     if (configuration->isDataLakeConfiguration())
@@ -272,6 +288,25 @@ bool StorageObjectStorageCluster::supportsDelete() const
     if (configuration->isDataLakeConfiguration())
         configuration->lazyInitializeIfNeeded(object_storage, CurrentThread::tryGetQueryContext());
     return configuration->supportsDelete();
+}
+
+bool StorageObjectStorageCluster::supportsTruncate() const
+{
+    return configuration->supportsTruncate();
+}
+
+void StorageObjectStorageCluster::truncate(
+    const ASTPtr & /* query */,
+    const StorageMetadataPtr & /* metadata_snapshot */,
+    ContextPtr local_context,
+    TableExclusiveLockHolder & /* table_holder */)
+{
+    if (!configuration->supportsTruncate())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Truncate is not supported by storage {}", getName());
+
+    /// The table is created lazily. Load its metadata before use.
+    configuration->update(object_storage, local_context);
+    configuration->getExternalMetadata()->truncate(local_context, catalog, getStorageID());
 }
 
 bool StorageObjectStorageCluster::optimize(
