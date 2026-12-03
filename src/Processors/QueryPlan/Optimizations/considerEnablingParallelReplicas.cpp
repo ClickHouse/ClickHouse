@@ -1266,9 +1266,18 @@ void considerEnablingParallelReplicas(
     }
     LOG_TRACE(getLogger("AutoParallelReplicas"), "Top node of replicas plan: {}", replicas_plan_boundary->step->getName());
 
-    const auto pr_node_hashes = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode());
-    std::tie(single_replica_plan_boundary, single_replica_plan_boundary_hash)
-        = findCorrespondingNodeInSingleNodePlan(pr_node_hashes.at(replicas_plan_boundary), root, nopr_node_hashes);
+    /// The replicas plan takes over this plan's index analysis, so the two are to match only where they compute the same
+    /// values. The keys above leave out a large constant, which can differ between the plans: the replicas plan is
+    /// built with other settings, and a query can compute a value from one of them (`getSetting`). So the plans are
+    /// matched on keys that identify such a constant by the column holding it: the plans share that column for the
+    /// result of a scalar subquery, and reading a large value to hash it would cost more than the rest of planning. The
+    /// keys above stay what the statistics and the boundary are stored under: the boundary remembered from them can
+    /// only decline.
+    const auto nopr_matching_hashes = calculateHashTableCacheKeys(root, /*for_autopr_plan_matching=*/true);
+    const auto pr_node_hashes
+        = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode(), /*for_autopr_plan_matching=*/true);
+    single_replica_plan_boundary
+        = findCorrespondingNodeInSingleNodePlan(pr_node_hashes.at(replicas_plan_boundary), root, nopr_matching_hashes).first;
     if (!single_replica_plan_boundary)
     {
         /// `findCorrespondingNodeInSingleNodePlan` has logged why. Both plans in full, each step tagged with
@@ -1279,10 +1288,11 @@ void considerEnablingParallelReplicas(
             "No usable match for hash {}. Plan with parallel replicas:\n{}\nSingle-node plan:\n{}",
             pr_node_hashes.at(replicas_plan_boundary),
             explainWithHashes(*plan_with_parallel_replicas, pr_node_hashes),
-            explainWithHashes(query_plan, nopr_node_hashes));
+            explainWithHashes(query_plan, nopr_matching_hashes));
         end_undecided(ProfileEvents::AutoParallelReplicasPlansNotComparable);
         return;
     }
+    single_replica_plan_boundary_hash = nopr_node_hashes.at(single_replica_plan_boundary);
 
     /// Now we need to identify the reading step that should be instrumented for statistics collection.
     /// It has to be the read parallel replicas will actually coordinate, because the cost model divides its

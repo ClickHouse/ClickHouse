@@ -514,7 +514,7 @@ void registerDatabaseMaterializedMySQL(DatabaseFactory & factory)
         }
 
         /// The server's own replay of the stored definition must keep loading it: see the `MySQL` database engine.
-        const bool is_internal_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
+        const bool is_internal_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
 
         /// The binary log is read from one server.
         if (configuration.host.empty())

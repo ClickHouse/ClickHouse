@@ -86,7 +86,8 @@ catch (...)
     /// here directly via endMessage(true), which skips any unread bytes in the
     /// current message. This keeps the logic self-contained in readRow and leaves
     /// syncAfterError as a no-op.
-    if (reader)
+    /// A failed read cancels the buffer (ReadBuffer::next), and a canceled buffer cannot be read to the end of the message.
+    if (reader && !getReadBuffer().isCanceled())
     {
         try
         {
