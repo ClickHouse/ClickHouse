@@ -34,7 +34,10 @@ struct AmacNotFound
     static constexpr size_t getOffset() { return 0; }
 };
 
-template <typename KeyGetter, typename Map, bool robin_hood, bool fast_path, typename OnRow, bool prefetch_used_flags>
+/// A ring slot stores its position in a search batch in a `UInt16`.
+constexpr size_t max_amac_batch_rows = 1uz << 16;
+
+template <typename KeyGetter, typename Map, bool robin_hood, bool fast_path, bool row_list, typename OnRow, bool prefetch_used_flags>
 struct AmacFindPolicy
 {
     using Cell = typename Map::cell_type;
@@ -43,8 +46,6 @@ struct AmacFindPolicy
     static constexpr bool store_hash = requires(const Cell & cell) { cell.saved_hash; };
     static constexpr bool prefetch_asof = std::is_same_v<typename Map::mapped_type, AsofRowRefs>;
     static constexpr HashTableNoState no_state{};
-    /// The slot row index is `UInt16`.
-    static constexpr size_t max_rows = 1uz << 16;
     static_assert(Map::NUM_BUCKETS <= 256);
     static_assert(!robin_hood || !one_bucket, "Only the buckets of a map of several buckets switch to the Robin Hood mode");
 
@@ -110,6 +111,7 @@ struct AmacFindPolicy
     const Bucket * buckets = nullptr;
     Bucket table{};
     size_t first = 0;
+    const UInt64 * list = nullptr;
     const UInt8 * skip_data = nullptr; /// indexed by the block row, not by the position
     const StoredKey * ready_keys = nullptr;
     Arena & pool;
@@ -140,10 +142,18 @@ struct AmacFindPolicy
             return map.hash(cell.getKey());
     }
 
-    ALWAYS_INLINE decltype(auto) keyHolderAt(size_t i [[maybe_unused]], size_t ind [[maybe_unused]])
+    [[nodiscard]] ALWAYS_INLINE size_t sourceRow(size_t i) const
+    {
+        if constexpr (row_list)
+            return list[i];
+        else
+            return first + i;
+    }
+
+    ALWAYS_INLINE decltype(auto) keyHolderAt(size_t ind)
     {
         if constexpr (reads_ready_keys)
-            return ready_keys[i];
+            return ready_keys[ind - first];
         else
             return key_getter.getKeyHolder(ind, pool);
     }
@@ -151,7 +161,7 @@ struct AmacFindPolicy
     ALWAYS_INLINE AmacStepResult miss(const Ring & ring, size_t s)
     {
         const size_t i = ring.row[s];
-        on_row(i, first + i, AmacNotFound<Cell>{});
+        on_row(i, sourceRow(i), AmacNotFound<Cell>{});
         return AmacStepResult::Done;
     }
 
@@ -168,14 +178,14 @@ struct AmacFindPolicy
     ALWAYS_INLINE AmacStepResult hit(const Ring & ring, size_t s, const Cell * cell, size_t offset)
     {
         const size_t i = ring.row[s];
-        on_row(i, first + i, AmacFound<Cell>{cell, offset});
+        on_row(i, sourceRow(i), AmacFound<Cell>{cell, offset});
         return AmacStepResult::Done;
     }
 
     ALWAYS_INLINE bool start(Ring & ring, size_t s, size_t i)
     {
-        const size_t ind = first + i;
-        if constexpr (!fast_path)
+        const size_t ind = sourceRow(i);
+        if constexpr (!fast_path && !row_list)
         {
             if (skip_data && skip_data[ind])
             {
@@ -183,7 +193,7 @@ struct AmacFindPolicy
                 return false;
             }
         }
-        auto && key_holder = keyHolderAt(i, ind);
+        auto && key_holder = keyHolderAt(ind);
         const auto & key = keyHolderGetKey(key_holder);
         if (Cell::isZero(key, no_state)) [[unlikely]]
         {
@@ -311,7 +321,8 @@ template <typename KeyGetter, typename Map, bool robin_hood>
 constexpr bool amac_probe_supported = AmacWalkableMap<Map> && (!robin_hood || amac_buckets_switch_to_robin_hood<Map>)
     && !is_low_cardinality_join_key_getter<KeyGetter>;
 
-/// Requires a frozen table whose bucket mode matches `robin_hood`, and at most `AmacFindPolicy::max_rows` rows.
+/// Requires a frozen table in `robin_hood` mode when requested and at most `max_amac_batch_rows` rows.
+/// A row list contains all unmasked source rows in ascending order, with `rows.first` the start of their batch.
 template <bool robin_hood, bool prefetch_used_flags = false>
 struct AmacLookup
 {
@@ -336,20 +347,20 @@ struct AmacLookup
         using Map = JoinMapOf<TYPE, Maps>;
         using Cell = typename Map::cell_type;
         using KeyGetter = typename KeyGetterForType<TYPE, const Map>::Type;
-        using Policy = AmacFindPolicy<KeyGetter, Map, robin_hood, fast_path, std::decay_t<OnRow>, prefetch_used_flags>;
+        using Policy = AmacFindPolicy<KeyGetter, Map, robin_hood, fast_path, row_list, std::decay_t<OnRow>, prefetch_used_flags>;
         constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
         static_assert(std::is_void_v<decltype(on_row(0uz, 0uz, AmacNotFound<Cell>{}))>, "The ring cannot stop at a row");
 
-        static_assert(!row_list, "The ring looks up a range of rows, not a row list");
+        chassert(row_list == (args.rows.rows != nullptr));
         const Map & map = args.table.mapOf<TYPE, Maps>();
         chassert(map.bucket_cells.size() == Map::NUM_BUCKETS, "The table was not frozen");
         chassert(map.robin_hood_buckets == (robin_hood ? Map::RobinHoodBuckets::All : Map::RobinHoodBuckets::None));
         decltype(auto) key_getter = keyGetterFor<Policy, KeyGetter, is_asof_join>(args);
 
         const size_t size = args.rows.size;
-        chassert(size <= Policy::max_rows);
+        chassert(size <= max_amac_batch_rows);
         const UInt8 * skip_data = nullptr;
-        if constexpr (!fast_path)
+        if constexpr (!fast_path && (!row_list || Policy::reads_ready_keys))
         {
             if (size)
                 skip_data = skipBytesOf(args);
@@ -357,7 +368,7 @@ struct AmacLookup
         Arena pool;
         const typename Policy::StoredKey * ready_keys = nullptr;
         if constexpr (Policy::reads_ready_keys)
-            ready_keys = prepareKeys<TYPE, Maps>(args, skip_data);
+            ready_keys = prepareKeys<TYPE, Maps, row_list>(args, skip_data);
 
         Policy policy{
             .key_getter = key_getter,
@@ -365,6 +376,7 @@ struct AmacLookup
             .buckets = map.bucket_cells.data(),
             .table = map.bucket_cells.front(),
             .first = args.rows.first,
+            .list = args.rows.rows,
             .skip_data = skip_data,
             .ready_keys = ready_keys,
             .pool = pool,

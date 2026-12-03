@@ -19,9 +19,9 @@ namespace DB::JoinProbe
   *  - With several disjuncts or an additional filter, each batch of left rows takes two steps. The key search looks up the
   *    keys of the rows in each ON disjunct and records what it found. It depends on the key type and the map, never on the
   *    join kind. The match step then does what the join kind does with what was found, the used flags included.
-  * When `HashJoinTable::shouldUseAmacLookup` holds, the pass uses the AMAC ring (`AmacLookup.h`), whose lookups finish out
-  * of order. The pass then adds the matches in that order, writes each at the position of its left row, or writes one match
-  * word per left row for a second pass (`AmacPostPass.cpp`) that keeps the row order.
+  * For one disjunct, eligible lookups can finish out of order in the AMAC ring. With an additional filter the key
+  * search writes candidates at their left-row positions. Without one, the pass can also emit rows in completion order
+  * or use `AmacPostPass.cpp` to restore left-row order.
   * The row limit (`max_joined_block_size_rows`) can stop a call of `runProbe`; the next call goes on with the rest of the
   * block. `probeBlock` picks the functions and `runProbe` runs them. The key search is in `FindKeys.h`; the pass, the match
   * steps, `selectFunctions` and `probeBlock` are in `JoinRightColumnsImpl.h`.

@@ -8,9 +8,9 @@ namespace DB::JoinProbe
 template <typename KeyGetter>
 concept BuildsKeys = detail::PacksKeysIntoBlob<KeyGetter> || PreparedKeyGetter<KeyGetter>;
 
-/// Builds the keys of `args.rows` as an array of the map's key type, valid until the next call on `args.disjunct`. `skip`
-/// is the skip bytes of the block (`skipBytesOf`), or null when no row is skipped. The key of a skipped row is unspecified.
-template <HashJoin::Type TYPE, typename Maps>
+/// Builds the keys of `args.rows`, indexed by source row minus `rows.first` until the next call on `args.disjunct`.
+/// `skip` masks the gaps in a row list; null selects all rows. A skipped row's key is unspecified.
+template <HashJoin::Type TYPE, typename Maps, bool row_list>
 NO_INLINE const typename JoinMapOf<TYPE, Maps>::key_type * prepareKeys(const FindKeysArgs & args, const UInt8 * skip)
 {
     using Map = JoinMapOf<TYPE, Maps>;
@@ -21,8 +21,8 @@ NO_INLINE const typename JoinMapOf<TYPE, Maps>::key_type * prepareKeys(const Fin
     static_assert(std::is_trivially_copyable_v<Key> && alignof(Key) <= alignof(UInt64));
 
     KeyGetter & key_getter = keptKeyGetter<KeyGetter, is_asof_join>(args);
-    const size_t size = args.rows.size;
     const size_t first = args.rows.first;
+    const size_t size = row_list && args.rows.size ? args.rows.rows[args.rows.size - 1] + 1 - first : args.rows.size;
 
     if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
     {
@@ -37,10 +37,11 @@ NO_INLINE const typename JoinMapOf<TYPE, Maps>::key_type * prepareKeys(const Fin
     if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
     {
         Arena pool;
-        for (size_t i = 0; i < size; ++i)
+        for (size_t i = 0; i < args.rows.size; ++i)
         {
-            auto key_holder = key_getter.getKeyHolder(first + i, pool);
-            keys[i] = keyHolderGetKey(key_holder);
+            const size_t row = row_list ? args.rows.rows[i] : first + i;
+            auto key_holder = key_getter.getKeyHolder(row, pool);
+            keys[row - first] = keyHolderGetKey(key_holder);
         }
     }
     else

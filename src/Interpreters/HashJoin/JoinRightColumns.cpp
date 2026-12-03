@@ -382,7 +382,7 @@ size_t runProbe(
         return functions.add_matches(data);
     }
 
-    if (!functions.find_keys_first || !functions.find_keys_later)
+    if (!functions.find_keys_first || (tables.size() > 1 && !functions.find_keys_later))
     {
         /// A lookup method may have no key search for this key type.
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No hash join key search for {} disjuncts", tables.size());

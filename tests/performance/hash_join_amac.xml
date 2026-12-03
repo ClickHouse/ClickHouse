@@ -34,6 +34,8 @@
     <query>SELECT l.k, r.v FROM (SELECT intHash64(cityHash64(number) % 524288) AS k FROM numbers_mt(100000000)) AS l INNER ALL JOIN amac_right_small AS r ON l.k = r.k FORMAT Null</query>
     <!-- The used flags fit in L2, so the ring sets the flag of a match without prefetching it first. -->
     <query>SELECT l.k, r.v FROM (SELECT intHash64(cityHash64(number) % 524288) AS k FROM numbers_mt(100000000)) AS l RIGHT ALL JOIN amac_right_small AS r ON l.k = r.k FORMAT Null</query>
+    <!-- A mixed `ON` condition reads candidates in left-row order after the key search. -->
+    <query>SELECT l.k, r.v FROM (SELECT intHash64(cityHash64(number) % 33554432) AS k, number % 7 AS t FROM numbers_mt(100000000)) AS l LEFT ALL JOIN amac_right AS r ON l.k = r.k AND l.t > r.t FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS amac_right</drop_query>
     <drop_query>DROP TABLE IF EXISTS amac_left_wide</drop_query>

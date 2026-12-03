@@ -8674,8 +8674,7 @@ Does not apply to:
 - hash tables with only some parts in the Robin Hood mode (`enable_robin_hood_hash_for_joins`);
 - a single `LowCardinality(String)` or `LowCardinality(FixedString)` key in the `serial` layout;
 - `Join`-engine tables and `joinGet`;
-- joins with `OR` in the `ON` clause;
-- non-equality `ON` conditions between the two tables, except the `ASOF` inequality.
+- joins with several `ON` disjuncts.
 
 Ordinary lookup uses `enable_software_prefetch_in_join`; AMAC lookup ignores it.
 )", 0, \
