@@ -115,24 +115,78 @@ function write_default_user_xml() {
     fi
 }
 
-# Whether `default` has no password: its `password` is empty (the key is there, and it has no value), as in the
-# configuration shipped in the image, or it has `no_password`. A user that does not exist has nothing to protect.
-# The answer is in `CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD`. Do not call this function in a condition: there, a failure
-# to read the configuration would not stop the script (`set -e` is ignored), and would look like a user with a password.
-function check_default_user_password() {
-    CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD=0
+# Whether the user with the given name can be used without a password. The answer is in `CLICKHOUSE_USER_HAS_NO_PASSWORD`.
+# The user is read as the server reads it (`UsersConfigParser`): its authentication is a field of the user itself,
+# or a field of every element of `auth_methods`, and any of these methods lets the user in. The user is protected
+# only if every method is seen to require credentials: a method with `no_password`, with an empty `password` (as in
+# the configuration shipped in the image), with the hash of an empty password, or without a known authentication
+# field is not.
+# A user that does not exist has nothing to protect.
+# Do not call this function in a condition: there, a failure to read the configuration would not stop the script
+# (`set -e` is ignored), and would look like a user that does not exist.
+function check_user_password() {
+    CLICKHOUSE_USER_HAS_NO_PASSWORD=0
 
-    # With `--try`, both a missing key and an empty value are an empty output; without it, a missing key is an error.
-    local DEFAULT_PASSWORD
-    DEFAULT_PASSWORD=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key='users.default.password' --try)
-    if [ -n "$DEFAULT_PASSWORD" ]; then
+    # A dot in the name of an element is escaped in the key.
+    local USER_KEY="users.${1//./\\.}"
+    local USER_FIELDS AUTH_METHODS AUTH_METHOD AUTH_FIELDS AUTH_FIELD PASSWORD HAS_CREDENTIALS
+    USER_FIELDS=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key="$USER_KEY" --subkeys)
+    # Without `--try`, a missing key is an error. The configuration has just been read, so it is the only reason to fail here.
+    if [ -z "$USER_FIELDS" ] \
+        && ! clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key="$USER_KEY" > /dev/null 2>&1
+    then
         return
     fi
-    if clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key='users.default.password' > /dev/null 2>&1 \
-        || clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key='users.default.no_password' > /dev/null 2>&1
-    then
-        CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD=1
+
+    CLICKHOUSE_USER_HAS_NO_PASSWORD=1
+    if grep -qx 'auth_methods' <<< "$USER_FIELDS"; then
+        AUTH_METHODS=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key="$USER_KEY.auth_methods" --subkeys)
+        if [ -z "$AUTH_METHODS" ]; then
+            return
+        fi
+        readarray -t AUTH_METHODS <<< "$AUTH_METHODS"
+        AUTH_METHODS=("${AUTH_METHODS[@]/#/$USER_KEY.auth_methods.}")
+    else
+        AUTH_METHODS=("$USER_KEY")
     fi
+    for AUTH_METHOD in "${AUTH_METHODS[@]}"; do
+        HAS_CREDENTIALS=0
+        AUTH_FIELDS=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key="$AUTH_METHOD" --subkeys)
+        readarray -t AUTH_FIELDS <<< "$AUTH_FIELDS"
+        for AUTH_FIELD in "${AUTH_FIELDS[@]}"; do
+            case "$AUTH_FIELD" in
+                password )
+                    # With `--try`, an empty value is an empty output.
+                    PASSWORD=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key="$AUTH_METHOD.password" --try)
+                    if [ -n "$PASSWORD" ]; then
+                        HAS_CREDENTIALS=1
+                    fi
+                    ;;
+                password_sha256_hex | password_double_sha1_hex | password_scram_sha256_hex )
+                    # These hashes have no salt, so the hash of an empty password is known: it is not a password either.
+                    PASSWORD=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key="$AUTH_METHOD.$AUTH_FIELD" --try)
+                    case "${PASSWORD,,}" in
+                        '' \
+                            | e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 \
+                            | be1bdec0aa74b4dcb079943e70528096cca985f8 \
+                            | 4e4b58e3faa93cc79fc84c4d0c2d8d9cecb4a3c4601ceecb1517a5269287211f )
+                            ;;
+                        * )
+                            HAS_CREDENTIALS=1
+                            ;;
+                    esac
+                    ;;
+                # A hash with a salt cannot be compared this way, and the others are credentials that are not a password.
+                password_bcrypt_hash | ldap | kerberos | ssl_certificates | ssh_keys | http_authentication )
+                    HAS_CREDENTIALS=1
+                    ;;
+            esac
+        done
+        if [ "$HAS_CREDENTIALS" == "0" ]; then
+            return
+        fi
+    done
+    CLICKHOUSE_USER_HAS_NO_PASSWORD=0
 }
 
 function manage_clickhouse_user() {
@@ -265,18 +319,26 @@ EOT
             "the server listens only on localhost. Set CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users"
         return
     fi
-    check_default_user_password
-    if [ "$CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD" == "1" ] && [ -n "$CLICKHOUSE_PASSWORD" ]; then
-        echo "$0: user 'default' has no password, although CLICKHOUSE_PASSWORD is set: the configuration overrides" \
-            "or does not use the user written to /etc/clickhouse-server/users.d/default-user.xml." \
-            "The server listens only on localhost"
-    elif [ "$CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD" == "1" ]; then
-        echo "$0: user 'default' has no password: the server listens only on localhost." \
-            "Set CLICKHOUSE_PASSWORD to accept connections from other hosts," \
-            "or CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users"
-    else
-        CLICKHOUSE_LISTEN_ALL=1
+    # The same holds for the user requested with CLICKHOUSE_USER: a mounted file can define it again as well.
+    local CHECKED_USERS=(default) CHECKED_USER
+    if [ "$CLICKHOUSE_USER" != "default" ]; then
+        CHECKED_USERS+=("$CLICKHOUSE_USER")
     fi
+    for CHECKED_USER in "${CHECKED_USERS[@]}"; do
+        check_user_password "$CHECKED_USER"
+        if [ "$CLICKHOUSE_USER_HAS_NO_PASSWORD" == "1" ] && [ -n "$CLICKHOUSE_PASSWORD" ]; then
+            echo "$0: user '$CHECKED_USER' has no password, although CLICKHOUSE_PASSWORD is set: the configuration overrides" \
+                "or does not use the user written to /etc/clickhouse-server/users.d/default-user.xml." \
+                "The server listens only on localhost"
+            return
+        elif [ "$CLICKHOUSE_USER_HAS_NO_PASSWORD" == "1" ]; then
+            echo "$0: user '$CHECKED_USER' has no password: the server listens only on localhost." \
+                "Set CLICKHOUSE_PASSWORD to accept connections from other hosts," \
+                "or CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users"
+            return
+        fi
+    done
+    CLICKHOUSE_LISTEN_ALL=1
 }
 
 CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS="${CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS:-}"

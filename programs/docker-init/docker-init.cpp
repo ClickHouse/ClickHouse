@@ -13,6 +13,7 @@
 ///   CLICKHOUSE_INIT_TIMEOUT, CLICKHOUSE_WATCHDOG_ENABLE, KEEPER_CONFIG
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <csignal>
@@ -35,6 +36,7 @@
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
+#include <Poco/String.h>
 #include <Poco/Timespan.h>
 #include <Poco/Util/Application.h>
 #include <Poco/Util/LayeredConfiguration.h>
@@ -386,6 +388,74 @@ std::vector<std::string> getMultipleConfigKeys(const std::string & config_file, 
     loaded.configuration->keys("", children);
     std::erase_if(children, [&](const std::string & key) { return !isMultipleConfigKey(key, name); });
     return children;
+}
+
+/// Whether a user of the users configuration file can be used without a password. The file is read as the server
+/// loads it: with its `.d` directory, includes and substitutions applied.
+/// The user is read as `UsersConfigParser` reads it: its authentication is a field of the user itself, or a field of
+/// every element of `auth_methods`, and any of these methods lets the user in. The user is protected only if every
+/// method is seen to require credentials: a method with `no_password`, with an empty `password` (as in the
+/// configuration shipped in the image), with the hash of an empty password, or without a known authentication field
+/// is not.
+/// A user that does not exist has nothing to protect.
+bool userHasNoPassword(const std::string & users_file, const std::string & user_name)
+{
+    DB::ConfigProcessor processor(users_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
+    const auto loaded = processor.loadConfig(/* allow_zk_includes = */ true);
+    const Poco::Util::AbstractConfiguration & config = *loaded.configuration;
+
+    /// A dot in the name of an element is escaped in the key.
+    std::string user = "users.";
+    for (char c : user_name)
+    {
+        if (c == '.')
+            user += '\\';
+        user += c;
+    }
+    if (!config.has(user))
+        return false;
+
+    std::vector<std::string> methods;
+    if (config.has(user + ".auth_methods"))
+    {
+        Poco::Util::AbstractConfiguration::Keys names;
+        config.keys(user + ".auth_methods", names);
+        for (const auto & name : names)
+            methods.push_back(user + ".auth_methods." + name);
+    }
+    else
+        methods.push_back(user);
+
+    /// These hashes have no salt, so the hash of an empty password is known: it is not a password either.
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 3> hashes_of_empty_password = {{
+        {"password_sha256_hex", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        {"password_double_sha1_hex", "be1bdec0aa74b4dcb079943e70528096cca985f8"},
+        {"password_scram_sha256_hex", "4e4b58e3faa93cc79fc84c4d0c2d8d9cecb4a3c4601ceecb1517a5269287211f"},
+    }};
+    /// The other authentication fields of `UsersConfigParser`: a hash with a salt, which cannot be compared this way,
+    /// and credentials that are not a password.
+    static constexpr std::array<std::string_view, 6> other_fields_with_credentials = {
+        "password_bcrypt_hash", "ldap", "kerberos", "ssl_certificates", "ssh_keys", "http_authentication",
+    };
+    auto has_credentials = [&](const std::string & method)
+    {
+        if (config.has(method + ".password") && !config.getString(method + ".password").empty())
+            return true;
+        for (const auto & [field, hash_of_empty_password] : hashes_of_empty_password)
+        {
+            const std::string key = method + "." + std::string(field);
+            if (!config.has(key))
+                continue;
+            const std::string hash = Poco::toLower(config.getString(key));
+            if (!hash.empty() && hash != hash_of_empty_password)
+                return true;
+        }
+        return std::any_of(other_fields_with_credentials.begin(), other_fields_with_credentials.end(), [&](std::string_view field)
+        {
+            return config.has(method + "." + std::string(field));
+        });
+    };
+    return methods.empty() || !std::all_of(methods.begin(), methods.end(), has_credentials);
 }
 
 /// Append every property of `config` under `prefix` to `out` as `--key=value`, except the top-level keys rejected by `keep`.
@@ -876,35 +946,31 @@ bool manageClickHouseUser(
     }
 
     /// The server accepts connections from other hosts only if `default` has a password after the setup above, with
-    /// the mounted files merged, or does not exist. It has no password if its `password` is empty (the key is there,
-    /// and it has no value), as in the configuration shipped in the image, or if it has `no_password`.
-    /// It is checked in the configuration as the server reads it, not assumed from the environment: a mounted file can
-    /// define `default` again, after the user written above.
-    /// With `--try`, both a missing key and an empty value are no output; without it, a missing key is an error.
-    auto extract_from_users = [&](const std::string & key, bool ignore_missing)
+    /// the mounted files merged, or does not exist, and the same holds for the user requested with CLICKHOUSE_USER.
+    /// It is checked in the configuration as the server reads it, not assumed from the environment: a mounted file
+    /// can define a user again, after the user written above.
+    std::string user_without_password;
+    try
     {
-        std::vector<std::string> command = {g_clickhouse_binary, "extract-from-config", "--config-file", abs_users_xml, "--key", key};
-        if (ignore_missing)
-            command.emplace_back("--try");
-        return captureCommand(command);
-    };
-    auto [password_code, password] = extract_from_users("users.default.password", /* ignore_missing = */ true);
-    if (password_code != 0)
+        if (userHasNoPassword(abs_users_xml, "default"))
+            user_without_password = "default";
+        else if (has_custom_user && userHasNoPassword(abs_users_xml, clickhouse_user))
+            user_without_password = clickhouse_user;
+    }
+    catch (...)
     {
         /// Fail closed: without the answer, the server cannot be opened to other hosts, and a server that listens only
         /// on localhost because of an error is not what was requested either.
-        std::cerr << "docker-init: error: cannot read the user 'default' from " << abs_users_xml
+        std::cerr << "docker-init: error: cannot read the users from " << abs_users_xml << ": "
+                  << DB::getCurrentExceptionMessage(false)
                   << "; set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself\n";
         return false;
     }
-    const bool default_has_no_password = password.empty()
-        && (extract_from_users("users.default.password", /* ignore_missing = */ false).first == 0
-            || extract_from_users("users.default.no_password", /* ignore_missing = */ false).first == 0);
-    if (default_has_no_password && has_password)
-        std::cerr << "docker-init: user 'default' has no password, although CLICKHOUSE_PASSWORD is set: the configuration "
-                     "overrides the user written to " << default_user_xml << ". The server listens only on localhost\n";
-    else if (default_has_no_password)
-        std::cerr << "docker-init: user 'default' has no password: the server listens only on localhost. "
+    if (!user_without_password.empty() && has_password)
+        std::cerr << "docker-init: user '" << user_without_password << "' has no password, although CLICKHOUSE_PASSWORD is set: "
+                     "the configuration overrides the user written to " << default_user_xml << ". The server listens only on localhost\n";
+    else if (!user_without_password.empty())
+        std::cerr << "docker-init: user '" << user_without_password << "' has no password: the server listens only on localhost. "
                      "Set CLICKHOUSE_PASSWORD to accept connections from other hosts, "
                      "or CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users\n";
     else

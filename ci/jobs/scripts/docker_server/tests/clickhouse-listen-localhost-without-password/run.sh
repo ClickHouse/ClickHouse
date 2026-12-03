@@ -4,8 +4,11 @@
 # not an authentication error, while a client inside the container connects.
 # It is checked for every way to end up without a password: no `CLICKHOUSE_*` user settings, a user from
 # `CLICKHOUSE_USER` without `CLICKHOUSE_PASSWORD`, `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` without a password,
-# a mounted `users.d` file that changes only other properties of `default`, and a mounted file that defines `default`
-# without a password again, after the user created from `CLICKHOUSE_PASSWORD`. A restarted container stays the same:
+# a mounted `users.d` file that changes only other properties of `default`, a mounted file that defines `default`
+# without a password again, after the user created from `CLICKHOUSE_PASSWORD`, a mounted file that does the same to
+# the user created from `CLICKHOUSE_USER`, a `default` with several `auth_methods`, one of which is an empty
+# password: any of the methods lets the user in, and a `default` whose password is given as the hash of an empty
+# password. A restarted container stays the same:
 # the file that the entrypoint wrote at the first start must not look like a user that somebody took care of.
 # A server with a password is the control: its ports are open.
 # The last two cases are servers whose users are not the ones that `CLICKHOUSE_PASSWORD` protects: the server
@@ -62,6 +65,9 @@ cids[access]="$(docker run -d -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 --name "
 cids[mounted]="$(docker run -d -v "$dir/profile.xml":/etc/clickhouse-server/users.d/profile.xml:ro --name "$(cname)" "$image")"
 # `users.xml` is merged after `default-user.xml`, the file of the entrypoint.
 cids[overridden]="$(docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password -v "$dir/empty-password.xml":/etc/clickhouse-server/users.d/users.xml:ro --name "$(cname)" "$image")"
+cids[user_overridden]="$(docker run -d -e CLICKHOUSE_USER=listen_test_user -e CLICKHOUSE_PASSWORD=listen_test_password -v "$dir/empty-user-password.xml":/etc/clickhouse-server/users.d/users.xml:ro --name "$(cname)" "$image")"
+cids[methods]="$(docker run -d -v "$dir/auth-methods.xml":/etc/clickhouse-server/users.d/auth-methods.xml:ro --name "$(cname)" "$image")"
+cids[hash]="$(docker run -d -v "$dir/empty-password-hash.xml":/etc/clickhouse-server/users.d/empty-password-hash.xml:ro --name "$(cname)" "$image")"
 cids[password]="$(docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password --name "$(cname)" "$image")"
 cids[alternate]="$(
   docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password \
@@ -78,7 +84,10 @@ cids[several]="$(
     --name "$(cname)" "$image"
 )"
 
-declare -A users=([none]=default [user]=listen_test_user [access]=default [mounted]=default [overridden]=default [password]=default)
+declare -A users=(
+  [none]=default [user]=listen_test_user [access]=default [mounted]=default [overridden]=default
+  [user_overridden]=listen_test_user [methods]=default [hash]=default [password]=default
+)
 declare -A passwords=([password]=listen_test_password)
 
 localQuery() {
@@ -122,12 +131,12 @@ checkPorts() {
   done
 }
 
-for name in none user access mounted overridden password; do
+for name in none user access mounted overridden user_overridden methods hash password; do
   waitForServer "$name"
   [ "$(localQuery "$name" 'SELECT currentUser()')" = "${users[$name]}" ]
 done
 
-for name in none user access mounted overridden; do
+for name in none user access mounted overridden user_overridden methods hash; do
   checkPorts "$name" closed
 done
 checkPorts password open
