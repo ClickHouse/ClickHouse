@@ -1,11 +1,10 @@
 ---
-slug: /clickstack/managed-onboarding/using-the-mcp-server-serverless
 title: 'Connecting an AI agent with the MCP server'
 sidebarTitle: 'Connect an AI agent'
 description: 'Turn on the MCP server for your ClickHouse Observability service, connect Claude Code, Cursor, VS Code, Codex, OpenCode, or any other MCP client, and ask your agent to investigate your logs, traces, and metrics.'
 doc_type: 'guide'
 keywords: ['ClickHouse Observability', 'MCP', 'Model Context Protocol', 'ClickStack MCP server', 'AI agent', 'Claude', 'Claude Code', 'Claude Desktop', 'Cursor', 'VS Code', 'Codex', 'OpenCode', 'OAuth', 'investigation']
-unlisted: true
+hidden: true
 custom_edit_url: null
 hide_advert: true
 ---
@@ -18,8 +17,6 @@ Turn on the remote MCP server in your service's settings, add it to the AI clien
 
 Time required: about 10 minutes
 </Info>
-
-You have created your ClickHouse Observability service and telemetry is arriving. This guide is for when you want an AI agent to investigate that telemetry with you.
 
 ## Why connect an agent {#why-connect-an-agent}
 
@@ -133,7 +130,7 @@ Select **Add to Cursor** to open Cursor with the server ready to install. To add
 
 </div>
 
-Select **Add to VS Code** to open VS Code with the server ready to install. This needs VS Code 1.99 or later with MCP support turned on in Copilot Chat. To add it by hand, select **Manual setup** and paste the JSON it shows into `.vscode/mcp.json`.
+Select **Add to VS Code** to open VS Code with the server ready to install. This needs VS Code 1.101 or later with MCP support turned on in Copilot Chat. To add it by hand, select **Manual setup** and paste the JSON it shows into `.vscode/mcp.json`.
 
 </Tab>
 <Tab title="Codex" id="codex">
@@ -295,6 +292,8 @@ It got there in under two minutes and 13 tool calls, working from every service 
 6. **Trace Waterfall** opened one failed sign-in: three seconds waiting for a connection, and no query run.
 
 Every step used a purpose-built tool. Claude did not need raw SQL for this one.
+
+The root cause was a cleanup job running 32 workers per pod against a shared pool of 20 database connections. For ten minutes each hour, the job saturated the pool, leaving login requests waiting behind 11-second deletes until they reached the 3-second connection timeout.
 
 <div className="ch-image-lg">
 
