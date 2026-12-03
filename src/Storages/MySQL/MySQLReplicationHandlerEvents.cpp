@@ -665,13 +665,16 @@ void MySQLReplicationHandler::processQuery(const QueryEvent & event, const Event
     /// The text of the statement is in the character set of the client which has sent it.
     String converted_query;
     std::string_view query = event.query;
+    /// A server does not check the text of a statement: its strings can have any bytes. What is not valid
+    /// in the character set is replaced, and what the statement tells about a table is not taken from it then.
+    bool query_is_exact = true;
     if (event.client_charset)
     {
         auto it = server_info.collations.find(event.client_charset);
         if (it != server_info.collations.end() && !CharsetConverter::isCompatibleWithUTF8(it->second))
         {
             CharsetConverter converter(it->second);
-            converter.convert(query, converted_query);
+            query_is_exact = converter.convertReplacingInvalid(query, converted_query);
             query = converted_query;
         }
     }
@@ -706,6 +709,11 @@ void MySQLReplicationHandler::processQuery(const QueryEvent & event, const Event
             finishGroup();
         return;
     }
+
+    /// The names, the members of `ENUM` and `SET` and the default values could be among what was replaced.
+    if (!query_is_exact && statement.parse_error.empty()
+        && (statement.kind == Statement::Kind::CreateTable || statement.kind == Statement::Kind::AlterTable))
+        statement.parse_error = "the text of the statement is not valid in the character set of the session which has run it";
 
     processStatement(statement, event, header.timestamp);
 }
@@ -958,56 +966,53 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
         }
         case Statement::Kind::ChangeData:
         {
-            /// The statement has changed some rows, and it is not known which ones: the changes are not in the binary log.
-            auto normalize_database = [&](String database_name)
+            /// The statement has changed some rows, and the changes are not in the binary log: its session did not have
+            /// `binlog_format = ROW`. Which tables it has changed is not known either: not only the ones which it names,
+            /// but also the ones which the triggers of these tables and the stored functions which it calls change.
+            ///
+            /// MySQL tells which databases the statement has used (read or changed, by itself and by the triggers
+            /// and the functions). If this database is not among them, the tables here are what they were.
+            /// If it is, or if the server does not tell (MariaDB), any table of this database could be changed.
+            ++ignored_statements;
+
+            if (event.accessed_databases)
             {
-                if (server_info.lower_case_table_names)
-                    database_name = Poco::toLower(database_name);
-                return database_name;
-            };
-
-            /// The tables of the statement: the one whose rows it changes, or, if the statement is not of a form which
-            /// tells it, every table which it names.
-            size_t stopped_tables = 0;
-            for (const auto & changed : statement.tables)
-            {
-                if (normalize_database(changed.database.empty() ? event.schema : changed.database) != our_database)
-                    continue;
-
-                /// The table does not have what MySQL has anymore, and it must not look as if it did.
-                const String table = normalizeTableName(changed.table);
-                auto it = state.tables.find(table);
-                if (it == state.tables.end()
-                    || (it->second.status != TableState::Status::Replicating && it->second.status != TableState::Status::Snapshot))
-                    continue;
-
-                ++stopped_tables;
-                if (statement.tables_are_candidates)
-                    markTableBroken(table, fmt::format(
-                        "a statement which names the table and changes rows is in the binary log as a statement, not as the changed "
-                        "rows (the session did not have `binlog_format = ROW`): it is not known which of the tables which it names "
-                        "it has changed, and how. The statement: {}", query));
-                else
-                    markTableBroken(table, fmt::format(
-                        "its rows are changed by a statement which is in the binary log as a statement, not as the changed rows "
-                        "(the session did not have `binlog_format = ROW`), so the changes are not known. The statement: {}", query));
+                const bool uses_our_database = std::ranges::any_of(*event.accessed_databases, [&](String name)
+                {
+                    if (server_info.lower_case_table_names)
+                        name = Poco::toLower(name);
+                    return name == our_database;
+                });
+                if (!uses_our_database)
+                    break;
             }
 
-            if (stopped_tables)
+            Names tables_to_stop;
+            for (const auto & [table, table_state] : state.tables)
             {
-                ++ignored_statements;
+                if (table_state.status != TableState::Status::Replicating && table_state.status != TableState::Status::Snapshot)
+                    continue;
+                /// The table was read from MySQL after the statement: it has what the statement has done.
+                if (isCoveredBySnapshot(table_state))
+                    continue;
+                tables_to_stop.push_back(table);
+            }
+
+            const String reason = fmt::format(
+                "a statement which changes rows is in the binary log as a statement, not as the changed rows (its session did not "
+                "have `binlog_format = ROW`), and {}: it is not known which tables it has changed, and how. The triggers of the tables "
+                "which it names and the stored functions which it calls change tables too. The statement: {}",
+                event.accessed_databases
+                    ? "the server tells that it has used the tables of this database"
+                    : "the server does not tell which databases it has used",
+                query);
+
+            /// The tables do not have what MySQL has anymore, and they must not look as if they did.
+            for (const auto & table : tables_to_stop)
+                markTableBroken(table, reason);
+
+            if (!tables_to_stop.empty())
                 updateInfo();
-            }
-            else if (statement.tables_are_candidates && normalize_database(event.schema) == our_database)
-            {
-                /// It names no table which is replicated. It can change the rows by other means (a function).
-                ++ignored_statements;
-                if (ignored_statements <= 10 || ignored_statements % 1000 == 0)
-                    LOG_WARNING(log,
-                        "A statement which changes the rows is in the binary log as a statement, not as the changed rows: "
-                        "its session did not have `binlog_format = ROW`. It does not name a table which is replicated. "
-                        "The statement: {}", query);
-            }
             break;
         }
         default:
@@ -1062,6 +1067,14 @@ void MySQLReplicationHandler::applyCreateTable(const Statement & statement, cons
         scheduleSnapshot(table,
             "the table is created with a `TIMESTAMP` column without `NULL` and without `NOT NULL`: whether it is nullable "
             "depends on `explicit_defaults_for_timestamp` of the session, which the binary log of this server does not have");
+        return;
+    }
+
+    if (statement.has_foreign_key && !server_info.foreign_key_actions_are_logged)
+    {
+        /// The server does not write to the binary log what the actions of a foreign key change: whether this one
+        /// has such actions is asked from MySQL (a table with them is not replicated).
+        scheduleSnapshot(table, "the table is created with a foreign key: its rules are asked from MySQL");
         return;
     }
 
@@ -1171,6 +1184,13 @@ void MySQLReplicationHandler::applyAlterTable(
     if (isInSnapshotWindow(table_state))
     {
         scheduleSnapshot(table, "the structure of the table was changed while the table was read");
+        return;
+    }
+
+    if (statement.has_foreign_key && !server_info.foreign_key_actions_are_logged)
+    {
+        /// As for a new table: a table which gets a foreign key with actions is not replicated anymore.
+        scheduleSnapshot(table, "a foreign key is added to the table: its rules are asked from MySQL");
         return;
     }
 

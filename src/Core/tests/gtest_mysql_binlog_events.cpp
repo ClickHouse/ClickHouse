@@ -1,8 +1,11 @@
 #include <gtest/gtest.h>
 
+#include "config.h"
+
 #include <Core/MySQL/MySQLBinaryDecimal.h>
 #include <Core/MySQL/MySQLBinaryJSON.h>
 #include <Core/MySQL/MySQLBinlogEvents.h>
+#include <Core/MySQL/MySQLCharset.h>
 #include <Core/MySQL/MySQLReplicationReader.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -70,6 +73,18 @@ String fromHex(std::string_view hex)
     String res;
     for (size_t i = 0; i + 1 < hex.size(); i += 2)
         res += static_cast<char>(std::stoi(String(hex.substr(i, 2)), nullptr, 16));
+    return res;
+}
+
+String toHex(std::string_view data)
+{
+    static constexpr char digits[] = "0123456789abcdef";
+    String res;
+    for (const char c : data)
+    {
+        res += digits[static_cast<UInt8>(c) >> 4];
+        res += digits[static_cast<UInt8>(c) & 0xF];
+    }
     return res;
 }
 
@@ -399,6 +414,126 @@ TEST(MySQLBinaryJSON, OpaqueDecimal)
     EXPECT_THROW(convert(String("\x0f\xf6\x08\x0a\x02\x80\x00\x00\x7b\x2d\x00", 11)), Exception);
     EXPECT_THROW(convert(String("\x0f\xf6\x06\x0a\x02\x80\x00\x00\x7b", 9)), Exception);
     EXPECT_THROW(convert(String("\x0f\xf6\x02\x01\x00", 5)), Exception);
+}
+
+TEST(MySQLCharset, AsServersSend)
+{
+    /// The values are the bytes which the servers keep, and the results are what the servers send for them to a client
+    /// which reads in `utf8mb4` (MySQL 5.7, 8.0, 8.4, 9.7, MariaDB 10.4 and 13.0, unless another is told).
+    bool is_exact = false;
+    auto convert = [&](const String & charset, std::string_view hex)
+    {
+        CharsetConverter converter(charset);
+        String res;
+        is_exact = converter.convert(fromHex(hex), res);
+        return toHex(res);
+    };
+
+    /// A unit of `ucs2` is a character, a surrogate too, and two surrogates are not one character.
+    EXPECT_EQ(convert("ucs2", "0041d8000042"), "41eda08042");
+    EXPECT_EQ(convert("ucs2", "0041dc000042"), "41edb08042");
+    EXPECT_EQ(convert("ucs2", "d83dde00"), "eda0bdedb880");
+    EXPECT_EQ(convert("ucs2", "00410416"), "41d096");
+
+    /// In `utf16` two surrogates are one character, and the servers do not keep a surrogate without its pair.
+    EXPECT_EQ(convert("utf16", "d83dde00"), "f09f9880");
+    EXPECT_EQ(convert("utf16le", "3dd800de"), "f09f9880");
+    EXPECT_THROW(convert("utf16", "0041d8000042"), Exception);
+    EXPECT_THROW(convert("utf16", "dc00d800"), Exception);
+    EXPECT_THROW(convert("utf16", "0041d800"), Exception);
+    EXPECT_THROW(convert("utf16le", "410000d84200"), Exception);
+
+    /// MariaDB keeps a surrogate in `utf32`; no server keeps a number which is more than the last character.
+    EXPECT_EQ(convert("utf32", "000000410000d80000000042"), "41eda08042");
+    EXPECT_EQ(convert("utf32", "0001f600"), "f09f9880");
+    EXPECT_THROW(convert("utf32", "00110000"), Exception);
+
+    /// A part of a unit.
+    EXPECT_THROW(convert("ucs2", "004100"), Exception);
+    EXPECT_THROW(convert("utf32", "000000"), Exception);
+
+    /// The single-byte character sets are converted by the tables of the servers. A byte for which a character set
+    /// has no character is a question mark, and it is told: the value is not exact.
+    EXPECT_EQ(convert("latin1", "41e98042"), "41c3a9e282ac42");
+    EXPECT_TRUE(is_exact);
+    EXPECT_EQ(convert("cp1251", "c6e8"), "d096d0b8");
+    EXPECT_EQ(convert("koi8u", "95"), "e280a2");
+    EXPECT_EQ(convert("tis620", "80a1"), "c280e0b881");
+    EXPECT_EQ(convert("swe7", "5b5c5d"), "c384c396c385");
+    EXPECT_EQ(convert("armscii8", "b2"), "d4b1");
+    EXPECT_TRUE(is_exact);
+    EXPECT_EQ(convert("cp1250", "41814a"), "413f4a");
+    EXPECT_FALSE(is_exact);
+    /// MySQL before 8.0 and MariaDB keep such bytes in `ascii`.
+    EXPECT_EQ(convert("ascii", "41e9"), "413f");
+    EXPECT_FALSE(is_exact);
+
+#if USE_ICU
+    /// The multi-byte character sets are converted by the ICU library. `euckr` of MySQL is the extended one
+    /// of Windows: these are the characters which are not in the standard.
+    EXPECT_EQ(convert("euckr", "9f41b0a1"), "ec9aa8eab080");
+    EXPECT_EQ(convert("gbk", "41a1a142"), "41e3808042");
+    EXPECT_EQ(convert("sjis", "41889f42"), "41e4ba9c42");
+    EXPECT_EQ(convert("cp932", "8160"), "efbd9e");
+    EXPECT_EQ(convert("big5", "41a44042"), "41e4b88042");
+    EXPECT_EQ(convert("ujis", "a4a2"), "e38182");
+    EXPECT_EQ(convert("gb18030", "8139ef309439da33"), "e39081f09f92a9");
+    EXPECT_TRUE(is_exact);
+
+    /// The bytes of ASCII are the characters of ASCII in the servers, also where the tables of the library
+    /// have other control characters.
+    EXPECT_EQ(convert("sjis", "411a1c7f"), "411a1c7f");
+    EXPECT_EQ(convert("cp932", "411a1c7f"), "411a1c7f");
+
+    /// A character which the character set has and Unicode does not is a question mark, and it is told.
+    EXPECT_EQ(convert("sjis", "4185404142"), "413f4142");
+    EXPECT_FALSE(is_exact);
+    EXPECT_EQ(convert("cp932", "41eb404142"), "413f4142");
+    EXPECT_FALSE(is_exact);
+
+    /// The tables of the library are not the ones of the servers in the areas of the vendors and of the users:
+    /// for these characters a server sends a question mark, and the library has characters of the private use area.
+    EXPECT_EQ(convert("gbk", "41a2ab42"), "41ee9da642");
+    EXPECT_TRUE(is_exact);
+    EXPECT_EQ(convert("big5", "41c8a142"), "41ef9fab42");
+
+    /// The bytes which are not a character of the character set: the servers do not keep such a value.
+    EXPECT_THROW(convert("gbk", "41813042"), Exception);
+    EXPECT_THROW(convert("gbk", "4181"), Exception);
+    EXPECT_THROW(convert("sjis", "4181ff42"), Exception);
+    EXPECT_THROW(convert("euckr", "41b0"), Exception);
+#endif
+}
+
+TEST(MySQLCharset, TextWhichIsNotChecked)
+{
+    /// The text of a statement: what is not valid is replaced, and it is told.
+    auto convert = [](const String & charset, std::string_view hex, bool & is_exact)
+    {
+        CharsetConverter converter(charset);
+        String res;
+        is_exact = converter.convertReplacingInvalid(fromHex(hex), res);
+        return toHex(res);
+    };
+
+    bool is_exact = false;
+    EXPECT_EQ(convert("utf16", "00410042", is_exact), "4142");
+    EXPECT_TRUE(is_exact);
+    EXPECT_EQ(convert("utf16", "0041d8000042", is_exact), "41efbfbd42");
+    EXPECT_FALSE(is_exact);
+    EXPECT_EQ(convert("utf16", "004100", is_exact), "41efbfbd");
+    EXPECT_FALSE(is_exact);
+    EXPECT_EQ(convert("utf32", "0000004100110000", is_exact), "41efbfbd");
+    EXPECT_FALSE(is_exact);
+    EXPECT_EQ(convert("latin1", "41e942", is_exact), "41c3a942");
+    EXPECT_TRUE(is_exact);
+
+#if USE_ICU
+    EXPECT_EQ(convert("gbk", "41a1a142", is_exact), "41e3808042");
+    EXPECT_TRUE(is_exact);
+    EXPECT_EQ(convert("gbk", "41813042", is_exact), "41efbfbd3042");
+    EXPECT_FALSE(is_exact);
+#endif
 }
 
 TEST(MySQLBinaryDecimal, Groups)

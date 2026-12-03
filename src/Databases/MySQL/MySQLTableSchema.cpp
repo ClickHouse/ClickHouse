@@ -297,6 +297,40 @@ DataTypePtr getClickHouseType(const ColumnDataType & type, bool nullable)
     return res;
 }
 
+String findForeignKeyAction(std::string_view table_definition)
+{
+    static constexpr std::string_view actions[] =
+    {
+        "ON DELETE CASCADE", "ON DELETE SET NULL", "ON DELETE SET DEFAULT",
+        "ON UPDATE CASCADE", "ON UPDATE SET NULL", "ON UPDATE SET DEFAULT",
+    };
+
+    size_t pos = 0;
+    while (pos < table_definition.size())
+    {
+        size_t end = table_definition.find('\n', pos);
+        if (end == std::string_view::npos)
+            end = table_definition.size();
+        std::string_view line = table_definition.substr(pos, end - pos);
+        pos = end + 1;
+
+        /// The lines of the foreign keys: `CONSTRAINT name FOREIGN KEY (columns) REFERENCES table (columns) rules`.
+        while (!line.empty() && line.front() == ' ')
+            line.remove_prefix(1);
+        if (!line.starts_with("CONSTRAINT ") || !line.contains(" FOREIGN KEY "))
+            continue;
+
+        /// The names are in quotes: the rules are after the last one.
+        const size_t last_quote = line.find_last_of("`\"");
+        const std::string_view rules = last_quote == std::string_view::npos ? line : line.substr(last_quote);
+        for (const auto & action : actions)
+            if (rules.contains(action))
+                return String(action);
+    }
+
+    return {};
+}
+
 }
 
 }

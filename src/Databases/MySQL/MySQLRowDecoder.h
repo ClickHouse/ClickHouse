@@ -37,7 +37,10 @@ public:
     [[nodiscard]] const DataTypePtr & getType() const { return type; }
 
     void insertNull(IColumn & column) const;
-    void insertFromText(IColumn & column, std::string_view text);
+    /// `text` is the value as the query which reads the table returns it (see `getSelectExpression`): the strings
+    /// of the character sets which are not UTF-8 are in their bytes. If `strings_are_bytes_of_column` is false,
+    /// the strings are in UTF-8 (a default value from the text of a statement).
+    void insertFromText(IColumn & column, std::string_view text, bool strings_are_bytes_of_column = true);
     /// `binlog_type` and `metadata` are the type of the column in the table map event; they must pass `checkBinlogType`.
     void insertFromBinary(IColumn & column, PayloadReader & in, ColumnType binlog_type, UInt16 metadata);
 

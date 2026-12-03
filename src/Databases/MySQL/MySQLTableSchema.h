@@ -121,4 +121,9 @@ bool equalsCaseInsensitive(std::string_view left, std::string_view right);
 /// The type of the column in ClickHouse which holds the values of the type of MySQL.
 DataTypePtr getClickHouseType(const ColumnDataType & type, bool nullable);
 
+/// The first action of a foreign key which changes the rows of the table when the rows of the table to which the key
+/// refers are deleted or updated (`ON DELETE CASCADE`, `ON UPDATE SET NULL` and so on), in the definition of a table
+/// as a server gives it by `SHOW CREATE TABLE`. Empty if the table has no such action.
+String findForeignKeyAction(std::string_view table_definition);
+
 }

@@ -333,113 +333,6 @@ public:
         return res;
     }
 
-    /// The names which stand where a table stands in a statement which reads or changes several tables: after `UPDATE`,
-    /// `FROM`, `JOIN`, `INTO`, `TABLE`, `USING`, and after a comma in such a list. The aliases, the columns
-    /// and the names of the common table expressions of the statement are not among them.
-    [[nodiscard]] VectorWithMemoryTracking<TableName> getTableNames() const
-    {
-        auto is_name = [](const Token & token) { return token.type == Token::Type::Word || token.type == Token::Type::QuotedIdentifier; };
-        auto is_symbol = [](const Token & token, char symbol)
-        {
-            return token.type == Token::Type::Symbol && token.value.size() == 1 && token.value[0] == symbol;
-        };
-        auto is_one_of = [](const Token & token, std::initializer_list<std::string_view> keywords)
-        {
-            return token.type == Token::Type::Word
-                && std::ranges::any_of(keywords, [&](std::string_view keyword) { return equalsCaseInsensitive(token.value, keyword); });
-        };
-
-        /// `WITH name AS (...)` and `WITH name (columns) AS (...)`: the name is not a table in the rest of the statement.
-        /// Such a name is after `WITH`, after `RECURSIVE` or after the comma which ends the previous expression.
-        Strings expressions;
-        for (size_t i = 1; i + 2 < tokens.size(); ++i)
-        {
-            if (!is_name(tokens[i]) || !(is_one_of(tokens[i - 1], {"WITH", "RECURSIVE"}) || is_symbol(tokens[i - 1], ',')))
-                continue;
-
-            size_t next = i + 1;
-            if (is_symbol(tokens[next], '('))
-            {
-                /// The list of the columns: names and commas up to the closing parenthesis.
-                ++next;
-                while (next < tokens.size() && (is_name(tokens[next]) || is_symbol(tokens[next], ',')))
-                    ++next;
-                if (next >= tokens.size() || !is_symbol(tokens[next], ')'))
-                    continue;
-                ++next;
-            }
-
-            if (next + 1 < tokens.size() && is_one_of(tokens[next], {"AS"}) && is_symbol(tokens[next + 1], '('))
-                expressions.push_back(tokens[i].value);
-        }
-
-        VectorWithMemoryTracking<TableName> names;
-        /// Whether a comma is followed by one more table, here and outside of every open parenthesis.
-        bool in_list = false;
-        VectorWithMemoryTracking<bool> outer_lists;
-        bool expect_table = false;
-
-        for (size_t i = 0; i < tokens.size(); ++i)
-        {
-            const Token & token = tokens[i];
-
-            if (is_symbol(token, '('))
-            {
-                outer_lists.push_back(in_list);
-                in_list = false;
-                expect_table = false;
-            }
-            else if (is_symbol(token, ')'))
-            {
-                if (!outer_lists.empty())
-                {
-                    in_list = outer_lists.back();
-                    outer_lists.pop_back();
-                }
-                expect_table = false;
-            }
-            else if (is_symbol(token, ','))
-            {
-                expect_table = in_list;
-            }
-            else if (is_one_of(token, {"UPDATE", "FROM", "JOIN", "STRAIGHT_JOIN", "INTO", "TABLE", "USING"}))
-            {
-                in_list = true;
-                expect_table = true;
-            }
-            else if (expect_table && is_one_of(token, {"LOW_PRIORITY", "IGNORE", "QUICK", "LATERAL", "ONLY"}))
-            {
-                /// A modifier before the table.
-            }
-            else if (expect_table && is_name(token))
-            {
-                TableName name;
-                name.table = token.value;
-                if (i + 2 < tokens.size() && is_symbol(tokens[i + 1], '.') && is_name(tokens[i + 2]))
-                {
-                    name.database = token.value;
-                    name.table = tokens[i + 2].value;
-                    i += 2;
-                }
-
-                /// A call of a function which gives a table (`JSON_TABLE(...)`) is not a table.
-                const bool is_function = i + 1 < tokens.size() && is_symbol(tokens[i + 1], '(');
-                const bool is_expression = name.database.empty() && std::ranges::find(expressions, name.table) != expressions.end();
-                if (!is_function && !is_expression)
-                    names.push_back(std::move(name));
-                expect_table = false;
-            }
-            else
-            {
-                /// An alias, or a clause which ends the list of the tables.
-                if (is_one_of(token, {"SET", "WHERE", "ON", "GROUP", "ORDER", "HAVING", "LIMIT", "VALUES", "VALUE", "SELECT", "WINDOW", "UNION"}))
-                    in_list = false;
-                expect_table = false;
-            }
-        }
-        return names;
-    }
-
     [[nodiscard]] bool isWord(std::string_view keyword, size_t offset = 0) const
     {
         const Token & token = peek(offset);
@@ -1000,6 +893,8 @@ struct ParsedColumn
     bool nullability_is_unknown = false;
     bool primary_key = false;
     bool unique = false;
+    /// `REFERENCES`: a foreign key in the definition of a column (MariaDB makes it; MySQL reads it and does nothing).
+    bool has_foreign_key = false;
 };
 
 /// Parses the value of a `DEFAULT` or `ON UPDATE` clause.
@@ -1178,6 +1073,7 @@ ParsedColumn parseColumnDefinition(TokenStream & tokens, String name, bool in_al
         }
         else if (tokens.accept("REFERENCES"))
         {
+            res.has_foreign_key = true;
             tokens.parseTableName();
             if (tokens.isSymbol('('))
                 tokens.skipParentheses();
@@ -1319,12 +1215,16 @@ void parseCreateDefinitions(TokenStream & tokens, Statement & statement)
         else if (tokens.isWord("INDEX") || tokens.isWord("KEY") || tokens.isWord("FULLTEXT") || tokens.isWord("SPATIAL")
             || tokens.isWord("FOREIGN") || tokens.isWord("CHECK") || (tokens.isWord("PERIOD") && tokens.isWord("FOR", 1)))
         {
+            if (tokens.isWord("FOREIGN"))
+                statement.has_foreign_key = true;
             tokens.skipToSeparator();
         }
         else
         {
             String name = tokens.parseIdentifier("a column");
             ParsedColumn column = parseColumnDefinition(tokens, std::move(name), false);
+            if (column.has_foreign_key)
+                statement.has_foreign_key = true;
             if (column.primary_key)
             {
                 primary_key = {column.definition.name};
@@ -1664,6 +1564,8 @@ void parseAlterClause(TokenStream & tokens, Statement & statement)
                 || tokens.isWord("FOREIGN") || tokens.isWord("CHECK") || tokens.isWord("PARTITION")
                 || (tokens.isWord("PERIOD") && tokens.isWord("FOR", 1)) || (tokens.isWord("SYSTEM") && tokens.isWord("VERSIONING", 1)))
             {
+                if (tokens.isWord("FOREIGN"))
+                    statement.has_foreign_key = true;
                 skipAlterClause(tokens);
                 return;
             }
@@ -1689,6 +1591,8 @@ void parseAlterClause(TokenStream & tokens, Statement & statement)
                 {
                     String name = tokens.parseIdentifier("a column");
                     ParsedColumn column = parseColumnDefinition(tokens, std::move(name), false);
+                    if (column.has_foreign_key)
+                        statement.has_foreign_key = true;
                     if (column.primary_key || column.unique)
                         actions.push_back(makeKeyChange("ADD KEY"));
                     AlterAction action;
@@ -1711,6 +1615,8 @@ void parseAlterClause(TokenStream & tokens, Statement & statement)
 
         String name = tokens.parseIdentifier("a column");
         ParsedColumn column = parseColumnDefinition(tokens, std::move(name), true);
+        if (column.has_foreign_key)
+            statement.has_foreign_key = true;
         if (column.primary_key || column.unique)
             actions.push_back(makeKeyChange("ADD KEY"));
 
@@ -1781,6 +1687,8 @@ void parseAlterClause(TokenStream & tokens, Statement & statement)
         String new_name = change ? tokens.parseIdentifier("a column") : action.column_name;
 
         ParsedColumn column = parseColumnDefinition(tokens, std::move(new_name), true);
+        if (column.has_foreign_key)
+            statement.has_foreign_key = true;
         if (column.primary_key || column.unique)
             actions.push_back(makeKeyChange("ADD KEY"));
 
@@ -1895,126 +1803,6 @@ void parseAlterClause(TokenStream & tokens, Statement & statement)
     }
 
     throw Exception(ErrorCodes::MYSQL_SYNTAX_ERROR, "Unknown clause of ALTER TABLE which begins with {}", tokens.describeCurrent());
-}
-
-/// The table whose rows a statement changes, if the statement names exactly one such table:
-/// `INSERT` and `REPLACE`, `UPDATE` and `DELETE` of one table, `LOAD DATA` and `LOAD XML`.
-/// The forms with several tables are left without a table.
-void parseChangedTable(TokenStream & tokens, Statement & statement)
-{
-    auto skip_modifiers = [&](std::initializer_list<std::string_view> modifiers)
-    {
-        while (std::ranges::any_of(modifiers, [&](std::string_view modifier) { return tokens.accept(modifier); }))
-            ;
-    };
-
-    /// After the name of the only table of an `UPDATE` or of a `DELETE` there is an alias or nothing, and then
-    /// one of the given words or the end of the statement. Anything else is a list or a join of several tables.
-    auto skip_alias_before = [&](std::initializer_list<std::string_view> next_words)
-    {
-        auto is_end_of_table = [&]
-        {
-            return tokens.eof() || tokens.isSymbol(';')
-                || std::ranges::any_of(next_words, [&](std::string_view word) { return tokens.isWord(word); });
-        };
-
-        if (is_end_of_table())
-            return true;
-
-        const bool has_as = tokens.accept("AS");
-        const auto type = tokens.peek().type;
-        if (type != Token::Type::Word && type != Token::Type::QuotedIdentifier)
-            return false;
-
-        static constexpr std::string_view join_words[] = {"JOIN", "INNER", "LEFT", "RIGHT", "CROSS", "NATURAL", "STRAIGHT_JOIN", "USING"};
-        if (!has_as && std::ranges::any_of(join_words, [&](std::string_view word) { return tokens.isWord(word); }))
-            return false;
-
-        tokens.next();
-        return is_end_of_table();
-    };
-
-    if (tokens.accept("INSERT") || tokens.accept("REPLACE"))
-    {
-        skip_modifiers({"LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY", "IGNORE"});
-        tokens.accept("INTO");
-        statement.tables.push_back(tokens.parseTableName());
-    }
-    else if (tokens.accept("UPDATE"))
-    {
-        skip_modifiers({"LOW_PRIORITY", "IGNORE"});
-        TableName table = tokens.parseTableName();
-
-        /// `UPDATE t PARTITION (p0, p1) AS alias USE INDEX (i) SET ...`: the partitions are before the alias,
-        /// the hints of the indices are after it.
-        auto skip_list_in_parentheses = [&]
-        {
-            if (!tokens.acceptSymbol('('))
-                return false;
-            size_t depth = 1;
-            while (depth && !tokens.eof())
-            {
-                if (tokens.acceptSymbol('('))
-                    ++depth;
-                else if (tokens.acceptSymbol(')'))
-                    --depth;
-                else
-                    tokens.next();
-            }
-            return depth == 0;
-        };
-
-        if (tokens.accept("PARTITION") && !skip_list_in_parentheses())
-            return;
-
-        static constexpr std::string_view hint_words[] = {"USE", "IGNORE", "FORCE"};
-        auto is_hint = [&] { return std::ranges::any_of(hint_words, [&](std::string_view word) { return tokens.isWord(word); }); };
-
-        if (!is_hint() && !skip_alias_before({"SET", "USE", "IGNORE", "FORCE"}))
-            return;
-
-        while (is_hint())
-        {
-            tokens.next();
-            if (!tokens.accept("INDEX") && !tokens.accept("KEY"))
-                return;
-            if (tokens.accept("FOR"))
-            {
-                /// `FOR JOIN`, `FOR ORDER BY`, `FOR GROUP BY`.
-                while (!tokens.eof() && !tokens.isSymbol('('))
-                    tokens.next();
-            }
-            if (!skip_list_in_parentheses())
-                return;
-            tokens.acceptSymbol(',');
-        }
-
-        if (tokens.isWord("SET"))
-            statement.tables.push_back(std::move(table));
-    }
-    else if (tokens.accept("DELETE"))
-    {
-        skip_modifiers({"LOW_PRIORITY", "QUICK", "IGNORE"});
-        if (!tokens.accept("FROM"))
-            return;
-        TableName table = tokens.parseTableName();
-        if (skip_alias_before({"WHERE", "ORDER", "LIMIT", "PARTITION"}))
-            statement.tables.push_back(std::move(table));
-    }
-    else if (tokens.accept("LOAD"))
-    {
-        /// `LOAD DATA [LOW_PRIORITY | CONCURRENT] [LOCAL] INFILE 'file' [REPLACE | IGNORE] INTO TABLE t ...`,
-        /// and the same with `XML`.
-        if (!tokens.accept("DATA") && !tokens.accept("XML"))
-            return;
-        skip_modifiers({"LOW_PRIORITY", "CONCURRENT", "LOCAL"});
-        if (!tokens.accept("INFILE") || tokens.eof())
-            return;
-        tokens.next();
-        skip_modifiers({"REPLACE", "IGNORE"});
-        if (tokens.accept("INTO") && tokens.accept("TABLE"))
-            statement.tables.push_back(tokens.parseTableName());
-    }
 }
 
 void parseAlterTable(TokenStream & tokens, Statement & statement)
@@ -2278,28 +2066,12 @@ Statement parseStatement(std::string_view query, UInt64 sql_mode, const Statemen
         res.kind = Statement::Kind::TruncateTable;
     }
     else if (tokens.isWord("INSERT") || tokens.isWord("UPDATE") || tokens.isWord("DELETE") || tokens.isWord("REPLACE")
-        || tokens.isWord("LOAD") || tokens.isWord("WITH"))
+        || tokens.isWord("LOAD") || tokens.isWord("WITH") || tokens.isWord("SELECT") || tokens.isWord("DO"))
     {
-        /// A statement which begins with `WITH` is an `UPDATE` or a `DELETE` with a common table expression:
-        /// a query which reads is not written to the binary log.
+        /// A statement which begins with `WITH` is an `UPDATE` or a `DELETE` with a common table expression.
+        /// A query which only reads is not written to the binary log: a `SELECT` or a `DO` is there if it has called
+        /// a stored function which changes rows.
         res.kind = Statement::Kind::ChangeData;
-        try
-        {
-            parseChangedTable(tokens, res);
-        }
-        catch (const Exception &)
-        {
-            /// The statement is not one which names its table in a way which is understood here.
-            res.tables.clear();
-        }
-
-        /// The forms with several tables, with a common table expression, with the table after `DELETE`:
-        /// it is not told here which tables are changed. They are among the tables which the statement names.
-        if (res.tables.empty())
-        {
-            res.tables = tokens.getTableNames();
-            res.tables_are_candidates = true;
-        }
     }
 
     return res;

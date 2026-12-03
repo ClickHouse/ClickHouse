@@ -126,111 +126,71 @@ TEST(MySQLDDLParser, StatementsWhichDoNotMatter)
     EXPECT_EQ(parseStatement("DELETE FROM t").kind, Kind::ChangeData);
 }
 
-TEST(MySQLDDLParser, ChangedTable)
+TEST(MySQLDDLParser, StatementsWhichChangeRows)
 {
-    /// The statements which name the only table whose rows they change.
+    /// They are in the binary log if their sessions did not write rows to it. The tables which they have changed
+    /// are not looked for: the triggers and the stored functions change tables which a statement does not name.
     for (const char * query : {
         "INSERT INTO db.t VALUES (1)",
         "insert low_priority ignore into `db`.`t` (a, b) select a, b from other",
-        "INSERT db.t SET a = 1 ON DUPLICATE KEY UPDATE a = 2",
         "REPLACE INTO db.t VALUES (1)",
-        "UPDATE db.t SET a = 1 WHERE b IN (SELECT b FROM other)",
-        "UPDATE IGNORE db.t AS x SET x.a = 1",
-        "UPDATE db.t x SET x.a = 1",
-        "UPDATE db.t PARTITION (p0) SET a = 1",
-        "UPDATE LOW_PRIORITY db.t PARTITION (p0, p1) AS x SET x.a = 1",
-        "UPDATE db.t x USE INDEX (i) SET x.a = 1",
-        "UPDATE db.t IGNORE INDEX FOR ORDER BY (i, j) FORCE KEY (k) SET a = 1 ORDER BY a LIMIT 1",
-        "DELETE FROM db.t",
-        "DELETE QUICK FROM db.t WHERE a = 1 ORDER BY a LIMIT 5",
-        "DELETE FROM db.t AS x WHERE x.a = 1",
-        "DELETE FROM db.t PARTITION (p0) WHERE a = 1",
-        "LOAD DATA INFILE 'file' INTO TABLE db.t",
-        "LOAD DATA LOW_PRIORITY LOCAL INFILE '/tmp/file' REPLACE INTO TABLE `db`.`t` FIELDS TERMINATED BY ',' (a, b)",
-        "load xml concurrent infile 'file' ignore into table db.t rows identified by '<row>'"})
-    {
-        const auto statement = parseStatement(query);
-        EXPECT_EQ(statement.kind, Kind::ChangeData) << query;
-        EXPECT_FALSE(statement.tables_are_candidates) << query;
-        ASSERT_EQ(statement.tables.size(), 1) << query;
-        EXPECT_EQ(statement.tables[0].database, "db") << query;
-        EXPECT_EQ(statement.tables[0].table, "t") << query;
-    }
-
-    auto has_name = [](const Statement & statement, const char * database, const char * table)
-    {
-        return std::ranges::any_of(statement.tables, [&](const TableName & name) { return name.database == database && name.table == table; });
-    };
-
-    /// The statements with several tables: it is not told here which of them are changed. All the names
-    /// of the statement are given: the tables are among them.
-    for (const char * query : {
+        "UPDATE db.t SET a = 1 WHERE b = 2",
         "UPDATE t1, t2 SET t1.a = t2.a WHERE t1.id = t2.id",
-        "UPDATE t1 JOIN t2 ON t1.id = t2.id SET t1.a = t2.a",
-        "UPDATE t1 x INNER JOIN t2 y USING (id) SET x.a = y.a",
-        "UPDATE t1 PARTITION (p0), t2 SET t1.a = t2.a",
-        "UPDATE t1 USE INDEX (i) JOIN t2 ON t1.id = t2.id SET t1.a = t2.a",
+        "DELETE FROM db.t WHERE a = 1",
         "DELETE t1 FROM t1 JOIN t2 ON t1.id = t2.id",
-        "DELETE FROM t1, t2 USING t1 JOIN t2 ON t1.id = t2.id",
-        "DELETE FROM t1 USING t1 JOIN t2 ON t1.id = t2.id",
-        "WITH x AS (SELECT 20 AS n) UPDATE t1 SET v = (SELECT n FROM x JOIN t2) WHERE id = 1"})
+        "LOAD DATA INFILE 'file' INTO TABLE db.t",
+        "WITH c (id) AS (SELECT id FROM helper) UPDATE t SET v = 1 WHERE id IN (SELECT id FROM c)",
+        /// A query which reads is in the binary log only if a stored function which it calls changes rows.
+        "SELECT `db`.`f`(1)",
+        "DO db.f(1)",
+        })
     {
-        const auto statement = parseStatement(query);
-        EXPECT_EQ(statement.kind, Kind::ChangeData) << query;
-        EXPECT_TRUE(statement.tables_are_candidates) << query;
-        EXPECT_TRUE(has_name(statement, "", "t1")) << query;
-        EXPECT_TRUE(has_name(statement, "", "t2")) << query;
+        EXPECT_EQ(parseStatement(query).kind, Kind::ChangeData) << query;
     }
+}
 
-    /// The names with the names of the databases.
-    {
-        const auto statement = parseStatement("DELETE x FROM db.t AS x JOIN `other db`.`t 2` y ON x.id = y.id WHERE x.id = 1");
-        EXPECT_EQ(statement.kind, Kind::ChangeData);
-        EXPECT_TRUE(statement.tables_are_candidates);
-        EXPECT_TRUE(has_name(statement, "db", "t"));
-        EXPECT_TRUE(has_name(statement, "other db", "t 2"));
-        EXPECT_FALSE(has_name(statement, "", "t"));
-    }
-    EXPECT_TRUE(parseStatement("LOAD INDEX INTO CACHE t").tables_are_candidates);
+TEST(MySQLDDLParser, ForeignKeys)
+{
+    EXPECT_FALSE(parseStatement("CREATE TABLE t (id INT PRIMARY KEY, parent_id INT, KEY (parent_id))").has_foreign_key);
+    EXPECT_TRUE(parseStatement(
+        "CREATE TABLE t (id INT PRIMARY KEY, parent_id INT, FOREIGN KEY (parent_id) REFERENCES parent (id) ON DELETE CASCADE)").has_foreign_key);
+    EXPECT_TRUE(parseStatement(
+        "CREATE TABLE t (id INT PRIMARY KEY, parent_id INT, CONSTRAINT fk FOREIGN KEY (parent_id) REFERENCES parent (id))").has_foreign_key);
+    /// In the definition of a column (MariaDB makes a foreign key of it).
+    EXPECT_TRUE(parseStatement("CREATE TABLE t (id INT PRIMARY KEY, parent_id INT REFERENCES parent (id) ON DELETE SET NULL)").has_foreign_key);
 
-    /// A common table expression with a list of its columns is not a table too.
-    {
-        const auto statement = parseStatement(
-            "WITH c (id) AS (SELECT id FROM helper), d(a, b) AS (SELECT 1, 2) "
-            "UPDATE t JOIN d ON t.id = d.a SET v = 1 WHERE id IN (SELECT id FROM c)");
-        EXPECT_TRUE(statement.tables_are_candidates);
-        EXPECT_EQ(statement.tables.size(), 2);
-        EXPECT_TRUE(has_name(statement, "", "t"));
-        EXPECT_TRUE(has_name(statement, "", "helper"));
-        EXPECT_FALSE(has_name(statement, "", "c"));
-        EXPECT_FALSE(has_name(statement, "", "d"));
-    }
-    /// An alias of a subquery is not a definition of such an expression: a table with this name is a table of the statement.
-    {
-        const auto statement = parseStatement("UPDATE t JOIN (SELECT 1 AS id) c ON t.id = c.id JOIN c AS (d) ON d.id = t.id SET v = 1");
-        EXPECT_TRUE(statement.tables_are_candidates);
-        EXPECT_TRUE(has_name(statement, "", "t"));
-        EXPECT_TRUE(has_name(statement, "", "c"));
-    }
-    {
-        const auto statement = parseStatement(
-            "WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) UPDATE t, r SET t.v = r.n WHERE t.id = r.n");
-        EXPECT_TRUE(statement.tables_are_candidates);
-        EXPECT_EQ(statement.tables.size(), 1);
-        EXPECT_TRUE(has_name(statement, "", "t"));
-    }
+    EXPECT_FALSE(parseStatement("ALTER TABLE t ADD COLUMN v INT, ADD KEY (v)").has_foreign_key);
+    EXPECT_FALSE(parseStatement("ALTER TABLE t DROP FOREIGN KEY fk").has_foreign_key);
+    EXPECT_TRUE(parseStatement("ALTER TABLE t ADD FOREIGN KEY (parent_id) REFERENCES parent (id) ON UPDATE CASCADE").has_foreign_key);
+    EXPECT_TRUE(parseStatement("ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (parent_id) REFERENCES parent (id)").has_foreign_key);
+    EXPECT_TRUE(parseStatement("ALTER TABLE t ADD COLUMN v INT, ADD CONSTRAINT FOREIGN KEY fk (parent_id) REFERENCES parent (id)").has_foreign_key);
+    EXPECT_TRUE(parseStatement("ALTER TABLE t ADD COLUMN parent_id INT REFERENCES parent (id)").has_foreign_key);
+    EXPECT_TRUE(parseStatement("ALTER TABLE t MODIFY parent_id INT REFERENCES parent (id) ON DELETE CASCADE").has_foreign_key);
+}
 
-    /// Only the names which stand where a table stands: not the columns, the aliases and the common table expressions.
-    {
-        const auto statement = parseStatement(
-            "WITH c AS (SELECT 1 AS id) UPDATE LOW_PRIORITY db.real r JOIN (SELECT id FROM other o, third WHERE id IN (1, 2)) d "
-            "ON r.id = d.id SET value = (SELECT id FROM c), name = CONCAT(a, b) WHERE id = 1");
-        EXPECT_TRUE(statement.tables_are_candidates);
-        EXPECT_EQ(statement.tables.size(), 3);
-        EXPECT_TRUE(has_name(statement, "db", "real"));
-        EXPECT_TRUE(has_name(statement, "", "other"));
-        EXPECT_TRUE(has_name(statement, "", "third"));
-    }
+TEST(MySQLDDLParser, ForeignKeyActions)
+{
+    /// The definitions as the servers give them.
+    EXPECT_EQ(findForeignKeyAction(
+        "CREATE TABLE `child` (\n  `id` int NOT NULL,\n  `parent_id` int DEFAULT NULL,\n  PRIMARY KEY (`id`),\n  KEY `child_fk` (`parent_id`),\n"
+        "  CONSTRAINT `child_fk` FOREIGN KEY (`parent_id`) REFERENCES `parent` (`id`) ON DELETE CASCADE ON UPDATE SET NULL\n) ENGINE=InnoDB"),
+        "ON DELETE CASCADE");
+    EXPECT_EQ(findForeignKeyAction(
+        "CREATE TABLE `child` (\n  `id` int NOT NULL,\n  CONSTRAINT `a` FOREIGN KEY (`x`) REFERENCES `parent` (`id`),\n"
+        "  CONSTRAINT `b` FOREIGN KEY (`y`) REFERENCES `parent` (`id`) ON UPDATE SET NULL\n) ENGINE=InnoDB"),
+        "ON UPDATE SET NULL");
+    /// With `ANSI_QUOTES` in the mode of the session.
+    EXPECT_EQ(findForeignKeyAction(
+        "CREATE TABLE \"child\" (\n  \"id\" int NOT NULL,\n  CONSTRAINT \"a\" FOREIGN KEY (\"x\") REFERENCES \"parent\" (\"id\") ON UPDATE CASCADE\n)"),
+        "ON UPDATE CASCADE");
+
+    /// The rules which do not change the rows, and the words which are not rules.
+    EXPECT_EQ(findForeignKeyAction(
+        "CREATE TABLE `plain` (\n  `id` int NOT NULL,\n  `note` varchar(40) DEFAULT 'ON DELETE CASCADE' COMMENT 'ON UPDATE CASCADE',\n"
+        "  CONSTRAINT `ON DELETE CASCADE` FOREIGN KEY (`ON UPDATE SET NULL`) REFERENCES `parent` (`id`) ON DELETE RESTRICT ON UPDATE NO ACTION,\n"
+        "  CONSTRAINT `c` CHECK ((`id` > 0))\n) ENGINE=InnoDB COMMENT='ON DELETE CASCADE'"),
+        "");
+    EXPECT_EQ(findForeignKeyAction("CREATE TABLE `t` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB"), "");
 }
 
 TEST(MySQLDDLParser, Strings)

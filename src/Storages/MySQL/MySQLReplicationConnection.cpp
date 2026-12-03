@@ -171,7 +171,7 @@ ServerInfo Connection::getServerInfo()
 
     for (const auto & row : query(
         "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('server_uuid', 'server_id', 'gtid_mode', 'lower_case_table_names', "
-        "'binlog_checksum', 'log_bin', 'binlog_format', 'binlog_row_image', 'binlog_row_value_options')"))
+        "'binlog_checksum', 'log_bin', 'binlog_format', 'binlog_row_image', 'binlog_row_value_options', 'innodb_native_foreign_keys')"))
     {
         if (row.size() >= 2 && row[0])
             info.variables[Poco::toLower(*row[0])] = getValueOrEmpty(row[1]);
@@ -188,6 +188,9 @@ ServerInfo Connection::getServerInfo()
     info.gtid_mode = !info.is_mariadb && Poco::toUpper(get_variable("gtid_mode")) == "ON";
     info.lower_case_table_names = !get_variable("lower_case_table_names").empty() && get_variable("lower_case_table_names") != "0";
     info.binlog_checksum = Poco::toUpper(get_variable("binlog_checksum")) == "CRC32" ? ChecksumAlgorithm::CRC32 : ChecksumAlgorithm::None;
+    /// The servers without the variable have the foreign keys in the storage engine.
+    const String native_foreign_keys = Poco::toUpper(get_variable("innodb_native_foreign_keys"));
+    info.foreign_key_actions_are_logged = native_foreign_keys == "OFF" || native_foreign_keys == "0";
 
     /// The values of `JSON` are in the binary log in a binary form (MySQL since 5.7.8; in MariaDB it is a string),
     /// and their text must be the one which the server makes of them.
@@ -294,8 +297,9 @@ String Connection::getDatabaseCharset()
     return charset ? getCharsetOfCollation(*charset) : String{};
 }
 
-MapWithMemoryTracking<String, FetchedTableSchema> Connection::getTableSchemas(const Names & tables, bool case_insensitive_names)
+MapWithMemoryTracking<String, FetchedTableSchema> Connection::getTableSchemas(const Names & tables, const ServerInfo & info)
 {
+    const bool case_insensitive_names = info.lower_case_table_names;
     MapWithMemoryTracking<String, FetchedTableSchema> res;
 
     /// With a short list of tables only they are asked about, otherwise it is the whole database.
@@ -427,6 +431,43 @@ MapWithMemoryTracking<String, FetchedTableSchema> Connection::getTableSchemas(co
             table.error = "the table has no columns";
         else if (table.schema.key_columns.empty())
             table.error = "the table has neither a primary key nor a unique key whose columns are not nullable";
+    }
+
+    /// The actions of the foreign keys change the rows of a table when the rows of another table are deleted or updated,
+    /// and this server does not write such changes to the binary log: a table with them would not have these changes.
+    if (!info.foreign_key_actions_are_logged)
+    {
+        Names tables_with_foreign_keys;
+        for (const auto & row : query(fmt::format(
+            "SELECT DISTINCT TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE {} AND REFERENCED_TABLE_NAME IS NOT NULL", filter)))
+        {
+            if (!row.empty() && row[0] && res.contains(*row[0]))
+                tables_with_foreign_keys.push_back(*row[0]);
+        }
+
+        for (const auto & table_name : tables_with_foreign_keys)
+        {
+            auto & table = res.at(table_name);
+            if (!table.error.empty())
+                continue;
+
+            /// The rules are read from the definition of the table: the table of the rules in `information_schema`
+            /// is empty for a user without more privileges in MariaDB.
+            String definition;
+            for (const auto & row : query(fmt::format(
+                "SHOW CREATE TABLE {}.{}", backQuoteMySQL(parameters.database), backQuoteMySQL(table_name))))
+            {
+                if (row.size() >= 2 && row[1])
+                    definition = *row[1];
+            }
+
+            if (const String action = findForeignKeyAction(definition); !action.empty())
+                table.error = fmt::format(
+                    "the table has a foreign key with the action `{}`, which changes the rows of the table when the rows of another "
+                    "table are deleted or updated. This server does not write such changes to the binary log (its storage engine "
+                    "makes them), so the table would not have them. MySQL 9 writes them when its `innodb_native_foreign_keys` is off. "
+                    "The table can be replicated if the foreign key is without such actions", action);
+        }
     }
 
     return res;

@@ -143,9 +143,10 @@ struct Statement
         DropDatabase,
         AlterDatabase,
 
-        /// A statement which changes the rows (`INSERT`, `UPDATE` and so on). It is in the binary log
-        /// if the format of the binary log of its session was not `ROW`. If the statement names one table
-        /// whose rows it changes, the table is in `tables`.
+        /// A statement which changes the rows (`INSERT`, `UPDATE` and so on; a `SELECT` which calls a stored function).
+        /// It is in the binary log if the format of the binary log of its session was not `ROW`. The tables which
+        /// it has changed are not known from it: the triggers and the stored functions change tables which
+        /// the statement does not name.
         ChangeData,
     };
 
@@ -184,13 +185,13 @@ struct Statement
     /// `AlterTable`
     VectorWithMemoryTracking<AlterAction> actions;
 
-    /// `DropTable`, `ChangeData`
+    /// `DropTable`
     VectorWithMemoryTracking<TableName> tables;
     bool if_exists = false;
-    /// `ChangeData`: the statement is not of a form with one table whose rows it changes (it has several tables,
-    /// a common table expression before it, and so on). `tables` are all the tables which the statement names then:
-    /// the tables whose rows it changes are among them.
-    bool tables_are_candidates = false;
+
+    /// `CreateTable`, `AlterTable`: the statement defines a foreign key. The actions of a foreign key
+    /// (`ON DELETE CASCADE` and so on) change the rows of the table when the rows of another table are changed.
+    bool has_foreign_key = false;
 
     /// `RenameTable`: the pairs of the old and the new names, in the order of the statement.
     VectorWithMemoryTracking<std::pair<TableName, TableName>> renames;

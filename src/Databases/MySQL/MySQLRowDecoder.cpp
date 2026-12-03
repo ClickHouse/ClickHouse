@@ -440,6 +440,11 @@ String ValueConverter::getSelectExpression() const
     if (definition.type.kind == Kind::Float || definition.type.kind == Kind::Double)
         return fmt::format("({} + 0e0)", name);
 
+    /// A string of a character set which is not UTF-8 is read in its bytes, as it is in the binary log, and is
+    /// converted here: the server would convert it by its own tables, and the value would depend on the way it came.
+    if (charset_converter && (definition.type.kind == Kind::Char || definition.type.kind == Kind::VarChar || definition.type.kind == Kind::Text))
+        return fmt::format("CAST({} AS BINARY)", name);
+
     return name;
 }
 
@@ -466,7 +471,15 @@ void ValueConverter::insertString(IColumn & column, std::string_view value, bool
     if (convert_charset && charset_converter)
     {
         buffer.clear();
-        charset_converter->convert(value, buffer);
+        const bool is_exact = charset_converter->convert(value, buffer);
+
+        /// The rows are identified by the values of the key: two values which differ in such characters would be one value.
+        if (!is_exact && is_key_column)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The column {} of the key of the table has a value with a character of the character set {} which is not "
+                "in Unicode. Such a value is not kept exactly in ClickHouse, and the rows with such values in the key "
+                "could not be told apart", definition.name, definition.charset);
+
         value = buffer;
     }
 
@@ -522,7 +535,7 @@ void ValueConverter::insertTemporalFromText(IColumn & column, std::string_view t
     throwCannotParse(definition, text);
 }
 
-void ValueConverter::insertFromText(IColumn & column, std::string_view text)
+void ValueConverter::insertFromText(IColumn & column, std::string_view text, bool strings_are_bytes_of_column)
 {
     IColumn * nested = &column;
     if (column_is_nullable)
@@ -586,6 +599,10 @@ void ValueConverter::insertFromText(IColumn & column, std::string_view text)
         case Kind::Char:
         case Kind::VarChar:
         case Kind::Text:
+            /// The bytes of the value in the character set of the column: converted here, as the ones of the binary log.
+            insertString(*nested, text, strings_are_bytes_of_column);
+            return;
+
         case Kind::VarBinary:
         case Kind::Blob:
         case Kind::Enum:

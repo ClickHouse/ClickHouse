@@ -148,6 +148,10 @@ struct QueryEvent
     /// `TIMESTAMP` columns. Without it (`OFF`) such a column is not nullable and has the time of the statement
     /// or a zero time as its default value, although the statement does not say so.
     std::optional<bool> explicit_defaults_for_timestamp;
+    /// The databases whose tables the statement has used: read or changed, also by the triggers of the tables
+    /// and by the stored functions which it has called. MySQL tells it; MariaDB does not, and MySQL does not
+    /// if there are too many of them.
+    std::optional<Strings> accessed_databases;
 
     /// Set if `query` does not refer to the buffer of the event (the compressed events of MariaDB).
     std::shared_ptr<const StringWithMemoryTracking> query_holder;

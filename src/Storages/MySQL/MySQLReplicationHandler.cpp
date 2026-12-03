@@ -1012,7 +1012,7 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
         /// in the second set. The changes of the latter are applied again, which does no harm.
         begin = connection.getPosition(server_info);
         connection.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
-        schemas = connection.getTableSchemas(tables, server_info.lower_case_table_names);
+        schemas = connection.getTableSchemas(tables, server_info);
         end = connection.getPosition(server_info);
     }
     else
@@ -1022,7 +1022,7 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
         {
             /// MariaDB and Percona Server tell the position of the snapshot.
             begin = *snapshot_position;
-            schemas = connection.getTableSchemas(tables, server_info.lower_case_table_names);
+            schemas = connection.getTableSchemas(tables, server_info);
             end = connection.getPosition(server_info);
         }
         else
@@ -1048,7 +1048,7 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
                 throwIfStopped();
 
                 Names existing;
-                for (const auto & [name, _] : lock_connection.getTableSchemas(tables, server_info.lower_case_table_names))
+                for (const auto & [name, _] : lock_connection.getTableSchemas(tables, server_info))
                     existing.push_back(name);
 
                 if (!existing.empty())
@@ -1084,7 +1084,7 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
                 connection.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
                 begin = lock_connection.getPosition(server_info);
                 end = begin;
-                schemas = connection.getTableSchemas(tables, server_info.lower_case_table_names);
+                schemas = connection.getTableSchemas(tables, server_info);
 
                 if (!existing.empty())
                     lock_connection.execute("UNLOCK TABLES");
@@ -1196,7 +1196,7 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
 
         /// A change of the structure while the table was read makes what was read useless:
         /// the snapshot does not protect from it.
-        auto schemas_after = connection.getTableSchemas({mysql_table}, server_info.lower_case_table_names);
+        auto schemas_after = connection.getTableSchemas({mysql_table}, server_info);
         auto after = schemas_after.find(mysql_table);
         if (after == schemas_after.end() || after->second.schema != schema)
         {
@@ -1489,7 +1489,7 @@ void MySQLReplicationHandler::alterNestedTable(
                     /// The same conversion as for the values which are read from MySQL as text.
                     ValueConverter converter(column);
                     auto default_column = converter.getType()->createColumn();
-                    converter.insertFromText(*default_column, default_text);
+                    converter.insertFromText(*default_column, default_text, /*strings_are_bytes_of_column=*/ false);
                     default_clause = " DEFAULT " + applyVisitor(FieldVisitorToString(), (*default_column)[0]);
                 }
             }

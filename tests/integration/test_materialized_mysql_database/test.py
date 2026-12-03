@@ -214,6 +214,23 @@ def test_schema_changes(started_cluster, mysql):
     assert node.query(f"SELECT partition_key FROM system.tables WHERE database = '{db}' AND name = 'overridden'") == "intDiv(id, 10)\n"
     assert node.query(f"SELECT * FROM {db}.overridden ORDER BY id") == "1\t10\n20\t200\n"
 
+    # The server makes the actions of the foreign keys without writing the changed rows to the binary log:
+    # a table with such an action is not replicated, and it is when the foreign key is dropped.
+    mysql.query(
+        f"CREATE TABLE {db}.parent (id INT PRIMARY KEY)",
+        f"CREATE TABLE {db}.child (id INT PRIMARY KEY, parent_id INT, CONSTRAINT child_fk FOREIGN KEY (parent_id) REFERENCES {db}.parent (id) ON DELETE CASCADE)",
+        f"INSERT INTO {db}.parent VALUES (1), (2)",
+        f"INSERT INTO {db}.child VALUES (10, 1), (20, 2)",
+        f"DELETE FROM {db}.parent WHERE id = 1",
+    )
+    sync(db)
+    assert node.query(
+        f"SELECT status, message LIKE '%foreign key with the action `ON DELETE CASCADE`%' FROM system.materialized_mysql_tables WHERE database = '{db}' AND table = 'child'"
+    ) == "skipped\t1\n"
+    mysql.query(f"ALTER TABLE {db}.child DROP FOREIGN KEY child_fk")
+    sync(db)
+    assert node.query(f"SELECT * FROM {db}.child ORDER BY id") == "20\t2\n"
+
     assert (
         node.query(f"SELECT DISTINCT status FROM system.materialized_mysql_tables WHERE database = '{db}'")
         == "replicating\n"
@@ -326,8 +343,9 @@ def test_restarts_and_commands(started_cluster, mysql):
         == "1\n"
     )
 
-    # A change which is in the binary log as a statement and not as the changed rows cannot be applied:
-    # the replication of its table stops, and it is told instead of the stale data being shown as up to date.
+    # A change which is in the binary log as a statement and not as the changed rows cannot be applied, and the binary log
+    # does not tell which tables the statement has changed (the triggers and the stored functions change tables too):
+    # the replication of the tables of the database stops, and it is told instead of the stale data being shown as up to date.
     mysql.query(
         "SET SESSION binlog_format = 'STATEMENT'",
         f"UPDATE {db}.t SET v = 100 WHERE id = 1",
@@ -342,7 +360,11 @@ def test_restarts_and_commands(started_cluster, mysql):
         )
         == "broken\t1\n"
     )
-    assert node.query(f"SELECT broken_tables FROM system.materialized_mysql_databases WHERE database = '{db}'") == "['t']\n"
+    assert (
+        node.query(f"SELECT arraySort(broken_tables) FROM system.materialized_mysql_databases WHERE database = '{db}'")
+        == "['other','t']\n"
+    )
+    node.query(f"SYSTEM RESTART REPLICA {db}.other")
     # A backup would have the stale table as if it were the table of MySQL: it is refused, unless it is without the table.
     assert "CANNOT_BACKUP_TABLE" in node.query_and_get_error(f"BACKUP DATABASE {db} TO Null")
     assert "BACKUP_CREATED" in node.query(f"BACKUP DATABASE {db} EXCEPT TABLES {db}.t TO Null")

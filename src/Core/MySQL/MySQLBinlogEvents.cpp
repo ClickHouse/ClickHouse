@@ -593,8 +593,11 @@ QueryEvent EventParser::parseQuery(std::string_view body, bool compressed, Event
             {
                 const size_t names = variables.readUInt8();
                 if (names != 254)
+                {
+                    res.accessed_databases.emplace();
                     for (size_t i = 0; i < names; ++i)
-                        variables.readNullTerminated();
+                        res.accessed_databases->emplace_back(variables.readNullTerminated());
+                }
                 break;
             }
             case 13: /// Q_MICROSECONDS

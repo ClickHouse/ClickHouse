@@ -59,6 +59,10 @@ struct ServerInfo
     /// (the newer versions of MySQL), not as `1`.
     bool json_whole_doubles_with_fraction = false;
     CollationCharsets collations;
+    /// The server writes to the binary log the rows which the actions of the foreign keys change (`ON DELETE CASCADE`
+    /// and so on). The storage engine makes these changes in the servers which have the foreign keys in it, and they are
+    /// not in the binary log; MySQL 9 has the foreign keys in the SQL layer (`innodb_native_foreign_keys = OFF`).
+    bool foreign_key_actions_are_logged = false;
     /// The global variables of the server which matter for the replication, by their names in lower case.
     MapWithMemoryTracking<String, String> variables;
 };
@@ -116,7 +120,7 @@ public:
     /// The structure of the tables of the database (of all of them if the list is empty).
     /// The tables which do not exist are not in the result.
     /// `case_insensitive_names`: the server compares the names of the tables without the case (`lower_case_table_names`).
-    MapWithMemoryTracking<String, FetchedTableSchema> getTableSchemas(const Names & tables, bool case_insensitive_names);
+    MapWithMemoryTracking<String, FetchedTableSchema> getTableSchemas(const Names & tables, const ServerInfo & info);
 
     /// The default character set of the database.
     String getDatabaseCharset();
