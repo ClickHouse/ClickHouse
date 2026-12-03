@@ -29,5 +29,5 @@
     <query>SELECT count(), sum(l.id), sum(r.v) FROM auto_fp_reuse_probe AS l ALL INNER JOIN auto_fp_reuse_build AS r ON l.k4096 = r.k</query>
     <query>SELECT count(), sum(l.id), sum(r.v) FROM auto_fp_reuse_probe AS l ALL INNER JOIN auto_fp_reuse_build AS r ON l.k8192 = r.k</query>
     <query>SELECT count(), sum(l.id), sum(r.v) FROM auto_fp_reuse_probe AS l ALL INNER JOIN auto_fp_reuse_build AS r ON l.k65536 = r.k</query>
-    <query>SELECT count(), sum(l.id), sum(r.v) FROM (SELECT id, if(id &lt; 65536, k_unique, k128) AS k FROM auto_fp_reuse_probe ORDER BY id) AS l ALL INNER JOIN auto_fp_reuse_build AS r ON l.k = r.k SETTINGS max_threads = 1</query>
+    <query>SELECT count(), sum(l.id), sum(r.v) FROM (SELECT id, if(id &lt; 65536, k_unique, k128) AS k FROM auto_fp_reuse_probe ORDER BY id) AS l ALL INNER JOIN auto_fp_reuse_build AS r ON l.k = r.k SETTINGS max_threads = 1, query_plan_remove_redundant_sorting = 0</query>
 </test>
