@@ -2,6 +2,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/StackWithMemoryTracking.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Common/FieldVisitorToString.h>
@@ -37,7 +38,6 @@
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <optional>
-#include <stack>
 #include <string_view>
 #include <unordered_set>
 #include <variant>
@@ -278,7 +278,7 @@ namespace QueryPlanFormat
 
             ConjunctionAtoms result;
 
-            std::stack<const ActionsDAG::Node *> stack;
+            StackWithMemoryTracking<const ActionsDAG::Node *> stack;
             stack.push(predicate);
 
             while (!stack.empty())
@@ -313,7 +313,7 @@ namespace QueryPlanFormat
 
             /// Whatever is left on the stack belongs to one class or the other, and that alone decides
             /// which line is marked partial. Presence is all this asks, so one visit per node answers it.
-            std::unordered_set<const ActionsDAG::Node *> seen;
+            UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> seen;
             while (!stack.empty())
             {
                 const auto * node = stack.top();
@@ -661,7 +661,7 @@ namespace QueryPlanFormat
         const auto render = [&](const ActionsDAG::NodeRawConstPtrs & atoms, bool dropped_atoms)
         {
             LengthBudget budget;
-            std::vector<String> parts;
+            VectorWithMemoryTracking<String> parts;
             bool truncated = dropped_atoms;
             for (const auto * atom : atoms)
             {
@@ -1001,7 +1001,7 @@ namespace QueryPlanFormat
             bool child_plans_taken = false;
         };
 
-        std::vector<Frame> stack;
+        VectorWithMemoryTracking<Frame> stack;
         stack.push_back({root, &root_columns});
 
         while (!stack.empty())
