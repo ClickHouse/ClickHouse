@@ -222,7 +222,7 @@ size_t TextIndexDictionaryDFA::Cursor::advance(std::string_view token)
     /// Adjacent dictionary tokens share long prefixes. Reuse their states, including
     /// across block boundaries, but never reuse a byte after a rejected transition.
     const size_t common_limit = std::min({token.size(), previous_token.size(), path.size() - 1});
-    size_t position = static_cast<size_t>(std::mismatch(token.data(), token.data() + common_limit, previous_token.data()).first - token.data());
+    size_t position = static_cast<size_t>(std::mismatch(token.begin(), token.begin() + common_limit, previous_token.begin()).first - token.begin());
     path.resize(position + 1);
     previous_token.resize(position);
     previous_token.append(token.substr(position));
@@ -327,8 +327,7 @@ bool TextIndexDictionaryDFA::Cursor::acceptsInRange(std::string_view begin, std:
     if (!end)
         return acceptsAtOrAbove(begin, 0);
 
-    const size_t common = static_cast<size_t>(
-        std::mismatch(begin.data(), begin.data() + begin.size(), end->data(), end->data() + end->size()).first - begin.data());
+    const size_t common = static_cast<size_t>(std::mismatch(begin.begin(), begin.end(), end->begin(), end->end()).first - begin.begin());
     chassert(common < end->size());
     if (begin_read < common)
         return false;
