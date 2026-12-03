@@ -37,7 +37,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTInsertQuery.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 
@@ -1804,17 +1803,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         }
         catch (Exception & e)
         {
-            /// The rights for a table function are checked only by the analysis.
-            std::function<bool(const IAST &)> has_table_function = [&](const IAST & ast)
-            {
-                const auto * table_expression = ast.as<ASTTableExpression>();
-                return (table_expression && table_expression->table_function)
-                    || std::ranges::any_of(ast.children, [&](const auto & child) { return has_table_function(*child); });
-            };
-            if (e.code() == ErrorCodes::ACCESS_DENIED || has_table_function(*create.select))
+            if (e.code() == ErrorCodes::ACCESS_DENIED)
                 throw;
 
-            /// The query cannot be analyzed, for example a table is missing. Then the rights are checked for every table that it names.
+            /// The query cannot be analyzed, for example a table or a named collection is missing. Then the rights are checked
+            /// for every table that it names. A table function checks its rights when the view runs.
             const auto dependencies = getDependenciesFromCreateQuery(
                 getContext()->getGlobalContext(), {create.getDatabase(), create.getTable()}, query_ptr, getContext()->getCurrentDatabase());
             for (const auto & table : dependencies.dependencies)
