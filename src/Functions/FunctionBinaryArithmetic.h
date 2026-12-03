@@ -19,7 +19,6 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/DecimalFunctions.h>
-#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -38,7 +37,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Native.h>
 #include <DataTypes/NumberTraits.h>
-#include <Formats/FormatSettingsEnums.h>
+#include <Formats/FormatSettings.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/DivisionUtils.h>
 #include <Functions/FunctionFactory.h>
@@ -82,7 +81,7 @@ namespace ErrorCodes
     extern const int VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE;
 }
 
-FormatSettingsEnums::DateTimeOverflowBehavior getDateTimeOverflowBehavior(ContextPtr context);
+FormatSettings::DateTimeOverflowBehavior getDateTimeOverflowBehavior(ContextPtr context);
 
 namespace traits_
 {
@@ -282,28 +281,21 @@ enum class OpCase : uint8_t
 constexpr const auto & undec(const auto & x) { return x; }
 constexpr const auto & undec(const is_decimal auto & x) { return x.value; }
 
-template <typename A, typename B, typename Op, typename OpResultType = typename Op::ResultType, bool can_have_division_by_nullable = true>
+template <typename A, typename B, typename Op, typename OpResultType = typename Op::ResultType>
 struct BinaryOperation
 {
     using ResultType = OpResultType;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
 
-    /// The only caller is `numericKernel`, which is the out-of-line function, so the loop is inlined into it.
     template <OpCase op_case>
-    static void ALWAYS_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, const NullMap * right_nullmap = nullptr)
+    static void NO_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, const NullMap * right_nullmap = nullptr)
     {
         /// No mainstream ISA has SIMD integer division (see `DivideIntegralImpl`).
         /// The compiler "vectorizes" by extracting each element, doing scalar div,
         /// and re-inserting, bloating the loop ~3-5x for no benefit. Operations
         /// that use div/mod set `no_vectorize = true` to opt out; `Op` types that
         /// don't define the member are treated as opting in to vectorization.
-        ///
-        /// This is a workaround for the LLVM cost model, which was fixed upstream
-        /// on 2026-09-11. On clang 24+ the vectorized integer division becomes
-        /// faster than the scalar loop (`intDivOrZero` on `Int8` is 8.6x faster
-        /// on trunk), so the opt-out becomes harmful and should be removed once
-        /// the minimum supported compiler is clang 24.
         static constexpr bool disable_vectorization = []
         {
             if constexpr (requires { Op::no_vectorize; })
@@ -314,7 +306,7 @@ struct BinaryOperation
 
         if constexpr (op_case == OpCase::RightConstant)
         {
-            if (can_have_division_by_nullable && right_nullmap && (*right_nullmap)[0])
+            if (right_nullmap && (*right_nullmap)[0])
                 return;
 
             if constexpr (disable_vectorization)
@@ -331,7 +323,7 @@ struct BinaryOperation
         }
         else
         {
-            if (can_have_division_by_nullable && right_nullmap)
+            if (right_nullmap)
             {
                 if constexpr (disable_vectorization)
                 {
@@ -500,9 +492,6 @@ private:
         ///    ^^^^^^^^^^^^^^^^
 
         /// PaddedPODArray allows overflow for 15 bytes.
-        /// The unroll factor is pinned: clang 22 unrolled this loop four times on its own, clang 23 leaves it rolled,
-        /// which makes the wrap-around bookkeeping below dominate the two SIMD instructions of the body.
-#pragma clang loop unroll_count(4)
         for (size_t i = 0; i < size; i += 16)
         {
             /// This loop is formed in a way to be vectorized into two SIMD mov.
@@ -573,9 +562,9 @@ struct StringReduceOperationImpl
         for (size_t i = 0; i < size; ++i)
         {
             res[i] = process(
-                a.data() + offsets_a[static_cast<ssize_t>(i) - 1],
+                a.data() + offsets_a[i - 1],
                 a.data() + offsets_a[i],
-                b.data() + offsets_b[static_cast<ssize_t>(i) - 1],
+                b.data() + offsets_b[i - 1],
                 b.data() + offsets_b[i]);
         }
     }
@@ -587,7 +576,7 @@ struct StringReduceOperationImpl
         for (size_t i = 0; i < size; ++i)
         {
             res[i] = process(
-                a.data() + offsets_a[static_cast<ssize_t>(i) - 1],
+                a.data() + offsets_a[i - 1],
                 a.data() + offsets_a[i],
                 reinterpret_cast<const UInt8 *>(b.data()),
                 reinterpret_cast<const UInt8 *>(b.data()) + b.size());
@@ -618,123 +607,8 @@ private:
     }
 };
 
-template <typename A, typename B, typename Op, typename ResultType = typename Op::ResultType, bool can_have_division_by_nullable = true>
-struct BinaryOperationImpl : BinaryOperation<A, B, Op, ResultType, can_have_division_by_nullable> { };
-
-/** The loops of a binary operation over a pair of numeric columns, with the types of their elements erased.
-  *
-  * The loops are the only code that has to be compiled for every pair of argument types. Everything around
-  * them (unwrapping the argument columns, allocating the result, folding the constants) is the same for all
-  * the pairs and is done by `executeNumericKernels`, which is compiled once. Otherwise that code would be
-  * repeated for every pair of types of every operation, which was several times more code than the loops.
-  */
-struct NumericKernels
-{
-    using Loop = void (*)(const void * a, const void * b, void * c, size_t size, const NullMap * right_nullmap);
-
-    /// For the division functions returning `NULL` instead of throwing: marks the rows where the division is impossible.
-    /// The step of an argument is zero if it is a constant and one otherwise.
-    using DivisionNullMapLoop = void (*)(const void * a, size_t a_step, const void * b, size_t b_step, UInt8 * null_map, size_t size);
-
-    Loop vector_vector;
-    Loop constant_vector;
-    Loop vector_constant;
-    DivisionNullMapLoop division_null_map;
-
-    /// The types of elements of the argument columns and of the result column: all of them are `ColumnVector`.
-    TypeIndex left;
-    TypeIndex right;
-    TypeIndex result;
-};
-
-template <typename OpImpl, OpCase op_case, typename A, typename B, typename ResultType>
-void numericKernel(const void * __restrict a, const void * __restrict b, void * __restrict c, size_t size, const NullMap * right_nullmap)
-{
-    OpImpl::template process<op_case>(
-        static_cast<const A *>(a), static_cast<const B *>(b), static_cast<ResultType *>(c), size, right_nullmap);
-}
-
-/// Returns nullptr if the columns are not the ones the kernels are for.
-ColumnPtr executeNumericKernels(
-    const NumericKernels & kernels, const IColumn & left, const IColumn & right, const NullMap * right_nullmap, NullMap * result_nullmap);
-
-/// Converts both arguments to the type of the arguments of the kernels (it is the same for both of them),
-/// runs the kernels and converts the result to the `result` type if the kernels return another one.
-ColumnPtr executeNumericKernelsViaCommonType(
-    const NumericKernels & kernels, TypeIndex result, const ColumnsWithTypeAndName & arguments, const NullMap * right_nullmap, NullMap * result_nullmap);
-
-/// The data types of arguments that the numeric operations are dispatched on: there is a table with a function
-/// for every pair of them. The strings are not here, because only a few operations support them.
-using ArithmeticDataTypes = TypeList<
-    DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
-    DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256,
-    DataTypeFloat32, DataTypeFloat64, DataTypeBFloat16,
-    DataTypeDecimal32, DataTypeDecimal64, DataTypeDecimal128, DataTypeDecimal256,
-    DataTypeDate, DataTypeDateTime, DataTypeTime,
-    DataTypeInterval>;
-
-/// The position of the data type in `ArithmeticDataTypes`, or -1 if it is not there.
-ssize_t getArithmeticDataTypeIndex(const IDataType & type);
-
-/// A part of a column or a buffer, for the loops that take a container.
-template <typename T>
-struct ArrayView
-{
-    T * begin;
-    size_t length;
-
-    T & operator[](size_t i) const { return begin[i]; }
-    [[nodiscard]] size_t size() const { return length; }
-};
-
-/** The loops of a binary operation with a `Decimal` result, with the types erased.
-  *
-  * An operation on decimals is calculated in the native type of the result (e.g. `Int64` for `Decimal64`).
-  * The loops take both arguments already in this type, so they do not depend on the types of the arguments,
-  * and `executeDecimalKernels` converts an argument of another type by small blocks before every call.
-  * It is the same conversion that a loop for every pair of the argument types would do for every row,
-  * but there is one small conversion loop for a pair of types (for all the operations),
-  * instead of a full set of loops of every operation for every pair of the argument types.
-  */
-struct DecimalKernels
-{
-    using Loop = void (*)(
-        const void * a, const void * b, void * c, size_t size, const void * scale_a, const void * scale_b, const UInt8 * right_nullmap);
-
-    /// For every `OpCase`.
-    Loop with_overflow_check[3];
-    Loop without_overflow_check[3];
-
-    /// A `Decimal` type.
-    TypeIndex result;
-
-    bool can_have_division_by_nullable;
-};
-
-/** The loops for two columns that read the arguments in their own types, without the separate conversion.
-  *
-  * The conversion by blocks is an additional pass over the data, which is noticeable for the cheapest
-  * operations, so the most frequent pairs of different types keep the loops of their own for the case
-  * when both arguments are columns (a constant is converted once, so it does not need them).
-  */
-struct DecimalMixedLoops
-{
-    DecimalKernels::Loop with_overflow_check;
-    DecimalKernels::Loop without_overflow_check;
-};
-
-/** The columns are `ColumnVector` or `ColumnDecimal` with the elements of the `left` and `right` types,
-  * or constants. Returns nullptr if they are not.
-  * The scales are in the native type of the result.
-  * A narrowing conversion of an argument to the native type of the result is checked if `check_overflow`,
-  * except the right argument when it is not constant and `check_right_vector` is false.
-  * `mixed_loops` are the loops for this pair of the types of the arguments, if it has them.
-  */
-ColumnPtr executeDecimalKernels(
-    const DecimalKernels & kernels, const DecimalMixedLoops * mixed_loops,
-    const IColumn & left_column, TypeIndex left, const IColumn & right_column, TypeIndex right,
-    UInt32 result_scale, const void * scale_a, const void * scale_b,
-    bool check_overflow, bool check_right_vector, const NullMap * right_nullmap);
+template <typename A, typename B, typename Op, typename ResultType = typename Op::ResultType>
+struct BinaryOperationImpl : BinaryOperation<A, B, Op, ResultType> { };
 
 /**
  * Binary operations with Decimals (either Decimal OP Decimal or Decimal Op Float) need to scale the args correctly.
@@ -757,39 +631,6 @@ public:
     static void NO_INLINE process(const auto & a, const auto & b, ResultContainerType & c,
         NativeResultType scale_a, NativeResultType scale_b, const NullMap * right_nullmap = nullptr)
     {
-        processImpl<op_case, is_decimal_a, is_decimal_b>(a, b, c, scale_a, scale_b, right_nullmap ? right_nullmap->data() : nullptr);
-    }
-
-    /// The loop for `DecimalKernels`: the arguments are arrays (or constants) of the native type of the result.
-    /// For `DecimalMixedLoops`, the arguments are arrays of the types `A` and `B`.
-    template <OpCase op_case, bool is_decimal_a, bool is_decimal_b, typename A = NativeResultType, typename B = NativeResultType>
-    static void kernel(const void * a, const void * b, void * c, size_t size, const void * scale_a, const void * scale_b, const UInt8 * right_nullmap)
-    {
-        const auto * a_data = static_cast<const A *>(a);
-        const auto * b_data = static_cast<const B *>(b);
-        const NativeResultType native_scale_a = *static_cast<const NativeResultType *>(scale_a);
-        const NativeResultType native_scale_b = *static_cast<const NativeResultType *>(scale_b);
-        ArrayView<ResultType> result{static_cast<ResultType *>(c), size};
-
-        if constexpr (op_case == OpCase::Vector)
-            processImpl<op_case, is_decimal_a, is_decimal_b>(
-                ArrayView<const A>{a_data, size}, ArrayView<const B>{b_data, size}, result, native_scale_a, native_scale_b, right_nullmap);
-        else if constexpr (op_case == OpCase::LeftConstant)
-            processImpl<op_case, is_decimal_a, is_decimal_b>(
-                *a_data, ArrayView<const B>{b_data, size}, result, native_scale_a, native_scale_b, right_nullmap);
-        else
-            processImpl<op_case, is_decimal_a, is_decimal_b>(
-                ArrayView<const A>{a_data, size}, *b_data, result, native_scale_a, native_scale_b, right_nullmap);
-    }
-
-    /// Whether the arguments are scaled as for a division. Otherwise it does not matter for the loops which of the arguments are decimals.
-    static constexpr bool is_scaled_division = IsOperation<Operation>::div_floating || IsOperation<Operation>::int_div || IsOperation<Operation>::int_div_or_zero;
-
-private:
-    template <OpCase op_case, bool is_decimal_a, bool is_decimal_b>
-    static void ALWAYS_INLINE processImpl(const auto & a, const auto & b, auto & c,
-        NativeResultType scale_a, NativeResultType scale_b, const UInt8 * right_nullmap)
-    {
         if constexpr (op_case == OpCase::LeftConstant) static_assert(!is_decimal<decltype(a)>);
         if constexpr (op_case == OpCase::RightConstant) static_assert(!is_decimal<decltype(b)>);
 
@@ -806,8 +647,8 @@ private:
             {
                 for (size_t i = 0; i < size; ++i)
                     c[i] = applyScaled<true>(
-                        castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
-                        castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
+                        static_cast<NativeResultType>(unwrap<op_case, OpCase::LeftConstant>(a, i)),
+                        static_cast<NativeResultType>(unwrap<op_case, OpCase::RightConstant>(b, i)),
                         scale_a);
                 return;
             }
@@ -815,8 +656,8 @@ private:
             {
                 for (size_t i = 0; i < size; ++i)
                     c[i] = applyScaled<false>(
-                        castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
-                        castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
+                        static_cast<NativeResultType>(unwrap<op_case, OpCase::LeftConstant>(a, i)),
+                        static_cast<NativeResultType>(unwrap<op_case, OpCase::RightConstant>(b, i)),
                         scale_b);
                 return;
             }
@@ -827,8 +668,8 @@ private:
             {
                 for (size_t i = 0; i < size; ++i)
                     c[i] = applyScaled<true, false>(
-                        castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
-                        castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
+                        static_cast<NativeResultType>(unwrap<op_case, OpCase::LeftConstant>(a, i)),
+                        static_cast<NativeResultType>(unwrap<op_case, OpCase::RightConstant>(b, i)),
                         scale_a);
                 return;
             }
@@ -836,8 +677,8 @@ private:
             {
                 for (size_t i = 0; i < size; ++i)
                     c[i] = applyScaled<false, false>(
-                        castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
-                        castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
+                        static_cast<NativeResultType>(unwrap<op_case, OpCase::LeftConstant>(a, i)),
+                        static_cast<NativeResultType>(unwrap<op_case, OpCase::RightConstant>(b, i)),
                         scale_b);
                 return;
             }
@@ -847,7 +688,7 @@ private:
             processWithRightNullmapImpl<op_case>(a, b, c, size, right_nullmap, [&scale_a](const auto & left, const auto & right)
             {
                 return applyScaledDiv<is_decimal_a>(
-                    castToNative(left), right, scale_a);
+                    static_cast<NativeResultType>(left), right, scale_a);
             });
             return;
         }
@@ -856,37 +697,38 @@ private:
             a, b, c, size, right_nullmap,
             [](const auto & left, const auto & right)
             {
-                return apply(castToNative(left), castToNative(right));
+                return apply(
+                    static_cast<NativeResultType>(left),
+                    static_cast<NativeResultType>(right));
             });
     }
 
-public:
     template <bool is_decimal_a, bool is_decimal_b, class A, class B>
     static ResultType process(A a, B b, NativeResultType scale_a, NativeResultType scale_b)
         requires(!is_decimal<A> && !is_decimal<B>)
     {
         if constexpr (is_division && is_decimal_b)
-            return applyScaledDiv<is_decimal_a>(castToNative(a), b, scale_a);
+            return applyScaledDiv<is_decimal_a>(a, b, scale_a);
         else if constexpr (is_plus_minus_compare)
         {
             if (scale_a != 1)
-                return applyScaled<true>(castToNative(a), castToNative(b), scale_a);
+                return applyScaled<true>(a, b, scale_a);
             if (scale_b != 1)
-                return applyScaled<false>(castToNative(a), castToNative(b), scale_b);
+                return applyScaled<false>(a, b, scale_b);
         }
 
-        return apply(castToNative(a), castToNative(b));
+        return apply(a, b);
     }
 
 private:
     template <OpCase op_case, typename ApplyFunc>
-    static void ALWAYS_INLINE processWithRightNullmapImpl(const auto & a, const auto & b, auto & c, size_t size, const UInt8 * right_nullmap, ApplyFunc apply_func)
+    static void processWithRightNullmapImpl(const auto & a, const auto & b, ResultContainerType & c, size_t size, const NullMap * right_nullmap, ApplyFunc apply_func)
     {
-        if (can_have_division_by_nullable && right_nullmap)
+        if (right_nullmap)
         {
             if constexpr (op_case == OpCase::RightConstant)
             {
-                if (right_nullmap[0])
+                if ((*right_nullmap)[0])
                 {
                     for (size_t i = 0; i < size; ++i)
                         c[i] = ResultType();
@@ -900,7 +742,7 @@ private:
             {
                 for (size_t i = 0; i < size; ++i)
                 {
-                    if (right_nullmap[i])
+                    if ((*right_nullmap)[i])
                         c[i] = ResultType();
                     else
                         c[i] = apply_func(unwrap<op_case, OpCase::LeftConstant>(a, i), undec(b[i]));
@@ -923,7 +765,6 @@ private:
                                             IsOperation<Operation>::greatest;
     static constexpr bool is_plus_minus_compare = is_plus_minus || is_compare;
     static constexpr bool can_overflow = is_plus_minus || is_multiply;
-    static constexpr bool can_have_division_by_nullable = IsOperation<Operation>::can_have_division_by_nullable;
 
     using Op = std::conditional_t<is_float_division,
         DivideIntegralImpl<NativeResultType, NativeResultType>, /// substitute divide by intDiv (throw on division by zero)
@@ -936,35 +777,6 @@ private:
             return undec(elem);
         else
             return undec(elem[i]);
-    }
-
-    /** The operation runs in the native width of the decimal result, so an operand that does not
-      * survive the narrowing into that width would wrap and make every row of the result silently
-      * wrong - `toDecimal32(1.5, 4) * 9223372036854775807` answered `-1.5`, because the multiplier
-      * narrowed to `-1`. Comparing the same pair already reports `DECIMAL_OVERFLOW`, and the
-      * documented contract of `Decimal` is that excessive digits in the integer part raise.
-      *
-      * Only the conversions that can lose information are checked, so the ones that cannot (a
-      * narrower integer into a wider native type) stay free.
-      */
-    template <typename T>
-    static NativeResultType castToNative(const T & value)
-    {
-        const auto result = static_cast<NativeResultType>(value);
-
-        using Value = std::decay_t<T>;
-        if constexpr (
-            check_overflow && is_integer<Value> && is_integer<NativeResultType>
-            && (sizeof(Value) > sizeof(NativeResultType) || is_signed_v<Value> != is_signed_v<NativeResultType>))
-        {
-            if (!accurate::equalsOp(value, result))
-                throw Exception(
-                    ErrorCodes::DECIMAL_OVERFLOW,
-                    "Decimal math overflow: the operand does not fit into the {} bits of the result",
-                    sizeof(NativeResultType) * 8);
-        }
-
-        return result;
     }
 
     /// there's implicit type conversion here
@@ -1061,7 +873,6 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     static constexpr bool is_division_or_null = IsOperation<Op>::division_or_null;
     static constexpr bool is_div_floating_or_null = IsOperation<Op>::div_floating_or_null;
     static constexpr bool is_int_div_or_null = IsOperation<Op>::int_div_or_null;
-    static constexpr bool can_have_division_by_nullable = IsOperation<Op>::can_have_division_by_nullable;
 
     bool check_decimal_overflow = true;
 
@@ -1074,7 +885,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     /// Date/Time overflow behavior, captured from the query context at construction time so that
     /// executeImpl does not have to consult the context (which may have been destroyed by the time a
     /// stored expression - e.g. a sorting key - is re-executed during a merge). See #54890.
-    FormatSettingsEnums::DateTimeOverflowBehavior date_time_overflow_behavior{};
+    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior{};
 
     /// Builders for the interval/tuple special cases, resolved from the argument types at construction
     /// time while the context is alive (see the constructor). At most one is non-null for a given
@@ -1113,14 +924,6 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
                (WhichDataType(left).isDateTimeOrDateTime64() && WhichDataType(right).isTimeOrTime64()));
     }
 
-    static constexpr bool needs_decimal = IsOperation<Op>::allow_decimal;
-    static constexpr bool needs_date_time = is_plus || is_minus
-        || IsOperation<Op>::least || IsOperation<Op>::greatest
-        || is_modulo || IsOperation<Op>::positive_modulo;
-    static constexpr bool needs_string_types =
-        Op<UInt8, UInt8>::allow_fixed_string || Op<UInt8, UInt8>::allow_string_integer || is_bit_hamming_distance;
-    static constexpr bool needs_interval = is_plus || is_minus;
-
     static bool castType(const IDataType * type, auto && f)
     {
         using IntegerTypes = TypeList<
@@ -1144,6 +947,14 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         /// Interval: needed for plus/minus (date/time +/- interval arithmetic).
         /// All other operations reject these types in the dispatch lambda anyway,
         /// so we skip them to reduce the template instantiation matrix.
+        static constexpr bool needs_decimal = IsOperation<Op>::allow_decimal;
+        static constexpr bool needs_date_time = is_plus || is_minus
+            || IsOperation<Op>::least || IsOperation<Op>::greatest
+            || is_modulo || IsOperation<Op>::positive_modulo;
+        static constexpr bool needs_string_types =
+            Op<UInt8, UInt8>::allow_fixed_string || Op<UInt8, UInt8>::allow_string_integer || is_bit_hamming_distance;
+        static constexpr bool needs_interval = is_plus || is_minus;
+
         using NumericTypes = std::conditional_t<needs_decimal,
             TypeListConcat<IntegerTypes, DecimalTypes>, IntegerTypes>;
         using NumericAndDateTypes = std::conditional_t<needs_date_time,
@@ -1460,16 +1271,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     }
 
     /// Multiply aggregation state by integer constant: by merging it with itself specified number of times.
-    /// A column of aggregate states made by hand must carry the state version of its declared type
-    /// (e.g. `AggregateFunction(1, uniq, UInt64)`): the version affects how the states are serialized
-    /// on a later round trip through an arena (`groupArray`, sorting) - a fresh column would use the
-    /// function's default version instead and the result would not match its type.
-    static std::optional<size_t> getAggregateStateVersion(const DataTypePtr & result_type)
-    {
-        return assert_cast<const DataTypeAggregateFunction &>(*result_type).getVersionIfExplicit();
-    }
-
-    [[nodiscard]] ColumnPtr executeAggregateMultiply(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    ColumnPtr executeAggregateMultiply(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
     {
         ColumnsWithTypeAndName new_arguments = arguments;
         if (WhichDataType(new_arguments[1].type).isAggregateFunction())
@@ -1488,10 +1290,10 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
 
         size_t size = agg_state_is_const ? 1 : input_rows_count;
 
-        auto column_to = ColumnAggregateFunction::create(function, getAggregateStateVersion(result_type));
+        auto column_to = ColumnAggregateFunction::create(function);
         column_to->reserve(size);
 
-        auto column_from = ColumnAggregateFunction::create(function, getAggregateStateVersion(result_type));
+        auto column_from = ColumnAggregateFunction::create(function);
         column_from->reserve(size);
 
         for (size_t i = 0; i < size; ++i)
@@ -1538,7 +1340,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
             }
             else
             {
-                auto column_temp = ColumnAggregateFunction::create(function, getAggregateStateVersion(result_type));
+                auto column_temp = ColumnAggregateFunction::create(function);
                 column_temp->reserve(size);
                 for (size_t i = 0; i < size; ++i)
                     column_temp->insertFrom(vec_from[i]);
@@ -1557,7 +1359,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     }
 
     /// Merge two aggregation states together.
-    [[nodiscard]] ColumnPtr executeAggregateAddition(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    ColumnPtr executeAggregateAddition(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
     {
         const IColumn & lhs_column = *arguments[0].column;
         const IColumn & rhs_column = *arguments[1].column;
@@ -1574,7 +1376,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
 
         size_t size = (lhs_is_const && rhs_is_const) ? 1 : input_rows_count;
 
-        auto column_to = ColumnAggregateFunction::create(function, getAggregateStateVersion(result_type));
+        auto column_to = ColumnAggregateFunction::create(function);
         column_to->reserve(size);
 
         for (size_t i = 0; i < size; ++i)
@@ -1588,7 +1390,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         return column_to;
     }
 
-    [[nodiscard]] ColumnPtr executeTimeAndDateTimeOperation(
+    ColumnPtr executeTimeAndDateTimeOperation(
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
         size_t input_rows_count,
@@ -1646,7 +1448,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
             if (wide_result >= result_min && wide_result <= result_max) [[likely]]
                 return static_cast<Int64>(wide_result);
 
-            if (overflow_behavior == FormatSettingsEnums::DateTimeOverflowBehavior::Throw)
+            if (overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
             {
                 if (result_is_datetime64)
                     throw Exception(
@@ -1660,7 +1462,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
                         "Value {} is out of bounds of type DateTime",
                         static_cast<Int64>(wide_result));
             }
-            else if (overflow_behavior == FormatSettingsEnums::DateTimeOverflowBehavior::Saturate)
+            else if (overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
             {
                 return static_cast<Int64>(std::clamp<Int128>(wide_result, result_min, result_max));
             }
@@ -1746,7 +1548,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         }
     }
 
-    [[nodiscard]] ColumnPtr executeDateTime64Subtraction(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
+    ColumnPtr executeDateTime64Subtraction(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
                                            size_t input_row_count) const
     {
         using OpImplCheck = DecimalBinaryOperation<Op, Decimal64, /* check_overflow */ true>;
@@ -1760,7 +1562,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
             const ColumnWithTypeAndName & argument;
             const ColumnDateTime64 * col{};
             ColumnPtr converted_col;
-            Int64 const_val{};
+            UInt64 const_val{};
             bool is_const{};
             UInt64 scale{};
         } cols[2]{ColumnInfo{arguments[0]}, ColumnInfo{arguments[1]}};
@@ -1845,7 +1647,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         return col_res;
     }
 
-    [[nodiscard]] ColumnPtr executeTime64Subtraction(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
+    ColumnPtr executeTime64Subtraction(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
                                            size_t input_row_count) const
     {
         using OpImplCheck = DecimalBinaryOperation<Op, Decimal64, /* check_overflow */ true>;
@@ -1859,7 +1661,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
             const ColumnWithTypeAndName & argument;
             const ColumnTime64 * col{};
             ColumnPtr converted_col;
-            Int64 const_val{};
+            UInt64 const_val{};
             bool is_const{};
             UInt64 scale{};
         } cols[2]{ColumnInfo{arguments[0]}, ColumnInfo{arguments[1]}};
@@ -1878,7 +1680,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
             {
                 if (WhichDataType(to_be_checked.argument.type).isTime())
                 {
-                    to_be_checked.const_val = checkAndGetColumnConst<ColumnTime>(col_raw)->template getValue<Int32>();
+                    to_be_checked.const_val = checkAndGetColumnConst<ColumnTime>(col_raw)->template getValue<UInt32>();
                     /// the output type is the same as the other argument, which is Time64
                     to_be_checked.scale = type->getScaleMultiplier();
                 }
@@ -1952,7 +1754,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     ///
     /// Result type: Date + Time -> DateTime, all other combinations -> DateTime64(scale).
     /// Overflow: respects date_time_overflow_behavior (throw / saturate / ignore).
-    [[nodiscard]] ColumnPtr executeDateAndTimeAddition(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    ColumnPtr executeDateAndTimeAddition(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         /// The operation is commutative — figure out which argument is the date and which is the time.
         WhichDataType which0(arguments[0].type);
@@ -2019,7 +1821,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
             if (wide_result >= result_min && wide_result <= result_max) [[likely]]
                 return static_cast<Int64>(wide_result);
 
-            if (overflow_behavior == FormatSettingsEnums::DateTimeOverflowBehavior::Throw)
+            if (overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
             {
                 if (result_is_datetime64)
                     throw Exception(
@@ -2032,7 +1834,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
                         "Value {} is out of bounds of type DateTime",
                         static_cast<Int64>(wide_result));
             }
-            else if (overflow_behavior == FormatSettingsEnums::DateTimeOverflowBehavior::Saturate)
+            else if (overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
             {
                 return static_cast<Int64>(std::clamp<Int128>(wide_result, result_min, result_max));
             }
@@ -2142,7 +1944,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         }
     }
 
-    [[nodiscard]] ColumnPtr executeDateTimeIntervalPlusMinus(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
+    ColumnPtr executeDateTimeIntervalPlusMinus(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
                                                size_t input_rows_count, const FunctionOverloadResolverPtr & function_builder) const
     {
         ColumnsWithTypeAndName new_arguments = arguments;
@@ -2159,7 +1961,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         return function->execute(new_arguments, result_type, input_rows_count, /* dry_run = */ false);
     }
 
-    [[nodiscard]] ColumnPtr executeDateTimeTupleOfIntervalsPlusMinus(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
+    ColumnPtr executeDateTimeTupleOfIntervalsPlusMinus(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
                                                size_t input_rows_count, const FunctionOverloadResolverPtr & function_builder) const
     {
         ColumnsWithTypeAndName new_arguments = arguments;
@@ -2173,7 +1975,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         return function->execute(new_arguments, result_type, input_rows_count, /* dry_run = */ false);
     }
 
-    [[nodiscard]] ColumnPtr executeIntervalTupleOfIntervalsPlusMinus(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
+    ColumnPtr executeIntervalTupleOfIntervalsPlusMinus(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
                                                size_t input_rows_count, const FunctionOverloadResolverPtr & function_builder) const
     {
         auto function = function_builder->build(arguments);
@@ -2181,7 +1983,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         return function->execute(arguments, result_type, input_rows_count, /* dry_run = */ false);
     }
 
-    [[nodiscard]] ColumnPtr executeArraysImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    ColumnPtr executeArraysImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         const auto * return_type_array = checkAndGetDataType<DataTypeArray>(result_type.get());
 
@@ -2239,7 +2041,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         return ColumnArray::create(res->convertToFullColumnIfConst(), typeid_cast<const ColumnArray *>(arguments[0].column.get())->getOffsetsPtr());
     }
 
-    [[nodiscard]] ColumnPtr executeArrayWithNumericImpl(const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const
+    ColumnPtr executeArrayWithNumericImpl(const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         ColumnsWithTypeAndName arguments = args;
         bool is_swapped = isNumber(args[0].type); /// Defines the order of arguments (If array is first argument - is_swapped = false)
@@ -2307,7 +2109,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         return ColumnArray::create(res, left_array_col->getOffsetsPtr());
     }
 
-    [[nodiscard]] ColumnPtr executeTupleNumberOperator(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
+    ColumnPtr executeTupleNumberOperator(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
                                                size_t input_rows_count, const FunctionOverloadResolverPtr & function_builder) const
     {
         ColumnsWithTypeAndName new_arguments = arguments;
@@ -2321,6 +2123,20 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         return function->execute(new_arguments, result_type, input_rows_count, /* dry_run = */ false);
     }
 
+    template <typename T, typename ResultDataType>
+    static auto helperGetOrConvert(const auto & col_const, const auto & col)
+    {
+        using ResultType = typename ResultDataType::FieldType;
+        using NativeResultType = NativeType<ResultType>;
+
+        if constexpr (IsFloatingPoint<ResultDataType> && is_decimal<T>)
+            return DecimalUtils::convertTo<NativeResultType>(col_const->template getValue<T>(), col.getScale());
+        else if constexpr (is_decimal<T>)
+            return col_const->template getValue<T>().value;
+        else
+            return col_const->template getValue<T>();
+    }
+
     template <OpCase op_case, bool left_decimal, bool right_decimal, typename OpImpl, typename OpImplCheck>
     void helperInvokeEither(const auto& left, const auto& right, auto& vec_res, auto scale_a, auto scale_b, const NullMap * right_nullmap) const
     {
@@ -2331,7 +2147,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     }
 
     template <bool left_decimal, bool right_decimal, typename OpImpl, typename OpImplCheck, typename ResultType, typename A, typename B>
-    [[nodiscard]] ResultType helperInvokeEither(A a, B b, auto scale_a, auto scale_b) const
+    ResultType helperInvokeEither(A a, B b, auto scale_a, auto scale_b) const
         requires(!is_decimal<A> && !is_decimal<B>)
     {
         if (check_decimal_overflow)
@@ -2340,54 +2156,27 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
             return OpImpl::template process<left_decimal, right_decimal>(a, b, scale_a, scale_b);
     }
 
-    template <typename ResultType, bool is_decimal_a, bool is_decimal_b>
-    static const DecimalKernels & getDecimalKernels()
-    {
-        using OpImpl = DecimalBinaryOperation<Op, ResultType, false>;
-        using OpImplCheck = DecimalBinaryOperation<Op, ResultType, true>;
-
-        static constexpr DecimalKernels kernels
-        {
-            .with_overflow_check
-            {
-                OpImplCheck::template kernel<OpCase::Vector, is_decimal_a, is_decimal_b>,
-                OpImplCheck::template kernel<OpCase::LeftConstant, is_decimal_a, is_decimal_b>,
-                OpImplCheck::template kernel<OpCase::RightConstant, is_decimal_a, is_decimal_b>,
-            },
-            .without_overflow_check
-            {
-                OpImpl::template kernel<OpCase::Vector, is_decimal_a, is_decimal_b>,
-                OpImpl::template kernel<OpCase::LeftConstant, is_decimal_a, is_decimal_b>,
-                OpImpl::template kernel<OpCase::RightConstant, is_decimal_a, is_decimal_b>,
-            },
-            .result = TypeToTypeIndex<ResultType>,
-            .can_have_division_by_nullable = can_have_division_by_nullable,
-        };
-
-        return kernels;
-    }
-
-    template <typename ResultType, bool is_decimal_a, bool is_decimal_b, typename A, typename B>
-    static const DecimalMixedLoops & getDecimalMixedLoops()
-    {
-        static constexpr DecimalMixedLoops loops
-        {
-            .with_overflow_check
-                = DecimalBinaryOperation<Op, ResultType, true>::template kernel<OpCase::Vector, is_decimal_a, is_decimal_b, A, B>,
-            .without_overflow_check
-                = DecimalBinaryOperation<Op, ResultType, false>::template kernel<OpCase::Vector, is_decimal_a, is_decimal_b, A, B>,
-        };
-
-        return loops;
-    }
-
     template <class LeftDataType, class RightDataType, class ResultDataType>
     ColumnPtr executeNumericWithDecimal(
-        const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right, const NullMap * right_nullmap) const
+        const auto & left, const auto & right,
+        const ColumnConst * const col_left_const, const ColumnConst * const col_right_const,
+        const auto * const col_left, const auto * const col_right,
+        size_t col_left_size, const NullMap * right_nullmap) const
     {
         using T0 = typename LeftDataType::FieldType;
         using T1 = typename RightDataType::FieldType;
         using ResultType = typename ResultDataType::FieldType;
+
+        using NativeResultType = NativeType<ResultType>;
+        using OpImpl = DecimalBinaryOperation<Op, ResultType, false>;
+        using OpImplCheck = DecimalBinaryOperation<Op, ResultType, true>;
+
+        using ColVecResult = ColumnVectorOrDecimal<ResultType>;
+
+        static constexpr const bool left_is_decimal = is_decimal<T0>;
+        static constexpr const bool right_is_decimal = is_decimal<T1>;
+
+        typename ColVecResult::MutablePtr col_res = nullptr;
 
         const ResultDataType type = decimalResultType<is_multiply, is_division>(left, right);
 
@@ -2416,31 +2205,55 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
                     return type.scaleFactorFor(right, is_division);
         }();
 
-        /// Only a division scales its arguments differently depending on which of them are decimals,
-        /// and it does not check the conversion of a decimal divisor (see `DecimalBinaryOperation`).
-        static constexpr bool is_scaled_division = DecimalBinaryOperation<Op, ResultType>::is_scaled_division;
-        static constexpr bool left_is_decimal = is_scaled_division && is_decimal<T0>;
-        static constexpr bool right_is_decimal = is_scaled_division && is_decimal<T1>;
+        /// non-vector result
+        if (col_left_const && col_right_const)
+        {
+            const NativeResultType const_a = static_cast<NativeResultType>(
+                helperGetOrConvert<T0, ResultDataType>(col_left_const, left));
+            const NativeResultType const_b = static_cast<NativeResultType>(
+                helperGetOrConvert<T1, ResultDataType>(col_right_const, right));
 
-        /// The frequent pairs of different types: a `Decimal` of up to 128 bits (it is also the type of the result)
-        /// with a narrower `Decimal` or with an integer of up to 64 bits. See `DecimalMixedLoops`.
-        using NativeLeft = NativeType<T0>;
-        using NativeRight = NativeType<T1>;
-        using NativeResult = NativeType<ResultType>;
+            ResultType res = {};
+            if (!right_nullmap || !(*right_nullmap)[0])
+            {
+                res = helperInvokeEither<left_is_decimal, right_is_decimal, OpImpl, OpImplCheck, ResultType>(
+                     const_a, const_b, scale_a, scale_b);
+            }
 
-        static constexpr bool has_mixed_loops = sizeof(NativeResult) <= 16
-            && ((std::is_same_v<NativeLeft, NativeResult> && !std::is_same_v<NativeRight, NativeResult> && sizeof(NativeRight) <= 8)
-                || (std::is_same_v<NativeRight, NativeResult> && !std::is_same_v<NativeLeft, NativeResult> && sizeof(NativeLeft) <= 8));
+            return ResultDataType(type.getPrecision(), type.getScale())
+                .createColumnConst(col_left_const->size(), toField(res, type.getScale()));
+        }
 
-        const DecimalMixedLoops * mixed_loops = nullptr;
-        if constexpr (has_mixed_loops)
-            mixed_loops = &getDecimalMixedLoops<ResultType, left_is_decimal, right_is_decimal, NativeLeft, NativeRight>();
+        col_res = ColVecResult::create(0, type.getScale());
 
-        return executeDecimalKernels(
-            getDecimalKernels<ResultType, left_is_decimal, right_is_decimal>(), mixed_loops,
-            *arguments[0].column, TypeToTypeIndex<T0>, *arguments[1].column, TypeToTypeIndex<T1>,
-            type.getScale(), &scale_a.value, &scale_b.value,
-            check_decimal_overflow, /* check_right_vector = */ !right_is_decimal, right_nullmap);
+        auto & vec_res = col_res->getData();
+        vec_res.resize(col_left_size);
+
+        if (col_left && col_right)
+        {
+            helperInvokeEither<OpCase::Vector, left_is_decimal, right_is_decimal, OpImpl, OpImplCheck>(
+                col_left->getData(), col_right->getData(), vec_res, scale_a, scale_b, right_nullmap);
+        }
+        else if (col_left_const && col_right)
+        {
+            const NativeResultType const_a = static_cast<NativeResultType>(
+                helperGetOrConvert<T0, ResultDataType>(col_left_const, left));
+
+            helperInvokeEither<OpCase::LeftConstant, left_is_decimal, right_is_decimal, OpImpl, OpImplCheck>(
+                const_a, col_right->getData(), vec_res, scale_a, scale_b, right_nullmap);
+        }
+        else if (col_left && col_right_const)
+        {
+            const NativeResultType const_b = static_cast<NativeResultType>(
+                helperGetOrConvert<T1, ResultDataType>(col_right_const, right));
+
+            helperInvokeEither<OpCase::RightConstant, left_is_decimal, right_is_decimal, OpImpl, OpImplCheck>(
+                col_left->getData(), const_b, vec_res, scale_a, scale_b, right_nullmap);
+        }
+        else
+            return nullptr;
+
+        return col_res;
     }
 
 public:
@@ -2498,13 +2311,13 @@ public:
         }
     }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    size_t getNumberOfArguments() const override { return 2; }
 
-    [[nodiscard]] bool isNameInsensitive() const override { return true; }
+    bool isNameInsensitive() const override { return true; }
 
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override
+    bool useDefaultImplementationForNulls() const override
     {
         /// We shouldn't use default implementation for nulls for the case when operation is divide,
         /// intDiv or modulo and denominator is Nullable(Something), because it may cause division
@@ -2515,55 +2328,14 @@ public:
         return !division_by_nullable && !is_division_or_null;
     }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
-        /// Look through `LowCardinality` the same way `division_by_nullable` does in the resolver, so that
-        /// `canThrowIfKnown` (which relies on this method) agrees with the execution path.
         return ((IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::positive_modulo) && !arguments[1].is_const)
             || (IsOperation<Op>::div_floating
-                && (isDecimalOrNullableDecimal(recursiveRemoveLowCardinality(arguments[0].type))
-                    || isDecimalOrNullableDecimal(recursiveRemoveLowCardinality(arguments[1].type))));
+                && (isDecimalOrNullableDecimal(arguments[0].type) || isDecimalOrNullableDecimal(arguments[1].type)));
     }
 
-    /// Only the operations on native numbers that are known not to throw are described, everything else
-    /// (`Decimal` overflow, `Date` and `Interval` arithmetic, negative shifts, `intDiv` of floats, etc.) may throw.
-    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
-    {
-        return canThrowImpl(arguments, /* divisor_is_known_safe */ false);
-    }
-
-protected:
-    /// The value of a constant divisor is not used here, so `intDiv` and `modulo` are
-    /// described as not throwing only if the caller knows that the constant divisor is safe: it is not zero
-    /// and, for a signed dividend, it does not become negative after the cast to a signed type.
-    [[nodiscard]] bool canThrowImpl(const DataTypesWithConstInfo & arguments, bool divisor_is_known_safe) const
-    {
-        if (arguments.size() != 2 || isSuitableForShortCircuitArgumentsExecution(arguments))
-            return true;
-
-        const auto left = removeNullable(recursiveRemoveLowCardinality(arguments[0].type));
-        const auto right = removeNullable(recursiveRemoveLowCardinality(arguments[1].type));
-        if (!isNativeNumber(left) || !isNativeNumber(right))
-            return true;
-
-        constexpr std::string_view name_view = Name::name;
-        if constexpr (is_plus || is_minus || is_multiply || IsOperation<Op>::div_floating
-            || IsOperation<Op>::least || IsOperation<Op>::greatest
-            || name_view == "bitAnd" || name_view == "bitOr" || name_view == "bitXor")
-            return false;
-
-        /// The divisor is a constant here (see `isSuitableForShortCircuitArgumentsExecution`). Division by a zero
-        /// constant throws on every row, but it must not be moved ahead of a condition that skips all the rows,
-        /// so the divisor must be known to be non-zero. Division of the minimal signed number by minus one depends
-        /// on the rows, so the divisor must be unsigned, and must stay positive after the cast to a signed type.
-        if constexpr (IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::positive_modulo)
-            return !divisor_is_known_safe || !isNativeInteger(left) || !isNativeUInt(right);
-
-        return true;
-    }
-
-public:
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         /// Type resolution runs during analysis while the context is alive, but it is also re-invoked from
         /// IFunction::compile when a stored expression (e.g. a table's sorting key) is JIT-compiled at
@@ -2995,7 +2767,7 @@ public:
             arguments[0]->getName(), arguments[1]->getName(), String(name));
     }
 
-    [[nodiscard]] ColumnPtr executeFixedString(const ColumnsWithTypeAndName & arguments) const
+    ColumnPtr executeFixedString(const ColumnsWithTypeAndName & arguments) const
     {
         using OpImpl = FixedStringOperationImpl<Op<UInt8, UInt8>>;
         using OpReduceImpl = FixedStringReduceOperationImpl<Op<UInt8, UInt8>>;
@@ -3110,7 +2882,7 @@ public:
     }
 
     /// Only used for bitHammingDistance
-    [[nodiscard]] ColumnPtr executeString(const ColumnsWithTypeAndName & arguments) const
+    ColumnPtr executeString(const ColumnsWithTypeAndName & arguments) const
     {
         using OpImpl = StringReduceOperationImpl<Op<UInt8, UInt8>>;
 
@@ -3171,7 +2943,7 @@ public:
     }
 
 template <typename LeftColumnType, typename A, typename B>
-[[nodiscard]] ColumnPtr executeStringInteger(const ColumnsWithTypeAndName & arguments, const A & left, const B & right) const
+ColumnPtr executeStringInteger(const ColumnsWithTypeAndName & arguments, const A & left, const B & right) const
     {
         using LeftDataType = std::decay_t<decltype(left)>;
         using RightDataType = std::decay_t<decltype(right)>;
@@ -3294,63 +3066,6 @@ template <typename LeftColumnType, typename A, typename B>
     }
 
     template <typename A, typename B>
-    static void divisionNullMapLoop(const void * a, size_t a_step, const void * b, size_t b_step, UInt8 * null_map, size_t size)
-    {
-        const A * a_data = static_cast<const A *>(a);
-        const B * b_data = static_cast<const B *>(b);
-        for (size_t i = 0; i < size; ++i)
-            null_map[i] = divisionOrNullLeadsToNull(a_data[i * a_step], b_data[i * b_step]);
-    }
-
-    template <typename A, typename B>
-    static constexpr NumericKernels::DivisionNullMapLoop getDivisionNullMapLoop()
-    {
-        if constexpr (is_division_or_null)
-            return divisionNullMapLoop<A, B>;
-        else
-            return nullptr;
-    }
-
-    template <typename T0, typename T1, typename ResultType>
-    static const NumericKernels & getNumericKernels()
-    {
-        using OpImpl = BinaryOperationImpl<T0, T1, Op<T0, T1>, ResultType, can_have_division_by_nullable>;
-
-        static constexpr NumericKernels kernels
-        {
-            .vector_vector = numericKernel<OpImpl, OpCase::Vector, T0, T1, ResultType>,
-            .constant_vector = numericKernel<OpImpl, OpCase::LeftConstant, T0, T1, ResultType>,
-            .vector_constant = numericKernel<OpImpl, OpCase::RightConstant, T0, T1, ResultType>,
-            .division_null_map = getDivisionNullMapLoop<T0, T1>(),
-            .left = TypeToTypeIndex<T0>,
-            .right = TypeToTypeIndex<T1>,
-            .result = TypeToTypeIndex<ResultType>,
-        };
-
-        return kernels;
-    }
-
-    template <typename CommonDataType, typename ResultDataType>
-    ColumnPtr executeNumericViaCommonType(const ColumnsWithTypeAndName & arguments, const NullMap * right_nullmap, NullMap * result_nullmap) const
-    {
-        using CommonType = typename CommonDataType::FieldType;
-
-        /// The result type of the same-type kernel can be wider than the declared result
-        /// type (e.g. `modulo(UInt256, UInt8)` is `UInt8` while `modulo(UInt256, UInt256)`
-        /// is `UInt256`). Narrowing is exact: the fused kernel casts its result to the
-        /// declared type in the same way.
-        using CommonResultDataType = typename BinaryOperationTraits<Op, CommonDataType, CommonDataType>::ResultDataType;
-
-        if constexpr (std::is_same_v<CommonResultDataType, InvalidType>)
-            return nullptr;
-        else
-            return executeNumericKernelsViaCommonType(
-                getNumericKernels<CommonType, CommonType, typename CommonResultDataType::FieldType>(),
-                TypeToTypeIndex<typename ResultDataType::FieldType>,
-                arguments, right_nullmap, result_nullmap);
-    }
-
-    template <typename A, typename B>
     ColumnPtr executeNumeric(const ColumnsWithTypeAndName & arguments, const A & left, const B & right, const NullMap * right_nullmap, NullMap * result_nullmap = nullptr) const
     {
         using LeftDataType = std::decay_t<decltype(left)>;
@@ -3377,6 +3092,9 @@ template <typename LeftColumnType, typename A, typename B>
             using T0 = std::conditional_t<decimal_with_float, Float64, typename LeftDataType::FieldType>;
             using T1 = std::conditional_t<decimal_with_float, Float64, typename RightDataType::FieldType>;
             using ResultType = typename ResultDataType::FieldType;
+            using ColVecT0 = ColumnVectorOrDecimal<T0>;
+            using ColVecT1 = ColumnVectorOrDecimal<T1>;
+            using ColVecResult = ColumnVectorOrDecimal<ResultType>;
 
             /// Whether to avoid instantiating a dedicated kernel for this pair of types and execute
             /// the operation via a conversion to a common type instead (to reduce the code size).
@@ -3417,10 +3135,9 @@ template <typename LeftColumnType, typename A, typename B>
             /// keys, so it is pruned via the plain wider-of-the-two-original-types rule below,
             /// unconditionally on width.
             /// A `UInt256` operand cannot be widened to a signed type that holds its full range (no
-            /// 512-bit integer type exists), so a mixed-sign `modulo`/`moduloOrNull` pair with it is not
-            /// pruned: the direct kernel needs no such cast and stays exact for every width.
+            /// 512-bit integer type exists), so `modulo`/`moduloOrNull` are not pruned for it: the
+            /// direct kernel needs no such cast and stays exact for every width.
             constexpr bool modulo_unsigned_operand_too_wide_to_prune = (is_modulo || IsOperation<Op>::modulo_or_null)
-                && (is_signed_v<T0> || is_signed_v<T1>)
                 && ((is_unsigned_v<T0> && sizeof(T0) == 32) || (is_unsigned_v<T1> && sizeof(T1) == 32));
             constexpr bool op_is_prunable_modulo = (is_modulo || IsOperation<Op>::modulo_or_null || IsOperation<Op>::modulo_legacy)
                 && is_integer<T0> && is_integer<T1>
@@ -3435,9 +3152,40 @@ template <typename LeftColumnType, typename A, typename B>
             constexpr bool op_is_prunable_positive_modulo = (IsOperation<Op>::positive_modulo || IsOperation<Op>::positive_modulo_or_null)
                 && is_integer<T0> && is_integer<T1> && sizeof(T0) > sizeof(T1) && is_unsigned_v<T1>;
 
+            ColumnPtr left_col = nullptr;
+            ColumnPtr right_col = nullptr;
+
+            /// When Decimal op Float32/64/16, convert both of them into Float64
+            if constexpr (decimal_with_float)
+            {
+                const auto converted_type = std::make_shared<DataTypeFloat64>();
+                left_col = castColumn(arguments[0], converted_type);
+                right_col = castColumn(arguments[1], converted_type);
+            }
+            else
+            {
+                left_col = arguments[0].column;
+                right_col = arguments[1].column;
+            }
+            const auto * const col_left_raw = left_col.get();
+            const auto * const col_right_raw = right_col.get();
+
+            const size_t col_left_size = col_left_raw->size();
+
+            const ColumnConst * const col_left_const = checkAndGetColumnConst<ColVecT0>(col_left_raw);
+            const ColumnConst * const col_right_const = checkAndGetColumnConst<ColVecT1>(col_right_raw);
+
+            const ColVecT0 * const col_left = checkAndGetColumn<ColVecT0>(col_left_raw);
+            const ColVecT1 * const col_right = checkAndGetColumn<ColVecT1>(col_right_raw);
+
             if constexpr (IsDataTypeDecimal<ResultDataType>)
             {
-                return executeNumericWithDecimal<LeftDataType, RightDataType, ResultDataType>(arguments, left, right, right_nullmap);
+                return executeNumericWithDecimal<LeftDataType, RightDataType, ResultDataType>(
+                    left, right,
+                    col_left_const, col_right_const,
+                    col_left, col_right,
+                    col_left_size,
+                    right_nullmap);
             }
             /// Here we check if we have `intDiv` or `intDivOrZero` and at least one of the arguments is decimal, because in this case originally we had result as decimal, so we need to convert result into integer after calculations
             else if constexpr (!decimal_with_float && (is_int_div || is_int_div_or_zero) && (IsDataTypeDecimal<LeftDataType> || IsDataTypeDecimal<RightDataType>))
@@ -3455,7 +3203,12 @@ template <typename LeftColumnType, typename A, typename B>
                     else
                         type_res = std::make_shared<RightDataType>(right.getPrecision(), right.getScale());
 
-                    auto res = executeNumericWithDecimal<LeftDataType, RightDataType, DecimalResultType>(arguments, left, right, right_nullmap);
+                    auto res = executeNumericWithDecimal<LeftDataType, RightDataType, DecimalResultType>(
+                            left, right,
+                            col_left_const, col_right_const,
+                            col_left, col_right,
+                            col_left_size,
+                            right_nullmap);
 
                     auto col = ColumnWithTypeAndName(res, type_res, name);
                     return castColumn(col, std::make_shared<ResultDataType>());
@@ -3472,9 +3225,33 @@ template <typename LeftColumnType, typename A, typename B>
                 /// arguments to a common type chosen so that the same-type kernel performs exactly
                 /// the same arithmetic as the fused kernel for the original pair would, and execute
                 /// the same-type kernel.
+                auto execute_via_common_type = [&]<typename CommonDataType>() -> ColumnPtr
+                {
+                    const auto common_type = std::make_shared<CommonDataType>();
+                    ColumnsWithTypeAndName converted_arguments
+                    {
+                        {castColumn(arguments[0], common_type), common_type, arguments[0].name},
+                        {castColumn(arguments[1], common_type), common_type, arguments[1].name},
+                    };
+
+                    ColumnPtr res = executeNumeric(converted_arguments, *common_type, *common_type, right_nullmap, result_nullmap);
+                    if (!res)
+                        return nullptr;
+
+                    /// The result type of the same-type kernel can be wider than the declared result
+                    /// type (e.g. `modulo(UInt256, UInt8)` is `UInt8` while `modulo(UInt256, UInt256)`
+                    /// is `UInt256`). Narrowing is exact: the fused kernel casts its result to the
+                    /// declared type in the same way.
+                    using CommonResultDataType = typename BinaryOperationTraits<Op, CommonDataType, CommonDataType>::ResultDataType;
+                    if constexpr (!std::is_same_v<CommonResultDataType, ResultDataType>)
+                        res = castColumn({res, std::make_shared<CommonResultDataType>(), ""}, std::make_shared<ResultDataType>());
+
+                    return res;
+                };
+
                 if constexpr (op_computes_in_result_type)
                 {
-                    return executeNumericViaCommonType<ResultDataType, ResultDataType>(arguments, right_nullmap, result_nullmap);
+                    return execute_via_common_type.template operator()<ResultDataType>();
                 }
                 else if constexpr (op_is_prunable_int_div)
                 {
@@ -3483,12 +3260,12 @@ template <typename LeftColumnType, typename A, typename B>
                     /// type otherwise.
                     using WiderType = std::conditional_t<(sizeof(T0) >= sizeof(T1)), T0, T1>;
                     using CommonType = std::conditional_t<is_signed_v<T0> || is_signed_v<T1>, make_signed_t<WiderType>, WiderType>;
-                    return executeNumericViaCommonType<DataTypeNumber<CommonType>, ResultDataType>(arguments, right_nullmap, result_nullmap);
+                    return execute_via_common_type.template operator()<DataTypeNumber<CommonType>>();
                 }
                 else if constexpr (op_is_prunable_positive_modulo)
                 {
                     /// See `op_is_prunable_positive_modulo`: the divisor is strictly narrower.
-                    return executeNumericViaCommonType<DataTypeNumber<T0>, ResultDataType>(arguments, right_nullmap, result_nullmap);
+                    return execute_via_common_type.template operator()<DataTypeNumber<T0>>();
                 }
                 else if constexpr (IsOperation<Op>::modulo_legacy)
                 {
@@ -3500,13 +3277,7 @@ template <typename LeftColumnType, typename A, typename B>
                     /// (non-legacy) rule below: legacy must keep the historical, sometimes
                     /// unsigned-computed behaviour byte for byte.
                     using CommonType = std::conditional_t<(sizeof(T0) > sizeof(T1)), T0, T1>;
-                    return executeNumericViaCommonType<DataTypeNumber<CommonType>, ResultDataType>(arguments, right_nullmap, result_nullmap);
-                }
-                else if constexpr (is_unsigned_v<T0> && is_unsigned_v<T1>)
-                {
-                    /// For two unsigned operands `ModuloImpl` takes the plain remainder in the wider type.
-                    using CommonType = std::conditional_t<(sizeof(T0) > sizeof(T1)), T0, T1>;
-                    return executeNumericViaCommonType<DataTypeNumber<CommonType>, ResultDataType>(arguments, right_nullmap, result_nullmap);
+                    return execute_via_common_type.template operator()<DataTypeNumber<CommonType>>();
                 }
                 else
                 {
@@ -3526,141 +3297,86 @@ template <typename LeftColumnType, typename A, typename B>
                     using SafeSignedT1 = typename NumberTraits::Construct<true, false,
                         is_signed_v<T1> ? sizeof(T1) : next_integer_size(sizeof(T1))>::Type;
                     using CommonType = std::conditional_t<(sizeof(SafeSignedT0) >= sizeof(SafeSignedT1)), SafeSignedT0, SafeSignedT1>;
-                    return executeNumericViaCommonType<DataTypeNumber<CommonType>, ResultDataType>(arguments, right_nullmap, result_nullmap);
+                    return execute_via_common_type.template operator()<DataTypeNumber<CommonType>>();
                 }
             }
-            else
+            else // can't avoid else and another indentation level, otherwise the compiler would try to instantiate
+                 // ColVecResult for Decimals which would lead to a compile error.
             {
-                /// Only the loops are specific to the pair of types: the rest is done in `executeNumericKernels`.
-                const NumericKernels & kernels = getNumericKernels<T0, T1, ResultType>();
+                using OpImpl = BinaryOperationImpl<T0, T1, Op<T0, T1>, ResultType>;
 
-                /// When Decimal op Float32/64/16, convert both of them into Float64
-                if constexpr (decimal_with_float)
+                /// non-vector result
+                if (col_left_const && col_right_const)
                 {
-                    const auto converted_type = std::make_shared<DataTypeFloat64>();
-                    return executeNumericKernels(
-                        kernels, *castColumn(arguments[0], converted_type), *castColumn(arguments[1], converted_type), right_nullmap, result_nullmap);
+                    const auto res = right_nullmap && (*right_nullmap)[0] ? ResultType() : OpImpl::process(
+                        col_left_const->template getValue<T0>(),
+                        col_right_const->template getValue<T1>());
+
+                    if constexpr (is_division_or_null)
+                    {
+                        if (result_nullmap)
+                            result_nullmap->resize_fill(col_left_const->size(),
+                                divisionOrNullLeadsToNull(col_left_const->template getValue<T0>(), col_right_const->template getValue<T1>()));
+                    }
+
+                    return ResultDataType().createColumnConst(col_left_const->size(), toField(res));
+                }
+
+                typename ColVecResult::MutablePtr col_res = ColVecResult::create();
+
+                auto & vec_res = col_res->getData();
+                vec_res.resize(col_left_size);
+
+                if (col_left && col_right)
+                {
+                    OpImpl::template process<OpCase::Vector>(
+                        col_left->getData().data(),
+                        col_right->getData().data(),
+                        vec_res.data(),
+                        vec_res.size(),
+                        right_nullmap);
+                }
+                else if (col_left_const && col_right)
+                {
+                    const T0 value = col_left_const->template getValue<T0>();
+
+                    OpImpl::template process<OpCase::LeftConstant>(
+                        &value,
+                        col_right->getData().data(),
+                        vec_res.data(),
+                        vec_res.size(),
+                        right_nullmap);
+                }
+                else if (col_left && col_right_const)
+                {
+                    const T1 value = col_right_const->template getValue<T1>();
+
+                    OpImpl::template process<OpCase::RightConstant>(
+                        col_left->getData().data(), &value, vec_res.data(), vec_res.size(), right_nullmap);
                 }
                 else
-                    return executeNumericKernels(kernels, *arguments[0].column, *arguments[1].column, right_nullmap, result_nullmap);
+                    return nullptr;
+
+                if constexpr (is_division_or_null)
+                {
+                    if (result_nullmap)
+                    {
+                        result_nullmap->resize_fill(col_left_size, false);
+                        for (size_t i = 0; i < col_left_size; ++i)
+                        {
+                            auto a = col_left ? col_left->getData()[i] : col_left_const->template getValue<T0>();
+                            auto b = col_right ? col_right->getData()[i] : col_right_const->template getValue<T1>();
+                            (*result_nullmap)[i] = divisionOrNullLeadsToNull(a, b);
+                        }
+                    }
+                }
+
+                return col_res;
             }
         }
     }
 
-    /** The operation on a pair of numeric argument types is found in a table instead of trying every pair of
-      * types one after another: the chain of the checks, repeated for every type of the left argument,
-      * was larger than all the loops of the operations together.
-      */
-    using PairExecutor = ColumnPtr (*)(
-        const FunctionBinaryArithmetic & function, const ColumnsWithTypeAndName & arguments,
-        const IDataType & left, const IDataType & right, const NullMap * right_nullmap, NullMap * result_nullmap);
-
-    template <typename LeftDataType, typename RightDataType>
-    static ColumnPtr executePair(
-        const FunctionBinaryArithmetic & function, const ColumnsWithTypeAndName & arguments,
-        const IDataType & left, const IDataType & right, const NullMap * right_nullmap, NullMap * result_nullmap)
-    {
-        return function.executeNumeric(
-            arguments, assert_cast<const LeftDataType &>(left), assert_cast<const RightDataType &>(right), right_nullmap, result_nullmap);
-    }
-
-    /// Whether the operation is dispatched on the data type (see `castType`).
-    template <typename DataType>
-    static constexpr bool is_dispatched_data_type
-        = IsIntegralOrExtended<DataType>
-        || (needs_decimal && IsDataTypeDecimal<DataType>)
-        || (needs_date_time && IsDateOrTimeOrDateTime<DataType>)
-        || (needs_interval && std::is_same_v<DataType, DataTypeInterval>)
-        || (valid_on_float_arguments && IsFloatingPoint<DataType>);
-
-    template <typename LeftDataType, typename RightDataType>
-    static constexpr PairExecutor makePairExecutor()
-    {
-        if constexpr (!is_dispatched_data_type<LeftDataType> || !is_dispatched_data_type<RightDataType>)
-        {
-            return nullptr;
-        }
-        else if constexpr (
-            IsOperation<Op>::allow_decimal && valid_on_float_arguments
-            && !IsOperation<Op>::int_div && !IsOperation<Op>::int_div_or_zero && !IsOperation<Op>::int_div_or_null
-            && ((IsDataTypeDecimal<LeftDataType> && IsFloatingPoint<RightDataType>)
-                || (IsFloatingPoint<LeftDataType> && IsDataTypeDecimal<RightDataType>)))
-        {
-            /// Decimal × Float pairs are handled at runtime in `executeImpl2` (converted to Float64 × Float64).
-            return nullptr;
-        }
-        else if constexpr (std::is_same_v<typename BinaryOperationTraits<Op, LeftDataType, RightDataType>::ResultDataType, InvalidType>)
-        {
-            return nullptr;
-        }
-        else
-        {
-            return executePair<LeftDataType, RightDataType>;
-        }
-    }
-
-    template <typename LeftDataType, typename... RightDataTypes>
-    static constexpr auto makePairExecutorsRow(TypeList<RightDataTypes...>)
-    {
-        return std::array<PairExecutor, sizeof...(RightDataTypes)>{makePairExecutor<LeftDataType, RightDataTypes>()...};
-    }
-
-    template <typename... LeftDataTypes>
-    static constexpr auto makePairExecutors(TypeList<LeftDataTypes...> types)
-    {
-        return std::array{makePairExecutorsRow<LeftDataTypes>(types)...};
-    }
-
-    static PairExecutor getPairExecutor(size_t left_index, size_t right_index)
-    {
-        static constexpr auto executors = makePairExecutors(ArithmeticDataTypes{});
-        return executors[left_index][right_index];
-    }
-
-    /// The operations with strings: only a few operations support them, with a few types of the other argument.
-    bool executeWithStrings(const ColumnsWithTypeAndName & arguments, const IDataType * left_generic, const IDataType * right_generic, ColumnPtr & res) const
-    {
-        using LeftTypes = TypeList<DataTypeFixedString, DataTypeString>;
-        using RightTypes = TypeList<
-            DataTypeFixedString, DataTypeString,
-            DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64,
-            DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64>;
-
-        return castTypeToEither(LeftTypes{}, left_generic, [&](const auto & left)
-        {
-            return castTypeToEither(RightTypes{}, right_generic, [&](const auto & right)
-            {
-                using LeftDataType = std::decay_t<decltype(left)>;
-                using RightDataType = std::decay_t<decltype(right)>;
-
-                if constexpr (std::is_same_v<DataTypeFixedString, LeftDataType> &&
-                              std::is_same_v<DataTypeFixedString, RightDataType>)
-                {
-                    if constexpr (!Op<DataTypeFixedString, DataTypeFixedString>::allow_fixed_string)
-                        return false;
-                    else
-                        return (res = executeFixedString(arguments)) != nullptr;
-                }
-
-                if constexpr (
-                    is_bit_hamming_distance
-                    && std::is_same_v<DataTypeString, LeftDataType> && std::is_same_v<DataTypeString, RightDataType>)
-                    return (res = executeString(arguments)) != nullptr;
-                else if constexpr (!Op<LeftDataType, RightDataType>::allow_string_integer)
-                    return false;
-                else if constexpr (!IsIntegral<RightDataType>)
-                    return false;
-                else if constexpr (std::is_same_v<DataTypeFixedString, LeftDataType>)
-                {
-                    return (res = executeStringInteger<ColumnFixedString>(arguments, left, right)) != nullptr;
-                }
-                else if constexpr (std::is_same_v<DataTypeString, LeftDataType>)
-                    return (res = executeStringInteger<ColumnString>(arguments, left, right)) != nullptr;
-            });
-        });
-    }
-
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         /// Special case when multiply aggregate function state
         if (isAggregateMultiply(arguments[0].type, arguments[1].type))
@@ -3868,24 +3584,51 @@ template <typename LeftColumnType, typename A, typename B>
         const auto * const right_generic = right_argument.type.get();
         ColumnPtr res;
 
-        bool valid = false;
-
-        const ssize_t left_index = getArithmeticDataTypeIndex(*left_generic);
-        const ssize_t right_index = getArithmeticDataTypeIndex(*right_generic);
-
-        if (left_index >= 0 && right_index >= 0)
+        const bool valid = castBothTypes(left_generic, right_generic, [&](const auto & left, const auto & right)
         {
-            if (const PairExecutor executor = getPairExecutor(left_index, right_index))
+            using LeftDataType = std::decay_t<decltype(left)>;
+            using RightDataType = std::decay_t<decltype(right)>;
+
+            if constexpr ((std::is_same_v<DataTypeFixedString, LeftDataType> || std::is_same_v<DataTypeString, LeftDataType>) ||
+                          (std::is_same_v<DataTypeFixedString, RightDataType> || std::is_same_v<DataTypeString, RightDataType>))
             {
-                res = executor(*this, arguments, *left_generic, *right_generic, right_nullmap, result_nullmap);
-                valid = res != nullptr;
+                if constexpr (std::is_same_v<DataTypeFixedString, LeftDataType> &&
+                              std::is_same_v<DataTypeFixedString, RightDataType>)
+                {
+                    if constexpr (!Op<DataTypeFixedString, DataTypeFixedString>::allow_fixed_string)
+                        return false;
+                    else
+                        return (res = executeFixedString(arguments)) != nullptr;
+                }
+
+                if constexpr (
+                    is_bit_hamming_distance
+                    && std::is_same_v<DataTypeString, LeftDataType> && std::is_same_v<DataTypeString, RightDataType>)
+                    return (res = executeString(arguments)) != nullptr;
+                else if constexpr (!Op<LeftDataType, RightDataType>::allow_string_integer)
+                    return false;
+                else if constexpr (!IsIntegral<RightDataType>)
+                    return false;
+                else if constexpr (std::is_same_v<DataTypeFixedString, LeftDataType>)
+                {
+                    return (res = executeStringInteger<ColumnFixedString>(arguments, left, right)) != nullptr;
+                }
+                else if constexpr (std::is_same_v<DataTypeString, LeftDataType>)
+                    return (res = executeStringInteger<ColumnString>(arguments, left, right)) != nullptr;
             }
-        }
-        else
-        {
-            if constexpr (needs_string_types)
-                valid = executeWithStrings(arguments, left_generic, right_generic, res);
-        }
+            else if constexpr (
+                IsOperation<Op>::allow_decimal && valid_on_float_arguments
+                && !IsOperation<Op>::int_div && !IsOperation<Op>::int_div_or_zero && !IsOperation<Op>::int_div_or_null
+                && ((IsDataTypeDecimal<LeftDataType> && IsFloatingPoint<RightDataType>)
+                    || (IsFloatingPoint<LeftDataType> && IsDataTypeDecimal<RightDataType>)))
+            {
+                /// Decimal × Float pairs are handled at runtime above (converted to Float64 × Float64).
+                /// Skip them here to avoid redundant template instantiations.
+                return false;
+            }
+            else
+                return (res = executeNumeric(arguments, left, right, right_nullmap, result_nullmap)) != nullptr;
+        });
 
         if (isArray(result_type))
         {
@@ -3909,7 +3652,7 @@ template <typename LeftColumnType, typename A, typename B>
     }
 
 #if USE_EMBEDDED_COMPILER
-    [[nodiscard]] bool isCompilableImpl(const DataTypes & arguments, const DataTypePtr & result_type) const override
+    bool isCompilableImpl(const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
         if (2 != arguments.size())
             return false;
@@ -3989,16 +3732,7 @@ template <typename LeftColumnType, typename A, typename B>
     }
 #endif
 
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return valid_on_default_arguments; }
-
-    /// The String operand of a date and interval operation is parsed for every row, and its default value is not a valid date.
-    /// Neither can a tuple operation be executed on default arguments, it is delegated to an `ITupleFunction`.
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
-    {
-        return canBeExecutedOnDefaultArguments() && !prepared_tuple_function && !prepared_tuple_and_number_function
-            && !(prepared_interval_function
-                 && std::ranges::any_of(arguments, [](const auto & argument) { return isString(removeLowCardinalityAndNullable(argument.type)); }));
-    }
+    bool canBeExecutedOnDefaultArguments() const override { return valid_on_default_arguments; }
 };
 
 
@@ -4029,32 +3763,7 @@ public:
     {
     }
 
-    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
-    {
-        bool divisor_is_known_safe = false;
-        if (arguments.size() == 2 && right.column && isColumnConst(*right.column))
-        {
-            const Field divisor = (*right.column)[0];
-            if (divisor.getType() == Field::Types::UInt64 && divisor.safeGet<UInt64>() != 0)
-            {
-                /// For a signed dividend, the unsigned divisor is cast to the signed type of the same size
-                /// (see `DivideIntegralImpl::apply`), so it must stay positive after this cast,
-                /// otherwise e.g. `intDiv(toInt8(-128), toUInt8(255))` divides by minus one.
-                const auto left_type = removeNullable(recursiveRemoveLowCardinality(arguments[0].type));
-                const auto right_type = removeNullable(recursiveRemoveLowCardinality(arguments[1].type));
-                if (isNativeUInt(left_type))
-                    divisor_is_known_safe = true;
-                else if (isNativeUInt(right_type) && right_type->getSizeOfValueInMemory() <= sizeof(UInt64))
-                {
-                    const UInt64 max_signed = (UInt64(1) << (right_type->getSizeOfValueInMemory() * 8 - 1)) - 1;
-                    divisor_is_known_safe = divisor.safeGet<UInt64>() <= max_signed;
-                }
-            }
-        }
-        return Base::canThrowImpl(arguments, divisor_is_known_safe);
-    }
-
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         if (left.column && isColumnConst(*left.column) && arguments.size() == 1)
         {
@@ -4074,13 +3783,13 @@ public:
         return Base::executeImpl(arguments, result_type, input_rows_count);
     }
 
-    [[nodiscard]] bool hasInformationAboutMonotonicity() const override
+    bool hasInformationAboutMonotonicity() const override
     {
         const std::string_view name_view = Name::name;
         return (name_view == "minus" || name_view == "plus" || name_view == "multiply" || name_view == "divide" || name_view == "intDiv");
     }
 
-    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left_point, const Field & right_point) const override
+    Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left_point, const Field & right_point) const override
     {
         const std::string_view name_view = Name::name;
 
@@ -4094,64 +3803,6 @@ public:
         // varying argument's type; the result may be compound even when that argument is not.
         if (isCompoundForMonotonicity(type) || (return_type && isCompoundForMonotonicity(*return_type)))
             return {false, true, false, false};
-
-        /** A `divide` or `multiply` by a constant that can turn a legal input into `NaN` is not monotonic
-          * even when the endpoints of the range are unknown - which is how the read-in-order match asks,
-          * with Null points. `ORDER BY x / inf` over a key holding `-inf` returned that `NaN` row first,
-          * because the forward read of the key was kept while the transformed value sorts last, and under
-          * `LIMIT` the `NaN` row displaced a correct one.
-          *
-          * The constants that can do it are exactly `0` and `±inf`, plus a `NaN` constant, which maps
-          * every input to `NaN`. Which inputs reach the `NaN` depends on the operation: `0 / 0` and
-          * `±inf * 0` happen at a zero input, which any numeric domain contains; `±inf / ±inf`,
-          * `±inf * 0` with the constant `0`, and `c / ±inf` need an infinite input, which only a `Float`
-          * domain contains. So `UInt64 / inf` and `UInt64 * 0.` keep their (constant) monotonicity, and
-          * the key stays readable in order.
-          *
-          * With concrete endpoints (`KeyCondition` passes the bounds of a range of marks), the range itself
-          * tells whether it reaches those inputs: a closed range with finite endpoints holds no `±inf`, and
-          * one on either side of zero holds no zero. Such a range keeps its monotonicity, so `x / inf` over
-          * the `Float64` range `[1, 10]` still prunes.
-          */
-        if ((name_view == "divide" || name_view == "multiply") && return_type
-            && isFloat(*removeNullable(recursiveRemoveLowCardinality(return_type))))
-        {
-            const bool left_is_const = left.column && isColumnConst(*left.column);
-            const bool right_is_const = right.column && isColumnConst(*right.column);
-
-            if (left_is_const || right_is_const)
-            {
-                const Field constant = left_is_const ? (*left.column)[0] : (*right.column)[0];
-                const bool constant_is_number = isNumber(removeNullable(recursiveRemoveLowCardinality(left_is_const ? left.type : right.type)));
-                const auto varying_type = removeNullable(recursiveRemoveLowCardinality(left_is_const ? right.type : left.type));
-                bool varying_can_be_inf = isFloat(varying_type);
-                bool varying_can_be_zero = true;
-
-                /// The endpoints are compared with a numeric `0` only for a numeric domain: native numbers, `BFloat16`
-                /// (whose points are `Float64`) and `Decimal` (whose `DecimalField` points compare with an integer).
-                /// The points of an `IPv4` key do not compare with it, so such a range is assumed to hold zero.
-                if (!left_point.isNull() && !right_point.isNull() && isNumber(varying_type))
-                {
-                    const bool ordered = accurateLessOrEqual(left_point, right_point);
-                    const Field & range_min = ordered ? left_point : right_point;
-                    const Field & range_max = ordered ? right_point : left_point;
-
-                    varying_can_be_inf = varying_can_be_inf && (range_min.isInf() || range_max.isInf());
-                    varying_can_be_zero = accurateLessOrEqual(range_min, Field(0)) && accurateLessOrEqual(Field(0), range_max);
-                }
-
-                bool yields_nan = false;
-                if (constant.isNaN())
-                    yields_nan = true;
-                else if (constant.isInf())
-                    yields_nan = name_view == "multiply" ? varying_can_be_zero : varying_can_be_inf; /// `±inf * 0`, `±inf / ±inf`
-                else if (constant_is_number && accurateEquals(constant, Field(0)))
-                    yields_nan = name_view == "divide" ? varying_can_be_zero : varying_can_be_inf; /// `0 / 0`, `±inf * 0`
-
-                if (yields_nan)
-                    return {false, true, false, false};
-            }
-        }
 
         if ((name_view == "divide" || name_view == "intDiv") && left.column && isColumnConst(*left.column))
         {
@@ -4375,10 +4026,6 @@ public:
                     return {false, true, false, false};
                 }
 
-                /// `±inf / variable` is `±inf` for every finite nonzero `variable`: not strict.
-                if (constant.isInf())
-                    is_strict = false;
-
                 bool is_constant_positive = accurateLess(Field(0), constant);
                 if (name_view == "intDiv"
                     && intDivConstDividendReinterpretsNegative(const_type, arg_type, constant))
@@ -4399,12 +4046,6 @@ public:
                 if (accurateEquals(constant, Field(0)))
                     return {false, true, false, false}; // variable / 0 is undefined, let's treat it as non-monotonic
 
-                /// `variable / ±inf` is `0` for every finite `variable` (an infinite one is declined above),
-                /// so it is monotonic but collapses all values into one: not strict, otherwise the
-                /// read-in-order match would keep taking the next `ORDER BY` terms from the key.
-                if (constant.isInf())
-                    is_strict = false;
-
                 bool is_constant_positive = accurateLess(Field(0), constant);
 
                 auto arg_type = removeNullable(recursiveRemoveLowCardinality(left.type));
@@ -4414,10 +4055,6 @@ public:
                 // `intDiv`/`divide` computes in a Decimal operand's own native signed width: a Decimal
                 // divisor wraps the dividend at a boundary set by its width and scale, a Decimal dividend
                 // truncates the divisor into that width, and a Float operand stays in floating point.
-                if (isDecimal(arg_type) && isDecimal(divisor_type)
-                    && decimalDivisionRescaleFits(left_point, right_point, *arg_type, *divisor_type, return_type))
-                    return {true, is_constant_positive, false, false};
-
                 if ((name_view == "intDiv" || name_view == "divide")
                     && (isDecimal(divisor_type) || decimalDivConstDivisorTruncates(arg_type, divisor_type, constant)))
                     return {false, true, false, false};
@@ -4671,45 +4308,6 @@ public:
         }
     }
 
-    /// `Decimal` division rescales the dividend by the divisor scale in the native type of the wider operand. It throws
-    /// (or wraps with `decimal_check_overflow = 0`) outside a finite range, but is monotonic within a range whose ends
-    /// rescale without overflow. `intDiv` then casts the quotient to an integer result, which must be as wide.
-    static bool decimalDivisionRescaleFits(
-        const Field & left_point, const Field & right_point, const IDataType & arg_type, const IDataType & divisor_type,
-        const DataTypePtr & result_type)
-    {
-        auto result = removeNullable(recursiveRemoveLowCardinality(result_type));
-        const size_t width = std::max(arg_type.getSizeOfValueInMemory(), divisor_type.getSizeOfValueInMemory());
-        if (!(isDecimal(result) || isInteger(result)) || result->getSizeOfValueInMemory() < width)
-            return false;
-
-        Int256 limit;
-        switch (width)
-        {
-            case sizeof(Int32): limit = std::numeric_limits<Int32>::max(); break;
-            case sizeof(Int64): limit = std::numeric_limits<Int64>::max(); break;
-            case sizeof(Int128): limit = std::numeric_limits<Int128>::max(); break;
-            case sizeof(Int256): limit = std::numeric_limits<Int256>::max(); break;
-            default: return false;
-        }
-        const Int256 bound = limit / DecimalUtils::scaleMultiplier<Int256>(getDecimalScale(divisor_type));
-
-        auto fits = [&](const Field & point)
-        {
-            Int256 value;
-            switch (point.getType())
-            {
-                case Field::Types::Decimal32: value = point.safeGet<DecimalField<Decimal32>>().getValue().value; break;
-                case Field::Types::Decimal64: value = point.safeGet<DecimalField<Decimal64>>().getValue().value; break;
-                case Field::Types::Decimal128: value = point.safeGet<DecimalField<Decimal128>>().getValue().value; break;
-                case Field::Types::Decimal256: value = point.safeGet<DecimalField<Decimal256>>().getValue().value; break;
-                default: return false;
-            }
-            return -bound <= value && value <= bound;
-        };
-        return fits(left_point) && fits(right_point);
-    }
-
 private:
     ColumnWithTypeAndName left;
     ColumnWithTypeAndName right;
@@ -4732,58 +4330,21 @@ public:
     size_t getNumberOfArguments() const override { return 2; }
     bool isVariadic() const override { return false; }
 
-    /// Per-Op opt-in to declarative signatures:
-    /// - `Op<UInt8, UInt8>::signature` (authoritative): the DSL is used for
-    ///   both argument validation and result-type resolution; the long-form
-    ///   `getReturnTypeImpl` below is skipped.
-    /// - `Op<UInt8, UInt8>::signature_documentation` (docs-only): surfaced via
-    ///   `system.functions` but the long-form `getReturnTypeImpl` stays
-    ///   authoritative — used when the promotion rule isn't expressible in
-    ///   the current DSL (e.g. `plus`, `minus`, `multiply`, `divide`).
-    String getSignatureString() const override
-    {
-        if constexpr (requires { Op<UInt8, UInt8>::signature; })
-            return Op<UInt8, UInt8>::signature;
-        else if constexpr (requires { Op<UInt8, UInt8>::signature_documentation; })
-            return Op<UInt8, UInt8>::signature_documentation;
-        else
-            return {};
-    }
-
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        /// When `Op::signature` (authoritative) is defined, let the base path
-        /// run `applyFunctionSignature`. Otherwise fall through to the
-        /// long-form `getReturnTypeImpl(DataTypes)` so that
-        /// `signature_documentation` doesn't accidentally drive type checking.
-        if constexpr (requires { Op<UInt8, UInt8>::signature; })
-            return IFunctionOverloadResolver::getReturnTypeImpl(arguments);
-
-        DataTypes data_types(arguments.size());
-        for (size_t i = 0; i < arguments.size(); ++i)
-            data_types[i] = arguments[i].type;
-        return getReturnTypeImpl(data_types);
-    }
-
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
     {
+        /// Only division-like operations can have division_by_nullable=true.
+        static constexpr bool can_have_division_by_nullable =
+            IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::positive_modulo || IsOperation<Op>::div_floating;
+
         bool division_by_nullable = false;
-        if constexpr (IsOperation<Op>::can_have_division_by_nullable)
+        if constexpr (can_have_division_by_nullable)
         {
             /// Check the case when operation is divide, intDiv or modulo and denominator is Nullable(Something).
             /// For divide operation we should check only Nullable(Decimal), because only this case can throw division by zero error.
-            ///
-            /// A `LowCardinality` wrapper hides the nullability from `isNullable`, so strip it: with a
-            /// `LowCardinality(Nullable(...))` denominator the NULL-masking variant was not selected and
-            /// the NULL rows divided by the nested default `0`, throwing `Division by zero` on data
-            /// where the plain `Nullable(...)` denominator returns NULL.
-            const auto left_type = recursiveRemoveLowCardinality(arguments[0].type);
-            const auto right_type = recursiveRemoveLowCardinality(arguments[1].type);
-
-            division_by_nullable = !left_type->onlyNull() && !right_type->onlyNull() && right_type->isNullable()
+            division_by_nullable = !arguments[0].type->onlyNull() && !arguments[1].type->onlyNull() && arguments[1].type->isNullable()
                 && (IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::positive_modulo
                     || (IsOperation<Op>::div_floating
-                        && (isDecimalOrNullableDecimal(left_type) || isDecimalOrNullableDecimal(right_type))));
+                        && (isDecimalOrNullableDecimal(arguments[0].type) || isDecimalOrNullableDecimal(arguments[1].type))));
         }
 
         auto make_adaptor = [&](auto function)

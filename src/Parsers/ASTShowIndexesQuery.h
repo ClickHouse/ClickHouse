@@ -25,9 +25,6 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    /// `where_expression` is not in `children`, so it is checked here.
-    bool hasSecretParts() const override;
-
 protected:
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 

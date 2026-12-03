@@ -6,7 +6,6 @@
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <QueryPipeline/RemoteQueryExecutorReadContext.h>
 #include <QueryPipeline/StreamLocalLimits.h>
-#include <Common/AsyncTaskExecutor.h>
 #include <Common/Exception.h>
 #include <Common/Logger.h>
 
@@ -24,8 +23,8 @@ RemoteSource::RemoteSource(RemoteQueryExecutorPtr executor, bool add_aggregation
     : ISource(executor->getSharedHeader(), false)
     , add_aggregation_info(add_aggregation_info_)
     , query_executor(std::move(executor))
-    , async_read(async_read_ && can_resume_async_tasks_on_another_thread)
-    , async_query_sending(async_query_sending_ && can_resume_async_tasks_on_another_thread)
+    , async_read(async_read_)
+    , async_query_sending(async_query_sending_)
 {
     /// Add AggregatedChunkInfo if we expect DataTypeAggregateFunction as a result.
     const auto & sample = getPort().getHeader();
