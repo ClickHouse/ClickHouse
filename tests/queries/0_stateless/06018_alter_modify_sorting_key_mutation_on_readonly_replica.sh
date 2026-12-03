@@ -15,8 +15,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A full-definition ATTACH warns on stderr.
 CLIENT="$CLICKHOUSE_CLIENT --server_logs_file=/dev/null --allow_experimental_modify_sorting_key 1 --insert_keeper_fault_injection_probability 0"
 
-ZK_PATH="/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/t_modify_key_readonly"
-
 function wait_for()
 {
     for _ in {1..600}; do
@@ -28,14 +26,16 @@ function wait_for()
 
 $CLIENT -q "
     CREATE TABLE t_modify_key_readonly_r2 (a UInt64, b UInt64, v UInt64)
-    ENGINE = ReplicatedMergeTree('$ZK_PATH', 'r2') ORDER BY a SETTINGS merge_parts_with_previous_sorting_key = 0;
+    ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/t_modify_key_readonly', 'r2') ORDER BY a
+    SETTINGS merge_parts_with_previous_sorting_key = 0;
 
     INSERT INTO t_modify_key_readonly_r2 VALUES (1, 30, 0), (2, 20, 0), (3, 10, 0);
     ALTER TABLE t_modify_key_readonly_r2 MODIFY ORDER BY b;
 "
 
 $CLIENT -q "ATTACH TABLE t_modify_key_readonly_r1 UUID '$($CLIENT -q "SELECT generateUUIDv4()")' (a UInt64, b UInt64, v UInt64)
-            ENGINE = ReplicatedMergeTree('$ZK_PATH', 'r1') ORDER BY b PREVIOUS ORDER BY a SETTINGS merge_parts_with_previous_sorting_key = 0"
+            ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/t_modify_key_readonly', 'r1') ORDER BY b PREVIOUS ORDER BY a
+            SETTINGS merge_parts_with_previous_sorting_key = 0"
 
 $CLIENT -q "
     SELECT table, is_readonly FROM system.replicas WHERE database = currentDatabase() AND table LIKE 't\\_modify\\_key\\_readonly\\_r%' ORDER BY table;
