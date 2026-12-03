@@ -1,4 +1,4 @@
-<test>
+<test iceberg="0">
     <substitutions>
         <substitution>
             <name>i</name>
