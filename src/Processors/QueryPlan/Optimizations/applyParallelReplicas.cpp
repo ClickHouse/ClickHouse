@@ -258,7 +258,6 @@ static bool subtreeIsShippable(const QueryPlan::Node * node)
 /// too, so a subplan held by a step (`ReadFromMerge`) is not invisible.
 static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::function<bool(const ActionsDAG &)> & predicate);
 
-/// The `IN` subquery set held by a constant of type `Set`, or null.
 static const FutureSetFromSubquery * tryGetSubquerySet(const DataTypePtr & type, const IColumn & column)
 {
     if (!WhichDataType(type).isSet())
