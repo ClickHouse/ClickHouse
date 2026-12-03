@@ -81,5 +81,9 @@ Output: t.a
 Output: t
 2
 1
+a mutation applied on the fly
+0	0
+2	2
+1001	updated
 disabled
 Output: t

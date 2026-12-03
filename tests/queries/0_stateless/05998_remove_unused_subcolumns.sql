@@ -6,6 +6,7 @@ SET optimize_move_to_prewhere = 0, optimize_read_in_order = 0, query_plan_optimi
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_replacing;
 DROP TABLE IF EXISTS tab_summing;
+DROP TABLE IF EXISTS tab_mutated;
 DROP VIEW IF EXISTS v;
 
 CREATE TABLE tab (id UInt64, t Tuple(a UInt64, b String), data JSON, arr Array(UInt64)) ENGINE = MergeTree ORDER BY id;
@@ -76,6 +77,13 @@ SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FRO
 SELECT t.a FROM (SELECT * FROM tab_replacing FINAL);
 SELECT t.a FROM (SELECT * FROM tab_summing FINAL);
 
+SELECT 'a mutation applied on the fly';
+CREATE TABLE tab_mutated (id UInt64, t Tuple(a UInt64, b String)) ENGINE = MergeTree ORDER BY id;
+SYSTEM STOP MERGES tab_mutated;
+INSERT INTO tab_mutated SELECT number, (number, toString(number)) FROM numbers(3);
+ALTER TABLE tab_mutated UPDATE t = (id + 1000, 'updated') WHERE id = 1 SETTINGS mutations_sync = 0;
+SELECT t.a, t.b FROM (SELECT * FROM tab_mutated) ORDER BY ALL SETTINGS apply_mutations_on_fly = 1;
+
 SELECT 'disabled';
 SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab)) WHERE explain LIKE '% Output: %' SETTINGS query_plan_remove_unused_subcolumns = 0;
 
@@ -83,3 +91,4 @@ DROP VIEW v;
 DROP TABLE tab;
 DROP TABLE tab_replacing;
 DROP TABLE tab_summing;
+DROP TABLE tab_mutated;
