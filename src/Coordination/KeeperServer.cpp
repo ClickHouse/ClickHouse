@@ -365,6 +365,19 @@ void KeeperServer::KeeperRaftServer::forceReconfigure(const nuraft::ptr<nuraft::
     reconfigure(new_config);
 }
 
+nuraft::ptr<nuraft::resp_msg> KeeperServer::KeeperRaftServer::appendEntriesLocally(
+    const std::vector<nuraft::ptr<nuraft::buffer>> & entries, const req_ext_params & params)
+{
+    nuraft::req_msg request(params.expected_term_, nuraft::msg_type::client_request, 0, 0, 0, 0, 0);
+    request.log_entries().reserve(entries.size());
+    for (const auto & entry : entries)
+    {
+        entry->pos(0);
+        request.log_entries().push_back(nuraft::cs_new<nuraft::log_entry>(0, entry, nuraft::log_val_type::app_log));
+    }
+    return process_req(request, params);
+}
+
 void KeeperServer::KeeperRaftServer::commit_in_bg()
 {
     DB::setThreadName(ThreadName::KEEPER_COMMIT);

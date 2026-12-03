@@ -98,8 +98,8 @@ public:
     /// Shutdown is split in two because responses are produced by nuraft's commit thread, which
     /// only `KeeperServer::shutdown` joins. Call order must be:
     ///   shutdownRequests() -> KeeperServer::shutdown() -> drainAndCheckQueues(...)
-    /// shutdownRequests must run first because it needs a live `raft_instance` to send the
-    /// session Close requests, and `KeeperServer::shutdown` destroys it.
+    /// `shutdownRequests` needs a live `raft_instance` to forward session `Close` requests
+    /// or, on the leader, wait for them to apply.
     void shutdownRequests();
 
     /// closed_all_connections is used just for an assert: if true, we expect that all
@@ -358,6 +358,8 @@ private:
     /// Returns the number of response bytes released, i.e. how much response_bytes_in_all_queues
     /// was decremented by.
     size_t drainQueues();
+
+    void closeSessionsOnShutdown();
 
     void recreateStreamWithBackoff();
     void dropInFlightRequests();
