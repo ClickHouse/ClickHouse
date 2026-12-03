@@ -2,15 +2,17 @@
 
 #include "config.h"
 
-#include <memory>
-#include <unordered_set>
-
 #if USE_AVRO
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
+
+namespace DB
+{
+struct Settings;
+}
 
 namespace DB::Iceberg
 {
@@ -23,45 +25,46 @@ DataFileEntryLineage getEntryLineageForRewrite(const ParsedManifestFileEntry & e
 
 bool manifestHasKeyMetadata(const AvroForIcebergDeserializer & deserializer);
 
-class MergeAppend
+IcebergPathFromMetadata getManifestListPath(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id);
+
+struct ManifestMergeSettings
+{
+    size_t min_count_to_merge = 0;
+    size_t target_size_bytes = 0;
+};
+
+std::optional<ManifestMergeSettings> getManifestMergeSettings(const Poco::JSON::Object::Ptr & metadata, const Settings & settings);
+
+class ManifestCompactionSearcher
 {
 public:
-    static std::unique_ptr<MergeAppend> create(
-        const Poco::JSON::Object::Ptr & metadata,
-        Int64 parent_snapshot_id,
-        Int32 partition_spec_id,
-        const DataTypes & partition_types,
-        Int32 schema_id,
-        const String & write_format,
-        const PersistentTableComponents & persistent_table_components,
-        ObjectStoragePtr object_storage,
-        ContextPtr context);
+    ManifestCompactionSearcher(ManifestMergeSettings settings_, Int32 partition_spec_id_, DataTypes partition_types_);
 
-    std::vector<ManifestEntry> takeEntries(const Row & partition);
+    void addManifest(const ManifestFileCacheKey & manifest);
 
-    std::unordered_set<String> getCarriedOverManifests() const;
+    ManifestFileCacheKeys getManifestsForMerge(const Row & partition) const;
 
 private:
-    struct Candidate
+    struct SinglePartitionManifest
     {
         ManifestFileCacheKey manifest;
         Row partition;
     };
 
-    MergeAppend() = default;
-
-    size_t min_count_to_merge = 0;
-    size_t target_size_bytes = 0;
-    Int32 schema_id = 0;
-    String write_format;
-    const PersistentTableComponents * persistent_table_components = nullptr;
-    ObjectStoragePtr object_storage;
-    ContextPtr context;
-
-    ManifestFileCacheKeys parent_manifests;
-    std::vector<Candidate> candidates;
-    std::unordered_set<String> replaced_manifests;
+    const ManifestMergeSettings settings;
+    const Int32 partition_spec_id;
+    const DataTypes partition_types;
+    std::vector<SinglePartitionManifest> manifests;
 };
+
+ManifestFileCacheKeys mergeManifests(
+    Manifest & target,
+    const ManifestFileCacheKeys & manifests,
+    const Row & partition,
+    Int32 schema_id,
+    const PersistentTableComponents & persistent_table_components,
+    ObjectStoragePtr object_storage,
+    ContextPtr context);
 
 }
 

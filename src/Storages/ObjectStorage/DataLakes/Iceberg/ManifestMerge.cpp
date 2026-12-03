@@ -133,6 +133,8 @@ std::optional<Row> getSinglePartition(const PartitionFieldSummaries & summaries,
     return partition;
 }
 
+}
+
 IcebergPathFromMetadata getManifestListPath(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
 {
     const auto snapshots = metadata->getArray(f_snapshots);
@@ -145,85 +147,87 @@ IcebergPathFromMetadata getManifestListPath(const Poco::JSON::Object::Ptr & meta
     throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Iceberg metadata has no snapshot with the id {}", snapshot_id);
 }
 
-}
-
-std::unique_ptr<MergeAppend> MergeAppend::create(
-    const Poco::JSON::Object::Ptr & metadata,
-    Int64 parent_snapshot_id,
-    Int32 partition_spec_id,
-    const DataTypes & partition_types,
-    Int32 schema_id,
-    const String & write_format,
-    const PersistentTableComponents & persistent_table_components,
-    ObjectStoragePtr object_storage,
-    ContextPtr context)
+std::optional<ManifestMergeSettings> getManifestMergeSettings(const Poco::JSON::Object::Ptr & metadata, const Settings & settings)
 {
-    const auto & settings = context->getSettingsRef();
     if (!settings[Setting::iceberg_insert_merge_manifests] || settings[Setting::iceberg_insert_single_manifest_for_all_partitions])
-        return nullptr;
+        return std::nullopt;
     if (metadata->getValue<Int32>(f_format_version) != 2)
-        return nullptr;
+        return std::nullopt;
 
-    std::unique_ptr<MergeAppend> merge_append(new MergeAppend);
-    merge_append->min_count_to_merge = settings[Setting::iceberg_insert_manifest_min_count_to_merge];
-    merge_append->target_size_bytes = settings[Setting::iceberg_insert_manifest_target_size_bytes];
+    ManifestMergeSettings result{
+        .min_count_to_merge = settings[Setting::iceberg_insert_manifest_min_count_to_merge],
+        .target_size_bytes = settings[Setting::iceberg_insert_manifest_target_size_bytes]};
 
     if (const auto properties = metadata->has(f_properties) ? metadata->getObject(f_properties) : nullptr)
     {
         if (properties->has("commit.manifest-merge.enabled")
             && !stringToBoolSettingValue(properties->getValue<String>("commit.manifest-merge.enabled")))
-            return nullptr;
+            return std::nullopt;
         if (properties->has("commit.manifest.min-count-to-merge"))
-            merge_append->min_count_to_merge = parse<UInt64>(properties->getValue<String>("commit.manifest.min-count-to-merge"));
+            result.min_count_to_merge = parse<UInt64>(properties->getValue<String>("commit.manifest.min-count-to-merge"));
         if (properties->has("commit.manifest.target-size-bytes"))
-            merge_append->target_size_bytes = parse<UInt64>(properties->getValue<String>("commit.manifest.target-size-bytes"));
+            result.target_size_bytes = parse<UInt64>(properties->getValue<String>("commit.manifest.target-size-bytes"));
     }
-
-    merge_append->schema_id = schema_id;
-    merge_append->write_format = write_format;
-    merge_append->persistent_table_components = &persistent_table_components;
-    merge_append->object_storage = object_storage;
-    merge_append->context = context;
-
-    if (parent_snapshot_id == -1)
-        return merge_append;
-
-    merge_append->parent_manifests = getManifestList(
-        object_storage, persistent_table_components, context, getManifestListPath(metadata, parent_snapshot_id), getLogger("IcebergMergeAppend"));
-    for (auto it = merge_append->parent_manifests.rbegin(); it != merge_append->parent_manifests.rend(); ++it)
-    {
-        if (it->content_type != ManifestFileContentType::DATA || it->partition_spec_id != partition_spec_id)
-            continue;
-        if (auto partition = getSinglePartition(it->partition_summaries, partition_types))
-            merge_append->candidates.push_back({*it, std::move(*partition)});
-    }
-    return merge_append;
+    return result;
 }
 
-std::vector<ManifestEntry> MergeAppend::takeEntries(const Row & partition)
+ManifestCompactionSearcher::ManifestCompactionSearcher(ManifestMergeSettings settings_, Int32 partition_spec_id_, DataTypes partition_types_)
+    : settings(settings_)
+    , partition_spec_id(partition_spec_id_)
+    , partition_types(std::move(partition_types_))
 {
-    auto log = getLogger("IcebergMergeAppend");
-    std::vector<ManifestEntry> entries;
-    std::vector<String> manifests;
-    size_t total_size = 0;
-    for (const auto & [manifest, manifest_partition] : candidates)
-    {
-        if (!isSamePartition(manifest_partition, partition))
-            continue;
-        if (total_size + manifest.manifest_file_byte_size > target_size_bytes)
-            break;
+}
 
-        auto manifest_file = getManifestFile(object_storage, *persistent_table_components, context, log, manifest.manifest_file_path);
+void ManifestCompactionSearcher::addManifest(const ManifestFileCacheKey & manifest)
+{
+    if (manifest.content_type != ManifestFileContentType::DATA || manifest.partition_spec_id != partition_spec_id)
+        return;
+    if (auto partition = getSinglePartition(manifest.partition_summaries, partition_types))
+        manifests.push_back({manifest, std::move(*partition)});
+}
+
+ManifestFileCacheKeys ManifestCompactionSearcher::getManifestsForMerge(const Row & partition) const
+{
+    ManifestFileCacheKeys result;
+    size_t total_size = 0;
+    for (auto it = manifests.rbegin(); it != manifests.rend(); ++it)
+    {
+        if (!isSamePartition(it->partition, partition))
+            continue;
+        if (total_size + it->manifest.manifest_file_byte_size > settings.target_size_bytes)
+            break;
+        result.push_back(it->manifest);
+        total_size += it->manifest.manifest_file_byte_size;
+    }
+    if (result.size() + 1 < settings.min_count_to_merge)
+        return {};
+    return result;
+}
+
+ManifestFileCacheKeys mergeManifests(
+    Manifest & target,
+    const ManifestFileCacheKeys & manifests,
+    const Row & partition,
+    Int32 schema_id,
+    const PersistentTableComponents & persistent_table_components,
+    ObjectStoragePtr object_storage,
+    ContextPtr context)
+{
+    auto log = getLogger("IcebergManifestMerge");
+    ManifestFileCacheKeys merged;
+    for (const auto & manifest : manifests)
+    {
+        auto manifest_file = getManifestFile(object_storage, persistent_table_components, context, log, manifest.manifest_file_path);
         if (manifestHasKeyMetadata(*manifest_file.getDeserializer()))
             continue;
-        auto files_handle = getManifestFileEntriesHandle(manifest_file, *persistent_table_components, context, manifest, schema_id);
+        auto files_handle = getManifestFileEntriesHandle(manifest_file, persistent_table_components, context, manifest, schema_id);
         const auto & files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
         if (std::any_of(
                 files.begin(),
                 files.end(),
                 [&](const auto & file)
                 {
-                    return file->resolved_schema_id != schema_id || Poco::icompare(file->parsed_entry->file_format, write_format) != 0
+                    return file->resolved_schema_id != schema_id || Poco::icompare(file->parsed_entry->file_format, target.getFormat()) != 0
                         || !isSamePartition(file->normalized_partition_key_value, partition);
                 }))
             continue;
@@ -231,7 +235,7 @@ std::vector<ManifestEntry> MergeAppend::takeEntries(const Row & partition)
         for (const auto & file : files)
         {
             const auto & entry = *file->parsed_entry;
-            entries.push_back(ManifestEntry{
+            target.addEntry(ManifestEntry{
                 .path = entry.file_path_key,
                 .record_count = static_cast<UInt64>(entry.record_count),
                 .file_size_in_bytes = static_cast<UInt64>(entry.file_size_in_bytes),
@@ -240,27 +244,10 @@ std::vector<ManifestEntry> MergeAppend::takeEntries(const Row & partition)
                 .statistics = getColumnStatisticsForRewrite(entry),
                 .existing_lineage = getEntryLineageForRewrite(entry, manifest)});
         }
-        manifests.push_back(manifest.manifest_file_path.serialize());
-        total_size += manifest.manifest_file_byte_size;
-        LOG_DEBUG(log, "Merging manifest file {} with {} data files into the new manifest", manifests.back(), files.size());
+        merged.push_back(manifest);
+        LOG_DEBUG(log, "Merged manifest file {} with {} data files into {}", manifest.manifest_file_path.serialize(), files.size(), target.getPath().serialize());
     }
-
-    if (manifests.size() + 1 < min_count_to_merge)
-        return {};
-    replaced_manifests.insert(manifests.begin(), manifests.end());
-    return entries;
-}
-
-std::unordered_set<String> MergeAppend::getCarriedOverManifests() const
-{
-    std::unordered_set<String> carried_over;
-    for (const auto & manifest : parent_manifests)
-    {
-        auto path = manifest.manifest_file_path.serialize();
-        if (!replaced_manifests.contains(path))
-            carried_over.insert(std::move(path));
-    }
-    return carried_over;
+    return merged;
 }
 
 }

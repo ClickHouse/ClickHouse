@@ -48,6 +48,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <base/Decimal.h>
@@ -932,16 +933,18 @@ bool IcebergWriteSession::initializeMetadata()
 
     try
     {
-        auto merge_append = Iceberg::MergeAppend::create(
-            metadata,
-            parent_snapshot,
-            static_cast<Int32>(partition_spec_id),
-            partitioner ? partitioner->getResultTypes() : DataTypes{},
-            static_cast<Int32>(current_schema_id),
-            write_format,
-            persistent_table_components,
-            object_storage,
-            context);
+        ManifestFileCacheKeys parent_manifests;
+        std::optional<Iceberg::ManifestCompactionSearcher> compaction_searcher;
+        if (auto merge_settings = Iceberg::getManifestMergeSettings(metadata, context->getSettingsRef()); merge_settings && parent_snapshot != -1)
+        {
+            parent_manifests = Iceberg::getManifestList(
+                object_storage, persistent_table_components, context, Iceberg::getManifestListPath(metadata, parent_snapshot), log);
+            compaction_searcher.emplace(
+                *merge_settings, static_cast<Int32>(partition_spec_id), partitioner ? partitioner->getResultTypes() : DataTypes{});
+            for (const auto & manifest : parent_manifests)
+                compaction_searcher->addManifest(manifest);
+        }
+        std::unordered_set<String> merged_manifests;
         {
             /// Several sinks may write the same partition: group their files, so the manifest of a partition holds all of them.
             std::unordered_map<ChunkPartitioner::PartitionKey, std::vector<const MultipleFileWriter *>, ChunkPartitioner::PartitionKeyHasher>
@@ -965,9 +968,14 @@ bool IcebergWriteSession::initializeMetadata()
                     auto manifest = createManifest();
                     for (const auto * writer : writers)
                         addInsertedFileEntries(manifest, partition_key, *writer, data_file_sort_order_id);
-                    if (merge_append)
-                        for (auto & entry : merge_append->takeEntries(partition_key))
-                            manifest.addEntry(std::move(entry));
+                    if (compaction_searcher)
+                    {
+                        const auto merged = Iceberg::mergeManifests(
+                            manifest, compaction_searcher->getManifestsForMerge(partition_key), partition_key,
+                            static_cast<Int32>(current_schema_id), persistent_table_components, object_storage, context);
+                        for (const auto & merged_manifest : merged)
+                            merged_manifests.insert(merged_manifest.manifest_file_path.serialize());
+                    }
                     writeManifest(std::move(manifest), new_snapshot);
                 }
             }
@@ -978,8 +986,14 @@ bool IcebergWriteSession::initializeMetadata()
             Iceberg::Snapshot snapshot(metadata, new_snapshot, manifest_list_path);
             for (const auto & manifest : written_manifests)
                 snapshot.addManifest(manifest);
-            if (merge_append)
-                snapshot.carryOverParentManifests(merge_append->getCarriedOverManifests());
+            if (compaction_searcher)
+            {
+                std::unordered_set<String> carried_over;
+                for (const auto & manifest : parent_manifests)
+                    if (!merged_manifests.contains(manifest.manifest_file_path.serialize()))
+                        carried_over.insert(manifest.manifest_file_path.serialize());
+                snapshot.carryOverParentManifests(std::move(carried_over));
+            }
             else
                 snapshot.carryOverParentManifests();
             manifest_entries_in_storage.push_back(storage_manifest_list_name);
