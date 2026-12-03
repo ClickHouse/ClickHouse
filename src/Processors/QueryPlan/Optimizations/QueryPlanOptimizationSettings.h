@@ -138,6 +138,7 @@ struct QueryPlanOptimizationSettings
     bool top_k_through_array_join;
     bool min_max_from_files;
     bool remove_unused_columns;
+    bool remove_unused_subcolumns;
     bool enable_group_by_top_k_optimization;
     bool enable_group_by_top_k_dynamic_filtering;
     bool aggregation_having_prefilter;
