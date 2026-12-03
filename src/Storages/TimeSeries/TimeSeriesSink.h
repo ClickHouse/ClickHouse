@@ -67,6 +67,8 @@ private:
         ~TargetPipeline();
     };
 
+    /// Creates the target pipelines on the first non-empty chunk, so an `INSERT` whose sink never receives data does not build them.
+    void initPipelines();
     void initTagsAndSamplesPipelines();
     void initMetricFamiliesPipeline();
     bool blockFitsInsertLimits(const Block & block) const;
@@ -101,6 +103,7 @@ private:
     bool insert_tags_and_samples = false;
     bool insert_metric_families = false;
     bool async_insert = false;
+    bool pipelines_initialized = false;
 
     /// Whether the samples tables store histogram samples (the table has the outer column `histograms`),
     /// and whether the INSERT writes them.
