@@ -194,7 +194,7 @@ Read a value with its path and cast it to its type: `query_plan.ExecutionTimeNs:
 
 ## Rendering a plan as text {#plan-to-ascii}
 
-The `planToASCII` function renders a logged plan as the text tree that `EXPLAIN ANALYZE` prints:
+The [`planToASCII`](/reference/functions/regular-functions/other-functions#planToASCII) function renders a logged plan as the text tree that `EXPLAIN ANALYZE` prints:
 
 ```sql
 SELECT planToASCII(query_plan)
