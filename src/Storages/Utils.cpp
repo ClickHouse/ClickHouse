@@ -80,6 +80,20 @@ bool isNumberValueType(const DataTypePtr & type)
     return which.isInteger() || which.isFloat();
 }
 
+/// The column of `types` and the subcolumn name when `name` is a subcolumn that only the declared type of that column has,
+/// so it must be taken from the cast column. A column of `declared_columns` named `name` is not a subcolumn.
+std::optional<std::pair<DriftedColumnTypes::const_iterator, String>>
+findSubcolumnOfDeclaredType(const String & name, const DriftedColumnTypes & types, const ColumnsDescription & declared_columns)
+{
+    if (declared_columns.has(name))
+        return {};
+    for (auto [name_in_storage, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+        if (auto it = types.find(String(name_in_storage));
+            it != types.end() && !it->second.first->hasSubcolumn(subcolumn_name) && it->second.second->hasSubcolumn(subcolumn_name))
+            return std::pair{it, String(subcolumn_name)};
+    return {};
+}
+
 /// The subcolumn `subcolumn_name` of the column `drifted` cast to its declared type. With `null_if_column_is_null`, NULL where
 /// `join_use_nulls` made the column NULL: a source type without that subcolumn is not Nullable, so only an unmatched row is.
 QueryTreeNodePtr buildSubcolumnOfCast(
@@ -383,18 +397,6 @@ void nameCastsLikeColumns(const QueryNode & query_node, const NamedCasts & named
             cast->setAlias(name);
 }
 
-}
-
-std::optional<std::pair<DriftedColumnTypes::const_iterator, String>>
-findSubcolumnOfDeclaredType(const String & name, const DriftedColumnTypes & types, const ColumnsDescription & declared_columns)
-{
-    if (declared_columns.has(name))
-        return {};
-    for (auto [name_in_storage, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
-        if (auto it = types.find(String(name_in_storage));
-            it != types.end() && !it->second.first->hasSubcolumn(subcolumn_name) && it->second.second->hasSubcolumn(subcolumn_name))
-            return std::pair{it, String(subcolumn_name)};
-    return {};
 }
 
 DriftedColumnTypes getDriftedColumns(
