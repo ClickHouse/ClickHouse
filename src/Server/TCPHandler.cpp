@@ -3080,8 +3080,7 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     /// peer's bytes - which is what `process_query_plan_packet` exists to prevent, and a query
     /// rejected for having it off fails late enough that the drain runs.
     if (state.skipping_data || state.stage != QueryProcessingStage::QueryPlan || state.plan_and_sets
-        || !state.query_context || state.read_all_data
-        || (state.query_context->getClientInfo().collaborate_with_initiator && !is_interserver_authenticated))
+        || !state.query_context || state.read_all_data)
         throwUnexpectedPacket(Protocol::Client::QueryPlan);
 
     const auto & context = state.query_context;
