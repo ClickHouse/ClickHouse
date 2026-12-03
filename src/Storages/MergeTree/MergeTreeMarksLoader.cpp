@@ -1,3 +1,4 @@
+#include <IO/S3/ReadCancellationScope.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -7,7 +8,6 @@
 #include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/OpenTelemetryTraceContext.h>
@@ -51,6 +51,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char marks_loader_hold_task_until_canceled[];
+    extern const char s3_marks_before_async_load[];
     extern const char merge_tree_marks_load_sync_sleep[];
 }
 
@@ -363,12 +364,14 @@ std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
         }
     }
 
-    CurrentThread::checkIfNotCancelled();
+    const bool check_cancellation = S3::ReadCancellationScope::isSelect()
+        && data_part_reader->getDataPartStorage()->getDiskType() == "s3";
+    S3::ReadCancellationScope::check(check_cancellation);
+
     return scheduleFromThreadPoolUnsafe<MarkCache::MappedPtr>(
-        [this]() -> MarkCache::MappedPtr
+        [this, check_cancellation]() -> MarkCache::MappedPtr
         {
             auto component_guard = Coordination::setCurrentComponent("MergeTreeMarksLoader::loadMarksAsync");
-            CurrentThread::checkIfNotCancelled();
 
             /// Test-only: hold the task until the loader is destroyed, so a test can make the destructor win
             /// the race against the thread pool deterministically. The wait is bounded so that a query which
@@ -392,6 +395,11 @@ std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
                 Exception::SuppressErrorCodesScope suppress_error_codes;
                 throw Exception(ErrorCodes::ASYNC_LOAD_CANCELED, "Background task for loading marks was canceled");
             }
+
+            S3::ReadCancellationScope cancellation_scope(check_cancellation);
+            if (check_cancellation)
+                FailPointInjection::pauseFailPoint(FailPoints::s3_marks_before_async_load);
+            S3::ReadCancellationScope::check();
 
             ProfileEvents::increment(ProfileEvents::BackgroundLoadingMarksTasks);
             return loadMarksSync();

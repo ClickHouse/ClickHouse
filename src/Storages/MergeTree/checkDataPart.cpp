@@ -14,14 +14,14 @@
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <IO/HashingReadBuffer.h>
+#include <IO/QueryReadCancellationException.h>
 #include <IO/S3Common.h>
-#include <Common/CurrentThread.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/FailPoint.h>
 #include <Common/NetException.h>
 #include <Common/SipHash.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ErrnoException.h>
+#include <Common/FailPoint.h>
 #include <IO/AzureBlobStorage/isRetryableAzureException.h>
 #if USE_AZURE_BLOB_STORAGE
 #include <azure/core/credentials/credentials.hpp>
@@ -69,10 +69,7 @@ namespace ErrorCodes
 
 namespace FailPoints
 {
-    extern const char check_data_part_before_projection_read[];
-    extern const char check_data_part_before_serialization_read[];
     extern const char check_data_part_retryable_error[];
-    extern const char merge_tree_reader_pause_before_report_broken[];
 }
 
 
@@ -203,6 +200,10 @@ bool isQueryCancellation(std::exception_ptr exception_ptr)
     {
         rethrow_exception(exception_ptr);
     }
+    catch (const QueryReadCancellationException &)
+    {
+        return true;
+    }
     catch (const Exception & e)
     {
         return e.code() == ErrorCodes::QUERY_WAS_CANCELLED
@@ -214,14 +215,6 @@ bool isQueryCancellation(std::exception_ptr exception_ptr)
         /// Ok: only a `DB::Exception` can carry a cancellation code.
         return false;
     }
-}
-
-bool shouldReportBrokenPart(std::exception_ptr exception_ptr)
-{
-    FailPointInjection::pauseFailPoint(FailPoints::merge_tree_reader_pause_before_report_broken);
-    return !isRetryableException(exception_ptr)
-        && !isQueryCancellation(exception_ptr)
-        && !CurrentThread::isQueryCancellationException(exception_ptr);
 }
 
 static IMergeTreeDataPart::Checksums checkDataPart(
@@ -307,14 +300,12 @@ static IMergeTreeDataPart::Checksums checkDataPart(
     {
         try
         {
-            FailPointInjection::pauseFailPoint(FailPoints::check_data_part_before_serialization_read);
             auto serialization_file = read_file(data_part_storage, IMergeTreeDataPart::SERIALIZATION_FILE_NAME);
             serialization_infos = SerializationInfoByName::readJSON(columns_txt, *serialization_file);
         }
         catch (...)
         {
-            const auto exception = std::current_exception();
-            if (CurrentThread::isQueryCancellationException(exception) || isIOErrorException(exception) || isRetryableException(exception))
+            if (isIOErrorException(std::current_exception()) || isRetryableException(std::current_exception()))
                 throw;
 
             throw Exception(
@@ -494,8 +485,6 @@ static IMergeTreeDataPart::Checksums checkDataPart(
         IMergeTreeDataPart::Checksums projection_checksums;
         try
         {
-            FailPointInjection::pauseFailPoint(FailPoints::check_data_part_before_projection_read);
-
             bool noop = false;
             auto projection_storage = data_part_storage.getProjection(projection_file);
 
@@ -523,8 +512,7 @@ static IMergeTreeDataPart::Checksums checkDataPart(
         }
         catch (...)
         {
-            const auto exception = std::current_exception();
-            if (CurrentThread::isQueryCancellationException(exception) || isRetryableException(exception))
+            if (isRetryableException(std::current_exception()))
                 throw;
 
             is_broken_projection = true;
@@ -702,11 +690,7 @@ IMergeTreeDataPart::Checksums checkDataPart(
         }
         catch (...)
         {
-            const auto exception = std::current_exception();
-            if (CurrentThread::isQueryCancellationException(exception))
-                throw;
-
-            if (isRetryableException(exception))
+            if (isRetryableException(std::current_exception()))
             {
                 LOG_DEBUG(
                     getLogger("checkDataPart"),
@@ -743,11 +727,7 @@ IMergeTreeDataPart::Checksums checkDataPart(
     }
     catch (...)
     {
-        const auto exception = std::current_exception();
-        if (CurrentThread::isQueryCancellationException(exception))
-            throw;
-
-        if (isRetryableException(exception))
+        if (isRetryableException(std::current_exception()))
         {
             LOG_DEBUG(
                 getLogger("checkDataPart"),

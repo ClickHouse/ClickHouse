@@ -253,6 +253,7 @@ private:
     ReadBufferFromFileBase::ProfileCallback profile_callback;
     clockid_t clock_type;
     bool read_without_marks = false;
+    const bool check_prefetch_cancellation;
     LoggerPtr log;
 
     /// Whether the column at `pos` is read from the part even when the rest of the granule is

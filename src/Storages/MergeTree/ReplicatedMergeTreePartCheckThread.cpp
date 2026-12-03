@@ -451,8 +451,7 @@ ReplicatedCheckResult ReplicatedMergeTreePartCheckThread::checkPartImpl(
         }
         catch (...)
         {
-            const auto exception = std::current_exception();
-            if (CurrentThread::isQueryCancellationException(exception) || isRetryableException(exception))
+            if (isRetryableException(std::current_exception()))
                 throw;
 
             PreformattedMessage message;

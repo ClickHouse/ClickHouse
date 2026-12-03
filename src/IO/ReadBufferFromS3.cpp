@@ -1,3 +1,5 @@
+#include <IO/S3/ReadCancellationScope.h>
+#include <IO/QueryReadCancellationException.h>
 #include <IO/HTTPCommon.h>
 #include <IO/S3Common.h>
 #include "config.h"
@@ -58,8 +60,9 @@ namespace FailPoints
 {
     extern const char s3_read_buffer_throw_expired_token[];
     extern const char s3_send_request_throw_expired_token[];
-    extern const char s3_read_before_get_object[];
-    extern const char s3_read_before_retry[];
+    extern const char s3_prefetch_before_get_object[];
+    extern const char s3_prefetch_before_retry[];
+    extern const char s3_prefetch_after_successful_get[];
     extern const char s3_read_inject_etag_mismatch[];
 }
 
@@ -131,11 +134,6 @@ ReadBufferFromS3::ReadBufferFromS3(
     , blob_storage_log(std::move(blob_storage_log_))
 {
     file_size = file_size_;
-}
-
-void ReadBufferFromS3::checkIfNotCancelled() const
-{
-    CurrentThread::checkIfNotCancelled();
 }
 
 bool ReadBufferFromS3::nextImpl()
@@ -212,13 +210,24 @@ bool ReadBufferFromS3::nextImpl()
     size_t sleep_time_with_backoff_milliseconds = 100;
     for (size_t attempt = 1; !next_result; ++attempt)
     {
+        bool last_attempt = attempt >= request_settings[S3RequestSetting::max_single_read_retries];
+
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromS3Microseconds);
+
+        if (!impl && S3::ReadCancellationScope::isEnabled())
+        {
+            FailPointInjection::pauseFailPoint(attempt == 1
+                ? FailPoints::s3_prefetch_before_get_object : FailPoints::s3_prefetch_before_retry);
+            S3::ReadCancellationScope::check();
+        }
 
         try
         {
             if (!impl)
             {
                 impl = initialize(attempt);
+                if (S3::ReadCancellationScope::isEnabled())
+                    FailPointInjection::pauseFailPoint(FailPoints::s3_prefetch_after_successful_get);
 
                 if (use_external_buffer)
                 {
@@ -234,13 +243,16 @@ bool ReadBufferFromS3::nextImpl()
             }
 
             /// Try to read a next portion of data.
-            checkIfNotCancelled();
             next_result = impl->next();
             break;
         }
+        catch (const QueryReadCancellationException &)
+        {
+            throw;
+        }
         catch (...)
         {
-            if (!shouldRetryRead(getPosition(), attempt))
+            if (!processException(getPosition(), attempt) || last_attempt)
                 throw;
 
             /// Drop the failed request before pausing. Its connection is of no use to this buffer
@@ -314,6 +326,7 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
     size_t sleep_time_with_backoff_milliseconds = 100;
     for (size_t attempt = 1; n > 0; ++attempt)
     {
+        bool last_attempt = attempt >= request_settings[S3RequestSetting::max_single_read_retries];
         size_t bytes_copied = 0;
         Stopwatch request_watch{CLOCK_MONOTONIC};
         bool metrics_observed = false;
@@ -330,13 +343,13 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromS3Microseconds);
 
         std::optional<Aws::S3::Model::GetObjectResult> result;
-        bool request_started = false;
+        S3::ReadCancellationScope::check();
 
         try
         {
-            result = sendRequest(attempt, range_begin, range_begin + n - 1, &request_started);
+            result = sendRequest(attempt, range_begin, range_begin + n - 1);
 
-            /// The body of the response is a `ReadBuffer` wrapped into a stream, because the AWS
+            /// The body of the response is a ReadBuffer wrapped into a stream, because the AWS
             /// SDK accepts nothing else; read from the buffer, so that the data goes into `to`
             /// without a copy in between.
             auto * stream_buf = dynamic_cast<StdStreamBufFromReadBuffer *>(result->GetBody().rdbuf());
@@ -345,7 +358,6 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
             ReadBuffer & body = stream_buf->getReadBuffer();
 
             bool cancelled = false;
-            checkIfNotCancelled();
             copyFromReadBufferWithProgressCallback(body, to, n, progress_callback, &bytes_copied, &cancelled);
 
             ProfileEvents::increment(ProfileEvents::ReadBufferFromS3Bytes, bytes_copied);
@@ -357,15 +369,17 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
             }
 
             /// Read remaining bytes after the end of the payload
-            checkIfNotCancelled();
             body.tryIgnore(std::numeric_limits<size_t>::max());
+        }
+        catch (const QueryReadCancellationException &)
+        {
+            throw;
         }
         catch (...)
         {
-            if (request_started)
-                observe_request_metrics();
+            observe_request_metrics();
 
-            if (!shouldRetryRead(range_begin, attempt))
+            if (!processException(range_begin, attempt) || last_attempt)
                 throw;
 
             /// Drop the failed request before pausing, for the same reason as in `nextImpl`: its
@@ -387,25 +401,8 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
     return initial_n;
 }
 
-bool ReadBufferFromS3::shouldRetryRead(size_t read_offset, size_t attempt) const
-{
-    if (!processException(read_offset, attempt))
-        return false;
-
-    const bool has_attempts_left = attempt < request_settings[S3RequestSetting::max_single_read_retries];
-    if (has_attempts_left)
-        FailPointInjection::pauseFailPoint(FailPoints::s3_read_before_retry);
-    checkIfNotCancelled();
-    return has_attempts_left;
-}
-
 bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) const
 {
-    if (isCurrentExceptionCancellation())
-        return false;
-
-    const auto exception_code = getCurrentExceptionCode();
-
     ProfileEvents::increment(ProfileEvents::ReadBufferFromS3RequestsErrors, 1);
 
     LOG_DEBUG(
@@ -414,6 +411,11 @@ bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) cons
         "Attempt: {}/{}, Message: {}",
         bucket, key, version_id.empty() ? "Latest" : version_id, read_offset, attempt, request_settings[S3RequestSetting::max_single_read_retries].value,
         getCurrentExceptionMessage(/* with_stacktrace = */ false));
+
+    /// Keep a storage failure received before cancellation.
+    if (S3::ReadCancellationScope::isCancelled())
+        return false;
+    CurrentThread::checkIfNotCancelled();
 
     if (auto * s3_exception = current_exception_cast<S3Exception *>())
     {
@@ -436,7 +438,7 @@ bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) cons
     }
 
     /// It doesn't make sense to retry allocator errors
-    if (exception_code == ErrorCodes::CANNOT_ALLOCATE_MEMORY)
+    if (getCurrentExceptionCode() == ErrorCodes::CANNOT_ALLOCATE_MEMORY)
     {
         tryLogCurrentException(log);
         return false;
@@ -444,7 +446,7 @@ bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) cons
 
     /// The object was overwritten in place; re-fetching the same range would just return the new
     /// generation again. Fail fast and let the caller retry the whole read with fresh metadata.
-    if (exception_code == ErrorCodes::S3_OBJECT_CHANGED_DURING_READ)
+    if (getCurrentExceptionCode() == ErrorCodes::S3_OBJECT_CHANGED_DURING_READ)
         return false;
 
     return true;
@@ -644,8 +646,7 @@ std::unique_ptr<S3::ReadBufferFromGetObjectResult> ReadBufferFromS3::initialize(
     return std::make_unique<S3::ReadBufferFromGetObjectResult>(std::move(read_result), buffer_size, std::move(watch));
 }
 
-Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(
-    size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl, bool * request_started) const
+Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl) const
 {
     S3::GetObjectRequest req;
     req.SetBucket(bucket);
@@ -675,8 +676,9 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(
             bucket, key, version_id.empty() ? "Latest" : version_id, range_begin);
     }
 
-    FailPointInjection::pauseFailPoint(FailPoints::s3_read_before_get_object);
-    checkIfNotCancelled();
+    ProfileEvents::increment(ProfileEvents::S3GetObject);
+    if (client_ptr->isClientForDisk())
+        ProfileEvents::increment(ProfileEvents::DiskS3GetObject);
 
     /// Simulate a real `ExpiredToken` error returned from S3, used by integration tests for
     /// the credentials refresh callback path in `processException`. Unlike
@@ -701,13 +703,6 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(
     /// Each sendRequest call is logged individually, unlike HDFS/Local which aggregate.
     HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
     Stopwatch blob_log_watch;
-    if (request_started)
-        *request_started = true;
-
-    ProfileEvents::increment(ProfileEvents::S3GetObject);
-    if (client_ptr->isClientForDisk())
-        ProfileEvents::increment(ProfileEvents::DiskS3GetObject);
-
     Aws::S3::Model::GetObjectOutcome outcome = client_ptr->GetObject(req);
 
     if (outcome.IsSuccess())
