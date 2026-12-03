@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-openssl-fips
 # no-fasttest: the MongoDB table function and dictionary source are not built in the Fast test build
+# no-openssl-fips: SCRAM-SHA-1 hashes the password with MD5, which OpenSSL FIPS does not provide
 
 # The MongoDB client of ClickHouse against a fake MongoDB deployment, see helpers/fake_mongodb_server.py:
 # the handshake, the authentication, the conversion of every type of a document, cursors with several batches,
