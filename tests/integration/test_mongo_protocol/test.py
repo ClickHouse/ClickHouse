@@ -492,6 +492,19 @@ def test_the_statements_of_a_write_in_the_command_body(started_cluster):
 
     sock = connect_raw()
     try:
+        # A command that runs a query is refused before a login, so the connection logs in first.
+        sock.sendall(
+            encode_op_msg(
+                {
+                    "saslStart": 1,
+                    "mechanism": "PLAIN",
+                    "payload": bson.Binary(b"\x00default\x00123"),
+                    "$db": "admin",
+                }
+            )
+        )
+        assert read_op_msg(sock)["ok"] == 1.0
+
         # A sequence named after another field of the command.
         sock.sendall(
             encode_op_msg_with_sequence(
