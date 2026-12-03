@@ -1,6 +1,8 @@
 -- Tags: no-random-settings, no-random-merge-tree-settings
 DROP TABLE IF EXISTS bloom_sliced_direct_read_hint;
 SET allow_experimental_bloom_sliced_index = 1;
+-- The test checks the plan and the granules of a local read, parallel replicas change both.
+SET enable_parallel_replicas = 0;
 
 CREATE TABLE bloom_sliced_direct_read_hint
 (

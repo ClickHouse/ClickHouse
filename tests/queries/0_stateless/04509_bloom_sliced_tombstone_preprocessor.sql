@@ -7,6 +7,8 @@
 -- size) carry a 2026 date, rows above carry a 2027 date, so each date's tokens are tombstoned
 -- only in its own chunk.
 SET allow_experimental_bloom_sliced_index = 1;
+-- The test checks the plan and the granules of a local read, parallel replicas change both.
+SET enable_parallel_replicas = 0;
 
 DROP TABLE IF EXISTS bloom_sliced_tombstones;
 
