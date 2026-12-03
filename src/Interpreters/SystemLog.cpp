@@ -1263,6 +1263,7 @@ void SystemLog<LogElement>::prepareTable()
         auto create_query_ast = getCreateTableQuery();
         InterpreterCreateQuery interpreter(create_query_ast, query_context);
         interpreter.setInternal(true);
+        interpreter.setIsSystemLogTable(true);
         interpreter.execute();
 
         table = DatabaseCatalog::instance().getTable(table_id, getContext());
