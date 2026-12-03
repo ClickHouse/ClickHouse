@@ -170,6 +170,19 @@ void NodeEvaluationRangeGetter::visitChildren(const Node * node, const NodeEvalu
             break;
         }
 
+        case NodeType::StepInvariantWrapper:
+        {
+            NodeEvaluationRange expression_range = range;
+
+            /// The subtree is evaluated at the first step only, as in Prometheus. It shows in the parameter of a wrapped aggregation,
+            /// the one part of the subtree whose value may change from step to step.
+            if (!range.empty())
+                expression_range.end_time = range.start_time;
+
+            visitNode(node->children.at(0), expression_range);
+            break;
+        }
+
         default:
         {
             for (const auto * child : node->children)

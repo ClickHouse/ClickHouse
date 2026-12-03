@@ -75,16 +75,20 @@ namespace
 
 std::optional<SortOrder> getSortOrder(const SQLQueryPiece & result)
 {
-    if (result.store_method == StoreMethod::VECTOR_GRID && result.node->node_type == PrometheusQueryTree::NodeType::Function)
+    const auto * node = result.node->node_type == PrometheusQueryTree::NodeType::StepInvariantWrapper
+        ? static_cast<const PrometheusQueryTree::StepInvariantWrapper *>(result.node)->getExpression()
+        : result.node;
+
+    if (result.store_method == StoreMethod::VECTOR_GRID && node->node_type == PrometheusQueryTree::NodeType::Function)
     {
-        const auto * function_node = static_cast<const PrometheusQueryTree::Function *>(result.node);
+        const auto * function_node = static_cast<const PrometheusQueryTree::Function *>(node);
         if (auto sort_function = getSortFunctionInfo(function_node->function_name))
             return getSortOrderOfFunctionSort(*sort_function, function_node);
     }
 
-    if (result.node->node_type == PrometheusQueryTree::NodeType::AggregationOperator)
+    if (node->node_type == PrometheusQueryTree::NodeType::AggregationOperator)
     {
-        const auto * aggregation = static_cast<const PrometheusQueryTree::AggregationOperator *>(result.node);
+        const auto * aggregation = static_cast<const PrometheusQueryTree::AggregationOperator *>(node);
         if (aggregation->operator_name == "topk" || aggregation->operator_name == "bottomk")
             return getSortOrderOfLimitAggregation(aggregation, result);
     }

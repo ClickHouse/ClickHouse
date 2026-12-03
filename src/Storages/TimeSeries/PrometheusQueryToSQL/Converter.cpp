@@ -3,11 +3,13 @@
 #include <Common/checkStackSize.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLQueryPiece.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/addStepInvariantWrapperNodes.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyAggregationOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFusedAggregationBinaryOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOffset.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyStepInvariantWrapper.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applySubquery.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyUnaryOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/finalizeSQL.h>
@@ -114,6 +116,13 @@ namespace
                 }
                 return applyAggregationOperator(aggregation_operator, std::move(arguments), context);
             }
+
+            case NodeType::StepInvariantWrapper:
+            {
+                const auto * wrapper_node = static_cast<const PrometheusQueryTree::StepInvariantWrapper *>(node);
+                SQLQueryPiece expression = visitNode(wrapper_node->getExpression(), context);
+                return applyStepInvariantWrapper(wrapper_node, std::move(expression), context);
+            }
         }
 
         UNREACHABLE();
@@ -137,7 +146,13 @@ ColumnsDescription Converter::getResultColumns() const
 
 ASTPtr Converter::getSQL() const
 {
-    auto promql_tree_to_convert = settings.push_down_label_matchers ? pushDownLabelMatchers(promql_tree) : promql_tree;
+    /// The passes change the tree, and `promql_tree` may be shared, e.g. by the reads of one `StoragePrometheusQuery`.
+    const auto promql_tree_to_convert = std::make_shared<PrometheusQueryTree>(*promql_tree);
+    if (settings.push_down_label_matchers)
+        pushDownLabelMatchers(*promql_tree_to_convert);
+    /// The wrappers go last, so `pushDownLabelMatchers` sees only the node types the parser creates.
+    addStepInvariantWrapperNodes(*promql_tree_to_convert);
+
     ConverterContext context{promql_tree_to_convert, settings};
     auto query_piece = visitNode(promql_tree_to_convert->getRoot(), context);
     query_piece.type = result_type;
