@@ -113,6 +113,10 @@ namespace FailPoints
 {
     extern const char simple_replicated_merge_tree_pause_before_adding_fetched_part[];
     extern const char simple_replicated_merge_tree_keeper_error_after_adding_fetched_part[];
+    extern const char simple_replicated_merge_tree_connection_loss_before_commit[];
+    extern const char simple_replicated_merge_tree_connection_loss_after_commit[];
+    extern const char simple_replicated_merge_tree_pause_before_checking_commit[];
+    extern const char simple_replicated_merge_tree_pause_before_removing_old_blocks[];
 }
 
 namespace ActionLocks
@@ -481,6 +485,7 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
         replica_ops.emplace_back(zkutil::makeCreateRequest(fs::path(replica_path) / "host", getReplicaAddress(getContext(), getStorageID()), zkutil::CreateMode::Persistent));
         replica_ops.emplace_back(zkutil::makeCreateRequest(fs::path(replica_path) / "metadata_version", toString(metadata_version), zkutil::CreateMode::Persistent));
         replica_ops.emplace_back(zkutil::makeCreateRequest(fs::path(replica_path) / "mutation_pointer", "", zkutil::CreateMode::Persistent));
+        replica_ops.emplace_back(zkutil::makeCreateRequest(fs::path(replica_path) / "last_commit", "", zkutil::CreateMode::Persistent));
         /// The metadata must be the same as we have checked.
         replica_ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "metadata", metadata_version_in_keeper));
 
@@ -1951,12 +1956,12 @@ void StorageSimpleReplicatedMergeTree::unregisterReplicaForPart(const zkutil::Zo
 Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
     size_t count,
     const std::function<bool(Int64 first_block_number, Coordination::Requests & requests)> & make_requests,
-    const std::function<bool(const zkutil::ZooKeeperPtr & zookeeper, Int64 first_block_number)> & is_committed,
     Int64 & first_block_number,
     size_t & failed_request_index,
     const std::function<void()> & undo_requests)
 {
     const String block_number_path = fs::path(zookeeper_path) / "block_number";
+    const String last_commit_path = fs::path(replica_path) / "last_commit";
 
     std::lock_guard lock(commit_mutex);
 
@@ -1991,11 +1996,24 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
             cached_block_number.emplace(parse<Int64>(value), stat.version);
         }
 
+        if (!cached_last_commit_version)
+        {
+            Coordination::Stat stat;
+            zookeeper->get(last_commit_path, &stat);
+            cached_last_commit_version = stat.version;
+        }
+
         auto [last_block_number, version] = *cached_block_number;
         first_block_number = last_block_number + 1;
+        const Int32 last_commit_version = *cached_last_commit_version;
 
+        /// The requests of this function go first, see the indices of the failed requests below.
         Coordination::Requests ops;
         ops.emplace_back(zkutil::makeSetRequest(block_number_path, toString(last_block_number + static_cast<Int64>(count)), version));
+        /// The record of the transaction: it tells whether the transaction was committed if the connection with Keeper is lost.
+        /// The node is written only by this replica, and only with the mutex locked.
+        ops.emplace_back(zkutil::makeSetRequest(last_commit_path, toString(first_block_number), last_commit_version));
+        constexpr size_t num_own_requests = 2;
 
         if (!make_requests(first_block_number, ops))
         {
@@ -2015,19 +2033,43 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
 
         try
         {
+            /// The request is lost.
+            fiu_do_on(FailPoints::simple_replicated_merge_tree_connection_loss_before_commit,
+            {
+                throw Coordination::Exception::fromMessage(Coordination::Error::ZCONNECTIONLOSS, "Injected fault: the transaction is not sent");
+            });
+
             code = zookeeper->tryMulti(ops, responses);
+
+            /// The response is lost.
+            fiu_do_on(FailPoints::simple_replicated_merge_tree_connection_loss_after_commit,
+            {
+                if (code == Coordination::Error::ZOK)
+                    throw Coordination::Exception::fromMessage(
+                        Coordination::Error::ZCONNECTIONLOSS, "Injected fault: the response to the transaction is lost");
+            });
         }
         catch (const Coordination::Exception & e)
         {
             cached_block_number.reset();
+            /// The version is not known until the result of the transaction is known.
+            cached_last_commit_version.reset();
 
             if (!Coordination::isHardwareError(e.code))
                 throw;
 
-            /// The result of the transaction is unknown. It will be clear when the session with Keeper is established again:
-            /// if the nodes of the transaction exist, it was committed. Otherwise it was not committed (and will never be) and it can be done again.
-            /// The mutex is still locked, so nothing else can be committed with the same block numbers from this replica.
-            LOG_WARNING(log, "The connection with Keeper was lost during a transaction, will check if it was committed: {}", e.message());
+            /// The result of the transaction is unknown, and the transaction can even be committed later, if its request is still on its way.
+            /// The nodes that the transaction creates cannot tell the result: they can be removed by the other replicas
+            /// before this replica looks at them (a part by `DROP PARTITION`, a marker of a removed range when all replicas have processed it).
+            /// So the result is decided by a write to the record of the last transaction of this replica with a check of the version
+            /// that the transaction has checked: only one of the two writes can succeed.
+            /// - If this write succeeds, the transaction was not committed, and it will never be: it can be done again.
+            /// - Otherwise the version was changed by the transaction, so it was committed, and the record has its block number.
+            /// The mutex is still locked, so nothing else writes the record from this replica.
+            LOG_WARNING(log, "The connection with Keeper was lost during a transaction, will find out if it was committed: {}", e.message());
+
+            const String committed_record = toString(first_block_number);
+            const String abandoned_record = "abandoned " + committed_record;
 
             String last_error = e.message();
             while (true)
@@ -2051,13 +2093,39 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
                         continue;
                     }
 
-                    if (is_committed(new_zookeeper, first_block_number))
+                    FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_checking_commit);
+
+                    Coordination::Stat stat;
+                    auto abandon_code = new_zookeeper->trySet(last_commit_path, abandoned_record, last_commit_version, &stat);
+                    if (abandon_code == Coordination::Error::ZOK)
                     {
+                        cached_last_commit_version = stat.version;
+                        break;
+                    }
+
+                    if (abandon_code != Coordination::Error::ZBADVERSION)
+                        throw Coordination::Exception::fromPath(abandon_code, last_commit_path);
+
+                    /// The record was written by the transaction, or by this write itself if the connection was lost once again.
+                    String record = new_zookeeper->get(last_commit_path, &stat);
+                    if (record == committed_record)
+                    {
+                        cached_last_commit_version = stat.version;
                         is_transaction_committed = true;
                         return Coordination::Error::ZOK;
                     }
 
-                    break;
+                    if (record == abandoned_record)
+                    {
+                        cached_last_commit_version = stat.version;
+                        break;
+                    }
+
+                    throw Exception(ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
+                        "Unknown status of a transaction in Keeper, it may be committed or not: the record of the last transaction "
+                        "of the replica at {} was changed by something else, it is '{}' with the version {}, and the version {} was expected. "
+                        "It can happen if another server works as the same replica",
+                        last_commit_path, record, stat.version, last_commit_version);
                 }
                 catch (const Coordination::Exception & check_exception)
                 {
@@ -2067,7 +2135,7 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
                 }
             }
 
-            /// It was not committed, try again.
+            /// It was not committed, and it will not be. Try again.
             continue;
         }
 
@@ -2075,6 +2143,8 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
         {
             const auto & set_response = dynamic_cast<const Coordination::SetResponse &>(*responses[0]);
             cached_block_number.emplace(last_block_number + static_cast<Int64>(count), set_response.stat.version);
+            const auto & last_commit_response = dynamic_cast<const Coordination::SetResponse &>(*responses[1]);
+            cached_last_commit_version = last_commit_response.stat.version;
             is_transaction_committed = true;
             return code;
         }
@@ -2090,7 +2160,18 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
             continue;
         }
 
-        failed_request_index = failed_op_index - 1;
+        if (failed_op_index == 1)
+        {
+            /// The record is written only by this replica, so it can be a transaction whose result has remained unknown
+            /// (see `UNKNOWN_STATUS_OF_INSERT` above) and that was committed after all. Read the version again.
+            if (code != Coordination::Error::ZBADVERSION)
+                throw Coordination::Exception::fromPath(code, last_commit_path);
+
+            cached_last_commit_version.reset();
+            continue;
+        }
+
+        failed_request_index = failed_op_index - num_own_requests;
         return code;
     }
 }
@@ -3699,75 +3780,117 @@ void StorageSimpleReplicatedMergeTree::clearOldBlocksInKeeper(const zkutil::ZooK
     const UInt64 window_size = (*settings)[MergeTreeSetting::replicated_deduplication_window];
     const Int64 window_ms = static_cast<Int64>((*settings)[MergeTreeSetting::replicated_deduplication_window_seconds]) * 1000;
 
-    /// The node of a block can be removed and created again between two runs of the cleanup: its partition was dropped
-    /// (or the block was removed by the cleanup of another replica), and the same data was inserted again.
-    /// Then the cached time is the time of the node that was removed, and the block looks older than it is.
-    /// So the times of the blocks that are going to be removed are requested again, and the blocks are chosen again if a time has changed.
-    /// A block that is not going to be removed can only be newer than its cached time, so it is not removed all the more.
+    std::vector<std::pair<Int64, String>> blocks_by_time;
+    blocks_by_time.reserve(cached_block_creation_times.size());
+    for (const auto & [block, creation_time] : cached_block_creation_times)
+        blocks_by_time.emplace_back(creation_time, block);
+
+    /// All blocks could be removed while their creation times were being requested.
+    if (blocks_by_time.empty())
+        return;
+
+    /// The newest blocks go first.
+    std::sort(blocks_by_time.begin(), blocks_by_time.end(), std::greater<>());
+    const Int64 newest_time = blocks_by_time.front().first;
+
     Strings blocks_to_remove;
-    while (true)
+    for (size_t i = 0; i < blocks_by_time.size(); ++i)
     {
-        std::vector<std::pair<Int64, String>> blocks_by_time;
-        blocks_by_time.reserve(cached_block_creation_times.size());
-        for (const auto & [block, creation_time] : cached_block_creation_times)
-            blocks_by_time.emplace_back(creation_time, block);
+        const auto & [creation_time, block] = blocks_by_time[i];
+        if (i >= window_size || newest_time - creation_time > window_ms)
+            blocks_to_remove.push_back(block);
+    }
 
-        /// All blocks could be removed while their creation times were being requested.
-        if (blocks_by_time.empty())
-            return;
+    /// The node of a block can be removed and created again: its partition was dropped (or the block was removed by the cleanup
+    /// of another replica), and the same data was inserted again. If it has happened between two runs of the cleanup,
+    /// the cached time is the time of the node that was removed. And it can happen while this cleanup is running.
+    /// The new node must stay: its block is one of the newest ones. So a transaction that removes blocks makes sure
+    /// that it removes the nodes whose times are known:
+    /// - the times of the blocks are requested again, and a block whose time has changed is not removed: it will be chosen
+    ///   by one of the next runs of the cleanup. The other blocks that were chosen are still old,
+    ///   because a block can only become newer or disappear;
+    /// - a block is created only by a transaction that allocates block numbers, so the transaction checks that no block numbers
+    ///   were allocated since the times were requested, as `removeBlocksOfRemovedParts` does.
+    const String block_number_path = fs::path(zookeeper_path) / "block_number";
+    constexpr size_t max_tries = 10;
 
-        /// The newest blocks go first.
-        std::sort(blocks_by_time.begin(), blocks_by_time.end(), std::greater<>());
-        const Int64 newest_time = blocks_by_time.front().first;
+    size_t num_removed_blocks = 0;
+    size_t num_remaining_blocks = 0;
 
-        blocks_to_remove.clear();
-        for (size_t i = 0; i < blocks_by_time.size(); ++i)
+    for (size_t batch_begin = 0; batch_begin < blocks_to_remove.size(); batch_begin += KEEPER_BATCH_SIZE)
+    {
+        size_t batch_end = std::min(blocks_to_remove.size(), batch_begin + KEEPER_BATCH_SIZE);
+        Strings batch(blocks_to_remove.begin() + batch_begin, blocks_to_remove.begin() + batch_end);
+
+        for (size_t try_no = 0; try_no < max_tries && !batch.empty(); ++try_no)
         {
-            const auto & [creation_time, block] = blocks_by_time[i];
-            if (i >= window_size || newest_time - creation_time > window_ms)
-                blocks_to_remove.push_back(block);
-        }
-
-        bool cache_was_obsolete = false;
-        for (size_t batch_begin = 0; batch_begin < blocks_to_remove.size(); batch_begin += KEEPER_BATCH_SIZE)
-        {
-            size_t batch_end = std::min(blocks_to_remove.size(), batch_begin + KEEPER_BATCH_SIZE);
+            Coordination::Stat block_number_stat;
+            zookeeper->get(block_number_path, &block_number_stat);
 
             std::vector<String> paths;
-            for (size_t i = batch_begin; i < batch_end; ++i)
-                paths.push_back(fs::path(blocks_path) / blocks_to_remove[i]);
+            paths.reserve(batch.size());
+            for (const auto & block : batch)
+                paths.push_back(fs::path(blocks_path) / block);
 
             auto responses = zookeeper->exists(paths);
-            for (size_t i = batch_begin; i < batch_end; ++i)
-            {
-                const auto & response = responses[i - batch_begin];
-                auto it = cached_block_creation_times.find(blocks_to_remove[i]);
 
-                if (response.error != Coordination::Error::ZOK)
+            Coordination::Requests ops;
+            ops.emplace_back(zkutil::makeCheckRequest(block_number_path, block_number_stat.version));
+
+            Strings unchanged_blocks;
+            for (size_t i = 0; i < batch.size(); ++i)
+            {
+                auto it = cached_block_creation_times.find(batch[i]);
+                chassert(it != cached_block_creation_times.end());
+
+                if (responses[i].error != Coordination::Error::ZOK)
                 {
                     cached_block_creation_times.erase(it);
-                    cache_was_obsolete = true;
                 }
-                else if (it->second != response.stat.ctime)
+                else if (it->second != responses[i].stat.ctime)
                 {
-                    it->second = response.stat.ctime;
-                    cache_was_obsolete = true;
+                    it->second = responses[i].stat.ctime;
+                }
+                else
+                {
+                    ops.emplace_back(zkutil::makeRemoveRequest(paths[i], -1));
+                    unchanged_blocks.push_back(batch[i]);
                 }
             }
+
+            batch = std::move(unchanged_blocks);
+            if (batch.empty())
+                break;
+
+            FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_removing_old_blocks);
+
+            Coordination::Responses op_responses;
+            auto code = zookeeper->tryMulti(ops, op_responses);
+
+            /// Parts were added to the table, or a block was removed by a query or by the cleanup of another replica in the meantime:
+            /// request the times again.
+            if (code == Coordination::Error::ZBADVERSION || code == Coordination::Error::ZNONODE)
+                continue;
+
+            zkutil::KeeperMultiException::check(code, ops, op_responses);
+
+            for (const auto & block : batch)
+                cached_block_creation_times.erase(block);
+
+            num_removed_blocks += batch.size();
+            batch.clear();
         }
 
-        if (!cache_was_obsolete)
-            break;
+        num_remaining_blocks += batch.size();
     }
 
-    for (const auto & block : blocks_to_remove)
-    {
-        zookeeper->tryRemove(fs::path(blocks_path) / block);
-        cached_block_creation_times.erase(block);
-    }
+    if (num_removed_blocks)
+        LOG_TRACE(log, "Removed {} old blocks for deduplication from Keeper", num_removed_blocks);
 
-    if (!blocks_to_remove.empty())
-        LOG_TRACE(log, "Removed {} old blocks for deduplication from Keeper", blocks_to_remove.size());
+    /// They will be removed by the next run of the cleanup.
+    if (num_remaining_blocks)
+        LOG_DEBUG(log, "{} old blocks for deduplication are not removed from Keeper, because parts are being added to the table at the same time",
+            num_remaining_blocks);
 }
 
 }

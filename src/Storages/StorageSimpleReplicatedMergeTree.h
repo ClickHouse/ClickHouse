@@ -80,6 +80,11 @@ namespace DB
   *                                  - the version of the table metadata that the replica has applied.
   *  {table_path}/replicas/{replica}/mutation_pointer
   *                                  - the version of the last mutation that is done on the replica.
+  *  {table_path}/replicas/{replica}/last_commit
+  *                                  - the record of the last transaction of the replica that has allocated block numbers:
+  *                                    its first block number. The transaction updates the node with a check of its version.
+  *                                    If the connection with Keeper is lost during the transaction, the replica finds out from the record
+  *                                    whether the transaction was committed, see `commitWithBlockNumbers`.
   *
   * A replica assigns merges by its state in memory, which can be obsolete. Why it cannot break the common set of parts:
   * - a part gets into the set of common parts in memory only when its partition is listed from Keeper (the listing is a consistent
@@ -453,6 +458,8 @@ private:
     /// The value and the version of the `block_number` node as of the last successful allocation from this replica,
     /// to do the next allocation without reading the node. Protected by `commit_mutex`.
     std::optional<std::pair<Int64, Int32>> cached_block_number;
+    /// The version of the `replicas/{replica}/last_commit` node, which is written only by this replica. Protected by `commit_mutex`.
+    std::optional<Int32> cached_last_commit_version;
 
     /// Protects everything below up to the end of the section.
     /// It can be locked before the lock of the data parts, but not after it.
@@ -626,7 +633,14 @@ private:
     /// `make_requests` is called with the first allocated block number and adds the requests (it can be called many times).
     /// It returns false if the block numbers cannot be used, because the replica already has parts with these block numbers:
     /// then they were allocated by another replica, the cached block number is obsolete, and it is read again.
-    /// `is_committed` is called to find out if the transaction was committed when the connection with Keeper was lost.
+    ///
+    /// The transaction also writes its first block number to the `replicas/{replica}/last_commit` node, with a check of the version of the node.
+    /// If the connection with Keeper is lost during the transaction, its result is unknown, and it is decided by a write to that node
+    /// with a check of the same version: if the write succeeds, the transaction was not committed, and it cannot be committed anymore,
+    /// so it is done again. Otherwise the transaction was committed. The nodes that the transaction creates are not looked at,
+    /// because they can be removed by the other replicas right after the transaction: a part by `DROP PARTITION`,
+    /// a marker of a removed range when it is processed by all replicas.
+    ///
     /// `undo_requests` is called if the transaction is not committed, before another query can allocate block numbers:
     /// it undoes what `make_requests` has done for the block numbers that are not allocated after all.
     /// Returns ZOK if the transaction is committed, or the error of the request that is not about the allocation of the block number
@@ -634,7 +648,6 @@ private:
     Coordination::Error commitWithBlockNumbers(
         size_t count,
         const std::function<bool(Int64 first_block_number, Coordination::Requests & requests)> & make_requests,
-        const std::function<bool(const zkutil::ZooKeeperPtr & zookeeper, Int64 first_block_number)> & is_committed,
         Int64 & first_block_number,
         size_t & failed_request_index,
         const std::function<void()> & undo_requests = {});

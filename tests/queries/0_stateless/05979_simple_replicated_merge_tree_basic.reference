@@ -45,6 +45,7 @@ r1
 r2
 host
 is_active
+last_commit
 metadata_version
 mutation_pointer
 insert	r2	['r1','r2']

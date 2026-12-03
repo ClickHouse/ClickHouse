@@ -1216,7 +1216,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     /// Only for the tables that are created by `CREATE`: the definitions of the existing tables are not changed,
     /// and `RESTORE` has to create a table with the definition of the backup, because it compares the definitions afterwards.
-    if (mode == LoadingStrictnessLevel::CREATE && !create.attach
+    /// A refresh of a materialized view creates the target table again from its stored definition (the query has a parent table),
+    /// so the engine of the target table is not replaced by it either.
+    if (mode == LoadingStrictnessLevel::CREATE && !create.attach && !getContext()->getParentTable()
         && getContext()->getSettingsRef()[Setting::replace_replicated_merge_tree_with_simple_replicated_merge_tree])
         replaceReplicatedMergeTreeWithSimpleReplicatedMergeTree(create);
 

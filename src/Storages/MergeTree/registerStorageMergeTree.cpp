@@ -235,6 +235,16 @@ static bool isSimpleReplicated(const String & engine_name)
     return engine_name.starts_with("SimpleReplicated") && engine_name.ends_with("MergeTree");
 }
 
+/// A refresh of a materialized view creates the target table again from its stored definition: the query has a parent table.
+/// `CREATE OR REPLACE` creates the table with a copy of the context of the query, and the copy does not have the parent table.
+static bool isCreatedAgainByRefresh(const ContextPtr & context)
+{
+    if (context->getParentTable())
+        return true;
+
+    return context->hasQueryContext() && context->getQueryContext()->getParentTable();
+}
+
 /// Returns the part of the name of a table engine between "Replicated" or "SimpleReplicated" (if any) and "MergeTree".
 static std::string_view getNamePart(const String & engine_name)
 {
@@ -480,7 +490,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     std::string_view name_part = getNamePart(args.engine_name);
 
     /// Fresh definitions only, as for the other experimental features: a table that already exists is loaded without the setting.
-    if (simple_replicated && isFreshDefinition(args.mode)
+    /// A refresh of a materialized view creates the target table again from its stored definition,
+    /// and it does not run with the settings of the session that created the view.
+    if (simple_replicated && isFreshDefinition(args.mode) && !isCreatedAgainByRefresh(args.getLocalContext())
         && !local_settings[Setting::enable_simple_replicated_merge_tree]
         && !local_settings[Setting::replace_replicated_merge_tree_with_simple_replicated_merge_tree])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -4926,6 +4938,8 @@ Every modification of the table is one atomic transaction in ClickHouse Keeper t
 Block numbers are common for all partitions of a table, as in a non-replicated `MergeTree` table.
 A block number is allocated in the same transaction that adds the data it is allocated for, by a compare-and-swap of a single node.
 There are no nodes for block numbers that are allocated but not committed.
+The transaction also records its block number in the node of the replica. If the connection with ClickHouse Keeper is lost during the transaction,
+the replica finds out from the record whether the transaction was committed, so the query is neither lost nor done twice.
 
 A table uses one node in ClickHouse Keeper for every data part, regardless of the number of replicas.
 
@@ -4939,7 +4953,7 @@ A table uses one node in ClickHouse Keeper for every data part, regardless of th
 | `parts/{partition_id}/{part_name}` | The common set of data parts. The value tells how the part appeared, its checksums and the replicas that have it. |
 | `blocks/{block_id}` | The identifiers of the recently inserted blocks for deduplication. |
 | `mutations/{version}` | The mutations. |
-| `replicas/{replica}` | The address of the replica, the flag that it is active, the version of the metadata and the last mutation that it has applied. |
+| `replicas/{replica}` | The address of the replica, the flag that it is active, the version of the metadata and the last mutation that it has applied, and the record of its last transaction that has allocated block numbers. |
 
 ## Supported features {#supported-features}
 

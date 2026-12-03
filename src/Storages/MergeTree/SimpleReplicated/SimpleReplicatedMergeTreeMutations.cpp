@@ -464,12 +464,6 @@ Int64 StorageSimpleReplicatedMergeTree::createMutation(const MutationCommands & 
                 fs::path(mutations_path) / MutationEntry::znodeName(block_number), entry.toString(), zkutil::CreateMode::Persistent));
             return true;
         },
-        [&](const zkutil::ZooKeeperPtr & zookeeper, Int64 block_number)
-        {
-            String data;
-            return zookeeper->tryGet(fs::path(mutations_path) / MutationEntry::znodeName(block_number), data)
-                && MutationEntry::parse(data, block_number).source_replica == replica_name;
-        },
         version,
         failed_request_index);
 
@@ -1151,12 +1145,6 @@ void StorageSimpleReplicatedMergeTree::alter(
                 ops.emplace_back(zkutil::makeCreateRequest(
                     fs::path(mutations_path) / MutationEntry::znodeName(block_number), entry.toString(), zkutil::CreateMode::Persistent));
                 return true;
-            },
-            [&](const zkutil::ZooKeeperPtr & keeper, Int64 block_number)
-            {
-                String data;
-                return keeper->tryGet(fs::path(mutations_path) / MutationEntry::znodeName(block_number), data)
-                    && MutationEntry::parse(data, block_number).source_replica == replica_name;
             },
             version,
             failed_request_index);

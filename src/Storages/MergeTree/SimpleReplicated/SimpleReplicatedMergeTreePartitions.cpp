@@ -318,12 +318,6 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
 
             return true;
         },
-        [&](const zkutil::ZooKeeperPtr & keeper, Int64 block_number)
-        {
-            set_new_names(block_number);
-            String data;
-            return keeper->tryGet(getPartPath(new_infos[0], new_names[0]), data) && PartEntry::parse(data).creator == replica_name;
-        },
         first_block_number,
         failed_request_index,
         return_parts_to_temporary_state);
@@ -1081,21 +1075,9 @@ void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<S
             return true;
         };
 
-        auto is_committed = [&](const zkutil::ZooKeeperPtr & keeper, Int64 block_number)
-        {
-            /// The markers of the last attempt are checked: they have the allocated block number in their names.
-            if (markers.empty())
-                return false;
-
-            MergeTreePartInfo marker_info(marker_infos[0].getPartitionId(), 0, block_number, MergeTreePartInfo::MAX_LEVEL, MergeTreePartInfo::MAX_BLOCK_NUMBER);
-            String data;
-            return keeper->tryGet(getPartPath(marker_info, getDropMarkerName(marker_info)), data)
-                && PartEntry::parse(data).creator == replica_name;
-        };
-
         Int64 block_number = 0;
         size_t failed_request_index = 0;
-        auto code = commitWithBlockNumbers(1, make_requests, is_committed, block_number, failed_request_index);
+        auto code = commitWithBlockNumbers(1, make_requests, block_number, failed_request_index);
 
         if (code == Coordination::Error::ZOK)
             break;
