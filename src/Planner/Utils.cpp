@@ -731,7 +731,6 @@ std::optional<SubcolumnReadThroughColumn> tryGetSubcolumnReadThroughColumn(const
     if (!storage_snapshot)
         return {};
 
-    /// Argument 0 must be a column of the table, not one of its subcolumns, so that the joined name is the one the user wrote.
     const auto & columns = storage_snapshot->metadata->getColumns();
     const auto & column_name = column_node->getColumnName();
     if (!columns.tryGet(column_name))

@@ -779,10 +779,9 @@ bool applyTrivialCountWithSparsityFilterIfPossible(
     return true;
 }
 
-/** Check the SELECT privilege for the columns that the planner resolved "away": `indexHint` arguments, ALIAS
-  * columns inlined into PREWHERE and subcolumns read through `getSubcolumn` over their column. Checked separately
-  * from the selected columns on purpose: a trivial query such as `SELECT count() FROM t` passes with a grant on any
-  * one column, while these names are always required.
+/** Check the SELECT privilege for the columns that the planner resolved "away": `indexHint` arguments, ALIAS columns inlined into PREWHERE
+  * and subcolumns read through `getSubcolumn`. Checked separately from the selected columns on purpose: a trivial query such as
+  * `SELECT count() FROM t` passes with a grant on any one column, while these names are always required.
   */
 void checkAccessRightsForColumnsResolvedAway(
     const StoragePtr & storage,

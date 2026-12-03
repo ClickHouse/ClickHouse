@@ -273,8 +273,6 @@ public:
     }
 
 private:
-    /// A correlated subquery reads columns of the outer table expressions; check what it reads of them, including subcolumns
-    /// read through `getSubcolumn`, on the outer table expression.
     void markCorrelatedColumnsForAccessCheck(const QueryTreeNodePtr & subquery_node, const ListNode & correlated_columns)
     {
         UnorderedSetWithMemoryTracking<const IQueryTreeNode *> processed_sources;
