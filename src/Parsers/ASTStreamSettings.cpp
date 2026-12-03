@@ -10,6 +10,8 @@
 #include <Common/quoteString.h>
 #include <Common/SipHash.h>
 
+#include <base/EnumReflection.h>
+
 namespace DB
 {
 
@@ -78,6 +80,15 @@ void formatWatermark(
         wb << " IDLE TIMEOUT INTERVAL " << static_cast<Int64>(node.idle_timeout.count()) << " MILLISECOND";
 }
 
+void formatWindow(WriteBuffer & wb, const WindowSettings & node)
+{
+    if (node.size == node.slide && node.size_kind == node.slide_kind)
+        wb << "TUMBLE INTERVAL " << node.size << ' ' << node.size_kind.toKeyword();
+    else
+        wb << "HOP INTERVAL " << node.size << ' ' << node.size_kind.toKeyword() << " "
+           << "EVERY INTERVAL " << node.slide << ' ' << node.slide_kind.toKeyword();
+}
+
 }
 
 ASTPtr ASTStreamSettings::clone() const
@@ -90,16 +101,18 @@ ASTPtr ASTStreamSettings::clone() const
         cloned_stream_settings->setCursor(cursor->clone());
     if (watermark)
         cloned_stream_settings->setWatermark(watermark->clone());
+    if (window)
+        cloned_stream_settings->setWindow(window->clone());
 
     return cloned_stream_settings;
 }
 
 void ASTStreamSettings::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
-    /// The cursor tree, the watermark column/idle timeout and the two modifier flags are not
+    /// The cursor tree, the watermark column/idle timeout, the window and the two modifier flags are not
     /// children (only the watermark expression is, see `setWatermark`), so hash them explicitly.
     /// The expected size is for 64-bit targets; the layout differs on 32-bit ones (the wasm parser build).
-    static_assert(sizeof(void *) != 8 || sizeof(*this) == 72, "If members were added to ASTStreamSettings, hash them here unless they are purely cosmetic.");
+    static_assert(sizeof(void *) != 8 || sizeof(*this) == 88, "If members were added to ASTStreamSettings, hash them here unless they are purely cosmetic.");
     hash_state.update(subscribe_for_updates);
     hash_state.update(unordered);
     hash_state.update(cursor != nullptr);
@@ -112,12 +125,20 @@ void ASTStreamSettings::updateTreeHashImpl(SipHash & hash_state, bool ignore_ali
         hash_state.update(watermark->time_attribute_column);
         hash_state.update(watermark->idle_timeout.count());
     }
+    hash_state.update(window != nullptr);
+    if (window)
+    {
+        hash_state.update(window->size_kind.toBinary());
+        hash_state.update(window->size);
+        hash_state.update(window->slide_kind.toBinary());
+        hash_state.update(window->slide);
+    }
     IAST::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
 bool ASTStreamSettings::hasTweaks() const
 {
-    return !subscribe_for_updates || unordered || cursor != nullptr || watermark != nullptr;
+    return !subscribe_for_updates || unordered || cursor != nullptr || watermark != nullptr || window != nullptr;
 }
 
 void ASTStreamSettings::setSubscribeForUpdates(bool subscribe_for_updates_)
@@ -139,6 +160,11 @@ void ASTStreamSettings::setWatermark(WatermarkSettingsPtr watermark_)
 {
     watermark = std::move(watermark_);
     children.push_back(watermark->expression);
+}
+
+void ASTStreamSettings::setWindow(WindowSettingsPtr window_)
+{
+    window = std::move(window_);
 }
 
 void ASTStreamSettings::formatImpl(WriteBuffer & ostr, const FormatSettings & format_settings, FormatState & state, FormatStateStacked frame) const
@@ -174,6 +200,14 @@ void ASTStreamSettings::formatImpl(WriteBuffer & ostr, const FormatSettings & fo
             ostr << ' ';
         ostr << "WATERMARK ";
         formatWatermark(ostr, *watermark, format_settings, state, frame);
+        need_space = true;
+    }
+
+    if (window)
+    {
+        if (need_space)
+            ostr << ' ';
+        formatWindow(ostr, *window);
     }
 }
 
@@ -201,6 +235,14 @@ void ASTStreamSettings::writeJSON(WriteBuffer & out) const
         w.writeString("watermark_column", watermark->time_attribute_column);
         w.writeChild("watermark_expression", watermark->expression);
         w.writeInt("watermark_idle_timeout_ms", static_cast<Int64>(watermark->idle_timeout.count()));
+    }
+
+    if (window)
+    {
+        w.writeUInt("window_size", window->size);
+        w.writeString("window_size_kind", window->size_kind.toString());
+        w.writeUInt("window_slide", window->slide);
+        w.writeString("window_slide_kind", window->slide_kind.toString());
     }
 }
 
@@ -246,10 +288,6 @@ void ASTStreamSettings::readJSON(const Poco::JSON::Object & json)
         setCursor(buildCursorTree(map));
     }
 
-    /// The parser produces the three watermark fields only together, as one
-    /// `WATERMARK FOR <col> AS <expr> ...` clause, and `writeJSON` emits them together too. Orphaned
-    /// fields without 'watermark_column' would be silently dropped here, so the query would hash,
-    /// format, and execute as if no watermark existed - reject them as parser-impossible.
     if (!r.has("watermark_column") && (r.has("watermark_expression") || r.has("watermark_idle_timeout_ms")))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`StreamSettings` 'watermark_expression' and 'watermark_idle_timeout_ms' require 'watermark_column' during AST JSON deserialization");
@@ -276,6 +314,38 @@ void ASTStreamSettings::readJSON(const Poco::JSON::Object & json)
         new_watermark->expression = std::move(expression);
         new_watermark->idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
         setWatermark(std::move(new_watermark));
+    }
+
+    if (!r.has("window_size") && (r.has("window_size_kind") || r.has("window_slide") || r.has("window_slide_kind")))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`StreamSettings` 'window_size_kind', 'window_slide' and 'window_slide_kind' require 'window_size' during AST JSON deserialization");
+
+    if (r.has("window_size"))
+    {
+        auto size = r.getUInt("window_size");
+
+        auto size_kind = magic_enum::enum_cast<IntervalKind::Kind>(r.getString("window_size_kind"));
+        if (!size_kind)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "`StreamSettings` 'window_size_kind' must be an interval kind when 'window_size' is set during AST JSON deserialization");
+
+        if (!r.has("window_slide"))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "`StreamSettings` 'window_slide' must be present when 'window_size' is set during AST JSON deserialization");
+
+        auto slide = r.getUInt("window_slide");
+
+        auto slide_kind = magic_enum::enum_cast<IntervalKind::Kind>(r.getString("window_slide_kind"));
+        if (!slide_kind)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "`StreamSettings` 'window_slide_kind' must be an interval kind when 'window_size' is set during AST JSON deserialization");
+
+        auto new_window = std::make_shared<WindowSettings>();
+        new_window->size = size;
+        new_window->size_kind = *size_kind;
+        new_window->slide = slide;
+        new_window->slide_kind = *slide_kind;
+        setWindow(std::move(new_window));
     }
 }
 
