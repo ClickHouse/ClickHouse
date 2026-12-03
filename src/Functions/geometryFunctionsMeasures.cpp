@@ -338,7 +338,9 @@ The result is false if one of the geometries is empty. A negative `distance` is 
             R"(
 Returns whether the second geometry is entirely within a distance of the first one: whether every point of `geometry2` is not farther than `distance` from `geometry1`. It is the same as `ST_DFullyWithin` of PostGIS. The coordinates are Cartesian (planar).
 
-The test is exact: a point at exactly `distance` is within. PostGIS tests against an approximation of the area around `geometry1` that is slightly smaller, so it returns false for some geometries that reach closer than 0.12 % of `distance` to the limit.
+The test is exact for points, lines and the boundaries of polygons: a point at exactly `distance` is within. PostGIS tests against an approximation of the area around `geometry1` that is slightly smaller, so it returns false for some geometries that reach closer than 0.12 % of `distance` to the limit.
+
+The inside of a polygon of `geometry2` is tested too: the result is false if `geometry1` goes around a place that is farther from it than `distance` (a hole of a polygon, the middle of a closed line, the place between several points), and the place is inside the polygon. Only a place that is narrower than about 1 % of `distance` can be missed.
 
 The result is false if one of the geometries is empty. A negative `distance` is an error; with an infinite `distance` the result is true.
 )",

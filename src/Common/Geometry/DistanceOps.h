@@ -80,9 +80,13 @@ bool isWithinDistance(const GeometryView & a, const GeometryView & b, Float64 di
 /// With `distance` = 0 only the points of `b` inside or on the boundary of an areal `a`, or on a line or a point of `a`,
 /// are within (PostGIS answers false for `a` that is not areal).
 ///
-/// Of an areal `b`, its boundary is tested exactly, and of its interior one point of every polygon: a part of
-/// the interior of `b` that is too far from `a` is not noticed if the boundary of `b` and that point are near enough
-/// (for that, `a` has to surround a place without touching it: a closed line or points around the place).
+/// Of an areal `b`, the boundary is tested exactly. Its inside is within the distance too unless the buffer of `a`
+/// goes around a place that it does not cover (a hole of a polygon of `a`, the middle of a closed line, the place
+/// between several points) and the place is inside a polygon of `b`. These places are found in the buffer as a polygon
+/// (the one of PostGIS), and a point of every place is tested with the distance itself, so the answer "not within"
+/// is always right, and only a place that is narrower than about 1 % of the distance (or than 1e-12 of the largest
+/// coordinate of `a`) can be missed. The buffer is not made if `a` is one or two points, segments or triangles,
+/// or if all of `b` is within the distance of one point of `a`.
 bool isFullyWithinDistance(const GeometryView & a, const GeometryView & b, Float64 distance);
 
 /// `ST_PointInsideCircle`: the point is nearer to `(center_x, center_y)` than `radius` (a point at exactly `radius`

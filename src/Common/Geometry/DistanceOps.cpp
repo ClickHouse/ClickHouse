@@ -1,15 +1,19 @@
 #include <Common/Geometry/DistanceOps.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Buffer.h>
 #include <Common/Geometry/Centroid.h>
 #include <Common/Geometry/ConvexHull.h>
+#include <Common/Geometry/InscribedCircle.h>
 #include <Common/Geometry/Predicates.h>
+#include <Common/Geometry/TopologyOverlay.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 
 
 namespace DB
@@ -1405,6 +1409,37 @@ public:
         return isCovered();
     }
 
+    /// All points of `other` are not farther than `distance` from one point of the geometry (from the one that is
+    /// the nearest to the first point of `other`): then everything between them is not farther either, because
+    /// a disc is convex. It is so for most polygons that are small in comparison with the distance.
+    bool coversByOnePoint(const GeometryView & other)
+    {
+        const Point * start = nullptr;
+        for (const Part & part : other.parts)
+        {
+            if (part.size != 0)
+            {
+                start = part.data;
+                break;
+            }
+        }
+        if (!start)
+            return false;
+
+        Search search;
+        search.slack = slack();
+        pointGeometry(*start, geometry, search);
+        if (!(search.best <= distance))
+            return false;
+
+        const Point center = search.second;
+        for (const Part & part : other.parts)
+            for (size_t i = 0; i < part.size; ++i)
+                if (!(pointDistance(part.data[i], center) <= distance))
+                    return false;
+        return true;
+    }
+
 private:
     Prepared & geometry;
     Float64 distance;
@@ -1533,6 +1568,253 @@ private:
                 return true;
         }
         return covered >= 1 - parameter_tolerance;
+    }
+};
+
+/// The lines or the rings are not farther than the distance from the geometry of `coverage`.
+bool coversLines(SegmentCoverage & coverage, std::span<const Part> parts)
+{
+    for (const Part & part : parts)
+    {
+        if (part.size == 1 && !coverage.coversPoint(part.data[0]))
+            return false;
+        for (size_t i = 1; i < part.size; ++i)
+            if (!coverage.coversSegment(part.data[i - 1], part.data[i]))
+                return false;
+    }
+    return true;
+}
+
+/// Calls `f(rings)` for every polygon of an areal geometry that has an exterior ring.
+/// Stops and returns false when `f` returns false.
+template <typename F>
+bool forEachPolygon(const GeometryView & geometry, F && f)
+{
+    const size_t part_count = geometry.parts.size();
+    size_t begin = 0;
+    while (begin < part_count)
+    {
+        size_t end = begin + 1;
+        while (end < part_count && !geometry.parts[end].starts_polygon)
+            ++end;
+        if (geometry.parts[begin].size != 0 && !f(geometry.parts.subspan(begin, end - begin)))
+            return false;
+        begin = end;
+    }
+    return true;
+}
+
+inline GeometryView polygonView(std::span<const Part> rings)
+{
+    return GeometryView{Dimension::Areal, rings, GeometryType::Polygon};
+}
+
+/// The point is inside a polygon of the geometry: not on a ring and not in a hole. By the exact side
+/// (`PointInRing` of `PointInGeometry.h` has the tolerance of Boost.Geometry, which is absolute for small coordinates).
+bool isStrictlyInside(const Point & point, Prepared & geometry)
+{
+    for (const Unit & unit : geometry.units)
+    {
+        if (unit.kind != UnitKind::Polygon || pointInRing(point, geometry.chains[unit.chain_begin]) <= 0)
+            continue;
+        bool is_excluded = false;
+        for (size_t i = unit.chain_begin + 1; i < unit.chain_end && !is_excluded; ++i)
+            is_excluded = pointInRing(point, geometry.chains[i]) >= 0;
+        if (!is_excluded)
+            return true;
+    }
+    return false;
+}
+
+/// The buffer of one or two convex things (points, segments, triangles) goes around nothing:
+/// their buffers are convex, and what two convex sets have in common is in one piece.
+bool isOfTwoConvexPieces(Prepared & geometry)
+{
+    size_t count = 0;
+    for (const Unit & unit : geometry.units)
+    {
+        const Chain & chain = geometry.chains[unit.chain_begin];
+        if (unit.kind == UnitKind::Points)
+            count += chain.size;
+        else if (unit.kind == UnitKind::Line)
+            count += chain.size - 1;
+        else if (unit.chain_end - unit.chain_begin == 1 && (chain.size <= 3 || (chain.size == 4 && chain.data[0] == chain.data[3])))
+            count += 1;
+        else
+            return false;
+
+        if (count > 2)
+            return false;
+    }
+    return true;
+}
+
+/** `ST_DFullyWithin` for the inside of the polygons of the second geometry, `b`.
+  *
+  * When the boundary of a polygon of `b` is within the distance of `a`, the inside of the polygon is within it too,
+  * unless the buffer of `a` goes around a place that it does not cover, and the place is inside the polygon: a hole
+  * of a polygon of `a` that the buffer does not fill, the middle of a closed line, the place between several points.
+  * The boundary of the polygon does not pass through such a place, so the place is inside the polygon as a whole
+  * or outside of it as a whole, and one point of the place tells which.
+  *
+  * The places are found in the buffer of `a` as a polygon, which is made as PostGIS makes it for this function
+  * (16 segments in a quarter of a circle): they are the holes of the buffer if it is one polygon; otherwise
+  * the parts of a frame around the buffer that the buffer does not cover, except the part that reaches the frame.
+  * The point of a place (its witness) is a point of its part that is farther from `a` than the distance.
+  * That is tested with the distance itself, so the answer "not within" is never an effect of the approximation.
+  *
+  * The polygon is not the buffer: its arcs are chords, and the shallow concavities of the lines are deleted before
+  * the offset. It contains the buffer of 0.99 of the distance and is inside the buffer of 1.01 of it. So:
+  * - if the boundary of a polygon of `b` is within 0.99 of the distance, it does not meet the parts, and
+  *   the witnesses decide;
+  * - otherwise the part of that polygon of `b` that the polygon of the buffer does not cover is calculated and
+  *   searched for a witness the same way: it is narrow pieces along the boundary, or it has a place in it.
+  * A place is missed only if its part is so narrow that neither the point on its surface nor the center of its
+  * largest inscribed circle is farther than the distance: places that are narrower than about 1 % of the distance.
+  *
+  * The buffer is made for a distance that is not less than 1e-12 of the largest coordinate of `a` (the offsets
+  * of a smaller distance are lost in the rounding of the coordinates), also for the distance 0. Then the witnesses
+  * decide, and a place that is narrower than that is missed.
+  *
+  * The object keeps the buffer and the witnesses of the last geometry and distance, and the memory of the operations.
+  */
+class InsideCoverage
+{
+public:
+    /// The first geometry is another one in the calls that follow.
+    void forget() { is_made = false; }
+
+    /// The inside of the polygons of `b`, whose boundaries are within the distance, is within the distance too.
+    /// `coverage` is of `prepared` (which is of `a`) and of `distance`.
+    bool covers(Prepared & prepared, SegmentCoverage & coverage, const GeometryView & a, const GeometryView & b, Float64 distance)
+    {
+        if (!is_made || made_distance != distance)
+            make(prepared, coverage, a, distance);
+
+        bool b_is_prepared = false;
+        auto is_inside_b = [&](const Point & point)
+        {
+            if (!b_is_prepared)
+            {
+                prepared_b.assign(b);
+                b_is_prepared = true;
+            }
+            return isStrictlyInside(point, prepared_b);
+        };
+
+        for (const Point & witness : witnesses)
+            if (is_inside_b(witness))
+                return false;
+
+        const Float64 inner_distance = (1 - polygon_error) * buffer_distance;
+        if (distance <= inner_distance)
+            return true;
+
+        SegmentCoverage inner(prepared, inner_distance);
+        return forEachPolygon(b, [&](std::span<const Part> rings)
+        {
+            if (coversLines(inner, rings))
+                return true;
+
+            overlay_engine.overlay(polygonView(rings), buffer_view, OverlayOperation::Difference, 0, uncovered);
+            return forEachPolygon(uncovered.view(uncovered_parts), [&](std::span<const Part> uncovered_rings)
+            {
+                /// The point is of `b` unless the rounding of the overlay has moved it out.
+                Point witness;
+                return !(findWitness(coverage, polygonView(uncovered_rings), witness) && is_inside_b(witness));
+            });
+        });
+    }
+
+private:
+    static constexpr Int64 quad_segs = 16;
+    static constexpr Float64 polygon_error = 0.01;
+    static constexpr Float64 min_relative_distance = 1e-12;
+
+    bool is_made = false;
+    /// The distance of the question and the distance of the buffer.
+    Float64 made_distance = 0;
+    Float64 buffer_distance = 0;
+    Geometry buffer;
+    Vector<Part> buffer_parts;
+    GeometryView buffer_view;
+    Vector<Point> witnesses;
+
+    BufferEngine buffer_engine;
+    OverlayEngine overlay_engine;
+    Geometry uncovered;
+    Vector<Part> uncovered_parts;
+    Prepared prepared_b;
+
+    /// A point of the polygon that is farther from the geometry of `coverage` than its distance.
+    static bool findWitness(SegmentCoverage & coverage, const GeometryView & polygon, Point & witness)
+    {
+        return (pointOnSurfaceOf(polygon, witness) && !coverage.coversPoint(witness))
+            || (maximumInscribedCircleCenter(polygon, witness) && !coverage.coversPoint(witness));
+    }
+
+    void make(Prepared & prepared, SegmentCoverage & coverage, const GeometryView & a, Float64 distance)
+    {
+        is_made = false;
+        witnesses.clear();
+        made_distance = distance;
+        buffer_distance = std::max(distance, min_relative_distance * prepared.max_abs);
+
+        BufferParameters parameters;
+        parameters.quad_segs = quad_segs;
+        buffer_engine.buffer(a, buffer_distance, parameters, buffer);
+        buffer_view = buffer.view(buffer_parts);
+
+        size_t polygon_count = 0;
+        forEachPolygon(buffer_view, [&](std::span<const Part>)
+        {
+            ++polygon_count;
+            return true;
+        });
+
+        if (polygon_count == 1)
+        {
+            /// The places of one polygon are its holes.
+            for (const Part & part : buffer_view.parts)
+            {
+                if (part.starts_polygon || part.size == 0 || &part == buffer_view.parts.data())
+                    continue;
+
+                Part hole = part;
+                hole.starts_polygon = true;
+                Point witness;
+                if (findWitness(coverage, polygonView(std::span<const Part>(&hole, 1)), witness))
+                    witnesses.push_back(witness);
+            }
+        }
+        else if (polygon_count > 1)
+        {
+            /// Polygons can be in the holes of other polygons, and several polygons that touch each other
+            /// can go around a place together.
+            const Box box = boxOfPoints(buffer.points.data(), buffer.points.size());
+            const Float64 margin = std::max(box.max_corner.x - box.min_corner.x, box.max_corner.y - box.min_corner.y);
+            const Float64 left = box.min_corner.x - margin;
+            const Float64 bottom = box.min_corner.y - margin;
+            const Float64 right = box.max_corner.x + margin;
+            const Float64 top = box.max_corner.y + margin;
+            const std::array<Point, 5> frame{Point(left, bottom), Point(left, top), Point(right, top), Point(right, bottom), Point(left, bottom)};
+            const Part frame_ring{frame.data(), frame.size(), true};
+
+            overlay_engine.overlay(polygonView(std::span<const Part>(&frame_ring, 1)), buffer_view, OverlayOperation::Difference, 0, uncovered);
+            forEachPolygon(uncovered.view(uncovered_parts), [&](std::span<const Part> rings)
+            {
+                /// The part that reaches the frame is what is around the buffer, not what the buffer is around.
+                const Box ring_box = boxOfPoints(rings[0].data, rings[0].size);
+                const bool is_enclosed = ring_box.min_corner.x > left + margin / 2 && ring_box.min_corner.y > bottom + margin / 2
+                    && ring_box.max_corner.x < right - margin / 2 && ring_box.max_corner.y < top - margin / 2;
+
+                Point witness;
+                if (is_enclosed && findWitness(coverage, polygonView(rings), witness))
+                    witnesses.push_back(witness);
+                return true;
+            });
+        }
+        is_made = true;
     }
 };
 
@@ -2006,7 +2288,9 @@ bool withinDistance(Prepared & a, Prepared & b, Float64 distance)
     return search.best <= distance;
 }
 
-bool fullyWithinDistance(Prepared & prepared, const GeometryView & b, Float64 distance)
+/// `a` is the geometry of `prepared`. `inside_coverage` is made when it is needed for the first time.
+bool fullyWithinDistance(
+    Prepared & prepared, const GeometryView & a, const GeometryView & b, Float64 distance, std::unique_ptr<InsideCoverage> & inside_coverage)
 {
     checkDistanceArgument(distance);
     if (std::isnan(distance))
@@ -2026,35 +2310,16 @@ bool fullyWithinDistance(Prepared & prepared, const GeometryView & b, Float64 di
         return true;
     }
 
-    for (const Part & part : b.parts)
-    {
-        if (part.size == 1 && !coverage.coversPoint(part.data[0]))
-            return false;
-        for (size_t i = 1; i < part.size; ++i)
-            if (!coverage.coversSegment(part.data[i - 1], part.data[i]))
-                return false;
-    }
+    if (!coversLines(coverage, b.parts))
+        return false;
 
-    if (b.dimension == Dimension::Areal)
-    {
-        /// One point inside every polygon: it tells apart a polygon whose boundary is near enough to `a`
-        /// but whose inside is not (`a` is a ring around it, for example).
-        const size_t part_count = b.parts.size();
-        size_t begin = 0;
-        while (begin < part_count)
-        {
-            size_t end = begin + 1;
-            while (end < part_count && !b.parts[end].starts_polygon)
-                ++end;
+    /// The boundaries of the polygons are within the distance; what is left is their inside.
+    if (b.dimension != Dimension::Areal || distance == infinity || isOfTwoConvexPieces(prepared) || coverage.coversByOnePoint(b))
+        return true;
 
-            Point inside;
-            const GeometryView polygon{Dimension::Areal, b.parts.subspan(begin, end - begin), GeometryType::Polygon};
-            if (pointOnSurfaceOf(polygon, inside) && !coverage.coversPoint(inside))
-                return false;
-            begin = end;
-        }
-    }
-    return true;
+    if (!inside_coverage)
+        inside_coverage = std::make_unique<InsideCoverage>();
+    return inside_coverage->covers(prepared, coverage, a, b, distance);
 }
 
 std::optional<Float64> farthestDistance(HullSide & a, HullSide & b)
@@ -2109,7 +2374,8 @@ bool isWithinDistance(const GeometryView & a, const GeometryView & b, Float64 di
 bool isFullyWithinDistance(const GeometryView & a, const GeometryView & b, Float64 distance)
 {
     Prepared prepared(a);
-    return fullyWithinDistance(prepared, b, distance);
+    std::unique_ptr<InsideCoverage> inside_coverage;
+    return fullyWithinDistance(prepared, a, b, distance, inside_coverage);
 }
 
 std::optional<bool> pointInsideCircle(const GeometryView & point, Float64 center_x, Float64 center_y, Float64 radius)
@@ -2216,6 +2482,8 @@ struct PreparedDistance::Impl
     Prepared kept;
     HullSide kept_hull;
     bool kept_hull_is_made = false;
+    /// For `isFullyWithinDistance`: made when the inside of polygons is tested for the first time.
+    std::unique_ptr<InsideCoverage> inside_coverage;
 
     /// The memory for the arguments that are not kept, by their positions.
     std::array<Prepared, 2> prepared;
@@ -2259,6 +2527,8 @@ struct PreparedDistance::Impl
         kept_view = GeometryView{geometry.dimension, std::span<const Part>(kept_parts.data(), kept_parts.size()), geometry.type};
         kept.assign(kept_view);
         kept_hull_is_made = false;
+        if (inside_coverage)
+            inside_coverage->forget();
         has_copy = true;
     }
 
@@ -2344,7 +2614,10 @@ bool PreparedDistance::isWithinDistance(const GeometryView & a, const GeometryVi
 
 bool PreparedDistance::isFullyWithinDistance(const GeometryView & a, const GeometryView & b, Float64 distance)
 {
-    return fullyWithinDistance(impl->side(0, a), impl->view(1, b), distance);
+    /// What has been found for the first geometry stays only while it is the kept one.
+    if (impl->inside_coverage && impl->kept_position != 0)
+        impl->inside_coverage->forget();
+    return fullyWithinDistance(impl->side(0, a), impl->view(0, a), impl->view(1, b), distance, impl->inside_coverage);
 }
 
 std::optional<Float64> PreparedDistance::maxDistance(const GeometryView & a, const GeometryView & b)
