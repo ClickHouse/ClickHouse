@@ -20,5 +20,7 @@ With parallel replicas, parallel_full_sorting_merge join:
 ['ReadType: Default','ReadType: InOrder']
 With plan-based parallel replicas, full_sorting_merge join:
 ['ReadType: InOrder','ReadType: InOrder']
+With plan-based parallel replicas, the coordinated read is distributed:
+1
 1000
 OK

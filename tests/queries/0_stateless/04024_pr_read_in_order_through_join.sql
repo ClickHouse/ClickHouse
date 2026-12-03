@@ -128,6 +128,13 @@ SELECT arraySort(groupArray(trim(explain))) FROM (
     SETTINGS join_algorithm = 'full_sorting_merge', max_rows_in_set_to_optimize_join = 0, query_plan_join_shard_by_pk_ranges = 0, enable_join_runtime_filters = 0, parallel_replicas_plan_based = 1
 ) WHERE explain LIKE '%ReadType%';
 
+SELECT 'With plan-based parallel replicas, the coordinated read is distributed:';
+SELECT countIf(trim(explain) LIKE 'ReadFromParallelReplicas%') > 0 FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM events INNER JOIN times ON events.Time = times.Time
+    SETTINGS join_algorithm = 'full_sorting_merge', max_rows_in_set_to_optimize_join = 0, query_plan_join_shard_by_pk_ranges = 0, enable_join_runtime_filters = 0, parallel_replicas_plan_based = 1
+);
+
 -- Also run the actual queries with failpoints to verify no coordination mode mismatch
 SYSTEM ENABLE FAILPOINT parallel_replicas_wait_for_unused_replicas;
 
