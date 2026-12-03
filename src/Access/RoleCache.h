@@ -4,7 +4,7 @@
 #include <mutex>
 #include <unordered_set>
 #include <Access/EnabledRoles.h>
-#include <Poco/AccessExpireCache.h>
+#include <Common/ExpireAfterAccessCache.h>
 
 
 namespace DB
@@ -43,7 +43,7 @@ private:
     /// Set while applying a batch of changes; the recalculation is coalesced to once per notification batch.
     bool need_collect_enabled_roles TSA_GUARDED_BY(mutex) = false;
 
-    Poco::AccessExpireCache<UUID, RolePtr> TSA_GUARDED_BY(mutex) cache;
+    ExpireAfterAccessCache<UUID, RolePtr> TSA_GUARDED_BY(mutex) cache;
 
     std::map<EnabledRoles::Params, std::weak_ptr<EnabledRoles>> TSA_GUARDED_BY(mutex) enabled_roles_by_params;
 
