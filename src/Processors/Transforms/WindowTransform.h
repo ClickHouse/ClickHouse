@@ -1,5 +1,7 @@
 #pragma once
 
+#include <limits>
+
 #include <Interpreters/WindowDescription.h>
 
 #include <WindowFunctions/Common/WindowBounds.h>
@@ -125,15 +127,26 @@ private:
     RowNumber batch_start;
     /// The number of rows the aggregate functions add to their states to evaluate the pending batch. The batch
     /// is evaluated early when it exceeds `max_batch_frame_rows`, so that the row walk checks cancellation
-    /// between the batches (see `computeReadyRows`). The frame of the previous row in the partition is needed
-    /// to compute it.
+    /// between the batches (see `computeReadyRows`). It is counted lazily, every `batch_frame_rows_check_interval`
+    /// rows, from the frames recorded in `bounds`: a per-row update is a measurable slowdown of cheap functions
+    /// such as `count`. The frame of the previous row in the partition is needed to compute it.
     Int64 batch_frame_rows = 0;
+    /// The rows of the pending batch already accounted in `batch_frame_rows`.
+    Int64 batch_frame_rows_counted = 0;
+    /// The number of rows in the pending batch at which `batch_frame_rows` is updated next; never reached when
+    /// the rows are not counted.
+    Int64 batch_frame_rows_next_check = std::numeric_limits<Int64>::max();
     /// Whether `batch_frame_rows` is counted: only an aggregate function recalculated over a moving frame
     /// start can make the work of a batch much larger than the number of its rows.
     bool count_batch_frame_rows = false;
     Int64 previous_frame_start = 0;
     Int64 previous_frame_end = 0;
-    static constexpr Int64 max_batch_frame_rows = 1 << 20;
+    static constexpr Int64 max_batch_frame_rows = 1 << 24;
+    static constexpr Int64 batch_frame_rows_check_interval = 256;
+
+    /// Accounts the rows of the pending batch recorded since the last call, and tells whether the batch has to be
+    /// evaluated now.
+    bool updateBatchFrameRows();
 };
 
 }

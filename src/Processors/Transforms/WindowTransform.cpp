@@ -164,6 +164,8 @@ WindowTransform::WindowTransform(SharedHeader input_header_, SharedHeader output
     count_batch_frame_rows = params.requirements.frame_start && params.requirements.frame_end
         && params.window_description.frame.begin_type != WindowFrame::BoundaryType::Unbounded
         && std::ranges::any_of(aggregate_functions, [](const auto & slot) { return slot.function->recalculatesFrames(); });
+    if (count_batch_frame_rows)
+        batch_frame_rows_next_check = batch_frame_rows_check_interval;
 }
 
 WindowTransform::~WindowTransform()
@@ -191,7 +193,8 @@ void WindowTransform::computeReadyRows()
     while (!isCancelledOrOuterCancelled())
     {
         if (bounds.rows != 0
-            && (peers.current().location.block != batch_start.block || batch_frame_rows >= max_batch_frame_rows))
+            && (peers.current().location.block != batch_start.block
+                || (bounds.rows >= batch_frame_rows_next_check && updateBatchFrameRows())))
             evaluateRowsBatch();
 
         if (peers.current().location == partition.bounds().end)
@@ -229,19 +232,6 @@ void WindowTransform::recordCurrentRowBounds()
         bounds.frame_start.push_back(frame.bounds().start.row_index_in_partition);
     if (params.requirements.frame_end)
         bounds.frame_end.push_back(frame.bounds().end.row_index_in_partition);
-    if (count_batch_frame_rows)
-    {
-        /// Mirrors `AggregateWindowFunctionRecalculate`: it adds the whole frame when the frame start moves,
-        /// and the rows the frame end advanced by otherwise.
-        const Int64 frame_start = frame.bounds().start.row_index_in_partition;
-        const Int64 frame_end = frame.bounds().end.row_index_in_partition;
-        if (frame_start != previous_frame_start)
-            batch_frame_rows += std::max<Int64>(frame_end - frame_start, 0);
-        else
-            batch_frame_rows += std::max<Int64>(frame_end - previous_frame_end, 0);
-        previous_frame_start = frame_start;
-        previous_frame_end = frame_end;
-    }
     if (params.requirements.peers_start)
         bounds.peers_start.push_back(peers.bounds().start.row_index_in_partition);
     if (params.requirements.peers_start)
@@ -251,6 +241,24 @@ void WindowTransform::recordCurrentRowBounds()
     if (params.requirements.partition_end)
         bounds.partition_end.push_back(partition.bounds().rows_count);
     ++bounds.rows;
+}
+
+bool WindowTransform::updateBatchFrameRows()
+{
+    /// Mirrors `AggregateWindowFunctionRecalculate`: it adds the whole frame when the frame start moves,
+    /// and the rows the frame end advanced by otherwise.
+    for (Int64 row = batch_frame_rows_counted; row < bounds.rows; ++row)
+    {
+        const Int64 frame_start = bounds.frame_start[row];
+        const Int64 frame_end = bounds.frame_end[row];
+        const Int64 added_from = frame_start != previous_frame_start ? frame_start : previous_frame_end;
+        batch_frame_rows += std::max<Int64>(frame_end - added_from, 0);
+        previous_frame_start = frame_start;
+        previous_frame_end = frame_end;
+    }
+    batch_frame_rows_counted = bounds.rows;
+    batch_frame_rows_next_check = bounds.rows + batch_frame_rows_check_interval;
+    return batch_frame_rows >= max_batch_frame_rows;
 }
 
 void WindowTransform::evaluateRowsBatch()
@@ -268,8 +276,17 @@ void WindowTransform::evaluateRowsBatch()
     if (block_complete)
         pending_outputs.push_back(packBlock(block, std::exchange(current_results, {})));
 
+    if (count_batch_frame_rows)
+    {
+        /// The next batch continues the partition from the last row of this one.
+        previous_frame_start = bounds.frame_start[bounds.rows - 1];
+        previous_frame_end = bounds.frame_end[bounds.rows - 1];
+        batch_frame_rows = 0;
+        batch_frame_rows_counted = 0;
+        batch_frame_rows_next_check = batch_frame_rows_check_interval;
+    }
+
     clearBounds(bounds);
-    batch_frame_rows = 0;
 }
 
 void WindowTransform::startNextPartition()
