@@ -1,6 +1,6 @@
--- The hash join in each `grace_hash` bucket keeps the left rows in order, and so must the AMAC ring. There,
--- `LEFT SEMI`, `LEFT ANTI` and `RIGHT ANY` must give the rows computed without a join, with `enable_amac_in_hash_join`
--- `on` and `off`. With `on`, the ring must look up every left row.
+-- The hash join of each `grace_hash` bucket must keep the left rows in order, so the AMAC ring cannot return them in
+-- the order it finishes them. There, `LEFT SEMI`, `LEFT ANTI` and `RIGHT ANY` must give the rows computed without a
+-- join, with `enable_amac_in_hash_join` `on` and `off`. With `on`, the ring must look up every left row.
 
 SET join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 4, grace_hash_join_max_buckets = 4;
 SET max_bytes_before_external_join = 1000000000, max_bytes_ratio_before_external_join = 0;
@@ -15,7 +15,7 @@ CREATE TABLE l (x UInt64, k UInt64) ENGINE = Memory;
 INSERT INTO l SELECT number, intHash64(if(number % 2 = 0, intDiv(number, 2), number + 1000000)) FROM numbers(16384);
 
 {# Name, join, `any_join_distinct_right_table_keys`, the table to compute from, and computed without a join: rows,
-   checksum. `RIGHT ANY` with distinct right keys is the `RightAny` strictness. #}
+   checksum. #}
 {% set kinds = [
     ('left semi', 'LEFT SEMI JOIN', 0, 'l', 'countIf(x % 2 = 0)', 'sumIf(cityHash64(x, 3 * intDiv(x, 2) + 1), x % 2 = 0)'),
     ('left anti', 'LEFT ANTI JOIN', 0, 'l', 'countIf(x % 2 = 1)', 'sumIf(cityHash64(x, 0), x % 2 = 1)'),

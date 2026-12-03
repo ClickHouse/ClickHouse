@@ -1,13 +1,12 @@
 #pragma once
 
 #include <Interpreters/HashJoin/AmacRing.h>
-#include <Interpreters/HashJoin/LookupMethod.h>
+#include <Interpreters/HashJoin/PrepareKeys.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/HashTable.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <base/arithmeticOverflow.h>
 
-#include <algorithm>
 #include <array>
 #include <concepts>
 #include <type_traits>
@@ -35,7 +34,7 @@ struct AmacNotFound
     static constexpr size_t getOffset() { return 0; }
 };
 
-template <typename KeyGetter, typename Map, bool robin_hood, bool fast_path, bool row_list, typename OnRow, bool prefetch_used_flags>
+template <typename KeyGetter, typename Map, bool robin_hood, bool fast_path, typename OnRow, bool prefetch_used_flags>
 struct AmacFindPolicy
 {
     using Cell = typename Map::cell_type;
@@ -44,8 +43,8 @@ struct AmacFindPolicy
     static constexpr bool store_hash = requires(const Cell & cell) { cell.saved_hash; };
     static constexpr bool prefetch_asof = std::is_same_v<typename Map::mapped_type, AsofRowRefs>;
     static constexpr HashTableNoState no_state{};
-    /// Split into chunks so the slot row index fits in `UInt16`; any size up to 65536 works.
-    static constexpr size_t chunk_rows_max = 1uz << 13;
+    /// The slot row index is `UInt16`.
+    static constexpr size_t max_rows = 1uz << 16;
     static_assert(Map::NUM_BUCKETS <= 256);
     static_assert(!robin_hood || !one_bucket, "Only the buckets of a map of several buckets switch to the Robin Hood mode");
 
@@ -111,9 +110,7 @@ struct AmacFindPolicy
     const Bucket * buckets = nullptr;
     Bucket table{};
     size_t first = 0;
-    const UInt64 * list = nullptr;
-    size_t position_base = 0;
-    const UInt8 * skip_data = nullptr; /// indexed by the block row, not by the chunk
+    const UInt8 * skip_data = nullptr; /// indexed by the block row, not by the position
     const StoredKey * ready_keys = nullptr;
     Arena & pool;
     OnRow on_row;
@@ -143,14 +140,6 @@ struct AmacFindPolicy
             return map.hash(cell.getKey());
     }
 
-    [[nodiscard]] ALWAYS_INLINE size_t indexAt(size_t i) const
-    {
-        if constexpr (row_list)
-            return list[i];
-        else
-            return first + i;
-    }
-
     ALWAYS_INLINE decltype(auto) keyHolderAt(size_t i [[maybe_unused]], size_t ind [[maybe_unused]])
     {
         if constexpr (reads_ready_keys)
@@ -159,10 +148,11 @@ struct AmacFindPolicy
             return key_getter.getKeyHolder(ind, pool);
     }
 
-    ALWAYS_INLINE void miss(const Ring & ring, size_t s)
+    ALWAYS_INLINE AmacStepResult miss(const Ring & ring, size_t s)
     {
         const size_t i = ring.row[s];
-        on_row(position_base + i, indexAt(i), AmacNotFound<Cell>{});
+        on_row(i, first + i, AmacNotFound<Cell>{});
+        return AmacStepResult::Done;
     }
 
     /// A nonzero key's offset is its one-based cell index across all buckets.
@@ -175,21 +165,21 @@ struct AmacFindPolicy
         return offset;
     }
 
-    ALWAYS_INLINE AmacStepResult emitHit(const Ring & ring, size_t s, const Cell * cell, size_t offset)
+    ALWAYS_INLINE AmacStepResult hit(const Ring & ring, size_t s, const Cell * cell, size_t offset)
     {
         const size_t i = ring.row[s];
-        on_row(position_base + i, indexAt(i), AmacFound<Cell>{cell, offset});
+        on_row(i, first + i, AmacFound<Cell>{cell, offset});
         return AmacStepResult::Done;
     }
 
     ALWAYS_INLINE bool start(Ring & ring, size_t s, size_t i)
     {
-        const size_t ind = indexAt(i);
+        const size_t ind = first + i;
         if constexpr (!fast_path)
         {
             if (skip_data && skip_data[ind])
             {
-                on_row(position_base + i, ind, AmacNotFound<Cell>{});
+                on_row(i, ind, AmacNotFound<Cell>{});
                 return false;
             }
         }
@@ -200,9 +190,9 @@ struct AmacFindPolicy
             /// The zero key lives outside the cell buffer, so resolve it synchronously.
             const Cell * cell = map.find(key);
             if (cell)
-                on_row(position_base + i, ind, AmacFound<Cell>{cell, map.offsetInternal(cell)});
+                on_row(i, ind, AmacFound<Cell>{cell, map.offsetInternal(cell)});
             else
-                on_row(position_base + i, ind, AmacNotFound<Cell>{});
+                on_row(i, ind, AmacNotFound<Cell>{});
             return false;
         }
         const size_t hash = map.hash(key);
@@ -248,7 +238,7 @@ struct AmacFindPolicy
                     return AmacStepResult::Advance;
                 case AsofStage::Match:
                     ring.stage[s] = AsofStage::FindKey;
-                    return emitHit(ring, s, cell, cellOffset(ring, s, cell));
+                    return hit(ring, s, cell, cellOffset(ring, s, cell));
                 case AsofStage::FindKey:
                     break;
             }
@@ -258,14 +248,11 @@ struct AmacFindPolicy
             if (const size_t offset = ring.pending_offsets[s])
             {
                 ring.pending_offsets[s] = 0;
-                return emitHit(ring, s, cell, offset);
+                return hit(ring, s, cell, offset);
             }
         }
         if (cell->isZero(no_state))
-        {
-            miss(ring, s);
-            return AmacStepResult::Done;
-        }
+            return miss(ring, s);
         const StoredKey & key = ring.key[s];
         size_t hash = 0;
         if constexpr (store_hash)
@@ -282,13 +269,13 @@ struct AmacFindPolicy
             {
                 const size_t offset = cellOffset(ring, s, cell);
                 if (!used_flags)
-                    return emitHit(ring, s, cell, offset);
+                    return hit(ring, s, cell, offset);
                 __builtin_prefetch(used_flags + offset, 0, 3);
                 ring.pending_offsets[s] = offset;
                 return AmacStepResult::Advance;
             }
             else
-                return emitHit(ring, s, cell, cellOffset(ring, s, cell));
+                return hit(ring, s, cell, cellOffset(ring, s, cell));
         }
         const Bucket & bucket = bucketOf(ring, s);
         if constexpr (robin_hood)
@@ -297,10 +284,7 @@ struct AmacFindPolicy
             const size_t place = static_cast<size_t>(cell - bucket.cells);
             const size_t distance = ring.distance[s];
             if (distance && (common::subIgnoreOverflow(place, hashOf(*cell)) & bucket.mask) < distance)
-            {
-                miss(ring, s);
-                return AmacStepResult::Done;
-            }
+                return miss(ring, s);
             ring.distance[s] = static_cast<UInt32>(distance + 1);
         }
         if (++cell == bucket.cells_end) [[unlikely]]
@@ -327,7 +311,7 @@ template <typename KeyGetter, typename Map, bool robin_hood>
 constexpr bool amac_probe_supported = AmacWalkableMap<Map> && (!robin_hood || amac_buckets_switch_to_robin_hood<Map>)
     && !is_low_cardinality_join_key_getter<KeyGetter>;
 
-/// Requires a frozen table whose bucket mode matches `robin_hood`, and pre-built keys for `BuildsKeys` getters.
+/// Requires a frozen table whose bucket mode matches `robin_hood`, and at most `AmacFindPolicy::max_rows` rows.
 template <bool robin_hood, bool prefetch_used_flags = false>
 struct AmacLookup
 {
@@ -352,17 +336,18 @@ struct AmacLookup
         using Map = JoinMapOf<TYPE, Maps>;
         using Cell = typename Map::cell_type;
         using KeyGetter = typename KeyGetterForType<TYPE, const Map>::Type;
-        using Policy = AmacFindPolicy<KeyGetter, Map, robin_hood, fast_path, row_list, std::decay_t<OnRow>, prefetch_used_flags>;
+        using Policy = AmacFindPolicy<KeyGetter, Map, robin_hood, fast_path, std::decay_t<OnRow>, prefetch_used_flags>;
         constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
         static_assert(std::is_void_v<decltype(on_row(0uz, 0uz, AmacNotFound<Cell>{}))>, "The ring cannot stop at a row");
 
-        chassert(row_list == (args.rows.rows != nullptr));
+        static_assert(!row_list, "The ring looks up a range of rows, not a row list");
         const Map & map = args.table.mapOf<TYPE, Maps>();
         chassert(map.bucket_cells.size() == Map::NUM_BUCKETS, "The table was not frozen");
         chassert(map.robin_hood_buckets == (robin_hood ? Map::RobinHoodBuckets::All : Map::RobinHoodBuckets::None));
         decltype(auto) key_getter = keyGetterFor<Policy, KeyGetter, is_asof_join>(args);
 
         const size_t size = args.rows.size;
+        chassert(size <= Policy::max_rows);
         const UInt8 * skip_data = nullptr;
         if constexpr (!fast_path)
         {
@@ -370,37 +355,25 @@ struct AmacLookup
                 skip_data = skipBytesOf(args);
         }
         Arena pool;
-        const auto * ready_keys = static_cast<const typename Policy::StoredKey *>(args.disjunct.ready_keys);
-        chassert(!Policy::reads_ready_keys || ready_keys || !size, "The prepare step of the rows did not run");
+        const typename Policy::StoredKey * ready_keys = nullptr;
+        if constexpr (Policy::reads_ready_keys)
+            ready_keys = prepareKeys<TYPE, Maps>(args, skip_data);
 
-        for (size_t chunk_begin = 0; chunk_begin < size; chunk_begin += Policy::chunk_rows_max)
-        {
-            const size_t chunk_rows = std::min(Policy::chunk_rows_max, size - chunk_begin);
-            Policy policy{
-                .key_getter = key_getter,
-                .map = map,
-                .buckets = map.bucket_cells.data(),
-                .table = map.bucket_cells.front(),
-                .first = args.rows.first + chunk_begin,
-                .list = row_list ? args.rows.rows + chunk_begin : nullptr,
-                .position_base = chunk_begin,
-                .skip_data = skip_data,
-                .ready_keys = Policy::reads_ready_keys ? ready_keys + chunk_begin : nullptr,
-                .pool = pool,
-                .on_row = on_row,
-                .used_flags = args.used_flags};
-            /// Inlined, so that what `on_row` captured by reference stays in registers, like the fields of the frame-local policy.
-            [[clang::always_inline]] amacRun(policy, chunk_rows);
-        }
+        Policy policy{
+            .key_getter = key_getter,
+            .map = map,
+            .buckets = map.bucket_cells.data(),
+            .table = map.bucket_cells.front(),
+            .first = args.rows.first,
+            .skip_data = skip_data,
+            .ready_keys = ready_keys,
+            .pool = pool,
+            .on_row = on_row,
+            .used_flags = args.used_flags};
+        /// Inlined, so that what `on_row` captured by reference stays in registers, like the fields of the frame-local policy.
+        [[clang::always_inline]] amacRun(policy, size);
         return size;
     }
 };
-
-extern template FindKeysFn selectFindKeys<HashJoin::MapsOne, AmacLookup<false>>(HashJoin::Type, FindKeysMode, bool);
-extern template FindKeysFn selectFindKeys<HashJoin::MapsOne, AmacLookup<true>>(HashJoin::Type, FindKeysMode, bool);
-extern template FindKeysFn selectFindKeys<HashJoin::MapsAll, AmacLookup<false>>(HashJoin::Type, FindKeysMode, bool);
-extern template FindKeysFn selectFindKeys<HashJoin::MapsAll, AmacLookup<true>>(HashJoin::Type, FindKeysMode, bool);
-extern template FindKeysFn selectFindKeys<HashJoin::MapsSet, AmacLookup<false>>(HashJoin::Type, FindKeysMode, bool);
-extern template FindKeysFn selectFindKeys<HashJoin::MapsSet, AmacLookup<true>>(HashJoin::Type, FindKeysMode, bool);
 
 }

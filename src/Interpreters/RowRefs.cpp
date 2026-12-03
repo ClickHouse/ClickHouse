@@ -164,8 +164,8 @@ public:
 
     void prefetchSearch() const override
     {
-        /// Lazy sorting can move entries within the array, but both arrays keep their addresses after the build.
         __builtin_prefetch(entries.data() + entries.size() / 2, 0, 3);
+        /// Which row ref matches is known only after the search, so they are prefetched only when one cache line holds them all.
         if (row_refs.size() <= CH_CACHE_LINE_SIZE / sizeof(RowRef))
             __builtin_prefetch(row_refs.data(), 0, 3);
     }

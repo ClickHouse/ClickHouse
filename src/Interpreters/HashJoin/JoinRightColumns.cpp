@@ -1,15 +1,9 @@
 #include <Interpreters/HashJoin/JoinRightColumns.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
-#include <Common/ProfileEvents.h>
 #include <base/MemorySanitizer.h>
 
 #include <algorithm>
-
-namespace ProfileEvents
-{
-extern const Event JoinProbeAmacRows;
-}
 
 namespace DB
 {
@@ -101,33 +95,18 @@ ProbeRows rowsToProbe(const JoinRightColumnsData & data, size_t k)
     return {.first = data.batch_first_row, .rows = nullptr, .size = data.batch_rows};
 }
 
-FindKeysFn ringFn(const JoinRightColumnsData & data, size_t k)
-{
-    const auto & ring = k == 0 ? data.functions.find_keys_ring_first : data.functions.find_keys_ring_later;
-    return ring[data.tables[k]->bucketsAreRobinHood()];
-}
-
 size_t findKeysOfDisjunct(JoinRightColumnsData & data, size_t k)
 {
-    const Functions & functions = data.functions;
     DisjunctState & disjunct = data.left_block_state.disjuncts[k];
-    const ProbeRows probe_rows = rowsToProbe(data, k);
-    const FindKeysArgs args{
-        .table = *data.tables[k],
-        .disjunct = disjunct,
-        .rows = probe_rows,
-        .enable_prefetch = data.added_columns.enable_prefetch,
-        .base = data.batch_first_row,
-        .words = data.matchWordsOf(k),
-        .key_offsets = data.key_offsets,
-        .max_output_rows = data.max_joined_rows - std::min<size_t>(data.added_rows, data.max_joined_rows)};
-    const FindKeysFn ring = probe_rows.size && args.table.shouldUseAmacLookup(data.added_columns.amac_mode) ? ringFn(data, k) : nullptr;
-    if (!ring)
-        return (k == 0 ? functions.find_keys_first : functions.find_keys_later)(args);
-    if (const PrepareKeysFn prepare_keys = k == 0 ? functions.prepare_keys_first : functions.prepare_keys_later)
-        prepare_keys(args);
-    ProfileEvents::increment(ProfileEvents::JoinProbeAmacRows, probe_rows.size);
-    return ring(args);
+    return (k == 0 ? data.functions.find_keys_first : data.functions.find_keys_later)(
+        {.table = *data.tables[k],
+         .disjunct = disjunct,
+         .rows = rowsToProbe(data, k),
+         .enable_prefetch = data.added_columns.enable_prefetch,
+         .base = data.batch_first_row,
+         .words = data.matchWordsOf(k),
+         .key_offsets = data.key_offsets,
+         .max_output_rows = data.max_joined_rows - std::min<size_t>(data.added_rows, data.max_joined_rows)});
 }
 
 /// For a join that stops at the first match: removes the rows that disjunct `k` matched from `unmatched_rows`. The match
@@ -400,8 +379,6 @@ size_t runProbe(
         data.batch_rows = rows;
         const size_t num_search_batches = (rows + max_search_batch_rows - 1) / max_search_batch_rows;
         data.search_batch_rows = num_search_batches ? (rows + num_search_batches - 1) / num_search_batches : 0;
-        if (functions.uses_amac)
-            ProfileEvents::increment(ProfileEvents::JoinProbeAmacRows, rows);
         return functions.add_matches(data);
     }
 

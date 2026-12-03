@@ -27,8 +27,7 @@ struct DisjunctState
     /// See `skipBytesOf`.
     std::optional<const UInt8 *> skip;
     IColumn::Filter skip_buffer;
-    /// See `PrepareKeysFn`.
-    const void * ready_keys = nullptr;
+    /// See `prepareKeys`.
     PODArray<UInt64> ready_keys_buffer;
 };
 

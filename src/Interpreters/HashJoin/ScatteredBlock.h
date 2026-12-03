@@ -285,8 +285,8 @@ struct ScatteredBlock : private boost::noncopyable
         selector = Selector(std::move(new_selector));
     }
 
-    /// Keeps the rows at positions `rows_to_keep` of a block whose selector is one range starting at row 0, in that order,
-    /// which may differ from the input order.
+    /// Keeps the rows at positions `rows_to_keep`, in the order of `rows_to_keep`. Requires a selector that is one range
+    /// starting at row 0.
     void gather(IColumn::Offsets && rows_to_keep, bool lazy)
     {
         if (!selector.isContinuousRange() || selector.getRange().first != 0)
