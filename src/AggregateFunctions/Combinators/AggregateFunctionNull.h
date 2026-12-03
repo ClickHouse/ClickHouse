@@ -644,7 +644,7 @@ public:
         const bool has_nulls = !memoryIsZero(null_map, row_begin, row_end);
         if (has_nulls && hasManyNulls(null_map, row_begin, row_end))
         {
-            addBatchLookupTable8RowByRow(row_begin, row_end, map, place_offset, std::move(init), key, columns, arena);
+            this->addBatchLookupTable8RowByRow(row_begin, row_end, map, place_offset, init, key, columns, arena);
             return;
         }
 
@@ -763,20 +763,6 @@ private:
         else
             IAggregateFunctionHelper<AggregateFunctionNullUnary>::addBatch(
                 row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
-    }
-
-    NO_INLINE void addBatchLookupTable8RowByRow(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr * map,
-        size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init,
-        const UInt8 * key,
-        const IColumn ** columns,
-        Arena * arena) const
-    {
-        IAggregateFunctionHelper<AggregateFunctionNullUnary>::addBatchLookupTable8(
-            row_begin, row_end, map, place_offset, std::move(init), key, columns, arena);
     }
 
     template <typename Func>

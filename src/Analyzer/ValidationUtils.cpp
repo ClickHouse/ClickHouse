@@ -152,7 +152,7 @@ public:
                 /// compared with the keys in their original form.
                 for (const auto & group_by_key_node : original_group_by_keys_nodes)
                 {
-                    if (grouping_function_arguments_node->isEqualLocal(*group_by_key_node))
+                    if (compareGroupByKeys(grouping_function_arguments_node, group_by_key_node))
                     {
                         found_argument_in_group_by_keys = true;
                         break;
