@@ -3763,7 +3763,13 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
                 const size_t saved_expressions_stack_size = scope.expressions_in_resolve_process_stack.size();
                 scope.expressions_in_resolve_process_stack.enterAggregateFunctionArguments();
-                SCOPE_EXIT({ scope.expressions_in_resolve_process_stack.leaveAggregateFunctionArguments(); });
+                /// The transformer is resolved in the usual way right after this, and that resolution registers the `REPLACE`
+                /// mappings of the matchers inside it. Registering them here as well would apply them twice.
+                ++replace_mappings_registration_suppressions;
+                SCOPE_EXIT({
+                    scope.expressions_in_resolve_process_stack.leaveAggregateFunctionArguments();
+                    --replace_mappings_registration_suppressions;
+                });
 
                 try
                 {
@@ -4717,10 +4723,13 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
     else if (const auto * window_node_typed = window_node->as<WindowNode>())
         parent_window_name = window_node_typed->getParentWindowName();
 
-    if (!parent_window_name.empty())
+    /// As in `resolveWindow`, the window is looked up in the nearest query scope, also from the body of a lambda,
+    /// as `x -> count() OVER w` in `SELECT * APPLY (x -> count() OVER w) ... WINDOW w AS (...)`.
+    auto * nearest_query_scope = scope.getNearestQueryScope();
+    if (!parent_window_name.empty() && nearest_query_scope)
     {
         /// A missing or recursive window is reported by `resolveWindow`.
-        auto & window_name_to_window_node = scope.window_name_to_window_node;
+        auto & window_name_to_window_node = nearest_query_scope->window_name_to_window_node;
         auto parent_window_it = window_name_to_window_node.find(parent_window_name);
         if (parent_window_it != window_name_to_window_node.end()
             && windows_in_resolve_process.emplace(parent_window_it->second.get()).second)
@@ -9860,16 +9869,27 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 const IQueryTreeNode * expression;
             };
             std::unordered_map<std::string, std::vector<ColumnReplacement>> replaced_column_names;
-            /// The unqualified matcher arguments of `count` and similar functions are removed by `resolveFunction`.
+            /** The unqualified matcher arguments of `count` and similar functions are removed by `resolveFunction`,
+              * and so is the delimiter parameter of `groupConcat` overridden by the separator argument.
+              */
             std::unordered_set<const IQueryTreeNode *> dropped_matchers;
             struct NodeToProcess
             {
                 const IQueryTreeNode * node;
                 bool is_inside_lambda;
-                /// Inside the transformers of a matcher, which are resolved when the matcher is expanded.
+                /// Inside the transformers of a matcher, which are resolved when the matcher is expanded,
+                /// or inside a clause resolved before `GROUP BY`. The lambdas there are resolved before `GROUP BY` too.
                 bool is_inside_matcher;
             };
             std::vector<NodeToProcess> nodes_to_process{{query_node_typed.getProjectionNode().get(), false, false}};
+            /** The matchers of `PREWHERE` and `WHERE` are expanded before `GROUP BY` as well, and their `REPLACE` transformers
+              * rewrite it, as `c` in `WHERE identity(* REPLACE (1 AS c)) GROUP BY c`.
+              */
+            for (const auto & clause : {query_node_typed.getPrewhere(), query_node_typed.getWhere()})
+            {
+                if (clause)
+                    nodes_to_process.push_back({clause.get(), false, true});
+            }
             /** The matchers of a named window are expanded together with the projection expressions that refer to it,
               * as `w` in `count() OVER w ... WINDOW w AS (PARTITION BY * REPLACE (1 AS c))`, including the windows it inherits
               * from, as `w` in `WINDOW w AS (...), w2 AS (w ORDER BY ...)`. The windows that are not referred to are not expanded
@@ -9915,6 +9935,11 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                                 dropped_matchers.insert(argument.get());
                         }
                     }
+
+                    /// As in `expandMatchersInsideProjectionExpression`.
+                    const auto & parameters = function_node->getParameters().getNodes();
+                    if (!parameters.empty() && isGroupConcatWithSeparatorArgument(*function_node, scope.context) && !isLambdaCall(*function_node, scope))
+                        dropped_matchers.insert(parameters.front().get());
                 }
 
                 /** Only the replacements that may apply to a column produced by the matcher: as in `resolveMatcher`,
