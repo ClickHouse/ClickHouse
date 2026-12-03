@@ -2773,17 +2773,24 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & c
 std::string StorageObjectStorageQueue::CommittingSelectLocks::familyOf(const String & holder_key) TSA_NO_THREAD_SAFETY_ANALYSIS
 {
     auto holder_it = queries.find(holder_key);
-    if (holder_it == queries.end() || holder_it->second.expired())
+    if (holder_it == queries.end())
         return {};
-    return holder_it->second.lock()->family;
+    /// A concurrent teardown can drop the last strong reference after `find` (its destructor blocks on this thread's mutex): a null lock means the holder is gone.
+    if (auto holder = holder_it->second.lock())
+        return holder->family;
+    return {};
 }
 
 bool StorageObjectStorageQueue::CommittingSelectLocks::unitGated(const String & holder_key, const ObjectStorageQueueMetadata * metadata, int64_t now_ns) TSA_NO_THREAD_SAFETY_ANALYSIS
 {
     auto holder_it = queries.find(holder_key);
-    if (holder_it == queries.end() || holder_it->second.expired())
+    if (holder_it == queries.end())
         return false;
-    const auto & holder = *holder_it->second.lock();
+    /// A concurrent teardown can drop the last strong reference after `find` (its destructor blocks on this thread's mutex): a null lock means the holder is gone.
+    auto holder_ptr = holder_it->second.lock();
+    if (!holder_ptr)
+        return false;
+    const auto & holder = *holder_ptr;
     for (const auto & queue : holder.queues)
         if (queue.metadata.get() == metadata && queue.unit_live)
         {
