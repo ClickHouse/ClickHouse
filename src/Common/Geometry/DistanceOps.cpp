@@ -10,7 +10,6 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <numeric>
 
 
 namespace DB
@@ -105,9 +104,6 @@ public:
         for (size_t i = 0; i < count; ++i)
             boxes[i] = box_of(i);
 
-        ids.resize(count);
-        std::iota(ids.begin(), ids.end(), 0);
-
         /// A NaN (of a coordinate that is NaN, or of infinities of both signs) must not get into the comparisons of the sort.
         auto key = [](Float64 value) { return std::isnan(value) ? 0.0 : value; };
         auto center_x = [&](UInt32 id) { return key(boxes[id].min_corner.x + boxes[id].max_corner.x); };
@@ -117,12 +113,36 @@ public:
         const size_t slice_count = static_cast<size_t>(std::ceil(std::sqrt(static_cast<Float64>(leaf_count))));
         const size_t slice_size = slice_count * node_size;
 
-        std::sort(ids.begin(), ids.end(), [&](UInt32 a, UInt32 b) { return center_x(a) < center_x(b); });
+        /// The items are sorted with their keys next to them, so that a comparison does not go to the boxes.
+        struct Keyed
+        {
+            Float64 key = 0;
+            UInt32 id = 0;
+        };
+
+        /// Items with equal keys go in the order of their numbers: `std::sort` leaves the order of equal elements
+        /// to the implementation, and the tree must be the same with every standard library.
+        auto less = [](const Keyed & left, const Keyed & right)
+        {
+            return left.key < right.key || (left.key == right.key && left.id < right.id);
+        };
+
+        Vector<Keyed> keyed(count);
+        for (size_t i = 0; i < count; ++i)
+            keyed[i] = Keyed{center_x(static_cast<UInt32>(i)), static_cast<UInt32>(i)};
+
+        std::sort(keyed.begin(), keyed.end(), less);
         for (size_t begin = 0; begin < count; begin += slice_size)
         {
             const size_t end = std::min(count, begin + slice_size);
-            std::sort(ids.begin() + begin, ids.begin() + end, [&](UInt32 a, UInt32 b) { return center_y(a) < center_y(b); });
+            for (size_t i = begin; i < end; ++i)
+                keyed[i].key = center_y(keyed[i].id);
+            std::sort(keyed.begin() + begin, keyed.begin() + end, less);
         }
+
+        ids.resize(count);
+        for (size_t i = 0; i < count; ++i)
+            ids[i] = keyed[i].id;
 
         level_offsets.push_back(0);
         nodes.reserve(count + count / (node_size - 1) + 2);
@@ -184,19 +204,22 @@ public:
             if (stack_size + node_size > stack_capacity)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "The tree of boxes is too deep");
 
+            /// The nearest one is taken first, so that the limit decreases as soon as possible; of the nodes at the same
+            /// distance, the first one. Every node is put into its place among the ones before it (there are at most
+            /// `node_size` of them) instead of `std::sort` afterwards: that would leave the order of the nodes at the same
+            /// distance to the implementation of the standard library.
             const size_t first_new = stack_size;
             for (size_t i = begin; i < end; ++i)
             {
                 const Float64 distance = boxDistanceSquared(query, nodes[level_begin + i]);
-                if (distance <= limit_squared)
-                    stack[stack_size++] = Entry{child_level, i, distance};
-            }
+                if (!(distance <= limit_squared))
+                    continue;
 
-            /// The nearest one is taken first, so that the limit decreases as soon as possible.
-            std::sort(
-                stack.begin() + first_new,
-                stack.begin() + stack_size,
-                [](const Entry & left, const Entry & right) { return left.distance > right.distance; });
+                size_t position = stack_size++;
+                for (; position > first_new && stack[position - 1].distance <= distance; --position)
+                    stack[position] = stack[position - 1];
+                stack[position] = Entry{child_level, i, distance};
+            }
         }
     }
 
@@ -241,19 +264,20 @@ public:
             if (stack_size + node_size > stack_capacity)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "The tree of boxes is too deep");
 
+            /// The farthest one is taken first, so that the limit increases as soon as possible; of the nodes at the same
+            /// distance, the first one. They are put into their places one by one, as in `visitNear`.
             const size_t first_new = stack_size;
             for (size_t i = begin; i < end; ++i)
             {
                 const Float64 distance = farthest(nodes[level_begin + i]);
-                if (distance >= limit_squared)
-                    stack[stack_size++] = Entry{child_level, i, distance};
-            }
+                if (!(distance >= limit_squared))
+                    continue;
 
-            /// The farthest one is taken first, so that the limit increases as soon as possible.
-            std::sort(
-                stack.begin() + first_new,
-                stack.begin() + stack_size,
-                [](const Entry & left, const Entry & right) { return left.distance < right.distance; });
+                size_t position = stack_size++;
+                for (; position > first_new && stack[position - 1].distance >= distance; --position)
+                    stack[position] = stack[position - 1];
+                stack[position] = Entry{child_level, i, distance};
+            }
         }
     }
 
@@ -1484,9 +1508,11 @@ private:
 
     bool isCovered()
     {
+        /// By the end too: the order of the intervals with the same beginning is not left to `std::sort`
+        /// (the answer does not depend on it, the order in which they are looked at does).
         std::sort(intervals.begin(), intervals.end(), [](const Interval & left, const Interval & right)
         {
-            return left.begin < right.begin;
+            return left.begin < right.begin || (left.begin == right.begin && left.end < right.end);
         });
 
         Float64 covered = 0;
