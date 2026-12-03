@@ -370,6 +370,24 @@ bool isMultipleConfigKey(const std::string & key, const std::string & name)
     return key == name || (key.starts_with(name + "[") && key.ends_with("]"));
 }
 
+/// The keys of a repeated top-level element (`listen_host`, `listen_host[1]`, ...) in the configuration as the server
+/// loads it: `config_file` with `config.d`, includes and substitutions applied. As in `getConfigChildren`, a configuration
+/// where an element included from ZooKeeper can add or change the element is rejected.
+std::vector<std::string> getMultipleConfigKeys(const std::string & config_file, const std::string & name)
+{
+    DB::ConfigProcessor processor(config_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
+    auto loaded = processor.loadConfig(/* allow_zk_includes = */ true);
+    if (loaded.has_zk_includes
+        && hasZooKeeperIncludeAffecting(
+            *loaded.preprocessed_xml->documentElement(), /* is_root = */ true, /* in_selector = */ false, {name}))
+        throw Poco::Exception("`" + name + "` is affected by elements included from ZooKeeper (`from_zk`), "
+            "so it cannot be read without ZooKeeper");
+    Poco::Util::AbstractConfiguration::Keys children;
+    loaded.configuration->keys("", children);
+    std::erase_if(children, [&](const std::string & key) { return !isMultipleConfigKey(key, name); });
+    return children;
+}
+
 /// Append every property of `config` under `prefix` to `out` as `--key=value`, except the top-level keys rejected by `keep`.
 void appendConfigProperties(
     const Poco::Util::AbstractConfiguration & config,
@@ -630,17 +648,29 @@ std::string getUsersConfigFile(const std::string & config_file, const std::vecto
 /// (`/etc/clickhouse-server/users.d` for the shipped configuration).
 /// Returns false if a user-requested setup (CLICKHOUSE_USER/PASSWORD/ACCESS_MANAGEMENT)
 /// is invalid or the file cannot be written — caller should treat this as fatal.
+///
+/// Sets `listen_all` to whether the server may accept connections from other hosts: only if the access is protected.
+/// That is, the user `default` has a password after the setup (or does not exist), and so does the user requested with
+/// `CLICKHOUSE_USER`; or the users are managed by the configuration (`CLICKHOUSE_SKIP_USER_SETUP=1`).
+/// The wildcard addresses of `docker_related_config.xml` are taken from the variables that the caller exports for
+/// the final server when it is set. Without them, the server listens only on the loopback interface.
 bool manageClickHouseUser(
     const std::string & config_file,
     const std::vector<std::string> & extra_args,
     const std::string & clickhouse_user,
     const std::string & clickhouse_password,
     const std::string & access_management,
-    bool skip_user_setup)
+    bool skip_user_setup,
+    bool & listen_all)
 {
+    listen_all = false;
+
     if (skip_user_setup)
     {
-        std::cerr << "docker-init: explicitly skip changing user 'default'\n";
+        std::cerr << "docker-init: explicitly skip changing user 'default'\n"
+                     "docker-init: the users are managed by your configuration, and the server listens on all interfaces: "
+                     "make sure that no user can connect from other hosts without a password\n";
+        listen_all = true;
         return true;
     }
 
@@ -671,7 +701,10 @@ bool manageClickHouseUser(
             return false;
         }
         std::cerr << "docker-init: " << config_file << " has no `users.xml` storage in `user_directories`, "
-                     "so there is no user 'default' to restrict to local connections\n";
+                     "so there is no user 'default' to restrict to local connections\n"
+                     "docker-init: the users are managed by your configuration, and the server listens on all interfaces: "
+                     "make sure that no user can connect from other hosts without a password\n";
+        listen_all = true;
         return true;
     }
 
@@ -780,7 +813,7 @@ bool manageClickHouseUser(
               << "    <" << clickhouse_user << ">\n"
               << "      <profile>default</profile>\n"
               << "      <networks>\n"
-              << "        <ip>::/0</ip>\n"
+              << (has_password ? "        <ip>::/0</ip>\n" : "        <ip>::1</ip>\n        <ip>127.0.0.1</ip>\n")
               << "      </networks>\n"
               << "      <password><![CDATA[" << escaped_password << "]]></password>\n"
               << "      <quota>default</quota>\n"
@@ -793,9 +826,19 @@ bool manageClickHouseUser(
             {
                 /// Fail closed, like entrypoint.sh with `set -e`: starting without this file would leave
                 /// the shipped `default` user without the requested password or network restriction.
-                std::cerr << "docker-init: error: failed to write " << default_user_xml << "\n";
+                std::cerr << "docker-init: error: failed to write " << default_user_xml
+                          << "; set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself\n";
                 return false;
             }
+        }
+
+        if (!has_password)
+        {
+            /// A user without a password is not available from other hosts, the same as `default` when nothing is set.
+            std::cerr << "docker-init: CLICKHOUSE_PASSWORD is not set: user '" << clickhouse_user
+                      << "' can connect only from localhost, and the server listens only on localhost. "
+                         "Set CLICKHOUSE_PASSWORD to accept connections from other hosts\n";
+            return true;
         }
     }
     else if (clickhouse_default_changed)
@@ -825,11 +868,44 @@ bool manageClickHouseUser(
             {
                 /// Fail closed, like entrypoint.sh with `set -e`: starting without this file would leave
                 /// the shipped `default` user without the requested password or network restriction.
-                std::cerr << "docker-init: error: failed to write " << default_user_xml << "\n";
+                std::cerr << "docker-init: error: failed to write " << default_user_xml
+                          << "; set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself\n";
                 return false;
             }
         }
     }
+
+    /// The server accepts connections from other hosts only if `default` has a password after the setup above, with
+    /// the mounted files merged, or does not exist. It has no password if its `password` is empty (the key is there,
+    /// and it has no value), as in the configuration shipped in the image, or if it has `no_password`.
+    /// It is checked in the configuration as the server reads it, not assumed from the environment: a mounted file can
+    /// define `default` again, after the user written above.
+    /// With `--try`, both a missing key and an empty value are no output; without it, a missing key is an error.
+    auto extract_from_users = [&](const std::string & key, bool ignore_missing)
+    {
+        std::vector<std::string> command = {g_clickhouse_binary, "extract-from-config", "--config-file", abs_users_xml, "--key", key};
+        if (ignore_missing)
+            command.emplace_back("--try");
+        return captureCommand(command);
+    };
+    auto [password_code, password] = extract_from_users("users.default.password", /* ignore_missing = */ true);
+    if (password_code != 0)
+    {
+        /// Fail closed: without the answer, the server cannot be opened to other hosts, and a server that listens only
+        /// on localhost because of an error is not what was requested either.
+        std::cerr << "docker-init: error: cannot read the user 'default' from " << abs_users_xml
+                  << "; set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself\n";
+        return false;
+    }
+    const bool default_has_no_password = password.empty()
+        && (extract_from_users("users.default.password", /* ignore_missing = */ false).first == 0
+            || extract_from_users("users.default.no_password", /* ignore_missing = */ false).first == 0);
+    if (default_has_no_password)
+        std::cerr << "docker-init: user 'default' has no password: the server listens only on localhost. "
+                     "Set CLICKHOUSE_PASSWORD to accept connections from other hosts, "
+                     "or CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users\n";
+    else
+        listen_all = true;
     return true;
 }
 
@@ -1090,9 +1166,32 @@ bool initClickHouseDB(
             return !isMultipleConfigKey(key, "listen_host") && !isMultipleConfigKey(key, "interserver_listen_host");
         }, server_args);
     }
-    /// A single `listen_host` from the command line replaces all of them from the configuration files.
-    server_args.emplace_back("--listen_host=127.0.0.1");
-    server_args.emplace_back("--interserver_listen_host=127.0.0.1");
+    /// A `listen_host` from the command line replaces only the entry of the configuration files with the same key
+    /// (`listen_host`, `listen_host[1]`, ...), and the others stay. So every entry of the configuration files is
+    /// replaced, each with its own loopback address (every address of 127.0.0.0/8 is one): the same address twice
+    /// would fail to bind.
+    for (const char * name : {"listen_host", "interserver_listen_host"})
+    {
+        std::vector<std::string> keys;
+        try
+        {
+            keys = getMultipleConfigKeys(config_file, name);
+        }
+        catch (...)
+        {
+            /// Do not start a server whose listeners are not known to be bound to localhost.
+            std::cerr << "docker-init: error: cannot read `" << name << "` from " << config_file << ": "
+                      << DB::getCurrentExceptionMessage(false)
+                      << "; the temporary server of the initialization (init scripts or `CLICKHOUSE_DB`) is not started, "
+                         "because its listeners cannot be restricted to localhost\n";
+            return false;
+        }
+        if (keys.empty())
+            keys.emplace_back(name);
+        size_t address = 0;
+        for (const auto & key : keys)
+            server_args.push_back("--" + key + "=127.0.0." + std::to_string(++address));
+    }
     /// The streaming exchange of distributed queries has its own `streaming_exchange_listen_host`, not `listen_host`:
     /// no listener for it during the initialization (port 0 disables it), whatever the configuration or the arguments
     /// above request; the final server gets the requested one.
@@ -1447,6 +1546,11 @@ int mainImpl(int argc, char ** argv)
     /// --- Server mode ---
     std::string config_file = getEnv("CLICKHOUSE_CONFIG", "/etc/clickhouse-server/config.xml");
 
+    /// Only this program decides whether the server listens on the wildcard addresses (see `docker_related_config.xml`
+    /// and `manageClickHouseUser`), and the temporary server of the initialization never does.
+    unsetenv("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6"); // NOLINT(concurrency-mt-unsafe)
+    unsetenv("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4"); // NOLINT(concurrency-mt-unsafe)
+
     /// The server arguments can select another configuration file, e.g. `-- --config-file=/etc/clickhouse-server/other.xml`:
     /// the server parses its whole command line with `argsToConfig`, where the last `config-file` wins over the one
     /// passed below. Everything here (the paths, the users, the listeners of the temporary server) must be read
@@ -1549,7 +1653,8 @@ int mainImpl(int argc, char ** argv)
     std::string access_management = getEnv("CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT", "0");
     bool skip_user_setup = (getEnv("CLICKHOUSE_SKIP_USER_SETUP") == "1");
 
-    if (!manageClickHouseUser(config_file, extra_args, clickhouse_user, clickhouse_password, access_management, skip_user_setup))
+    bool listen_all = false;
+    if (!manageClickHouseUser(config_file, extra_args, clickhouse_user, clickhouse_password, access_management, skip_user_setup, listen_all))
         return 1;
 
     /// Install signal handlers so `docker stop` during init triggers graceful shutdown.
@@ -1584,6 +1689,13 @@ int mainImpl(int argc, char ** argv)
     /// Set watchdog env — default to disabled so Ctrl+C works in Docker.
     if (std::getenv("CLICKHOUSE_WATCHDOG_ENABLE") == nullptr) // NOLINT(concurrency-mt-unsafe)
         setenv("CLICKHOUSE_WATCHDOG_ENABLE", "0", 0); // NOLINT(concurrency-mt-unsafe)
+
+    /// The wildcard addresses of `docker_related_config.xml`: the access is protected, see `manageClickHouseUser`.
+    if (listen_all)
+    {
+        setenv("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6", "::", 1); // NOLINT(concurrency-mt-unsafe)
+        setenv("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4", "0.0.0.0", 1); // NOLINT(concurrency-mt-unsafe)
+    }
 
     /// Replace this process with clickhouse-server via `clickhouse su`.
     std::vector<std::string> exec_args = {

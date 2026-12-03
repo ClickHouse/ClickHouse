@@ -100,7 +100,48 @@ function manage_clickhouse_directories() {
     done
 }
 
+# Whether the server accepts connections from other hosts: only if the access is protected, see `manage_clickhouse_user`.
+# The wildcard addresses of `docker_related_config.xml` are taken from the variables exported for the final server
+# when it is set. Without them, the server listens only on the loopback interface.
+CLICKHOUSE_LISTEN_ALL=0
+
+# Writes the standard input to the file of the user set up by this script.
+function write_default_user_xml() {
+    if ! cat > /etc/clickhouse-server/users.d/default-user.xml; then
+        # Starting without this file would leave the shipped `default` user without the requested password or network restriction.
+        echo >&2 "$0: error: cannot write /etc/clickhouse-server/users.d/default-user.xml;" \
+            "set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself"
+        exit 1
+    fi
+}
+
+# Whether `default` has no password: its `password` is empty (the key is there, and it has no value), as in the
+# configuration shipped in the image, or it has `no_password`. A user that does not exist has nothing to protect.
+# The answer is in `CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD`. Do not call this function in a condition: there, a failure
+# to read the configuration would not stop the script (`set -e` is ignored), and would look like a user with a password.
+function check_default_user_password() {
+    CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD=0
+
+    # With `--try`, both a missing key and an empty value are an empty output; without it, a missing key is an error.
+    local DEFAULT_PASSWORD
+    DEFAULT_PASSWORD=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key='users.default.password' --try)
+    if [ -n "$DEFAULT_PASSWORD" ]; then
+        return
+    fi
+    if clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key='users.default.password' > /dev/null 2>&1 \
+        || clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key='users.default.no_password' > /dev/null 2>&1
+    then
+        CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD=1
+    fi
+}
+
 function manage_clickhouse_user() {
+    # A password file that cannot be read must not become an empty password.
+    if [[ -n "$CLICKHOUSE_PASSWORD_FILE" && ! ( -f "$CLICKHOUSE_PASSWORD_FILE" && -r "$CLICKHOUSE_PASSWORD_FILE" ) ]]; then
+        echo >&2 "$0: error: cannot read CLICKHOUSE_PASSWORD_FILE '$CLICKHOUSE_PASSWORD_FILE'"
+        exit 1
+    fi
+
     # Check if the `default` user is changed through any mounted file. It will mean that user took care of it already
     # First, extract the users_xml.path and check it's relative or absolute
     local USERS_XML USERS_CONFIG
@@ -124,10 +165,20 @@ function manage_clickhouse_user() {
 
     if [ "$CLICKHOUSE_SKIP_USER_SETUP" == "1" ]; then
         echo "$0: explicitly skip changing user 'default'"
+        echo "$0: the users are managed by your configuration, and the server listens on all interfaces:" \
+            "make sure that no user can connect from other hosts without a password"
+        CLICKHOUSE_LISTEN_ALL=1
+        return
     elif [ -n "$CLICKHOUSE_USER" ] && [ "$CLICKHOUSE_USER" != "default" ] || [ -n "$CLICKHOUSE_PASSWORD" ] || [ "$CLICKHOUSE_ACCESS_MANAGEMENT" != "0" ]; then
         # if clickhouse user is defined - create it (user "default" already exists out of box)
         echo "$0: create new user '$CLICKHOUSE_USER' instead 'default'"
-        cat <<EOT > /etc/clickhouse-server/users.d/default-user.xml
+        # A user without a password is not available from other hosts, the same as `default` when nothing is set.
+        local CLICKHOUSE_USER_NETWORKS='<ip>::/0</ip>'
+        if [ -z "$CLICKHOUSE_PASSWORD" ]; then
+            CLICKHOUSE_USER_NETWORKS='<ip>::1</ip>
+        <ip>127.0.0.1</ip>'
+        fi
+        write_default_user_xml <<EOT
 <clickhouse>
   <!-- Docs: <https://clickhouse.com/docs/operations/settings/settings_users/> -->
   <users>
@@ -138,7 +189,7 @@ function manage_clickhouse_user() {
     <${CLICKHOUSE_USER}>
       <profile>default</profile>
       <networks>
-        <ip>::/0</ip>
+        ${CLICKHOUSE_USER_NETWORKS}
       </networks>
       <password><![CDATA[${CLICKHOUSE_PASSWORD//]]>/]]]]><![CDATA[>}]]></password>
       <quota>default</quota>
@@ -147,12 +198,17 @@ function manage_clickhouse_user() {
   </users>
 </clickhouse>
 EOT
+        if [ -z "$CLICKHOUSE_PASSWORD" ]; then
+            echo "$0: CLICKHOUSE_PASSWORD is not set: user '$CLICKHOUSE_USER' can connect only from localhost," \
+                "and the server listens only on localhost. Set CLICKHOUSE_PASSWORD to accept connections from other hosts"
+            return
+        fi
     elif [ "$CLICKHOUSE_DEFAULT_CHANGED" == "1" ]; then
         # Leave users as is, do nothing
         :
     else
         echo "$0: neither CLICKHOUSE_USER nor CLICKHOUSE_PASSWORD is set, disabling network access for user '$CLICKHOUSE_USER'"
-        cat <<EOT > /etc/clickhouse-server/users.d/default-user.xml
+        write_default_user_xml <<EOT
 <clickhouse>
   <!-- Docs: <https://clickhouse.com/docs/operations/settings/settings_users/> -->
   <users>
@@ -166,6 +222,18 @@ EOT
   </users>
 </clickhouse>
 EOT
+    fi
+
+    # The server accepts connections from other hosts only if `default` has a password after the setup above, with the
+    # mounted files merged, or does not exist. It is checked in the configuration as the server reads it, not assumed
+    # from the environment: a mounted file can define `default` again, after the user written above.
+    check_default_user_password
+    if [ "$CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD" == "1" ]; then
+        echo "$0: user 'default' has no password: the server listens only on localhost." \
+            "Set CLICKHOUSE_PASSWORD to accept connections from other hosts," \
+            "or CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users"
+    else
+        CLICKHOUSE_LISTEN_ALL=1
     fi
 }
 
@@ -195,8 +263,25 @@ function init_clickhouse_db() {
                 URL="https://127.0.0.1:$HTTPS_PORT/ping"
             fi
 
-            # Listen only on localhost until the initialization is done
-            clickhouse su "${USER}:${GROUP}" clickhouse-server --config-file="$CLICKHOUSE_CONFIG" -- --listen_host=127.0.0.1 &
+            # Listen only on localhost until the initialization is done.
+            # A `listen_host` from the command line replaces only the entry of the configuration files with the same key
+            # (`listen_host`, `listen_host[1]`, ...), and the others stay. So every entry of the configuration files is
+            # replaced, each with its own loopback address (every address of 127.0.0.0/8 is one): the same address twice
+            # would fail to bind.
+            local LISTEN_ARGS=() LISTEN_NAME LISTEN_INDEX
+            for LISTEN_NAME in listen_host interserver_listen_host; do
+                LISTEN_ARGS+=("--${LISTEN_NAME}=127.0.0.1")
+                LISTEN_INDEX=1
+                # Without `--try`, a missing key is an error, and an entry with an empty value (it is the wildcard address) is not.
+                while clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key="${LISTEN_NAME}[$LISTEN_INDEX]" > /dev/null 2>&1; do
+                    LISTEN_ARGS+=("--${LISTEN_NAME}[$LISTEN_INDEX]=127.0.0.$((LISTEN_INDEX + 1))")
+                    LISTEN_INDEX=$((LISTEN_INDEX + 1))
+                done
+                # The loop ends at a failure to read the configuration as well. With `--try`, a missing key is not an error,
+                # so this stops the script (`set -e`) instead of starting a server with entries that are not replaced.
+                clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key="${LISTEN_NAME}[$LISTEN_INDEX]" --try > /dev/null
+            done
+            clickhouse su "${USER}:${GROUP}" clickhouse-server --config-file="$CLICKHOUSE_CONFIG" -- "${LISTEN_ARGS[@]}" &
             pid="$!"
 
             # check if clickhouse is ready to accept connections
@@ -257,6 +342,10 @@ if [[ $# -lt 1 ]] || [[ "$1" == "--"* ]]; then
     CLICKHOUSE_WATCHDOG_ENABLE=${CLICKHOUSE_WATCHDOG_ENABLE:-0}
     export CLICKHOUSE_WATCHDOG_ENABLE
 
+    # Only this script decides whether the server listens on the wildcard addresses (see `docker_related_config.xml`),
+    # and the temporary server of the initialization never does.
+    unset CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6 CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4
+
     create_directory_and_do_chown "$DATA_DIR"
 
     # Change working directory to $DATA_DIR in case there're paths relative to $DATA_DIR, also avoids running
@@ -269,6 +358,11 @@ if [[ $# -lt 1 ]] || [[ "$1" == "--"* ]]; then
     manage_clickhouse_directories
     manage_clickhouse_user
     init_clickhouse_db
+
+    if [ "$CLICKHOUSE_LISTEN_ALL" == "1" ]; then
+        export CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6='::'
+        export CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4='0.0.0.0'
+    fi
 
     # This replaces the shell script with the server:
     exec clickhouse su "${USER}:${GROUP}" clickhouse-server --config-file="$CLICKHOUSE_CONFIG" "$@"

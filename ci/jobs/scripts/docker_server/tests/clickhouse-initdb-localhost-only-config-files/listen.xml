@@ -1,0 +1,7 @@
+<clickhouse>
+  <listen_host>0.0.0.0</listen_host>
+  <listen_host>::</listen_host>
+  <interserver_listen_host>0.0.0.0</interserver_listen_host>
+  <interserver_listen_host>::</interserver_listen_host>
+  <listen_reuse_port>1</listen_reuse_port>
+</clickhouse>
