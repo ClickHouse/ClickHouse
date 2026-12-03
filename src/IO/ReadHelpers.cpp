@@ -229,7 +229,7 @@ void assertStringCaseInsensitive(const char * s, ReadBuffer & buf)
 }
 
 
-bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & buf)
+bool checkStringByFirstCharacterAndAssertTheRestSlow(const char * s, ReadBuffer & buf)
 {
     if (buf.eof() || *buf.position() != *s)
         return false;
@@ -238,7 +238,7 @@ bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & bu
     return true;
 }
 
-bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitive(const char * s, ReadBuffer & buf)
+bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitiveSlow(const char * s, ReadBuffer & buf)
 {
     if (buf.eof())
         return false;
