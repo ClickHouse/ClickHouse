@@ -51,5 +51,18 @@ FROM file(currentDatabase() || '/05978_iceberg_read_in_order_key_ordered_differe
 SELECT groupArray(x) FROM (SELECT x FROM t_trunc ORDER BY icebergTruncate(10, x))
 SETTINGS max_threads = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0;
 
+-- The snapshot that added the file records the promoted schema, while its manifest records `int`, as after a commit retried
+-- following the promotion.
+CREATE TEMPORARY TABLE trunc_metadata_2 AS SELECT raw FROM file(currentDatabase() || '/05978_iceberg_read_in_order_key_ordered_differently/trunc/metadata/v3.metadata.json', RawBLOB, 'raw String');
+INSERT INTO FUNCTION file(currentDatabase() || '/05978_iceberg_read_in_order_key_ordered_differently/trunc/metadata/v3.metadata.json', RawBLOB, 'raw String')
+    SELECT replaceRegexpOne(raw, '"schema-id"\\s*:\\s*0(\\s*,\\s*"sequence-number")', '"schema-id": 1\\1') FROM trunc_metadata_2
+    SETTINGS engine_file_truncate_on_insert = 1;
+DETACH TABLE t_trunc;
+ATTACH TABLE t_trunc;
+SELECT JSONExtract(raw, 'snapshots', 1, 'schema-id', 'Int32')
+FROM file(currentDatabase() || '/05978_iceberg_read_in_order_key_ordered_differently/trunc/metadata/v3.metadata.json', RawBLOB, 'raw String');
+SELECT groupArray(x) FROM (SELECT x FROM t_trunc ORDER BY icebergTruncate(10, x))
+SETTINGS max_threads = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0;
+
 DROP TABLE t_uuid;
 DROP TABLE t_trunc;

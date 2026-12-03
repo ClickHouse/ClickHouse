@@ -2634,7 +2634,8 @@ static bool isOrderedAsInIceberg(const String & transform, const String & type)
         || type.starts_with("decimal(") || type.starts_with("fixed[");
 }
 
-bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+bool isDefaultSortOrderOrderedAsInIceberg(
+    const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema, bool long_may_have_been_int)
 {
     const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(Iceberg::f_fields));
     auto sort_fields = Iceberg::getDefaultSortOrderFields(metadata_object);
@@ -2644,6 +2645,10 @@ bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metada
         auto transform = Iceberg::parseTransformAndArgument(field->getValue<String>(Iceberg::f_transform));
         auto type = types.find(field->getValue<Int64>(Iceberg::f_source_id));
         if (!transform || type == types.end() || !isOrderedAsInIceberg(transform->transform_name, type->second))
+            return false;
+        /// `int` -> `long` is the only type promotion after which a transform may stop being ordered as in Iceberg.
+        if (long_may_have_been_int && (type->second == Iceberg::f_long || type->second == Iceberg::f_bigint)
+            && !isOrderedAsInIceberg(transform->transform_name, Iceberg::f_int))
             return false;
     }
     return true;

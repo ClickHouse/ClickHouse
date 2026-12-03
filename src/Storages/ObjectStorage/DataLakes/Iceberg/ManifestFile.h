@@ -204,6 +204,10 @@ struct ProcessedManifestFileEntry
     /// by them, nor taken for sorted.
     bool matched_by_unconfirmed_names = false;
 
+    /// `resolved_schema_id` may be later than the schema the file was written with: a later manifest carried the entry over,
+    /// or the snapshot that added the file has another schema than the manifest that added it, which has the file's.
+    bool write_schema_unknown = false;
+
     [[nodiscard]] String dumpDeletesMatchingInfo() const;
 };
 

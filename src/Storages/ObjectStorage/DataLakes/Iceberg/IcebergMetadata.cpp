@@ -1728,6 +1728,7 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
     const auto mismatched_null_order_source_ids = getSourceIdsWithMismatchedNullOrder(metadata_object, *sorting_key.sort_order_id);
     const auto & schema_processor = *persistent_components.schema_processor;
     UnorderedSetWithMemoryTracking<Int32> ordered_schema_ids;
+    UnorderedSetWithMemoryTracking<Int32> ordered_schema_ids_if_long_was_int;
 
     for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
     {
@@ -1746,12 +1747,14 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
                 return false;
 
             /// A tagged file is in Iceberg's order of the sort key over the types it was written with, which is ClickHouse's order only for some types and transforms.
-            if (!ordered_schema_ids.contains(file->resolved_schema_id))
+            auto & ordered = file->write_schema_unknown ? ordered_schema_ids_if_long_was_int : ordered_schema_ids;
+            if (!ordered.contains(file->resolved_schema_id))
             {
                 if (!schema_processor.hasClickHouseTableSchemaById(file->resolved_schema_id)
-                    || !isDefaultSortOrderOrderedAsInIceberg(metadata_object, schema_processor.getIcebergTableSchemaById(file->resolved_schema_id)))
+                    || !isDefaultSortOrderOrderedAsInIceberg(
+                        metadata_object, schema_processor.getIcebergTableSchemaById(file->resolved_schema_id), file->write_schema_unknown))
                     return false;
-                ordered_schema_ids.insert(file->resolved_schema_id);
+                ordered.insert(file->resolved_schema_id);
             }
 
             for (Int32 source_id : mismatched_null_order_source_ids)
