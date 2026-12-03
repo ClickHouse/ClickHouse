@@ -7,6 +7,9 @@
 
 -- Each combination of settings uses a fresh table: a patch part left by an earlier update disables the rewrite
 -- for the whole table, so a shared table would not exercise the rewrite in the later updates.
+-- The test compares the value written with the rewrite to the value written by the row scan, instead of
+-- the count itself: how many partitions the update reads depends on the engine (`SharedMergeTree` reads
+-- only the partition with the allocated block numbers even with `select_sequential_consistency`).
 
 SET enable_lightweight_update = 1, enable_analyzer = 1, enable_parallel_replicas = 0, make_distributed_plan = 0;
 SET optimize_trivial_count_query = 1;
@@ -29,9 +32,6 @@ UPDATE t_sparsity_lwu_sequential_1 SET y = (SELECT count() FROM t_sparsity_lwu_s
 IN PARTITION 1 WHERE p = 1
 SETTINGS select_sequential_consistency = 1, optimize_trivial_count_with_sparsity_filter = 0;
 
-SELECT 1 AS sequential_consistency, 0 AS sparsity_filter, y FROM t_sparsity_lwu_sequential_1 WHERE p = 1;
-
-DROP TABLE t_sparsity_lwu_sequential_1 SYNC;
 
 DROP TABLE IF EXISTS t_sparsity_lwu_sequential_2 SYNC;
 CREATE TABLE t_sparsity_lwu_sequential_2 (p UInt64, x UInt64, y UInt64)
@@ -56,9 +56,6 @@ UPDATE t_sparsity_lwu_sequential_2 SET y = (SELECT count() FROM t_sparsity_lwu_s
 IN PARTITION 2 WHERE p = 2
 SETTINGS select_sequential_consistency = 1, optimize_trivial_count_with_sparsity_filter = 1;
 
-SELECT 1 AS sequential_consistency, 1 AS sparsity_filter, y FROM t_sparsity_lwu_sequential_2 WHERE p = 2;
-
-DROP TABLE t_sparsity_lwu_sequential_2 SYNC;
 
 -- Without `select_sequential_consistency`, only the partitions with the allocated block numbers are read.
 DROP TABLE IF EXISTS t_sparsity_lwu_sequential_3 SYNC;
@@ -78,9 +75,6 @@ UPDATE t_sparsity_lwu_sequential_3 SET y = (SELECT count() FROM t_sparsity_lwu_s
 IN PARTITION 3 WHERE p = 3
 SETTINGS select_sequential_consistency = 0, optimize_trivial_count_with_sparsity_filter = 0;
 
-SELECT 0 AS sequential_consistency, 0 AS sparsity_filter, y FROM t_sparsity_lwu_sequential_3 WHERE p = 3;
-
-DROP TABLE t_sparsity_lwu_sequential_3 SYNC;
 
 DROP TABLE IF EXISTS t_sparsity_lwu_sequential_4 SYNC;
 CREATE TABLE t_sparsity_lwu_sequential_4 (p UInt64, x UInt64, y UInt64)
@@ -105,6 +99,12 @@ UPDATE t_sparsity_lwu_sequential_4 SET y = (SELECT count() FROM t_sparsity_lwu_s
 IN PARTITION 4 WHERE p = 4
 SETTINGS select_sequential_consistency = 0, optimize_trivial_count_with_sparsity_filter = 1;
 
-SELECT 0 AS sequential_consistency, 1 AS sparsity_filter, y FROM t_sparsity_lwu_sequential_4 WHERE p = 4;
+SELECT 1 AS sequential_consistency,
+    (SELECT y FROM t_sparsity_lwu_sequential_2 WHERE p = 2) = (SELECT y FROM t_sparsity_lwu_sequential_1 WHERE p = 1) AS rewrite_matches_scan;
+SELECT 0 AS sequential_consistency,
+    (SELECT y FROM t_sparsity_lwu_sequential_4 WHERE p = 4) = (SELECT y FROM t_sparsity_lwu_sequential_3 WHERE p = 3) AS rewrite_matches_scan;
 
+DROP TABLE t_sparsity_lwu_sequential_1 SYNC;
+DROP TABLE t_sparsity_lwu_sequential_2 SYNC;
+DROP TABLE t_sparsity_lwu_sequential_3 SYNC;
 DROP TABLE t_sparsity_lwu_sequential_4 SYNC;
