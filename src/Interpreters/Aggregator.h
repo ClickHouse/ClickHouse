@@ -1288,8 +1288,9 @@ private:
         State & local_find_state,
         Arena & scratch_pool) const;
 
-    /// Stages the producer's batch of misses: the count and key-only records of a fixed-width key go through
-    /// the partitions' combining lines while the tails take no positions, the others to `appendDelayedRecords`.
+    /// Stages the producer's batch of misses: the count and key-only records of a fixed-width key that fill a line 12 or
+    /// more at a time go through the partitions' combining lines while the tails take no positions, the others to
+    /// `appendDelayedRecords`.
     template <typename Method, typename State>
     AdaptiveStagedBytes stageDelayedRecords(
         const AggregateFunctionInstruction * aggregate_instructions,

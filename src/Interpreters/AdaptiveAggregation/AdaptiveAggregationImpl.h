@@ -347,7 +347,7 @@ struct AdaptiveMergeTask
     PaddedPODArray<UInt64> best_hashes;
 };
 
-/// What `Aggregator::appendDelayedRecords` staged for a batch, for the accounting of the batch (see
+/// What `Aggregator::stageDelayedRecords` staged for a batch, for the accounting of the batch (see
 /// `Aggregator::accountStagedBatch`): the bytes of the keys, and the bytes of the whole records as the buffer
 /// holds them.
 struct AdaptiveStagedBytes
