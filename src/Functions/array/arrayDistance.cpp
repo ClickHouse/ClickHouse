@@ -1056,16 +1056,17 @@ private:
         static constexpr size_t max_elements_in_chunk = 1024;
 
         size_t row = 0;
+        size_t chunk_begin = 0;
         while (row < input_rows_count)
         {
             /// The chunk is at least one row, and more rows while their elements fit into the buffers.
-            const size_t chunk_begin = offsets_y[row - 1];
             size_t chunk_end_row = row + 1;
             while (chunk_end_row < input_rows_count && offsets_y[chunk_end_row] - chunk_begin <= max_elements_in_chunk)
                 ++chunk_end_row;
 
             const size_t chunk_rows = chunk_end_row - row;
-            const size_t chunk_elements = offsets_y[chunk_end_row - 1] - chunk_begin;
+            const size_t chunk_end = offsets_y[chunk_end_row - 1];
+            const size_t chunk_elements = chunk_end - chunk_begin;
 
             chunk_offsets.resize(chunk_rows);
             for (size_t i = 0; i < chunk_rows; ++i)
@@ -1085,6 +1086,7 @@ private:
             }
 
             row = chunk_end_row;
+            chunk_begin = chunk_end;
         }
 
         return col_res;
