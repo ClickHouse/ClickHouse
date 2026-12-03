@@ -122,7 +122,7 @@ static NameSet findIdentifiersOfNode(const ActionsDAG::Node * node, NameSet & im
 namespace
 {
 /// Returns true if the filter column is present in the output and it is a constant.
-/// Returns false if the the filter column removed from the output or it is not a constant.
+/// Returns false if the filter column is removed from the output or it is not a constant.
 bool isFilterColumnConst(const FilterStep & filter)
 {
     if (filter.removesFilterColumn())
@@ -1247,7 +1247,9 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         {
             /// This means that all predicates of filter were pushed down.
             /// Replace current actions to expression, as we don't need to filter anything.
-            parent = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(filter_expression));
+            auto expression_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(filter_expression));
+            expression_step->setStepDescription(*filter);
+            parent = std::move(expression_step);
             filter = nullptr;
         }
         else

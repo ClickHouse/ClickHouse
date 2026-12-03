@@ -230,9 +230,9 @@ ClickHouse can itself act as an Iceberg REST catalog for other engines such as S
 
 | Feature | Supported | Notes |
 |---|:-:|---|
-| Configuration, namespaces and namespace properties | ✅ | Listing, creation, loading and property updates. |
+| Configuration, namespaces and namespace properties | ✅ | Listing, creation, loading, property updates and dropping of empty namespaces (dropping since 26.12). |
 | Tables | ✅ | Listing, creation (including staged creation), loading, commits, renaming and dropping (since 26.11). |
 | Multi-table commits | ✅ | Since 26.11. |
 | Warehouses | ✅ | Since 26.11. |
 | Schema and partition spec evolution in commits | ❌ | |
-| Dropping namespaces, registering tables, credential vending, remote signing, scan planning, views | ❌ | |
+| Registering tables, credential vending, remote signing, scan planning, views | ❌ | |
