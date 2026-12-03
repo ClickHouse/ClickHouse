@@ -310,7 +310,8 @@
             "zh/products/cloud/reference/billing/marketplace/azure-marketplace-payg",
             "zh/products/cloud/reference/billing/marketplace/gcp-marketplace-committed",
             "zh/products/cloud/reference/billing/marketplace/gcp-marketplace-payg",
-            "zh/products/cloud/reference/billing/marketplace/migrate-marketplace-payg-committed"
+            "zh/products/cloud/reference/billing/marketplace/migrate-marketplace-payg-committed",
+            "zh/products/cloud/reference/billing/marketplace/vercel-marketplace"
           ]
         },
         {
