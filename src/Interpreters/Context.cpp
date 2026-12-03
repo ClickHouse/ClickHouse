@@ -9898,15 +9898,16 @@ void Context::enableDeferredDDLReplicaWait()
     ddl_replica_wait_status = std::make_unique<ExecutionStatus>();
 }
 
-bool Context::tryDeferDDLReplicaWait(const Exception & exception) const
+void Context::throwOrDeferDDLReplicaWait(const Exception & exception)
 {
-    if (!ddl_replica_wait_status)
-        return false;
+    auto context = CurrentThread::tryGetQueryContext();
+    if (!context || !context->ddl_replica_wait_status)
+        return exception.rethrow();
 
-    std::lock_guard lock(mutex);
-    if (!ddl_replica_wait_status->code)
-        *ddl_replica_wait_status = ExecutionStatus(exception.code(), getExceptionMessage(exception, false));
-    return true;
+    std::lock_guard lock(context->mutex);
+    auto & status = *context->ddl_replica_wait_status;
+    if (!status.code)
+        status = ExecutionStatus(exception.code(), getExceptionMessage(exception, false));
 }
 
 ExecutionStatus Context::getDDLReplicaWaitStatus() const

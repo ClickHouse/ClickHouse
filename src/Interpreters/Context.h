@@ -2242,7 +2242,7 @@ public:
     StopToken getDDLQueryCancellation() const;
 
     void enableDeferredDDLReplicaWait();
-    bool tryDeferDDLReplicaWait(const Exception & exception) const;
+    static void throwOrDeferDDLReplicaWait(const Exception & exception);
     ExecutionStatus getDDLReplicaWaitStatus() const;
 
     /// Allows adding extra zookeeper operations to the transaction that enqueues a DDL query in DatabaseReplicated.

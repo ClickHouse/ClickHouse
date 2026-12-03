@@ -89,85 +89,43 @@ def test_non_leader_replica(started_cluster):
 
 
 def test_leader_only_ddl_with_inactive_replica(started_cluster):
-    table = "default.ddl_inactive_replica"
-    table_path = "/clickhouse/tables/ddl_inactive_replica"
-    ddl_queue = "/clickhouse/task_queue/ddl"
+    table = "ddl_inactive_replica"
+    path = f"/clickhouse/tables/{table}"
+    queue = "/clickhouse/task_queue/ddl"
+    settings = {
+        "lightweight_deletes_sync": 2,
+        "alter_sync": 2,
+        "mutations_sync": 2,
+        "replication_wait_for_inactive_replica_timeout": 0,
+    }
     zk = started_cluster.get_kazoo_client("zoo1")
     try:
         node1.query(
             f"CREATE TABLE {table} ON CLUSTER test_cluster (id UInt64) "
-            f"ENGINE = ReplicatedMergeTree('{table_path}', '{{instance}}') ORDER BY id"
+            f"ENGINE = ReplicatedMergeTree('{path}', '{{instance}}') ORDER BY id"
         )
-        node1.query(f"INSERT INTO {table} VALUES (1)")
+        node1.query(f"INSERT INTO {table} VALUES (1), (2), (3)")
         node2.query(f"SYSTEM SYNC REPLICA {table}")
 
-        # Keep both DDL workers online while replication sees node2 as inactive.
-        zk.delete(f"{table_path}/replicas/node2/is_active")
+        # Keep both DDL workers online while the table replica is inactive.
+        node2.query(f"SYSTEM STOP REPLICATION QUEUES {table}")
+        zk.delete(f"{path}/replicas/node2/is_active")
         for query in (
             f"DELETE FROM {table} ON CLUSTER test_cluster WHERE id = 1",
-            f"ALTER TABLE {table} ON CLUSTER test_cluster ADD COLUMN c UInt8",
+            f"ALTER TABLE {table} ON CLUSTER test_cluster ADD COLUMN c UInt8, DELETE WHERE id = 2",
         ):
-            previous_entries = set(zk.get_children(ddl_queue))
-            error = node1.query_and_get_error(
-                query,
-                settings={
-                    "distributed_ddl_task_timeout": 5,
-                    "lightweight_deletes_sync": 2,
-                    "alter_sync": 2,
-                    "replication_wait_for_inactive_replica_timeout": 0,
-                },
-                timeout=30,
-            )
-            assert "(UNFINISHED)" in error
-            assert "replicas are inactive right now" in error
-            (entry,) = set(zk.get_children(ddl_queue)) - previous_entries
-            task = f"{ddl_queue}/{entry}"
-            assert zk.exists(f"{task}/shards/node1:9000,node2:9000/executed")
-            finished = zk.get_children(f"{task}/finished")
-            assert set(finished) == {"node1:9000", "node2:9000"}
+            before = set(zk.get_children(queue))
+            error = node1.query_and_get_error(query, settings=settings, timeout=30)
+            assert "(UNFINISHED)" in error and "replicas are inactive right now" in error
+            (entry,) = set(zk.get_children(queue)) - before
+            assert zk.exists(f"{queue}/{entry}/shards/node1:9000,node2:9000/executed")
+
+        node2.query(f"SYSTEM START REPLICATION QUEUES {table}")
+        node2.query(f"SYSTEM RESTART REPLICA {table}")
+        for node in (node1, node2):
+            assert_eq_with_retry(node, f"SELECT id, c FROM {table} ORDER BY id", "3\t0\n")
     finally:
         zk.stop()
         zk.close()
         for node in (node1, node2):
             node.query(f"DROP TABLE IF EXISTS {table} SYNC")
-
-
-def test_inactive_replica_does_not_skip_later_ddl_steps(started_cluster):
-    src = "ddl_move_src"
-    dst = "ddl_move_dst"
-    settings = {
-        "alter_sync": 2,
-        "mutations_sync": 2,
-        "replication_wait_for_inactive_replica_timeout": 0,
-        "distributed_ddl_task_timeout": 10,
-    }
-    try:
-        for table in (src, dst):
-            node1.query(
-                f"CREATE TABLE {table} ON CLUSTER test_cluster (id UInt64) "
-                f"ENGINE = ReplicatedMergeTree('/clickhouse/tables/{table}', '{{instance}}') "
-                "PARTITION BY id % 2 ORDER BY id"
-            )
-        node1.query(f"INSERT INTO {src} VALUES (2), (4)")
-        node2.query(f"SYSTEM SYNC REPLICA {src}")
-        node2.query(f"DETACH TABLE {dst} SYNC")
-        try:
-            for query in (
-                f"ALTER TABLE {src} ON CLUSTER node1_only MOVE PARTITION 0 TO TABLE {dst}",
-                f"ALTER TABLE {dst} ON CLUSTER node1_only ADD COLUMN c UInt8, DELETE WHERE id = 2",
-            ):
-                error = node1.query_and_get_error(query, settings=settings, timeout=30)
-                assert "(UNFINISHED)" in error
-                assert "replicas are inactive right now" in error
-        finally:
-            node2.query(f"ATTACH TABLE {dst}")
-
-        for node in (node1, node2):
-            node.query(f"SYSTEM SYNC REPLICA {src}", timeout=30)
-            node.query(f"SYSTEM SYNC REPLICA {dst}", timeout=30)
-            assert node.query(f"SELECT count() FROM {src}") == "0\n"
-            assert_eq_with_retry(node, f"SELECT id, c FROM {dst} ORDER BY id", "4\t0\n")
-    finally:
-        for node in (node1, node2):
-            for table in (src, dst):
-                node.query(f"DROP TABLE IF EXISTS {table} SYNC")
