@@ -1,7 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
-#include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Columns/ColumnConst.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Functions/FunctionFactory.h>
@@ -43,7 +42,6 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
-#include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/ProjectionsDescription.h>
 
 #include <algorithm>
@@ -613,9 +611,6 @@ struct AggregateProjectionCandidates
     /// This flag means that DAG for projection candidate should be used in FilterStep.
     bool has_filter = false;
 
-    /// The value of `optimize_constant_columns_after_filter` of the original filters, for the replacement FilterStep.
-    std::optional<bool> optimize_constant_columns_after_filter;
-
     /// If not empty, try to find exact ranges from parts to speed up trivial count queries.
     String only_count_column;
 
@@ -634,7 +629,7 @@ struct AggregateProjectionCandidates
 ///
 /// Statistics describe the physical rows of a part as they were written, so anything that changes
 /// the visible rows or values at read time disables the optimization: lightweight deletes, pending
-/// ALTER MODIFY/RENAME/DROP COLUMN mutations (checked per part), the delete bitmap of a unique-key table, and masking
+/// ALTER MODIFY/RENAME/DROP COLUMN mutations, the delete bitmap of a unique-key table, and masking
 /// policies.
 /// (Pending data mutations and patch parts are already rejected by canUseProjectionForReadingStep,
 /// and FINAL together with SAMPLE are rejected there as well.)
@@ -666,11 +661,13 @@ static std::vector<StatisticsMinMaxAggregate> getStatisticsMinMaxAggregates(
     if (reading.getMergeTreeData().hasEnabledMaskingPolicies(context))
         return {};
 
-    /// Pending alter and metadata mutations are checked per part in `makeBlockWithMinMaxFromStatistics`:
-    /// the counters of the snapshot also include finished mutations kept for `system.mutations`,
-    /// which must not disable the optimization for the parts they were already applied to.
+    /// Pending metadata mutations (RENAME/DROP COLUMN) are applied at read time by AlterConversions,
+    /// so the column data (and statistics) physically stored in a part may not belong to the column
+    /// the query reads: `DROP COLUMN b, ADD COLUMN b` must read as the new default, and a name freed
+    /// by a drop can be taken over by a rename (see test 04872).
     auto mutations_snapshot = reading.getMutationsSnapshot();
-    if (mutations_snapshot->hasLightweightDeletedMask())
+    if (mutations_snapshot->hasLightweightDeletedMask() || mutations_snapshot->hasAlterMutations()
+        || mutations_snapshot->hasMetadataMutations())
         return {};
 
     const auto & columns = metadata->getColumns();
@@ -764,8 +761,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     ReadFromMergeTree & reading,
     const PartitionIdToMaxBlockPtr & max_added_blocks,
     bool allow_implicit_projections,
-    size_t max_set_size_for_match,
-    std::vector<const ProjectionDescription *> agg_projections)
+    size_t max_set_size_for_match)
 {
     const auto & keys = aggregating.getParams().keys;
     const auto & aggregates = aggregating.getParams().aggregates;
@@ -775,6 +771,13 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     AggregateProjectionCandidates candidates;
 
     ContextPtr context = reading.getContext();
+
+    const auto & projections = metadata->projections;
+    std::vector<const ProjectionDescription *> agg_projections;
+
+    for (const auto & projection : projections)
+        if (projection.type == ProjectionDescription::Type::Aggregate)
+            agg_projections.push_back(&projection);
 
     bool can_use_minmax_projection = allow_implicit_projections
         && metadata->minmax_count_projection
@@ -794,7 +797,6 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     auto query_index = buildDAGIndex(*dag.dag);
 
     candidates.has_filter = dag.filter_node;
-    candidates.optimize_constant_columns_after_filter = dag.optimize_constant_columns_after_filter;
     /// We can't use minmax projection if filter has non-deterministic functions.
     if (dag.filter_node && !VirtualColumnUtils::isDeterministicInScopeOfQuery(dag.filter_node))
         can_use_minmax_projection = false;
@@ -894,16 +896,19 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
 }
 
 static AggregateProjectionCandidates getAggregateProjectionCandidates(
-    QueryPlan::Node & node,
-    DistinctStep & distinct,
-    ReadFromMergeTree & reading,
-    size_t max_set_size_for_match,
-    std::vector<const ProjectionDescription *> agg_projections)
+    QueryPlan::Node & node, DistinctStep & distinct, ReadFromMergeTree & reading, size_t max_set_size_for_match)
 {
     const auto metadata = reading.getStorageMetadata();
     Block key_virtual_columns = reading.getMergeTreeData().getHeaderWithVirtualsForFilter(metadata);
 
     ContextPtr context = reading.getContext();
+
+    const auto & projections = metadata->projections;
+    std::vector<const ProjectionDescription *> agg_projections;
+
+    for (const auto & projection : projections)
+        if (projection.type == ProjectionDescription::Type::Aggregate)
+            agg_projections.push_back(&projection);
 
     AggregateProjectionCandidates candidates;
 
@@ -919,7 +924,6 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
 
     auto query_index = buildDAGIndex(*dag.dag);
     candidates.has_filter = dag.filter_node;
-    candidates.optimize_constant_columns_after_filter = dag.optimize_constant_columns_after_filter;
 
     /// The header is passed through, so a replacement must reproduce all of it, positions included.
     const Names keys = distinct.getOutputHeader()->getNames();
@@ -979,8 +983,6 @@ static constexpr const char * STATISTICS_MIN_MAX_PROJECTION_NAME = "_statistics_
 static Block makeBlockWithMinMaxFromStatistics(
     const std::vector<StatisticsMinMaxAggregate> & stats_aggregates,
     ReadFromMergeTree::AnalysisResult & remaining_select_result,
-    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
-    const StorageMetadataPtr & metadata,
     const ContextPtr & context,
     const LoggerPtr & logger)
 {
@@ -1008,14 +1010,6 @@ static Block makeBlockWithMinMaxFromStatistics(
 
         /// A lightweight delete mask hides rows that the statistics still account for.
         if (part->hasLightweightDelete())
-            return false;
-
-        /// Pending alter mutations (MODIFY COLUMN) and metadata mutations (RENAME/DROP COLUMN) are
-        /// applied at read time by AlterConversions, so the column data (and statistics) physically
-        /// stored in the part may not describe the column the query reads: `DROP COLUMN b, ADD COLUMN b`
-        /// must read as the new default, and a name freed by a drop can be taken over by a rename
-        /// (see test 04872).
-        if (MergeTreeDataSelectExecutor::partHasPendingAlterOrMetadataMutations(part, mutations_snapshot))
             return false;
 
         /// Part-level statistics can only answer a full-part read.
@@ -1067,17 +1061,6 @@ static Block makeBlockWithMinMaxFromStatistics(
 
             auto it = estimates.find(stats_aggregate.column_name);
             if (it == estimates.end())
-                return false;
-
-            /// The statistics describe the values as they are stored in the part. When the part stores
-            /// the column with a different type, a read converts the values to the current type, even
-            /// without a pending mutation in the snapshot (e.g. with `apply_mutations_on_fly = 0` or
-            /// after `KILL MUTATION`). A conversion that keeps the representation (e.g. an extended
-            /// `Enum`) leaves the values, and so the statistics, valid.
-            auto part_column = part->tryGetColumn(stats_aggregate.column_name);
-            const auto * metadata_column = metadata->getColumns().tryGet(stats_aggregate.column_name);
-            if (!part_column || !metadata_column
-                || !isRepresentationPreservingConversion(part_column->type.get(), metadata_column->type.get()))
                 return false;
 
             const auto & estimate = it->second;
@@ -1159,11 +1142,10 @@ static Block makeBlockWithMinMaxFromStatistics(
     stat.selected_ranges = covered_ranges;
     stat.selected_rows = covered_rows;
     stat.filtered_parts = covered_parts;
-    auto message = PreformattedMessage::create(
+    stat.description = fmt::format(
         "Min/max aggregation from column statistics is applied: {} parts with {} rows are answered from statistics. Remaining parts to read: {}",
         covered_parts, covered_rows, parts_with_ranges.size());
-    stat.description = message.text;
-    LOG_DEBUG(logger, message);
+    LOG_DEBUG(logger, "{}", stat.description);
 
     Block block;
     for (size_t i = 0; i < stats_aggregates.size(); ++i)
@@ -1173,8 +1155,8 @@ static Block makeBlockWithMinMaxFromStatistics(
 
         auto column = ColumnAggregateFunction::create(function);
         Arena & arena = column->createOrGetArena();
-        auto * place = arena.alignedAlloc(function->sizeOfData(), function->alignOfData());
-        function->create(place);
+        column->insertDefault();
+        auto * place = column->getData().back();
 
         if (stats_aggregate.kind == StatisticsMinMaxAggregate::Kind::Count)
         {
@@ -1189,7 +1171,6 @@ static Block makeBlockWithMinMaxFromStatistics(
             function->add(place, &value_column_ptr, 0, &arena);
         }
 
-        column->insertFrom(place);
         block.insert(ColumnWithTypeAndName(
             std::move(column),
             std::make_shared<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate->parameters),
@@ -1241,26 +1222,9 @@ UseProjectionsResult optimizeUseAggregateProjections(
         if (projection.type == ProjectionDescription::Type::Aggregate)
             agg_projections.push_back(&projection);
 
-    /// a hypothetical aggregate projection of `EXPLAIN WHATIF`, the optimization weighs it but never reads it
-    auto hypothetical = reading->getHypotheticalProjection();
-    if (hypothetical && hypothetical->projection.type != ProjectionDescription::Type::Aggregate)
-        hypothetical = nullptr;
-    const ProjectionDescription * hypothetical_projection = hypothetical ? &hypothetical->projection : nullptr;
-    if (hypothetical)
-    {
-        agg_projections.push_back(hypothetical_projection);
-        hypothetical->outcome = {};
-        hypothetical->outcome.weighed = true;
-    }
-
     auto reject_all = [&](const String & reason)
     {
         rejectProjections(result.projection_reject_reasons, agg_projections, {}, reason);
-        if (hypothetical)
-        {
-            hypothetical->outcome.rejected_for_query = true;
-            recordHypotheticalOutcome(*hypothetical, result, nullptr, false);
-        }
         return std::move(result);
     };
 
@@ -1273,6 +1237,10 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
     if (auto can_use = canUseProjectionForReadingStep(reading); !can_use)
         return reject_all(can_use.error());
+
+    /// The rows of an aggregate projection are not rows of the table, which a lazy read could read more columns of.
+    if (reading->hasLazilyReadColumns())
+        return reject_all("some columns of the read are read lazily by their part offsets");
 
     /// Test hook: make a parallel-replicas follower skip the aggregate-projection short-circuit so it
     /// plans a real read while the initiator still short-circuits. This deterministically manufactures the
@@ -1289,24 +1257,16 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
     const size_t max_set_size_for_match = optimization_settings.max_set_size_for_projection_match;
     auto candidates
-        = (distinct ? getAggregateProjectionCandidates(node, *distinct, *reading, max_set_size_for_match, agg_projections)
+        = (distinct ? getAggregateProjectionCandidates(node, *distinct, *reading, max_set_size_for_match)
                     : getAggregateProjectionCandidates(
                           node,
                           *aggregating,
                           *reading,
                           max_added_blocks,
                           optimization_settings.optimize_use_implicit_projections,
-                          max_set_size_for_match,
-                          agg_projections));
+                          max_set_size_for_match));
 
     result.projection_reject_reasons = std::move(candidates.reject_reasons);
-
-    /// the matching rejects a projection for the query, whatever the parts
-    if (hypothetical && result.projection_reject_reasons.contains(hypothetical_projection->name))
-    {
-        hypothetical->outcome.rejected_for_query = true;
-        recordHypotheticalOutcome(*hypothetical, result, nullptr, false);
-    }
 
     auto logger = getLogger("optimizeUseAggregateProjections");
     const auto & query_info = reading->getQueryInfo();
@@ -1323,11 +1283,6 @@ UseProjectionsResult optimizeUseAggregateProjections(
     if (candidates.minmax_projection)
     {
         best_candidate = &candidates.minmax_projection->candidate;
-        if (hypothetical)
-        {
-            hypothetical->outcome.rejected_for_query = true;
-            hypothetical->outcome.reason = "the implicit projection of min, max and count serves the query";
-        }
     }
     else if (!candidates.statistics_min_max_aggregates.empty())
     {
@@ -1342,8 +1297,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
         /// remaining parts (without statistics), to be used for normal reading.
         inexact_ranges_select_result = std::make_shared<ReadFromMergeTree::AnalysisResult>(*parent_reading_select_result);
         statistics_min_max_block = makeBlockWithMinMaxFromStatistics(
-            candidates.statistics_min_max_aggregates, *inexact_ranges_select_result,
-            reading->getMutationsSnapshot(), metadata, context, logger);
+            candidates.statistics_min_max_aggregates, *inexact_ranges_select_result, context, logger);
 
         if (statistics_min_max_block.empty())
             return result;
@@ -1354,8 +1308,6 @@ UseProjectionsResult optimizeUseAggregateProjections(
         bool find_exact_ranges = !candidates.only_count_column.empty();
         if (!parent_reading_select_result || (!parent_reading_select_result->has_exact_ranges && find_exact_ranges))
             parent_reading_select_result = reading->selectRangesToRead(find_exact_ranges);
-        if (hypothetical)
-            hypothetical->outcome.parent_read = parent_reading_select_result->parts_with_ranges;
 
         const bool relax_projection_checks = context->getSettingsRef()[Setting::force_optimize_projection] || context->getSettingsRef()[Setting::prefer_optimize_projection];
 
@@ -1440,14 +1392,13 @@ UseProjectionsResult optimizeUseAggregateProjections(
             stat.filtered_parts
                 = std::erase_if(parent_parts_with_ranges, [&](const auto & part_with_ranges) { return part_with_ranges.ranges.empty(); });
 
-            auto message = PreformattedMessage::create(
+            stat.description = fmt::format(
                 "Exact count optimization is applied: {} ranges with exact row count {}. Filtered parts: {}",
                 stat.selected_ranges,
                 stat.selected_rows,
                 stat.filtered_parts);
-            stat.description = message.text;
 
-            LOG_DEBUG(logger, message);
+            LOG_DEBUG(logger, "{}", stat.description);
 
             inexact_ranges_select_result->selected_parts = parent_parts_with_ranges.size();
             /// The original result may have exceeded_row_limits set because the full table scan
@@ -1500,8 +1451,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
                     reading->getTopKFilterInfo(),
                     reading->isQueryConditionCacheAllowed(),
                     reading->isTopKPrewhereQueryConditionCacheAllowed(),
-                    context,
-                    candidate.projection == hypothetical_projection ? hypothetical.get() : nullptr);
+                    context);
 
                 if (!analyzed)
                 {
@@ -1527,19 +1477,16 @@ UseProjectionsResult optimizeUseAggregateProjections(
                 candidate.stat = &stat;
 
                 size_t parent_reading_marks = parent_reading_select_result->selected_marks;
-                if (candidate.projection == hypothetical_projection)
-                    hypothetical->outcome.forced = relax_projection_checks && candidate.sum_marks > parent_reading_marks;
                 if (!relax_projection_checks && candidate.sum_marks > parent_reading_marks)
                 {
-                    auto message = PreformattedMessage::create(
+                    stat.description = fmt::format(
                         "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
                         candidate.projection->name,
                         candidate.sum_marks,
                         parent_reading_marks);
-                    stat.description = message.text;
 
                     result.projection_reject_reasons.try_emplace(candidate.projection->name, stat.description);
-                    LOG_DEBUG(logger, message);
+                    LOG_DEBUG(logger, "{}", stat.description);
                     continue;
                 }
 
@@ -1550,11 +1497,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
         /// No suitable projection found, and exact count optimization is not used.
         if (!best_candidate && exact_count == 0)
-        {
-            if (hypothetical)
-                recordHypotheticalOutcome(*hypothetical, result, findCandidate(candidates.real, hypothetical_projection), false);
             return result;
-        }
     }
     else
     {
@@ -1572,36 +1515,25 @@ UseProjectionsResult optimizeUseAggregateProjections(
             {
                 chassert(candidate.stat);
                 chassert(candidate.stat->description.empty());
-                auto message = PreformattedMessage::create(
+                candidate.stat->description = fmt::format(
                     "Projection {} is selected as the best with {} marks to read, while the original table requires scanning {} marks",
                     candidate.projection->name,
                     candidate.sum_marks,
                     parent_reading_select_result->selected_marks);
-                candidate.stat->description = message.text;
-                LOG_DEBUG(logger, message);
+                LOG_DEBUG(logger, "{}", candidate.stat->description);
             }
             else if (candidate.stat && candidate.stat->description.empty())
             {
-                auto message = PreformattedMessage::create(
+                candidate.stat->description = fmt::format(
                     "Projection {} is usable but requires reading {} marks, which is less efficient than projection {} with {} marks",
                     candidate.projection->name,
                     candidate.sum_marks,
                     best_candidate->projection->name,
                     best_candidate->sum_marks);
-                candidate.stat->description = message.text;
                 result.projection_reject_reasons.try_emplace(candidate.projection->name, candidate.stat->description);
-                LOG_DEBUG(logger, message);
+                LOG_DEBUG(logger, "{}", candidate.stat->description);
             }
         }
-    }
-
-    if (hypothetical)
-    {
-        const auto * own = findCandidate(candidates.real, hypothetical_projection);
-        recordHypotheticalOutcome(*hypothetical, result, own, own == best_candidate);
-        /// never read a hypothetical projection
-        if (best_candidate && best_candidate->projection == hypothetical_projection)
-            return result;
     }
 
     QueryPlanStepPtr projection_reading;
@@ -1764,13 +1696,11 @@ UseProjectionsResult optimizeUseAggregateProjections(
         {
             /// Copy the name: the FilterStep constructor may fold and prune the node it belongs to
             const String result_name = best_candidate->dag.getOutputs().front()->result_name;
-            auto filter_step = std::make_unique<FilterStep>(
+            aggregate_projection_node->step = std::make_unique<FilterStep>(
                 projection_reading_node.step->getOutputHeader(),
                 std::move(best_candidate->dag),
                 result_name,
                 true);
-            filter_step->setOptimizeConstantColumnsAfterFilter(candidates.optimize_constant_columns_after_filter);
-            aggregate_projection_node->step = std::move(filter_step);
         }
         else
             aggregate_projection_node->step
