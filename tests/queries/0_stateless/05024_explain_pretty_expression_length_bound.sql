@@ -35,9 +35,10 @@ INSERT INTO t_05024 SELECT number FROM numbers(10);
 
 -- A source filter is split into conjunction atoms before it is rendered. A shared `and` is expanded
 -- once there, as in `ActionsDAG::extractConjunctionAtoms`, so a chain whose paths are exponential is
--- rendered complete and unmarked, at depth 6 and depth 7 alike.
-SELECT max(length(replaceRegexpOne(explain, '^([^A-Za-z]*[A-Za-z][A-Za-z ]*: )', ''))) <= 8195, sum(length(explain)) < 100000, countIf(explain LIKE '%...%') = 0 FROM (EXPLAIN WITH toUInt8(number = 0) AS c0, (c0 AND c0 AND c0) AS c1, (c1 AND c1 AND c1) AS c2, (c2 AND c2 AND c2) AS c3, (c3 AND c3 AND c3) AS c4, (c4 AND c4 AND c4) AS c5, (c5 AND c5 AND c5) AS c6 SELECT number FROM t_05024 PREWHERE c6);
-SELECT max(length(replaceRegexpOne(explain, '^([^A-Za-z]*[A-Za-z][A-Za-z ]*: )', ''))) <= 8195, sum(length(explain)) < 100000, countIf(explain LIKE '%...%') = 0 FROM (EXPLAIN WITH toUInt8(number = 0) AS c0, (c0 AND c0 AND c0) AS c1, (c1 AND c1 AND c1) AS c2, (c2 AND c2 AND c2) AS c3, (c3 AND c3 AND c3) AS c4, (c4 AND c4 AND c4) AS c5, (c5 AND c5 AND c5) AS c6, (c6 AND c6 AND c6) AS c7 SELECT number FROM t_05024 PREWHERE c7);
+-- rendered complete and unmarked, at depth 6 and depth 7 alike. The atoms are asserted exactly: a
+-- duplicate atom is kept, a re-expanded `and` adds none.
+SELECT max(length(replaceRegexpOne(explain, '^([^A-Za-z]*[A-Za-z][A-Za-z ]*: )', ''))) <= 8195, sum(length(explain)) < 100000, countIf(explain LIKE '%...%') = 0, countIf(trimLeft(extract(explain, '^[^A-Za-z]*Prewhere filter column: (.*)$')) = 'toUInt8(number = 0) AND toUInt8(number = 0) AND toUInt8(number = 0)') = 1 FROM (EXPLAIN WITH toUInt8(number = 0) AS c0, (c0 AND c0 AND c0) AS c1, (c1 AND c1 AND c1) AS c2, (c2 AND c2 AND c2) AS c3, (c3 AND c3 AND c3) AS c4, (c4 AND c4 AND c4) AS c5, (c5 AND c5 AND c5) AS c6 SELECT number FROM t_05024 PREWHERE c6);
+SELECT max(length(replaceRegexpOne(explain, '^([^A-Za-z]*[A-Za-z][A-Za-z ]*: )', ''))) <= 8195, sum(length(explain)) < 100000, countIf(explain LIKE '%...%') = 0, countIf(trimLeft(extract(explain, '^[^A-Za-z]*Prewhere filter column: (.*)$')) = 'toUInt8(number = 0) AND toUInt8(number = 0) AND toUInt8(number = 0)') = 1 FROM (EXPLAIN WITH toUInt8(number = 0) AS c0, (c0 AND c0 AND c0) AS c1, (c1 AND c1 AND c1) AS c2, (c2 AND c2 AND c2) AS c3, (c3 AND c3 AND c3) AS c4, (c4 AND c4 AND c4) AS c5, (c5 AND c5 AND c5) AS c6, (c6 AND c6 AND c6) AS c7 SELECT number FROM t_05024 PREWHERE c7);
 
 -- A multi-argument aggregate: one argument cannot expose a bug in joining several bounded arguments.
 -- Marker asserted on the `Aggregates:` line itself: several labels carry one on this plan, so a
@@ -70,12 +71,12 @@ DROP TABLE trf2_05024;
 
 -- The conjunction is split into atoms BEFORE any of it is rendered, and 2^13 paths resolve to one
 -- distinct node here. Following every path would collect one atom per path, so the split expands each
--- shared `and` once and the filter is rendered complete.
+-- shared `and` once and the filter is rendered complete: the two atoms of `c1`.
 -- ALIAS columns keep the query itself small, so the query-tree size guard does not mask the walk.
 DROP TABLE IF EXISTS ta_05024;
 CREATE TABLE ta_05024 (number UInt64, c0 UInt8 ALIAS toUInt8(number = 0), c1 UInt8 ALIAS c0 AND c0, c2 UInt8 ALIAS c1 AND c1, c3 UInt8 ALIAS c2 AND c2, c4 UInt8 ALIAS c3 AND c3, c5 UInt8 ALIAS c4 AND c4, c6 UInt8 ALIAS c5 AND c5, c7 UInt8 ALIAS c6 AND c6, c8 UInt8 ALIAS c7 AND c7, c9 UInt8 ALIAS c8 AND c8, c10 UInt8 ALIAS c9 AND c9, c11 UInt8 ALIAS c10 AND c10, c12 UInt8 ALIAS c11 AND c11, c13 UInt8 ALIAS c12 AND c12) ENGINE = MergeTree ORDER BY number;
 INSERT INTO ta_05024(number) SELECT number FROM numbers(10);
-SELECT max(length(replaceRegexpOne(explain, '^([^A-Za-z]*[A-Za-z][A-Za-z ]*: )', ''))) <= 8195, countIf(explain LIKE '%...%') = 0 FROM (EXPLAIN SELECT number FROM ta_05024 PREWHERE c13);
+SELECT max(length(replaceRegexpOne(explain, '^([^A-Za-z]*[A-Za-z][A-Za-z ]*: )', ''))) <= 8195, countIf(explain LIKE '%...%') = 0, countIf(trimLeft(extract(explain, '^[^A-Za-z]*Prewhere filter column: (.*)$')) = 'toUInt8(number = 0) AND toUInt8(number = 0)') = 1 FROM (EXPLAIN SELECT number FROM ta_05024 PREWHERE c13);
 DROP TABLE ta_05024;
 
 -- Control: an ordinary expression is printed in full.
