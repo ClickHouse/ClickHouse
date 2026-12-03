@@ -6,6 +6,8 @@ middle scope	2
 union operand	4
 union trailing	4
 join side	2
+definer view	1
+definer materialized view	2
 gate only	2
 gate only below a change	2
 gate off below a change	2

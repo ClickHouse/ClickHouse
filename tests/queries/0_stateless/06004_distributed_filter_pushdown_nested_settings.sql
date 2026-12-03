@@ -12,7 +12,10 @@ SET use_statistics_for_part_pruning = 0, use_skip_indexes = 0;
 -- Take the network path for both shards, so that both evaluate what is pushed to them.
 SET prefer_localhost_replica = 0;
 
+DROP VIEW IF EXISTS v_definer;
 DROP VIEW IF EXISTS v;
+DROP TABLE IF EXISTS mv;
+DROP TABLE IF EXISTS t_src;
 DROP TABLE IF EXISTS dist;
 DROP TABLE IF EXISTS t;
 
@@ -20,6 +23,9 @@ CREATE TABLE t (id UInt64, d DateTime('UTC')) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t VALUES (1, '1970-08-23 11:48:22'), (2, '2026-01-02 00:00:00');
 CREATE TABLE dist AS t ENGINE = Distributed(test_cluster_two_shards, currentDatabase(), t);
 CREATE VIEW v AS SELECT * FROM dist SETTINGS cast_string_to_date_time_mode = 'basic';
+CREATE VIEW v_definer DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM remote('127.0.0.2', currentDatabase(), t);
+CREATE TABLE t_src AS t;
+CREATE MATERIALIZED VIEW mv TO dist DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM t_src;
 
 SELECT 'remote subquery', count()
 FROM (SELECT * FROM remote('127.0.0.2', currentDatabase(), t) SETTINGS cast_string_to_date_time_mode = 'basic')
@@ -50,6 +56,15 @@ SELECT 'join side', count()
 FROM (SELECT * FROM dist SETTINGS cast_string_to_date_time_mode = 'basic') AS a
 INNER JOIN t AS b ON a.id = b.id
 WHERE a.d < '20260102';
+
+-- A SQL SECURITY DEFINER view read by its definer plans its body with a context of its own.
+SELECT 'definer view', count()
+FROM (SELECT * FROM v_definer SETTINGS cast_string_to_date_time_mode = 'basic')
+WHERE d < '20260102';
+
+SELECT 'definer materialized view', count()
+FROM (SELECT * FROM mv SETTINGS cast_string_to_date_time_mode = 'basic')
+WHERE d < '20260102';
 
 -- A nested clause that only turns the push-down on is honored, unless an enclosing scope changed a value.
 SELECT 'gate only', count()
@@ -99,6 +114,9 @@ WHERE type = 'QueryFinish' AND NOT is_initial_query
 GROUP BY log_comment
 ORDER BY log_comment;
 
+DROP VIEW v_definer;
 DROP VIEW v;
+DROP TABLE mv;
+DROP TABLE t_src;
 DROP TABLE dist;
 DROP TABLE t;
