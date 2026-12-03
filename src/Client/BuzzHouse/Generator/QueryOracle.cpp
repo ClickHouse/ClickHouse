@@ -1577,8 +1577,12 @@ void QueryOracle::generateConcurrentWriteQueries(
 
     /// A merge drops all-zero `SummingMergeTree` rows that `FINAL` keeps, so background merges change the read. The engines
     /// that aggregate in merges also sum floating-point values in the order the merges take, which `FINAL` sees
+    /// Cleanup, by `OPTIMIZE ... CLEANUP` or by a merge, drops the deleted rows of a `ReplacingMergeTree` partition by partition,
+    /// so `FINAL` across partitions sees older versions in between
     compare_concurrent_write = fc.use_concurrent_write_oracle > 1 && !t.isSummingMergeTree(true)
-        && !t.hasEngine(TableEngineValues::AggregatingMergeTree, true) && !t.hasEngine(TableEngineValues::GraphiteMergeTree, true);
+        && !t.hasEngine(TableEngineValues::AggregatingMergeTree, true) && !t.hasEngine(TableEngineValues::GraphiteMergeTree, true)
+        && !(t.hasEngine(TableEngineValues::ReplacingMergeTree, true)
+             && std::ranges::any_of(t.cols, [](const auto & entry) { return entry.second.special == ColumnSpecial::IS_DELETED; }));
 
     const auto err = std::filesystem::remove(qcfile);
     UNUSED(err);
@@ -1726,8 +1730,8 @@ void QueryOracle::generateConcurrentWriteQueries(
               gen.generateNextOptimizeTableInternal(rg, t, false, ot);
               ot->clear_cluster();
               write_settings = ot->mutable_setting_values();
-              /// Each partition is merged and committed on its own, which only `DEDUPLICATE` makes visible
-              compare_concurrent_write &= !ot->has_dedup();
+              /// Each partition is merged and committed on its own, which only `DEDUPLICATE` and `CLEANUP` make visible
+              compare_concurrent_write &= !ot->has_dedup() && !ot->cleanup();
           }},
          {10,
           [&]()
