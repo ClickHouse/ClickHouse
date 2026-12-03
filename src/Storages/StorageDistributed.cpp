@@ -79,6 +79,8 @@
 #include <Planner/Planner.h>
 #include <Planner/Utils.h>
 
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
+
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/ApplyWithAliasVisitor.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
@@ -1307,6 +1309,7 @@ void StorageDistributed::read(
         if (!drifted_columns.empty() && modified_query_info.additional_filter_ast)
         {
             modified_query_info.additional_filter_ast = modified_query_info.additional_filter_ast->clone();
+            UserDefinedSQLFunctionVisitor::visit(modified_query_info.additional_filter_ast, local_context);
             castDriftedIdentifiers(modified_query_info.additional_filter_ast, drifted_columns, storage_snapshot->metadata->getColumns());
         }
 
