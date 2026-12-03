@@ -1314,10 +1314,11 @@ public:
     /// to wherever the other replicas take the metadata from.
     virtual bool supportsSortingKeyVersions() const { return false; }
 
-    /// Whether a lightweight update has got its block number and has not committed its patch part yet.
+    /// Tells what is in progress if a lightweight update has got its block number and has not committed its patch part yet,
+    /// or if an operation that can be such an update has got one. Nothing otherwise.
     /// A patch part finds the rows to update by the sorting key that the table has when the update starts,
     /// so the keys are not changed in the meantime.
-    virtual bool hasLightweightUpdatesInProgress() const { return false; }
+    virtual std::optional<String> getLightweightUpdateInProgress() const { return {}; }
 
     /// Under a Replicated database every replica runs ALTER again over an entry that the initiator has already committed,
     /// and it must not be failed by a check: the queue of the database would stall on an entry that cannot be skipped.

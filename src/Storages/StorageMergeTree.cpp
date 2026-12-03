@@ -5419,9 +5419,12 @@ CommittingBlocksSet StorageMergeTree::getCommittingBlocks() const
     return committing_blocks;
 }
 
-bool StorageMergeTree::hasLightweightUpdatesInProgress() const
+std::optional<String> StorageMergeTree::getLightweightUpdateInProgress() const
 {
+    /// Every block number of this engine has the kind of its operation, see `allocateBlockNumber`.
     std::lock_guard lock(committing_blocks_mutex);
-    return std::ranges::any_of(committing_blocks, [](const CommittingBlock & block) { return block.op == CommittingBlock::Op::Update; });
+    if (std::ranges::any_of(committing_blocks, [](const CommittingBlock & block) { return block.op == CommittingBlock::Op::Update; }))
+        return "a lightweight update";
+    return {};
 }
 }

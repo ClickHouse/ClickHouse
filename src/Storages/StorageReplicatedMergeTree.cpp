@@ -7131,6 +7131,20 @@ bool StorageReplicatedMergeTree::executeMetadataAlter(const StorageReplicatedMer
 }
 
 
+/// If the block number can be the one of a lightweight update, tells what the operation is. An operation that does not
+/// tell its kind can be anything: a replica with an older version does not write the kind, neither do the operations
+/// on partitions like `DROP PARTITION` and `REPLACE PARTITION`. See also `haveCommittingOps`.
+static std::optional<String> describeIfCanBeLightweightUpdate(const CommittingBlock & block)
+{
+    if (block.op == CommittingBlock::Op::Update)
+        return "a lightweight update";
+
+    if (block.op == CommittingBlock::Op::Unknown)
+        return "an operation that does not tell its kind, which can be a lightweight update of a replica with an older version,";
+
+    return {};
+}
+
 PartitionBlockNumbersHolder StorageReplicatedMergeTree::allocateBlockNumbersInAffectedPartitions(
     const MutationCommands & commands,
     CommittingBlock::Op op,
@@ -7617,10 +7631,10 @@ void StorageReplicatedMergeTree::alter(
                         if (block.number >= static_cast<Int64>(barrier_it->second))
                             break;
 
-                        if (block.op == CommittingBlock::Op::Update)
+                        if (const auto operation = describeIfCanBeLightweightUpdate(block))
                             throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
-                                "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because a lightweight update is in progress. "
-                                "Try again later");
+                                "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because {} is in progress. "
+                                "Try again later", *operation);
                     }
                 }
             }
@@ -9823,21 +9837,22 @@ bool StorageReplicatedMergeTree::hasDataPartsWithUnknownSortingKeys(const zkutil
     });
 }
 
-bool StorageReplicatedMergeTree::hasLightweightUpdatesInProgress() const
+std::optional<String> StorageReplicatedMergeTree::getLightweightUpdateInProgress() const
 {
     /// It is called from `checkAlterIsPossible`, before `alter` sets its component.
-    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::hasLightweightUpdatesInProgress");
+    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::getLightweightUpdateInProgress");
 
     /// The block numbers of the updates of all replicas are in Keeper.
     auto zookeeper = getZooKeeper();
     std::optional<PartitionIdsHint> partition_ids_hint;
     const auto committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
 
-    return std::ranges::any_of(committing_blocks, [](const auto & partition_and_blocks)
-    {
-        return std::ranges::any_of(
-            partition_and_blocks.second, [](const CommittingBlock & block) { return block.op == CommittingBlock::Op::Update; });
-    });
+    for (const auto & [_, blocks] : committing_blocks)
+        for (const auto & block : blocks)
+            if (auto operation = describeIfCanBeLightweightUpdate(block))
+                return operation;
+
+    return {};
 }
 
 QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationCommands & original_commands, ContextPtr query_context)

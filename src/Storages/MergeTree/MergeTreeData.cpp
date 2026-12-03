@@ -7833,10 +7833,10 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         /// its block number later finds that the keys were changed, see `updateLightweightImpl`.
         /// It is an early refusal: an update does not wait for ALTER, so the storage looks for the updates again
         /// at the moment when it changes the keys, see `alter`.
-        if (hasLightweightUpdatesInProgress())
+        if (const auto operation = getLightweightUpdateInProgress())
             throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
-                "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because a lightweight update is in progress. "
-                "Try again later");
+                "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because {} is in progress. "
+                "Try again later", *operation);
 
         assertNoPatchesForSortingKeyChange(local_context);
 
@@ -16178,7 +16178,7 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
     const MergeTreePatchPartsVersion patch_parts_version = (*getSettings())[MergeTreeSetting::patch_parts_version];
 
     /// The query was checked (see `supportsLightweightUpdate`) before the update has got its block number,
-    /// and `ALTER` that changes the keys is refused only while an update has one (see `hasLightweightUpdatesInProgress`).
+    /// and `ALTER` that changes the keys is refused only while an update has one (see `getLightweightUpdateInProgress`).
     /// So the keys could have been changed since then: the query could have cached the metadata with the keys
     /// that the table had before, and the data parts could have got a previous sorting key.
     if (const auto current_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
