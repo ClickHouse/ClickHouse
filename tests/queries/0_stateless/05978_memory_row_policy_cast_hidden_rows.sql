@@ -58,3 +58,17 @@ SELECT sum(s.size) FROM t_memory_subcolumn PREWHERE k % 2 = 0 SETTINGS max_memor
 SELECT k, s.size FROM t_memory_subcolumn ORDER BY k LIMIT 1
 SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10;
 DROP TABLE t_memory_subcolumn;
+
+SELECT 'subcolumns after alter';
+CREATE TABLE t_memory_subcolumn_alter (k UInt64, a Array(String), m Map(String, String)) ENGINE = Memory SETTINGS compress = 1;
+INSERT INTO t_memory_subcolumn_alter VALUES
+    (1, arrayMap(i -> repeat('x', 1000), range(5000)), map('a', '3')),
+    (2, arrayMap(i -> repeat('y', 1000), range(5000)), map('a', 'hidden'));
+ALTER TABLE t_memory_subcolumn_alter MODIFY COLUMN a Array(UInt64);
+ALTER TABLE t_memory_subcolumn_alter MODIFY COLUMN m Map(String, UInt64);
+SELECT a.size0 FROM t_memory_subcolumn_alter PREWHERE k = 1 SETTINGS max_memory_usage = 1000000;
+SELECT k, a.size0 FROM t_memory_subcolumn_alter ORDER BY k LIMIT 1
+SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10, max_memory_usage = 1000000;
+SELECT m.keys, m.values FROM t_memory_subcolumn_alter PREWHERE k = 1;
+SELECT m.values FROM t_memory_subcolumn_alter PREWHERE k = 2; -- { serverError CANNOT_PARSE_TEXT }
+DROP TABLE t_memory_subcolumn_alter;

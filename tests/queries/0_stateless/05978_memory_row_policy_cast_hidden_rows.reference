@@ -17,3 +17,7 @@ subcolumns
 50000
 50000
 0	100
+subcolumns after alter
+5000
+1	5000
+['a']	[3]

@@ -21,6 +21,7 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Functions/FunctionTopKFilter.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/getColumnFromBlock.h>
@@ -287,8 +288,8 @@ static Columns readColumnsFromBlock(const Block & src, const NamesAndTypesList &
 static Columns readColumnsFromBlockRows(
     const Block & src, const NamesAndTypesList & columns_to_read, const Names & nested_arrays, const std::function<ColumnPtr(const IColumn &)> & cut)
 {
-    /// A subcolumn of a column stored with the type of the read needs no conversion that could fail, so it is read
-    /// from the stored column as is (a compressed `String` gives `size` without decompressing the characters).
+    /// A subcolumn that the stored column also has is read from it with its stored type (a compressed `String` gives
+    /// `size` without decompressing the characters), and only its kept rows are converted to the type of the read.
     NameSet full_names;
     for (const auto & column : columns_to_read)
         if (!column.isSubcolumn())
@@ -300,8 +301,14 @@ static Columns readColumnsFromBlockRows(
     {
         const auto * stored = column.isSubcolumn() && !full_names.contains(column.getNameInStorage())
             ? src.findByName(column.getNameInStorage()) : nullptr;
-        if (stored && stored->column && stored->type->equals(*column.getTypeInStorage()))
-            as_stored.push_back(column);
+        DataTypePtr stored_subcolumn_type;
+        if (stored && stored->column
+            && (stored->type->equals(*column.getTypeInStorage())
+                || (!stored->type->hasDynamicStructure() && !column.getTypeInStorage()->hasDynamicStructure())))
+            stored_subcolumn_type = stored->type->tryGetSubcolumnType(column.getSubcolumnName());
+
+        if (stored_subcolumn_type)
+            as_stored.emplace_back(column.getNameInStorage(), column.getSubcolumnName(), stored->type, stored_subcolumn_type);
         else
             to_cut.push_back(column);
     }
@@ -320,7 +327,7 @@ static Columns readColumnsFromBlockRows(
         {
             if (as_stored_it != as_stored.end() && as_stored_it->name == column.name)
             {
-                columns.push_back(cut(**stored_it));
+                columns.push_back(castColumn({cut(**stored_it), as_stored_it->type, ""}, column.type));
                 ++stored_it;
                 ++as_stored_it;
             }
