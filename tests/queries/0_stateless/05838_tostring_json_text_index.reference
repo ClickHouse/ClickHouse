@@ -7,6 +7,11 @@ results: toString-wrapped (index path)
 results: toString-wrapped (brute force, no skip indexes)
 [1,4]
 [2,6]
+results: toString-wrapped, padded FixedString constant (the tokenizer splits at zero bytes, index used)
+[1,4]
+[1,4]
+index condition: toString-wrapped, padded FixedString constant (index used)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 4/4','Name: vals','Condition: (mode: All; tokens: ["aaa", "host"])','Parts: 1/1','Granules: 2/4']
 index condition: plain subcolumn, absent value
 ['Parts: 0 | Granules: 0','Condition: true','Parts: 1/1','Granules: 4/4','Name: vals','Condition: (mode: All; tokens: ["absent"])','Parts: 0/1','Granules: 0/4']
 results: toString-wrapped non-string value
@@ -116,3 +121,18 @@ results: DateTime(UTC) path, session time zone Asia/Tokyo (no pruning)
 [1]
 index condition: DateTime(UTC) path, session time zone Asia/Tokyo (no pruning)
 ['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+needle padding and Variant constants: the comparison drops the padding, the text searched for keeps it
+results: Variant constant with a FixedString alternative (no pruning)
+[2]
+[2]
+index condition: Variant constant (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+results: padded FixedString constant (no single token covers every padding)
+[2]
+[2]
+padded FixedString constant equal to the default of a type-specific read (no pruning)
+results: padded FixedString constant equal to the default
+[1,2,3]
+[1,2,3]
+index condition: padded FixedString constant equal to the default (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']

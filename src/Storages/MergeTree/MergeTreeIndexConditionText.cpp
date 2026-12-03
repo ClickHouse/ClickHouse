@@ -1209,6 +1209,12 @@ static TypedRead classifyTypedRead(const RPNBuilderTreeNode & node)
     return read;
 }
 
+/// The text a `String` needle searches for as it is: rendering it by its type would pad a `FixedString` again.
+static String needleText(const Field & value, const DataTypePtr & type)
+{
+    return value.getType() == Field::Types::String ? value.safeGet<String>() : serializeFieldAsText(value, type);
+}
+
 static bool typedReadIsSafeToPrune(const TypedRead & read, const String & function_name, const String & needle_text)
 {
     if (read.is_subcolumn_of_read)
@@ -1473,6 +1479,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     bool has_map_values_column = hasIndexForColumn(fmt::format("mapValues({})", index_column_name));
 
     bool candidate_for_exact_mode = true;
+    std::optional<TypedRead> json_typed_read;
     if (traverseMapElementValueNode(function_node, index_column_node, value_field))
     {
         has_index_column = true;
@@ -1497,6 +1504,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             && WhichDataType(removeLowCardinalityAndNullable(argument_node.getDAGNode()->result_type)).isStringOrFixedString())
             is_special_text_index_function = true;
 
+        /// A `Variant` or `Dynamic` constant compares by its active alternative, which the text searched for does not
+        /// keep: a `FixedString` one drops its padding in the comparison only.
+        const WhichDataType needle_type(*removeLowCardinalityAndNullable(value_type));
+        if (needle_type.isVariant() || needle_type.isDynamic())
+            return false;
+
         /// Convert non-string values to their text representation to match the format produced by `JSONAllValues`.
         /// Keep array values as-is for special text index functions.
         if (!is_special_text_index_function && !WhichDataType(value_type).isStringOrFixedString())
@@ -1505,8 +1518,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             value_type = std::make_shared<DataTypeString>();
         }
 
-        if (!typedReadIsSafeToPrune(classifyTypedRead(index_column_node), function_name, serializeFieldAsText(value_field, value_type)))
-            return false;
+        json_typed_read = classifyTypedRead(index_column_node);
     }
 
     if (!has_index_column && !has_map_keys_column && !has_map_values_column)
@@ -1528,6 +1540,10 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (!tryNormalizeNeedlePadding(value_field, value_type, context))
             return false;
     }
+
+    /// After the padding normalization: the comparison applies it to the needle as well.
+    if (json_typed_read && !typedReadIsSafeToPrune(*json_typed_read, function_name, needleText(value_field, value_type)))
+        return false;
 
     const auto & settings = getContext()->getSettingsRef();
 
@@ -2839,6 +2855,9 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
     if (!WhichDataType(set_column_values.getDataType()).isStringOrFixedString())
         return false;
 
+    /// `IN` casts the value to the set's type, so a `FixedString` on either side drops trailing zero bytes like `equals`.
+    const bool set_is_fixed_string = WhichDataType(set_column_values.getDataType()).isFixedString();
+
     /// A type-specific subcolumn reads the type default where the path is missing or has another type:
     /// an element equal to the text of that default may match a granule the index has no token of.
     if (json_node)
@@ -2850,14 +2869,18 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
         {
             const auto default_text = serializeFieldAsText(read.type->getDefault(), read.type);
             for (size_t i = 0; i < set_column_values.size(); ++i)
-                if (String(set_column_values.getDataAt(i)) == default_text)
+            {
+                /// The comparison drops the padding of a `FixedString` element.
+                String element(set_column_values.getDataAt(i));
+                if (set_is_fixed_string)
+                    element.resize(withoutTrailingZeros(element).size());
+                if (element == default_text)
                     return false;
+            }
         }
     }
 
     size_t total_row_count = prepared_set->getTotalRowCount();
-    const bool set_is_fixed_string = WhichDataType(set_column_values.getDataType()).isFixedString();
-    /// `IN` casts the value to the set's type, so a `FixedString` on either side drops trailing zero bytes like `equals`.
     const bool has_fixed_string = set_is_fixed_string || indexed_fixed_string_size.has_value();
     const FixedStringNeedleContext context{
         .semantics = FixedStringPaddingSemantics::BothStripped,

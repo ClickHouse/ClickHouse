@@ -42,6 +42,14 @@ SELECT 'results: toString-wrapped (brute force, no skip indexes)';
 SELECT groupArray(id) FROM test_tostring_json_text_index WHERE toString(data.host) = 'host_aaa' SETTINGS use_skip_indexes = 0;
 SELECT groupArray(id) FROM test_tostring_json_text_index WHERE toString(data.host) LIKE '%bbb%' SETTINGS use_skip_indexes = 0;
 
+SELECT 'results: toString-wrapped, padded FixedString constant (the tokenizer splits at zero bytes, index used)';
+SELECT groupArray(id) FROM test_tostring_json_text_index WHERE toString(data.host) = toFixedString('host_aaa', 10);
+SELECT groupArray(id) FROM test_tostring_json_text_index WHERE toString(data.host) = toFixedString('host_aaa', 10) SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: toString-wrapped, padded FixedString constant (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index WHERE toString(data.host) = toFixedString('host_aaa', 10))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
 SELECT 'index condition: plain subcolumn, absent value';
 SELECT groupArray(line) FROM (
     SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index WHERE data.host = 'absent')
@@ -381,3 +389,54 @@ SELECT groupArray(line) FROM (
 SET session_timezone = '';
 
 DROP TABLE test_tostring_json_text_index_tz;
+
+SELECT 'needle padding and Variant constants: the comparison drops the padding, the text searched for keeps it';
+DROP TABLE IF EXISTS test_tostring_json_text_index_needle;
+CREATE TABLE test_tostring_json_text_index_needle
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_needle (id, data) VALUES (1, '{}'), (2, '{"x": "a"}'), (3, '{"x": [1, 2]}');
+
+SELECT 'results: Variant constant with a FixedString alternative (no pruning)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_needle WHERE toString(data.x) = CAST(toFixedString('a', 3), 'Variant(FixedString(3), UInt64)');
+SELECT groupArray(id) FROM test_tostring_json_text_index_needle WHERE toString(data.x) = CAST(toFixedString('a', 3), 'Variant(FixedString(3), UInt64)') SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: Variant constant (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_needle WHERE toString(data.x) = CAST(toFixedString('a', 3), 'Variant(FixedString(3), UInt64)'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'results: padded FixedString constant (no single token covers every padding)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_needle WHERE toString(data.x) = toFixedString('a', 3);
+SELECT groupArray(id) FROM test_tostring_json_text_index_needle WHERE toString(data.x) = toFixedString('a', 3) SETTINGS use_skip_indexes = 0;
+
+DROP TABLE test_tostring_json_text_index_needle;
+
+SELECT 'padded FixedString constant equal to the default of a type-specific read (no pruning)';
+DROP TABLE IF EXISTS test_tostring_json_text_index_needle_ngrams;
+CREATE TABLE test_tostring_json_text_index_needle_ngrams
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = ngrams(2))
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_needle_ngrams (id, data) VALUES (1, '{}'), (2, '{"x": "str"}'), (3, '{"x": [1, 2]}');
+
+SELECT 'results: padded FixedString constant equal to the default';
+SELECT groupArray(id) FROM test_tostring_json_text_index_needle_ngrams WHERE toString(data.x.:`Array(Int64)`) = toFixedString('[]', 3);
+SELECT groupArray(id) FROM test_tostring_json_text_index_needle_ngrams WHERE toString(data.x.:`Array(Int64)`) = toFixedString('[]', 3) SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: padded FixedString constant equal to the default (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_needle_ngrams WHERE toString(data.x.:`Array(Int64)`) = toFixedString('[]', 3))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+DROP TABLE test_tostring_json_text_index_needle_ngrams;
