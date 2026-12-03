@@ -373,6 +373,9 @@ struct Reader
         /// The output column this primitive column belongs to is served from the columns cache in
         /// this row group, so its data is neither prefetched nor decoded.
         bool served_from_cache = false;
+        /// The column is read only for the filter, and the filter is not run in this row group
+        /// (see `RowGroup::filter_passes_all_rows`), so its data is neither prefetched nor decoded.
+        bool skipped_with_filter = false;
         /// The column is written to the columns cache, which makes the row group read in whole chunks
         /// unless they would take too much memory, but the length of its strings is not in the metadata.
         /// So its dictionary is decoded in the `Dictionary` stage, before the row group is split into
@@ -519,6 +522,11 @@ struct Reader
 
         bool need_to_process = false;
 
+        /// The min/max statistics of the column chunks of this row group prove that the row-level
+        /// filter and PREWHERE pass every row of it (see `filterPassesAllRows`). Their steps are not
+        /// run here, and the columns that only they read are not read (see `ColumnChunk::skipped_with_filter`).
+        bool filter_passes_all_rows = false;
+
         /// Lazy materialization: set iff FormatFilterInfo::rows_to_read is set.
         /// Half-open range of indexes in `rows_to_read` that fall into this row group.
         std::pair<size_t, size_t> requested_rows_slice {0, 0};
@@ -587,6 +595,9 @@ struct Reader
         std::optional<String> filter_column_name {};
         VectorWithMemoryTracking<size_t> input_idxs {}; // indices in extended_sample_block
         VectorWithMemoryTracking<std::pair<String, size_t>> idxs_in_output_block {};
+        /// A step of the row-level filter or of PREWHERE, as opposed to the TopN filter.
+        /// Not run in a row group with `filter_passes_all_rows`.
+        bool is_query_filter = false;
     };
 
     ReadOptions options;
@@ -750,6 +761,16 @@ struct Reader
     /// The offset and column indexes read from the file and validated so far, see `max_read_offset_indexes_bytes`.
     VectorWithMemoryTracking<KeptOffsetIndexes::Entry> takeReadOffsetIndexes();
     void preparePrewhere();
+
+    /// The conditions of the row-level filter and of PREWHERE, each analysed on its own, and the
+    /// primitive columns they use. Empty unless the statistics of a row group can prove that these
+    /// filters pass all its rows (see `prepareFilterPassConditions`).
+    VectorWithMemoryTracking<std::shared_ptr<const KeyCondition>> filter_pass_conditions;
+    VectorWithMemoryTracking<size_t> filter_pass_columns;
+    void prepareFilterPassConditions();
+    /// Whether no row of the row group can fail the row-level filter or PREWHERE. `hyperrectangle` is
+    /// the one that `getHyperrectangleForRowGroup` gave for this row group.
+    bool filterPassesAllRows(size_t row_group_idx, const Hyperrectangle & hyperrectangle) const;
 
     /// Deserialize bf header and determine which bf blocks to read.
     void processBloomFilterHeader(ColumnChunk & column, const PrimitiveColumnInfo & column_info);

@@ -127,7 +127,7 @@ void ReadManager::init(
                     && std::none_of(row_group.columns.begin(), row_group.columns.end(),
                         [](const ColumnChunk & column) { return column.offset_index_prefetch || !column.offset_index.page_locations.empty(); })
                     && std::any_of(row_group.columns.begin(), row_group.columns.end(),
-                        [](const ColumnChunk & column) { return !column.served_from_cache; });
+                        [](const ColumnChunk & column) { return !column.served_from_cache && !column.skipped_with_filter; });
             });
     column_data_read_ahead_row_groups.resize(num_row_groups);
     column_data_read_ahead_run_slots.assign(num_row_groups, 0);
@@ -514,6 +514,9 @@ void ReadManager::addTasksToReadColumns(size_t row_group_idx, size_t row_subgrou
             ColumnChunk & c = row_group.columns.at(i);
             /// Formed from the columns cache instead, see `Reader::getOrFormOutputColumn`.
             if (c.served_from_cache)
+                continue;
+            /// Its step is not run in this row group, see `RowGroup::filter_passes_all_rows`.
+            if (c.skipped_with_filter)
                 continue;
             if (is_offset_index)
             {
