@@ -99,7 +99,7 @@ StorageMaterializedPostgreSQL::StorageMaterializedPostgreSQL(
     , nested_context(makeNestedTableContext(context_->getGlobalContext()))
     , nested_table_id(StorageID(table_id_.database_name, getNestedTableName()))
     , remote_table_name(remote_table_name_)
-    , is_attach(mode >= LoadingStrictnessLevel::ATTACH)
+    , is_attach(expectsExistingState(mode))
 {
     if (table_id_.uuid == UUIDHelpers::Nil)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MaterializedPostgreSQL is allowed only for Atomic database");
@@ -1153,19 +1153,7 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         metadata.setConstraints(args.constraints);
         metadata.setComment(args.comment);
 
-        /// The experimental opt-in is required for every fresh table definition, not only for `CREATE`:
-        /// a user `ATTACH TABLE ... ENGINE = MaterializedPostgreSQL(...)` that spells out the full
-        /// definition instantiates a brand new experimental table (the metadata file does not have to
-        /// exist yet), so letting it through would be a plain bypass of the opt-in. Only a replay of an
-        /// already-persisted definition is exempt - server startup / force-restore, and the short
-        /// `ATTACH TABLE name` syntax, which re-reads the stored definition: those were validated when
-        /// the table was originally created, and re-checking them would make a server stop loading a
-        /// table just because the setting was turned off later. This is the same distinction the
-        /// coordination validator below draws.
-        const bool is_fresh_table_definition = args.mode <= LoadingStrictnessLevel::CREATE
-            || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax);
-
-        if (is_fresh_table_definition
+        if (isFreshDefinition(args.mode)
             && !args.getLocalContext()->getSettingsRef()[Setting::enable_materialized_postgresql_table])
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaterializedPostgreSQL is an experimental table engine."
                                 " You can enable it with the `enable_materialized_postgresql_table` setting");
@@ -1267,7 +1255,7 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         /// For the table engine the user declares the column types explicitly, so this setting cannot
         /// affect anything (it would be a silent no-op). It is only meaningful for the database engine,
         /// where the nested table structure is derived from PostgreSQL.
-        if (is_fresh_table_definition
+        if (isFreshDefinition(args.mode)
             && (*postgresql_replication_settings)[MaterializedPostgreSQLSetting::materialized_postgresql_use_extended_date_and_time_types].isChanged())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "Setting `materialized_postgresql_use_extended_date_and_time_types` is not applicable to the "
