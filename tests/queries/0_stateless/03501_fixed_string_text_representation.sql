@@ -429,3 +429,25 @@ WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT x IN t_fs_set_fs;
 SELECT 'ABCD' IN t_fs_set_string;
 DROP TABLE t_fs_set_string;
 DROP TABLE t_fs_set_fs;
+
+SELECT '-- NULL rows in if, multiIf, CASE, ifNull and array';
+SELECT if(i = 0, CAST('abcd' AS FixedString(2, 'Hex')), s) FROM VALUES('i UInt8, s Nullable(String)', (0, 'ABCD'), (1, NULL));
+SELECT multiIf(i = 0, CAST('abcd' AS FixedString(2, 'Hex')), s) FROM VALUES('i UInt8, s Nullable(String)', (0, 'ABCD'), (1, NULL));
+SELECT CASE WHEN i = 0 THEN CAST('abcd' AS FixedString(2, 'Hex')) ELSE s END FROM VALUES('i UInt8, s Nullable(String)', (0, 'ABCD'), (1, NULL));
+SELECT if(i = 0, CAST('abcd' AS FixedString(2, 'Hex')), s) FROM VALUES('i UInt8, s Nullable(String)', (0, 'ABCD'), (1, NULL)) SETTINGS short_circuit_function_evaluation = 'force_enable';
+SELECT ifNull(s, CAST('abcd' AS FixedString(2, 'Hex'))) FROM VALUES('s Nullable(String)', ('ABCD'), (NULL));
+SELECT [CAST('abcd' AS FixedString(2, 'Hex')), s] FROM VALUES('s Nullable(String)', ('ABCD'), (NULL));
+SELECT array(CAST('abcd' AS FixedString(2, 'Hex')), s) FROM VALUES('s Nullable(String)', ('ABCD'), (NULL), ('zz')); -- { serverError INCORRECT_DATA }
+
+SELECT '-- IN with a Set table of FixedString and a String probe';
+DROP TABLE IF EXISTS t_fs_set_probe;
+CREATE TABLE t_fs_set_probe (id FixedString(2, 'Hex')) ENGINE = Set;
+INSERT INTO t_fs_set_probe VALUES ('abcd');
+SELECT 'ABCD' IN t_fs_set_probe, 'abcd' IN t_fs_set_probe, '6364' IN t_fs_set_probe;
+DROP TABLE t_fs_set_probe;
+
+SELECT '-- IN rejects the FixedString types that = rejects';
+SELECT CAST('AKb' AS FixedString(2, 'Base58')) IN (CAST('7a7a' AS FixedString(2, 'Hex'))); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT CAST('AKb' AS FixedString(2, 'Base58')) IN (SELECT CAST('7a7a' AS FixedString(2, 'Hex'))); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT [CAST('AKb' AS FixedString(2, 'Base58'))] IN ([CAST('7a7a' AS FixedString(2, 'Hex'))]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT CAST('7a7a' AS FixedString(2, 'Hex')) IN (CAST('7a7a' AS FixedString(2, 'Hex')), toFixedString('zz', 2));

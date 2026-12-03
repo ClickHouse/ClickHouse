@@ -643,6 +643,21 @@ DataTypePtr adaptStringToRepresentedFixedString(const DataTypePtr & lhs, const D
         return isNullableOrLowCardinalityNullable(lhs) ? makeNullable(member_nested) : member_nested;
     }
 
+    /// The comparison of two `FixedString` types, one with a text representation, requires the same size and the same representation,
+    /// so the membership must not accept what `=` rejects.
+    const auto * lhs_fixed_string = typeid_cast<const DataTypeFixedString *>(lhs_nested.get());
+    const auto * member_fixed_string = typeid_cast<const DataTypeFixedString *>(member_nested.get());
+    if (lhs_fixed_string && member_fixed_string
+        && (lhs_fixed_string->hasCustomTextRepresentation() || member_fixed_string->hasCustomTextRepresentation())
+        && (lhs_fixed_string->getN() != member_fixed_string->getN()
+            || (lhs_fixed_string->hasCustomTextRepresentation() && member_fixed_string->hasCustomTextRepresentation()
+                && lhs_fixed_string->getTextRepresentation() != member_fixed_string->getTextRepresentation())))
+        throw Exception(
+            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+            "Cannot use {} in a set of {}: FixedString types with different sizes or text representations are not comparable",
+            lhs->getName(),
+            member->getName());
+
     const auto * lhs_array = typeid_cast<const DataTypeArray *>(lhs_nested.get());
     const auto * member_array = typeid_cast<const DataTypeArray *>(member_nested.get());
     if (lhs_array && member_array)

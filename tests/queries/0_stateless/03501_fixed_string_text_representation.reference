@@ -325,3 +325,20 @@ hit
 -- IN with a Set table
 1
 1
+-- NULL rows in if, multiIf, CASE, ifNull and array
+abcd
+\N
+abcd
+\N
+abcd
+\N
+abcd
+\N
+abcd
+abcd
+['abcd','abcd']
+['abcd',NULL]
+-- IN with a Set table of FixedString and a String probe
+1	1	0
+-- IN rejects the FixedString types that = rejects
+1

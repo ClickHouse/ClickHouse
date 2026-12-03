@@ -117,7 +117,7 @@ public:
             ColumnPtr preprocessed_column = arg.column;
 
             if (!arg.type->equals(*elem_type))
-                preprocessed_column = castColumn(arg, elem_type);
+                preprocessed_column = castColumnToCommonType(arg, elem_type);
 
             preprocessed_column = preprocessed_column->convertToFullColumnIfConst();
 

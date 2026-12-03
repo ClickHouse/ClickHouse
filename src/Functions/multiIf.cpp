@@ -445,7 +445,7 @@ public:
             else
             {
                 /// Cast all columns to result type.
-                converted_columns_holder.emplace_back(castColumn(source_col, return_type));
+                converted_columns_holder.emplace_back(castColumnToCommonType(source_col, return_type));
                 instruction.source = converted_columns_holder.back();
             }
 

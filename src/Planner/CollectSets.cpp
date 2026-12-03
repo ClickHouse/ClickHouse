@@ -166,7 +166,7 @@ public:
                     lhs_types = lhs_tuple->getElements();
                 const auto & set_types = storage_set->getSet()->getDataTypes();
                 for (size_t i = 0; i < lhs_types.size() && i < set_types.size(); ++i)
-                    if (isStringFacingTextRepresentation(lhs_types[i], set_types[i]))
+                    if (isStringFacingTextRepresentation(lhs_types[i], set_types[i]) && !hasFixedStringWithTextRepresentation(*set_types[i]))
                         throw Exception(
                             ErrorCodes::UNSUPPORTED_METHOD,
                             "Function '{}' cannot compare {} with the column of type {} of the Set table {}: create the table with the type {}",
