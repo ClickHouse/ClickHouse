@@ -907,6 +907,7 @@ bool IcebergWriteSession::initializeMetadata()
         MetadataGenerator::SnapshotOperation::Append,
         refresh_cursor);
     auto storage_manifest_list_name = resolver.resolve(manifest_list_path);
+    bool manifests_merged_from_parent = false;
 
     auto prepareRetryAfterMetadataConflict = [&]
     {
@@ -923,19 +924,22 @@ bool IcebergWriteSession::initializeMetadata()
             }
         };
 
-        /// A commit conflict keeps the data files for the next attempt, but removes its manifests, manifest list and statistics.
+        /// A commit conflict keeps the data files and manifests for the next attempt, but removes its manifest list and statistics.
+        /// Manifests merged with manifests of the parent snapshot are removed too: the next attempt merges on top of another parent.
         /// The caller reads the latest metadata with `readLatestMetadata` before the next attempt.
         best_effort_remove(storage_manifest_list_name);
         if (statistics_file_path)
             best_effort_remove(*statistics_file_path);
-        removeManifests();
+        if (manifests_merged_from_parent)
+            removeManifests();
     };
 
     try
     {
         ManifestFileCacheKeys parent_manifests;
         std::optional<Iceberg::ManifestCompactionSearcher> compaction_searcher;
-        if (auto merge_settings = Iceberg::getManifestMergeSettings(metadata, context->getSettingsRef()); merge_settings && parent_snapshot != -1)
+        if (auto merge_settings = Iceberg::getManifestMergeSettings(metadata, context->getSettingsRef());
+            merge_settings && parent_snapshot != -1 && written_manifests.empty())
         {
             parent_manifests = Iceberg::getManifestList(
                 object_storage, persistent_table_components, context, Iceberg::getManifestListPath(metadata, parent_snapshot), log);
@@ -945,6 +949,7 @@ bool IcebergWriteSession::initializeMetadata()
                 compaction_searcher->addManifest(manifest);
         }
         std::unordered_set<String> merged_manifests;
+        if (written_manifests.empty())
         {
             /// Several sinks may write the same partition: group their files, so the manifest of a partition holds all of them.
             std::unordered_map<ChunkPartitioner::PartitionKey, std::vector<const MultipleFileWriter *>, ChunkPartitioner::PartitionKeyHasher>
@@ -981,6 +986,7 @@ bool IcebergWriteSession::initializeMetadata()
                         Iceberg::mergeManifests(manifest, manifests_to_merge, schema_id, persistent_table_components, object_storage, context);
                         for (const auto & merged_manifest : manifests_to_merge)
                             merged_manifests.insert(merged_manifest.manifest_file_path.serialize());
+                        manifests_merged_from_parent |= !manifests_to_merge.empty();
                     }
                     writeManifest(std::move(manifest), new_snapshot);
                 }
