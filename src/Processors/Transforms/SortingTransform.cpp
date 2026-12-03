@@ -124,8 +124,7 @@ Chunk MergeSorter::read()
 size_t MergeSorter::byteSizeOfMergedRows(
     const Block & header, const Chunks & chunks, const SortDescription & description, size_t rows)
 {
-    /// A merge over copies of the chunks: it converts their columns to the form the cursors need. The columns are
-    /// shared, only the chunks are copied.
+    /// Over copies of the chunks, as the merge converts their columns; the columns are shared.
     Chunks inputs;
     inputs.reserve(chunks.size());
     for (const auto & chunk : chunks)

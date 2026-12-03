@@ -73,10 +73,8 @@ private:
     /// Rows of the chunks accumulated since the previous re-merge or spill: before and after the partial sort.
     size_t sort_input_rows = 0;
     size_t rows_after_partial_sort = 0;
-    /// What the sort would hold without the lowered threshold: the chunk its last re-merge kept, as that re-merge
-    /// made it, and the bytes of the chunks accumulated since (as they arrived). A re-merge at the lowered threshold
-    /// leaves both as they are: the re-merge and the spill are decided on this window, so they happen where they
-    /// happen without the lowering.
+    /// What the sort would hold without the lowering: the chunk its last re-merge kept, unshrunk, and the chunks
+    /// since. Left alone by a re-merge at the lowered threshold.
     size_t full_threshold_kept_bytes = 0;
     size_t full_threshold_new_bytes = 0;
     double remerge_lowered_memory_bytes_ratio;
@@ -96,14 +94,14 @@ private:
     /// If remerge doesn't save memory at least several times, mark it as useless and don't do it anymore.
     bool remerge_is_useful = true;
 
-    /// Merge all accumulated blocks to keep no more than limit rows. `at_full_threshold` is set for a re-merge the
-    /// sort makes without the lowered threshold; only that one is judged by the ratio.
+    /// Merge all accumulated blocks to keep no more than limit rows. `at_full_threshold`: a re-merge the sort makes
+    /// without the lowering; only that one is judged by the ratio.
     void remerge(bool at_full_threshold);
 
     size_t remergeThreshold() const;
 
-    /// Whether a re-merge at the lowered threshold is due: it holds its input and its result at once, and is made
-    /// only when its result is known to pay off and to fit, both found before the merge.
+    /// A re-merge at the lowered threshold holds its input and its result at once: made only when the result is
+    /// known to pay off and to fit.
     bool loweredThresholdRemergeDue(size_t bytes_for_remerge) const;
 
     bool isSpillDue() const;
