@@ -34,7 +34,7 @@ $CLICKHOUSE_CLIENT --query "
 $CLICKHOUSE_CLIENT --enable_lightweight_update 1 --query "UPDATE $TABLE SET x = 999 WHERE k = 2" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED' &
 
 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT $FAILPOINT PAUSE"
-$CLICKHOUSE_CLIENT --allow_reserved_column_names 1 --query "ALTER TABLE $TABLE ADD COLUMN _part String DEFAULT 'p'"
+$CLICKHOUSE_CLIENT --allow_reserved_column_names 1 --query "ALTER TABLE $TABLE ADD COLUMN _part_offset UInt64 ALIAS 0"
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $FAILPOINT"
 wait
 
