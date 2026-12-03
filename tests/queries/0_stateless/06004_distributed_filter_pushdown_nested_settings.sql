@@ -9,8 +9,8 @@ SET session_timezone = 'UTC', cast_string_to_date_time_mode = 'best_effort';
 -- Index analysis reads the constant on its own, ignoring cast_string_to_date_time_mode
 -- (https://github.com/ClickHouse/ClickHouse/issues/120113): keep it out of the counts.
 SET use_statistics_for_part_pruning = 0, use_skip_indexes = 0;
--- Take the network path for both shards, so that both evaluate what is pushed to them.
-SET prefer_localhost_replica = 0;
+-- Both shards get the query text over the network (no serialized plan) and evaluate what is pushed into it.
+SET prefer_localhost_replica = 0, serialize_query_plan = 0;
 
 DROP VIEW IF EXISTS v_definer;
 DROP VIEW IF EXISTS v;
