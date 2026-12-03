@@ -97,6 +97,7 @@ namespace DB
     REGULAR(merge_tree_leader_election_stale_lease_between_move_commits) \
     REGULAR(merge_tree_leader_election_stale_lease_mid_cleanup) \
     REGULAR(merge_tree_leader_election_stale_lease_mid_clear_empty_parts) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_clear_old_mutations) \
     REGULAR(merge_tree_grab_old_parts_skip) \
     REGULAR(merge_tree_refresh_parts_skip) \
     REGULAR(merge_tree_create_empty_part_inject_failure) \

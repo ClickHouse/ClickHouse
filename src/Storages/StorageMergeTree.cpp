@@ -139,6 +139,7 @@ namespace FailPoints
     /// a batch of empty (or unused patch) parts: the first part is dropped and the per-part
     /// freshness re-check leaves the rest to the current leader.
     extern const char merge_tree_leader_election_stale_lease_mid_clear_empty_parts[];
+    extern const char merge_tree_leader_election_stale_lease_mid_clear_old_mutations[];
     extern const char merge_tree_leader_election_stale_lease_between_move_publishes[];
     extern const char merge_tree_leader_election_stale_lease_between_move_commits[];
 }
@@ -4243,6 +4244,14 @@ size_t StorageMergeTree::clearOldMutations(bool truncate)
 
     size_t finished_mutations_to_keep = truncate ? 0 : (*getSettings())[MergeTreeSetting::finished_mutations_to_keep];
     std::vector<MergeTreeMutationEntry> mutations_to_delete;
+    /// Under `leader_election` the mutation files are on the shared storage, and a successor leader may reuse the
+    /// file name of a removed entry for its own new mutation (for example, after `TRUNCATE` resets the versions).
+    /// The lease and the epoch that selected the entries are re-checked before each file is removed, as in
+    /// `clearEmptyParts`: a stale leader must not remove a record that the next leader may already own.
+    /// The lease first, the epoch second: see the comment in `clearEmptyParts`.
+    if (!canRunDestructiveCleanup())
+        return 0;
+    const UInt64 cleanup_epoch = currentLeadershipEpoch();
     {
         std::lock_guard lock(currently_processing_in_background_mutex);
 
@@ -4269,13 +4278,31 @@ size_t StorageMergeTree::clearOldMutations(bool truncate)
         }
     }
 
+    size_t removed = 0;
     for (auto & mutation : mutations_to_delete)
     {
+        bool lease_went_stale = !canRunDestructiveCleanup() || currentLeadershipEpoch() != cleanup_epoch;
+        /// The test hook fires only after the first file was removed, so that the test sees the loop stop in the middle.
+        if (removed > 0)
+        {
+            fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_mid_clear_old_mutations, { lease_went_stale = true; });
+        }
+        if (lease_went_stale)
+        {
+            /// The entries are already removed from memory, but they are finished, and their waiters were notified via
+            /// `max_cleared_finished_mutation_version`. The files that are left are loaded again as finished mutations
+            /// and removed by the leader that owns the storage.
+            LOG_WARNING(log, "Stopping the removal of mutations after {} of {}: the leader lease is no longer fresh, "
+                "or the leadership epoch changed since they were selected (leader_election)", removed, mutations_to_delete.size());
+            break;
+        }
+
         LOG_TRACE(log, "Removing mutation: {}", mutation.file_name);
         mutation.removeFile();
+        ++removed;
     }
 
-    return mutations_to_delete.size();
+    return removed;
 }
 
 bool StorageMergeTree::stampOutdatedPartsForReaders()

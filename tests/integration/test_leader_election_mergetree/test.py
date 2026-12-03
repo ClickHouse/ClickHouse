@@ -2817,6 +2817,68 @@ def test_clear_empty_parts_stops_when_lease_goes_stale_mid_loop(started_cluster)
             pass
 
 
+SHARED_UUID_CLEAR_MUTATIONS_MID_LOOP = "12345678-abcd-abcd-abcd-12345678ab71"
+
+
+def test_clear_old_mutations_stops_when_lease_goes_stale_mid_loop(started_cluster):
+    """
+    Regression for the freshness re-check inside `clearOldMutations`: the lease used to be
+    checked only before entering the helper, so a stale leader could remove mutation files on the
+    shared storage by name after the next leader had already reused the name for its own mutation.
+
+    The `merge_tree_leader_election_stale_lease_mid_clear_old_mutations` failpoint simulates the
+    lease going stale right after the first mutation file was removed: the loop must stop there.
+    """
+    ensure_node_up(node1)
+    failpoint = "merge_tree_leader_election_stale_lease_mid_clear_old_mutations"
+    table = "test_clear_mutations_mid_loop"
+    try:
+        node1.query(
+            f"""
+            CREATE TABLE {table} UUID '{SHARED_UUID_CLEAR_MUTATIONS_MID_LOOP}' (x UInt64)
+            ENGINE = MergeTree ORDER BY x
+            SETTINGS {TABLE_SETTINGS}, finished_mutations_to_keep = 100,
+                     merge_tree_clear_old_parts_interval_seconds = 60,
+                     cleanup_delay_period = 60, cleanup_delay_period_random_add = 0
+            """
+        )
+        wait_for_leader([node1], table_name=table)
+
+        node1.query(f"INSERT INTO {table} VALUES (1)")
+        for value in (10, 20):
+            node1.query(
+                f"ALTER TABLE {table} UPDATE x = {value} WHERE 1 SETTINGS mutations_sync = 1"
+            )
+
+        mutations_before = int(
+            node1.query(
+                f"SELECT count() FROM system.mutations WHERE database = currentDatabase()"
+                f" AND table = '{table}' AND is_done"
+            ).strip()
+        )
+        assert mutations_before >= 2
+
+        node1.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+        try:
+            # `TRUNCATE` removes all finished mutations in its synchronous cleanup.
+            node1.query(f"TRUNCATE TABLE {table}")
+            assert node1.contains_in_log(
+                f"Stopping the removal of mutations after 1 of {mutations_before}"
+            ), "The freshness re-check never fired inside the mutation cleanup loop"
+        finally:
+            node1.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+
+        assert int(node1.query(f"SELECT count() FROM {table}").strip()) == 0
+    finally:
+        try:
+            node1.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        except Exception:
+            pass
+        try:
+            node1.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        except Exception:
+            pass
+
 SHARED_UUID_MERGE_TMP_COLLISION = "12345678-abcd-abcd-abcd-12345678ab27"
 
 
