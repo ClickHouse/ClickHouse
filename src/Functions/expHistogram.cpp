@@ -112,16 +112,16 @@ public:
     static constexpr auto name = "fromExpHistogram";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionFromExpHistogram>(); }
 
-    String getName() const override { return name; }
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     /// `AggregateFunction` cannot be inside `Nullable`, so the default implementation would read NULLs as zeros
-    bool useDefaultImplementationForNulls() const override { return false; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {6}; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {6}; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.size() != 6 && arguments.size() != 7) [[unlikely]]
             throw Exception(
@@ -163,7 +163,7 @@ public:
         return std::make_shared<DataTypeAggregateFunction>(getAggregateFunction(relative_accuracy), DataTypes{std::make_shared<DataTypeFloat64>()}, Array{relative_accuracy});
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const auto int64_type = std::make_shared<DataTypeInt64>();
         const auto uint64_type = std::make_shared<DataTypeUInt64>();
@@ -252,7 +252,7 @@ private:
         std::span<const UInt64> counts;
     };
 
-    Buckets getBuckets(Int64 offset, const ColumnArray & counts, size_t row, Int64 scale) const
+    [[nodiscard]] Buckets getBuckets(Int64 offset, const ColumnArray & counts, size_t row, Int64 scale) const
     {
         const auto & data = assert_cast<const ColumnUInt64 &>(counts.getData()).getData();
         const auto & offsets = counts.getOffsets();
@@ -324,13 +324,13 @@ public:
     static constexpr auto name = "toExpHistogram";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionToExpHistogram>(); }
 
-    String getName() const override { return name; }
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (arguments.empty() || arguments.size() > 2) [[unlikely]]
             throw Exception(
@@ -368,7 +368,7 @@ public:
             Strings{"count", "scale", "zero_count", "positive_offset", "positive_bucket_counts", "negative_offset", "negative_bucket_counts"});
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const auto state_holder = arguments[0].column->convertToFullColumnIfConst();
         const auto & states = assert_cast<const ColumnAggregateFunction &>(*state_holder).getData();
@@ -710,7 +710,7 @@ WHERE MetricName = 'http.server.request.duration' AND AggregationTemporality = 1
 │                                                                                                                             1.137720847831126 │
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
         )"}};
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 11};
+    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
     FunctionDocumentation documentation_from
         = {description_from, syntax_from, arguments_from, {}, returned_value_from, examples_from, introduced_in, category};

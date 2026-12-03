@@ -103,7 +103,7 @@ public:
         Float64 running_ct;
     };
 
-    int keyAtRank(Float64 rank, bool lower) const { return KeyAtRankCursor(*this).next(rank, lower); }
+    [[nodiscard]] int keyAtRank(Float64 rank, bool lower) const { return KeyAtRankCursor(*this).next(rank, lower); }
 
     void merge(const DDSketchDenseStore & other)
     {
@@ -141,7 +141,7 @@ public:
 
     /// The smallest `shift` after which this store also fits the keys from `key_min` to `key_max`. An empty store adds
     /// nothing: its `min_key > max_key`
-    int shiftToInclude(Int64 key_min, Int64 key_max) const
+    [[nodiscard]] int shiftToInclude(Int64 key_min, Int64 key_max) const
     {
         return shiftToFit(std::min<Int64>(min_key, key_min), std::max<Int64>(max_key, key_max));
     }

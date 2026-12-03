@@ -161,7 +161,7 @@ public:
 
     [[nodiscard]] Float64 getCount() const { return count; }
 
-    Float64 getZeroCount() const { return zero_count; }
+    [[nodiscard]] Float64 getZeroCount() const { return zero_count; }
 
     /// Makes the sketch empty, with the given mapping
     void reset(const DDSketchLogarithmicMapping & mapping_)
@@ -351,7 +351,7 @@ private:
     Float64 count;
     DDSketchEncoding enc;
 
-    bool hasBins() const { return store.count != 0 || negative_store.count != 0; }
+    [[nodiscard]] bool hasBins() const { return store.count != 0 || negative_store.count != 0; }
 
     void addValue(DDSketchDenseStore & target, Float64 value, Float64 weight)
     {
@@ -390,7 +390,7 @@ private:
 
     /// Only remaps onto a coarser mapping (`merge` remaps the finer sketch), so an old bin overlaps at most two new bins
     /// The result can be coarser than `target_mapping`: remapping adds a bin at each end, which may not fit
-    DDSketchDenseLogarithmic changeMapping(const DDSketchLogarithmicMapping & target_mapping) const
+    [[nodiscard]] DDSketchDenseLogarithmic changeMapping(const DDSketchLogarithmicMapping & target_mapping) const
     {
         /// The bins nest, e.g. scale 6 onto scale 5: downscale without splitting the counts
         if (const auto shift = mapping.shiftTo(target_mapping))
@@ -489,7 +489,7 @@ private:
     }
 
     /// The `shift` after which the bins of `old_store` remapped by `changeMapping` onto `new_mapping` fit into a store
-    int shiftToRemap(const DDSketchDenseStore & old_store, const DDSketchLogarithmicMapping & new_mapping) const
+    [[nodiscard]] int shiftToRemap(const DDSketchDenseStore & old_store, const DDSketchLogarithmicMapping & new_mapping) const
     {
         if (old_store.min_key > old_store.max_key)
             return 0;

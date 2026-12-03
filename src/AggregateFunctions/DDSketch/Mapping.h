@@ -93,7 +93,7 @@ public:
 
     /// The mapping with 2^shift times wider bins: e.g. for shift 2, its bin 1 is bins 4 to 7 of this one. Scale `s` becomes
     /// scale `s - shift`
-    DDSketchLogarithmicMapping downscaled(int shift) const
+    [[nodiscard]] DDSketchLogarithmicMapping downscaled(int shift) const
     {
         DDSketchLogarithmicMapping result = *this;
         result.setGamma(downscaledGamma(shift));
@@ -105,7 +105,7 @@ public:
 
     /// The `shift` for which `downscaled(shift) == coarser`, if there is one. If there is none and this mapping is of a scale, the
     /// `shift` to the finest scale that is not finer than `coarser`: e.g. from scale 6 to relative accuracy 0.01, the shift to scale 5
-    std::optional<int> shiftTo(const DDSketchLogarithmicMapping & coarser) const
+    [[nodiscard]] std::optional<int> shiftTo(const DDSketchLogarithmicMapping & coarser) const
     {
         if (offset != coarser.offset)
             return {};
@@ -150,7 +150,7 @@ public:
     [[nodiscard]] std::pair<Int64, Int64> validKeyRange() const { return {min_valid_key, max_valid_key}; }
 
     /// This mapping's key for `key` of a mapping with 2^shift times narrower bins
-    Int64 downscaledKey(Int64 key, Int64 shift) const { return std::clamp(key >> shift, min_valid_key, max_valid_key); }
+    [[nodiscard]] Int64 downscaledKey(Int64 key, Int64 shift) const { return std::clamp(key >> shift, min_valid_key, max_valid_key); }
 
     [[nodiscard]] Float64 logGamma(Float64 value) const { return std::log(value) * multiplier; }
 
@@ -213,7 +213,7 @@ protected:
 
     /// The gamma of `downscaled`, not validated. Squares, as a product is correctly rounded: the same on every platform, and by 1
     /// and then by 2 gives the same as by 3. With `exp(2^shift * log(gamma))`, states split differently would lose resolution on merge
-    Float64 downscaledGamma(int shift) const
+    [[nodiscard]] Float64 downscaledGamma(int shift) const
     {
         Float64 result = gamma;
         for (int i = 0; i < shift; ++i)
