@@ -107,14 +107,15 @@ readers=$((readers + 1))
 echo "reader without the state in the snapshot: $(read_with_new_disk "${readers}")"
 
 # The table finds out that the snapshot is not the one it wrote when it writes the next one: the write is conditional.
-# Then it lists the object storage and writes the snapshot.
+# Then it lists the object storage and writes the snapshot. The snapshot of a storage that several servers write to has
+# the format version 2: it has an identifier of its publication in it.
 $CLICKHOUSE_CLIENT -q "INSERT INTO writer SELECT number, toString(number) FROM numbers(200, 100)"
 expected=$($CLICKHOUSE_CLIENT -q "SELECT count(), sum(key), countIf(endsWith(value, '!')) FROM writer")
 
 version=''
 while clickhouse_test_time_left; do
     version=$(snapshot_format_version)
-    [[ "${version}" == 1 ]] && break
+    [[ "${version}" == 2 ]] && break
     sleep 0.5
 done
 echo "snapshot format version: ${version}"

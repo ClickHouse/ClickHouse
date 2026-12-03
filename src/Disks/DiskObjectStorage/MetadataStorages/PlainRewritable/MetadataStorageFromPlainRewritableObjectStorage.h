@@ -94,7 +94,10 @@ namespace DB
   *   write is conditional on the ETag of that file (see `SnapshotBase`), so of two servers that publish at once, one does
   *   not publish and lists the object storage again. Without the condition, a server with a state from an older listing
   *   (e.g. one that has just lost the lease, or is shutting down) would replace a newer snapshot, and the readers would
-  *   keep the older state until the next change.
+  *   keep the older state until the next change. Every such file has an identifier of its publication in it (see
+  *   `SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID`), so its ETag is not the ETag of any earlier file, also of one with
+  *   the same state: otherwise a server with an older state would pass the condition after the storage has returned
+  *   to the state of the file that the server remembers.
   *
   *   Every server publishes its own changes, and a server that takes over the writes of another one publishes what it
   *   has listed. What a server picks up from the others by the periodic refresh, it does not publish. So while one
@@ -385,6 +388,9 @@ private:
     std::chrono::steady_clock::duration snapshot_relist_pause{};
     /// Identifies the snapshot files written by this object: it is stored in the attributes of the file.
     const std::string snapshot_writer_token;
+    /// The number of the snapshot files with the state that this object has started to write to a storage shared with
+    /// other servers. With the token, it is the identifier of a publication. Protected by `snapshot_write_mutex`.
+    UInt64 snapshot_publication_number = 0;
     /// The version of `fs` in the last successfully written snapshot. The snapshot is dirty while it is less than
     /// `snapshot_dirty_generation`. Modified under `snapshot_write_mutex`.
     std::atomic<UInt64> snapshot_written_generation = 0;

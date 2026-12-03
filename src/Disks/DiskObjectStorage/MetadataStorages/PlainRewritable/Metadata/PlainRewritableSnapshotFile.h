@@ -4,6 +4,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace DB
@@ -51,7 +52,25 @@ static constexpr UInt64 SNAPSHOT_FORMAT_VERSION = 1;
   */
 static constexpr UInt64 SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE = 0;
 
-void writePlainRewritableSnapshot(const PlainRewritableRemoteLayout & layout, WriteBuffer & out);
+/** A file with this format version has a publication identifier, a `String`, right after the format version, and the
+  * rest of the file is the same as with `SNAPSHOT_FORMAT_VERSION`. The readers ignore the identifier.
+  *
+  * It is the format of a storage that several servers write to. There the file is replaced by writes that are
+  * conditional on its ETag (see `MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase`), and the ETag of an
+  * object is a function of its content on most object storages. A state is serialized to the same bytes every time, so
+  * without the identifier a file would have the ETag of every earlier file with the same state: a server that still
+  * has to publish an older state could replace a newer file once the storage has returned to the state of the file that
+  * the server remembers (a part was written and removed again). The identifier is never repeated, so the ETag tells
+  * one publication from another, not one state from another.
+  *
+  * The format of a storage with one writer is not changed, so that the read-only disks of the older versions keep
+  * reading it. A disk of a version that does not know this format version lists the object storage instead, as for
+  * any file that it cannot read.
+  */
+static constexpr UInt64 SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID = 2;
+
+/// Writes `SNAPSHOT_FORMAT_VERSION`, or `SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID` if `publication_id` is not empty.
+void writePlainRewritableSnapshot(const PlainRewritableRemoteLayout & layout, WriteBuffer & out, std::string_view publication_id = {});
 
 /// Writes a file without the state, see `SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE`.
 void writePlainRewritableSnapshotWithoutState(WriteBuffer & out);

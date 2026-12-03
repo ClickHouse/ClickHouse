@@ -1508,6 +1508,7 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotIfDirty(UInt6
             write_settings.object_storage_write_atomically = true;
 
             std::optional<ObjectAttributes> attributes;
+            std::string publication_id;
             if (shared)
             {
                 /// The file is replaced only if it is still the one that the state is known to include.
@@ -1517,6 +1518,11 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotIfDirty(UInt6
                     write_settings.object_storage_write_if_match = snapshot_base.etag;
                 attributes = ObjectAttributes{{SNAPSHOT_WRITER_ATTRIBUTE, snapshot_writer_token}};
 
+                /// The condition tells one file from another only if no two files have the same ETag, and two files
+                /// with the same state would have (see `SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID`). The token is
+                /// unique among the writers, and the number among the files of this one.
+                publication_id = fmt::format("{}.{}", snapshot_writer_token, ++snapshot_publication_number);
+
                 /// Whatever happens to the request, the file is not known until it is looked at again: the request may
                 /// fail because another server replaced the file, or fail after the object storage has applied it.
                 snapshot_base.known = false;
@@ -1525,7 +1531,7 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotIfDirty(UInt6
             }
 
             out = object_storage->writeObject(StoredObject(key), WriteMode::Rewrite, attributes, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
-            writePlainRewritableSnapshot(remote_layout, *out);
+            writePlainRewritableSnapshot(remote_layout, *out, publication_id);
             out->finalize();
             ProfileEvents::increment(ProfileEvents::DiskPlainRewritableSnapshotWritten);
             LOG_DEBUG(log, "Written the snapshot file '{}' ({} bytes) with {} directories", key, out->count(), remote_layout.size());

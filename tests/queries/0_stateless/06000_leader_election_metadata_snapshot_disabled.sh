@@ -7,7 +7,9 @@
 # Several servers write to the object storage of a `leader_election` table, and `metadata_snapshot_enabled` may differ
 # between them. A server with the snapshots disabled does not write the state to the snapshot file, but it must not
 # leave there the state of another server that lacks its changes: it replaces the file with a file without the state
-# (the format version 0), and the server with the snapshots enabled writes the state again with its next change.
+# (the format version 0), and the server with the snapshots enabled writes the state again with its next change
+# (the format version 2: the state with an identifier of the publication, as on every storage that several servers
+# write to).
 #
 # The other server is `clickhouse-local` here, with a disk on the same endpoint and a table of its own. It finds out
 # that the storage is written by several servers from the snapshot file itself.
@@ -58,7 +60,7 @@ while clickhouse_test_time_left; do
     $CLICKHOUSE_CLIENT -q "INSERT INTO with_election SELECT number, toString(number) FROM numbers(100)" 2>/dev/null && break
     sleep 1
 done
-wait_for_snapshot_format_version 1 "after an insert into the table with leader election"
+wait_for_snapshot_format_version 2 "after an insert into the table with leader election"
 
 # The other server has the snapshots disabled. It does not remove the snapshot file of a storage that several servers
 # write to, as it would do with a file of a storage of its own: it replaces the file, not later than when it stops.
@@ -81,7 +83,7 @@ wait_for_snapshot_format_version 0 "after the changes of a server with the snaps
 # The write of the next state is conditional on the previous file, so the server with the snapshots enabled finds out
 # that the file was replaced, lists the object storage and writes the state.
 $CLICKHOUSE_CLIENT -q "INSERT INTO with_election SELECT number, toString(number) FROM numbers(100, 100)"
-wait_for_snapshot_format_version 1 "after an insert into the table with leader election"
+wait_for_snapshot_format_version 2 "after an insert into the table with leader election"
 
 # That state does not have the next changes of the other server.
 other_server "
@@ -92,7 +94,7 @@ other_server "
 wait_for_snapshot_format_version 0 "after the changes of a server with the snapshots disabled"
 
 $CLICKHOUSE_CLIENT -q "INSERT INTO with_election SELECT number, toString(number) FROM numbers(200, 100)"
-wait_for_snapshot_format_version 1 "after an insert into the table with leader election"
+wait_for_snapshot_format_version 2 "after an insert into the table with leader election"
 
 $CLICKHOUSE_CLIENT -q "SELECT 'with_election', count(), sum(key) FROM with_election"
 
