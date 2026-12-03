@@ -802,7 +802,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         {
             metadata.setPreviousSortingKeysFromAST(args.storage_def->previous_keys->ptr(), context);
             /// Not for a table that is being loaded: it has to be possible to drop the column.
-            if (args.mode <= LoadingStrictnessLevel::CREATE)
+            if (args.mode == LoadingStrictnessLevel::CREATE)
                 MergeTreeData::checkNoColumnHidesPartOffsetForPreviousSortingKeys(metadata);
         }
 
