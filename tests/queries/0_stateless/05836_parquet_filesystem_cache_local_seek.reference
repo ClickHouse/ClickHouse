@@ -21,7 +21,7 @@
 1_a_c_cold	gap read	2
 2_a_c_passive	gap read	1
 3_a_c	gaps not read	0
-4_a_c_default	gap read	0
+4_a_c_gap_1m	gap read	0
 1_cold	chunk in one read	1
 2_cached	chunk in one read	0
 3_cached_gap_8k	chunk in one read	0

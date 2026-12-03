@@ -59,7 +59,7 @@ SELECT sum(a), sum(c) FROM s3(s3_conn, filename = currentDatabase() || '_05836_f
 SETTINGS log_comment = 'cached_read_6_a_c_partly_cached';
 -- A passive read (read_from_filesystem_cache_if_exists_otherwise_bypass_cache) reads a partially downloaded segment from S3, so
 -- it keeps the gap between a and c to read both with one request. Other reads use the downloaded prefix: the gap is skipped with
--- a threshold below it and read from the cache with the default one.
+-- a threshold below it and read from the cache with a 1 MiB one.
 SELECT sum(a), sum(c) FROM s3(s3_conn, filename = currentDatabase() || '_05836_f3.parquet', format = Parquet, structure = 'a UInt64, b UInt32, c UInt64, d String')
 SETTINGS filesystem_cache_name = '05836_cache_no_background_download', log_comment = 'partial_read_1_a_c_cold';
 SELECT sum(a), sum(c) FROM s3(s3_conn, filename = currentDatabase() || '_05836_f3.parquet', format = Parquet, structure = 'a UInt64, b UInt32, c UInt64, d String')
@@ -69,7 +69,7 @@ SELECT sum(a), sum(c) FROM s3(s3_conn, filename = currentDatabase() || '_05836_f
 SETTINGS filesystem_cache_name = '05836_cache_no_background_download', input_format_parquet_filesystem_cache_min_bytes_for_seek = 8192,
     log_comment = 'partial_read_3_a_c';
 SELECT sum(a), sum(c) FROM s3(s3_conn, filename = currentDatabase() || '_05836_f3.parquet', format = Parquet, structure = 'a UInt64, b UInt32, c UInt64, d String')
-SETTINGS filesystem_cache_name = '05836_cache_no_background_download', log_comment = 'partial_read_4_a_c_default';
+SETTINGS filesystem_cache_name = '05836_cache_no_background_download', log_comment = 'partial_read_4_a_c_gap_1m';
 -- With the offset index, row subgroups of 4096 rows read their own pages of a if its chunk is split into pages. Only the
 -- page read threshold splits it.
 SELECT sum(a) FROM s3(s3_conn, filename = currentDatabase() || '_05836_f4.parquet', format = Parquet, structure = 'a UInt64, b String')
