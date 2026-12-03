@@ -43,6 +43,10 @@ arr
 4
 -- FINAL
 1
+-- FINAL of a value-combining engine: the ARRAY JOIN expression does not change
+4
+0
+1
 -- the array is the sorting key
 4
 -- optimize_functions_to_subcolumns = 0: the ARRAY JOIN expression does not change

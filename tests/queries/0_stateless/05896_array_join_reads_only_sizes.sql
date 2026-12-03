@@ -66,6 +66,15 @@ INSERT INTO t_sizes_final VALUES (1, [4]);
 SELECT count() FROM t_sizes_final FINAL ARRAY JOIN arr;
 DROP TABLE t_sizes_final;
 
+SELECT '-- FINAL of a value-combining engine: the ARRAY JOIN expression does not change';
+DROP TABLE IF EXISTS t_sizes_summing;
+CREATE TABLE t_sizes_summing (id UInt64, arr Array(UInt64), v UInt64) ENGINE = SummingMergeTree ORDER BY id;
+INSERT INTO t_sizes_summing VALUES (1, [1, 2, 3], 1), (2, [4], 1);
+SELECT count() FROM t_sizes_summing FINAL ARRAY JOIN arr;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_sizes_summing FINAL ARRAY JOIN arr) WHERE explain LIKE '%arrayWithConstant%';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_sizes_summing ARRAY JOIN arr) WHERE explain LIKE '%arrayWithConstant%';
+DROP TABLE t_sizes_summing;
+
 SELECT '-- the array is the sorting key';
 DROP TABLE IF EXISTS t_sizes_key;
 CREATE TABLE t_sizes_key (arr Array(UInt64)) ENGINE = MergeTree ORDER BY arr;

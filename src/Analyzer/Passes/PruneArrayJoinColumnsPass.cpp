@@ -308,11 +308,22 @@ bool keepOnlyArraySizes(ColumnNode & column_node, const ContextPtr & context)
     const auto * table_column = array->as<ColumnNode>();
     auto source = table_column ? table_column->getColumnSourceOrNull() : nullptr;
     StoragePtr storage;
+    bool has_final = false;
     if (const auto * table_node = source ? source->as<TableNode>() : nullptr)
+    {
         storage = table_node->getStorage();
+        has_final = table_node->hasTableExpressionModifiers() && table_node->getTableExpressionModifiers()->hasFinal();
+    }
     else if (const auto * table_function_node = source ? source->as<TableFunctionNode>() : nullptr)
+    {
         storage = table_function_node->getStorage();
+        has_final = table_function_node->hasTableExpressionModifiers() && table_function_node->getTableExpressionModifiers()->hasFinal();
+    }
     if (!storage || !storage->supportsOptimizationToSubcolumns())
+        return false;
+
+    /// `FunctionToSubcolumnsPass` keeps `length(arr)` under `FINAL` of a value-combining engine
+    if (has_final && !storage->supportsSubcolumnOptimizationWithFinal())
         return false;
 
     auto length = std::make_shared<FunctionNode>("length");
