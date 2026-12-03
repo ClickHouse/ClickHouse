@@ -9,6 +9,7 @@
 #include <Storages/ObjectStorage/HDFS/HDFSCommon.h>
 #include <Common/Logger.h>
 #include <memory>
+#include <optional>
 #include <Poco/Util/AbstractConfiguration.h>
 
 namespace DB
@@ -52,8 +53,10 @@ public:
         else
             data_directory = "/";
 
+        /// A disk reads its configuration now, while it is available, but does not run `kinit` or connect before the first use,
+        /// so a server with an HDFS disk starts while the namenode or the KDC is down.
         if (!lazy_initialize)
-            getClient();
+            client_parameters = loadHDFSClientParameters(url, config);
     }
 
     std::string getName() const override { return "HDFS"; }
@@ -138,6 +141,9 @@ private:
     void throwIfReadonly() const;
 
     const Poco::Util::AbstractConfiguration & config;
+
+    /// Read in the constructor without `lazy_initialize`, otherwise the client reads `config` at the first use.
+    std::optional<HDFSClientParameters> client_parameters;
 
     mutable std::mutex client_mutex;
     mutable HDFS::ClientPtr client;

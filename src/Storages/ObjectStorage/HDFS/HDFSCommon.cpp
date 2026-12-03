@@ -40,13 +40,7 @@ static constexpr std::string_view HDFS_URL_REGEXP = "^hdfs://[^/]*/.*";
 namespace
 {
 
-struct KerberosParameters
-{
-    String keytab;
-    String principal;
-    String ticket_cache_path;
-    bool need_kinit = false;
-};
+using KerberosParameters = HDFSKerberosParameters;
 
 void loadFromConfig(
     const Poco::Util::AbstractConfiguration & config,
@@ -149,7 +143,7 @@ static String getUserName(std::string_view user_info)
     return String(user_info.substr(0, user_info.find(':')));
 }
 
-HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::AbstractConfiguration & config)
+HDFSClientParameters loadHDFSClientParameters(const String & uri_str, const Poco::Util::AbstractConfiguration & config)
 {
     Poco::URI uri = parseURI(uri_str);
     if (uri.getHost().empty())
@@ -203,6 +197,21 @@ HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::Abstr
         }
     }
 
+    return HDFSClientParameters{
+        .host = uri.getHost(),
+        .port = uri.getPort(),
+        .user = std::move(user),
+        .configuration = std::move(configuration),
+        .kerberos = std::move(kerberos),
+    };
+}
+
+HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters)
+{
+    const auto & configuration = parameters.configuration;
+    const auto & kerberos = parameters.kerberos;
+    const auto & user = parameters.user;
+
     const HDFS::ClientSettings settings(configuration);
     HDFS::Credentials credentials;
     credentials.use_kerberos = settings.use_kerberos;
@@ -232,7 +241,12 @@ HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::Abstr
             credentials.user = user.empty() ? getProcessUserName() : user;
     }
 
-    return HDFS::Client::create(uri.getHost(), uri.getPort(), std::move(credentials), configuration);
+    return HDFS::Client::create(parameters.host, parameters.port, std::move(credentials), configuration);
+}
+
+HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::AbstractConfiguration & config)
+{
+    return createHDFSClient(loadHDFSClientParameters(uri_str, config));
 }
 
 String getNameNodeUrl(const String & hdfs_url)
