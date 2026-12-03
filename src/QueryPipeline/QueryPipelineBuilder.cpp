@@ -812,6 +812,12 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
     }
     else
     {
+        if (join->resizeProbeSideToMaxStreams() && !right->hasTotals() && !keep_left_pipeline_layout && num_streams == 1 && max_streams > 1)
+        {
+            left->resize(max_streams);
+            num_streams = max_streams;
+        }
+
         right->resize(1);
 
         auto filling_finish_counter = std::make_shared<FinishCounter>(1);
@@ -1001,10 +1007,8 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
     if (left->hasTotals() || right->hasTotals())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Join by layers is supported only for pipelines without totals");
 
-    if (!join->isCloneSupported())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Clone is not supported for {}", join->getName());
-    if (join->hasDelayedBlocks())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Delayed ports from {} are not supported with join by layers", join->getName());
+    if (!join->isCloneForShardSupported())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "{} cannot be executed by shards", join->getName());
 
     ///                                     (left) ──────┐
     ///                                                  ╞> Joining ─> (joined)
@@ -1012,6 +1016,11 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
     ///                                             └┼───┐
     /// (right) ─> FillingJoin ──────────────────────┘   ╞> Joining ─> (joined)
     /// (right) ─> FillingJoin ──────────────────────────┘
+    ///
+    /// A join which can spill its right side to disk also gets, for every shard, the source of the rows
+    /// joined after the build (the delayed blocks), connected to the `Joining` of the shard:
+    ///
+    ///                 DelayedJoinedBlocks ─> DelayedJoinedBlocksWorker ─> Joining
 
     size_t num_streams = left->getNumStreams();
     if (right->getNumStreams() != num_streams)
@@ -1027,7 +1036,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
         /// runtime filter of the whole right side: the probe side of the other shards would lose rows.
         auto shard_table_join = std::make_shared<TableJoin>(join->getTableJoin());
         shard_table_join->clearSharedRuntimeFilterDescriptors();
-        joins.push_back(join->cloneNoParallel(shard_table_join, left->getSharedHeader(), header));
+        joins.push_back(join->cloneForShard(shard_table_join, left->getSharedHeader(), header, num_streams));
         auto finish_counter = std::make_shared<FinishCounter>(1);
         return std::make_shared<FillingRightJoinSideTransform>(header, joins.back(), finish_counter, JoinBuildContext::serial());
     });
@@ -1043,26 +1052,54 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
         right->resize(num_streams);
     }
 
+    auto add_to_left_pipe = [&](ProcessorPtr processor)
+    {
+        if (collected_processors)
+            collected_processors->emplace_back(processor);
+        left->pipe.processors->emplace_back(std::move(processor));
+    };
+
     auto lit = left->pipe.output_ports.begin();
     auto rit = right->pipe.output_ports.begin();
 
     for (size_t i = 0; i < num_streams; ++i)
     {
+        const auto & shard_join = joins[i];
+
+        /// One `Joining` per shard, so it emits the non-joined rows of the shard itself.
+        if (shard_join->supportParallelNonJoinedBlocksProcessing())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR, "The join of a shard ({}) must not emit non-joined rows in parallel", shard_join->getName());
+
         auto finish_counter = std::make_shared<FinishCounter>(1);
         auto match_counter = std::make_shared<RightRowsMatchCounter>();
-        auto joining = std::make_shared<JoiningTransform>(left_header, output_header, joins[i], max_block_size, false, false, finish_counter, match_counter);
+        auto joining = std::make_shared<JoiningTransform>(left_header, output_header, shard_join, max_block_size, false, false, finish_counter, match_counter);
 
         connect(**lit, joining->getInputs().front());
         connect(**rit, joining->getInputs().back());
+
+        if (shard_join->hasDelayedBlocks())
+        {
+            /// As in `joinPipelinesRightLeft`, for one stream. If the join of the shard did not spill,
+            /// its `Joining` closes these transforms after the build.
+            auto delayed_root = std::make_shared<DelayedJoinedBlocksTransform>(1, shard_join);
+            auto delayed = std::make_shared<DelayedJoinedBlocksWorkerTransform>(
+                output_header,
+                [left_header, output_header, max_block_size, shard_join]()
+                { return shard_join->getNonJoinedBlocks(*left_header, *output_header, max_block_size); });
+
+            connect(delayed_root->getOutputs().front(), delayed->getInputs().front());
+            connect(delayed->getOutputs().front(), joining->addDelayedBlocksInput());
+
+            add_to_left_pipe(std::move(delayed_root));
+            add_to_left_pipe(std::move(delayed));
+        }
 
         *lit = &joining->getOutputs().front();
 
         ++lit;
         ++rit;
-        if (collected_processors)
-            collected_processors->emplace_back(joining);
-
-        left->pipe.processors->emplace_back(std::move(joining));
+        add_to_left_pipe(std::move(joining));
     }
 
     assignToJoinStage(collected_processors, join_step, JoinStep::JoinStage::Probe);
