@@ -919,6 +919,19 @@
              When set to true, you can grant READ and WRITE separately for sources
              instead of a single grant covering both. By default, false. -->
         <enable_read_write_grants>false</enable_read_write_grants>
+
+        <!-- Remote sources are table functions, table engines, dictionary sources, disks defined in a query,
+             and other features that make the server connect to a network address,
+             such as `remote`, `url`, `s3`, `mysql` or the `Distributed` engine.
+             Such a source can be pointed back at this server through the loopback interface.
+             If this setting is true, remote sources are available only to the user `default` while a connection
+             to this server can be made without credentials, that is, while
+             - a user can log in without a password (set passwords, or forbid the user to connect with `HOST NONE`);
+             - or the interserver interface accepts connections without credentials (see `interserver_http_credentials`);
+             - or this server runs ClickHouse Keeper without `keeper_server.client_password`, or with `keeper_server.http_control`.
+             Otherwise a user with access to a remote source could act with the rights of another user,
+             or read the data that these interfaces give out. By default this setting is true. -->
+        <remote_sources_require_authenticated_local_access>true</remote_sources_require_authenticated_local_access>
     </access_control_improvements>
 
     <!-- Default profile of settings. -->

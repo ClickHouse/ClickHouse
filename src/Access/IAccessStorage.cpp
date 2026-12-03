@@ -827,7 +827,7 @@ std::optional<AuthResult> IAccessStorage::authenticateImpl(
 }
 
 bool IAccessStorage::acceptsEmptyPassword(
-    const User & user, bool allow_no_password, bool allow_plaintext_password, time_t now, time_t * valid_until)
+    const User & user, bool allow_no_password, bool allow_plaintext_password, time_t now, time_t * valid_until, bool probe_slow_hashes)
 {
     /// The rules of `authenticateImpl` for an empty password. A method that accepts it is verified locally, so the fail-close
     /// ambiguity scan there takes it into account: the login succeeds if an allowed method accepts the empty password and has
@@ -838,7 +838,7 @@ bool IAccessStorage::acceptsEmptyPassword(
     for (const auto & method : user.authentication_methods)
     {
         if (!authenticationTypeIsAllowed(method.getType(), allow_no_password, allow_plaintext_password)
-            || !Authentication::acceptsEmptyPassword(method))
+            || !Authentication::acceptsEmptyPassword(method, probe_slow_hashes))
             continue;
 
         const time_t method_valid_until = method.getValidUntil();

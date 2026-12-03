@@ -228,8 +228,14 @@ public:
     /// methods disabled by `allow_no_password` / `allow_plaintext_password` are ignored, and the login expires at the earliest
     /// `VALID UNTIL` of all methods that accept the empty password. If the login succeeds, `valid_until` (unless null) receives
     /// that time, or 0 if the login does not expire. Methods verified by an external system are not probed and do not count.
+    /// See `Authentication::acceptsEmptyPassword` about `probe_slow_hashes`.
     static bool acceptsEmptyPassword(
-        const User & user, bool allow_no_password, bool allow_plaintext_password, time_t now, time_t * valid_until = nullptr);
+        const User & user,
+        bool allow_no_password,
+        bool allow_plaintext_password,
+        time_t now,
+        time_t * valid_until = nullptr,
+        bool probe_slow_hashes = true);
 
     /// Returns true if this storage can be stored to or restored from a backup.
     virtual bool isBackupAllowed() const { return false; }

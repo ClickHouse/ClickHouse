@@ -259,6 +259,14 @@ std::optional<String> getNamedCollectionOfDictionarySource(const ASTCreateQuery 
     return {};
 }
 
+/// Whether the source of a dictionary makes the server connect to a network address, or log in to this server as another user
+/// (the `clickhouse` source does that even without a connection). The other sources read local files or run local programs.
+bool isRemoteDictionarySource(const String & source_name)
+{
+    const String name = Poco::toLower(source_name);
+    return name != "file" && name != "null" && name != "executable" && name != "executable_pool";
+}
+
 /// How many tables a single `CREATE` adds to the database. Usually one, but the engines with
 /// hidden inner tables (`MaterializedView`, `TimeSeries`) issue nested internal `CREATE`s from
 /// their constructors, before the outer object itself is attached. The whole group must be
@@ -4375,6 +4383,12 @@ BlockIO InterpreterCreateQuery::execute()
     {
         NormalizeAndEvaluateConstantsVisitor::Data visitor_data{getContext()};
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
+
+        /// The source of a dictionary is not controlled by a source grant, but it is a remote source like a table function is.
+        /// It is checked here, while the query still runs as the user: the dictionary is loaded with the global context,
+        /// and the other hosts of `ON CLUSTER` and of a `Replicated` database create it without the user.
+        if (!internal && !getContext()->isDDLOrOnClusterInternal() && isRemoteDictionarySource(create.dictionary->source->name))
+            getContext()->getAccess()->checkRemoteSourcesAllowed();
     }
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))

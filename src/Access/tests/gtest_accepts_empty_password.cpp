@@ -219,6 +219,13 @@ TEST(AcceptsEmptyPassword, Methods)
     EXPECT_FALSE(Authentication::acceptsEmptyPassword(withSalt(AuthenticationType::SCRAM_SHA256_PASSWORD, "secret", "salt")));
     EXPECT_TRUE(Authentication::acceptsEmptyPassword(bcrypt("")));
     EXPECT_FALSE(Authentication::acceptsEmptyPassword(bcrypt("secret")));
+
+    /// The slow hashes are skipped on request, and the fast ones are still checked.
+    EXPECT_FALSE(Authentication::acceptsEmptyPassword(bcrypt(""), /* probe_slow_hashes = */ false));
+    EXPECT_FALSE(Authentication::acceptsEmptyPassword(
+        withSalt(AuthenticationType::SCRAM_SHA256_PASSWORD, "", "salt"), /* probe_slow_hashes = */ false));
+    EXPECT_TRUE(Authentication::acceptsEmptyPassword(
+        withSalt(AuthenticationType::SHA256_PASSWORD, "", "salt"), /* probe_slow_hashes = */ false));
 #endif
 }
 

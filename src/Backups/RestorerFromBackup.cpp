@@ -548,7 +548,16 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 
     const auto & current_user_access_rights = context->getAccess()->getAccessRightsWithImplicit();
     if (current_user_access_rights->contains(required_access_rights))
+    {
+        /// The grants are enough, but a table engine can be refused for another reason:
+        /// see `ContextAccess::checkRemoteSourcesAllowed`.
+        for (const auto & element : required_access_rights.getElements())
+        {
+            if (element.access_flags.contains(AccessType::TABLE_ENGINE))
+                context->checkAccess(element);
+        }
         return;
+    }
 
     context->checkAccess(required_access_rights.getElements());
 }
