@@ -167,6 +167,28 @@ public:
         return external_loader.getDictionaryStructure(external_loader.resolveDictionaryCheckingAccess(dictionary_name, context));
     }
 
+    /// Checks access to the dictionary named by a constant argument, without loading the dictionary.
+    /// A stored expression is executed later without the user, so functions call it from `checkArgumentsAccessOnBuild`.
+    void checkDictionaryAccess(const ColumnsWithTypeAndName & arguments, size_t name_position = 0) const
+    {
+        if (arguments.size() <= name_position)
+            return;
+
+        const auto & name_column = arguments[name_position].column;
+        if (!name_column || !isColumnConst(*name_column))
+        {
+            /// The function rejects such a name itself, unless an adaptor defers that to execution, as the one for `Dynamic` does.
+            if (std::ranges::any_of(arguments, [](const auto & argument) { return isDynamic(argument.type) || isVariant(argument.type); }))
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The name of a dictionary must be a constant string");
+            return;
+        }
+
+        /// `NULL`, an empty string or a value of another type names no dictionary.
+        const Field name = (*name_column)[0];
+        if (name.getType() == Field::Types::String && !name.safeGet<String>().empty())
+            (void)context->getExternalDictionariesLoader().resolveDictionaryCheckingAccess(name.safeGet<String>(), context);
+    }
+
     const ContextPtr context;
 
 private:
@@ -208,6 +230,8 @@ public:
     {
         return "(const String, Any, ...) -> UInt8";
     }
+
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
@@ -392,6 +416,8 @@ public:
             return "(const String, const String | Tuple, Any, [UInt64]) -> Array(Any)";
         return "(const String, const String | Tuple, Any) -> Any";
     }
+
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
@@ -956,6 +982,8 @@ private:
         return "(const String, const String, Any, ...) -> " + result->getName();
     }
 
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { impl.checkArgumentsAccessOnBuild(arguments); }
+
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         auto return_type = impl.getReturnTypeImpl(arguments);
@@ -1268,6 +1296,8 @@ private:
         return "(const String, UInt64) -> Array(UInt64)";
     }
 
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
+
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         String dictionary_name;
@@ -1324,6 +1354,7 @@ public:
 
 private:
     size_t getNumberOfArguments() const override { return 2; }
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     bool useDefaultImplementationForConstants() const final { return true; }
@@ -1412,6 +1443,8 @@ private:
     {
         return "(const String, Any, Any) -> UInt8";
     }
+
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
 
     bool isDeterministic() const override { return false; }
 
@@ -1566,6 +1599,8 @@ public:
     {
         return std::make_shared<FunctionDictGetDescendantsOverloadResolverImpl>(std::move(context));
     }
+
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { dictionary_helper->checkDictionaryAccess(arguments); }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
     {
