@@ -2189,10 +2189,9 @@ bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
                 return;
             disableFingerprintBucket(i);
         }
-        inactive_bucket_rows = values.size();
+        inactive_bucket_rows += values.size();
     });
-    /// Each eligible key visits one bucket. Equality means that one inactive bucket accounts for the whole sample,
-    /// or that no key was eligible. Skipped NULLs and masked rows require no lookup in either case.
+    /// Use the ordinary probe when every sampled key visits an inactive bucket. Skipped `NULL` and masked rows need no lookup.
     /// Unsampled keys still go through their normal equality check. Later blocks can use the indexes.
     return inactive_bucket_rows == eligible;
 }
