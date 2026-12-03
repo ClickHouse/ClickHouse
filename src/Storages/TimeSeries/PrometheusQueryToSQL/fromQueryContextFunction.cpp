@@ -1,4 +1,4 @@
-#include <Storages/TimeSeries/PrometheusQueryToSQL/fromFunctionQueryContext.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/fromQueryContextFunction.h>
 
 #include <Core/DecimalFunctions.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
@@ -8,11 +8,11 @@
 namespace DB::PrometheusQueryToSQL
 {
 
-SQLQueryPiece fromFunctionQueryContext(
+SQLQueryPiece fromQueryContextFunction(
     const PrometheusQueryTree::Function * function_node, std::vector<SQLQueryPiece> && arguments, ConverterContext & context)
 {
     const auto & function_name = function_node->function_name;
-    chassert(isFunctionQueryContext(function_name));
+    chassert(isQueryContextFunction(function_name));
 
     checkNumberOfArguments(function_node, arguments, 0);
 

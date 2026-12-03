@@ -7,7 +7,7 @@ namespace DB::PrometheusQueryToSQL
 {
 
 /// Returns true if a function is query context.
-inline bool isFunctionQueryContext(std::string_view function_name)
+inline bool isQueryContextFunction(std::string_view function_name)
 {
     static constexpr std::string_view query_context_functions[] = {
         "step",
@@ -19,7 +19,7 @@ inline bool isFunctionQueryContext(std::string_view function_name)
 }
 
 /// Returns a scalar from the outer query's evaluation context.
-SQLQueryPiece fromFunctionQueryContext(
+SQLQueryPiece fromQueryContextFunction(
     const PrometheusQueryTree::Function * function_node, std::vector<SQLQueryPiece> && arguments, ConverterContext & context);
 
 }
