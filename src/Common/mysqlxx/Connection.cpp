@@ -1,6 +1,8 @@
 #if __has_include(<mysql.h>)
+#include <errmsg.h>
 #include <mysql.h>
 #else
+#include <mysql/errmsg.h>
 #include <mysql/mysql.h>
 #endif
 
@@ -11,8 +13,14 @@
 #include <Common/ThreadStatus.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <ctime>
+#include <memory>
+#include <optional>
+#include <ranges>
+#include <string>
+#include <string_view>
 #include <poll.h>
 
 static inline const char* ifNotEmpty(const char* s)
@@ -96,6 +104,112 @@ struct ScopedCancellationAwareIoWait
 namespace mysqlxx
 {
 
+namespace
+{
+
+/// An error of the client library, like a lost connection, rather than an error the server answered with.
+bool isClientError(MYSQL * driver)
+{
+    const unsigned code = mysql_errno(driver);
+    return (code >= CR_MIN_ERROR && code <= CR_MAX_ERROR) || (code >= CER_MIN_ERROR && code <= CER_MAX_ERROR);
+}
+
+std::string toUpper(std::string value)
+{
+    std::ranges::transform(value, value.begin(), [](unsigned char c) { return std::toupper(c); });
+    return value;
+}
+
+/// The value of the result of `query` with one row and one column, or nothing if the server answered with an error or
+/// with something else. A client-side error is thrown. The rows are read one by one, so a large answer is not buffered.
+std::optional<std::string> querySingleValue(MYSQL * driver, const std::string & query)
+{
+    if (mysql_real_query(driver, query.data(), query.size()))
+    {
+        if (isClientError(driver))
+            throw ConnectionFailed(errorMessage(driver), mysql_errno(driver));
+        return {};
+    }
+
+    std::unique_ptr<MYSQL_RES, decltype(&mysql_free_result)> result(mysql_use_result(driver), &mysql_free_result);
+    if (!result)
+    {
+        if (isClientError(driver))
+            throw ConnectionFailed(errorMessage(driver), mysql_errno(driver));
+        return {};
+    }
+    if (mysql_num_fields(result.get()) != 1)
+        return {};
+
+    MYSQL_ROW row = mysql_fetch_row(result.get());
+    if (!row)
+    {
+        if (isClientError(driver))
+            throw ConnectionFailed(errorMessage(driver), mysql_errno(driver));
+        return {};
+    }
+    const auto * lengths = mysql_fetch_lengths(result.get());
+    std::string value = row[0] ? std::string(row[0], lengths[0]) : std::string();
+
+    if (mysql_fetch_row(result.get()))
+        return {};
+    if (isClientError(driver))
+        throw ConnectionFailed(errorMessage(driver), mysql_errno(driver));
+    return value;
+}
+
+/// Generated queries escape string literals with backslashes, so the session must not use `NO_BACKSLASH_ESCAPES`:
+/// with it, a quote escaped as `\'` ends the literal, and the rest of the value is read as SQL. This runs on every
+/// connection, because the mode of a new session can differ from the previous one.
+///
+/// The mode is read and written back as a plain literal, without an expression, to support servers which speak the
+/// MySQL protocol but are not MySQL, like StarRocks, Doris and Manticore: they reject `SET` with an expression, and
+/// some MySQL-like servers have no system variables at all. Such a server is accepted only if its session does not use
+/// `NO_BACKSLASH_ESCAPES`, as far as the session tells.
+void disableNoBackslashEscapes(MYSQL * driver)
+{
+    static constexpr std::string_view no_backslash_escapes = "NO_BACKSLASH_ESCAPES";
+    const std::string error_message = "Cannot turn off NO_BACKSLASH_ESCAPES in sql_mode of the MySQL session";
+    const auto reports_no_backslash_escapes = [&] { return (driver->server_status & SERVER_STATUS_NO_BACKSLASH_ESCAPES) != 0; };
+
+    std::optional<std::string> mode = querySingleValue(driver, "SELECT @@sql_mode");
+    if (!mode)
+    {
+        if (reports_no_backslash_escapes())
+            throw ConnectionFailed(error_message + ": cannot read sql_mode", 0);
+        return;
+    }
+
+    mode = toUpper(*mode);
+    if (!mode->contains(no_backslash_escapes) && !reports_no_backslash_escapes())
+        return;
+
+    /// Only names of modes can be written into the literal as they are.
+    if (!std::ranges::all_of(*mode, [](unsigned char c) { return std::isalnum(c) || c == '_' || c == ','; }))
+        throw ConnectionFailed(error_message + ": unexpected sql_mode '" + *mode + "'", 0);
+
+    std::string new_mode;
+    for (auto name : *mode | std::views::split(','))
+    {
+        std::string_view name_view(name.begin(), name.end());
+        if (name_view.empty() || name_view == no_backslash_escapes)
+            continue;
+        if (!new_mode.empty())
+            new_mode += ',';
+        new_mode += name_view;
+    }
+
+    const std::string set_query = "SET sql_mode = '" + new_mode + "'";
+    if (mysql_real_query(driver, set_query.data(), set_query.size()))
+        throw ConnectionFailed(error_message + ": " + errorMessage(driver), mysql_errno(driver));
+
+    std::optional<std::string> new_session_mode = querySingleValue(driver, "SELECT @@sql_mode");
+    if (!new_session_mode || toUpper(*new_session_mode).contains(no_backslash_escapes) || reports_no_backslash_escapes())
+        throw ConnectionFailed(error_message, 0);
+}
+
+}
+
 LibrarySingleton::LibrarySingleton()
 {
     if (mysql_library_init(0, nullptr, nullptr))
@@ -165,7 +279,7 @@ void Connection::connect(const char* db,
     unsigned timeout,
     unsigned rw_timeout,
     bool enable_local_infile,
-    bool opt_reconnect,
+    [[maybe_unused]] bool opt_reconnect,
     bool enable_compression,
     const char * ssl_key_passphrase)
 {
@@ -191,14 +305,10 @@ void Connection::connect(const char* db,
     if (mysql_options(driver.get(), MYSQL_OPT_LOCAL_INFILE, &enable_local_infile_arg))
         throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
 
-    /// See C API Developer Guide: Automatic Reconnection Control
-    if (mysql_options(driver.get(), MYSQL_OPT_RECONNECT, reinterpret_cast<const char *>(&opt_reconnect)))
-        throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
-
-    /// Generated queries escape string literals with backslashes, so `NO_BACKSLASH_ESCAPES` must be off: with it, a quote
-    /// escaped as `\'` ends the literal. The library runs this command on every connect, including automatic reconnects.
-    if (mysql_options(driver.get(), MYSQL_INIT_COMMAND,
-            "SET sql_mode = TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @@sql_mode, ','), ',NO_BACKSLASH_ESCAPES,', ','))"))
+    /// The library must not reconnect by itself: a session it opens is not checked by `disableNoBackslashEscapes`.
+    /// A lost connection is opened again with `connect` instead, by `Pool` when the ping before its use fails.
+    my_bool reconnect = 0;
+    if (mysql_options(driver.get(), MYSQL_OPT_RECONNECT, &reconnect))
         throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
 
     /// Enable classic MySQL protocol compression if requested.
@@ -246,6 +356,8 @@ void Connection::connect(const char* db,
         /// Sets UTF-8 as default encoding. See https://mariadb.com/kb/en/mysql_set_character_set/
         if (mysql_set_character_set(driver.get(), "utf8mb4"))
             throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
+
+        disableNoBackslashEscapes(driver.get());
     }
 
     is_connected = true;
@@ -275,8 +387,7 @@ bool Connection::ping()
     if (!is_connected)
         return false;
 
-    /// With MYSQL_OPT_RECONNECT set, a dropped link makes ma_simple_command reconnect via
-    /// mariadb_reconnect -> mysql_real_connect, so a ping can block like a connect.
+    /// A ping can wait for the network like a connect.
     ScopedCancellationAwareIoWait io_wait_guard(driver.get());
     return !mysql_ping(driver.get());
 }
