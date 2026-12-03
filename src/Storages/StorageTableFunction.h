@@ -49,8 +49,11 @@ public:
 
         auto nested_storage = get_nested();
         nested_storage->startup();
-        nested_storage->renameInMemory(getStorageID());
-        nested = nested_storage;
+        {
+            std::lock_guard resolved_lock{resolved_nested_mutex};
+            nested_storage->renameInMemory(getStorageID());
+            nested = nested_storage;
+        }
         get_nested = {};
         return nested;
     }
@@ -279,13 +282,14 @@ public:
         return storage->write(query, metadata_snapshot, context, async_insert);
     }
 
+    /// `RENAME` calls this with the database mutex held, so it must not take `nested_mutex`,
+    /// which `getNestedImpl` holds while the table function looks up tables.
     void renameInMemory(const StorageID & new_table_id) override
     {
-        std::lock_guard lock{nested_mutex};
+        std::lock_guard lock{resolved_nested_mutex};
+        IStorage::renameInMemory(new_table_id); // NOLINT(bugprone-parent-virtual-call)
         if (nested)
-            StorageProxy::renameInMemory(new_table_id);
-        else
-            IStorage::renameInMemory(new_table_id); /// NOLINT
+            nested->renameInMemory(new_table_id);
     }
 
     bool isView() const override { return false; }
@@ -306,6 +310,8 @@ private:
     }
 
     mutable std::recursive_mutex nested_mutex;
+    /// `nested` is written holding both mutexes and read holding either.
+    mutable std::mutex resolved_nested_mutex;
     mutable GetNestedStorageFunc get_nested;
     mutable StoragePtr nested;
     const bool add_conversion;
