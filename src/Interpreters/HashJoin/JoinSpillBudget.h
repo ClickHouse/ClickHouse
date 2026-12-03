@@ -14,7 +14,10 @@ namespace DB
 class JoinSpillBudget
 {
 public:
-    explicit JoinSpillBudget(size_t limit_) : limit(limit_) {}
+    explicit JoinSpillBudget(size_t limit_)
+        : limit(limit_)
+    {
+    }
 
     size_t getLimit() const { return limit; }
     size_t getUsed() const { return used.load(std::memory_order_acquire); }

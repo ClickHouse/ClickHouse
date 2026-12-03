@@ -18,7 +18,8 @@
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/LockMemoryExceptionInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 
 #include <Processors/ConcatProcessor.h>
@@ -324,17 +325,25 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     /// The two readings are owned differently. The captured plan goes to the log capture, which the
     /// `Context` holds, because the query log still needs it once the pipeline is gone. The clocks
     /// and analyzers go to the pipeline, which is their only owner, so that they are freed with it.
+    /// Both are made as the server's, so they do not take from the memory the query may use while it runs. The captured
+    /// plan is released as the server's too. The profiler is not: its analyzers hold parts of the query, like its joins.
     if (log_capture)
     {
         /// Profiling is a diagnostic and does not get to fail a query that would otherwise run.
-        MemoryTrackerBlockerInThread block_memory_tracker;
+        ServerOwnedMemoryScope server_owned;
+        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
 
         try
         {
             const PlanWalk walk = PlanWalk::of(*this, /*only_built_child_plans=*/ true);
+            chassert(!walk.has_step_without_index, "a step of a query was built outside of its thread group");
 
-            log_capture->capturePlanStructure(walk, pretty_names, optimization_settings.max_step_description_length);
-            last_pipeline->setStepProfiler(std::make_shared<StepProfiler>(walk, log_capture->getCollected().work_intervals));
+            /// An empty walk has nothing to key the plan by: see `PlanWalk`.
+            if (walk.plan)
+            {
+                log_capture->capturePlanStructure(walk, pretty_names, optimization_settings.max_step_description_length);
+                last_pipeline->setStepProfiler(std::make_shared<StepProfiler>(walk, log_capture->getCollected().work_intervals));
+            }
         }
         catch (...)
         {
@@ -1041,6 +1050,11 @@ void QueryPlan::takeContextsFrom(const QueryPlan & kept_aside_plan)
 }
 
 
+bool QueryPlan::tryMoveRootFilterToPrewhere()
+{
+    return QueryPlanOptimizations::tryMoveFilterToPrewhere(*root, nodes);
+}
+
 void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_settings)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::QueryPlanOptimizeMicroseconds);
@@ -1357,42 +1371,11 @@ void QueryPlan::explainEstimate(MutableColumns & columns) const
     }
 }
 
-// static void validatePlan(QueryPlan::Node * root, QueryPlan::Nodes & nodes)
-// {
-//     std::unordered_set<const QueryPlan::Node *> used;
-//     std::stack<const QueryPlan::Node *> stack;
-
-//     std::unordered_set<const QueryPlan::Node *> known;
-//     for (const auto & node : nodes)
-//         known.emplace(&node);
-
-//     stack.push(root);
-//     while (!stack.empty())
-//     {
-//         const auto * node = stack.top();
-//         used.insert(node);
-//         stack.pop();
-
-//         if (!known.contains(node))
-//             throw Exception(ErrorCodes::LOGICAL_ERROR, "Node {} {} is not known", node->step->getName(), reinterpret_cast<const void *>(node));
-
-//         for (auto * child : node->children)
-//         {
-//             stack.push(child);
-//         }
-//     }
-
-//     for (const auto * node : known)
-//         if (!used.contains(node))
-//             throw Exception(ErrorCodes::LOGICAL_ERROR, "Node {} {} is not used", node->step->getName(), reinterpret_cast<const void *>(node));
-// }
-
 QueryPlan QueryPlan::extractSubplan(Node * root, Nodes & nodes, const QueryPlan & source_plan)
 {
     auto new_plan = extractSubplan(root, nodes);
 
-    /// The subplan may be executed after `source_plan` has been consumed into a pipeline (e.g. the
-    /// right side of a `JOIN` converted to `IN` is built later as a set), so it must keep the same
+    /// The subplan may be executed after `source_plan` has been consumed into a pipeline, so it must keep the same
     /// execution limits and hold the same table locks, storage holders and interpreter contexts.
     /// append copies the shared handles, so ownership is only shared, never moved out of the source.
     new_plan.max_threads = source_plan.max_threads;
@@ -1433,14 +1416,6 @@ QueryPlan QueryPlan::extractSubplan(Node * root, Nodes & nodes)
         if (used.contains(&*curr))
             new_plan.nodes.splice(new_plan.nodes.end(), nodes, curr);
     }
-
-    // {
-    //     WriteBufferFromOwnString buf;
-    //     new_plan.explainPlan(buf, {.header=true, .actions=true});
-    //     std::cerr << buf.stringView() << std::endl;
-    // }
-
-    // validatePlan(new_plan.root, new_plan.nodes);
 
     return new_plan;
 }

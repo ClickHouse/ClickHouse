@@ -518,7 +518,7 @@ IProcessor::Status FillingRightJoinSideTransform::prepareBuildWave()
     }
 
     completed_the_build = build_context.getStream() == 0;
-    finishSealPort(/*emit=*/ true);
+    finishSealPort(/*emit=*/true);
     outputs.front().finish();
     return Status::Finished;
 }

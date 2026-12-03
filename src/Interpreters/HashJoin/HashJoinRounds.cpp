@@ -262,10 +262,7 @@ bool HashJoin::earlyRoundMayFree() const
     return waiting_rows && new_keys * (keys_stopped_rows_per_new_key + 1) < waiting_rows * keys_stopped_rows_per_new_key;
 }
 
-bool HashJoin::limitReached() const
-{
-    return two_phase && two_phase->limit_reached.load(std::memory_order_relaxed);
-}
+bool HashJoin::limitReached() const { return two_phase && two_phase->limit_reached.load(std::memory_order_relaxed); }
 
 bool HashJoin::stopStream(size_t stream)
 {
@@ -715,8 +712,7 @@ void HashJoin::insertOnArrival(
     stored_committed = true;
     StoredBlock & inserted_block = build_stream.columns.back();
 
-    const auto inserted
-        = insertClause(0, inserted_block, key_column_ptrs, null_map, null_map_holder, join_mask, stream, &arrived);
+    const auto inserted = insertClause(0, inserted_block, key_column_ptrs, null_map, null_map_holder, join_mask, stream, &arrived);
     if (inserted.full)
     {
         /// The tables of the last round are full. This block waits with the blocks after it, and the next round sizes the tables
@@ -1218,7 +1214,12 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     LOG_TRACE(
         log,
         "{}{} round of {} blocks for {} keys: {} cells per bucket, {} bytes reserved",
-        instance_log_id, last ? "Last" : "Early", blocks.size(), keys, plan.bucket_cells, plan.reserved_bytes);
+        instance_log_id,
+        last ? "Last" : "Early",
+        blocks.size(),
+        keys,
+        plan.bucket_cells,
+        plan.reserved_bytes);
 
     if (auto query_context = CurrentThread::tryGetQueryContext())
         round->query_status = query_context->getProcessListElement();
@@ -1249,8 +1250,7 @@ void HashJoin::insertRoundShare(Round & round, size_t stream)
         {
             if (round.query_status)
                 round.query_status->checkTimeLimit();
-            fiu_do_on(FailPoints::hash_join_throw_in_round_share,
-            {
+            fiu_do_on(FailPoints::hash_join_throw_in_round_share, {
                 throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure in the share of a round");
             });
             auto & waiting = blocks[i];

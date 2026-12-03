@@ -121,7 +121,7 @@ public:
     /// Call under the lock of `slot`. The highest fill of the buckets of `slot`, in percent. A `PartitionedFixedHashTable` has
     /// all its cells, so it reports 0.
     template <typename Map>
-    size_t maxFillPercent(const Map & map, size_t slot) const
+    [[nodiscard]] size_t maxFillPercent(const Map & map, size_t slot) const
     {
         size_t res = 0;
         if constexpr (!is_partitioned_fixed_table<Map>)

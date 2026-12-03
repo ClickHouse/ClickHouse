@@ -16,7 +16,7 @@ workflow = Workflow.Config(
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
         JobConfigs.style_check,
-        JobConfigs.fast_test_mq,
+        JobConfigs.fast_test,
         *[job for job in JobConfigs.build_jobs if job.name == "Build (amd_binary)"],
         # Rerun the PR's targeted selection (its changed tests and the tests
         # covering its changed lines) against the merge group state, so a PR that
@@ -59,6 +59,8 @@ workflow = Workflow.Config(
     enable_merge_ready_status=True,
     enable_commit_status_on_failure=True,
     enable_job_filtering_by_changes=True,
+    # The Config Workflow stores the PR diff once for the jobs that select tests by it.
+    ext={"enable_change_diff": True},
     workflow_filter_hooks=[should_skip_merge_queue_job],
     pre_hooks=[
         "python3 ./ci/jobs/scripts/workflow_hooks/store_data.py",

@@ -78,7 +78,7 @@ public:
     void syncWithMemoryTracker(const MemoryTracker * memory_tracker);
 
     /// Remaining bytes before the workload's hard `max_memory` limit for this query, or `max` if unlimited.
-    size_t getHardLimitRoom(Int64 current_query_bytes) const;
+    [[nodiscard]] size_t getHardLimitRoom(Int64 current_query_bytes) const;
 
     /// Syncs `memory_tracker` with the scheduler, forces reclaimable reporting for `spillable`, flushes one
     /// scheduler event-queue turn so `AllocationLimit::checkSoftLimit` sees the wave's allocation, and

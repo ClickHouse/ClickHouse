@@ -1,8 +1,8 @@
 #pragma once
 
-#include <Common/HashTable/Hash.h>
 #include <base/defines.h>
 #include <base/types.h>
+#include <Common/HashTable/Hash.h>
 
 #include <algorithm>
 #include <array>
@@ -65,9 +65,9 @@ public:
         void merge(std::span<JoinKeySketch * const> sketches);
 
         /// The estimated count of distinct keys.
-        double distinct() const;
+        [[nodiscard]] double distinct() const;
         /// The estimated share of keys seen more than once, in [0, 1].
-        double repeatedShare() const;
+        [[nodiscard]] double repeatedShare() const;
 
     private:
         alignas(64) std::array<UInt8, num_registers> ranks{};

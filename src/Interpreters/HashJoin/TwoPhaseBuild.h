@@ -72,7 +72,10 @@ struct TwoPhaseBuild
         }
     };
 
-    explicit TwoPhaseBuild(size_t num_streams) : streams(num_streams) {}
+    explicit TwoPhaseBuild(size_t num_streams)
+        : streams(num_streams)
+    {
+    }
 
     JoinKeySketch & sketchOf(size_t stream)
     {
@@ -215,12 +218,20 @@ struct TwoPhaseBuild
 /// The blocks of one round, and what its inserts share. The build streams insert shares of it at the same time.
 struct HashJoinRound
 {
-    explicit HashJoinRound(HashJoin & join_) : join(join_) {}
+    explicit HashJoinRound(HashJoin & join_)
+        : join(join_)
+    {
+    }
     ~HashJoinRound();
 
     HashJoin & join;
     VectorWithMemoryTracking<HashJoinWaitingBlock> blocks;
-    enum class BlockState : uint8_t { Waiting, Kept, Dropped };
+    enum class BlockState : uint8_t
+    {
+        Waiting,
+        Kept,
+        Dropped
+    };
     /// Each worker writes the states of the blocks it takes.
     VectorWithMemoryTracking<BlockState> block_states;
     /// Number of kept blocks already at the front of each build stream's list before `blocks`.

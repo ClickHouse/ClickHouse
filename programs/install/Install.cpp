@@ -6,6 +6,8 @@
 
 #include <csignal>
 #include <sys/stat.h>
+#include <poll.h>
+#include <array>
 
 #if defined(OS_LINUX)
     #include <syscall.h>
@@ -96,6 +98,9 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int CANNOT_KILL;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_POLL;
+    extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
+    extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
 }
 
 }
@@ -118,17 +123,81 @@ namespace po = boost::program_options;
 namespace fs = std::filesystem;
 
 
+/// Forward stdout and stderr of a child command to our own streams concurrently.
+/// Draining one of them to EOF before reading the other one deadlocks when the command
+/// (or a process it spawns that inherits the pipes, like `clickhouse-server --daemon`)
+/// fills the pipe of the other stream and blocks on writing to it.
+static void forwardCommandOutput(int child_stdout, int child_stderr)
+{
+    struct Stream
+    {
+        int from = -1;
+        int to = -1;
+        bool open = true;
+    };
+    std::array<Stream, 2> streams{{{child_stdout, STDOUT_FILENO}, {child_stderr, STDERR_FILENO}}};
+    std::array<char, 16384> buf{};
+
+    while (streams[0].open || streams[1].open)
+    {
+        std::array<pollfd, 2> fds{};
+        std::array<Stream *, 2> polled{};
+        nfds_t num_fds = 0;
+        for (auto & stream : streams)
+        {
+            if (!stream.open)
+                continue;
+            fds[num_fds] = {.fd = stream.from, .events = POLLIN, .revents = 0};
+            polled[num_fds] = &stream;
+            ++num_fds;
+        }
+
+        if (::poll(fds.data(), num_fds, -1) < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll the output of a command");
+        }
+
+        for (nfds_t i = 0; i < num_fds; ++i)
+        {
+            if (fds[i].revents == 0)
+                continue;
+
+            Stream & stream = *polled[i];
+            ssize_t bytes_read = ::read(stream.from, buf.data(), buf.size());
+            if (bytes_read < 0)
+            {
+                if (errno == EINTR || errno == EAGAIN)
+                    continue;
+                throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read the output of a command");
+            }
+            if (bytes_read == 0)
+            {
+                stream.open = false;
+                continue;
+            }
+
+            for (ssize_t written = 0; written < bytes_read;)
+            {
+                ssize_t res = ::write(stream.to, buf.data() + written, bytes_read - written);
+                if (res < 0)
+                {
+                    if (errno == EINTR)
+                        continue;
+                    throw ErrnoException(ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, "Cannot forward the output of a command");
+                }
+                written += res;
+            }
+        }
+    }
+}
+
 static auto executeScript(const std::string & command, bool throw_on_error = false)
 {
     auto sh = ShellCommand::execute(command);
 
-    WriteBufferFromFileDescriptor wb_stdout(STDOUT_FILENO);
-    copyData(sh->out, wb_stdout);
-    wb_stdout.finalize();
-
-    WriteBufferFromFileDescriptor wb_stderr(STDERR_FILENO);
-    copyData(sh->err, wb_stderr);
-    wb_stderr.finalize();
+    forwardCommandOutput(sh->out.getFD(), sh->err.getFD());
 
     if (throw_on_error)
     {
@@ -171,7 +240,8 @@ static bool hasAuthentication(const Poco::Util::AbstractConfiguration & config, 
         return true;
 
     for (const auto * key : {"no_password", "password_sha256_hex", "password_scram_sha256_hex", "password_double_sha1_hex",
-             "ldap", "kerberos", "ssl_certificates", "ssh_keys", "http_authentication", "auth_methods", "time_based_one_time_password"})
+             "password_bcrypt_hash", "ldap", "kerberos", "ssl_certificates", "ssh_keys", "http_authentication", "auth_methods",
+             "time_based_one_time_password"})
         if (config.has(user_path + "." + key))
             return true;
 
@@ -181,7 +251,8 @@ static bool hasAuthentication(const Poco::Util::AbstractConfiguration & config, 
 /// Whether a flat authentication method at `path` in a users config is a non-empty password.
 static bool hasPasswordAt(const Poco::Util::AbstractConfiguration & config, const std::string & path)
 {
-    for (const auto * key : {"password", "password_sha256_hex", "password_scram_sha256_hex", "password_double_sha1_hex"})
+    for (const auto * key :
+         {"password", "password_sha256_hex", "password_scram_sha256_hex", "password_double_sha1_hex", "password_bcrypt_hash"})
         if (!config.getString(path + "." + key, "").empty())
             return true;
     return false;

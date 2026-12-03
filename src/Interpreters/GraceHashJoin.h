@@ -13,6 +13,8 @@
 
 #include <Common/MultiVersion.h>
 #include <Common/SharedMutex.h>
+#include <Common/ThreadPool_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
 
 #include <atomic>
@@ -142,17 +144,30 @@ private:
     SpillableAdapter<GraceHashJoin> spillable{*this};
 
     void initBuckets();
-    /// Create empty join for in-memory processing.
-    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0);
+    /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
+    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
     /// Replaces `hash_join` with an empty join for bucket `bucket_index`, with no resident rows.
-    void startInMemoryJoin(size_t bucket_index, size_t reserve_num = 0);
+    void startInMemoryJoin(size_t bucket_index, size_t reserve_num = 0, size_t parallel_streams = 0);
     /// With a threshold the bucket of the build phase keeps its blocks waiting, so it checks the limits itself: a round runs
     /// before they can be crossed, and `break` stops reading the right side once the bucket reaches them.
     bool bucketChecksLimits() const;
 
     /// Scatters a right block into the buckets and splits the bucket in memory on overflow.
     /// `popped` releases its budget share under `hash_join_mutex` once the disk buckets are flushed.
-    void addBlockToJoinImpl(Block block, JoinBuildContext context, HashJoin::PoppedStoredBlock * popped = nullptr);
+    /// `parallel_load` is set by the threads of `loadBucketInParallel`.
+    void
+    addBlockToJoinImpl(Block block, JoinBuildContext context, HashJoin::PoppedStoredBlock * popped = nullptr, bool parallel_load = false);
+
+    /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
+    struct RightPart
+    {
+        size_t position = 0;
+        size_t end = 0;
+        size_t num_blocks = 0;
+    };
+
+    /// Loads the current bucket's right file on `threads` threads, each reading its own parts. Returns the rows read.
+    size_t loadBucketInParallel(const VectorWithMemoryTracking<RightPart> & parts, size_t threads);
     /// Inserts `block` into `hash_join`. Returns whether the join stored it. Caller holds `hash_join_mutex`.
     bool addToInMemoryJoin(const Block & block, JoinBuildContext context, bool checked, bool & refused);
 
@@ -169,7 +184,7 @@ private:
     void recordFailureFromCurrentException();
     void throwIfFailed() const;
 
-    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`.
+    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
     void repartitionCurrentBucket(Block leftover, JoinBuildContext context);
     bool canForceRepartition() const;
 
@@ -232,19 +247,21 @@ private:
     mutable std::mutex current_bucket_mutex;
 
     InMemoryJoinPtr hash_join;
-    /// Shared across `runBuildWave` workers; taken exclusively by `spill` / `cancelBuildWaves` after `stopBuildWave` so no worker
-    /// still executes on `hash_join` when the wave is closed and the bucket is repartitioned.
+    /// Lock order when combined: `load_mutex` -> `wave_mutex` -> `hash_join_mutex`.
+    SharedMutex load_mutex;
+    std::unique_ptr<ThreadPool> load_pool;
     SharedMutex wave_mutex;
     std::atomic<bool> wave_pending{false};
     std::atomic<bool> wave_running{false};
     /// True once the current bucket's `HashJoin` is sealed for probing, forbidding mid-probe repartition.
     std::atomic<bool> bucket_sealed{false};
-    /// A build wave on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
+    /// A build wave or repartition on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
     std::atomic<bool> failed{false};
     ExecutionStatus failure;
     /// `resident_hash` is set while every row of `hash_join` has that scatter hash: no split can separate them.
     bool has_resident_rows = false;
     std::optional<UInt32> resident_hash;
+    std::atomic<bool> parallel_rows_added{false};
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
 

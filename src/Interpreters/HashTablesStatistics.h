@@ -120,8 +120,8 @@ struct HashJoinEntry
 
     [[nodiscard]] std::string dump() const { return fmt::format("ht_size={}, repeats_dominate={}", ht_size, repeats_dominate); }
 
-    size_t ht_size; // the size of the shared hash table
-    size_t source_rows; // the number of rows in the source table
+    size_t ht_size = 0; // the size of the shared hash table
+    size_t source_rows = 0; // the number of rows in the source table
     /// Whether a build of this join found that repeated keys dominate, see `HashJoin::repeatsDominate`. If the join drops
     /// blocks, its next build then gets an early round at its first block.
     bool repeats_dominate = false;

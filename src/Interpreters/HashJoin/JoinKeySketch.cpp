@@ -17,7 +17,7 @@ double sigma(double x)
         return std::numeric_limits<double>::infinity();
     double y = 1;
     double z = x;
-    double z_prev;
+    double z_prev = 0;
     do
     {
         x *= x;
@@ -34,7 +34,7 @@ double tau(double x)
         return 0;
     double y = 1;
     double z = 1 - x;
-    double z_prev;
+    double z_prev = 0;
     do
     {
         x = std::sqrt(x);

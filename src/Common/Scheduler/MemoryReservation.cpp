@@ -11,7 +11,6 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/Logger.h>
-#include <Common/MemorySpillScheduler.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Scheduler/CostUnit.h>
@@ -20,7 +19,6 @@
 #include <Common/Scheduler/ISpaceSharedNode.h>
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/Stopwatch.h>
-#include <Common/ThreadStatus.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 
@@ -673,14 +671,6 @@ void syncJoinBuildWaveBeforeSeal(ISpillable * spillable)
     const auto query_context = CurrentThread::tryGetQueryContext();
     const auto query_status = query_context ? query_context->getProcessListElement() : nullptr;
     if (MemoryReservation * reservation = query_status ? query_status->getMemoryReservation() : nullptr)
-    {
         reservation->syncAndSpillBeforeSeal(spillable, query_status->getMemoryTracker());
-    }
-    else if (auto group = CurrentThread::getGroup(); group && group->memory_spill_scheduler)
-    {
-        group->memory_spill_scheduler->registerSpillable(spillable);
-        SCOPE_EXIT({ group->memory_spill_scheduler->unregisterSpillable(spillable); });
-        group->memory_spill_scheduler->checkAndSpill(spillable);
-    }
 }
 }
