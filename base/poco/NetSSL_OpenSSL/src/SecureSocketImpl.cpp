@@ -370,6 +370,9 @@ void SecureSocketImpl::shutdown()
 		const bool brokenByNonBlockingSend = _nonBlockingFilter && (_nonBlockingFilter->hasQueued() || holdsSendError());
 		if (_fatalError || brokenByNonBlockingSend)
 		{
+			/// For good: the close clears the held error, and a later shutdown, as in the destructor,
+			/// would send `close_notify` through the old descriptor number.
+			_fatalError = true;
 			/// OpenSSL forbids `SSL_shutdown` after a fatal TLS or syscall error.
 			/// https://docs.openssl.org/3.5/man3/SSL_shutdown/
 			/// Close the underlying transport without attempting an orderly TLS shutdown.
