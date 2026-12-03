@@ -13,8 +13,12 @@ import pytest
 from helpers.cluster import ClickHouseCluster
 
 cluster = ClickHouseCluster(__file__)
+# La Casa Del Dolor's value: by default the DDL worker stops before the context shutdown, which the ON CLUSTER mutation case must avoid.
 node = cluster.add_instance(
-    "node", main_configs=["configs/remote_servers.xml"], stay_alive=True
+    "node",
+    main_configs=["configs/remote_servers.xml", "configs/no_wait_backups.xml"],
+    with_zookeeper=True,
+    stay_alive=True,
 )
 shard = cluster.add_instance("shard", stay_alive=True)
 
@@ -372,3 +376,108 @@ def test_async_insert_into_distributed_over_throw_threshold(started_cluster):
     assert shard.query("SELECT count() FROM dist_async_throw.data") == "15\n"
 
     drop_database("dist_async_throw")
+
+
+def create_merge_tree_over_delay_threshold(database, replicated):
+    # An outdated part keeps `mt` over `inactive_parts_to_delay_insert`, and without
+    # `inactive_parts_to_throw_insert` every delay is the maximal one: an hour.
+    engine = (
+        "ReplicatedMergeTree('/clickhouse/tables/{database}/mt', 'r1')"
+        if replicated
+        else "MergeTree"
+    )
+    node.query(f"CREATE DATABASE {database}")
+    node.query(
+        f"CREATE TABLE {database}.mt (x UInt64) ENGINE = {engine} ORDER BY x "
+        "SETTINGS inactive_parts_to_delay_insert = 1, max_delay_to_insert = 3600, old_parts_lifetime = 3600"
+    )
+    node.query(f"INSERT INTO {database}.mt VALUES (1000)")
+    node.query(f"OPTIMIZE TABLE {database}.mt FINAL")
+    assert (
+        node.query(
+            f"SELECT count() FROM system.parts WHERE database = '{database}' AND table = 'mt' AND NOT active"
+        )
+        == "1\n"
+    )
+
+
+def restart_node():
+    node.stop_clickhouse(stop_wait_sec=60)
+    assert not node.clickhouse_forced_stop
+    node.start_clickhouse()
+
+
+@pytest.mark.parametrize("replicated", [0, 1])
+def test_buffer_into_merge_tree_over_delay_threshold(started_cluster, replicated):
+    # The shutdown flushes `buf` into `mt` after it has started.
+    database = f"mt_buf_{replicated}"
+    create_merge_tree_over_delay_threshold(database, replicated)
+    node.query(
+        f"CREATE TABLE {database}.buf (x UInt64) ENGINE = Buffer({database}, mt, {BUFFER_THRESHOLDS})"
+    )
+    node.query(f"INSERT INTO {database}.buf SELECT number FROM numbers(100)")
+    assert node.query(f"SELECT count() FROM {database}.mt") == "1\n"
+
+    restart_node()
+
+    assert node.query(f"SELECT count() FROM {database}.mt") == "101\n"
+    node.query(f"DROP DATABASE {database} SYNC")
+
+
+@pytest.mark.parametrize("replicated", [0, 1])
+def test_buffer_background_flush_in_merge_tree_delay_at_shutdown(
+    started_cluster, replicated
+):
+    # The background flush of `buf` already waits in the delay of `mt`, and holds the buffer, when the shutdown starts.
+    database = f"mt_bg_{replicated}"
+    create_merge_tree_over_delay_threshold(database, replicated)
+    node.query(
+        f"CREATE TABLE {database}.buf (x UInt64) "
+        f"ENGINE = Buffer({database}, mt, 1, 1, 1, 1000000000, 1000000000, 1000000000, 1000000000)"
+    )
+    node.query(f"INSERT INTO {database}.buf SELECT number FROM numbers(100)")
+    # Never read `buf` here: a `SELECT` from it would wait for the flush.
+    wait_until(
+        "SELECT value FROM system.metrics WHERE metric = 'DelayedInserts'", "1\n"
+    )
+
+    restart_node()
+
+    assert node.query(f"SELECT count() FROM {database}.mt") == "101\n"
+    node.query(f"DROP DATABASE {database} SYNC")
+
+
+def test_distributed_ddl_mutation_in_merge_tree_delay_at_shutdown(started_cluster):
+    # The DDL worker's mutation waits in the delay of `mt` when the shutdown starts, and `DDLWorker::shutdown` waits for it.
+    node.query("CREATE DATABASE mt_mut")
+    node.query(
+        "CREATE TABLE mt_mut.mt (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
+        "SETTINGS number_of_mutations_to_delay = 1, min_delay_to_mutate_ms = 3600000, max_delay_to_mutate_ms = 3600000"
+    )
+    node.query("INSERT INTO mt_mut.mt VALUES (1)")
+    # Keeps the first mutation unfinished, so the second one is delayed.
+    node.query("SYSTEM STOP MERGES mt_mut.mt")
+    node.query("ALTER TABLE mt_mut.mt UPDATE x = 2 WHERE 1")
+    node.query(
+        "ALTER TABLE mt_mut.mt ON CLUSTER local_cluster UPDATE x = 3 WHERE 1",
+        settings={"distributed_ddl_task_timeout": 0},
+    )
+    wait_until(
+        "SELECT value FROM system.events WHERE event = 'DelayedMutations'", "1\n"
+    )
+    # Still running a second later: the DDL worker's query waits in the delay.
+    wait_until(
+        "SELECT count() FROM system.processes "
+        "WHERE query_id != queryID() AND position(query, 'mt_mut') > 0 AND elapsed >= 1",
+        "1\n",
+    )
+
+    restart_node()
+
+    assert (
+        node.query(
+            "SELECT count() FROM system.mutations WHERE database = 'mt_mut' AND table = 'mt'"
+        )
+        == "2\n"
+    )
+    node.query("DROP DATABASE mt_mut SYNC")
