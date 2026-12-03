@@ -1468,8 +1468,9 @@ def test_named_collection_overrides_in_settings(pulsar_cluster):
 def test_aborted_select_redelivers_prefetched_messages(pulsar_cluster):
     # A direct SELECT that stops early (LIMIT) leaves both uncommitted returned
     # messages and a prefetched unread tail of the current batch on the consumer.
-    # `rollback` must put all of them onto the redelivery path instead of keeping
-    # them attached to the pooled consumer, so nothing is lost or stuck.
+    # All of them must be delivered again instead of staying attached to the
+    # pooled consumer, so nothing is lost or stuck: the consumer of the aborted
+    # query is closed, and the broker hands out its messages to the next one.
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query(
         pulsar_table(
@@ -1487,7 +1488,7 @@ def test_aborted_select_redelivers_prefetched_messages(pulsar_cluster):
     )
 
     # Wait until the batch is actually polled, then abort after one row: the
-    # rest of the batch is negatively acknowledged and must be redelivered.
+    # whole batch is given up and must be redelivered.
     deadline = time.monotonic() + 120
     aborted = False
     while time.monotonic() < deadline and not aborted:
@@ -1496,16 +1497,18 @@ def test_aborted_select_redelivers_prefetched_messages(pulsar_cluster):
         time.sleep(0.2)
     assert aborted, "The aborted SELECT never received a message"
 
-    # Negative acknowledgement redelivery uses the client default delay (60s),
-    # so allow a deadline well above it. Every published row must eventually be
-    # returned despite the aborted query.
+    # Every published row must be returned despite the aborted query. The
+    # broker redelivers the messages of a closed consumer right away, so the
+    # deadline is generous only for a loaded CI machine. A direct SELECT
+    # returns one message (here: one row) per query, so wait between the
+    # queries only when there was nothing to read.
     seen = set()
     deadline = time.monotonic() + 240
     while time.monotonic() < deadline and len(seen) < num_rows:
-        result = instance.query("SELECT key, value FROM test.pulsar_reader")
-        for line in result.strip().splitlines():
-            seen.add(line)
-        time.sleep(1)
+        rows = instance.query("SELECT key, value FROM test.pulsar_reader").strip().splitlines()
+        seen.update(rows)
+        if not rows:
+            time.sleep(1)
     expected = {f"{i}\t{i}" for i in range(num_rows)}
     assert seen == expected
 
