@@ -56,6 +56,15 @@ namespace
         temporary->filter(filt);
         nested = std::move(temporary->getDataPtr());
     }
+
+    /// Elements of an empty tuple, of a tuple of them, or of a dummy column hold no data: they all compare equal and add nothing to a hash.
+    bool elementsHoldNoData(const IColumn & data)
+    {
+        if (data.isDummy())
+            return true;
+        const auto * tuple = typeid_cast<const ColumnTuple *>(&data);
+        return tuple && std::ranges::all_of(tuple->getColumns(), [](const auto & column) { return elementsHoldNoData(*column); });
+    }
 }
 
 /** Obtaining array as Field can be slow for large arrays and consume vast amount of memory.
@@ -560,6 +569,9 @@ void ColumnArray::updateHashWithValue(size_t n, SipHash & hash) const
     size_t offset = offsetAt(n);
 
     hash.update(array_size);
+    /// An array of empty tuples can hold up to 2^64 - 1 of them in no memory.
+    if (elementsHoldNoData(getData()))
+        return;
     for (size_t i = 0; i < array_size; ++i)
         getData().updateHashWithValue(offset + i, hash);
 }
