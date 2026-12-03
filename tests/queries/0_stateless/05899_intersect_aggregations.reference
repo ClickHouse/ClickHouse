@@ -32,6 +32,7 @@
 -- empty intersections
 0
 0
+10	10	1
 0	0
 AggregateFunction(groupBitmap, Nullable(UInt64))	\N	\N	1	\N	1
 -- versioned states

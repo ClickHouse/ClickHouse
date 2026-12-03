@@ -84,6 +84,12 @@ SELECT '-- empty intersections';
 -- A sampled `uniq` state intersected down to nothing estimates zero, also after a merge.
 SELECT finalizeAggregation(intersectAggregations(uniqState(number), uniqStateIf(number, 0))) FROM numbers(1000000);
 SELECT uniqMerge(s) FROM (SELECT intersectAggregations(uniqState(number), uniqStateIf(number, 0)) AS s FROM numbers(1000000));
+-- An empty intersection is neutral under merge and is stored as an ordinary empty state.
+SELECT
+    uniqIf(number, number < 10),
+    arrayReduce('uniqMerge', [uniqStateIf(number, number < 10), intersectAggregations(uniqState(number), uniqStateIf(number, 0))]),
+    hex(intersectAggregations(uniqState(number), uniqStateIf(number, 0))) = hex(uniqStateIf(number, 0))
+FROM numbers(65537);
 -- `-State` drops the `Nullable` adapter from the state type: an empty intersection finalizes like an empty state.
 SELECT
     finalizeAggregation(intersectAggregations(groupBitmapStateIf(toNullable(number), number = 0), groupBitmapStateIf(toNullable(number), number = 1))),
