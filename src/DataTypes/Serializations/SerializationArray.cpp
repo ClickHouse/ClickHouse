@@ -7,6 +7,8 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnTuple.h>
+#include <Common/typeid_cast.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadBufferFromString.h>
@@ -53,6 +55,13 @@ bool SerializationArray::isArraySizesSubcolumn(const SubstreamPath & path)
 static constexpr size_t MAX_ARRAY_SIZE = 1ULL << 30;
 static constexpr size_t MAX_ARRAYS_SIZE = 1ULL << 40;
 
+/// An empty tuple, or a tuple of them, is serialized as no bytes.
+static bool elementsAreEmptyTuples(const IColumn & elements)
+{
+    const auto * tuple = typeid_cast<const ColumnTuple *>(&elements);
+    return tuple && std::ranges::all_of(tuple->getColumns(), [](const auto & column) { return elementsAreEmptyTuples(*column); });
+}
+
 
 void SerializationArray::serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings & settings) const
 {
@@ -97,6 +106,9 @@ void SerializationArray::serializeBinary(const IColumn & column, size_t row_num,
     writeVarUInt(size, ostr);
 
     const IColumn & nested_column = column_array.getData();
+    if (elementsAreEmptyTuples(nested_column))
+        return;
+
     for (size_t i = offset; i < next_offset; ++i)
         nested->serializeBinary(nested_column, i, ostr, settings);
 }
@@ -147,6 +159,9 @@ void SerializationArray::serializeForHashCalculation(const IColumn & column, siz
     writeVarUInt(size, ostr);
 
     const IColumn & nested_column = column_array.getData();
+    if (elementsAreEmptyTuples(nested_column))
+        return;
+
     for (size_t i = offset; i < next_offset; ++i)
         nested->serializeForHashCalculation(nested_column, i, ostr);
 }
