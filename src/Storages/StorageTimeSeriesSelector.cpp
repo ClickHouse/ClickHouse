@@ -665,8 +665,14 @@ namespace
     };
 
     /// The name of the column with the tags in the result of the query made by makeSelectQueryFromTagsTable() with TagsTableSelectList::Tags.
-    /// It differs from the column `tags` of the tags table, so the WHERE clause still sees the table column.
-    constexpr auto SERIES_TAGS_COLUMN = "series_tags";
+    /// It differs from the columns of the tags table, including those named by `tags_to_columns`, so the WHERE clause still sees the table columns.
+    String getSeriesTagsColumnName(const std::unordered_map<String, String> & column_name_by_tag_name)
+    {
+        String name = "series_tags";
+        while (std::ranges::any_of(column_name_by_tag_name, [&](const auto & tag_name_and_column_name) { return tag_name_and_column_name.second == name; }))
+            name = "_" + name;
+        return name;
+    }
 
     ASTPtr makeSelectQueryFromTagsTable(
         const StorageID & tags_table_id,
@@ -711,7 +717,7 @@ namespace
                 case TagsTableSelectList::Tags:
                     select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
                     select_list.push_back(makeASTFunction("timeSeriesTagsToMap", std::move(args)));
-                    select_list.back()->setAlias(SERIES_TAGS_COLUMN);
+                    select_list.back()->setAlias(getSeriesTagsColumnName(column_name_by_tag_name));
                     break;
             }
             select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_list_exp);
@@ -1126,11 +1132,13 @@ namespace
     /// SELECT _CAST(id, 'UInt64') AS id, series_tags AS tags
     /// FROM (SELECT id, timeSeriesTagsToMap(tags, '__name__', metric_name, ...) AS series_tags
     ///       FROM tags_table WHERE <filter>)
+    /// LIMIT 1 BY id
     ///
+    /// The tags table can have several rows of a time series until they are merged, and `LIMIT 1 BY id` keeps one of them.
     /// The tags are a map sorted by name, the same for the same time series on any server, so they can be
     /// compared and joined unlike the group numbers registered by `timeSeriesStoreTags`. The cast of `id` gives it the type
     /// which the query reading the samples returns, so the results can be joined by `id`.
-    ASTPtr makeSelectSeriesQuery(ASTPtr select_query_from_tags_table, const DataTypePtr & table_id_type)
+    ASTPtr makeSelectSeriesQuery(ASTPtr select_query_from_tags_table, const String & series_tags_column_name, const DataTypePtr & table_id_type)
     {
         auto select_query = make_intrusive<ASTSelectQuery>();
 
@@ -1139,12 +1147,17 @@ namespace
         select_list.push_back(makeASTFunction(
             "_CAST", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), make_intrusive<ASTLiteral>(table_id_type->getName())));
         select_list.back()->setAlias(TimeSeriesColumnNames::ID);
-        select_list.push_back(make_intrusive<ASTIdentifier>(SERIES_TAGS_COLUMN));
+        select_list.push_back(make_intrusive<ASTIdentifier>(series_tags_column_name));
         select_list.back()->setAlias(TimeSeriesColumnNames::Tags);
         select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_list_exp);
 
         select_query->setExpression(ASTSelectQuery::Expression::TABLES,
             makeTablesInSelectQuery(make_intrusive<ASTSubquery>(std::move(select_query_from_tags_table))));
+
+        auto limit_by_list = make_intrusive<ASTExpressionList>();
+        limit_by_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_BY_LENGTH, make_intrusive<ASTLiteral>(UInt64{1}));
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_BY, std::move(limit_by_list));
 
         return wrapIntoSelectWithUnionQuery(std::move(select_query));
     }
@@ -1467,6 +1480,7 @@ void StorageTimeSeriesSelector::readImpl(
             makeSelectQueryFromTagsTable(
                 tags_table_id, matchers, column_name_by_tag_name, time_ranges_table_id, time_range_to_filter_ids, metric_id_ranges,
                 config.table_timestamp_type, TagsTableSelectList::Tags),
+            getSeriesTagsColumnName(column_name_by_tag_name),
             config.table_id_type);
 
         LOG_DEBUG(log, "Will execute query:\n{}", select_series_query->formatForLogging());
