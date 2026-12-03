@@ -986,6 +986,25 @@ void ClientBase::sendExternalTables(ASTPtr parsed_query)
 }
 
 
+/// The output format reads each column with the type of the same column of its header.
+static void checkResultBlockStructure(const Block & block, const Block & header, std::string_view kind)
+{
+    bool matches = block.columns() == header.columns();
+    for (size_t i = 0; matches && i < header.columns(); ++i)
+    {
+        const auto & column = block.getByPosition(i);
+        const auto & expected = header.getByPosition(i);
+        matches = column.name == expected.name && column.type->equals(*expected.type);
+    }
+
+    if (!matches)
+        throw Exception(
+            ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Unexpected structure of a block of {} from the server: {}, expected: {}",
+            kind, block.dumpStructure(), header.cloneEmpty().dumpStructure());
+}
+
+
 void ClientBase::onData(Block & block, ASTPtr parsed_query)
 {
     if (block.empty() || local_format_error_happened)
@@ -994,6 +1013,7 @@ void ClientBase::onData(Block & block, ASTPtr parsed_query)
     processed_rows_from_blocks += block.rows();
     /// Even if all blocks are empty, we still need to initialize the output stream to write empty resultset.
     initOutputFormat(block, parsed_query);
+    checkResultBlockStructure(block, output_format->getPort(IOutputFormat::PortKind::Main).getHeader(), "data");
 
 #if USE_CLIENT_AI
     /// Sample the result for the context buffer of the AI agent (blocks without rows contribute the header).
@@ -1081,6 +1101,10 @@ void ClientBase::onTotals(Block & block, ASTPtr parsed_query)
     if (local_format_error_happened)
         return;
     initOutputFormat(block, parsed_query);
+    checkResultBlockStructure(block, output_format->getPort(IOutputFormat::PortKind::Main).getHeader(), "totals");
+    if (block.rows() != 1)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Received totals with {} rows instead of 1 from the server", block.rows());
     output_format->setTotals(materializeBlock(block, !output_format->supportsSpecialSerializationKinds()));
 }
 
@@ -1090,6 +1114,10 @@ void ClientBase::onExtremes(Block & block, ASTPtr parsed_query)
     if (local_format_error_happened)
         return;
     initOutputFormat(block, parsed_query);
+    checkResultBlockStructure(block, output_format->getPort(IOutputFormat::PortKind::Main).getHeader(), "extremes");
+    if (block.rows() != 2)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Received extremes with {} rows instead of 2 from the server", block.rows());
     output_format->setExtremes(materializeBlock(block, !output_format->supportsSpecialSerializationKinds()));
 }
 
