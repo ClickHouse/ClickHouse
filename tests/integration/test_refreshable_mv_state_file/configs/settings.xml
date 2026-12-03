@@ -2,6 +2,7 @@
     <profiles>
         <default>
             <session_timezone>Etc/UTC</session_timezone>
+            <allow_alias_table_engine>1</allow_alias_table_engine>
         </default>
     </profiles>
 </clickhouse>

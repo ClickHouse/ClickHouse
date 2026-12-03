@@ -10,7 +10,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 dir="${CLICKHOUSE_TMP:?}/05875"
 rm -rf "${dir:?}"
 mkdir -p "${dir}"
-local_args=(--path="${dir}/data" -- --backups.allowed_path="${dir}/backup")
+# `allow_alias_table_engine` cannot be enabled by `SET`; in clickhouse-local the command line plays the role of the server configuration.
+local_args=(--allow_alias_table_engine=1 --path="${dir}/data" -- --backups.allowed_path="${dir}/backup")
 
 $CLICKHOUSE_LOCAL -q "
     CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x;
