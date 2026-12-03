@@ -196,6 +196,14 @@ private:
     /// Per-column phrase search, built on the first window. Dropped together with `lazy_cursors`.
     std::vector<std::shared_ptr<PhraseStream>> phrase_streams;
 
+    /// Per-column phrase result of the last chunk, so the postings cache is looked up once per chunk.
+    struct PhraseChunk
+    {
+        size_t begin = 0;
+        PaddedPODArrayPtr matching;
+    };
+    std::vector<PhraseChunk> phrase_chunks;
+
     /// Counters of the lazy intersections, added to the profile events when the reader is destroyed.
     LazyPostingsStats lazy_postings_stats;
 };
