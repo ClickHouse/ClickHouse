@@ -4,6 +4,7 @@
 #include <Common/Geometry/ProjectionMath.h>
 
 #include <cmath>
+#include <limits>
 
 /// The cylindrical projections: Mercator, transverse Mercator, oblique Mercator, equidistant and equal-area cylindrical,
 /// Miller, the Swiss oblique Mercator and Cassini.
@@ -736,7 +737,13 @@ ObliqueMercator setupObliqueMercator(ProjectionSetup & setup)
         gamma0 = arcsine(std::sin(alpha_c) / d);
         if (!has_gamma)
             gamma = alpha_c;
-        setup.lon_0 = lam_c - arcsine(0.5 * (f - 1 / f) * std::tan(gamma0)) / res.b;
+        /// At an azimuth of 90 degrees this sine is 1, where the arc sine is infinitely steep: a rounding error in the
+        /// last bit moves the central meridian by 1.5e-8 radians, 10 cm on the ground, and the math libraries differ
+        /// in the last bit of the tangent. So a sine that is 1 up to the rounding errors is 1, as it is in PROJ with glibc.
+        Float64 sine_to_center = 0.5 * (f - 1 / f) * std::tan(gamma0);
+        if (std::fabs(std::fabs(sine_to_center) - 1) <= 4 * std::numeric_limits<Float64>::epsilon())
+            sine_to_center = sine_to_center < 0 ? -1 : 1;
+        setup.lon_0 = lam_c - arcsine(sine_to_center) / res.b;
     }
     else
     {
