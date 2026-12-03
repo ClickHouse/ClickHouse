@@ -192,7 +192,6 @@ namespace Setting
     extern const SettingsBool ast_fuzzer_any_query;
     extern const SettingsBool ast_fuzzer_oracle;
     extern const SettingsFloat ast_fuzzer_runs;
-    extern const SettingsBool async_insert;
     extern const SettingsBool calculate_text_stack_trace;
     extern const SettingsBool deduplicate_blocks_in_dependent_materialized_views;
     extern const SettingsDialect dialect;
@@ -3424,7 +3423,6 @@ static BlockIO executeQueryImpl(
         ASTInsertQuery * insert_query = nullptr;
         if (out_ast)
             insert_query = out_ast->as<ASTInsertQuery>();
-        bool async_insert_enabled = settings[Setting::async_insert];
 
         /// Resolve database before trying to use async insert feature - to properly hash the query.
         StoragePtr insert_table;
@@ -3436,12 +3434,9 @@ static BlockIO executeQueryImpl(
                 insert_query->table_id = context->resolveStorageID(StorageID{insert_query->getDatabase(), table});
 
             if (insert_query->table_id)
-            {
                 insert_table = DatabaseCatalog::instance().tryGetTable(insert_query->table_id, context);
-                if (insert_table)
-                    async_insert_enabled |= insert_table->areAsynchronousInsertsEnabled();
-            }
         }
+        const bool async_insert_enabled = AsynchronousInsertQueue::isAsyncInsertRequested(context, insert_table);
 
         if (insert_query && insert_query->select)
         {
@@ -3491,20 +3486,14 @@ static BlockIO executeQueryImpl(
         auto * queue = context->tryGetAsynchronousInsertQueue();
         auto logger = getLogger("executeQuery");
 
-        if (insert_query && async_insert_enabled)
+        /// `INSERT ... SELECT` (including `FROM input()`) is routed through
+        /// `InterpreterInsertQuery::execute` instead, so it must not reach `pushQueryWithInlinedData`.
+        if (insert_query && async_insert_enabled && !insert_query->select && insert_query->hasInlinedData())
         {
-            String reason;
-
-            if (!queue)
-                reason = "asynchronous insert queue is not configured";
-            else if (insert_query->returning)
-                reason = "the query has RETURNING";
-            /// `INSERT ... SELECT` (including `FROM input()`) is routed through
-            /// `InterpreterInsertQuery::execute` instead, so it must not reach `pushQueryWithInlinedData`.
-            else if (!insert_query->select && insert_query->hasInlinedData())
+            const auto reason = AsynchronousInsertQueue::getReasonToInsertSynchronously(*insert_query, context);
+            if (reason.empty())
                 async_insert = true;
-
-            if (!reason.empty())
+            else
                 LOG_DEBUG(logger, "Setting async_insert=1, but INSERT query will be executed synchronously (reason: {})", reason);
         }
 
@@ -3513,11 +3502,6 @@ static BlockIO executeQueryImpl(
 
         if (async_insert)
         {
-            if (context->getCurrentTransaction() && settings[Setting::throw_on_unsupported_query_inside_transaction])
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Async inserts inside transactions are not supported");
-            if (settings[Setting::implicit_transaction] && settings[Setting::throw_on_unsupported_query_inside_transaction])
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Async inserts with 'implicit_transaction' are not supported");
-
             quota = context->getQuota();
             if (quota)
             {
