@@ -19,7 +19,7 @@ Options:
 
 The same database gives the same file, byte for byte. The committed file was generated from `proj.db` of PROJ 9.9.0 (EPSG v13.102 of 2026-08-27, ESRI ArcGIS Pro 3.6): 3461 systems, 472 datums, 719 transformations of datums to WGS 84, 1661 transformations between two datums of 542 geographic systems (1190 by parameters, 14 made of two of them, and 457 by grids or other methods, of which only the presence is recorded), 29 transformations between two projected systems, 1798 areas of use.
 
-After a regeneration, check that the file compiles, run the test `06006_postgis_projection`, and compare the results with PostGIS for every system whose row has changed: a new version of the registry can add a transformation to a datum, and then the choice of the transformation for a point changes.
+After a regeneration, check that the file compiles, run the tests `06006_postgis_projection`, `06028_postgis_projection_definitions` and `06029_postgis_projection_arguments`, and compare the results with PostGIS for every system whose row has changed: a new version of the registry can add a transformation to a datum, and then the choice of the transformation for a point changes.
 
 ## What the script does
 

@@ -1,0 +1,162 @@
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+4863.324063 253 145353.211416 4863.324063 75655.752124 121618.447541 280
+4863.324063 253 145471.435433 4863.324063 75655.752124 121618.447541 38
+8829.308699 179 145362.046262 8829.308699 88818.716368 108224.186136 199
+8829.308699 179 145471.435433 8829.308699 88818.716368 108224.186136 63
+25409.199137 36 146735.364875 25409.199137 50932.314096 130709.397303 62
+25409.199137 36 145471.435433 25409.199137 50932.314096 130709.397303 41
+Point	Geometry	Geometry
+Point	Geometry	Geometry
+Float64	Nullable(Float64)	Nullable(Float64)
+Point	Geometry	Geometry
+LineString	Geometry	Geometry
+Float64	Nullable(Float64)	Nullable(Float64)
+Float64	Nullable(Float64)	Nullable(Float64)
+LineString	Geometry	Geometry
+LineString	Geometry	Geometry
+UInt8	Nullable(UInt8)	Nullable(UInt8)
+UInt8	Nullable(UInt8)	Nullable(UInt8)
+UInt8	Nullable(UInt8)	Nullable(UInt8)
+Float64	Nullable(Float64)	Nullable(Float64)
+Float64	Nullable(Float64)	Nullable(Float64)
+Float64	Nullable(Float64)	Nullable(Float64)
+Float64	Nullable(Float64)	Nullable(Float64)
+Float64	Nullable(Float64)	Nullable(Float64)
+LineString	Geometry	Geometry
+Point	Geometry	Geometry
+MultiPoint	Geometry	Geometry
+MultiPoint	Geometry	Geometry
+Float64	Nullable(Float64)	Nullable(Float64)
+Geometry	Geometry	Geometry
+Float64	Nullable(Float64)	Nullable(Float64)
+Float64	Nullable(Float64)	Nullable(Float64)
+Float64	Nullable(Float64)	Nullable(Float64)
+Float64	Nullable(Float64)	Nullable(Float64)
+Point	Geometry	Geometry
+Point	Geometry	Geometry
+Tuple(center Point, radius Float64)	Nullable(Tuple(center Point, radius Float64))	Nullable(Tuple(center Point, radius Float64))
+Geometry	Geometry	Geometry
+Geometry	Geometry	Geometry
+Point	Geometry	Geometry
+Point	Geometry	Geometry
+Point	Geometry	Geometry
+Point	Geometry	Geometry
+POINT(5.247252747 5.247252747)
+POINT(16.25 11.25)
+POINT(2 2)
+1
+POINT(10 12)
+LINESTRING(20 20,18 20)
+1
+0
+1
+21.540659229
+LINESTRING(0 0,9 5)
+6.08276253
+LINESTRING(1 1,7 2)
+1
+70
+70.710678119
+0.00032
+LINESTRING(0.5 0.00032,0.5 0)
+POINT(10 5)
+0.25
+MULTILINESTRING((5 0,10 0),(20 0,25 0))
+5.878293521
+4.068887872
+4.71238898
+3.218364545
+POINT(7 9)
+POINT(-1.598076211 2.5)
+POLYGON((3.5 9.883388,5.941694 9.229138,7.729138 7.441694,8.383388 5,7.729138 2.558306,5.941694 0.770862,3.5 0.116612,1.058306 0.770862,-0.729138 2.558306,-1.383388 5,-0.729138 7.441694,1.058306 9.229138,3.5 9.883388))
+POINT(3.450201 3.431812)
+POINT(5.247252747 5.247252747)
+POINT(16.25 11.25)
+POINT(2 2)
+1
+POINT(10 12)
+LINESTRING(20 20,18 20)
+1
+0
+1
+21.540659229
+LINESTRING(0 0,9 5)
+6.08276253
+LINESTRING(1 1,7 2)
+1
+70
+70.710678119
+0.00032
+LINESTRING(0.5 0.00032,0.5 0)
+POINT(10 5)
+0.25
+MULTILINESTRING((5 0,10 0),(20 0,25 0))
+5.878293521
+4.068887872
+4.71238898
+3.218364545
+POINT(7 9)
+POINT(-1.598076211 2.5)
+POLYGON((3.5 9.883388,5.941694 9.229138,7.729138 7.441694,8.383388 5,7.729138 2.558306,5.941694 0.770862,3.5 0.116612,1.058306 0.770862,-0.729138 2.558306,-1.383388 5,-0.729138 7.441694,1.058306 9.229138,3.5 9.883388))
+POINT(3.450201 3.431812)
+MULTIPOINT((2.5 0),(5 0),(7.5 0),(10 0))
+MULTIPOINT((6 0))
+POINT(6 0)
+((1,0),1)	((1,0),1)
+\N
+POINT(1 2)	POINT(7.5 2.5)
+POINT(2 2)	5
+nan	LINESTRING EMPTY	POINT EMPTY	0
+nan	POINT EMPTY	MULTIPOINT EMPTY	((nan,nan),0)
+nan
+POINT(0 0)
+POINT(5 0)
+POINT(10 0)
+POINT(10 5)
+POINT(10 10)
+5
+4
+0
+\N
+POINT(0 0)
+POINT(3 0)
+POINT(3 5)
+0
+0
+0
+1
+1
+POINT(4 5)
+POINT(7 9)
+POINT(10 13)
+1
+1
+0
+0
+5	LINESTRING(3 4,3 0)	10
+0.1	1
+0.10000000000000009	1
+0.10000000000000009	1
