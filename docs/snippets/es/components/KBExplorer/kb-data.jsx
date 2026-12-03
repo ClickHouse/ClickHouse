@@ -344,6 +344,18 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "general-faqs/perfect-forward-secrecy",
+      "title": "¿ClickHouse admite el secreto perfecto hacia adelante?",
+      "description": "Todas las conexiones TLS 1.3 y las sesiones SSH de ClickHouse ofrecen secreto hacia adelante: una clave privada robada mañana no permite descifrar el tráfico registrado hoy. Esta página repasa la historia del secreto hacia adelante y los incidentes en los que no se contó con esta protección, y enumera las garantías que ofrece ClickHouse.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "general-faqs/updates",
       "title": "¿ClickHouse admite actualizaciones en tiempo real?",
       "description": "ClickHouse admite actualizaciones en tiempo real ligeras",
@@ -359,6 +371,18 @@ export const kbIndex = {
       "category": "Seguridad y control de acceso",
       "tags": [
         "Security and Authentication"
+      ]
+    },
+    {
+      "id": "general-faqs/post-quantum-cryptography",
+      "title": "¿ClickHouse utiliza criptografía poscuántica?",
+      "description": "Los datos en reposo en ClickHouse se cifran con AES, un cifrado que un ordenador cuántico no puede vulnerar. Los datos en tránsito están protegidos mediante el intercambio de claves híbrido poscuántico X25519MLKEM768 en TLS 1.3, que se negocia de forma predeterminada y cuyo uso puede hacerse obligatorio mediante la configuración.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
       ]
     },
     {

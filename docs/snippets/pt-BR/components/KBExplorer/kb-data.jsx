@@ -344,6 +344,18 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "general-faqs/perfect-forward-secrecy",
+      "title": "O ClickHouse oferece suporte a sigilo futuro perfeito?",
+      "description": "Todas as conexões TLS 1.3 e sessões SSH do ClickHouse oferecem sigilo futuro: uma chave privada roubada amanhã não permite descriptografar o tráfego registrado hoje. Esta página conta a história do sigilo futuro, aborda os incidentes em que essa proteção estava ausente e lista as garantias oferecidas pelo ClickHouse.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "general-faqs/updates",
       "title": "O ClickHouse suporta atualizações em tempo real?",
       "description": "O ClickHouse suporta atualizações leves em tempo real",
@@ -359,6 +371,18 @@ export const kbIndex = {
       "category": "Segurança e controle de acesso",
       "tags": [
         "Security and Authentication"
+      ]
+    },
+    {
+      "id": "general-faqs/post-quantum-cryptography",
+      "title": "O ClickHouse usa criptografia pós-quântica?",
+      "description": "Os dados em repouso no ClickHouse são criptografados com AES, que um computador quântico não consegue quebrar. Os dados em trânsito são protegidos pelo mecanismo híbrido de troca de chaves pós-quântico X25519MLKEM768 no TLS 1.3, negociado por padrão e cujo uso pode ser exigido por configuração.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
       ]
     },
     {

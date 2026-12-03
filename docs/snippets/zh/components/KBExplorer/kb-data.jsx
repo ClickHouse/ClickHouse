@@ -344,6 +344,18 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "general-faqs/perfect-forward-secrecy",
+      "title": "ClickHouse 是否支持完全前向保密？",
+      "description": "ClickHouse 的每个 TLS 1.3 连接和每个 SSH 会话都具备前向保密性：即使私钥明天被盗，攻击者也无法用它解密今天记录的流量。本页介绍前向保密的发展历程及缺乏这一机制时发生的安全事件，并列出 ClickHouse 提供的保障。",
+      "href": "/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "general-faqs/updates",
       "title": "ClickHouse 是否支持实时更新？",
       "description": "ClickHouse 支持轻量级实时更新",
@@ -359,6 +371,18 @@ export const kbIndex = {
       "category": "Security & access control",
       "tags": [
         "Security and Authentication"
+      ]
+    },
+    {
+      "id": "general-faqs/post-quantum-cryptography",
+      "title": "ClickHouse 是否使用后量子密码技术？",
+      "description": "ClickHouse 中处于静态存储状态的数据使用 AES 加密，量子计算机无法破解这种加密。传输中的数据则由 TLS 1.3 中的混合后量子密钥交换机制 X25519MLKEM768 保护。该机制默认通过协商启用，也可通过配置强制启用。",
+      "href": "/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
       ]
     },
     {

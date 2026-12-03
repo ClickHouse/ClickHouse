@@ -7,44 +7,44 @@
       "versionId": "9821bf51f8d6a08690786bd667a140da0bdcacbe640c3e8135daa0f370d005b0",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-03T01:05:39.873Z",
+          "updatedAt": "2026-12-03T01:16:12.118Z",
           "fileName": "docs.json",
-          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
+          "postProcessHash": "743b351da1d25535cd6a0d0804dccd4a8107310800aa6e8f22937532bf98e9a7"
         },
         "fr": {
-          "updatedAt": "2026-12-03T01:05:40.530Z",
+          "updatedAt": "2026-12-03T01:16:12.654Z",
           "fileName": "docs.json",
-          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
+          "postProcessHash": "743b351da1d25535cd6a0d0804dccd4a8107310800aa6e8f22937532bf98e9a7"
         },
         "zh": {
-          "updatedAt": "2026-12-03T01:05:40.339Z",
+          "updatedAt": "2026-12-03T01:16:12.502Z",
           "fileName": "docs.json",
-          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
+          "postProcessHash": "743b351da1d25535cd6a0d0804dccd4a8107310800aa6e8f22937532bf98e9a7"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T01:05:40.157Z",
+          "updatedAt": "2026-12-03T01:16:12.351Z",
           "fileName": "docs.json",
-          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
+          "postProcessHash": "743b351da1d25535cd6a0d0804dccd4a8107310800aa6e8f22937532bf98e9a7"
         },
         "ru": {
-          "updatedAt": "2026-12-03T01:05:40.248Z",
+          "updatedAt": "2026-12-03T01:16:12.427Z",
           "fileName": "docs.json",
-          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
+          "postProcessHash": "743b351da1d25535cd6a0d0804dccd4a8107310800aa6e8f22937532bf98e9a7"
         },
         "ko": {
-          "updatedAt": "2026-12-03T01:05:40.075Z",
+          "updatedAt": "2026-12-03T01:16:12.273Z",
           "fileName": "docs.json",
-          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
+          "postProcessHash": "743b351da1d25535cd6a0d0804dccd4a8107310800aa6e8f22937532bf98e9a7"
         },
         "ar": {
-          "updatedAt": "2026-12-03T01:05:40.437Z",
+          "updatedAt": "2026-12-03T01:16:12.580Z",
           "fileName": "docs.json",
-          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
+          "postProcessHash": "743b351da1d25535cd6a0d0804dccd4a8107310800aa6e8f22937532bf98e9a7"
         },
         "ja": {
-          "updatedAt": "2026-12-03T01:05:39.978Z",
+          "updatedAt": "2026-12-03T01:16:12.195Z",
           "fileName": "docs.json",
-          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
+          "postProcessHash": "743b351da1d25535cd6a0d0804dccd4a8107310800aa6e8f22937532bf98e9a7"
         }
       },
       "fileName": "docs.json"
@@ -91310,47 +91310,47 @@
     },
     {
       "fileId": "80a431a1125506b7c75be2b098d0f4879b5cd12a8c7db288c2448e26848e1922",
-      "versionId": "7c3e26c2df2c387db08c01ab72756a2fb33b43aed754b085445d8571837a55a4",
+      "versionId": "ce728d4e8fe138982d5aea39b1bae36d36539a28e3ce75277924a505878157fb",
       "translations": {
-        "zh": {
-          "updatedAt": "2026-12-02T22:10:30.393Z",
-          "fileName": "zh/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "e611577efa8feecce4c699bea62d55347eefde5b8db8aba5f97e0745b798e96f"
-        },
-        "ru": {
-          "updatedAt": "2026-12-02T22:10:30.394Z",
-          "fileName": "ru/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "22203fd94f6da09bf110bd85933d9fc68836408aa4d89ef76ea7ff4b82e54932"
-        },
         "pt-BR": {
-          "updatedAt": "2026-12-02T22:10:30.396Z",
+          "updatedAt": "2026-12-03T01:16:14.661Z",
           "fileName": "pt-BR/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "1c012fd023edf9f7d1640b7087fbb71341ee39a0beee1418d83e96ae148aa10f"
+          "postProcessHash": "61d72c6878923c5b6b76e8490467849c77a457207921638f832d903f7dd593cf"
         },
-        "ja": {
-          "updatedAt": "2026-12-02T22:10:30.397Z",
-          "fileName": "ja/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "ddd6970d98da0db413b67098d49610a83a0e600be393d1141d685aba793a74ad"
+        "zh": {
+          "updatedAt": "2026-12-03T01:16:14.662Z",
+          "fileName": "zh/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "cecd49bbff590463625656e397f789b2ab04cf8eb3531b4bce0ec177223f4cef"
         },
         "fr": {
-          "updatedAt": "2026-12-02T22:10:30.405Z",
+          "updatedAt": "2026-12-03T01:16:14.662Z",
           "fileName": "fr/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "fb98688383e777060f096bfe74e5c95c2d6404321b43112737e55f3a4e487080"
+          "postProcessHash": "fcd33aa6f3b9dda8d28c495ee3b0d8edbdf0398480371e7f5a40c7ecf452dd51"
         },
         "es": {
-          "updatedAt": "2026-12-02T22:10:30.405Z",
+          "updatedAt": "2026-12-03T01:16:14.663Z",
           "fileName": "es/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "962a73db699196681bdb7c1fe5a97851103a6bb37d4b586eb09cd63f3db20a1e"
+          "postProcessHash": "b8187edd4dcc2e79c88db58eb548ff0906ffd196130c7c1c2398fc9275f3c9f9"
         },
         "ko": {
-          "updatedAt": "2026-12-02T22:10:30.406Z",
+          "updatedAt": "2026-12-03T01:16:14.663Z",
           "fileName": "ko/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "14fc1b5578e6eb69043d7fd48c2a6934d378576c1145a230c9d3087ca7a30edb"
+          "postProcessHash": "593158a6a05f97a9b2776771237088a2ae91bf71fe889375a452a5ef9e597897"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T01:16:14.664Z",
+          "fileName": "ja/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "1732087a7b71cd325b1a83150e25e6c95a7465688fb1b77e8fbf69f8ccb8cc39"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T01:16:14.664Z",
+          "fileName": "ru/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "f94fcf4ff598ff7d8738059c6f70f367d4dd24c3ec21ed8405c2019247ff38a6"
         },
         "ar": {
-          "updatedAt": "2026-12-02T22:10:30.407Z",
+          "updatedAt": "2026-12-03T01:16:14.666Z",
           "fileName": "ar/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "3cce4573158b44f2b73904550afe0896d91522ad8d7e6629a9f99a2e9c9ea5d1"
+          "postProcessHash": "bba7bcf6781b963ce1272501089076a0ae9024ffdf6f16b3908b6a651f5e472d"
         }
       },
       "fileName": "resources/support-center/knowledge-base/general-faqs/index.mdx"
@@ -103005,47 +103005,47 @@
     },
     {
       "fileId": "b749ae4e6faf6838df2b0bba323bc2b926a113c16aa280174a4d057aba9d3a62",
-      "versionId": "9f6f2f0ee7cb6f976f77ae94f66a93b40dcedfeb2fdd4860d363a0724c829c6d",
+      "versionId": "474b8afd387f815c08198c03c338dc37322c8dc7f83fc8b66052c91308c47a1f",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-03T00:59:07.083Z",
-          "fileName": "snippets/es/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "6236bc84ab52d533d5943a563937faf3b92f871698e3036a476b86e6a22623b1"
-        },
-        "fr": {
-          "updatedAt": "2026-12-03T00:59:07.086Z",
-          "fileName": "snippets/fr/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "9a5f2b14a9aff976474d4ed83c5ef584b7e247f8e0c2a4d5b7943f3810cd8963"
-        },
         "zh": {
-          "updatedAt": "2026-12-03T00:59:07.089Z",
+          "updatedAt": "2026-12-03T01:16:14.655Z",
           "fileName": "snippets/zh/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "49534511880efbaedd593bdb79c0928d72595f46e5f012b9a91695d2b594d7ca"
+          "postProcessHash": "824277028fc9033d93865019c4382fe2b1b88f02cb2c384eba36b1637d559226"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T00:59:07.095Z",
+          "updatedAt": "2026-12-03T01:16:14.656Z",
           "fileName": "snippets/pt-BR/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "9fbbff43a9455da02094be447610990c55b8ae925e9a291c1b84e66f56e8b7b5"
-        },
-        "ko": {
-          "updatedAt": "2026-12-03T00:59:07.097Z",
-          "fileName": "snippets/ko/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "6b9e511fe810d2b87af9fc83d96c7c1af23901c6b4294515147607a320d15500"
+          "postProcessHash": "70223462c79abae68a1cd9712b56be8ae9e5c5549215fbb16b50aaf8efc0e259"
         },
         "ja": {
-          "updatedAt": "2026-12-03T00:59:07.102Z",
+          "updatedAt": "2026-12-03T01:16:14.656Z",
           "fileName": "snippets/ja/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "cfe4fb75ddb0e262e0a2460e36b371553ffbd5fa2a28f982ff19151252af0673"
+          "postProcessHash": "32a488c44bb2ba0139a53aa23d89fba4dd443237e49c5ddaf787f5a2cb912567"
         },
-        "ar": {
-          "updatedAt": "2026-12-03T00:59:07.108Z",
-          "fileName": "snippets/ar/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "8cdf70e981c16c3bf8a0e4fa21e9ebf3b7a27d7c744075d03715c9b15c52f3a6"
+        "ko": {
+          "updatedAt": "2026-12-03T01:16:14.657Z",
+          "fileName": "snippets/ko/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "436af5a68db66b8295abbc6fc0e584d7f908857b1372a75d6d5aaa1734aba106"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T01:16:14.658Z",
+          "fileName": "snippets/es/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "36417cea2eb72b35b10fd1d1dd4bc77737551952836340ab3a5a28c6ea9c31ee"
         },
         "ru": {
-          "updatedAt": "2026-12-03T00:59:07.112Z",
+          "updatedAt": "2026-12-03T01:16:14.659Z",
           "fileName": "snippets/ru/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "d87c7d500a55477db02fccc43846b6b22d46c7126c833dd134b9f2157491bbc2"
+          "postProcessHash": "b3f5412db43366b7c9288c35b4228603d3c096bd9605fd852f187e68f6ed28ae"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T01:16:14.660Z",
+          "fileName": "snippets/fr/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "9a2e2504e9f2a69b5ed0fb1d66a9a544bbce5e4c7b0da8116f3fcd5f53a2a321"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T01:16:14.660Z",
+          "fileName": "snippets/ar/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "7a9eae6b18c38bac69541019486dc73dee818bb6d783b6375ad5fff7fc12fe73"
         }
       },
       "fileName": "snippets/components/KBExplorer/kb-data.jsx"
@@ -157251,6 +157251,100 @@
         }
       },
       "fileName": "resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key.mdx"
+    },
+    {
+      "fileId": "2db6aa6d0d8cf3d0002c3590bbecb0bbb92961821b11035127f1edaf7cd93885",
+      "versionId": "ac6e6aa9ff713553b531c058ace7e4a48a4b8046e7353eefc8ba8ea6852e04b5",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-03T01:16:14.661Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography.mdx",
+          "postProcessHash": "b57f27c961364bb0d0ec1167ecc901e149d5aa0f9ef0f56b406bdb6a2141f4ee"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T01:16:14.664Z",
+          "fileName": "fr/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography.mdx",
+          "postProcessHash": "0d41de000989f346c406819ed2e20f40832a6e38de64abcb0c0a2a82f9b01b40"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T01:16:14.665Z",
+          "fileName": "es/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography.mdx",
+          "postProcessHash": "48459fabe67a81791c0bf5c30129e36c192685ba56183a837dcb98ce9343be59"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T01:16:14.665Z",
+          "fileName": "ru/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography.mdx",
+          "postProcessHash": "c36725f38e400a3a89e3e9743e7cb1f47dceefd3f4570907a514c45a9a3ce7f6"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T01:16:14.666Z",
+          "fileName": "ko/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography.mdx",
+          "postProcessHash": "71e356dd6edc9fe9bcd1728c10001569079c695a4957156972ca34c5b765fca6"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T01:16:14.666Z",
+          "fileName": "zh/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography.mdx",
+          "postProcessHash": "f61ac733d43d2028fcf918997f4765bfb7626d91bc5ad25e06701ea3e18822e3"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T01:16:14.666Z",
+          "fileName": "ja/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography.mdx",
+          "postProcessHash": "e64bc892a00f778241e182a3b962f19b27ea6385f6a4c5dfdb0a505d4b9e3ce1"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T01:16:14.667Z",
+          "fileName": "ar/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography.mdx",
+          "postProcessHash": "f6d1aa3193a1fc9802967ab4cf5fc1e526006c1d0726befa4b627ae24b0f5380"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography.mdx"
+    },
+    {
+      "fileId": "8be2eee859cae049e688f3446bd82907032c6ba8557348b38dd7ba1c75227cc6",
+      "versionId": "59e04ee4d5ed1575a4c116640ab91f6baf8f287803e4998c89eb7791387feb42",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-12-03T01:16:14.663Z",
+          "fileName": "zh/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy.mdx",
+          "postProcessHash": "faebde7de092c209641fea7870f9ee16c11e50df69cbab09869111bf087bba72"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T01:16:14.664Z",
+          "fileName": "fr/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy.mdx",
+          "postProcessHash": "944fda7e3d282f875d38f96165f8f767542c5e92c0328157a9d582d92c2fd1b4"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T01:16:14.665Z",
+          "fileName": "ru/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy.mdx",
+          "postProcessHash": "6246944fa3c2a1502554db0ca0b8bdedac4eab3a25a7e874049598ae41f30ba4"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T01:16:14.667Z",
+          "fileName": "es/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy.mdx",
+          "postProcessHash": "c829793849754fd3bc236b7fed6591fecccdf26b96f78ff56915842e717047e4"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T01:16:14.667Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy.mdx",
+          "postProcessHash": "2e7c96015e344bb96edcf217d887215aefdedb0006af0ae6e923f2dc47a6d347"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T01:16:14.667Z",
+          "fileName": "ko/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy.mdx",
+          "postProcessHash": "65451051a12390b943b8ae4eb638c562a38137fac4b8d5bd00816f54ab306723"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T01:16:14.668Z",
+          "fileName": "ja/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy.mdx",
+          "postProcessHash": "23c88043d42c957ed9f1e52af14ff3ce1b6f337380810aad96359658d7f6ed31"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T01:16:14.668Z",
+          "fileName": "ar/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy.mdx",
+          "postProcessHash": "d7c0c8ef536f6a16e376078c533f0a0e8c2163787db73fe0eb1f02f8f1e69bfc"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy.mdx"
     }
   ]
 }

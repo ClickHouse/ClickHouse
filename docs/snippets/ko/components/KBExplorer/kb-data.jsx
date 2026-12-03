@@ -344,6 +344,18 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "general-faqs/perfect-forward-secrecy",
+      "title": "ClickHouse는 완전 순방향 비밀성을 지원합니까?",
+      "description": "ClickHouse의 모든 TLS 1.3 연결과 SSH 세션은 순방향 비밀성을 보장합니다. 내일 개인 키가 도난당하더라도 그 키로 오늘 기록된 트래픽을 복호화할 수 없습니다. 이 페이지에서는 순방향 비밀성의 배경과 이를 보장하지 못해 발생한 보안 사고를 살펴보고, ClickHouse가 보장하는 사항을 소개합니다.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "general-faqs/updates",
       "title": "ClickHouse는 실시간 업데이트를 지원하나요?",
       "description": "ClickHouse는 경량 실시간 업데이트를 지원합니다.",
@@ -359,6 +371,18 @@ export const kbIndex = {
       "category": "Security & access control",
       "tags": [
         "Security and Authentication"
+      ]
+    },
+    {
+      "id": "general-faqs/post-quantum-cryptography",
+      "title": "ClickHouse는 양자 내성 암호를 사용합니까?",
+      "description": "ClickHouse에서 저장 상태의 데이터는 양자 컴퓨터로도 해독할 수 없는 AES로 암호화됩니다. 전송 중인 데이터는 TLS 1.3의 하이브리드 양자 내성 키 교환 방식인 X25519MLKEM768로 보호됩니다. 이 방식은 기본적으로 협상 과정에서 선택되며, 구성을 통해 사용을 강제할 수 있습니다.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
       ]
     },
     {

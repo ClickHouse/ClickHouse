@@ -344,6 +344,18 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "general-faqs/perfect-forward-secrecy",
+      "title": "ClickHouseは完全前方秘匿性に対応していますか？",
+      "description": "ClickHouseのすべてのTLS 1.3接続とSSH sessionでは、前方秘匿性が確保されています。明日秘密鍵が盗まれても、今日記録された通信を復号することはできません。このページでは、前方秘匿性の歴史や、それが確保されていなかった事例を解説し、ClickHouseが保証する内容を紹介します。",
+      "href": "/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "general-faqs/updates",
       "title": "ClickHouseはリアルタイム更新をサポートしていますか？",
       "description": "ClickHouseは軽量なリアルタイム更新をサポートしています",
@@ -359,6 +371,18 @@ export const kbIndex = {
       "category": "Security & access control",
       "tags": [
         "Security and Authentication"
+      ]
+    },
+    {
+      "id": "general-faqs/post-quantum-cryptography",
+      "title": "ClickHouseは耐量子暗号を使用していますか？",
+      "description": "ClickHouseでは、保存時のデータは量子コンピューターでも解読できないAESで暗号化されます。転送時のデータは、TLS 1.3のハイブリッド耐量子鍵交換X25519MLKEM768によって保護されます。この鍵交換はデフォルトでネゴシエーションにより選択され、設定で使用を必須にすることもできます。",
+      "href": "/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
       ]
     },
     {

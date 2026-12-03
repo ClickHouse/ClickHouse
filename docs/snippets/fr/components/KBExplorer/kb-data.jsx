@@ -344,6 +344,18 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "general-faqs/perfect-forward-secrecy",
+      "title": "ClickHouse prend-il en charge la confidentialité persistante parfaite ?",
+      "description": "Toutes les connexions TLS 1.3 et toutes les sessions SSH de ClickHouse bénéficient de la confidentialité persistante : une clé privée volée demain ne permettra pas de déchiffrer le trafic enregistré aujourd’hui. Cette page retrace l’histoire de la confidentialité persistante, évoque les incidents survenus en son absence et présente les garanties offertes par ClickHouse.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "general-faqs/updates",
       "title": "ClickHouse prend-il en charge les mises à jour en temps réel ?",
       "description": "ClickHouse prend en charge les mises à jour légères en temps réel",
@@ -359,6 +371,18 @@ export const kbIndex = {
       "category": "Security & access control",
       "tags": [
         "Security and Authentication"
+      ]
+    },
+    {
+      "id": "general-faqs/post-quantum-cryptography",
+      "title": "ClickHouse utilise-t-il la cryptographie post-quantique ?",
+      "description": "Les données au repos dans ClickHouse sont chiffrées avec AES, un algorithme qu’un ordinateur quantique ne peut pas casser. Les données en transit sont protégées par le mécanisme hybride d’échange de clés post-quantique X25519MLKEM768 de TLS 1.3, négocié par défaut et pouvant être imposé par configuration.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
       ]
     },
     {

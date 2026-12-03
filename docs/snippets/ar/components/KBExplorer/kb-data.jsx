@@ -344,6 +344,18 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "general-faqs/perfect-forward-secrecy",
+      "title": "هل يدعم ClickHouse السرية الأمامية التامة؟",
+      "description": "يتمتع كل اتصال TLS 1.3 وكل session عبر SSH في ClickHouse بالسرية الأمامية: فلا يمكن استخدام مفتاح خاص يُسرق غدًا لفك تشفير حركة البيانات المسجّلة اليوم. تستعرض هذه الصفحة قصة السرية الأمامية والحوادث التي افتقرت فيها الأنظمة إلى هذه الحماية، وتوضح الضمانات التي يقدمها ClickHouse.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "general-faqs/updates",
       "title": "هل يدعم ClickHouse التحديثات في الوقت الفعلي؟",
       "description": "يدعم ClickHouse التحديثات الخفيفة في الوقت الفعلي",
@@ -359,6 +371,18 @@ export const kbIndex = {
       "category": "الأمان والتحكم في الوصول",
       "tags": [
         "Security and Authentication"
+      ]
+    },
+    {
+      "id": "general-faqs/post-quantum-cryptography",
+      "title": "هل يستخدم ClickHouse التشفير ما بعد الكمي؟",
+      "description": "تُشفَّر البيانات في ClickHouse أثناء التخزين باستخدام AES، الذي لا يستطيع الحاسوب الكمي كسره. وتُحمى البيانات أثناء النقل باستخدام X25519MLKEM768، وهي آلية هجينة لتبادل المفاتيح ما بعد الكمي ضمن TLS 1.3. ويُتفق على استخدامها افتراضيًا، ويمكن فرض استخدامها من خلال التهيئة.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
       ]
     },
     {

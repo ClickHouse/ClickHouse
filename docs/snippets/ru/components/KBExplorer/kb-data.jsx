@@ -344,6 +344,18 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "general-faqs/perfect-forward-secrecy",
+      "title": "Поддерживает ли ClickHouse совершенную прямую секретность?",
+      "description": "Каждое соединение TLS 1.3 и каждый сеанс SSH в ClickHouse обеспечивают прямую секретность: закрытый ключ, похищенный завтра, не позволит расшифровать трафик, записанный сегодня. На странице рассказывается об истории прямой секретности и об инцидентах, связанных с её отсутствием, а также перечисляются гарантии ClickHouse.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "general-faqs/updates",
       "title": "Поддерживает ли ClickHouse обновления в реальном времени?",
       "description": "ClickHouse поддерживает лёгкие обновления в реальном времени",
@@ -359,6 +371,18 @@ export const kbIndex = {
       "category": "Security & access control",
       "tags": [
         "Security and Authentication"
+      ]
+    },
+    {
+      "id": "general-faqs/post-quantum-cryptography",
+      "title": "Использует ли ClickHouse постквантовую криптографию?",
+      "description": "При хранении данные в ClickHouse шифруются с помощью AES — алгоритма, устойчивого к взлому квантовым компьютером. При передаче данные защищены гибридным постквантовым механизмом обмена ключами X25519MLKEM768 в TLS 1.3. Его использование согласуется по умолчанию, а в конфигурации его можно сделать обязательным.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
       ]
     },
     {

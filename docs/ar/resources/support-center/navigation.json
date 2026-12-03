@@ -269,6 +269,8 @@
                 "ar/resources/support-center/knowledge-base/general-faqs/mapreduce",
                 "ar/resources/support-center/knowledge-base/general-faqs/ne-tormozit",
                 "ar/resources/support-center/knowledge-base/general-faqs/olap",
+                "ar/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+                "ar/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
                 "ar/resources/support-center/knowledge-base/general-faqs/sql",
                 "ar/resources/support-center/knowledge-base/general-faqs/updates",
                 "ar/resources/support-center/knowledge-base/general-faqs/who-is-using-clickhouse",
