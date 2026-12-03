@@ -1,0 +1,85 @@
+subquery
+Output: t.a
+0
+1
+2
+3
+4
+view
+Output: t.a
+0
+1
+2
+3
+4
+cte
+Output: t.b
+0
+1
+2
+3
+4
+two subcolumns
+Output: t.a, t.b
+0	1
+1	2
+2	3
+3	4
+4	5
+json path
+Output: data.a
+0
+1
+2
+3
+4
+renamed column
+Output: t.a
+0
+1
+2
+3
+4
+filters
+Output: t.a, t.b, id
+2
+3
+sorting and limit
+Output: id, t.a
+4
+3
+two levels
+Output: id, t.a
+2
+3
+the whole column is needed too
+Output: t
+Output: t
+Output: t
+Output: t
+1
+2
+3
+4
+Output: arr
+30
+the subquery reads the subcolumn itself
+Output: t
+3
+4
+3	3
+4	4
+a column with the name of the subcolumn
+Output: t, t.a
+0	0
+1	1
+2	2
+3	3
+4	4
+final
+Output: t.a
+Output: t
+2
+1
+disabled
+Output: t

@@ -1,0 +1,85 @@
+-- a column that a subquery returns whole is read as the subcolumns the outer query uses
+
+-- the plans below show what the read step returns
+SET optimize_move_to_prewhere = 0, optimize_read_in_order = 0, query_plan_optimize_lazy_materialization = 0, enable_parallel_replicas = 0;
+
+DROP TABLE IF EXISTS tab;
+DROP TABLE IF EXISTS tab_replacing;
+DROP TABLE IF EXISTS tab_summing;
+DROP VIEW IF EXISTS v;
+
+CREATE TABLE tab (id UInt64, t Tuple(a UInt64, b String), data JSON, arr Array(UInt64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tab SELECT number, (number, toString(number)), toJSONString(map('a', number)), range(number) FROM numbers(5);
+CREATE VIEW v AS SELECT * FROM tab;
+
+SELECT 'subquery';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab)) WHERE explain LIKE '% Output: %';
+SELECT t.a FROM (SELECT * FROM tab) ORDER BY ALL;
+
+SELECT 'view';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM v) WHERE explain LIKE '% Output: %';
+SELECT t.a FROM v ORDER BY ALL;
+
+SELECT 'cte';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 WITH c AS (SELECT * FROM tab) SELECT t.b FROM c) WHERE explain LIKE '% Output: %';
+WITH c AS (SELECT * FROM tab) SELECT t.b FROM c ORDER BY ALL;
+
+SELECT 'two subcolumns';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.b, t.a + 1 FROM (SELECT * FROM tab)) WHERE explain LIKE '% Output: %';
+SELECT t.b, t.a + 1 FROM (SELECT * FROM tab) ORDER BY ALL;
+
+SELECT 'json path';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT data.a FROM (SELECT * FROM tab)) WHERE explain LIKE '% Output: %';
+SELECT toUInt64(data.a) AS x FROM (SELECT * FROM tab) ORDER BY x;
+
+SELECT 'renamed column';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT x.a FROM (SELECT t AS x FROM tab)) WHERE explain LIKE '% Output: %';
+SELECT x.a FROM (SELECT t AS x FROM tab) ORDER BY ALL;
+
+SELECT 'filters';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.b FROM (SELECT * FROM tab WHERE id > 1) WHERE t.a < 4) WHERE explain LIKE '% Output: %';
+SELECT t.b FROM (SELECT * FROM tab WHERE id > 1) WHERE t.a < 4 ORDER BY ALL;
+
+SELECT 'sorting and limit';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab ORDER BY id DESC LIMIT 2)) WHERE explain LIKE '% Output: %';
+SELECT t.a FROM (SELECT * FROM tab ORDER BY id DESC LIMIT 2);
+
+SELECT 'two levels';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM (SELECT * FROM tab WHERE id > 1) ORDER BY id LIMIT 2)) WHERE explain LIKE '% Output: %';
+SELECT t.a FROM (SELECT * FROM (SELECT * FROM tab WHERE id > 1) ORDER BY id LIMIT 2);
+
+SELECT 'the whole column is needed too';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a, t FROM (SELECT * FROM tab)) WHERE explain LIKE '% Output: %';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab ORDER BY t LIMIT 2)) WHERE explain LIKE '% Output: %';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab WHERE t != (0, '0'))) WHERE explain LIKE '% Output: %';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab PREWHERE t != (0, '0'))) WHERE explain LIKE '% Output: %';
+SELECT t.a FROM (SELECT * FROM tab PREWHERE t != (0, '0')) ORDER BY ALL;
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT arr.size0 FROM (SELECT arr, arrayJoin(arr) FROM tab)) WHERE explain LIKE '% Output: %';
+SELECT sum(arr.size0) FROM (SELECT arr, arrayJoin(arr) FROM tab);
+
+SELECT 'the subquery reads the subcolumn itself';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab PREWHERE t.a > 2)) WHERE explain LIKE '% Output: %';
+SELECT t.a FROM (SELECT * FROM tab PREWHERE t.a > 2) ORDER BY ALL;
+SELECT t.a, t.b FROM (SELECT * FROM tab WHERE t.a > 2) ORDER BY ALL;
+
+SELECT 'a column with the name of the subcolumn';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT getSubcolumn(t, 'a'), `t.a` FROM (SELECT t, t.a FROM tab)) WHERE explain LIKE '% Output: %';
+SELECT getSubcolumn(t, 'a'), `t.a` FROM (SELECT t, t.a FROM tab) ORDER BY ALL;
+
+SELECT 'final';
+CREATE TABLE tab_replacing (id UInt64, t Tuple(a UInt64, b String)) ENGINE = ReplacingMergeTree ORDER BY id;
+CREATE TABLE tab_summing (id UInt64, t Tuple(a UInt64, b String)) ENGINE = SummingMergeTree ORDER BY id;
+INSERT INTO tab_replacing VALUES (1, (1, 'x')), (1, (2, 'y'));
+INSERT INTO tab_summing VALUES (1, (1, 'x')), (1, (2, 'y'));
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab_replacing FINAL)) WHERE explain LIKE '% Output: %';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab_summing FINAL)) WHERE explain LIKE '% Output: %';
+SELECT t.a FROM (SELECT * FROM tab_replacing FINAL);
+SELECT t.a FROM (SELECT * FROM tab_summing FINAL);
+
+SELECT 'disabled';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab)) WHERE explain LIKE '% Output: %' SETTINGS query_plan_remove_unused_subcolumns = 0;
+
+DROP VIEW v;
+DROP TABLE tab;
+DROP TABLE tab_replacing;
+DROP TABLE tab_summing;
