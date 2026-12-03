@@ -1864,7 +1864,11 @@ tar -czf ./ci/tmp/logs.tar.gz \
         assert not args.test, "--test not supposed to be used for targeted check ???"
         targeter = Targeting(info=info)
         try:
-            tests, results_with_info = targeter.get_all_relevant_tests_with_info()
+            # The CIDB-backed selection runs host-side in the targeted-selection
+            # pre-hook (`job_hooks/select_tests_hook.py`), where the CIDB secret
+            # is reachable; this job only loads its result. The loader fails the
+            # job when the pre-hook left no manifest.
+            tests, results_with_info = targeter.load_prehook_selection()
         except (CIDBTimeoutError, GitHubUnavailableError) as ex:
             # CIDB is overloaded (typically while the coverage export inserts),
             # or the GitHub API keeps failing.
