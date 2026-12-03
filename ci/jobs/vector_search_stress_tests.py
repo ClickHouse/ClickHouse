@@ -76,6 +76,8 @@ IVF_CLUSTERS = "ivf_clusters"
 IVF_SAMPLE_MODULO = "ivf_sample_modulo"
 IVF_NPROBES = "ivf_nprobes"
 IVF_MAX_THREADS = "ivf_max_threads"
+# Search only the first N queries of a loaded truth set (None: all of them)
+SEARCH_QUERY_LIMIT = "search_query_limit"
 
 TRUTH_SET_QUERY_SOURCE_ID = "id"
 TRUTH_SET_QUERY_SOURCE_VECTOR = "vector"
@@ -495,6 +497,7 @@ test_params_cohere_wiki_20m_ivf = {
     SESSION_SETTINGS: "enable_quantized_codec = 1, allow_experimental_clustered_vector_merge_tree = 1",
     IVF_CLUSTERS: 2048,
     IVF_SAMPLE_MODULO: 100,  # 1% of the rows, ~100 samples per cluster
+    SEARCH_QUERY_LIMIT: 1000,
     # The 3M row insert blocks of the HNSW test would be converted to Float32 at once by the cluster assignment (12 GB)
     OTHER_SETTINGS: None,
     IVF_NPROBES: [32, 64],
@@ -616,7 +619,14 @@ class RunTest:
                 ("codes, no rescoring", "vector_search_quantized_codes_with_rescoring = 0")
             ]
         if self._search_method == SEARCH_METHOD_IVF:
-            return [
+            max_nprobe = max(self._test_params[IVF_NPROBES])
+            max_threads = max(self._test_params[IVF_MAX_THREADS])
+            # One run without rescoring shows the recall of the rabitq codes alone
+            no_rescoring = (
+                f"nprobe {max_nprobe}, no resc, {max_threads} thr",
+                f"ivf_nprobe = {max_nprobe}, vector_search_quantized_codes_with_rescoring = 0, max_threads = {max_threads}",
+            )
+            return [no_rescoring] + [
                 (
                     f"nprobe {n}, mult {m}, {t} thr",
                     f"ivf_nprobe = {n}, vector_search_index_fetch_multiplier = {m}, max_threads = {t}",
@@ -1332,6 +1342,11 @@ def run_single_test(test_name, dataset, test_params):
         ):
             for tf in test_runner._test_params[TRUTH_SET_FILES]:
                 generated_truth_set = test_runner.load_truth_set(tf)
+                # Recall is averaged over the searched queries only
+                limit = test_runner._test_params.get(SEARCH_QUERY_LIMIT)
+                if limit is not None and limit < len(generated_truth_set):
+                    logger(f"Searching the first {limit} of {len(generated_truth_set)} queries of the truth set")
+                    generated_truth_set = generated_truth_set[:limit]
                 test_runner._truth_set = generated_truth_set
                 test_runner.run_search_variants_and_calculate_recall()
 
