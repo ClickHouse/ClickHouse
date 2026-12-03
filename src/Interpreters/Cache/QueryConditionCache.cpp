@@ -8,6 +8,7 @@
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Interpreters/Context.h>
 #include <Storages/ColumnsDescription.h>
 #include <IO/WriteHelpers.h>
 
@@ -82,6 +83,7 @@ FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, INITIALIZE_SETTING_EXTERN)
     extern const SettingsBool short_circuit_function_evaluation_for_nulls;
     extern const SettingsDouble short_circuit_function_evaluation_for_nulls_threshold;
     extern const SettingsTimezone session_timezone;
+    extern const SettingsBool use_query_condition_cache;
 }
 
 namespace ErrorCodes
@@ -250,6 +252,14 @@ UInt64 queryConditionCacheHash(UInt64 condition_dag_hash, UInt64 settings_salt)
     hash.update(condition_dag_hash);
     hash.update(settings_salt);
     return hash.get64();
+}
+
+void disableQueryConditionCacheIfSaltChanged(Context & context, UInt64 outer_salt, bool outer_uses_cache)
+{
+    const auto & settings = context.getSettingsRef();
+    if (settings[Setting::use_query_condition_cache]
+        && (!outer_uses_cache || queryConditionCacheSettingsSalt(settings) != outer_salt))
+        context.setSetting("use_query_condition_cache", Field(false));
 }
 
 QueryConditionCache::Key QueryConditionCache::makeKey(const UUID & table_id, const String & part_name, UInt64 condition_hash)
