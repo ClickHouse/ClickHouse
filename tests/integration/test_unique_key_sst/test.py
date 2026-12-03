@@ -573,14 +573,20 @@ def test_unique_key_sst_roundtrip_on_encrypted_disk(started_cluster):
 
 
 def test_unique_key_rebuild_ignores_profile_read_limits(started_cluster):
-    # The default profile of this node sets `max_rows_to_read`, `force_primary_key` and
-    # `force_index_by_date`. The rebuild of a missing SST on ATTACH reads the whole part,
-    # and must not fail on those settings and detach the healthy part as broken.
-    no_limits = {"max_rows_to_read": 0, "force_primary_key": 0, "force_index_by_date": 0}
+    # The default profile of this node sets read limits and forces the primary key, the partition
+    # key, a skipping index and a projection. The rebuild of a missing SST on ATTACH reads the whole
+    # part, and must not fail on those settings and detach the healthy part as broken.
+    no_limits = {
+        "max_rows_to_read": 0,
+        "force_primary_key": 0,
+        "force_index_by_date": 0,
+        "force_optimize_projection": 0,
+        "force_optimize_projection_name": "",
+    }
     node_read_limits.query("DROP TABLE IF EXISTS uk_read_limits SYNC")
     node_read_limits.query(
         """
-        CREATE TABLE uk_read_limits (id UInt64, v String)
+        CREATE TABLE uk_read_limits (id UInt64, v String, INDEX id_idx id TYPE minmax GRANULARITY 1)
         ENGINE = MergeTree
         PARTITION BY id % 2
         ORDER BY (id)
@@ -605,6 +611,8 @@ def test_unique_key_rebuild_ignores_profile_read_limits(started_cluster):
     assert node_read_limits.query(
         "SELECT count() FROM system.parts WHERE database = 'default' AND table = 'uk_read_limits' AND active"
     ) == "2\n"
-    assert node_read_limits.query("SELECT count(), sum(id) FROM uk_read_limits", settings=no_limits) == "4096\t8386560\n"
+    assert node_read_limits.query(
+        "SELECT count(), sum(id) FROM uk_read_limits WHERE id < 100000", settings=no_limits
+    ) == "4096\t8386560\n"
 
     node_read_limits.query("DROP TABLE uk_read_limits SYNC")

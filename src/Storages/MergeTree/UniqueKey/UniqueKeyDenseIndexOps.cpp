@@ -322,6 +322,7 @@ Block UniqueKeyDenseIndexOps::readUniqueKeyColumns(
     context->setSetting("force_primary_key", false);
     for (const auto * name : {"max_rows_to_read", "max_bytes_to_read", "max_rows_to_read_leaf", "max_bytes_to_read_leaf"})
         context->setSetting(name, Field(UInt64(0)));
+    context->resetSettingsToDefaultValue({"force_data_skipping_indices", "force_optimize_projection", "force_optimize_projection_name"});
     auto mutations_snapshot = data.getMutationsSnapshot({});
     auto storage_from_part = std::make_shared<StorageFromMergeTreeDataPart>(
         std::const_pointer_cast<const IMergeTreeDataPart>(part), mutations_snapshot);
