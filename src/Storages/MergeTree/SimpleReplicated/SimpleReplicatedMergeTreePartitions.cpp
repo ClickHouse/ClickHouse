@@ -9,6 +9,7 @@
 #include <Storages/PartitionCommands.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
@@ -45,6 +46,7 @@ namespace FailPoints
 {
     extern const char simple_replicated_merge_tree_insert_fail_after_commit[];
     extern const char simple_replicated_merge_tree_insert_lose_parts_after_commit[];
+    extern const char simple_replicated_merge_tree_insert_fail_between_parts[];
     extern const char simple_replicated_merge_tree_keeper_error_while_waiting_for_quorum[];
     extern const char simple_replicated_merge_tree_pause_before_processing_removed_ranges[];
     extern const char simple_replicated_merge_tree_pause_before_removing_blocks[];
@@ -213,12 +215,15 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
         temporary_states.emplace_back(new_part.part);
 
     /// A transaction for every part: a part can be removed with its range of blocks right after it is added to the common set.
+    /// A transaction that is finished is released at once (the part is visible for the queries, or it is removed with its range):
+    /// such a part is not a temporary part anymore, and it must not be touched if the query fails after that.
     std::vector<std::unique_ptr<Transaction>> transactions;
 
     auto return_parts_to_temporary_state = [&]
     {
         for (size_t i = 0; i < transactions.size(); ++i)
-            returnPartToTemporaryState(parts[i].part, *transactions[i], temporary_states[i]);
+            if (transactions[i])
+                returnPartToTemporaryState(parts[i].part, *transactions[i], temporary_states[i]);
         transactions.clear();
     };
 
@@ -420,7 +425,13 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
 
     /// The parts are in the common set of parts, and they are on the disks of the replica. Make them visible for the queries.
     Strings added_parts;
+    added_parts.reserve(parts.size());
     {
+        /// All parts have to be made visible, so the query does not fail here because of a memory limit.
+        /// If it fails for another reason, the parts that are already visible stay as they are, and the rest of the parts
+        /// are returned to the temporary state: the replica has lost them, as if the server was stopped after the transaction in Keeper.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
         /// The mutex is locked while the parts are being made visible, so it cannot happen
         /// after the removal of their range was processed, see `processDropMarkers`.
         std::lock_guard state_lock(state_mutex);
@@ -433,13 +444,27 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
                 /// The partition was removed right after the part was inserted.
                 LOG_INFO(log, "Part {} was removed by a concurrent query right after it was inserted", new_names[i]);
                 transactions[i]->rollback(&parts_lock);
+                transactions[i].reset();
                 continue;
             }
+
+            /// The query fails when one of its parts is already visible.
+            if (i > 0)
+            {
+                fiu_do_on(FailPoints::simple_replicated_merge_tree_insert_fail_between_parts,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault: the query has failed when one of its parts was already visible");
+                });
+            }
+
+            /// The name is remembered before the part is made visible, so nothing can fail between the commit of the transaction
+            /// and its release.
+            added_parts.push_back(new_names[i]);
 
             /// Note: the part is not added to `common_parts` here. It will get there when the partition is listed from Keeper,
             /// along with all parts that were inserted before it by other replicas, see the comment in the header.
             transactions[i]->commit(parts_lock);
-            added_parts.push_back(new_names[i]);
+            transactions[i].reset();
         }
     }
     transactions.clear();
