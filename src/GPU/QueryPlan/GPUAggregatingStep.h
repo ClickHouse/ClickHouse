@@ -19,12 +19,10 @@ namespace DB
   * result of each aggregate, in the header it is given. Without keys, the rows are one group, and with `result_over_no_rows`
   * it is one row also where no row came.
   *
-  * As `AggregatingStep` on the CPU, each of a few streams aggregates the rows of the chunks it takes into groups of its own,
-  * through `CudfGroupBy`, split into buckets by a hash of the keys, and once all are done, each bucket of the groups of all
-  * of them is merged on its own, as the buckets of a two-level aggregation are.
-  *
-  * Or else, with keys of integers, at most 8 bytes together, and aggregates `CucoGroupBy` takes, all the streams add their rows
-  * to one hash table on the device at once, which the first merge finalizes, and each merge emits a slice of its groups.
+  * As `AggregatingStep` on the CPU, a few streams add the rows of the chunks they take to the groups of the step, a
+  * `GPU::IGroupByStrategy`, and once all are done, its buckets are finalized each on its own: `CucoGroupBy`, one hash table
+  * of all the streams, for keys of integers, at most 8 bytes together, with aggregates it takes; `CudfGroupBy`, groups of
+  * each stream merged by buckets, otherwise.
   */
 class GPUAggregatingStep : public ITransformingStep
 {
@@ -74,7 +72,7 @@ private:
     /// Of an aggregation without keys, the row it emits where no row is aggregated: none under
     /// `empty_result_for_aggregation_by_empty_set`.
     const std::optional<Columns> result_over_no_rows;
-    /// Of the aggregation this one replaces: the groups of a hash table are remembered by its key, see `GPUGroupByEntry`.
+    /// Of the aggregation this one replaces: the groups of a hash table are remembered by its key, see `GPUGroupsStatistics`.
     const StatsCollectingParams stats_collecting_params;
     /// Whether keys `CucoGroupBy` takes go into its hash table: `gpu_aggregation_hash_table`.
     const bool use_hash_table;

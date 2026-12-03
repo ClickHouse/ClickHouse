@@ -882,6 +882,60 @@ private:
     std::vector<rmm::device_buffer> outputs;
 };
 
+
+/// A slice of the groups that a bucket emits has at least this many rows, so that what comes after takes them at once: 54M
+/// groups of TPC-H A20 in one chunk took 0.6 s to copy to the host.
+constexpr size_t min_rows_per_slice = 1UL << 20;
+
+/// The groups of the table in slices, one per bucket, the last ones empty.
+struct Buckets
+{
+    __host__ Buckets(size_t num_buckets_, cuda::stream_ref stream_) : num_buckets(num_buckets_), stream(stream_) { }
+
+    /// The groups go on the stream of the table once the buckets are done with them on theirs.
+    __host__ ~Buckets()
+    {
+        for (const cudaStream_t bucket_stream : bucket_streams)
+        {
+            Event event;
+            event.record(cuda::stream_ref{bucket_stream});
+            event.waitOn(stream);
+        }
+    }
+
+    __host__ void waitedBy(cuda::stream_ref bucket_stream)
+    {
+        done.waitOn(bucket_stream);
+        if (bucket_stream != stream)
+        {
+            const std::lock_guard lock(mutex);
+            bucket_streams.push_back(bucket_stream.get());
+        }
+    }
+
+    __host__ size_t begin(size_t bucket) const { return bucket < num_slices ? num_groups * bucket / num_slices : num_groups; }
+    __host__ size_t end(size_t bucket) const { return bucket < num_slices ? num_groups * (bucket + 1) / num_slices : num_groups; }
+
+    __host__ DeviceColumnView slice(const DeviceColumnView & column, size_t bucket) const
+    {
+        const size_t first = begin(bucket);
+        return DeviceFixedColumn{
+            .element_type = column.fixed.element_type,
+            .data = column.fixed.data + first * sizeOf(column.fixed.element_type),
+            .rows = end(bucket) - first};
+    }
+
+    const size_t num_buckets;
+    const cuda::stream_ref stream;
+    std::once_flag finalized;
+    size_t num_groups = 0;
+    size_t num_slices = 0;
+    /// Recorded once the groups are finalized.
+    Event done;
+    std::mutex mutex;
+    std::vector<cudaStream_t> bucket_streams;
+};
+
 }
 
 __host__ bool CucoGroupBy::canGroup(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates)
@@ -935,48 +989,61 @@ __host__ CucoGroupBy::CucoGroupBy(
     GPUSpan<GPUElementType> values,
     GPUSpan<GPUGroupByAggregate> aggregates,
     size_t expected_groups,
+    size_t num_buckets,
     cuda::stream_ref stream)
 {
     if (!canGroup(keys, values, aggregates))
         throwGPUError("a `GROUP BY` in a hash table of keys or aggregates it does not take");
     if (stream.get() == cudaStreamLegacy || stream.get() == nullptr)
         throwGPUError("a `GROUP BY` in a hash table on the device's default stream, which every other stream waits for");
+    if (num_buckets == 0)
+        throwGPUError("a `GROUP BY` in a hash table of no buckets");
     auto layout = cuco_group_by::layoutOf(keys, values, aggregates);
     if (layout.keyBytes() <= sizeof(uint32_t))
         impl = new cuco_group_by::GroupByOf<uint32_t>(std::move(layout), expected_groups, stream);
     else
         impl = new cuco_group_by::GroupByOf<uint64_t>(std::move(layout), expected_groups, stream);
+    buckets = new cuco_group_by::Buckets(num_buckets, stream);
 }
 
 __host__ CucoGroupBy::~CucoGroupBy()
 {
+    /// The streams of the buckets are waited for first, as the groups go on the stream of the table.
+    delete buckets;
     delete impl;
 }
 
 __host__ void CucoGroupBy::addBatch(
-    GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref batch_stream)
+    GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
 {
-    impl->addBatch(keys, values, kept, batch_stream);
+    impl->addBatch(keys, values, kept, stream);
 }
 
-__host__ void CucoGroupBy::finishStream(cuda::stream_ref batch_stream)
+__host__ void CucoGroupBy::finishStream(cuda::stream_ref stream)
 {
-    impl->finishStream(batch_stream);
+    impl->finishStream(stream);
 }
 
-__host__ size_t CucoGroupBy::finalize()
+__host__ size_t CucoGroupBy::finalizeBucket(size_t bucket, cuda::stream_ref stream)
 {
-    return impl->finalize();
+    std::call_once(buckets->finalized, [&]
+    {
+        buckets->num_groups = impl->finalize();
+        buckets->num_slices = std::clamp<size_t>(buckets->num_groups / cuco_group_by::min_rows_per_slice, 1, buckets->num_buckets);
+        buckets->done.record(buckets->stream);
+    });
+    buckets->waitedBy(stream);
+    return buckets->end(bucket) - buckets->begin(bucket);
 }
 
-__host__ DeviceColumnView CucoGroupBy::key(size_t index) const
+__host__ DeviceColumnView CucoGroupBy::key(size_t bucket, size_t index) const
 {
-    return impl->key(index);
+    return buckets->slice(impl->key(index), bucket);
 }
 
-__host__ DeviceColumnView CucoGroupBy::value(size_t index) const
+__host__ DeviceColumnView CucoGroupBy::value(size_t bucket, size_t index) const
 {
-    return impl->value(index);
+    return buckets->slice(impl->value(index), bucket);
 }
 
 }

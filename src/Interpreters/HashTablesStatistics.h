@@ -123,20 +123,6 @@ struct HashJoinEntry
     size_t source_rows; // the number of rows in the source table
 };
 
-/// Of a `GROUP BY` on the GPU in one hash table (`GPUAggregatingStep`): the groups it had, to make the table that large at once
-/// rather than grow it, which waits for the streams that fill it and moves every group.
-struct GPUGroupByEntry
-{
-    [[nodiscard]] bool shouldBeUpdated(const GPUGroupByEntry & new_entry) const
-    {
-        return groups < new_entry.groups || new_entry.groups < groups / 2;
-    }
-
-    [[nodiscard]] std::string dump() const { return fmt::format("groups={}", groups); }
-
-    size_t groups = 0;
-};
-
 struct HashJoinMatchEntry
 {
     [[nodiscard]] bool shouldBeUpdated(const HashJoinMatchEntry & new_entry) const { return new_entry.matches * 2 < matches || new_entry.matches > matches * 2; }

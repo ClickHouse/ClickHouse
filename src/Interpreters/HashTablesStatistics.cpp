@@ -179,5 +179,4 @@ template class HashTablesStatistics<AggregationEntry>;
 template class HashTablesStatistics<HashJoinEntry>;
 template class HashTablesStatistics<HashJoinMatchEntry>;
 template class HashTablesStatistics<RadixUniqExactEntry>;
-template class HashTablesStatistics<GPUGroupByEntry>;
 }

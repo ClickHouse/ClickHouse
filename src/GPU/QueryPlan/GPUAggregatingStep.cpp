@@ -16,6 +16,7 @@
 #include <Processors/ISimpleTransform.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Common/CacheBase.h>
 #include <Common/Exception.h>
 #include <Common/JSONBuilder.h>
 #include <Common/ProfileEvents.h>
@@ -53,94 +54,102 @@ constexpr size_t max_aggregating_streams = 8;
 
 using Layout = GPUAggregatingStep::Layout;
 
-/// The groups of a `GROUP BY` through cuDF on a stream, which outlives them, split into `num_buckets` buckets by a hash of the
-/// keys, as those of a two-level aggregation on the CPU.
-struct GPUGroups
+/** Of a `GROUP BY` on the GPU: the groups it had, by the key of the aggregation it replaces, to make the hash table of
+  * `CucoGroupBy` that large at once rather than grow it, which waits for the streams that fill it and moves every group. Kept as
+  * `HashTablesStatistics` keeps those of the CPU, apart from them, as those are of the hash tables of the threads.
+  */
+class GPUGroupsStatistics
 {
-    GPUGroups(const Layout & layout, size_t num_buckets, std::shared_ptr<GPU::StreamPtr> stream_)
-        : stream(std::move(stream_))
-        , group_by(layout.key_types, layout.value_types, layout.aggregates, num_buckets, cuda::stream_ref{stream->get()})
+public:
+    static GPUGroupsStatistics & instance()
     {
+        static GPUGroupsStatistics statistics;
+        return statistics;
     }
 
-    const std::shared_ptr<GPU::StreamPtr> stream;
-    GPU::CudfGroupBy group_by;
-};
-
-using GPUGroupsPtr = std::shared_ptr<GPUGroups>;
-
-/// The groups of a `GROUP BY` in one hash table, which the streams add their batches to at once, on a stream of its own, which
-/// outlives them.
-struct GPUHashGroups
-{
-    GPUHashGroups(const Layout & layout, size_t expected_groups)
-        : stream(std::make_shared<GPU::StreamPtr>(GPU::createStream()))
-        , group_by(layout.key_types, layout.value_types, layout.aggregates, expected_groups, cuda::stream_ref{stream->get()})
+    std::optional<size_t> get(const StatsCollectingParams & params)
     {
+        const auto cache = getCache(params);
+        if (!cache)
+            return std::nullopt;
+        if (const auto groups = cache->get(params.key))
+            return *groups;
+        return std::nullopt;
     }
 
-    const std::shared_ptr<GPU::StreamPtr> stream;
-    GPU::CucoGroupBy group_by;
+    /// Keeps the most groups seen, until there are far fewer.
+    void update(size_t groups, const StatsCollectingParams & params)
+    {
+        const auto cache = getCache(params);
+        if (!cache)
+            return;
+        const auto known = cache->get(params.key);
+        if (!known || *known < groups || groups < *known / 2)
+            cache->set(params.key, std::make_shared<size_t>(groups));
+    }
+
+private:
+    using Cache = CacheBase<UInt64, size_t>;
+
+    /// As in `HashTablesStatistics`, the first query that makes the cache fixes how many entries it keeps, so a query that
+    /// keeps none does not make it.
+    std::shared_ptr<Cache> getCache(const StatsCollectingParams & params)
+    {
+        std::lock_guard lock(mutex);
+        if (!groups_by_key)
+        {
+            if (params.max_entries_for_hash_table_stats == 0)
+                return nullptr;
+            groups_by_key = std::make_shared<Cache>(CurrentMetrics::end(), CurrentMetrics::end(), params.max_entries_for_hash_table_stats);
+        }
+        return groups_by_key;
+    }
+
+    std::mutex mutex;
+    std::shared_ptr<Cache> groups_by_key TSA_GUARDED_BY(mutex);
 };
 
-using GPUHashGroupsPtr = std::shared_ptr<GPUHashGroups>;
-
-/// A slice of the groups of the hash table that a merge emits has at least this many rows, so that what comes after takes them
-/// at once: 54M groups of TPC-H A20 in one chunk took 0.6 s to copy to the host.
-constexpr size_t min_rows_per_slice = 1UL << 20;
-
-/** What the `GPUAggregatingTransform`s of a step share, as `ManyAggregatedData` on the CPU: the groups of each, or the hash
-  * table of all of them, and how many of them are done.
-  *
-  * Keys that `CucoGroupBy` takes go into its one hash table, where no batch is grouped apart and merged, whatever
-  * `CudfGroupBy` would choose by the first batch: on TPC-H, with warm data, the table was faster than each of its strategies.
-  * Of keys with 7 groups, 0.54 s rather than 0.82 s of a streaming groupby; of A18, whose keys come sorted, 0.53 s rather
-  * than 0.65 s of sorted runs; of A17, 0.8 s rather than 3.2 s of a hash groupby per batch.
+/** What the `GPUAggregatingTransform`s of a step share, as `ManyAggregatedData` on the CPU: the groups of all of them, the
+  * streams that they and the merges of the buckets run on, and how many of them are done.
   */
 struct GPUManyAggregatedData
 {
-    GPUManyAggregatedData(
-        Layout layout_, size_t num_streams, size_t num_buckets_, GPUHashGroupsPtr hash_groups_, StatsCollectingParams stats_collecting_params_)
-        : layout(std::move(layout_))
-        , num_buckets(num_buckets_)
-        , hash_groups(std::move(hash_groups_))
+    GPUManyAggregatedData(size_t num_streams, size_t num_buckets_, StatsCollectingParams stats_collecting_params_)
+        : num_buckets(num_buckets_)
         , stats_collecting_params(std::move(stats_collecting_params_))
-        , variants(num_streams)
+        , own_stream(std::make_shared<GPU::StreamPtr>(GPU::createStream()))
     {
+        for (size_t i = 0; i < num_streams; ++i)
+            streams.push_back(std::make_shared<GPU::StreamPtr>(GPU::createStream()));
+        for (size_t i = 0; i < num_buckets; ++i)
+            bucket_streams.push_back(std::make_shared<GPU::StreamPtr>(GPU::createStream()));
     }
 
-    /// Once every stream is done: the groups of the hash table, and the slices of them that the merges emit, once.
-    void finalizeHashTable()
+    /// Of a merged bucket: once every bucket is, the groups of all of them are remembered for the next run of the query.
+    void bucketMerged(size_t groups)
     {
-        std::call_once(finalizing, [&]
-        {
-            Stopwatch watch;
-            num_hash_groups = hash_groups->group_by.finalize();
-            ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
-            if (stats_collecting_params.isCollectionAndUseEnabled())
-                getHashTablesStatistics<GPUGroupByEntry>().update({.groups = num_hash_groups}, stats_collecting_params);
-            num_hash_slices = std::clamp<size_t>(num_hash_groups / min_rows_per_slice, 1, num_buckets);
-        });
+        const size_t all_groups = num_groups.fetch_add(groups) + groups;
+        if (num_merged.fetch_add(1) + 1 == num_buckets && stats_collecting_params.isCollectionAndUseEnabled())
+            GPUGroupsStatistics::instance().update(all_groups, stats_collecting_params);
     }
 
-    const Layout layout;
     const size_t num_buckets;
-    /// Of a step whose streams add their rows to one hash table; otherwise each aggregates them through cuDF.
-    const GPUHashGroupsPtr hash_groups;
     const StatsCollectingParams stats_collecting_params;
 
-    /// Of each stream, through cuDF: made by it at its first batch.
-    std::vector<GPUGroupsPtr> variants;
-    std::atomic<size_t> num_finished = 0;
+    /// Every stream that `group_by` takes outlives it.
+    const std::shared_ptr<GPU::StreamPtr> own_stream;
+    std::vector<std::shared_ptr<GPU::StreamPtr>> streams;
+    std::vector<std::shared_ptr<GPU::StreamPtr>> bucket_streams;
+    std::unique_ptr<GPU::IGroupByStrategy> group_by;
 
-    std::once_flag finalizing;
-    size_t num_hash_groups = 0;
-    size_t num_hash_slices = 0;
+    std::atomic<size_t> num_finished = 0;
+    std::atomic<size_t> num_merged = 0;
+    std::atomic<size_t> num_groups = 0;
 };
 
 using GPUManyAggregatedDataPtr = std::shared_ptr<GPUManyAggregatedData>;
 
-/// A bucket of the groups of every `GPUAggregatingTransform`, to merge, or a slice of the groups of the hash table.
+/// A bucket of the groups of every `GPUAggregatingTransform`, to merge.
 struct GPUBucketInfo : public ChunkInfoCloneable<GPUBucketInfo>
 {
     GPUBucketInfo(GPUManyAggregatedDataPtr data_, size_t bucket_) : data(std::move(data_)), bucket(bucket_) { }
@@ -166,17 +175,16 @@ std::vector<GPU::DeviceColumnView> columnsAt(const GPUChunk & chunk, const std::
     return columns;
 }
 
-/// Aggregates the rows of the chunks it takes, on a stream of its own, as `AggregatingTransform` on the CPU: into its groups
-/// through cuDF, `variants[index]` of `data`, or into the hash table of all of them. The last of the transforms of the step to
-/// be done emits a chunk per bucket, for the merges.
+/// Adds the rows of the chunks it takes to the groups of the step, on stream `index` of it, as `AggregatingTransform` on the
+/// CPU. The last of the transforms of the step to be done emits a chunk per bucket, for the merges.
 class GPUAggregatingTransform : public IAccumulatingTransform
 {
 public:
-    GPUAggregatingTransform(GPUManyAggregatedDataPtr data_, size_t index_)
+    GPUAggregatingTransform(Layout layout_, GPUManyAggregatedDataPtr data_, size_t index)
         : IAccumulatingTransform(gpuPortHeader(), gpuPortHeader())
+        , layout(std::move(layout_))
         , data(std::move(data_))
-        , index(index_)
-        , stream(std::make_shared<GPU::StreamPtr>(GPU::createStream()))
+        , stream(data->streams.at(index))
     {
     }
 
@@ -189,21 +197,13 @@ protected:
         device_batch->switchStream(stream);
 
         Stopwatch watch;
-        const auto keys = columnsAt(*device_batch, data->layout.key_positions);
-        const auto values = columnsAt(*device_batch, data->layout.value_positions);
-        if (data->hash_groups)
-        {
-            data->hash_groups->group_by.addBatch(keys, values, device_batch->filterMask(), cuda::stream_ref{stream->get()});
-            /// The rows the table kept aside are added from it at the next batch of the stream.
-            previous = device_batch;
-        }
-        else
-        {
-            auto & groups = data->variants.at(index);
-            if (!groups)
-                groups = std::make_shared<GPUGroups>(data->layout, data->num_buckets, stream);
-            groups->group_by.addBatch(keys, values, device_batch->filterMask());
-        }
+        data->group_by->addBatch(
+            columnsAt(*device_batch, layout.key_positions),
+            columnsAt(*device_batch, layout.value_positions),
+            device_batch->filterMask(),
+            cuda::stream_ref{stream->get()});
+        /// Alive until the next batch of the stream.
+        previous = device_batch;
         ProfileEvents::increment(ProfileEvents::GPUAggregationRows, device_batch->rows());
         ProfileEvents::increment(ProfileEvents::GPUAggregationBatches);
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
@@ -214,10 +214,9 @@ protected:
         if (!done)
         {
             done = true;
-            if (data->hash_groups)
-                data->hash_groups->group_by.finishStream(cuda::stream_ref{stream->get()});
+            data->group_by->finishStream(cuda::stream_ref{stream->get()});
             previous.reset();
-            is_last = data->num_finished.fetch_add(1) + 1 == data->variants.size();
+            is_last = data->num_finished.fetch_add(1) + 1 == data->streams.size();
         }
         if (!is_last || next_bucket == data->num_buckets)
             return {};
@@ -228,8 +227,8 @@ protected:
     }
 
 private:
+    const Layout layout;
     const GPUManyAggregatedDataPtr data;
-    const size_t index;
     const std::shared_ptr<GPU::StreamPtr> stream;
     GPUChunkPtr previous;
     bool done = false;
@@ -275,14 +274,15 @@ GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElement
     return device_batch;
 }
 
-/// Merges a bucket of the groups of every `GPUAggregatingTransform`, on a stream of its own, and emits them, on the device, as
+/// Finalizes a bucket of the groups of the step, on a stream of its own, and emits them, on the device, as
 /// `MergingAggregatedBucketTransform` on the CPU. The keys of different buckets differ, so the buckets are the groups of the
-/// aggregation. Of the hash table, it emits a slice of its groups, which the first of the merges finalizes.
+/// aggregation.
 class GPUMergingAggregatedBucketTransform : public ISimpleTransform
 {
 public:
-    explicit GPUMergingAggregatedBucketTransform(std::optional<Columns> result_over_no_rows_)
+    GPUMergingAggregatedBucketTransform(Layout layout_, std::optional<Columns> result_over_no_rows_)
         : ISimpleTransform(gpuPortHeader(), gpuPortHeader(), /*skip_empty_chunks=*/true)
+        , layout(std::move(layout_))
         , result_over_no_rows(std::move(result_over_no_rows_))
     {
     }
@@ -295,24 +295,13 @@ protected:
         const auto info = infoOrThrow<GPUBucketInfo>(chunk, getName());
         chunk.clear();
         GPUManyAggregatedData & data = *info->data;
-        const Layout & layout = data.layout;
-
-        if (data.hash_groups)
-        {
-            chunk = sliceOfHashTable(data, info->bucket);
-            return;
-        }
+        const size_t bucket = info->bucket;
+        const auto & stream = data.bucket_streams.at(bucket);
 
         Stopwatch watch;
-        const auto merged = std::make_shared<GPUGroups>(layout, 1, std::make_shared<GPU::StreamPtr>(GPU::createStream()));
-        for (const auto & groups : data.variants)
-        {
-            /// A stream that took no batch made no groups.
-            if (groups)
-                merged->group_by.absorbPart(groups->group_by, info->bucket);
-        }
-        const size_t num_groups = merged->group_by.finalize();
+        const size_t num_groups = data.group_by->finalizeBucket(bucket, cuda::stream_ref{stream->get()});
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
+        data.bucketMerged(num_groups);
 
         if (num_groups == 0)
         {
@@ -322,46 +311,21 @@ protected:
                 std::vector<GPU::GPUElementType> types;
                 for (const auto & aggregate : layout.aggregates)
                     types.push_back(aggregate.result_type);
-                chunk = toChunk(rowOverNoRows(*result_over_no_rows, types, merged->stream));
+                chunk = toChunk(rowOverNoRows(*result_over_no_rows, types, stream));
             }
             return;
         }
 
-        auto device_batch = std::make_shared<GPUChunk>(merged->stream, num_groups);
+        auto device_batch = std::make_shared<GPUChunk>(stream, num_groups);
         for (size_t i = 0; i < layout.key_positions.size(); ++i)
-            device_batch->addColumn(merged->group_by.key(i), merged);
+            device_batch->addColumn(data.group_by->key(bucket, i), info->data);
         for (size_t i = 0; i < layout.aggregates.size(); ++i)
-            device_batch->addColumn(merged->group_by.value(i), merged);
+            device_batch->addColumn(data.group_by->value(bucket, i), info->data);
         chunk = toChunk(std::move(device_batch));
     }
 
 private:
-    static Chunk sliceOfHashTable(GPUManyAggregatedData & data, size_t slice)
-    {
-        data.finalizeHashTable();
-        const size_t num_groups = data.num_hash_groups;
-        if (num_groups == 0 || slice >= data.num_hash_slices)
-            return {};
-
-        const size_t begin = num_groups * slice / data.num_hash_slices;
-        const size_t end = num_groups * (slice + 1) / data.num_hash_slices;
-        const GPUHashGroupsPtr & groups = data.hash_groups;
-        auto device_batch = std::make_shared<GPUChunk>(groups->stream, end - begin);
-        for (size_t i = 0; i < data.layout.key_positions.size(); ++i)
-            device_batch->addColumn(sliceOf(groups->group_by.key(i), begin, end), groups);
-        for (size_t i = 0; i < data.layout.aggregates.size(); ++i)
-            device_batch->addColumn(sliceOf(groups->group_by.value(i), begin, end), groups);
-        return toChunk(std::move(device_batch));
-    }
-
-    static GPU::DeviceColumnView sliceOf(const GPU::DeviceColumnView & column, size_t begin, size_t end)
-    {
-        return GPU::DeviceFixedColumn{
-            .element_type = column.fixed.element_type,
-            .data = column.fixed.data + begin * GPU::sizeOf(column.fixed.element_type),
-            .rows = end - begin};
-    }
-
+    const Layout layout;
     const std::optional<Columns> result_over_no_rows;
 };
 
@@ -461,24 +425,31 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
     /// slices at most; without, the one group is one bucket.
     const size_t num_buckets = keys.empty() ? 1 : num_streams;
 
-    GPUHashGroupsPtr hash_groups;
+    auto data = std::make_shared<GPUManyAggregatedData>(num_streams, num_buckets, stats_collecting_params);
     if (use_hash_table && !keys.empty() && GPU::CucoGroupBy::canGroup(layout.key_types, layout.value_types, layout.aggregates))
     {
         size_t expected_groups = 0;
         if (stats_collecting_params.isCollectionAndUseEnabled())
         {
-            if (const auto hint = getHashTablesStatistics<GPUGroupByEntry>().getSizeHint(stats_collecting_params))
-                expected_groups = std::min(hint->groups, stats_collecting_params.max_size_to_preallocate);
+            if (const auto hint = GPUGroupsStatistics::instance().get(stats_collecting_params))
+                expected_groups = std::min(*hint, stats_collecting_params.max_size_to_preallocate);
         }
-        hash_groups = std::make_shared<GPUHashGroups>(layout, expected_groups);
+        data->group_by = std::make_unique<GPU::CucoGroupBy>(
+            layout.key_types, layout.value_types, layout.aggregates, expected_groups, num_buckets, cuda::stream_ref{data->own_stream->get()});
     }
-    auto data = std::make_shared<GPUManyAggregatedData>(layout, num_streams, num_buckets, std::move(hash_groups), stats_collecting_params);
+    else
+    {
+        data->group_by = std::make_unique<GPU::CudfGroupBy>(layout.key_types, layout.value_types, layout.aggregates, num_buckets);
+    }
 
     pipeline.resize(num_streams);
     size_t index = 0;
-    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUAggregatingTransform>(data, index++); });
+    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUAggregatingTransform>(layout, data, index++); });
     pipeline.resize(num_buckets);
-    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUMergingAggregatedBucketTransform>(result_over_no_rows); });
+    pipeline.addSimpleTransform([&](const SharedHeader &)
+    {
+        return std::make_shared<GPUMergingAggregatedBucketTransform>(layout, result_over_no_rows);
+    });
 }
 
 void GPUAggregatingStep::describeActions(FormatSettings & format_settings) const
