@@ -227,7 +227,9 @@ bool ReadBufferFromAzureBlobStorage::nextImpl()
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromAzureMicroseconds);
     bool credentials_refreshed = false;
 
-    for (size_t i = 0; i < max_single_read_retries; ++i)
+    /// Grows by one when the credentials are refreshed, so that the retry after the refresh costs no attempt.
+    size_t max_attempts = max_single_read_retries;
+    for (size_t i = 0; i < max_attempts; ++i)
     {
         /// A previous attempt may have reopened the download, so what is left of it is measured per attempt.
         size_t to_read_bytes = std::min<size_t>(total_size - offset, data_capacity);
@@ -258,17 +260,17 @@ bool ReadBufferFromAzureBlobStorage::nextImpl()
         catch (const Azure::Core::RequestFailedException & e)
         {
             ProfileEvents::increment(ProfileEvents::ReadBufferFromAzureRequestsErrors);
-            LOG_DEBUG(log, "Exception caught during Azure Read for file {} at attempt {}/{}: {}", path, i + 1, max_single_read_retries, e.Message);
+            LOG_DEBUG(log, "Exception caught during Azure Read for file {} at attempt {}/{}: {}", path, i + 1, max_attempts, e.Message);
 
             if (tryRefreshCredentials(e, credentials_refreshed))
             {
                 initialized = false;
                 initialize(i + 1);
-                --i; /// Don't count the refreshed retry against the budget (refresh happens at most once per request).
+                ++max_attempts; /// Don't count the refreshed retry against the budget (refresh happens at most once per request).
                 continue;
             }
 
-            if (i + 1 == max_single_read_retries || !isRetryableAzureException(e))
+            if (i + 1 == max_attempts || !isRetryableAzureException(e))
                 throw;
 
             sleepForMilliseconds(sleep_time_with_backoff_milliseconds);
@@ -279,12 +281,12 @@ bool ReadBufferFromAzureBlobStorage::nextImpl()
         catch (...)
         {
             ProfileEvents::increment(ProfileEvents::ReadBufferFromAzureRequestsErrors);
-            LOG_DEBUG(log, "Exception caught during Azure Read for file {} at attempt {}/{}: {}", path, i + 1, max_single_read_retries, getCurrentExceptionMessage(false));
+            LOG_DEBUG(log, "Exception caught during Azure Read for file {} at attempt {}/{}: {}", path, i + 1, max_attempts, getCurrentExceptionMessage(false));
             /// It doesn't make sense to retry allocator errors
             if (getCurrentExceptionCode() == ErrorCodes::CANNOT_ALLOCATE_MEMORY)
                 throw;
 
-            if (i + 1 == max_single_read_retries)
+            if (i + 1 == max_attempts)
                 throw;
 
             sleepForMilliseconds(sleep_time_with_backoff_milliseconds);
@@ -298,9 +300,9 @@ bool ReadBufferFromAzureBlobStorage::nextImpl()
             /// Reopen the download at the offset the read has reached, and if the endpoint keeps
             /// ending its responses before the bound, fail instead of returning truncated data.
             LOG_DEBUG(log, "Premature end of the response at offset {} while reading until position {} for file {} at attempt {}/{}",
-                offset, end_of_data(), path, i + 1, max_single_read_retries);
+                offset, end_of_data(), path, i + 1, max_attempts);
 
-            if (i + 1 == max_single_read_retries)
+            if (i + 1 == max_attempts)
                 throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE,
                     "Premature end of the response from Azure Blob Storage at offset {} while reading until position {} of file {}",
                     offset, end_of_data(), path);
@@ -421,7 +423,9 @@ void ReadBufferFromAzureBlobStorage::initialize(size_t attempt)
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromAzureInitMicroseconds);
     bool credentials_refreshed = false;
 
-    for (size_t i = 0; i < max_single_download_retries; ++i)
+    /// Grows by one when the credentials are refreshed, so that the retry after the refresh costs no attempt.
+    size_t max_attempts = max_single_download_retries;
+    for (size_t i = 0; i < max_attempts; ++i)
     {
         /// Measures time-to-first-byte: just the `Download` API call, not data transfer.
         /// Each download attempt is logged individually as a separate `Read` event.
@@ -465,16 +469,16 @@ void ReadBufferFromAzureBlobStorage::initialize(size_t attempt)
             }
 
             ProfileEvents::increment(ProfileEvents::ReadBufferFromAzureRequestsErrors);
-            LOG_DEBUG(log, "Exception caught during Azure Download for file {} at offset {} at attempt {}/{}: {}", path, offset, i + 1, max_single_download_retries, e.Message);
+            LOG_DEBUG(log, "Exception caught during Azure Download for file {} at offset {} at attempt {}/{}: {}", path, offset, i + 1, max_attempts, e.Message);
 
             if (tryRefreshCredentials(e, credentials_refreshed))
             {
-                --i; /// Don't count the refreshed retry against the budget (refresh happens at most once per request).
+                ++max_attempts; /// Don't count the refreshed retry against the budget (refresh happens at most once per request).
                 continue;
             }
 
             rethrowIfGenerationChanged(e);
-            if (i + 1 == max_single_download_retries || !isRetryableAzureException(e))
+            if (i + 1 == max_attempts || !isRetryableAzureException(e))
                 throw;
 
             sleepForMilliseconds(sleep_time_with_backoff_milliseconds);
@@ -493,14 +497,14 @@ void ReadBufferFromAzureBlobStorage::initialize(size_t attempt)
             }
 
             ProfileEvents::increment(ProfileEvents::ReadBufferFromAzureRequestsErrors);
-            LOG_DEBUG(log, "Exception caught during Azure Download for file {} at attempt {}/{}: {}", path, i + 1, max_single_download_retries, getCurrentExceptionMessage(false));
+            LOG_DEBUG(log, "Exception caught during Azure Download for file {} at attempt {}/{}: {}", path, i + 1, max_attempts, getCurrentExceptionMessage(false));
             /// It doesn't make sense to retry allocator errors, and a blob that has been replaced
             /// stays replaced.
             if (getCurrentExceptionCode() == ErrorCodes::CANNOT_ALLOCATE_MEMORY
                 || getCurrentExceptionCode() == ErrorCodes::AZURE_OBJECT_CHANGED_DURING_READ)
                 throw;
 
-            if (i + 1 == max_single_download_retries)
+            if (i + 1 == max_attempts)
                 throw;
 
             sleepForMilliseconds(sleep_time_with_backoff_milliseconds);
@@ -659,7 +663,9 @@ size_t ReadBufferFromAzureBlobStorage::readBigAt(char * to, size_t n, size_t ran
     const AzureBlobStorage::BlobClient * current_blob_client = &getBlobClient();
     bool credentials_refreshed_locally = false;
 
-    for (size_t i = 0; i < max_single_download_retries && n > 0; ++i)
+    /// Grows by one when the credentials are refreshed, so that the retry after the refresh costs no attempt.
+    size_t max_attempts = max_single_download_retries;
+    for (size_t i = 0; i < max_attempts && n > 0; ++i)
     {
         size_t bytes_copied = 0;
         HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
@@ -721,7 +727,7 @@ size_t ReadBufferFromAzureBlobStorage::readBigAt(char * to, size_t n, size_t ran
             }
 
             ProfileEvents::increment(ProfileEvents::ReadBufferFromAzureRequestsErrors);
-            LOG_DEBUG(log, "Exception caught during Azure Download for file {} at offset {} at attempt {}/{}: {}", path, offset, i + 1, max_single_download_retries, e.Message);
+            LOG_DEBUG(log, "Exception caught during Azure Download for file {} at offset {} at attempt {}/{}: {}", path, offset, i + 1, max_attempts, e.Message);
 
             if (!credentials_refreshed_locally)
             {
@@ -732,13 +738,13 @@ size_t ReadBufferFromAzureBlobStorage::readBigAt(char * to, size_t n, size_t ran
                     current_blob_client = refreshed_blob_client.get();
                     credentials_refreshed_locally = true;
                     LOG_DEBUG(log, "Refreshed Azure credentials for {} after an authentication failure in readBigAt", path);
-                    --i; /// Don't count the refreshed retry against the budget.
+                    ++max_attempts; /// Don't count the refreshed retry against the budget (refresh happens at most once per request).
                     continue;
                 }
             }
 
             rethrowIfGenerationChanged(e);
-            if (i + 1 == max_single_download_retries || !isRetryableAzureException(e))
+            if (i + 1 == max_attempts || !isRetryableAzureException(e))
                 throw;
 
             sleepForMilliseconds(sleep_time_with_backoff_milliseconds);
@@ -757,14 +763,14 @@ size_t ReadBufferFromAzureBlobStorage::readBigAt(char * to, size_t n, size_t ran
             }
 
             ProfileEvents::increment(ProfileEvents::ReadBufferFromAzureRequestsErrors);
-            LOG_DEBUG(log, "Exception caught during Azure Download for file {} at attempt {}/{}: {}", path, i + 1, max_single_download_retries, getCurrentExceptionMessage(false));
+            LOG_DEBUG(log, "Exception caught during Azure Download for file {} at attempt {}/{}: {}", path, i + 1, max_attempts, getCurrentExceptionMessage(false));
             /// It doesn't make sense to retry allocator errors, and a blob that has been replaced
             /// stays replaced.
             if (getCurrentExceptionCode() == ErrorCodes::CANNOT_ALLOCATE_MEMORY
                 || getCurrentExceptionCode() == ErrorCodes::AZURE_OBJECT_CHANGED_DURING_READ)
                 throw;
 
-            if (i + 1 == max_single_download_retries)
+            if (i + 1 == max_attempts)
                 throw;
 
             sleepForMilliseconds(sleep_time_with_backoff_milliseconds);

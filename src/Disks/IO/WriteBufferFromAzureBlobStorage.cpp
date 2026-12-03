@@ -166,7 +166,9 @@ void WriteBufferFromAzureBlobStorage::execWithRetry(std::function<void(size_t, c
     num_tries = std::max<size_t>(num_tries, 1);
     size_t sleep_time_with_backoff_milliseconds = 100;
     bool credentials_refreshed = false;
-    for (size_t i = 0; i < num_tries; ++i)
+    /// Grows by one when the credentials are refreshed, so that the retry after the refresh costs no attempt.
+    size_t max_attempts = num_tries;
+    for (size_t i = 0; i < max_attempts; ++i)
     {
         auto client_ptr = getClient();
         try
@@ -181,11 +183,11 @@ void WriteBufferFromAzureBlobStorage::execWithRetry(std::function<void(size_t, c
             /// Credentials are refreshed at most once per request, so the retry after it costs no attempt.
             if (tryRefreshCredentials(e, client_ptr, credentials_refreshed))
             {
-                --i;
+                ++max_attempts;
                 continue;
             }
 
-            if (i == num_tries - 1 || !isRetryableAzureException(e))
+            if (i + 1 == max_attempts || !isRetryableAzureException(e))
                 throw;
 
             LOG_DEBUG(log, "Write at attempt {} for blob `{}` failed: {} {}", i + 1, blob_path, e.what(), e.Message);
@@ -197,7 +199,7 @@ void WriteBufferFromAzureBlobStorage::execWithRetry(std::function<void(size_t, c
             if (getCurrentExceptionCode() == ErrorCodes::CANNOT_ALLOCATE_MEMORY)
                 throw;
 
-            if (i == num_tries - 1)
+            if (i + 1 == max_attempts)
                 throw;
 
             LOG_DEBUG(log, "Write at attempt {} for blob `{}` failed: {}", i + 1, blob_path, getCurrentExceptionMessage(false));
