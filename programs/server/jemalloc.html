@@ -2289,7 +2289,7 @@
                         ...fetchOptions,
                         signal: profileAbortController.signal
                     });
-                    if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                    if (!response.ok) throw new Error(`HTTP ${response.status}: ${(await response.text()).trim() || response.statusText}`);
                     result = await response.text();
                     label = `Profile Output (${outputFormat}${(outputFormat === 'Symbolized' || outputFormat === 'Collapsed') ? (symbolizeWithInline ? ' - with inline' : ' - no inline') : ''}${outputFormat === 'Collapsed' && useCount ? ' - count' : ''})`;
                     flameGraphOnclick = outputFormat === 'Collapsed'
