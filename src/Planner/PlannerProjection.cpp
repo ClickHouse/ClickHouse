@@ -97,7 +97,7 @@ bool collectExpressionsBeforeWindow(const QueryTreeNodePtr & node, QueryTreeNode
 {
     size_t size_before = result.size();
     const auto * function_node = node->as<FunctionNode>();
-    bool has_window_function = function_node && function_node->isWindowFunction();
+    bool has_window_function = function_node && function_node->isWindowCall();
     for (const auto & child : node->getChildren())
         if (child && !isQueryOrUnionNode(child))
             has_window_function |= collectExpressionsBeforeWindow(child, result);
@@ -160,6 +160,10 @@ ProjectionPlanner::ProjectionPlanner(const ASTPtr & query_ast, const ColumnsDesc
     query_context->setSetting("enable_positional_arguments", false);
     query_context->setSetting("rewrite_in_to_join", false);
     query_context->setSetting("rewrite_count_distinct_if_with_count_distinct_implementation", false);
+    query_context->setSetting("optimize_redundant_distinct_in_aggregate_functions", false);
+
+    /// A projection is stored SQL: read table names in it as written.
+    query_context->setAllowCompoundTableIdentifierQualification(false);
 
     auto source = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, source_columns);
     query_tree = buildProjectionQueryTree(query_ast, source, query_context);

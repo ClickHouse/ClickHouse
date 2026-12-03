@@ -75,6 +75,19 @@ Treat inserted enum values in CSV formats as enum indices
     DECLARE(Bool, input_format_csv_arrays_as_nested_csv, false, R"(
 When reading Array from CSV, expect that its elements were serialized in nested CSV and then put into string. Example: \"[\"\"Hello\"\", \"\"world\"\", \"\"42\"\"\"\" TV\"\"]\". Braces around array can be omitted.
 )", 0) \
+    DECLARE(Bool, input_format_skip_duplicated_fields, false, R"(
+Enables or disables skipping the repeated occurrences of a field within one row of input data.
+
+When enabled, a field that appears more than once in a row keeps its first value and its other occurrences are skipped, instead of throwing the `Duplicate field found` exception. Schema inference then infers the type of such a field from its first value.
+
+Supported formats:
+
+- `JSONEachRow` and the formats that read JSON objects the same way (`JSONStringsEachRow`, `JSONObjectEachRow`, the rows of `JSON`), including the nested fields read with `input_format_import_nested_json`
+- `BSONEachRow`
+- `TSKV`
+- `Form`
+)", 0, \
+        {"26.12", false, false, "New setting to skip the repeated occurrences of a field in a row of input data instead of throwing an exception."}) \
     DECLARE(Bool, input_format_skip_unknown_fields, true, R"(
 Enables or disables skipping insertion of extra data.
 
@@ -293,6 +306,10 @@ When reading Vortex files, push translatable parts of WHERE conditions on top-le
 Return the rows of a Vortex file in file order. By default the row splits of a file are decoded in parallel (see `max_parsing_threads`) and returned as soon as they are ready, so the row order is not guaranteed; with this setting a slow split holds back the ones after it. Not recommended as row ordering is generally not guaranteed, and other parts of the query pipeline may break it.
 )", 0, \
         {"26.11", false, false, "New setting to return the rows of a Vortex file in file order; by default the file is decoded in parallel and the row order is not guaranteed."}) \
+    DECLARE(NonZeroUInt64, input_format_vortex_max_block_size, DEFAULT_BLOCK_SIZE, R"(
+The maximum number of rows in a block that the Vortex reader returns. The reader converts each split of the file into blocks of at most this many rows. If a column that the query reads has the type `IPv6`, `Int128`, `UInt128`, `Int256` or `UInt256`, also inside another type, each split is one block, because the reader decides from all values of a block if strings are the raw bytes of these types or text.
+)", 0, \
+        {"26.12", DEFAULT_BLOCK_SIZE, DEFAULT_BLOCK_SIZE, "New setting for the maximum number of rows in a block that the Vortex reader returns."}) \
     DECLARE(Bool, input_format_parquet_allow_missing_columns, true, R"(
 Allow missing columns while reading Parquet input formats
 )", 0, \
