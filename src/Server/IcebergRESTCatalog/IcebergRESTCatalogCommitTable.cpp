@@ -252,7 +252,7 @@ enum class SchemaColumnKind : uint8_t
 /// A column of a schema: struct field, list element, map key, or map value.
 struct SchemaColumn
 {
-    SchemaColumnKind kind;
+    SchemaColumnKind kind = SchemaColumnKind::StructField;
     /// Primitive type name. For a nested type: `struct`, `list` or `map`.
     String type;
     /// Text of whole type, with nested columns. Same as `type` for a primitive type.
