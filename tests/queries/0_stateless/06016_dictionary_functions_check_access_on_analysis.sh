@@ -71,4 +71,9 @@ echo "--- missing dictionary"
 ${CLICKHOUSE_CLIENT} --query "SELECT dictHas('no_such_dictionary', number), dictIsIn('no_such_dictionary', number, number), dictHas('', number) FROM numbers(0)"
 as_user "SELECT dictHas('no_such_dictionary', number) FROM numbers(0)"
 
+# A name without a database that names no dictionary in the current database is resolved later in the default database of the server.
+echo "--- missing dictionary, name without a database"
+${CLICKHOUSE_CLIENT} --query "GRANT dictGet ON ${CLICKHOUSE_DATABASE}.* TO ${username}"
+as_user "CREATE TABLE c2 (id UInt64, v String DEFAULT dictGetString('no_such_dictionary', 'value', id)) ENGINE = MergeTree ORDER BY id"
+
 ${CLICKHOUSE_CLIENT} --query "DROP USER ${username}"
