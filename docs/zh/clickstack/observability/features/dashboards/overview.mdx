@@ -87,7 +87,7 @@ ClickHouse Observability 支持对事件进行可视化，并在 UI 中内置了
 
 仪表盘可将相关的可视化组织在一起，便于您并排比较指标、探索模式，进而定位系统中问题的潜在根本原因。仪表盘既可用于即席调查，也可保存下来用于持续监控。
 
-全局筛选器可在仪表盘级别应用，并自动作用于该仪表盘中的所有可视化。这样即可在各图表之间进行一致的下钻，并简化跨服务、跨遥测类型的事件关联分析。
+全局筛选器可在仪表盘级别应用，并自动作用于该仪表盘中通过图表构建器创建的可视化。这样即可在各图表之间进行一致的下钻，并简化跨服务、跨遥测类型的事件关联分析。
 
 下面我们将使用日志和 trace 数据源，创建一个包含两个可视化的仪表盘。您可以在 [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com) 上复现这些步骤，也可以在本地连接托管于 [sql.clickhouse.com](https://sql.clickhouse.com) 的数据集进行复现。
 
@@ -216,7 +216,7 @@ ClickHouse Observability 支持对事件进行可视化，并在 UI 中内置了
   </Step>
 
   <Step title="筛选仪表盘" id="filter-dashboards">
-    可以在仪表盘级别应用 Lucene 或 SQL 筛选条件以及时间范围，这些设置会自动传播到所有可视化。
+    可以在仪表盘级别应用 Lucene 或 SQL 筛选条件以及时间范围，这些设置会自动传播到所有通过图表构建器创建的可视化。原始 SQL 可视化仅在其查询使用了[查询参数](/zh/clickstack/observability/features/dashboards/sql-visualizations#query-parameters)和[宏](/zh/clickstack/observability/features/dashboards/sql-visualizations#macros)时才会应用这些设置。
 
     <div className="ch-image-lg">
       <Frame>
@@ -398,7 +398,7 @@ ClickHouse Observability 支持对事件进行可视化，并在 UI 中内置了
 * **广播** — 将所选值作为过滤条件应用于匹配的卡片。无需修改卡片来引用该过滤器。
 * **变量** — 以 `$variableName` 的形式将所选值提供给卡片查询，由各卡片自行决定在何处、以何种方式使用该值。
 
-过滤器支持其中哪种方式取决于其[类型](#filter-types)。**SQL expression values** 类型的过滤器必须至少启用其中一种方式，且默认启用广播。
+过滤器支持其中哪种方式取决于其[类型](#filter-types)。**SQL 表达式值** 类型的过滤器必须至少启用其中一种方式，且默认启用广播。
 
 以下步骤演示如何为[“创建仪表盘”](#creating-dashboards)一节中创建的仪表盘添加过滤器。
 
@@ -408,15 +408,15 @@ ClickHouse Observability 支持对事件进行可视化，并在 UI 中内置了
 
     <div className="ch-image-lg">
       <Frame>
-        ![仪表盘工具栏中的“编辑过滤器”按钮](/images/clickstack/dashboards/edit-filters.webp)
+        ![仪表盘工具栏中的“编辑筛选器”按钮](/images/clickstack/dashboards/edit-filters.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="添加新筛选器" id="add-new-filter">
-    点击 **Add new filter**。选择一个 **Type** (本示例使用默认的 **SQL expression values**) ，然后填写 **Display name**，选择 **Data source**，并输入 **Filter expression** (一个 SQL 列或表达式，其不同值将用于填充下拉列表) ，完成过滤器配置。然后点击 **Save filter**。
+    点击 **Add new filter**。选择一个 **Type** (本示例使用默认的 **SQL 表达式值**) ，然后填写 **Display name**，选择 **Data source**，并输入 **Filter expression** (一个 SQL 列或表达式，其不同值将用于填充下拉列表) ，完成过滤器配置。然后点击 **Save filter**。
 
-    例如，要为链路追踪数据添加服务过滤器，可选择 `Traces` 数据源，并将 `ServiceName` 用作过滤表达式。“Dropdown values filter” 为可选项，用于限制下拉列表中显示的值。
+    例如，要为链路追踪数据添加服务过滤器，可选择 `Traces` 数据源，并将 `ServiceName` 用作过滤表达式。“下拉值筛选器” 为可选项，用于限制下拉列表中显示的值。
 
     <div className="ch-image-md">
       <Frame>
@@ -447,6 +447,8 @@ ClickHouse Observability 支持对事件进行可视化，并在 UI 中内置了
 
   <Step title="（可选）将筛选值保存为默认值" id="save-default-filters">
     如需将当前筛选选择保存为仪表盘的默认设置，请从仪表盘菜单中选择 **Save Query &amp; Filters as Default**。此后每次打开该仪表盘都会自动应用所选过滤器。如需重置，请从同一菜单中选择 **Remove Default Query &amp; Filters**。
+
+    时间范围也会一并保存，且始终以相对范围的形式保存：打开仪表盘时，将显示以当前时间为终点、时长相同的时间范围 (例如最近 6 小时) 。
 
     <div className="ch-image-lg">
       <Frame>
@@ -597,14 +599,15 @@ SQL 表达式值过滤器可以广播其选中的值，而临时 (ad hoc) 过滤
 
 变量会展开为其下拉列表中当前选中的值。引用形式决定渲染方式：
 
-| 引用形式                | 展开结果                                                                                    | 未选择时             |
-| ------------------- | --------------------------------------------------------------------------------------- | ---------------- |
-| `$name`, `${name}`  | 选中的值，根据上下文采用 `sqlstring` 或 `lucene` 格式。当名称后紧跟单词字符时 (如 `${name}_total`) ，需用花括号界定名称。      | `NULL`           |
-| `${name:sqlstring}` | 选中的值，用单引号括起、以逗号分隔，并按 SQL 值进行转义，例如 `'a', 'b'`                                            | `NULL`           |
-| `${name:csv}`       | 不加引号、以逗号分隔：`a,b`。不进行 SQL 转义。                                                            | 空字符串             |
-| `${name:regex}`     | 经过正则转义的正则表达式多选分支：`(a\|b)`。                                                              | `.*`             |
-| `${name:lucene}`    | 用 `OR` 连接的带引号词项，用于 Lucene 输入：`("a" OR "b")`。                                            | `("")`           |
-| `${name:promql}`    | PromQL 内容块中的默认格式。对于单选过滤器，展开为选中的值，用于 `label="$name"`；否则展开为正则表达式多选分支，用于 `label=~"$name"`。 | `.*` (单选时为空字符串)  |
+| 引用形式                | 展开结果                                                                                                                                             | 未选择时                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
+| `$name`, `${name}`  | 选中的值，采用对应输入类型的默认格式：SQL 中为 `sqlstring`，Lucene 中为 `lucene`，PromQL 中为 `promql`，Markdown 磁贴中为 `markdown`。当名称后紧跟单词字符时 (如 `${name}_total`) ，需用花括号界定名称。 | 取决于对应格式 (SQL 中为 `NULL`) |
+| `${name:sqlstring}` | 选中的值，用单引号括起、以逗号分隔，并按 SQL 值进行转义，例如 `'a', 'b'`                                                                                                     | `NULL`                  |
+| `${name:csv}`       | 不加引号、以逗号分隔：`a,b`。不进行 SQL 转义。                                                                                                                     | 空字符串                    |
+| `${name:regex}`     | 经过正则转义的正则表达式多选分支：`(a\|b)`。                                                                                                                       | `.*`                    |
+| `${name:lucene}`    | 用 `OR` 连接的带引号词项，用于 Lucene 输入：`("a" OR "b")`。                                                                                                     | `("")`                  |
+| `${name:promql}`    | 对于单选过滤器，展开为选中的值，用于 `label="$name"`；否则展开为正则表达式多选分支，用于 `label=~"$name"`。                                                                           | `.*` (单选时为空字符串)         |
+| `${name:markdown}`  | 用于 [Markdown 磁贴](#variables-in-markdown-tiles)。以逗号分隔，并转义 Markdown 标点符号：`a, b`。                                                                   | 空字符串                    |
 
 由于在未选择任何值时 `$name` 会渲染为 `NULL`，因此在需要 SQL 谓词的地方，建议使用以下宏。当对应变量未选择任何值时，这两个宏都会展开为 `1=1`，从而确保查询依然有效：
 
@@ -649,7 +652,13 @@ SQL 卡片可用宏的完整列表，请参阅[基于 SQL 的可视化](/zh/clic
 
 <Note>
   如果卡片引用了仪表盘变量，则该卡片上的告警在评估时会将所有变量视为空值，而不会采用仪表盘上当前选定的值。
+
+  如需按告警的评估方式预览卡片，请在卡片编辑器中关闭图表预览上方的 **Apply filters** (应用筛选条件) 开关；已配置告警的卡片上，该开关始终处于关闭状态。
 </Note>
+
+#### 在 Markdown 磁贴中使用变量 {#variables-in-markdown-tiles}
+
+Markdown 磁贴的文本和链接目标中均可引用变量，例如配合单选的 `service` 过滤器使用 `[Open the runbook](https://runbooks.example.com/$service)`。如需插入未转义的值 (例如在代码块中) ，请使用 `${name:csv}`。
 
 ## 下钻到搜索 {#drilldown-to-search}
 

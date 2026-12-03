@@ -89,7 +89,7 @@ Nos exemplos abaixo, usamos o dataset remoto disponível em [sql.clickhouse.com]
 
 Dashboards oferecem uma forma de agrupar visualizações relacionadas, permitindo comparar métricas e explorar padrões lado a lado para identificar possíveis causas-raiz nos seus sistemas. Esses dashboards podem ser usados para investigações ad hoc ou salvos para monitoramento contínuo.
 
-Filtros globais podem ser aplicados no nível do dashboard, propagando-se automaticamente para todas as visualizações dentro dele. Isso permite um drill-down consistente entre os gráficos e simplifica a correlação de eventos entre serviços e tipos de telemetria.
+Filtros globais podem ser aplicados no nível do dashboard, propagando-se automaticamente para as visualizações do criador de gráficos dentro dele. Isso permite um drill-down consistente entre os gráficos e simplifica a correlação de eventos entre serviços e tipos de telemetria.
 
 Abaixo, criamos um dashboard com duas visualizações usando as fontes de dados de log e trace. Estas etapas podem ser reproduzidas em [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com) ou localmente, conectando-se ao dataset hospedado em [sql.clickhouse.com](https://sql.clickhouse.com), conforme descrito no guia [&quot;Dataset de demonstração remoto&quot;](/pt-BR/clickstack/example-datasets/remote-demo-data).
 
@@ -218,7 +218,7 @@ Abaixo, criamos um dashboard com duas visualizações usando as fontes de dados 
   </Step>
 
   <Step title="Filtro do painel" id="filter-dashboards">
-    Filtros Lucene ou SQL, juntamente com o intervalo de tempo, podem ser aplicados ao painel e serão propagados automaticamente para todas as visualizações.
+    Filtros Lucene ou SQL, juntamente com o intervalo de tempo, podem ser aplicados ao painel e serão propagados automaticamente para todas as visualizações do criador de gráficos. Visualizações de SQL bruto só os aplicam quando a consulta usa [parâmetros de consulta](/pt-BR/clickstack/features/dashboards/sql-visualizations#query-parameters) e [macros](/pt-BR/clickstack/features/dashboards/sql-visualizations#macros).
 
     <div className="ch-image-lg">
       <Frame>
@@ -387,10 +387,10 @@ Além dos [filtros de texto livre](#filter-dashboards) disponíveis em todos os 
 
 Cada filtro permite que quem visualiza escolha um ou mais valores e realiza uma ou ambas as ações a seguir com eles:
 
-* **Transmissão** — aplica a seleção como uma condição de filtro aos blocos correspondentes. Os blocos não precisam ser atualizados para fazer referência ao filtro.
+* **Difusão** — aplica a seleção como uma condição de filtro aos blocos correspondentes. Os blocos não precisam ser atualizados para fazer referência ao filtro.
 * **Variável** — expõe a seleção às consultas dos blocos como `$variableName`, para que cada bloco decida onde e como o valor é usado.
 
-Quais dessas ações um filtro oferece depende do seu [tipo](#filter-types). Um filtro **Valores de expressão SQL** deve realizar pelo menos uma das duas ações e faz transmissão por padrão.
+Quais dessas ações um filtro oferece depende do seu [tipo](#filter-types). Um filtro **Valores de expressão SQL** deve realizar pelo menos uma das duas ações e faz difusão por padrão.
 
 As etapas a seguir mostram como adicionar um filtro ao dashboard criado na seção [&quot;Criando dashboards&quot;](#creating-dashboards).
 
@@ -408,7 +408,7 @@ As etapas a seguir mostram como adicionar um filtro ao dashboard criado na seç�
   <Step title="Adicione um novo filtro" id="add-new-filter">
     Clique em **Adicionar novo filtro**. Escolha um **Tipo** — este exemplo usa o padrão, **Valores de expressão SQL** — e configure o filtro fornecendo um **Nome de exibição**, selecionando uma **Fonte de dados** e inserindo uma **Expressão de filtro** — uma coluna SQL ou expressão cujos valores distintos preencherão a lista suspensa. Clique em **Salvar filtro**.
 
-    Por exemplo, para adicionar um filtro de serviço a dados de traces, use `ServiceName` como expressão de filtro com a fonte de dados `Traces`. O &quot;Filtro de valores da lista suspensa&quot; é opcional e permite restringir quais valores aparecem na lista suspensa.
+    Por exemplo, para adicionar um filtro de serviço a dados de rastreamento, use `ServiceName` como expressão de filtro com a fonte de dados `Traces`. O &quot;Filtro de valores da lista suspensa&quot; é opcional e permite restringir quais valores aparecem na lista suspensa.
 
     <div className="ch-image-md">
       <Frame>
@@ -416,7 +416,7 @@ As etapas a seguir mostram como adicionar um filtro ao dashboard criado na seç�
       </Frame>
     </div>
 
-    A mesma caixa de diálogo também controla se o filtro [transmite](#broadcast-filters) seu valor e se ele está [disponível como variável](#dashboard-variables), ambos descritos abaixo.
+    A mesma caixa de diálogo também controla se o filtro [difunde](#broadcast-filters) seu valor e se ele está [disponível como variável](#dashboard-variables), ambos descritos abaixo.
 
     O modal Filtros mostra todos os filtros configurados para o dashboard. Nele, você pode editar ou excluir filtros existentes, ou adicionar outros.
 
@@ -439,6 +439,8 @@ As etapas a seguir mostram como adicionar um filtro ao dashboard criado na seç�
 
   <Step title="(Opcional) Salve os valores do filtro como padrão" id="save-default-filters">
     Para manter uma seleção de filtro como padrão do dashboard, escolha **Salvar consulta e filtros como padrão** no menu do dashboard. O dashboard sempre será aberto com os filtros selecionados aplicados. Para redefinir, selecione **Remover consulta e filtros padrão** no mesmo menu.
+
+    O intervalo de tempo também é salvo, sempre como um intervalo relativo: o dashboard é aberto com um intervalo de mesma duração, como as últimas 6 horas, terminando no momento atual.
 
     <div className="ch-image-lg">
       <Frame>
@@ -507,6 +509,10 @@ A lista suspensa desse filtro exibe os valores de um rótulo do Prometheus. Sele
 Um filtro de valores de rótulo PromQL é sempre uma variável e nunca faz difusão. Em blocos PromQL, referencie-o dentro de um matcher de rótulo, por exemplo, `rate(http_requests_total{job=~"$job"}[$__rate_interval])`. Consulte [Referenciando uma variável](#referencing-variables) para saber como os valores são renderizados.
 
 #### Chaves e valores ad hoc {#adhoc-filters}
+
+<Note>
+  Nas versões 2.42 a 2.46 do ClickStack, habilite os filtros ad hoc com `NEXT_PUBLIC_ENABLE_ADHOC_FILTERS=true` (consulte [funcionalidades opcionais](/pt-BR/clickstack/managing/config#optional-features-and-deployment-modes)). A partir da versão 2.47, eles estão sempre disponíveis.
+</Note>
 
 Em vez de oferecer uma única lista suspensa, um filtro ad hoc permite que o visualizador monte uma lista de condições `key operator value` com base nas chaves das suas fontes de dados: colunas e chaves de map para fontes de dados SQL, ou labels para fontes de dados Prometheus. Chaves e valores são sugeridos conforme o visualizador digita. Configure:
 
@@ -595,16 +601,17 @@ Use uma variável quando não quiser propagar uma condição `WHERE` — por exe
   #### Referência a uma variável {#referencing-variables}
 </div>
 
-Uma variável é expandida para os valores atualmente selecionados no respectivo menu suspenso. A forma de referência controla a renderização:
+Uma variável é expandida para os valores atualmente selecionados na respectiva lista suspensa. A forma de referência controla a renderização:
 
-| Referência          | Expande para                                                                                                                                                                             | Seleção vazia                        |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| `$name`, `${name}`  | Os valores selecionados, no formato `sqlstring` ou `lucene`, dependendo do contexto. As chaves delimitam o nome quando ele é seguido por caracteres de palavra, como em `${name}_total`. | `NULL`                               |
-| `${name:sqlstring}` | Os valores selecionados, entre aspas simples, separados por vírgulas e com escape como valores SQL, por exemplo, `'a', 'b'`                                                              | `NULL`                               |
-| `${name:csv}`       | Sem aspas e separados por vírgulas: `a,b`. Sem escape para SQL.                                                                                                                          | string vazia                         |
-| `${name:regex}`     | Uma alternância de regex, com escape para regex: `(a\|b)`.                                                                                                                               | `.*`                                 |
-| `${name:lucene}`    | Um `OR` de termos entre aspas, para entradas do Lucene: `("a" OR "b")`.                                                                                                                  | `("")`                               |
-| `${name:promql}`    | O padrão em blocos PromQL. Para um filtro de seleção única, o valor selecionado, para uso em `label="$name"`. Caso contrário, uma alternância de regex, para uso em `label=~"$name"`.    | `.*` (string vazia em seleção única) |
+| Referência          | Expande para                                                                                                                                                                                                                                              | Seleção vazia                         |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `$name`, `${name}`  | Os valores selecionados, no formato padrão da entrada: `sqlstring` em SQL, `lucene` em Lucene, `promql` em PromQL e `markdown` em blocos de Markdown. As chaves delimitam o nome quando ele é seguido por caracteres de palavra, como em `${name}_total`. | Conforme esse formato (`NULL` em SQL) |
+| `${name:sqlstring}` | Os valores selecionados, entre aspas simples, separados por vírgulas e com escape como valores SQL, por exemplo, `'a', 'b'`                                                                                                                               | `NULL`                                |
+| `${name:csv}`       | Sem aspas e separados por vírgulas: `a,b`. Sem escape para SQL.                                                                                                                                                                                           | string vazia                          |
+| `${name:regex}`     | Uma alternância de expressão regular, com escape para expressão regular: `(a\|b)`.                                                                                                                                                                                                | `.*`                                  |
+| `${name:lucene}`    | Um `OR` de termos entre aspas, para entradas do Lucene: `("a" OR "b")`.                                                                                                                                                                                   | `("")`                                |
+| `${name:promql}`    | Para um filtro de seleção única, o valor selecionado, para uso em `label="$name"`. Caso contrário, uma alternância de expressão regular, para uso em `label=~"$name"`.                                                                                                | `.*` (string vazia em seleção única)  |
+| `${name:markdown}`  | Para [blocos de Markdown](#variables-in-markdown-tiles). Separados por vírgulas, com a pontuação de Markdown escapada: `a, b`.                                                                                                                            | string vazia                          |
 
 Como `$name` é renderizado como `NULL` antes de qualquer seleção, prefira as seguintes macros sempre que for esperado um predicado SQL. Ambas as macros são expandidas para `1=1` enquanto a variável não tiver nenhuma seleção, para que a consulta permaneça válida:
 
@@ -631,11 +638,9 @@ Em um campo Lucene, as aspas em torno da própria referência à variável deter
 
 Coloque a referência à variável entre aspas — `Field:"$var"` — quando os valores selecionados precisarem corresponder exatamente a `Field`, e não a substrings.
 
-<div id="variables-in-sql-tiles">
-  #### Como usar variáveis em blocos SQL {#variables-in-sql-tiles}
-</div>
+#### Como usar variáveis em blocos SQL {#variables-in-sql-tiles}
 
-Blocos de Raw SQL fazem referência a variáveis da mesma forma, em qualquer ponto da consulta:
+Blocos de SQL bruto fazem referência a variáveis da mesma forma, em qualquer ponto da consulta:
 
 ```sql
 SELECT
@@ -653,7 +658,13 @@ Consulte [visualizações baseadas em SQL](/pt-BR/clickstack/features/dashboards
 
 <Note>
   Os alertas em um bloco que faz referência a uma variável de dashboard são avaliados com todas as variáveis em seu estado vazio, e não com os valores selecionados no dashboard.
+
+  Para pré-visualizar um bloco da mesma forma que um alerta o avalia, desative **Aplicar filtros** acima da pré-visualização do gráfico no editor de blocos. Em blocos com alerta, esse interruptor fica sempre desativado.
 </Note>
+
+#### Uso de variáveis em blocos de Markdown {#variables-in-markdown-tiles}
+
+Os blocos de Markdown aceitam referências a variáveis no texto e nos destinos de links, por exemplo, `[Open the runbook](https://runbooks.example.com/$service)` com um filtro `service` de seleção única. Para inserir valores sem escapamento, como dentro de um bloco de código, use `${name:csv}`.
 
 <div id="drilldown-to-search">
   ## Drilldown para a Busca {#drilldown-to-search}

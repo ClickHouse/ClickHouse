@@ -69,7 +69,7 @@ Esta página explica os modos totalmente gerenciado e autogerenciado do ClickHou
 <Accordion title="Há dashboards predefinidos?">
   Sim. Abra **Dashboards** para encontrar os dashboards predefinidos **Services**, **Kubernetes** e **LLM**. Esses dashboards exibem dados quando a telemetria correspondente está sendo ingerida e o intervalo de tempo selecionado abrange esses dados.
 
-  Você também pode criar dashboards personalizados com os logs, rastros e métricas ingeridos. Consulte [Dashboards](/pt-BR/clickstack/observability/features/dashboards/overview) para saber como criar gráficos e organizá-los em dashboards.
+  Você também pode criar dashboards personalizados com os logs, traces e métricas ingeridos. Consulte [Dashboards](/pt-BR/clickstack/observability/features/dashboards/overview) para saber como criar gráficos e organizá-los em dashboards.
 </Accordion>
 
 <Accordion title="O ClickHouse Observability oferece suporte a dashboards parametrizados ou a variáveis do painel?">
@@ -81,13 +81,13 @@ Esta página explica os modos totalmente gerenciado e autogerenciado do ClickHou
 <Accordion title="Quais recursos de drill-down estão disponíveis?">
   O ClickHouse Observability oferece suporte aos seguintes fluxos de trabalho de drill-down:
 
-  * [Filtragem no nível do dashboard](/pt-BR/clickstack/observability/features/dashboards/overview#filter-dashboards): filtros Lucene ou SQL no nível do dashboard são aplicados aos blocos com **Apply filters** habilitado. Você também pode ajustar o intervalo de tempo do dashboard.
+  * [Filtragem no nível do dashboard](/pt-BR/clickstack/observability/features/dashboards/overview#filter-dashboards): filtros Lucene ou SQL e ajustes de intervalo de tempo aplicados no nível do dashboard são propagados para os blocos do criador de gráficos. Blocos de SQL bruto só os aplicam por meio de [parâmetros de consulta](/pt-BR/clickstack/observability/features/dashboards/sql-visualizations#query-parameters) e [macros](/pt-BR/clickstack/observability/features/dashboards/sql-visualizations#macros), e blocos PromQL aplicam o intervalo de tempo, mas não os filtros Lucene ou SQL.
   * Filtros personalizados de dashboard: dashboards personalizados oferecem controles de filtro explícitos, preenchidos com valores dos seus dados, o que permite aos usuários restringir os blocos participantes sem precisar escrever consultas manualmente.
-  * Visualização de eventos com um clique: ao clicar em dados de um painel do dashboard e selecionar **View Events**, você é levado à página [Busca](/pt-BR/clickstack/observability/features/search) com os filtros relevantes para dados de log e rastro.
+  * Visualização de eventos com um clique: ao clicar em dados de um painel do dashboard e selecionar **View Events**, você é levado à página [Busca](/pt-BR/clickstack/observability/features/search) com os filtros relevantes para dados de log e trace.
   * [Drill-downs por clique em linha de tabela](/pt-BR/clickstack/observability/features/dashboards/row-click-drilldowns): é possível configurar um bloco de tabela para que o clique em uma linha abra a página Busca ou outro dashboard, repassando os valores da linha como filtros. Isso viabiliza fluxos de trabalho em vários níveis, como um inventário de serviços que leva a um dashboard de detalhes de cada serviço.
 
   <Note>
-    Use a [Busca](/pt-BR/clickstack/observability/features/search) para inspecionar logs e rastros individuais. Use o Chart Explorer para explorar métricas.
+    Use a [Busca](/pt-BR/clickstack/observability/features/search) para inspecionar logs e traces individuais. Use o Chart Explorer para explorar métricas.
   </Note>
 </Accordion>
 

@@ -81,7 +81,7 @@ import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
 <Accordion title="どのようなドリルダウン機能がありますか？">
   ClickHouse オブザーバビリティは、以下のドリルダウンワークフローをサポートしています。
 
-  * [ダッシュボードレベルのフィルタリング](/ja/clickstack/observability/features/dashboards/overview#filter-dashboards)：ダッシュボードレベルの Lucene または SQL フィルタは、**Apply filters** が有効になっているタイルに適用されます。ダッシュボードの時間範囲を調整することもできます。
+  * [ダッシュボードレベルのフィルタリング](/ja/clickstack/observability/features/dashboards/overview#filter-dashboards)：ダッシュボードレベルで適用した Lucene または SQL フィルタと時間範囲の変更は、チャートビルダーのタイルに反映されます。Raw SQL タイルでは、これらは[クエリパラメータ](/ja/clickstack/observability/features/dashboards/sql-visualizations#query-parameters)と[マクロ](/ja/clickstack/observability/features/dashboards/sql-visualizations#macros)を通じてのみ適用されます。また、PromQL タイルには時間範囲のみが適用され、Lucene や SQL フィルタは適用されません。
   * カスタムダッシュボードフィルタ：カスタムダッシュボードでは、データから取得した値が選択肢として表示される明示的なフィルタコントロールを利用できます。これにより、ユーザーはクエリを手動で記述しなくても、対象となるタイルを絞り込めます。
   * クリックによるイベント表示：ダッシュボードタイル内のデータをクリックして **View Events** を選択すると、ログおよびトレースデータ向けの関連フィルタが適用された状態で[検索](/ja/clickstack/observability/features/search)ページに移動します。
   * [テーブルの行クリックによるドリルダウン](/ja/clickstack/observability/features/dashboards/row-click-drilldowns)：テーブルタイルを設定すると、行をクリックしたときに検索ページまたは別のダッシュボードを開き、その行の値をフィルタとして引き継ぐことができます。これにより、サービス一覧からサービスごとの詳細ダッシュボードへドリルダウンするといった、複数階層のワークフローを実現できます。

@@ -87,7 +87,7 @@ Pour les exemples ci-dessous, nous utilisons le jeu de données distant disponib
 
 Les tableaux de bord permettent de regrouper des visualisations connexes afin de comparer des métriques et d&#39;explorer des motifs côte à côte, pour identifier les causes profondes potentielles dans vos systèmes. Ils peuvent servir à des investigations ponctuelles ou être enregistrés pour une supervision continue.
 
-Des filtres globaux peuvent être appliqués au niveau du tableau de bord : ils se propagent automatiquement à toutes les visualisations qu&#39;il contient. Cela garantit une exploration détaillée cohérente d&#39;un graphique à l&#39;autre et simplifie la corrélation des événements entre services et types de télémétrie.
+Des filtres globaux peuvent être appliqués au niveau du tableau de bord : ils se propagent automatiquement aux visualisations de l&#39;éditeur de graphiques qu&#39;il contient. Cela garantit une exploration détaillée cohérente d&#39;un graphique à l&#39;autre et simplifie la corrélation des événements entre services et types de télémétrie.
 
 Ci-dessous, nous créons un tableau de bord comportant deux visualisations à partir des sources de données de journaux et de traces. Vous pouvez reproduire ces étapes sur [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com) ou en local, en vous connectant au jeu de données hébergé sur [sql.clickhouse.com](https://sql.clickhouse.com).
 
@@ -216,7 +216,7 @@ Ci-dessous, nous créons un tableau de bord comportant deux visualisations à pa
   </Step>
 
   <Step title="Filtrer le tableau de bord" id="filter-dashboards">
-    Des filtres Lucene ou SQL, ainsi que l’intervalle de temps, peuvent être appliqués au niveau du tableau de bord et se propagent automatiquement à toutes les visualisations.
+    Des filtres Lucene ou SQL, ainsi que l’intervalle de temps, peuvent être appliqués au niveau du tableau de bord et se propagent automatiquement à toutes les visualisations créées avec l’éditeur de graphiques. Les visualisations en SQL brut ne les appliquent que si leur requête utilise des [paramètres de requête](/fr/clickstack/observability/features/dashboards/sql-visualizations#query-parameters) et des [macros](/fr/clickstack/observability/features/dashboards/sql-visualizations#macros).
 
     <div className="ch-image-lg">
       <Frame>
@@ -448,6 +448,8 @@ Les étapes suivantes montrent comment ajouter un filtre au tableau de bord cré
   <Step title="(Facultatif) Enregistrer les valeurs de filtre par défaut" id="save-default-filters">
     Pour conserver une sélection de filtres comme valeur par défaut du tableau de bord, choisissez **Save Query &amp; Filters as Default** dans le menu du tableau de bord. Le tableau de bord s&#39;ouvrira alors toujours avec ces filtres appliqués. Pour revenir à l&#39;état initial, sélectionnez **Remove Default Query &amp; Filters** dans le même menu.
 
+    L’intervalle de temps est également enregistré, toujours sous forme de plage relative : le tableau de bord s&#39;ouvre sur une plage de même durée (par exemple, les 6 dernières heures) se terminant à l&#39;heure actuelle.
+
     <div className="ch-image-lg">
       <Frame>
         ![Menu du tableau de bord affichant Save Query & Filters as Default avec le service accounting sélectionné](/images/clickstack/observability-dashboard-save-filter-values.png)
@@ -597,14 +599,15 @@ Utilisez une variable lorsque la diffusion d&#39;une condition `WHERE` ne répon
 
 Une variable est remplacée par les valeurs actuellement sélectionnées dans sa liste déroulante. La forme de la référence détermine le rendu :
 
-| Référence           | Remplacée par                                                                                                                                                                                                                     | Sélection vide                                |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `$name`, `${name}`  | Les valeurs sélectionnées, au format `sqlstring` ou `lucene`, selon le contexte. Les accolades délimitent le nom lorsqu&#39;il est suivi de caractères alphanumériques, comme dans `${name}_total`.                               | `NULL`                                        |
-| `${name:sqlstring}` | Les valeurs sélectionnées, entre guillemets simples, séparées par des virgules et échappées comme valeurs SQL, par ex. `'a', 'b'`                                                                                                 | `NULL`                                        |
-| `${name:csv}`       | Sans guillemets et séparées par des virgules : `a,b`. Non échappées pour SQL.                                                                                                                                                     | chaîne vide                                   |
-| `${name:regex}`     | Une alternance d&#39;expression régulière, avec échappement des caractères spéciaux : `(a\|b)`.                                                                                                                                   | `.*`                                          |
-| `${name:lucene}`    | Un `OR` de termes entre guillemets, pour les entrées Lucene : `("a" OR "b")`.                                                                                                                                                     | `("")`                                        |
-| `${name:promql}`    | Forme utilisée par défaut dans les tuiles PromQL. Pour un filtre à sélection unique, la valeur sélectionnée, à utiliser dans `label="$name"`. Sinon, une alternance d&#39;expression régulière, à utiliser dans `label=~"$name"`. | `.*` (chaîne vide en cas de sélection unique) |
+| Référence           | Remplacée par                                                                                                                                                                                                                                                                           | Sélection vide                                |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `$name`, `${name}`  | Les valeurs sélectionnées, au format par défaut de l&#39;entrée : `sqlstring` en SQL, `lucene` en Lucene, `promql` en PromQL et `markdown` dans les tuiles Markdown. Les accolades délimitent le nom lorsqu&#39;il est suivi de caractères alphanumériques, comme dans `${name}_total`. | Selon ce format (`NULL` en SQL)               |
+| `${name:sqlstring}` | Les valeurs sélectionnées, entre guillemets simples, séparées par des virgules et échappées comme valeurs SQL, par ex. `'a', 'b'`                                                                                                                                                       | `NULL`                                        |
+| `${name:csv}`       | Sans guillemets et séparées par des virgules : `a,b`. Non échappées pour SQL.                                                                                                                                                                                                           | chaîne vide                                   |
+| `${name:regex}`     | Une alternance d&#39;expression régulière, avec échappement des caractères spéciaux : `(a\|b)`.                                                                                                                                                                                         | `.*`                                          |
+| `${name:lucene}`    | Un `OR` de termes entre guillemets, pour les entrées Lucene : `("a" OR "b")`.                                                                                                                                                                                                           | `("")`                                        |
+| `${name:promql}`    | Pour un filtre à sélection unique, la valeur sélectionnée, à utiliser dans `label="$name"`. Sinon, une alternance d&#39;expression régulière, à utiliser dans `label=~"$name"`.                                                                                                         | `.*` (chaîne vide en cas de sélection unique) |
+| `${name:markdown}`  | Pour les [tuiles Markdown](#variables-in-markdown-tiles). Séparées par des virgules, avec échappement de la ponctuation Markdown : `a, b`.                                                                                                                                              | chaîne vide                                   |
 
 Comme `$name` est rendu sous la forme `NULL` tant que rien n&#39;est sélectionné, privilégiez les macros suivantes partout où un prédicat SQL est attendu. Les deux macros sont remplacées par `1=1` tant qu&#39;aucune valeur n&#39;est sélectionnée pour leur variable, ce qui garantit la validité de la requête :
 
@@ -649,7 +652,13 @@ Consultez [Visualisations basées sur SQL](/fr/clickstack/observability/features
 
 <Note>
   Les alertes définies sur une tuile qui fait référence à une variable de tableau de bord sont évaluées avec toutes les variables à l&#39;état vide, et non avec les valeurs sélectionnées dans le tableau de bord.
+
+  Pour prévisualiser une tuile telle qu&#39;une alerte l&#39;évalue, désactivez **Appliquer les filtres** au-dessus de l&#39;aperçu du graphique dans l&#39;éditeur de tuile ; ce commutateur est toujours désactivé sur une tuile associée à une alerte.
 </Note>
+
+#### Utiliser des variables dans les tuiles Markdown {#variables-in-markdown-tiles}
+
+Les tuiles Markdown acceptent des références de variables dans leur texte ainsi que dans les cibles des liens, par exemple `[Open the runbook](https://runbooks.example.com/$service)` avec un filtre `service` à sélection unique. Pour insérer des valeurs sans échappement, par exemple dans un bloc de code, utilisez `${name:csv}`.
 
 ## Exploration détaillée vers la recherche {#drilldown-to-search}
 

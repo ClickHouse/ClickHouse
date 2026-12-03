@@ -89,9 +89,9 @@ Pour les exemples ci-dessous, nous utilisons le jeu de données distant disponib
 
 Les tableaux de bord permettent de regrouper des visualisations liées afin de comparer les métriques et d’explorer les tendances côte à côte pour identifier les causes profondes potentielles dans vos systèmes. Ces tableaux de bord peuvent être utilisés pour des investigations ad hoc ou enregistrés pour un suivi continu.
 
-Les filtres globaux peuvent être appliqués au niveau du tableau de bord et se répercutent automatiquement sur toutes les visualisations qu’il contient. Cela permet un drill-down cohérent entre les graphiques et simplifie la corrélation des événements entre les services et les types de télémétrie.
+Les filtres globaux peuvent être appliqués au niveau du tableau de bord et se répercutent automatiquement sur les visualisations de l’éditeur de graphiques qu’il contient. Cela permet un drill-down cohérent entre les graphiques et simplifie la corrélation des événements entre les services et les types de télémétrie.
 
-Nous créons ci-dessous un tableau de bord avec deux visualisations à l’aide des sources de données de logs et de traces. Ces étapes peuvent être reproduites sur [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com) ou localement en vous connectant au dataset hébergé sur [sql.clickhouse.com](https://sql.clickhouse.com), comme décrit dans le guide [&quot;Remote Demo Dataset&quot;](/fr/clickstack/example-datasets/remote-demo-data).
+Nous créons ci-dessous un tableau de bord avec deux visualisations à l’aide des sources de données de logs et de traces. Ces étapes peuvent être reproduites sur [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com) ou localement en vous connectant au jeu de données hébergé sur [sql.clickhouse.com](https://sql.clickhouse.com), comme décrit dans le guide [&quot;Remote Demo Dataset&quot;](/fr/clickstack/example-datasets/remote-demo-data).
 
 <Steps>
   <Step title="Accéder aux tableaux de bord" id="navigate-dashboards">
@@ -218,7 +218,7 @@ Nous créons ci-dessous un tableau de bord avec deux visualisations à l’aide 
   </Step>
 
   <Step title="Filtrer un tableau de bord" id="filter-dashboards">
-    Des filtres Lucene ou SQL, ainsi que l’intervalle de temps, peuvent être appliqués au niveau du tableau de bord et seront automatiquement répercutés sur toutes les visualisations.
+    Des filtres Lucene ou SQL, ainsi que l’intervalle de temps, peuvent être appliqués au niveau du tableau de bord et seront automatiquement répercutés sur toutes les visualisations créées avec l’éditeur de graphiques. Les visualisations en SQL brut ne les appliquent que si leur requête utilise des [paramètres de requête](/fr/clickstack/features/dashboards/sql-visualizations#query-parameters) et des [macros](/fr/clickstack/features/dashboards/sql-visualizations#macros).
 
     <div className="ch-image-lg">
       <Frame>
@@ -390,7 +390,7 @@ Chaque filtre permet à l’utilisateur de choisir une ou plusieurs valeurs, pui
 * **Diffusion** — applique la sélection comme condition de filtre aux tuiles correspondantes. Les tuiles n’ont pas besoin d’être mises à jour pour référencer le filtre.
 * **Variable** — expose la sélection aux requêtes des tuiles sous la forme `$variableName`, afin que chaque tuile décide où et comment la valeur est utilisée.
 
-Les actions prises en charge par un filtre dépendent de son [type](#filter-types). Un filtre **SQL expression values** doit effectuer au moins l’une des deux actions, et la diffusion y est activée par défaut.
+Les actions prises en charge par un filtre dépendent de son [type](#filter-types). Un filtre **valeur d’expression SQL** doit effectuer au moins l’une des deux actions, et la diffusion y est activée par défaut.
 
 Les étapes suivantes montrent comment ajouter un filtre au tableau de bord créé dans la section [« Création de tableaux de bord »](#creating-dashboards).
 
@@ -406,7 +406,7 @@ Les étapes suivantes montrent comment ajouter un filtre au tableau de bord cré
   </Step>
 
   <Step title="Ajouter un nouveau filtre" id="add-new-filter">
-    Cliquez sur **Add new filter**. Choisissez un **Type** — cet exemple utilise la valeur par défaut, **SQL expression values** — puis configurez le filtre en renseignant un **Display name**, en sélectionnant une **source de données**, puis en saisissant une **expression de filtrage** — une colonne SQL ou une expression dont les valeurs distinctes alimenteront la liste déroulante. Cliquez sur **Save filter**.
+    Cliquez sur **Add new filter**. Choisissez un **Type** — cet exemple utilise la valeur par défaut, **valeur d’expression SQL** — puis configurez le filtre en renseignant un **Display name**, en sélectionnant une **source de données**, puis en saisissant une **expression de filtrage** — une colonne SQL ou une expression dont les valeurs distinctes alimenteront la liste déroulante. Cliquez sur **Save filter**.
 
     Par exemple, pour ajouter un filtre de service pour les données de traces, utilisez `ServiceName` comme expression de filtrage avec la source de données `Traces`. Le champ « Dropdown values filter » est facultatif et permet de restreindre les valeurs affichées dans la liste déroulante.
 
@@ -439,6 +439,8 @@ Les étapes suivantes montrent comment ajouter un filtre au tableau de bord cré
 
   <Step title="(Facultatif) Enregistrer les valeurs du filtre par défaut" id="save-default-filters">
     Pour conserver une sélection de filtre comme valeur par défaut du tableau de bord, choisissez **Save Query &amp; Filters as Default** dans le menu du tableau de bord. Le tableau de bord s’ouvrira toujours avec les filtres sélectionnés appliqués. Pour réinitialiser, sélectionnez **Remove Default Query &amp; Filters** dans ce même menu.
+
+    L’intervalle de temps est également enregistré, toujours sous forme de plage relative : le tableau de bord s’ouvre sur une plage de même durée, par exemple les 6 dernières heures, et se terminant à l’instant présent.
 
     <div className="ch-image-lg">
       <Frame>
@@ -508,19 +510,23 @@ Un filtre de valeurs d&#39;étiquette PromQL est toujours une variable et n&#39;
 
 #### Clés et valeurs ad hoc {#adhoc-filters}
 
+<Note>
+  Dans les versions 2.42 à 2.46 de ClickStack, activez les filtres ad hoc avec `NEXT_PUBLIC_ENABLE_ADHOC_FILTERS=true` (voir [fonctionnalités facultatives](/fr/clickstack/managing/config#optional-features-and-deployment-modes)). À partir de la version 2.47, ils sont toujours disponibles.
+</Note>
+
 Au lieu de proposer une seule liste déroulante, un filtre ad hoc permet au lecteur de construire une liste de conditions `key operator value` à partir des clés de ses sources : colonnes et clés de map pour les sources SQL, ou labels pour les sources Prometheus. Les clés et valeurs sont suggérées au fil de la saisie. Paramètres à configurer :
 
 * **Type de source** — SQL (sources de logs, de traces ou de sessions) ou Prometheus.
 * **Sources de données** — les sources dont le filtre suggère les clés et valeurs.
 * **Filtre des clés et valeurs** — facultatif, sources SQL uniquement. Une condition SQL ou Lucene qui restreint les lignes à partir desquelles les clés et valeurs sont suggérées. Elle peut faire référence aux autres variables du tableau de bord.
-* **S&#39;applique aux sources** — les sources auxquelles les conditions sont diffusées. Laissez ce champ vide pour les diffuser à toutes les tuiles qui utilisent l&#39;une des sources de données du filtre.
-* **Nom unique** — identifie les conditions du filtre dans l&#39;[URL du tableau de bord](/fr/clickstack/url-parameters#dashboard-filter-values).
+* **S’applique aux sources** — les sources auxquelles les conditions sont diffusées. Laissez ce champ vide pour les diffuser à toutes les tuiles qui utilisent l’une des sources de données du filtre.
+* **Nom unique** — identifie les conditions du filtre dans l’[URL du tableau de bord](/fr/clickstack/url-parameters#dashboard-filter-values).
 
 Les conditions sur les sources SQL prennent en charge les opérateurs suivants : `=`, `!=`, `=~` (expression régulière), `!~` (expression régulière), `LIKE`, `NOT LIKE`, `IN`. Les conditions sur les sources Prometheus prennent en charge `=`, `!=`, `=~` (expression régulière), `!~` (expression régulière) et `IN` — `LIKE` et `NOT LIKE` sont réservés à SQL.
 
-Les lecteurs peuvent également ajouter une condition en cliquant sur une valeur dans une tuile de table, de série temporelle ou de recherche du tableau de bord.
+Les lecteurs peuvent également ajouter une condition en cliquant sur une valeur dans une tuile de tableau, de série temporelle ou de recherche du tableau de bord.
 
-Les conditions ad hoc sont toujours diffusées et ne peuvent pas être référencées en tant que variables. Les tuiles créées avec l&#39;éditeur de graphiques et les tuiles PromQL portant sur les sources correspondantes les prennent en compte automatiquement, tandis que les tuiles SQL brut les appliquent via la [macro `$__filters`](/fr/clickstack/features/dashboards/sql-visualizations#dashboard-filter-macro).
+Les conditions ad hoc sont toujours diffusées et ne peuvent pas être référencées en tant que variables. Les tuiles créées avec l’éditeur de graphiques et les tuiles PromQL portant sur les sources correspondantes les prennent en compte automatiquement, tandis que les tuiles SQL brut les appliquent via la [macro `$__filters`](/fr/clickstack/features/dashboards/sql-visualizations#dashboard-filter-macro).
 
 #### Source de données {#data-source-variables}
 
@@ -597,14 +603,15 @@ Utilisez une variable lorsque la diffusion d’une condition `WHERE` ne convient
 
 Une variable est remplacée par les valeurs actuellement sélectionnées dans sa liste déroulante. La forme de référence détermine le rendu :
 
-| Référence           | Se développe en                                                                                                                                                                                                            | Sélection vide                                |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `$name`, `${name}`  | Les valeurs sélectionnées, au format `sqlstring` ou `lucene`, selon le contexte. Les accolades délimitent le nom lorsqu&#39;il est suivi de caractères alphanumériques, comme dans `${name}_total`.                        | `NULL`                                        |
-| `${name:sqlstring}` | Les valeurs sélectionnées, entre guillemets simples, séparées par des virgules et échappées comme des valeurs SQL, par ex. `'a', 'b'`                                                                                      | `NULL`                                        |
-| `${name:csv}`       | Sans guillemets et séparées par des virgules : `a,b`. Non échappées pour SQL.                                                                                                                                              | chaîne vide                                   |
-| `${name:regex}`     | Une alternance d&#39;expressions régulières, avec échappement regex : `(a\|b)`.                                                                                                                                            | `.*`                                          |
-| `${name:lucene}`    | Un `OR` de termes entre guillemets, pour les entrées Lucene : `("a" OR "b")`.                                                                                                                                              | `("")`                                        |
-| `${name:promql}`    | Forme par défaut dans les tuiles PromQL. Pour un filtre à sélection unique, la valeur sélectionnée, à utiliser dans `label="$name"`. Sinon, une alternance d&#39;expressions régulières, à utiliser dans `label=~"$name"`. | `.*` (chaîne vide en cas de sélection unique) |
+| Référence           | Se développe en                                                                                                                                                                                                                                                                         | Sélection vide                                |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `$name`, `${name}`  | Les valeurs sélectionnées, au format par défaut de l&#39;entrée : `sqlstring` en SQL, `lucene` en Lucene, `promql` en PromQL et `markdown` dans les tuiles Markdown. Les accolades délimitent le nom lorsqu&#39;il est suivi de caractères alphanumériques, comme dans `${name}_total`. | Selon ce format (`NULL` en SQL)               |
+| `${name:sqlstring}` | Les valeurs sélectionnées, entre guillemets simples, séparées par des virgules et échappées comme des valeurs SQL, par ex. `'a', 'b'`                                                                                                                                                   | `NULL`                                        |
+| `${name:csv}`       | Sans guillemets et séparées par des virgules : `a,b`. Non échappées pour SQL.                                                                                                                                                                                                           | chaîne vide                                   |
+| `${name:regex}`     | Une alternance d&#39;expressions régulières, avec échappement d’expression régulière : `(a\|b)`.                                                                                                                                                                                                         | `.*`                                          |
+| `${name:lucene}`    | Un `OR` de termes entre guillemets, pour les entrées Lucene : `("a" OR "b")`.                                                                                                                                                                                                           | `("")`                                        |
+| `${name:promql}`    | Pour un filtre à sélection unique, la valeur sélectionnée, à utiliser dans `label="$name"`. Sinon, une alternance d&#39;expressions régulières, à utiliser dans `label=~"$name"`.                                                                                                       | `.*` (chaîne vide en cas de sélection unique) |
+| `${name:markdown}`  | Pour les [tuiles Markdown](#variables-in-markdown-tiles). Séparées par des virgules, avec échappement de la ponctuation Markdown : `a, b`.                                                                                                                                              | chaîne vide                                   |
 
 Comme `$name` est remplacé par `NULL` tant qu&#39;aucune valeur n&#39;est sélectionnée, privilégiez les macros suivantes partout où un prédicat SQL est attendu. Toutes se développent en `1=1` tant que leur variable n&#39;a aucune sélection, afin que la requête reste valide :
 
@@ -631,11 +638,9 @@ Dans un champ Lucene, le fait de mettre ou non la référence à la variable ent
 
 Mettez la référence à la variable entre guillemets — `Field:"$var"` — lorsque les valeurs sélectionnées doivent correspondre exactement à `Field`, plutôt qu’à des sous-chaînes.
 
-<div id="variables-in-sql-tiles">
-  #### Utiliser des variables dans les tuiles SQL {#variables-in-sql-tiles}
-</div>
+#### Utiliser des variables dans les tuiles SQL {#variables-in-sql-tiles}
 
-Les tuiles Raw SQL référencent les variables de la même manière, où qu’elles se trouvent dans la requête :
+Les tuiles SQL brut référencent les variables de la même manière, où qu’elles se trouvent dans la requête :
 
 ```sql
 SELECT
@@ -653,7 +658,13 @@ Consultez les [visualisations SQL](/fr/clickstack/features/dashboards/sql-visual
 
 <Note>
   Les alertes configurées sur une tuile qui fait référence à une variable de tableau de bord sont évaluées avec chaque variable dans son état vide, et non avec les valeurs sélectionnées dans le tableau de bord.
+
+  Pour prévisualiser une tuile telle qu’une alerte l’évalue, désactivez **Appliquer les filtres** au-dessus de l’aperçu du graphique dans l’éditeur de tuiles ; ce commutateur est toujours désactivé sur une tuile associée à une alerte.
 </Note>
+
+#### Utiliser des variables dans les tuiles Markdown {#variables-in-markdown-tiles}
+
+Les tuiles Markdown acceptent des références à des variables dans leur texte et dans les cibles des liens, par exemple `[Open the runbook](https://runbooks.example.com/$service)` avec un filtre `service` à sélection unique. Pour insérer des valeurs sans échappement, par exemple dans un bloc de code, utilisez `${name:csv}`.
 
 ## Explorer en détail dans Search {#drilldown-to-search}
 
