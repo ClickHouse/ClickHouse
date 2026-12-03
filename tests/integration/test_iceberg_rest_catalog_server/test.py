@@ -2339,6 +2339,24 @@ def test_commit_schema_evolution(started_cluster):
         response = commit_table(ns, "events", [], [set_current_schema(schema_id)], expected_code=400)
         assert_error_shape(response, "BadRequestException")
 
+    # Add map column `points`. Its key is a struct with columns `a` and `b`.
+    point_a = {"id": 9, "name": "a", "required": True, "type": "int"}
+    point_b = {"id": 10, "name": "b", "required": True, "type": "int"}
+    point_c = {"id": 11, "name": "c", "required": False, "type": "int"}
+
+    def points_with_key(*key_columns):
+        key = {"type": "struct", "fields": list(key_columns)}
+        points_type = {"type": "map", "key-id": 7, "key": key, "value-id": 8, "value": "string", "value-required": False}
+        return {"id": 6, "name": "points", "required": False, "type": points_type}
+
+    commit_schema(schema_of(id_column, name_column, tags, points_with_key(point_a, point_b)))
+    # Data files store whole key of `points`, so the key cannot lose, get or change a column.
+    assert_schema_rejected(schema_of(id_column, name_column, tags, points_with_key(point_a)))
+    assert_schema_rejected(schema_of(id_column, name_column, tags, points_with_key(point_a, point_b, point_c)))
+    assert_schema_rejected(schema_of(id_column, name_column, tags, points_with_key(point_a, point_b | {"type": "long"})))
+    # A schema without `points` is valid. The key goes away with its map.
+    commit_schema(schema_of(id_column, tags))
+
     # Column `id` has field id 1. One table is partitioned by `id`, and one table is sorted by `id`.
     partition_by_id = {"fields": [{"source-id": 1, "name": "id_p", "transform": "identity"}]}
     sort_by_id = {"fields": [{"source-id": 1, "transform": "identity", "direction": "asc", "null-order": "nulls-first"}]}

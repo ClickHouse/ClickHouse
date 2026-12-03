@@ -255,6 +255,8 @@ struct SchemaColumn
     SchemaColumnKind kind;
     /// Primitive type name. For a nested type: `struct`, `list` or `map`.
     String type;
+    /// Text of whole type, with nested columns. Same as `type` for a primitive type.
+    String full_type;
     bool required = false;
     /// Field id of column that contains this one. Empty for a top-level column.
     std::optional<Int64> parent_id;
@@ -273,11 +275,14 @@ void collectColumns(const Poco::JSON::Object & type, std::optional<Int64> parent
         if (column.isObject(type_key))
         {
             const auto nested_type = getObject(column, type_key);
-            columns[id] = {column_kind, getString(*nested_type, f_type), required, parent_id};
+            columns[id] = {column_kind, getString(*nested_type, f_type), toJSONString(*nested_type), required, parent_id};
             collectColumns(*nested_type, id, columns);
         }
         else
-            columns[id] = {column_kind, getString(column, type_key), required, parent_id};
+        {
+            const auto primitive_type = getString(column, type_key);
+            columns[id] = {column_kind, primitive_type, primitive_type, required, parent_id};
+        }
     };
 
     const auto kind = getString(type, f_type);
@@ -353,6 +358,11 @@ void validateExistingColumn(Int64 id, const SchemaColumn & current_column, const
 
     if (new_column.required && !current_column.required)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot change column with field id {} from optional to required", id);
+
+    /// Readers do not convert map keys of data files, so a map key keeps its whole type.
+    /// Parsed JSON objects keep members sorted, so equal types give equal text.
+    if (current_column.kind == SchemaColumnKind::MapKey && new_column.full_type != current_column.full_type)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot change type of map key with field id {}", id);
 }
 
 /// Validates that data files written with current schema stay readable with new schema.
