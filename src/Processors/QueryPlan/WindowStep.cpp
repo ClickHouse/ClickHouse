@@ -10,12 +10,14 @@
 #include <IO/WriteHelpers.h>
 #include <Parsers/NullsAction.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
+#include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/WindowTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 #include <Common/JSONBuilder.h>
 
 namespace DB
@@ -25,6 +27,11 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace QueryPlanSerializationSetting
+{
+    extern const QueryPlanSerializationSettingsUInt64 window_sliding_aggregation_min_frame_rows;
 }
 
 static ITransformingStep::Traits getTraits(bool preserves_sorting)
@@ -51,7 +58,7 @@ static Block addWindowFunctionResultColumns(const Block & block,
     {
         ColumnWithTypeAndName column_with_type;
         column_with_type.name = f.column_name;
-        column_with_type.type = f.aggregate_function->getResultType();
+        column_with_type.type = f.getResultType();
         column_with_type.column = column_with_type.type->createColumn();
 
         result.insert(column_with_type);
@@ -65,12 +72,14 @@ WindowStep::WindowStep(
     const WindowDescription & window_description_,
     const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions_,
     bool streams_fan_out_,
-    const SortingStep::Settings & sort_settings_)
+    const SortingStep::Settings & sort_settings_,
+    const WindowFunctionSettings & function_settings_)
     : ITransformingStep(input_header_, std::make_shared<const Block>(addWindowFunctionResultColumns(*input_header_, window_functions_)), getTraits(!streams_fan_out_))
     , window_description(window_description_)
     , window_functions(window_functions_)
     , streams_fan_out(streams_fan_out_)
     , sort_settings(sort_settings_)
+    , function_settings(function_settings_)
 {
     // We don't remove any columns, only add, so probably we don't have to update
     // the output DataStream::distinct_columns.
@@ -99,8 +108,7 @@ void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     pipeline.addSimpleTransform(
         [&](const SharedHeader & /*header*/)
         {
-            return std::make_shared<WindowTransform>(
-                input_headers.front(), output_header, window_description, window_functions);
+            return std::make_shared<WindowTransform>(input_headers.front(), output_header, WindowTransformParams::create(*input_headers.front(), window_description, window_functions, function_settings));
         });
 
     if (streams_fan_out)
@@ -193,8 +201,29 @@ QueryPlanStepPtr WindowStep::clone() const
     return std::make_unique<WindowStep>(*this);
 }
 
-static void serializeWindowFrame(const WindowFrame & frame, WriteBuffer & out)
+static void serializeIntervalKind(const IntervalKind & kind, WriteBuffer & out)
 {
+    writeIntBinary(kind.toBinary(), out);
+}
+
+static IntervalKind deserializeIntervalKind(ReadBuffer & in)
+{
+    UInt8 kind = 0;
+    readIntBinary(kind, in);
+    return IntervalKind::fromBinary(kind);
+}
+
+static void serializeWindowFrame(const WindowFrame & frame, WriteBuffer & out, UInt64 step_version, UInt64 version)
+{
+    /// Step version 0 has no room for the `IntervalKind`, and a peer reading it would apply the count of
+    /// units as a plain offset, so fail closed instead of shipping a frame it would evaluate differently.
+    bool has_interval_kind = frame.begin_offset_interval_kind || frame.end_offset_interval_kind;
+    if (has_interval_kind && step_version < 1)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "A Window step with an INTERVAL window frame offset requires query plan serialization version >= {} "
+            "(Window step version 1), but the peer only supports version {}; all nodes must be upgraded",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_FRAME_INTERVAL, version);
+
     UInt8 flags = 0;
     if (frame.is_default)
         flags |= 1;
@@ -202,6 +231,10 @@ static void serializeWindowFrame(const WindowFrame & frame, WriteBuffer & out)
         flags |= 2;
     if (frame.end_preceding)
         flags |= 4;
+    if (frame.begin_offset_interval_kind)
+        flags |= 8;
+    if (frame.end_offset_interval_kind)
+        flags |= 16;
     writeIntBinary(flags, out);
 
     writeIntBinary(static_cast<UInt8>(frame.type), out);
@@ -210,9 +243,14 @@ static void serializeWindowFrame(const WindowFrame & frame, WriteBuffer & out)
 
     writeFieldBinary(frame.begin_offset, out);
     writeFieldBinary(frame.end_offset, out);
+
+    if (frame.begin_offset_interval_kind)
+        serializeIntervalKind(*frame.begin_offset_interval_kind, out);
+    if (frame.end_offset_interval_kind)
+        serializeIntervalKind(*frame.end_offset_interval_kind, out);
 }
 
-static WindowFrame deserializeWindowFrame(ReadBuffer & in)
+static WindowFrame deserializeWindowFrame(ReadBuffer & in, UInt64 step_version)
 {
     WindowFrame frame;
 
@@ -221,6 +259,12 @@ static WindowFrame deserializeWindowFrame(ReadBuffer & in)
     frame.is_default = bool(flags & 1);
     frame.begin_preceding = bool(flags & 2);
     frame.end_preceding = bool(flags & 4);
+    bool has_begin_interval_kind = bool(flags & 8);
+    bool has_end_interval_kind = bool(flags & 16);
+
+    if ((has_begin_interval_kind || has_end_interval_kind) && step_version < 1)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "WindowStep: INTERVAL window frame offset is not expected in Window step version {}", step_version);
 
     /// The plan may be client-supplied (TCPHandler::receiveQueryPlan), so reject out-of-range enum
     /// values instead of casting an arbitrary byte into the enum (which downstream switches would not
@@ -245,6 +289,11 @@ static WindowFrame deserializeWindowFrame(ReadBuffer & in)
 
     frame.begin_offset = readFieldBinary(in);
     frame.end_offset = readFieldBinary(in);
+
+    if (has_begin_interval_kind)
+        frame.begin_offset_interval_kind = deserializeIntervalKind(in);
+    if (has_end_interval_kind)
+        frame.end_offset_interval_kind = deserializeIntervalKind(in);
 
     return frame;
 }
@@ -273,7 +322,7 @@ static void serializeWindowFunctions(
         for (const auto & argument_name : func.argument_names)
             ctx.writeColumnName(argument_name);
 
-        writeStringBinary(func.aggregate_function->getName(), out);
+        writeStringBinary(func.getFunctionName(), out);
 
         /// Serialize the parameters the planner preserved, not `aggregate_function->getParameters()`:
         /// some parametric aggregates (e.g. `groupArrayMovingSum`, `groupArrayMovingAvg`,
@@ -328,22 +377,34 @@ deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
         for (auto & param : func.function_parameters)
             param = readFieldBinary(in);
 
-        AggregateFunctionProperties properties;
-        func.aggregate_function = AggregateFunctionFactory::instance().get(
-            function_name,
-            NullsAction::EMPTY,
-            func.argument_types,
-            func.function_parameters,
-            properties,
-            AggregateFunctionStateVariant::Window);
+        if (WindowFunctionFactory::instance().isWindowFunctionName(function_name))
+        {
+            func.general_function = WindowFunctionFactory::instance().get(
+                function_name,
+                NullsAction::EMPTY,
+                func.argument_types,
+                func.function_parameters);
+        }
+        else
+        {
+            AggregateFunctionProperties properties;
+            func.aggregate_function = AggregateFunctionFactory::instance().get(
+                function_name,
+                NullsAction::EMPTY,
+                func.argument_types,
+                func.function_parameters,
+                properties);
+        }
     }
 
     return window_functions;
 }
 
-void WindowStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 /*version*/) const
+void WindowStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
     sort_settings.updatePlanSettings(settings);
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_SLIDING_AGGREGATION)
+        settings[QueryPlanSerializationSetting::window_sliding_aggregation_min_frame_rows] = function_settings.sliding_aggregation_min_frame_rows;
 }
 
 void WindowStep::serialize(Serialization & ctx) const
@@ -374,7 +435,7 @@ void WindowStep::serialize(Serialization & ctx) const
     serializeSortDescription(window_description.partition_by, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
     serializeSortDescription(window_description.order_by, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
-    serializeWindowFrame(window_description.frame, ctx.out);
+    serializeWindowFrame(window_description.frame, ctx.out, ctx.step_version, ctx.version);
 
     serializeWindowFunctions(window_functions, ctx);
 }
@@ -401,7 +462,7 @@ QueryPlanStepPtr WindowStep::deserialize(Deserialization & ctx)
     deserializeSortDescription(window_description.partition_by, ctx.in, ctx.version, ctx.max_type_complexity);
     deserializeSortDescription(window_description.order_by, ctx.in, ctx.version, ctx.max_type_complexity);
 
-    window_description.frame = deserializeWindowFrame(ctx.in);
+    window_description.frame = deserializeWindowFrame(ctx.in, ctx.step_version);
 
     /// `full_sort_description` is not serialized: it is the concatenation of PARTITION BY and
     /// ORDER BY, reconstructed here exactly as the planner builds it (see PlannerWindowFunctions).
@@ -418,13 +479,15 @@ QueryPlanStepPtr WindowStep::deserialize(Deserialization & ctx)
         window_description,
         window_description.window_functions,
         streams_fan_out,
-        SortingStep::Settings(ctx.settings));
+        SortingStep::Settings(ctx.settings),
+        WindowFunctionSettings::create(ctx.settings));
 }
 
 void registerWindowStep(QueryPlanStepRegistry & registry);
 void registerWindowStep(QueryPlanStepRegistry & registry)
 {
-    registry.registerStep("Window", WindowStep::deserialize);
+    registry.registerStep("Window", WindowStep::deserialize,
+        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_FRAME_INTERVAL}});
 }
 
 }

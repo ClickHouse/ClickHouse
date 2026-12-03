@@ -72,9 +72,9 @@ private:
                 "Lazy materialization: no object metadata was captured for {} in the main reading pass",
                 object.getPath());
 
-        /// For S3 with `s3_validate_etag_on_read` (and Azure with `azure_validate_etag_on_read`), the GET
-        /// itself is pinned to the captured ETag (see `ReadBufferFromS3`, `ReadBufferFromAzureBlobStorage`),
-        /// which is race-free; an extra HEAD here would buy nothing.
+        /// For S3 and native GCS with `s3_validate_etag_on_read` (and Azure with `azure_validate_etag_on_read`),
+        /// the GET itself is pinned to the captured ETag (see `ReadBufferFromS3`, `ReadBufferFromGCS`,
+        /// `ReadBufferFromAzureBlobStorage`), which is race-free; an extra HEAD here would buy nothing.
         if (etag_validated_on_read && !captured->etag.empty())
             return;
 
@@ -176,7 +176,7 @@ LazyReadFromObjectStorageSource::LazyReadFromObjectStorageSource(
 {
 }
 
-IProcessor::PipelineUpdate LazyReadFromObjectStorageSource::updatePipeline()
+void LazyReadFromObjectStorageSource::updatePipeline(PipelineUpdate & update)
 {
     if (!lazy_materializing_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "LazyReadFromObjectStorageSource: no lazy materializing rows");
@@ -186,11 +186,15 @@ IProcessor::PipelineUpdate LazyReadFromObjectStorageSource::updatePipeline()
 
     auto & files = rows->rows_in_files;
     if (files.empty())
-        return addReaders({});
+    {
+        addReaders({}, update);
+        return;
+    }
 
     const auto & settings = context->getSettingsRef();
     const bool etag_validated_on_read
-        = (object_storage->getType() == ObjectStorageType::S3 && settings[Setting::s3_validate_etag_on_read])
+        = ((object_storage->getType() == ObjectStorageType::S3 || object_storage->getType() == ObjectStorageType::GCS)
+            && settings[Setting::s3_validate_etag_on_read])
         || (object_storage->getType() == ObjectStorageType::Azure && settings[Setting::azure_validate_etag_on_read]);
 
     /// The rows of a file must be returned in ascending order, otherwise LazyMaterializingTransform
@@ -248,7 +252,7 @@ IProcessor::PipelineUpdate LazyReadFromObjectStorageSource::updatePipeline()
         sources.push_back(std::move(source));
     }
 
-    return addReaders(std::move(sources));
+    addReaders(std::move(sources), update);
 }
 
 }

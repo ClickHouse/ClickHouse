@@ -28,7 +28,7 @@ public:
         FileLazyMaterializingRowsPtr lazy_materializing_rows_);
 
     String getName() const override { return "LazyReadFromFileSource"; }
-    PipelineUpdate updatePipeline() override;
+    void updatePipeline(PipelineUpdate & update) override;
 
 private:
     std::shared_ptr<StorageFile> storage;

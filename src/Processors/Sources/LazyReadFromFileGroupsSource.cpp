@@ -91,10 +91,11 @@ size_t LazyReadFromFileGroupsSource::getNumReaders(size_t main_read_streams, std
     return std::min({std::max<size_t>(max_threads, 1), max_streams_for_columns, num_files});
 }
 
-IProcessor::PipelineUpdate LazyReadFromFileGroupsSource::addReaders(Processors readers)
+void LazyReadFromFileGroupsSource::addReaders(Processors readers, PipelineUpdate & update)
 {
     for (const auto & reader : readers)
     {
+        update.to_add.push_back(reader);
         auto & reader_output = reader->getOutputs().front();
         inputs.emplace_back(reader_output.getHeader(), this);
         connect(reader_output, inputs.back());
@@ -106,7 +107,6 @@ IProcessor::PipelineUpdate LazyReadFromFileGroupsSource::addReaders(Processors r
     next_input_to_process = inputs.begin();
     chunks.resize(readers.size());
     readers_added = true;
-    return PipelineUpdate{.to_add = std::move(readers), .to_remove = {}};
 }
 
 IProcessor::Status LazyReadFromFileGroupsSource::prepare(const UpdatedInputPorts & updated_input_ports, const UpdatedOutputPorts & /*updated_output_ports*/)

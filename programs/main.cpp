@@ -333,6 +333,8 @@ static MainFunc getStandaloneKeeperApp(std::vector<char *> & argv)
 ///
 /// Keep this guard identical to the one in `programs/keeper/keeper_main.cpp`.
 #if !(defined(USE_MUSL) || USE_OPENSSL_FIPS || USE_GPU || defined(OS_WASM))
+/// Exported even under `-fvisibility=hidden`: otherwise libc would use its real `dlopen`.
+#pragma GCC visibility push(default)
 extern "C"
 {
     void * dlopen(const char *, int);
@@ -360,6 +362,7 @@ extern "C"
         return "ClickHouse does not allow dynamic library loading";
     }
 }
+#pragma GCC visibility pop
 #endif
 
 #if USE_JEMALLOC && defined(OS_LINUX) && !defined(USE_MUSL)
@@ -438,10 +441,10 @@ static __attribute__((constructor(0))) void init_je_malloc_message()
 }
 #endif
 
-#if defined(OS_LINUX) && !defined(USE_MUSL) && !defined(ADDRESS_SANITIZER) && !defined(THREAD_SANITIZER) && !defined(MEMORY_SANITIZER)
+#if defined(OS_LINUX) && !defined(ADDRESS_SANITIZER) && !defined(THREAD_SANITIZER) && !defined(MEMORY_SANITIZER)
 /// Linux grows the descriptor table of a multithreaded process only after an RCU grace period, and threads that open
-/// files meanwhile wait. Grow it from `.preinit_array`, which glibc runs before any constructor, so before jemalloc
-/// starts its background thread. Sanitizer runtimes initialize from `.preinit_array` too and intercept these calls.
+/// files meanwhile wait. Grow it before jemalloc starts its background thread: from `.preinit_array` on glibc, from a
+/// priority 0 constructor on musl, which skips it. Sanitizer runtimes would intercept these calls uninitialized.
 static void reserveFileDescriptorTable(int, char **, char **)
 {
     rlimit rlim{};
@@ -465,8 +468,15 @@ static void reserveFileDescriptorTable(int, char **, char **)
     [[maybe_unused]] int err = close(fd);
 }
 
+#if defined(USE_MUSL)
+static __attribute__((constructor(0))) void reserveFileDescriptorTableAtStart()
+{
+    reserveFileDescriptorTable(0, nullptr, nullptr);
+}
+#else
 __attribute__((section(".preinit_array"), used))
 static void (* const reserve_file_descriptor_table)(int, char **, char **) = reserveFileDescriptorTable;
+#endif
 #endif
 
 /// OpenSSL early initialization.

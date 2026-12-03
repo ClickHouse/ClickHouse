@@ -31,7 +31,7 @@ public:
         ObjectStorageLazyMaterializingRowsPtr lazy_materializing_rows_);
 
     String getName() const override { return "LazyReadFromObjectStorageSource"; }
-    PipelineUpdate updatePipeline() override;
+    void updatePipeline(PipelineUpdate & update) override;
 
 private:
     StorageID storage_id;

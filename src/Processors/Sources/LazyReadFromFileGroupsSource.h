@@ -42,8 +42,8 @@ protected:
     template <typename FileRows>
     static VectorWithMemoryTracking<VectorWithMemoryTracking<FileRows>> splitIntoGroups(VectorWithMemoryTracking<FileRows> files, size_t num_groups);
 
-    /// Connects the readers, one per group in the order of the groups (none if no rows survived the `LIMIT`).
-    PipelineUpdate addReaders(Processors readers);
+    /// Adds the readers to `update` and connects them, one per group in the order of the groups (none if no rows survived the `LIMIT`).
+    void addReaders(Processors readers, PipelineUpdate & update);
 
 private:
     const size_t max_threads;

@@ -31,7 +31,7 @@ LazyReadFromFileSource::LazyReadFromFileSource(
 {
 }
 
-IProcessor::PipelineUpdate LazyReadFromFileSource::updatePipeline()
+void LazyReadFromFileSource::updatePipeline(PipelineUpdate & update)
 {
     if (!lazy_materializing_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "LazyReadFromFileSource: no lazy materializing rows");
@@ -41,7 +41,10 @@ IProcessor::PipelineUpdate LazyReadFromFileSource::updatePipeline()
 
     auto & files = rows->rows_in_files;
     if (files.empty())
-        return addReaders({});
+    {
+        addReaders({}, update);
+        return;
+    }
 
     size_t main_read_streams = 0;
     {
@@ -55,7 +58,7 @@ IProcessor::PipelineUpdate LazyReadFromFileSource::updatePipeline()
     for (auto & group_files : splitIntoGroups(std::move(files), num_readers))
         readers.push_back(StorageFile::createLazyRowsSource(storage, info, context, max_block_size, std::move(group_files), parser_shared_resources));
 
-    return addReaders(std::move(readers));
+    addReaders(std::move(readers), update);
 }
 
 }
