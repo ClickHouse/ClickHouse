@@ -1,6 +1,10 @@
 {
   "groups": [
-    "resources/support-center/home",
+    {
+      "group": "Explore articles",
+      "root": "resources/support-center/home",
+      "pages": []
+    },
     {
       "group": "Knowledgebase",
       "pages": [
