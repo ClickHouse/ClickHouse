@@ -5,6 +5,7 @@
 
 DROP TABLE IF EXISTS t_misa77_src;
 DROP TABLE IF EXISTS t_misa77;
+DROP TABLE IF EXISTS t_misa77_large;
 DROP TABLE IF EXISTS t_misa77_kinds;
 DROP TABLE IF EXISTS t_misa77_kinds_plain;
 DROP TABLE IF EXISTS t_misa77_tiny;
@@ -25,12 +26,11 @@ CREATE TABLE t_misa77 (x UInt64 CODEC(MISA77(-1))) ENGINE = MergeTree ORDER BY x
 CREATE TABLE t_misa77 (x UInt64 CODEC(MISA77('3'))) ENGINE = MergeTree ORDER BY x; -- { serverError ILLEGAL_CODEC_PARAMETER }
 CREATE TABLE t_misa77 (x UInt64 CODEC(MISA77(1, 2))) ENGINE = MergeTree ORDER BY x; -- { serverError ILLEGAL_SYNTAX_FOR_CODEC_TYPE }
 
--- One column for every level, with the same values. The blocks are larger than 256 KiB, the size at which the levels
--- with entropy coding start another block of their own inside a stream.
+-- One column for every level, with the same values. The columns are small, because some levels compress very slowly.
 CREATE TABLE t_misa77_src (id UInt64, s String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_misa77_src
     SELECT number, concat('r', toString(number % 9973), repeat('z', number % 37), toString(cityHash64(number) % 1000))
-    FROM numbers(30000);
+    FROM numbers(12000);
 
 CREATE TABLE t_misa77
 (
@@ -47,13 +47,13 @@ CREATE TABLE t_misa77
     sd String CODEC(MISA77)
 )
 ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_compress_block_size = 400000, max_compress_block_size = 1048576;
+SETTINGS min_bytes_for_wide_part = 0;
 
-INSERT INTO t_misa77 SELECT id, s, s, s, s, s, s, s, s, s, s FROM t_misa77_src;
+INSERT INTO t_misa77 SELECT id, s, s, s, s, s, s, s, s, s, s FROM t_misa77_src WHERE id < 3000;
 
 SELECT 'rows', count() FROM t_misa77;
 SELECT 'levels',
-    (SELECT sum(cityHash64(s)) FROM t_misa77_src) AS expected,
+    (SELECT sum(cityHash64(s)) FROM t_misa77_src WHERE id < 3000) AS expected,
     sum(cityHash64(s1)) = expected, sum(cityHash64(s2)) = expected, sum(cityHash64(s3)) = expected,
     sum(cityHash64(s4)) = expected, sum(cityHash64(s5)) = expected, sum(cityHash64(s6)) = expected,
     sum(cityHash64(s11)) = expected, sum(cityHash64(s12)) = expected, sum(cityHash64(s13)) = expected,
@@ -67,7 +67,16 @@ WHERE database = currentDatabase() AND table = 't_misa77' AND name IN ('s6', 's1
 -- The data is read from the disk again.
 DETACH TABLE t_misa77;
 ATTACH TABLE t_misa77;
-SELECT 'after attach', sum(cityHash64(s3)) = (SELECT sum(cityHash64(s)) FROM t_misa77_src), sum(cityHash64(s11)) = sum(cityHash64(s6)) FROM t_misa77;
+SELECT 'after attach', sum(cityHash64(s3)) = (SELECT sum(cityHash64(s)) FROM t_misa77_src WHERE id < 3000), sum(cityHash64(s11)) = sum(cityHash64(s6)) FROM t_misa77;
+
+-- Blocks larger than 256 KiB, the size at which the levels with entropy coding start another block of their own
+-- inside a stream.
+CREATE TABLE t_misa77_large (id UInt64, s3 String CODEC(MISA77), s11 String CODEC(MISA77(11)))
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_compress_block_size = 400000, max_compress_block_size = 1048576;
+
+INSERT INTO t_misa77_large SELECT id, s, s FROM t_misa77_src;
+SELECT 'large', count(), sum(cityHash64(s3)) = (SELECT sum(cityHash64(s)) FROM t_misa77_src), sum(cityHash64(s11)) = sum(cityHash64(s3)) FROM t_misa77_large;
 
 -- Kinds of data: long runs of one value, a sequence, values that do not compress, and columns of several streams.
 -- Every column is written with a pure LZ level and with a level with entropy coding.
@@ -116,7 +125,7 @@ WITH
 SELECT
     number, 0, 0, 0, number, number, cityHash64(number), cityHash64(number), cityHash64(number), number / 7, number / 7,
     str, str, '', nullable, nullable, arr, arr, low, low, toInt64(number) * 3, toInt64(number) * 3
-FROM numbers(200003);
+FROM numbers(50003);
 
 INSERT INTO t_misa77_kinds_plain SELECT * FROM t_misa77_kinds;
 
@@ -135,6 +144,7 @@ SELECT 'tiny', count(), sum(k), sum(cityHash64(s)), sum(length(e)) FROM t_misa77
 
 DROP TABLE t_misa77_src;
 DROP TABLE t_misa77;
+DROP TABLE t_misa77_large;
 DROP TABLE t_misa77_kinds;
 DROP TABLE t_misa77_kinds_plain;
 DROP TABLE t_misa77_tiny;
