@@ -1575,8 +1575,10 @@ void QueryOracle::generateConcurrentWriteQueries(
     SQLQueryInner * write = concurrent.mutable_single_query()->mutable_explain()->mutable_inner_query();
     SettingValues * write_settings = nullptr;
 
-    /// A merge drops all-zero `SummingMergeTree` rows that `FINAL` keeps, so background merges change the read
-    compare_concurrent_write = fc.use_concurrent_write_oracle > 1 && !t.isSummingMergeTree(true);
+    /// A merge drops all-zero `SummingMergeTree` rows that `FINAL` keeps, so background merges change the read. The engines
+    /// that aggregate in merges also sum floating-point values in the order the merges take, which `FINAL` sees
+    compare_concurrent_write = fc.use_concurrent_write_oracle > 1 && !t.isSummingMergeTree(true)
+        && !t.hasEngine(TableEngineValues::AggregatingMergeTree, true) && !t.hasEngine(TableEngineValues::GraphiteMergeTree, true);
 
     const auto err = std::filesystem::remove(qcfile);
     UNUSED(err);
