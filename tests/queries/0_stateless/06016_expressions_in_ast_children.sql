@@ -60,11 +60,21 @@ DROP ROW POLICY p_06016 ON t;
 
 SELECT 'query cache';
 SELECT * APPLY(x -> x + rand()) FROM t SETTINGS use_query_cache = 1; -- { serverError QUERY_CACHE_USED_WITH_NONDETERMINISTIC_FUNCTIONS }
+-- The function of `APPLY(f)` is a name, not an expression, so there is no function to find among the children.
+SELECT * APPLY(rand) FROM t SETTINGS use_query_cache = 1; -- { serverError QUERY_CACHE_USED_WITH_NONDETERMINISTIC_FUNCTIONS }
+SELECT * APPLY(toString) FROM t WHERE a = 5 SETTINGS use_query_cache = 1;
 
 SELECT 'rename of a column';
-CREATE TABLE t_rename (a UInt64, b UInt64, c UInt64, d Date) ENGINE = MergeTree ORDER BY a TTL d + INTERVAL 1 DAY GROUP BY a SET b = max(c);
+-- The assignments are idempotent: the rows of a group are aggregated again by every merge.
+CREATE TABLE t_rename (a UInt64, b UInt64, c UInt64, d Date) ENGINE = MergeTree ORDER BY a TTL d + INTERVAL 1 DAY GROUP BY a SET b = max(c), c = max(c);
 ALTER TABLE t_rename RENAME COLUMN c TO renamed;
-SELECT extract(create_table_query, 'SET b = max\\(\\w+\\)') FROM system.tables WHERE database = currentDatabase() AND name = 't_rename';
+SELECT extract(create_table_query, 'SET \\w+ = max\\(\\w+\\), \\w+ = max\\(\\w+\\)') FROM system.tables WHERE database = currentDatabase() AND name = 't_rename';
+-- The column that is assigned is a name in the assignment, not an identifier.
+ALTER TABLE t_rename RENAME COLUMN b TO target;
+SELECT extract(create_table_query, 'SET \\w+ = max\\(\\w+\\), \\w+ = max\\(\\w+\\)') FROM system.tables WHERE database = currentDatabase() AND name = 't_rename';
+INSERT INTO t_rename VALUES (1, 1, 5, '2000-01-01'), (1, 2, 7, '2000-01-01'), (2, 3, 9, '2000-01-01');
+OPTIMIZE TABLE t_rename FINAL;
+SELECT a, target, renamed FROM t_rename ORDER BY a;
 
 DROP TABLE t_rename;
 DROP TABLE t_ttl;

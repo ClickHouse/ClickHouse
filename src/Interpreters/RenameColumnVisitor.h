@@ -5,6 +5,7 @@
 namespace DB
 {
 
+class ASTAssignment;
 class ASTIdentifier;
 class ColumnsDescription;
 
@@ -12,8 +13,6 @@ class ColumnsDescription;
 /// name column_name to rename_to
 struct RenameColumnData
 {
-    using TypeToVisit = ASTIdentifier;
-
     String column_name;
     String rename_to;
     /// Also rename the column in a reference to its subcolumn, such as `column_name.x`. This is for the key expressions of
@@ -25,8 +24,18 @@ struct RenameColumnData
     const ColumnsDescription * columns = nullptr;
 
     void visit(ASTIdentifier & identifier, ASTPtr & ast) const;
+    /// The column that is assigned is a name in the node, not an identifier: `SET column_name = ...` of `TTL ... GROUP BY`.
+    void visit(ASTAssignment & assignment) const;
 };
 
-using RenameColumnMatcher = OneTypeMatcher<RenameColumnData>;
+class RenameColumnMatcher
+{
+public:
+    using Data = RenameColumnData;
+
+    static bool needChildVisit(const ASTPtr &, const ASTPtr &) { return true; }
+    static void visit(ASTPtr & ast, Data & data);
+};
+
 using RenameColumnVisitor = InDepthNodeVisitor<RenameColumnMatcher, true>;
 }

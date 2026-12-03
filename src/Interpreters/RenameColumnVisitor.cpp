@@ -1,5 +1,6 @@
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/RenameColumnVisitor.h>
+#include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/ColumnsDescription.h>
 
@@ -40,6 +41,20 @@ void RenameColumnData::visit(ASTIdentifier & identifier, ASTPtr & ast) const
             identifier.setShortName(rename_to + identifier_column_name->substr(column_name.size()));
         }
     }
+}
+
+void RenameColumnData::visit(ASTAssignment & assignment) const
+{
+    if (assignment.column_name == column_name)
+        assignment.column_name = rename_to;
+}
+
+void RenameColumnMatcher::visit(ASTPtr & ast, Data & data)
+{
+    if (auto * identifier = ast->as<ASTIdentifier>())
+        data.visit(*identifier, ast);
+    else if (auto * assignment = ast->as<ASTAssignment>())
+        data.visit(*assignment);
 }
 
 }

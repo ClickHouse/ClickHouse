@@ -14,5 +14,9 @@ set operations
 8	8
 a IN (SELECT 1 UNION DISTINCT SELECT 2)
 query cache
+5	5
 rename of a column
-SET b = max(renamed)
+SET b = max(renamed), renamed = max(renamed)
+SET target = max(renamed), renamed = max(renamed)
+1	7	7
+2	9	9
