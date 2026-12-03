@@ -7500,6 +7500,20 @@ void StorageReplicatedMergeTree::alter(
         /// the change of the metadata below: a mutation and a change of the sorting key cannot miss each other.
         const bool starts_new_sorting_key_version = future_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion();
 
+        /// `checkAlterIsPossible` does not let ALTER change a column that a previous sorting key depends on, or set a TTL
+        /// for it, while the table has data parts with that key: the mutation of such an ALTER would change a key column
+        /// of these parts. It has looked at the parts that this replica has. The parts that are being inserted, and the parts
+        /// that this replica has to get from other replicas, can have any of the previous sorting keys, so such an ALTER
+        /// waits for them, as a mutation of such a column does (see `mutate`).
+        if (current_metadata->hasPreviousSortingKeys())
+        {
+            if (const auto reason = getReasonWhyAlterAffectsPreviousSortingKeys(future_metadata, *current_metadata);
+                reason && hasDataPartsWithUnknownSortingKeys(zookeeper))
+                throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                    "{}: this replica does not have all the data parts of the table yet, or some data parts are being inserted, "
+                    "so it does not know whether some of them are sorted by that key. Try again later", *reason);
+        }
+
         /// See below. Held until the metadata is written, like the block numbers of the mutation of ALTER.
         std::optional<EphemeralLocksInPartitions> sorting_key_change_barrier;
         std::optional<int32_t> block_numbers_version_of_barrier;
@@ -9698,6 +9712,32 @@ void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(
 
     if (sync_queue && !waitForProcessingQueue(sync_timeout_ms, SyncReplicaMode::LIGHTWEIGHT, {}))
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Failed to sync replica with timeout {}", sync_timeout_ms);
+}
+
+bool StorageReplicatedMergeTree::hasDataPartsWithUnknownSortingKeys(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    /// An insert that has got its block number writes a part with the keys that the table had when the insert started.
+    {
+        std::optional<PartitionIdsHint> partition_ids_hint;
+        zkutil::ZooKeeperPtr zookeeper_to_get_blocks = zookeeper;
+        const auto committing_blocks = getCommittingBlocks(zookeeper_to_get_blocks, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
+
+        for (const auto & [_, blocks] : committing_blocks)
+            for (const auto & block : blocks)
+                if (block.op == CommittingBlock::Op::NewPart || block.op == CommittingBlock::Op::Unknown)
+                    return true;
+    }
+
+    /// The logs are pulled after that: a part that was committed before is in the queue until this replica has it.
+    queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
+
+    ReplicatedMergeTreeQueue::LogEntriesData queue_entries;
+    queue.getEntries(queue_entries);
+    return std::ranges::any_of(queue_entries, [](const ReplicatedMergeTreeLogEntryData & entry)
+    {
+        return entry.type == LogEntry::GET_PART || entry.type == LogEntry::ATTACH_PART
+            || entry.type == LogEntry::REPLACE_RANGE || entry.type == LogEntry::CLONE_PART_FROM_SHARD;
+    });
 }
 
 bool StorageReplicatedMergeTree::hasLightweightUpdatesInProgress() const

@@ -4491,25 +4491,25 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     /// and it is analyzed with a condition of its own (see `buildIndexes`). So the primary index is used if the filter
     /// constrains the primary key of the table or the primary key that some of the parts to read still have.
     /// Like a condition on the primary key of the table, which does not help for the parts with a previous one,
-    /// it does not have to help for every part.
-    const bool is_primary_key_used = !indexes->key_condition->generateUnsubstituted().alwaysUnknownOrTrue()
-        || std::ranges::any_of(indexes->key_conditions_for_previous_sorting_keys, [](const auto & version_and_condition)
+    /// it does not have to help for every part. But the parts with a previous key are known only after the pruning
+    /// by partition: a part that is not read does not count. So this case is decided below, after `filterParts`.
+    const bool is_primary_key_of_table_used = !indexes->key_condition->generateUnsubstituted().alwaysUnknownOrTrue();
+    const bool can_use_previous_primary_key = !is_primary_key_of_table_used
+        && std::ranges::any_of(indexes->key_conditions_for_previous_sorting_keys, [](const auto & version_and_condition)
         {
             return !version_and_condition.second.key_condition->generateUnsubstituted().alwaysUnknownOrTrue();
         });
 
-    if (!is_primary_key_used)
-    {
-        if (settings[Setting::force_primary_key])
-        {
-            throw Exception(ErrorCodes::INDEX_NOT_USED,
-                "Primary key ({}) is not used and setting 'force_primary_key' is set",
-                fmt::join(primary_key_column_names, ", "));
-        }
-    } else
+    if (is_primary_key_of_table_used)
     {
         result.pk_condition_useful = true;
         ProfileEvents::increment(ProfileEvents::SelectQueriesWithPrimaryKeyUsage);
+    }
+    else if (!can_use_previous_primary_key && settings[Setting::force_primary_key])
+    {
+        throw Exception(ErrorCodes::INDEX_NOT_USED,
+            "Primary key ({}) is not used and setting 'force_primary_key' is set",
+            fmt::join(primary_key_column_names, ", "));
     }
 
     LOG_DEBUG(log, "Key condition: {}", indexes->key_condition->generateUnsubstituted().toString());
@@ -4539,6 +4539,28 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
         max_block_numbers_to_read.get(),
         log,
         result.index_stats);
+
+    if (can_use_previous_primary_key)
+    {
+        const bool is_previous_primary_key_used = std::ranges::any_of(res_parts, [&](const auto & part)
+        {
+            const auto it = indexes->key_conditions_for_previous_sorting_keys.find(part.data_part->getSortingKeyVersion());
+            return it != indexes->key_conditions_for_previous_sorting_keys.end()
+                && !it->second.key_condition->generateUnsubstituted().alwaysUnknownOrTrue();
+        });
+
+        if (is_previous_primary_key_used)
+        {
+            result.pk_condition_useful = true;
+            ProfileEvents::increment(ProfileEvents::SelectQueriesWithPrimaryKeyUsage);
+        }
+        else if (settings[Setting::force_primary_key])
+        {
+            throw Exception(ErrorCodes::INDEX_NOT_USED,
+                "Primary key ({}) is not used and setting 'force_primary_key' is set",
+                fmt::join(primary_key_column_names, ", "));
+        }
+    }
 
     /// the estimation passes prune the same parts again on their own, only the index analysis counts
     if (report_index_usage)

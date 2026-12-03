@@ -15,6 +15,10 @@ CREATE TABLE t_previous_keys_log (a UInt64) ENGINE = Log PREVIOUS PRIMARY KEY a 
 
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 't\\_previous\\_keys\\_%';
 
+-- A database engine does not have them either: the clause is not parsed there.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic PREVIOUS ORDER BY a; -- { clientError SYNTAX_ERROR }
+SELECT count() FROM system.databases WHERE name = {CLICKHOUSE_DATABASE_1:String};
+
 -- The engines of the MergeTree family accept them.
 CREATE TABLE t_previous_keys_merge_tree (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY b PREVIOUS ORDER BY a;
 SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_previous_keys_merge_tree';

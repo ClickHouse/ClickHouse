@@ -153,6 +153,10 @@ public:
     bool supportsReplication() const override { return true; }
     bool supportsSortingKeyVersions() const override { return true; }
     bool hasLightweightUpdatesInProgress() const override;
+
+    /// Whether the table can have data parts whose version of the sorting key this replica does not know:
+    /// the parts that are being inserted, and the parts that the replica has to get from other replicas.
+    bool hasDataPartsWithUnknownSortingKeys(const zkutil::ZooKeeperPtr & zookeeper);
     bool supportsDeduplication() const override { return true; }
     bool supportsStreaming() const override { return true; }
 

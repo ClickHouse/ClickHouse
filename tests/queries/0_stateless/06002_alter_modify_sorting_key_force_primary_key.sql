@@ -47,3 +47,21 @@ SELECT a, b FROM t_modify_key_force_pk WHERE b = 20;
 SELECT a, b FROM t_modify_key_force_pk WHERE a = 2; -- { serverError INDEX_NOT_USED }
 
 DROP TABLE t_modify_key_force_pk;
+
+SELECT '-- a part with the previous primary key in a partition that the query does not read does not count';
+DROP TABLE IF EXISTS t_modify_key_force_pk_partitions;
+
+CREATE TABLE t_modify_key_force_pk_partitions (p UInt8, a UInt64, b UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY a
+SETTINGS merge_parts_with_previous_sorting_key = 0;
+
+INSERT INTO t_modify_key_force_pk_partitions VALUES (1, 10, 1);
+ALTER TABLE t_modify_key_force_pk_partitions MODIFY ORDER BY b;
+INSERT INTO t_modify_key_force_pk_partitions VALUES (2, 20, 2);
+
+SELECT p, a, b FROM t_modify_key_force_pk_partitions WHERE p = 1 AND a = 10;
+SELECT p, a, b FROM t_modify_key_force_pk_partitions WHERE a = 10;
+SELECT p, a, b FROM t_modify_key_force_pk_partitions WHERE p = 2 AND b = 2;
+SELECT p, a, b FROM t_modify_key_force_pk_partitions WHERE p = 2 AND a = 20; -- { serverError INDEX_NOT_USED }
+SELECT p, a, b FROM t_modify_key_force_pk_partitions WHERE p = 3 AND a = 20; -- { serverError INDEX_NOT_USED }
+
+DROP TABLE t_modify_key_force_pk_partitions;

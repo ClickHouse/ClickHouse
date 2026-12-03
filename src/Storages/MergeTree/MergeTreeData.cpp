@@ -17176,6 +17176,33 @@ static std::optional<String> findKeyColumnChangedByMutation(
     return {};
 }
 
+std::optional<String> MergeTreeData::getReasonWhyAlterAffectsPreviousSortingKeys(
+    const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata) const
+{
+    /// An ALTER of a column that a previous sorting key depends on replaces the key with an empty one, see `AlterCommands::apply`.
+    auto is_empty = [](const KeyDescription & key) { return key.column_names.size() <= key.additional_columns.size(); };
+
+    for (size_t version = 0; version < std::min(old_metadata.previous_sorting_keys.size(), new_metadata.previous_sorting_keys.size()); ++version)
+    {
+        const KeyDescription & old_key = old_metadata.previous_sorting_keys[version].sorting_key;
+        if (!is_empty(old_key) && is_empty(new_metadata.previous_sorting_keys[version].sorting_key))
+            return fmt::format("Cannot ALTER a column that the previous sorting key ({}) of the table depends on", fmt::join(old_key.column_names, ", "));
+    }
+
+    if (!new_metadata.column_ttls_by_name.empty())
+    {
+        NameSet columns_of_previous_keys;
+        for (const auto & previous_key : old_metadata.previous_sorting_keys)
+            addStorageColumnsRequiredForKey(columns_of_previous_keys, previous_key.sorting_key, old_metadata.columns);
+
+        for (const auto & name : columns_of_previous_keys)
+            if (new_metadata.column_ttls_by_name.contains(name) && !old_metadata.column_ttls_by_name.contains(name))
+                return fmt::format("Cannot set TTL for column {} of a previous sorting key of the table", backQuoteIfNeed(name));
+    }
+
+    return {};
+}
+
 void MergeTreeData::checkUnfinishedMutationsDoNotAffectSortingKey(
     const StorageInMemoryMetadata & new_metadata,
     const std::map<std::string, MutationCommands> & unfinished_mutations,

@@ -739,7 +739,8 @@ bool ParserStorage::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
         /// PREVIOUS [PRIMARY KEY expr] ORDER BY expr - a key that the table had before it was changed by ALTER.
         /// The clause can be repeated: the keys are listed from the oldest to the newest.
-        if (s_previous.ignore(pos, expected))
+        /// Only for a table: a database engine has nothing to do with it, and it would keep the clause in its metadata.
+        if (engine_kind == TABLE_ENGINE && s_previous.ignore(pos, expected))
         {
             ASTPtr previous_primary_key;
             ASTPtr previous_order_by;

@@ -973,6 +973,13 @@ public:
     /// had when it was written, so the unapplied patches have to be applied or dropped before the keys are changed.
     void assertNoPatchesForSortingKeyChange(ContextPtr local_context) const;
 
+    /// `checkAlterIsPossible` does not let ALTER change a column that a previous sorting key depends on, or set a TTL
+    /// for it, while the table has data parts with that key. It looks at the data parts that the table has.
+    /// This is for a replica that does not know all the data parts of the table: what such an ALTER would do
+    /// to a column of any previous sorting key, or nothing if it does not touch them.
+    std::optional<String> getReasonWhyAlterAffectsPreviousSortingKeys(
+        const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata) const;
+
     /// Metadata mutations (RENAME/DROP COLUMN) are applied to a part on read, as alter conversions derived from the
     /// table's own mutation history, which a clone into another table leaves behind. Call on the SOURCE table of a
     /// cross-table clone. Refuses a part only if a column the table has would read through a lost conversion.
