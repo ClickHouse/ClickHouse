@@ -9,6 +9,7 @@
 #include "config.h"
 
 #include <Common/logger_useful.h>
+#include <Common/re2.h>
 
 #include <algorithm>
 #include <charconv>
@@ -42,6 +43,15 @@ Cluster::Cluster(ClientConfig config_, TransportFactory factory_)
         throw Exception(ErrorKind::Config, "The bootstrap_brokers list must not be empty");
     for (const auto & entry : config.bootstrap_brokers)
         bootstrap.push_back(parseBrokerAddress(entry));
+
+    for (const auto & pattern : config.excluded_topics)
+    {
+        auto expression = std::make_shared<const re2::RE2>(pattern, re2::RE2::Quiet);
+        if (!expression->ok())
+            throw Exception(
+                ErrorKind::Config, "Invalid regular expression '{}' in the list of excluded topics: {}", pattern, expression->error());
+        excluded_topics.push_back(std::move(expression));
+    }
 
     /// Fail close on inconsistent security settings instead of silently
     /// downgrading (an ignored credential or TLS block hides a misconfiguration).
@@ -228,6 +238,11 @@ Cluster::Lease Cluster::acquireControl(const Net::Deadline & deadline)
 
 // -- Metadata cache --------------------------------------------------------------
 
+bool Cluster::isTopicExcluded(const String & topic) const
+{
+    return std::ranges::any_of(excluded_topics, [&](const auto & expression) { return re2::RE2::PartialMatch(topic, *expression); });
+}
+
 void Cluster::refreshMetadata(
     const std::vector<String> & topics_, bool allow_auto_create, bool tolerate_topic_errors, const Net::Deadline & deadline)
 {
@@ -235,6 +250,17 @@ void Cluster::refreshMetadata(
     request.topics.emplace();
     for (const auto & topic : topics_)
     {
+        /// An excluded topic does not exist for the client. It is not asked from the brokers
+        /// either, so that the request does not create it.
+        if (isTopicExcluded(topic))
+        {
+            if (!tolerate_topic_errors)
+                throw Exception(
+                    BrokerCode{BrokerError::UNKNOWN_TOPIC_OR_PARTITION},
+                    "Topic '{}' is in the list of excluded topics (`topic.blacklist`), which makes it unknown to the client",
+                    topic);
+            continue;
+        }
         Protocol::MetadataRequestTopic entry;
         entry.name = topic;
         request.topics->push_back(std::move(entry));
@@ -254,7 +280,7 @@ void Cluster::refreshMetadata(
     const auto now = std::chrono::steady_clock::now();
     for (const auto & topic : response.topics)
     {
-        if (!topic.name)
+        if (!topic.name || isTopicExcluded(*topic.name))
             continue;
         if (topic.error_code != BrokerError::NONE && topic.error_code != BrokerError::LEADER_NOT_AVAILABLE)
         {

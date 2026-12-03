@@ -148,6 +148,12 @@ struct ClientConfig
     /// name a replica in the same rack to read from (KIP-392). Empty: the fetches go to the leader.
     String client_rack;
 
+    /// Regular expressions for the names of topics that the client treats as if they did not exist
+    /// (`topic.blacklist` of librdkafka): they are not asked from the brokers and are not in the
+    /// metadata, so nothing is read from them and nothing is written to them. A name is excluded
+    /// when an expression matches a part of it; `^` and `$` anchor the expression.
+    std::vector<String> excluded_topics;
+
     std::chrono::milliseconds connect_timeout{10'000};
     /// Default per-operation deadline when the caller passes none.
     std::chrono::milliseconds request_timeout{30'000};

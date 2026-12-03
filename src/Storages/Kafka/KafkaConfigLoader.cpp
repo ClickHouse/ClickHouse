@@ -21,6 +21,7 @@
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/re2.h>
 #include <base/EnumReflection.h>
 
 #include <Poco/URI.h>
@@ -149,7 +150,7 @@ constexpr PropertyInfo property_table[] = {
     {"topic.metadata.refresh.fast.cnt", PropertyScope::Any, PropertyType::Integer, PropertyUse::Ignored, 0, 1000},
     {"topic.metadata.refresh.sparse", PropertyScope::Any, PropertyType::Boolean, PropertyUse::Ignored},
     {"topic.metadata.propagation.max.ms", PropertyScope::Any, PropertyType::Integer, PropertyUse::Mapped, 0, 3600000},
-    {"topic.blacklist", PropertyScope::Any, PropertyType::String, PropertyUse::Ignored},
+    {"topic.blacklist", PropertyScope::Any, PropertyType::String, PropertyUse::Mapped},
     {"debug", PropertyScope::Any, PropertyType::Flags, PropertyUse::Ignored, 0, 0, "generic,broker,topic,metadata,feature,queue,msg,protocol,cgrp,security,fetch,interceptor,plugin,consumer,admin,eos,mock,assignor,conf,telemetry,all"},
     {"socket.timeout.ms", PropertyScope::Any, PropertyType::Integer, PropertyUse::Mapped, 10, 300000},
     {"socket.blocking.max.ms", PropertyScope::Any, PropertyType::Integer, PropertyUse::Ignored, 1, 60000},
@@ -375,6 +376,45 @@ std::vector<std::string_view> splitList(std::string_view list)
             break;
         list.remove_prefix(comma + 1);
     }
+    return res;
+}
+
+/// The regular expressions of `topic.blacklist`. They are separated by commas, and a comma that is
+/// a part of an expression is written twice, as in librdkafka.
+std::vector<String> parseExcludedTopics(std::string_view list)
+{
+    std::vector<String> res;
+    String current;
+    auto finish = [&]
+    {
+        const auto pattern = trimWhitespace(current);
+        if (!pattern.empty())
+        {
+            const re2::RE2 expression(pattern, re2::RE2::Quiet);
+            if (!expression.ok())
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Invalid regular expression `{}` in Kafka property `topic.blacklist`: {}",
+                    pattern,
+                    expression.error());
+            res.emplace_back(pattern);
+        }
+        current.clear();
+    };
+
+    for (size_t i = 0; i < list.size(); ++i)
+    {
+        if (list[i] != ',')
+            current += list[i];
+        else if (i + 1 < list.size() && list[i + 1] == ',')
+        {
+            current += ',';
+            ++i;
+        }
+        else
+            finish();
+    }
+    finish();
     return res;
 }
 
@@ -1494,6 +1534,7 @@ void fillClientConfig(
     if (properties.has("socket.connection.setup.timeout.ms"))
         client.connect_timeout = std::chrono::milliseconds(properties.getInt("socket.connection.setup.timeout.ms", 0));
     client.metadata_max_age = getMetadataMaxAge(properties);
+    client.excluded_topics = parseExcludedTopics(properties.getString("topic.blacklist"));
 
     /// The client refuses a configuration of TLS or of SASL together with a protocol that does not use it.
     /// In the configuration of a table it is common: the properties of the `<kafka>` section are for

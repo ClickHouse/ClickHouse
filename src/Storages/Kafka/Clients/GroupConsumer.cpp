@@ -100,6 +100,16 @@ GroupConsumer::GroupConsumer(ClientConfig client_config, GroupConsumerConfig con
             config.heartbeat_interval.count(),
             config.session_timeout.count());
 
+    for (const auto & topic : config.topics)
+    {
+        if (cluster.isTopicExcluded(topic))
+            LOG_WARNING(log, "Group '{}': topic '{}' is in the list of excluded topics (`topic.blacklist`), it is not read", config.group_id, topic);
+        else
+            subscription.push_back(topic);
+    }
+    if (subscription.empty())
+        throw Exception(ErrorKind::Config, "All topics of the consumer are in the list of excluded topics (`topic.blacklist`)");
+
     snapshot.state = stateName(State::Unjoined);
     last_poll = Clock::now();
 }
@@ -316,7 +326,7 @@ void GroupConsumer::sendJoinGroup()
     request.rebalance_timeout_ms = static_cast<Int32>(config.max_poll_interval.count());
     request.member_id = member_id;
     request.group_instance_id = config.group_instance_id;
-    const Bytes metadata = Protocol::ConsumerSubscription{config.topics}.encode();
+    const Bytes metadata = Protocol::ConsumerSubscription{subscription}.encode();
     for (const auto & strategy : config.assignment_strategies)
         request.protocols.push_back({strategy, metadata});
 
@@ -453,9 +463,12 @@ std::vector<Protocol::SyncGroupAssignment> GroupConsumer::assignAsLeader(const P
     members.reserve(response.members.size());
     for (const auto & member : response.members)
     {
-        auto subscription = Protocol::ConsumerSubscription::decode(member.metadata);
-        all_topics.insert(subscription.topics.begin(), subscription.topics.end());
-        members.push_back({member.member_id, member.group_instance_id, std::move(subscription.topics)});
+        auto member_subscription = Protocol::ConsumerSubscription::decode(member.metadata);
+        /// A member with another configuration can ask for a topic that is excluded here. The leader
+        /// does not assign it, as it does not assign a topic that does not exist.
+        std::erase_if(member_subscription.topics, [&](const String & topic) { return cluster.isTopicExcluded(topic); });
+        all_topics.insert(member_subscription.topics.begin(), member_subscription.topics.end());
+        members.push_back({member.member_id, member.group_instance_id, std::move(member_subscription.topics)});
     }
 
     group_topics.assign(all_topics.begin(), all_topics.end());

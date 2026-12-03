@@ -1742,6 +1742,83 @@ TEST(KafkaClientGroupConsumer, ASyncThatTheCoordinatorDoesNotAnswerIsGivenUpAndT
     EXPECT_EQ(rig.consumer.getStatistics().generation_id, 2);
 }
 
+TEST(KafkaClientGroupConsumer, ExcludedTopicsAreNotInTheSubscription)
+{
+    auto config = consumerConfig();
+    config.topics = {"secret", "t"};
+    auto client_config = clientConfig();
+    client_config.excluded_topics = {"^secret$"};
+    Rig rig(config, modernBrokers(), client_config);
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+
+    const auto joins = rig.brokers.sent<JoinGroupRequest>();
+    ASSERT_EQ(joins.size(), 1);
+    EXPECT_EQ(ConsumerSubscription::decode(joins[0].request.protocols.at(0).metadata).topics, (Strings{"t"}));
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+}
+
+TEST(KafkaClientGroupConsumer, AConsumerOfExcludedTopicsOnlyIsRefused)
+{
+    auto config = consumerConfig();
+    config.topics = {"secret"};
+    auto client_config = clientConfig();
+    client_config.excluded_topics = {"^secret$"};
+    const auto thrown = thrownBy([&] { Rig rig(config, modernBrokers(), client_config); });
+    ASSERT_TRUE(thrown.has_value());
+    EXPECT_EQ(thrown->first, ErrorKind::Config);
+}
+
+TEST(KafkaClientGroupConsumer, TheLeaderDoesNotAssignExcludedTopics)
+{
+    auto client_config = clientConfig();
+    client_config.excluded_topics = {"^secret$"};
+    Rig rig(consumerConfig(), modernBrokers(), client_config);
+    rig.brokers.topics["secret"] = {1};
+
+    /// Another member, with another configuration, asks for the topic that is excluded here.
+    rig.brokers.replyWith<JoinGroupRequest>([](const JoinGroupRequest & request)
+    {
+        JoinGroupResponse response;
+        response.generation_id = 1;
+        response.protocol_type = "consumer";
+        response.protocol_name = request.protocols.at(0).name;
+        response.leader = "member-1";
+        response.member_id = "member-1";
+        JoinGroupMember self;
+        self.member_id = "member-1";
+        self.metadata = request.protocols.at(0).metadata;
+        JoinGroupMember other;
+        other.member_id = "member-2";
+        other.metadata = ConsumerSubscription{{"secret"}}.encode();
+        response.members = {other, self};
+        return response;
+    });
+    std::map<String, std::map<String, std::vector<Int32>>> assigned;
+    rig.brokers.replyWith<SyncGroupRequest>([&](const SyncGroupRequest & request)
+    {
+        SyncGroupResponse response;
+        response.protocol_type = "consumer";
+        response.protocol_name = request.protocol_name;
+        for (const auto & assignment : request.assignments)
+        {
+            assigned[assignment.member_id] = ConsumerAssignment::decode(assignment.assignment).partitions;
+            if (assignment.member_id == request.member_id)
+                response.assignment = assignment.assignment;
+        }
+        return response;
+    });
+
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+    EXPECT_EQ(assigned["member-1"], (std::map<String, std::vector<Int32>>{{"t", {0}}}));
+    EXPECT_TRUE(assigned["member-2"].empty());
+    /// The metadata of the excluded topic is not asked for.
+    for (const auto & sent : rig.brokers.sent<MetadataRequest>())
+        for (const auto & topic : *sent.request.topics)
+            EXPECT_NE(topic.name, std::optional<String>{"secret"});
+}
+
 TEST(KafkaClientGroupConsumer, AFetchErrorOfAnotherKindIsReported)
 {
     Rig rig;

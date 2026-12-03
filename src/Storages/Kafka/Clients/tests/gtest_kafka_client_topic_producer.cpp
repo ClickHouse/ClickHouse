@@ -499,3 +499,19 @@ TEST(KafkaClientTopicProducer, ATimeoutOfSendKeepsTheRecords)
     EXPECT_EQ(acks[1].base_offset, 12);
     EXPECT_EQ(acks[1].record_count, 3u);
 }
+
+TEST(KafkaClientTopicProducer, AnExcludedTopicIsRefused)
+{
+    auto config = Rig::makeConfig();
+    config.excluded_topics = {"^t$"};
+    Cluster cluster(config, [] () -> std::unique_ptr<Net::Transport> { throw Exception(ErrorKind::Connection, "No connection is expected"); });
+    try
+    {
+        TopicProducer producer(cluster, "t", {});
+        FAIL() << "a producer for an excluded topic was created";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Config);
+    }
+}

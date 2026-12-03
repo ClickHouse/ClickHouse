@@ -77,6 +77,12 @@ struct TopicProducer::Impl
         , options(options_)
         , log(cluster.getLogger())
     {
+        /// Otherwise the records would wait for a topic that never appears, until they time out.
+        if (cluster.isTopicExcluded(topic))
+            throw Exception(
+                ErrorKind::Config,
+                "Topic '{}' is in the list of excluded topics (`topic.blacklist`), nothing can be written to it",
+                topic);
     }
 
     /// Asks the brokers how many partitions the topic has.

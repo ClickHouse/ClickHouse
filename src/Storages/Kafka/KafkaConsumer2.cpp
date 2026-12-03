@@ -382,7 +382,7 @@ KafkaConsumer2::TopicPartitionOffsets KafkaConsumer2::getAllTopicPartitionOffset
                 }
             }
             if (unknown_topics.erase(topic))
-                LOG_INFO(log, "Topic {} is known to the brokers again", topic);
+                LOG_INFO(log, "Topic {} has partitions to read again", topic);
         }
         catch (const Kafka::Exception & e)
         {
@@ -391,7 +391,7 @@ KafkaConsumer2::TopicPartitionOffsets KafkaConsumer2::getAllTopicPartitionOffset
             if (e.getKind() == Kafka::ErrorKind::Broker && e.getBrokerCode() == Kafka::BrokerError::UNKNOWN_TOPIC_OR_PARTITION)
             {
                 if (unknown_topics.insert(topic).second)
-                    LOG_WARNING(log, "Topic {} is not known to the brokers, it has no partitions to read", topic);
+                    LOG_WARNING(log, "Topic {} has no partitions to read: {}", topic, e.message());
                 continue;
             }
 

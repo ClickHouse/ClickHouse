@@ -758,3 +758,64 @@ TEST(KafkaClientCluster, PartitionReaderFollowsThePreferredReadReplica)
     EXPECT_EQ(to_replica[1].topics[0].partitions[0].fetch_offset, 2);
     EXPECT_EQ(to_leader[1].topics[0].partitions[0].fetch_offset, 2);
 }
+
+TEST(KafkaClientCluster, AnExcludedTopicIsUnknownAndIsNotAskedFromTheBrokers)
+{
+    auto config = Rig::makeConfig();
+    config.excluded_topics = {"^secret", "internal$"};
+    Rig rig(
+        {
+            {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+        },
+        config);
+
+    EXPECT_TRUE(rig.cluster.isTopicExcluded("secret-events"));
+    EXPECT_TRUE(rig.cluster.isTopicExcluded("billing-internal"));
+    EXPECT_FALSE(rig.cluster.isTopicExcluded("t"));
+    /// An expression matches a part of the name unless it is anchored.
+    EXPECT_FALSE(rig.cluster.isTopicExcluded("not-secret"));
+    EXPECT_FALSE(rig.cluster.isTopicExcluded("internal-events"));
+
+    /// No request: the test scripted one connection, and it is not opened.
+    try
+    {
+        rig.cluster.topicMetadata("secret-events", forever);
+        FAIL() << "the metadata of an excluded topic did not throw";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Broker);
+        EXPECT_EQ(e.getBrokerCode(), BrokerError::UNKNOWN_TOPIC_OR_PARTITION);
+    }
+    EXPECT_EQ(rig.pending->size(), 1);
+
+    /// With the other topics it is left out of the request.
+    rig.cluster.refreshMetadata({"secret-events", "t"}, /* allow_auto_create = */ true, /* tolerate_topic_errors = */ true, forever);
+    EXPECT_FALSE(rig.cluster.cachedTopic("secret-events").has_value());
+    EXPECT_TRUE(rig.cluster.cachedTopic("t").has_value());
+
+    const auto frames = rig.transports[0]->writtenFrames();
+    ASSERT_EQ(frames.size(), 2);
+    Reader r(frames[1]);
+    const auto header = RequestHeader::decode(r, true);
+    ASSERT_EQ(header.api_key, toWire(APIKey::Metadata));
+    const auto request = MetadataRequest::decode(r, header.api_version);
+    ASSERT_TRUE(request.topics.has_value());
+    ASSERT_EQ(request.topics->size(), 1);
+    EXPECT_EQ(request.topics->at(0).name, std::optional<String>{"t"});
+}
+
+TEST(KafkaClientCluster, AnInvalidExpressionForExcludedTopicsIsRefused)
+{
+    auto config = Rig::makeConfig();
+    config.excluded_topics = {"("};
+    try
+    {
+        Cluster cluster(config);
+        FAIL() << "an invalid regular expression was accepted";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Config);
+    }
+}

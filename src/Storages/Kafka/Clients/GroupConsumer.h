@@ -314,6 +314,8 @@ private:
     void reportError(const Exception & e) const;
 
     const GroupConsumerConfig config;
+    /// `GroupConsumerConfig::topics` without the ones that the client excludes (`ClientConfig::excluded_topics`).
+    std::vector<String> subscription;
     const Callbacks callbacks;
     Cluster cluster;
     LoggerPtr log;

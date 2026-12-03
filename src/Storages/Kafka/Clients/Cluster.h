@@ -22,6 +22,11 @@
 #include <unordered_map>
 #include <vector>
 
+namespace re2
+{
+class RE2;
+}
+
 namespace DB::Kafka
 {
 
@@ -52,6 +57,9 @@ public:
     void wakeup() { wakeup_source->wakeup(); }
     const Net::WakeupSource & getWakeupSource() const { return *wakeup_source; }
     const ClientConfig & getConfig() const { return config; }
+
+    /// The name matches one of `ClientConfig::excluded_topics`: for this client the topic does not exist.
+    bool isTopicExcluded(const String & topic) const;
 
     /// RAII connection checkout. Returns the connection to the pool on
     /// destruction when it is still healthy, drops it otherwise.
@@ -140,6 +148,8 @@ private:
     std::vector<std::pair<Int32, BrokerAddress>> controlCandidates();
 
     ClientConfig config;
+    /// `ClientConfig::excluded_topics`, compiled.
+    std::vector<std::shared_ptr<const re2::RE2>> excluded_topics;
     std::vector<BrokerAddress> bootstrap;
     std::shared_ptr<Net::WakeupSource> wakeup_source;
     TransportFactory factory;
