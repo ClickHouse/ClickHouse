@@ -1,5 +1,5 @@
 -- Aggregation by one 8-bit key keeps the states in a lookup table. A few aggregate functions with small states
--- (`sum`, `count`, `avg`, `min`, `max`, `any`, ...) have `addBatchLookupTable8` and add the rows to temporary tables of states.
+-- (`sum`, `count`, `avg`, `min`, `max`, `any`, `deltaSum`, ...) have `addBatchLookupTable8` and add the rows to temporary tables of states.
 -- The other functions get the states of the rows, which are found once for all of them.
 -- Both kinds can be in one query in any order, and the states of a key are created by the function that sees the key first.
 -- The results must be the same as with a wider key.
@@ -33,7 +33,8 @@ FROM numbers(10000);
 
 CREATE VIEW key8_only_with_lookup_table AS
 SELECT k8, k16,
-    (count(), sum(x), sum(f), avg(x), avg(f), min(x), max(f), any(x), anyLast(x), sumKahan(f), sumWithOverflow(x), sumCount(x), count(nx)) AS r
+    (count(), sum(x), sum(f), avg(x), avg(f), min(x), max(f), any(x), anyLast(x), sumKahan(f), sumWithOverflow(x), sumCount(x), count(nx),
+     deltaSum(w), groupBitOr(x), groupBitAnd(x), groupBitXor(x)) AS r
 FROM key8_mixed_data GROUP BY GROUPING SETS ((k8), (k16));
 
 -- With large states, with states of medium size, with memory in the arena, with combinators,
@@ -41,7 +42,7 @@ FROM key8_mixed_data GROUP BY GROUPING SETS ((k8), (k16));
 CREATE VIEW key8_only_without_lookup_table AS
 SELECT k8, k16,
     (uniq(x), uniqExact(x), quantileExact(f), varPop(f), corr(f, x), groupArray(x), any(s), max(s), argMax(x, f),
-     argMin(toUInt8(x % 200), toUInt8(w)), avgWeighted(f, w), deltaSum(x), uniqUpTo(3)(x), groupBitOr(x), groupBitAnd(x), groupBitXor(x),
+     argMin(toUInt8(x % 200), toUInt8(w)), avgWeighted(f, w), deltaSum(x), uniqUpTo(3)(x), deltaSumTimestamp(x, w),
      sumIf(x, cond), countIf(cond), sum(nx), avg(nx), sumDistinct(x % 10), sumOrNull(x), finalizeAggregation(sumState(x))) AS r
 FROM key8_mixed_data GROUP BY GROUPING SETS ((k8), (k16));
 
