@@ -22,7 +22,7 @@ extern const int LOGICAL_ERROR;
 
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
 BuildResult HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::insertFromBlockImpl(
-    HashJoin & join, HashJoinTable & table, const HashJoinTable::InsertRows & rows, size_t stream, bool checked, bool block_reserved)
+    HashJoin & join, HashJoinTable & table, const HashJoinTable::InsertRows & rows, size_t stream, const ArrivedRows * arrived)
 {
     static_assert((STRICTNESS == JoinStrictness::Asof) == std::is_same_v<MapsTemplate, HashJoin::MapsAsof>);
     const HashJoinTable::InsertSettings settings{
@@ -31,13 +31,14 @@ BuildResult HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::insertFromBlockImpl
         .must_keep_right_blocks = join.mustKeepRightBlocks(),
         .asof_type = join.getAsofType(),
         .asof_inequality = join.getAsofInequality()};
-    const auto add_bytes = [&](size_t bytes) { join.data->addBytes(join.data->bucket_bytes, bytes); };
-    if (!join.spill_budget)
-        return table.insert<MapsTemplate>(settings, rows, stream, add_bytes);
-
-    const auto held_bytes = [&] { return join.spillHeldBytes(); };
-    const HashJoinTable::InsertBudget budget(*join.spill_budget, held_bytes, checked, block_reserved);
-    return table.insert<MapsTemplate>(settings, rows, stream, add_bytes, &budget);
+    const auto add_bytes = [&](size_t bytes, bool buffers)
+    {
+        join.data->addBytes(join.data->bucket_bytes, bytes);
+        /// A round reserves the buffers of the tables, and admits the arena without reserving it.
+        if (arrived && buffers)
+            join.releaseRoundBytes(bytes);
+    };
+    return table.insert<MapsTemplate>(settings, rows, stream, add_bytes, arrived);
 }
 
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>

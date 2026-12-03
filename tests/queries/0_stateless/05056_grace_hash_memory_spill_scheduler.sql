@@ -9,7 +9,8 @@ insert into grace_spill_05056_2 select cast(rand() as String) as k, cast(rand() 
 
 set max_threads=1;
 set join_algorithm='grace_hash';
-set max_memory_usage=314572800;
+-- The bucket in memory fits under this limit by itself, but the scheduler asks it to spill.
+set max_memory_usage=200000000;
 set enable_parallel_replicas=0;
 -- One bucket, so no row reaches disk unless the join is asked to repartition.
 set grace_hash_join_initial_buckets=1;

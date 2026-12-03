@@ -311,6 +311,8 @@ public:
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
     [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
     [[nodiscard]] size_t maxFill() const { return precalculated_max_fill; }
+    /// Lets the table fill up to `max_fill` elements before it grows. The next resize sets the usual limit again.
+    void setMaxFill(size_t max_fill) { precalculated_max_fill = max_fill; }
 
     /// Increase the size of the hash table.
     void increaseSize() { increaseSizeDegree(size_degree >= max_size_degree ? 1 : 2); }
@@ -377,6 +379,10 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     }
 
 public:
+    /// The smallest buffer that `setBufSize` puts in the Robin Hood mode, if the mode is allowed, and the load factor of that mode.
+    static constexpr size_t robin_hood_min_buffer_size = 1ULL << (robin_hood_size_degree + 1);
+    static constexpr size_t robin_hood_max_fill_percent = robin_hood_max_load_factor_percent;
+
     [[nodiscard]] UInt8 sizeDegree() const { return size_degree; }
     [[nodiscard]] bool isRobinHood() const { return robin_hood; }
 
@@ -410,6 +416,8 @@ public:
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
     [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
     [[nodiscard]] size_t maxFill() const { return precalculated_max_fill; }
+    /// Lets the table fill up to `max_fill` elements before it grows. The next resize sets the usual limit again.
+    void setMaxFill(size_t max_fill) { precalculated_max_fill = max_fill; }
 
     /// Increase the size of the hash table, or switch it to the Robin Hood mode without changing the size.
     void increaseSize()
@@ -1850,9 +1858,7 @@ public:
     /// its replacement before releasing the old buffer's accounting, even when allocation grows in place.
     /// Capacity gained by preceding resizes remains charged throughout subsequent resizes.
     /// Saturates at the maximum of `size_t` when the projected capacity or memory is not representable.
-    /// `reserve_elements` adds a `reserve` of that many elements before the inserts. Unless it saturates, `net_bytes` gets
-    /// the growth left after the last resize; the rest of the peak is the buffer that resize replaced.
-    [[nodiscard]] size_t estimateGrowthMemory(size_t additional_keys, size_t reserve_elements = 0, size_t * net_bytes = nullptr) const noexcept
+    [[nodiscard]] size_t estimateGrowthMemory(size_t additional_keys) const noexcept
     {
         auto projected_grower = grower;
         const size_t initial_bytes = getBufferSizeInBytes();
@@ -1862,35 +1868,6 @@ public:
             return max_size;
         size_t buffer_bytes = initial_bytes;
         size_t peak_extra_bytes = 0;
-
-        auto grow_to = [&](const Grower & next_grower)
-        {
-            size_t next_bytes = 0;
-            size_t extra_bytes = 0;
-            if (common::mulOverflow(next_grower.bufSize(), sizeof(Cell), next_bytes)
-                || common::addOverflow(buffer_bytes - initial_bytes, next_bytes, extra_bytes))
-                return false;
-            peak_extra_bytes = std::max(peak_extra_bytes, extra_bytes);
-            buffer_bytes = next_bytes;
-            return true;
-        };
-
-        if (reserve_elements > 1)
-        {
-            if (reserve_elements > max_size / 4)
-                return max_size;
-            auto reserved_grower = projected_grower;
-            reserved_grower.set(reserve_elements);
-            if (reserved_grower.bufSize() > projected_grower.bufSize())
-            {
-                if (!grow_to(reserved_grower))
-                    return max_size;
-                projected_grower = reserved_grower;
-            }
-            else if (reserved_grower.bufSize() == projected_grower.bufSize())
-                projected_grower = reserved_grower;
-        }
-
         while (projected_grower.overflow(projected_size))
         {
             /// The largest representable power-of-two capacity cannot grow further.
@@ -1901,11 +1878,14 @@ public:
             /// Switching to the Robin Hood mode does not allocate.
             if (projected_grower.bufSize() == prev_buf_size)
                 continue;
-            if (!grow_to(projected_grower))
+            size_t next_bytes = 0;
+            size_t extra_bytes = 0;
+            if (common::mulOverflow(projected_grower.bufSize(), sizeof(Cell), next_bytes)
+                || common::addOverflow(buffer_bytes - initial_bytes, next_bytes, extra_bytes))
                 return max_size;
+            peak_extra_bytes = std::max(peak_extra_bytes, extra_bytes);
+            buffer_bytes = next_bytes;
         }
-        if (net_bytes)
-            *net_bytes = buffer_bytes - initial_bytes;
         return peak_extra_bytes;
     }
 
@@ -1915,6 +1895,14 @@ public:
     {
         const size_t max_fill = grower.maxFill();
         return m_size < max_fill ? max_fill - m_size : 0;
+    }
+
+    /// Grows a buffer of fewer than `buf_size` cells, a power of two, to `buf_size` cells. Then lets the table fill up to
+    /// `max_fill_percent` of its cells before an insert grows it. The calling thread zeroes the new cells.
+    void resizeWithMaxFill(size_t buf_size, size_t max_fill_percent)
+    {
+        resize(0, buf_size);
+        grower.setMaxFill(grower.bufSize() / 100 * max_fill_percent + grower.bufSize() % 100 * max_fill_percent / 100);
     }
 
     [[nodiscard]] size_t getBufferSizeInCells() const

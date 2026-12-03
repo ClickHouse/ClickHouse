@@ -571,7 +571,7 @@
     M(JoinDelayedJoinedTransformBlockCount, "Number of blocks emitted by DelayedJoinedBlocksWorkerTransform.", ValueType::Number) \
     M(JoinDelayedJoinedTransformRowCount, "Number of rows emitted by DelayedJoinedBlocksWorkerTransform.", ValueType::Number) \
     M(JoinSpillingHashJoinSwitchedToGraceJoin, "Number of times a HashJoin was switched to GraceHashJoin due to memory limit in SpillingHashJoin.", ValueType::Number) \
-    M(JoinSpillingHashJoinBytesAtSwitch, "Bytes the HashJoin of a SpillingHashJoin held when it switched to GraceHashJoin or MergeJoin.", ValueType::Bytes) \
+    M(JoinSpillingHashJoinBytesAtSwitch, "Bytes the `HashJoin` of a `SpillingHashJoin` held when it switched to `GraceHashJoin` or `MergeJoin`.", ValueType::Bytes) \
     M(JoinSpillingHashJoinSwitchedToMergeJoin, "Number of times a HashJoin was switched to MergeJoin due to memory limit in SpillingHashJoin. MergeJoin is chosen instead of GraceHashJoin when the query plan requires the join to keep the row order of the left stream.", ValueType::Number) \
     M(HashJoinBuiltWithParallelLayout, "Number of hash tables built for hash joins as several parts. Up to `max_threads` threads fill the parts at the same time, and with `max_threads = 1` one thread fills them all. The `parallel_hash_join_threshold` setting decides which hash joins are built this way.", ValueType::Number) \
     M(HashJoinBuiltWithSerialLayout, "Number of hash tables built for hash joins as one part, one insert at a time. Each hash table counts once, so a grace hash join adds one for every bucket that it loads into memory. See HashJoinBuiltWithParallelLayout.", ValueType::Number) \
@@ -2003,6 +2003,13 @@ The server successfully detected this situation and will download merged part fr
     M(RuntimeFilterLookupsBeforeBuildFinished, "Number of blocks looked up in a JOIN Runtime Filter whose build side had not finished yet, which pass through unfiltered", ValueType::Number) \
     \
     M(JoinBuildPostProcessingMicroseconds, "Elapsed time of post-processing steps after building the right JOIN side.", ValueType::Microseconds) \
+    M(HashJoinArrivalMicroseconds, "Time a hash join that builds in two phases spent on the pass over the keys of each right block as it arrived, summed over the build streams.", ValueType::Microseconds) \
+    M(HashJoinRounds, "Number of rounds of hash joins that build in two phases. A round inserts the waiting right blocks into hash tables sized for their keys.", ValueType::Number) \
+    M(HashJoinRoundMicroseconds, "Elapsed time of the rounds of hash joins that build in two phases.", ValueType::Microseconds) \
+    M(HashJoinRoundAllocateMicroseconds, "Time the rounds of hash joins that build in two phases spent allocating and zeroing the buckets of their hash tables, summed over the threads. It includes the right blocks inserted as they arrive after new keys stopped coming.", ValueType::Microseconds) \
+    M(HashJoinRoundScatterMicroseconds, "Time the rounds of hash joins that build in two phases spent routing the rows of each block to the slots of their hash tables, or counting the rows per bucket, summed over the threads. It includes the right blocks inserted as they arrive after new keys stopped coming.", ValueType::Microseconds) \
+    M(HashJoinRoundInsertMicroseconds, "Time the rounds of hash joins that build in two phases spent inserting rows into their hash tables, summed over the threads. It includes the right blocks inserted as they arrive after new keys stopped coming.", ValueType::Microseconds) \
+    M(HashJoinRoundResizes, "Number of times an insert of a hash join that builds in two phases grew a bucket: one that a round had sized, because the estimate of the keys was too low, or one that a round checking `max_bytes_in_join` left unsized. It counts the inserts of rounds, and of right blocks as they arrive after new keys stopped coming.", ValueType::Number) \
     \
     M(JoinBuildRowStoreMicroseconds, "Elapsed time transforming the right JOIN side payload into row-major format.", ValueType::Microseconds) \
     \

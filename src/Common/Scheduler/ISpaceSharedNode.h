@@ -57,10 +57,12 @@ public:
     /// Minimum of the limits on allocated resource for all parent nodes (AllocationLimit::max_allocated).
     /// Required to reject impossible pending allocations and avoid infinite blocking.
     ResourceCost min_max_allocated = std::numeric_limits<ResourceCost>::max();
+    /// Minimum of the soft limits of all parent nodes that spill (`AllocationLimit::soft_limit` below its `max_allocated`).
+    ResourceCost min_soft_limit = std::numeric_limits<ResourceCost>::max();
 
-    /// Updates min_max_allocated and recursively propagates to children.
-    /// Called when a child is attached or when AllocationLimit::max_allocated changes.
-    virtual void updateMinMaxAllocated(ResourceCost new_value) = 0;
+    /// Updates `min_max_allocated` and `min_soft_limit` and recursively propagates to children.
+    /// Called when a child is attached or when a limit of an `AllocationLimit` changes.
+    virtual void updateMinMaxAllocated(ResourceCost new_value, ResourceCost new_soft_limit) = 0;
 
     struct Update
     {

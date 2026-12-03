@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Core/Defines.h>
-#include <Common/BitHelpers.h>
 #include <base/arithmeticOverflow.h>
 
 #include <algorithm>
@@ -13,22 +11,24 @@ namespace DB
 
 /// The admission rule of a hash join that may spill: an insert that would add `bytes` is admitted only if what the join
 /// holds, what other inserts in progress reserved and `bytes` stay under the limit (`max_bytes_before_external_join`).
-/// An insert reserves first and loads what the join holds after that; the other side adds what it allocated to what the
-/// join holds first and releases its reservation after that. So a check sees every byte at least once.
+/// `tryReserve` adds to the reservations before it loads what the join holds, and an insert adds what it allocated to what
+/// the join holds before it calls `release`. So a check sees every byte at least once.
 class JoinSpillBudget
 {
 public:
     explicit JoinSpillBudget(size_t limit_) : limit(limit_) {}
 
+    /// `also_fits` must fit together with `bytes`, but is not reserved: every insert that comes checks the same next table, and
+    /// a reservation of it would make a concurrent check count it twice.
     template <typename LoadHeld>
-    bool tryReserve(size_t bytes, LoadHeld && load_held)
+    bool tryReserve(size_t bytes, size_t also_fits, LoadHeld && load_held)
     {
-        if (bytes >= limit)
+        if (add(bytes, also_fits) >= limit)
             return false;
 
         const size_t prev = reserved.fetch_add(bytes, std::memory_order_acq_rel);
         const size_t held = load_held();
-        if (add(add(held, prev), bytes) >= limit)
+        if (add(add(add(held, prev), bytes), also_fits) >= limit)
         {
             reserved.fetch_sub(bytes, std::memory_order_release);
             return false;
@@ -44,17 +44,17 @@ public:
         return bytes;
     }
 
-    /// Call after the bytes are added to what the join holds, or after they are freed.
+    /// Call after the bytes are added to what the join holds, or once they will not be added.
     void release(size_t bytes) { reserved.fetch_sub(bytes, std::memory_order_release); }
 
     size_t getReserved() const { return reserved.load(std::memory_order_acquire); }
-    size_t getLimit() const { return limit; }
 
-    /// The most `tryReserve` would admit now, with `held` bytes held. Another insert may take it first.
-    size_t headroom(size_t held) const
+    /// Whether what the join holds and the reservations reach the limit. It loads the reservations first, as `tryReserve` does.
+    template <typename LoadHeld>
+    bool exhausted(LoadHeld && load_held) const
     {
-        const size_t used = add(held, getReserved());
-        return used >= limit ? 0 : limit - used - 1;
+        const size_t reserved_now = getReserved();
+        return add(load_held(), reserved_now) >= limit;
     }
 
     static size_t add(size_t a, size_t b)
@@ -67,18 +67,6 @@ public:
     {
         size_t res = 0;
         return common::mulOverflow(a, b, res) ? std::numeric_limits<size_t>::max() : res;
-    }
-
-    /// The most a `PaddedPODArray<T>` of `elements` elements allocates: the size with padding, rounded up to a power of two.
-    template <typename T>
-    static size_t paddedPodArrayBytes(size_t elements)
-    {
-        if (!elements)
-            return 0;
-        const size_t bytes = add(mul(elements, sizeof(T)), PADDING_FOR_SIMD + PADDING_FOR_SIMD - 1);
-        if (bytes > std::numeric_limits<size_t>::max() / 2)
-            return std::numeric_limits<size_t>::max();
-        return roundUpToPowerOfTwoOrZero(bytes);
     }
 
 private:

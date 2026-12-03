@@ -131,9 +131,9 @@ public:
     size_t spill(size_t at_least_bytes);
 
     /// The join whose blocks this one takes over: they count against the threshold until scattered. Call before the first block.
-    void setHeldElsewhere(std::shared_ptr<HashJoin> join) { held_elsewhere = std::move(join); }
-    /// Takes over a block of the `setHeldElsewhere` join, freeing each column once it is scattered.
-    void addHandedOverBlock(HashJoin & from, std::list<StoredBlock> taken, JoinBuildContext context);
+    void setHandOverSource(std::shared_ptr<HashJoin> join) { hand_over_source = std::move(join); }
+    /// Takes over a block of the `setHandOverSource` join, freeing each column once it is scattered.
+    void addHandedOverBlock(std::list<StoredBlock> taken, JoinBuildContext context);
 
 private:
     SpillableAdapter<GraceHashJoin> spillable{*this};
@@ -141,25 +141,40 @@ private:
     void initBuckets();
     /// Create empty join for in-memory processing.
     InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0);
+    /// Replaces `hash_join` with an empty join for bucket `bucket_index`, with no resident rows.
+    void startInMemoryJoin(size_t bucket_index, size_t reserve_num = 0);
+    /// With a threshold the bucket of the build phase keeps its blocks waiting, so it checks the limits itself: a round runs
+    /// before they can be crossed, and `break` stops reading the right side once the bucket reaches them.
+    bool bucketChecksLimits() const;
 
-    struct HandedOver;
+    /// Scatters a right block into the buckets and splits the bucket in memory on overflow. An `owned` block is freed as it is
+    /// scattered. `handed_over_bytes` is what `hand_over_source` still counts of the block; it drops to 0 once this join counts it.
+    void addBlockToJoinImpl(Block block, JoinBuildContext context, bool owned = false, size_t * handed_over_bytes = nullptr);
+    /// Inserts `block` into `hash_join`. Returns whether the join stored it, which it does not for a refused block or one it
+    /// drops. Caller holds `hash_join_mutex`.
+    bool addToInMemoryJoin(const Block & block, JoinBuildContext context, bool & refused, bool checked);
+    size_t heldElsewhereBytes() const;
 
-    /// Add right table block to the @join. Calls @rehash on overflow. An `owned` block is freed as it is scattered.
-    void addBlockToJoinImpl(Block block, JoinBuildContext context, bool owned = false, HandedOver * handed_over = nullptr);
-    size_t heldBytes() const;
-
-    /// The scatter hash of all rows of `block`, if any, while `resident_hash` needs it; `scattered` is what the scatter
-    /// that produced `block` found. Caller holds `hash_join_mutex`.
+    /// The scatter hash that all rows of `block` share, if they share one and `resident_hash` still needs it. `scattered` is
+    /// what the scatter that produced `block` found. Caller holds `hash_join_mutex`.
     std::optional<UInt32> residentHashOf(const Block & block, const JoinCommon::ShardHash & scattered) const;
-    /// After a block with `block_hash` went into `hash_join`, which stored `blocks_before` blocks then. Caller holds `hash_join_mutex`.
-    void addResidentRows(std::optional<UInt32> block_hash, size_t blocks_before);
-    void resetResidentRows();
+    /// Records a block with `block_hash` that went into `hash_join`; `stored` says whether the join kept it. Caller holds
+    /// `hash_join_mutex`.
+    void addResidentRows(std::optional<UInt32> block_hash, bool stored);
+
+    /// Runs the last round of the bucket in memory, see `HashJoin::runRound`.
+    void finishBucketBuild();
+    /// A round of the bucket in memory, checked while the bucket can still split. Returns whether it fit. A round that throws
+    /// fails the join. Caller holds `hash_join_mutex`.
+    bool runRound(bool last);
+    void throwIfFailed() const;
 
     /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`.
     void repartitionCurrentBucket(Block leftover, JoinBuildContext context);
     bool canForceRepartition() const;
 
-    /// Check that join satisfies limits on rows/bytes in table_join. Caller holds `hash_join_mutex`.
+    /// Whether the bucket in memory must split: the spill budget is exhausted, or in legacy mode the size limits are crossed.
+    /// Caller holds `hash_join_mutex`.
     bool hasMemoryOverflow(size_t total_rows, size_t total_bytes) const;
 
     /// Add bucket_count new buckets
@@ -199,9 +214,9 @@ private:
     const size_t external_join_threshold;
     const size_t max_threads;
 
-    /// The admission of every insert against `external_join_threshold`, null without one. Shared by the inner joins.
+    /// Null without `external_join_threshold`. The in-memory joins of the buckets admit their inserts against it.
     std::unique_ptr<JoinSpillBudget> spill_budget;
-    std::shared_ptr<HashJoin> held_elsewhere;
+    std::shared_ptr<HashJoin> hand_over_source;
 
     Names left_key_names;
     Names right_key_names;
@@ -213,12 +228,16 @@ private:
 
     FileBucket * current_bucket = nullptr;
     /// A bucket crossed the hard cap under `join_overflow_mode = 'break'`: emit it, then stop.
-    /// Set from the concurrent build phase (`addBlockToJoin`) as well as from `getDelayedBlocks`.
+    /// Set from the concurrent build phase (`runRound`) as well as from `onBuildPhaseFinish` and `getDelayedBlocks`.
     std::atomic<bool> stop_after_current_bucket = false;
 
     mutable std::mutex current_bucket_mutex;
 
     InMemoryJoinPtr hash_join;
+    /// A round of `hash_join` threw. Written under `hash_join_mutex`, the error before the flag. Every insert, round and split
+    /// checks it under that mutex.
+    std::atomic<bool> failed{false};
+    ExecutionStatus failure;
     /// `resident_hash` is set while every row of `hash_join` has that scatter hash: no split can separate them.
     bool has_resident_rows = false;
     std::optional<UInt32> resident_hash;

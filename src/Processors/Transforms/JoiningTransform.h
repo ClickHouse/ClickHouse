@@ -170,6 +170,10 @@ public:
 
     InputPort * addTotalsPort();
 
+    /// Adds the input from `JoinBuildCoordinatorTransform`, for a join that builds in steps. Once its input has ended, the
+    /// transform asks it for build steps instead of finishing the build itself.
+    InputPort * addBuildStepPort();
+
     /// An optional payload for the seal: the completed runtime filter built from this join's
     /// build side, if there is one.
     using SealPayloadGetter = std::function<RuntimeFilterConstPtr()>;
@@ -189,11 +193,18 @@ private:
     /// Emit the seal (if this transform completed the build and emit is allowed) and finish
     /// the seal port.
     void finishSealPort(bool emit);
+    Status prepareBuildStep();
 
     JoinPtr join;
     ISpillable * const spillable = join->getSpillable();
     FinishCounterPtr finish_counter;
     const JoinBuildContext build_context;
+    InputPort * totals_input = nullptr;
+    InputPort * build_step_input = nullptr;
+    JoinBuildStepPtr step;
+    /// Once its input ended, the stream helps the join once, see `IJoin::helpBuild`, then asks for steps.
+    bool help_pending = false;
+    bool helped = false;
     Chunk chunk;
     bool stop_reading = false;
     bool for_totals = false;
@@ -204,6 +215,43 @@ private:
     SealPayloadGetter seal_payload_getter;
     bool seal_done = false;
     bool completed_the_build = false;
+};
+
+/// A build step that `JoinBuildCoordinatorTransform` sends to a build stream. A null step: the build is complete.
+class JoinBuildStepInfo : public ChunkInfoCloneable<JoinBuildStepInfo>
+{
+public:
+    JoinBuildStepInfo(const JoinBuildStepInfo & other) = default;
+    JoinBuildStepInfo(JoinPtr join_, JoinBuildStepPtr step_) : join(std::move(join_)), step(std::move(step_)) {}
+
+    /// Keeps the join alive while the step is in a port: the step refers to it.
+    JoinPtr join;
+    JoinBuildStepPtr step;
+};
+
+/// Ends the build of a join that builds in steps, see `IJoin::buildsInSteps`. It has one output per build stream, connected to
+/// that stream's `FillingRightJoinSideTransform`. A stream asks for a step once its input has ended, and waits without a thread.
+/// The serial part of a step runs here, once every stream has asked, so that the streams with a share run it together.
+class JoinBuildCoordinatorTransform final : public IProcessor
+{
+public:
+    JoinBuildCoordinatorTransform(JoinPtr join_, size_t num_streams);
+    String getName() const override { return "JoinBuildCoordinator"; }
+
+    Status prepare() override;
+    void work() override;
+
+    /// The executor refreshes the memory stats of the join before each `work`, also while the build streams wait.
+    std::span<ISpillable * const> getSpillables() override { return {&spillable, spillable ? 1uz : 0uz}; }
+
+private:
+    JoinPtr join;
+    ISpillable * const spillable = join->getSpillable();
+    bool build_phase_finished = false;
+    /// The step to send, null for the end of the build.
+    std::optional<JoinBuildStepPtr> next;
+    /// What `onBuildStreamsWaiting` got last.
+    size_t waiting_streams = 0;
 };
 
 class DelayedBlocksTask : public ChunkInfoCloneable<DelayedBlocksTask>

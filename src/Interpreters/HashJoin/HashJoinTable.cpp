@@ -62,6 +62,14 @@ HashJoinTable::HashJoinTable(
 {
     joinDispatchInit(kind, strictness, maps, maps_kind);
     std::visit([&](auto & maps_) { maps_.create(key_type, robin_hood_allowed); }, maps);
+    robin_hood_buckets = robin_hood_allowed
+        && std::visit(
+            [&](auto & maps_)
+            {
+                return maps_.visit(
+                    key_type, []<typename Table>(const std::shared_ptr<Table> & map) { return requires { map->setRobinHoodAllowed(true); }; });
+            },
+            maps);
 
     /// The arenas are counted after each insert, so an insert can allocate one chunk past the spill budget per build stream.
     static constexpr size_t arena_linear_growth_threshold = 4 * 1024 * 1024;
@@ -173,6 +181,24 @@ size_t HashJoinTable::bufferBytes() const
 size_t HashJoinTable::bufferSizeInCells() const
 {
     return std::visit([&](const auto & maps_) { return maps_.getBufferSizeInCells(key_type); }, maps);
+}
+
+size_t HashJoinTable::roundBuckets() const
+{
+    return std::visit(
+        [&](const auto & maps_)
+        {
+            return maps_.visit(
+                key_type,
+                []<typename Table>(const std::shared_ptr<Table> &) -> size_t
+                {
+                    if constexpr (is_partitioned_fixed_table<Table>)
+                        return 0;
+                    else
+                        return Table::NUM_BUCKETS;
+                });
+        },
+        maps);
 }
 
 size_t HashJoinTable::cellSize() const

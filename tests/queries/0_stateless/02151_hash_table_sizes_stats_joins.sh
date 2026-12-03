@@ -8,7 +8,10 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/../shell_config.sh
 
 
+# A join with a spill threshold sizes its tables from an estimate of its keys, not from the cache of hash table sizes.
 opts=(
+    --max_bytes_before_external_join=0
+    --max_bytes_ratio_before_external_join=0
     --join_algorithm='parallel_hash'
     --query_plan_join_swap_table='auto'
 )

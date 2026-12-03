@@ -150,6 +150,25 @@ struct LowCardinalityKeyGetterForJoin
             return EmplaceResult(inserted);
     }
 
+    /// Like `emplaceKey`, with `hash_value` = `data.hash` of the key of `row`, computed before.
+    template <typename Data>
+    ALWAYS_INLINE EmplaceResult emplaceKeyWithHash(Data & data, size_t row, Arena & pool, size_t hash_value)
+    {
+        auto key_holder = getKeyHolder(row, pool);
+        typename Data::LookupResult it;
+        bool inserted = false;
+        data.emplace(key_holder, it, inserted, hash_value);
+        if constexpr (has_mapped)
+        {
+            auto & mapped = it->getMapped();
+            if (inserted)
+                new (&mapped) MappedNonConst();
+            return EmplaceResult(mapped, mapped, inserted);
+        }
+        else
+            return EmplaceResult(inserted);
+    }
+
     template <typename Data>
     ALWAYS_INLINE FindResult findKey(Data & data, size_t row_, Arena & pool)
     {
@@ -196,8 +215,9 @@ struct LowCardinalityKeyGetterForJoin
 ///   key of row `i` for the rows [begin, end). `skip` is the skip bytes of the block: the keys of the rows `i` with
 ///   `skip[i] != 0` may be left unset.
 /// `getKeyHolder` builds the key of a row, or reads keys built ahead:
-/// - after `buildAllKeys` or `usePrebuiltKeys`, the keys of the rows that the slot scatter of a parallel build routed.
-///   The scatter calls `buildAllKeys`, and the slot inserts pass the keys it built to `usePrebuiltKeys`;
+/// - after `buildAllKeys` or `usePrebuiltKeys`, the keys of the rows that the selector of a block lists. The slot scatter
+///   of a parallel build calls `buildAllKeys`, and so does the arrival of a block in a two-phase build. The slot inserts
+///   pass the keys built there to `usePrebuiltKeys`;
 /// - after `prepareRows`, the keys of a continuous range of rows, built 256 rows at a time when a read goes past the
 ///   built ones. A range that starts after the first row is the rest of a block that an earlier call left because of
 ///   `max_joined_block_rows`. The call for the rest can stop early too, so its chunks start at 8 rows and double up to
@@ -232,6 +252,8 @@ struct PreparedJoinKeys
     IColumn::Filter all_selected;
     /// The rows of the block.
     size_t num_rows;
+    /// Without the key columns the getter only reads the keys that `usePrebuiltKeys` gives it.
+    bool has_columns = true;
 
     explicit PreparedJoinKeys(size_t num_rows_)
         : num_rows(num_rows_)
@@ -261,7 +283,8 @@ struct PreparedJoinKeys
     void buildAllKeys(const ScatteredBlock::Selector & selector, PaddedPODArray<UInt128> & keys)
     {
         keys.resize(num_rows);
-        /// The scatter routes every listed row by its key, including the rows that the slot inserts skip.
+        /// Every listed row gets its key, including the rows that the inserts skip: the slot scatter routes them by it, and
+        /// `checkPrebuiltKey` may check one of them.
         const UInt8 * skip = skipOrAllSelected(nullptr);
         size_t begin = 0;
         size_t end = num_rows;
@@ -275,13 +298,19 @@ struct PreparedJoinKeys
     }
 
     /// `keys[row]` is the key of each row that `buildAllKeys` listed. The key of `check_row`, a listed row, is built again
-    /// to check that they are the keys of this column.
+    /// to check that they are the keys of this column. A getter without columns leaves the check to the arrival of the block.
     void usePrebuiltKeys(std::span<const UInt128> keys, size_t check_row)
+    {
+        if (has_columns)
+            checkPrebuiltKey(keys, check_row);
+        ready_begin = 0;
+        ready_keys = keys;
+    }
+
+    void checkPrebuiltKey(std::span<const UInt128> keys, size_t check_row)
     {
         if (check_row >= keys.size() || keys[check_row] != derived().buildKey(check_row))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The join key built for row {} is not the key of that row", check_row);
-        ready_begin = 0;
-        ready_keys = keys;
     }
 
     /// Prepares the keys of the rows of `selector` if they are a continuous range, or if they are in ascending order;
@@ -463,6 +492,14 @@ struct HashMethodHashedJoinKey : public ColumnsHashing::columns_hashing_impl::Ha
     {
     }
 
+    /// Without the key columns, for the keys of a block of `num_rows_` rows that were built ahead.
+    explicit HashMethodHashedJoinKey(size_t num_rows_)
+        : PreparedJoinKeys<HashMethodHashedJoinKey>(num_rows_)
+        , key(ColumnRawPtrs{})
+    {
+        this->has_columns = false;
+    }
+
     [[nodiscard]] ALWAYS_INLINE UInt128 buildKey(size_t row) const { return key.build(row); }
 
     void buildKeys(size_t begin, size_t end, UInt128 * keys, const UInt8 * skip) { key.buildRange(begin, end, keys, skip); }
@@ -523,7 +560,7 @@ struct HashMethodPackedStringJoinKey : public ColumnsHashing::columns_hashing_im
     const IColumn::Offset * offsets;
     const UInt8 * chars;
 
-    /// The number of `emplaceKey` calls, and how many of their keys are hashed.
+    /// The number of `emplaceKey` and `emplaceKeyWithHash` calls, and how many of their keys are hashed.
     size_t emplaced_keys = 0;
     size_t hashed_keys = 0;
 
@@ -537,6 +574,15 @@ struct HashMethodPackedStringJoinKey : public ColumnsHashing::columns_hashing_im
         , offsets(column.getOffsets().data())
         , chars(column.getChars().data())
     {
+    }
+
+    /// Without the key column, for the keys of a block of `num_rows_` rows that were built ahead.
+    explicit HashMethodPackedStringJoinKey(size_t num_rows_)
+        : PreparedJoinKeys<HashMethodPackedStringJoinKey>(num_rows_)
+        , offsets(nullptr)
+        , chars(nullptr)
+    {
+        this->has_columns = false;
     }
 
     [[nodiscard]] ALWAYS_INLINE UInt128 buildKey(size_t row) const
@@ -553,7 +599,18 @@ struct HashMethodPackedStringJoinKey : public ColumnsHashing::columns_hashing_im
     template <typename Data>
     ALWAYS_INLINE typename Base::EmplaceResult emplaceKey(Data & data, size_t row, Arena & pool)
     {
-        auto result = Base::emplaceKey(data, row, pool);
+        return countKey(Base::emplaceKey(data, row, pool));
+    }
+
+    template <typename Data>
+    ALWAYS_INLINE typename Base::EmplaceResult emplaceKeyWithHash(Data & data, size_t row, Arena & pool, size_t hash_value)
+    {
+        return countKey(Base::emplaceKeyWithHash(data, row, pool, hash_value));
+    }
+
+private:
+    ALWAYS_INLINE typename Base::EmplaceResult countKey(typename Base::EmplaceResult result)
+    {
         ++emplaced_keys;
         hashed_keys += (result.getKey().items[1] & PackedStringJoinKey::hashed_flag) != 0;
         return result;

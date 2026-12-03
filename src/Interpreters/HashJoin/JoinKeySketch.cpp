@@ -1,0 +1,103 @@
+#include <Interpreters/HashJoin/JoinKeySketch.h>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace DB
+{
+
+namespace
+{
+
+/// The series of Ertl's estimator, see the paper in `JoinKeySketch.h`.
+double sigma(double x)
+{
+    if (x == 1)
+        return std::numeric_limits<double>::infinity();
+    double y = 1;
+    double z = x;
+    double z_prev;
+    do
+    {
+        x *= x;
+        z_prev = z;
+        z += x * y;
+        y += y;
+    } while (z != z_prev);
+    return z;
+}
+
+double tau(double x)
+{
+    if (x == 0 || x == 1)
+        return 0;
+    double y = 1;
+    double z = 1 - x;
+    double z_prev;
+    do
+    {
+        x = std::sqrt(x);
+        z_prev = z;
+        y *= 0.5;
+        z -= (1 - x) * (1 - x) * y;
+    } while (z != z_prev);
+    return z / 3;
+}
+
+}
+
+void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches)
+{
+    for (auto * sketch : sketches)
+    {
+        if (!sketch->changed.exchange(false, std::memory_order_acquire))
+            continue;
+        for (size_t i = 0; i < num_registers; ++i)
+            ranks[i] = std::max(ranks[i], std::atomic_ref<UInt8>(sketch->ranks[i]).load(std::memory_order_relaxed));
+    }
+
+    words.fill(0);
+    for (auto * sketch : sketches)
+    {
+        for (size_t i = 0; i < num_annotated; ++i)
+        {
+            const UInt16 word = std::atomic_ref<UInt16>(sketch->words[i]).load(std::memory_order_relaxed);
+            /// A larger pair keeps its flag, an equal pair is not seen once, an empty word changes nothing.
+            if ((word >> 1) > (words[i] >> 1))
+                words[i] = word;
+            else if ((word >> 1) == (words[i] >> 1))
+                words[i] &= ~UInt16(1);
+        }
+    }
+}
+
+double JoinKeySketch::Union::distinct() const
+{
+    std::array<size_t, max_rank + 1> counts{};
+    for (UInt8 rank : ranks)
+        ++counts[rank];
+
+    constexpr double m = num_registers;
+    constexpr size_t q = max_rank - 1;
+    double z = m * tau(1 - static_cast<double>(counts[q + 1]) / m);
+    for (size_t k = q; k >= 1; --k)
+        z = 0.5 * (z + static_cast<double>(counts[k]));
+    z += m * sigma(static_cast<double>(counts[0]) / m);
+    constexpr double alpha_inf = 0.721347520444481703680;
+    return alpha_inf * m * m / z;
+}
+
+double JoinKeySketch::Union::repeatedShare() const
+{
+    size_t non_empty = 0;
+    size_t seen_once = 0;
+    for (UInt16 word : words)
+    {
+        non_empty += word != 0;
+        seen_once += word & 1;
+    }
+    return non_empty ? 1 - static_cast<double>(seen_once) / static_cast<double>(non_empty) : 0;
+}
+
+}

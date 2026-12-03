@@ -916,7 +916,7 @@ private:
     {
         child = std::static_pointer_cast<ISpaceSharedNode>(child_);
         child->setParentNode(this);
-        child->updateMinMaxAllocated(min_max_allocated);
+        child->updateMinMaxAllocated(min_max_allocated, min_soft_limit);
         propagateUpdate(*child, Update()
             .setAttached(child.get())
             .setIncrease(child->increase)
@@ -933,7 +933,7 @@ private:
             .setIncrease(nullptr)
             .setDecrease(nullptr));
         child->setParentNode(nullptr);
-        child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max());
+        child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max(), std::numeric_limits<ResourceCost>::max());
         child.reset();
     }
 
@@ -1002,11 +1002,12 @@ private:
         }
     }
 
-    void updateMinMaxAllocated(ResourceCost new_value) override
+    void updateMinMaxAllocated(ResourceCost new_value, ResourceCost new_soft_limit) override
     {
         min_max_allocated = new_value;
+        min_soft_limit = new_soft_limit;
         if (child)
-            child->updateMinMaxAllocated(min_max_allocated);
+            child->updateMinMaxAllocated(min_max_allocated, min_soft_limit);
     }
 
     SpaceSharedNodePtr child; // An immediate child (actually the root of the whole subtree)

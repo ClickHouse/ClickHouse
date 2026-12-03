@@ -293,10 +293,12 @@ void AllocationQueue::propagateUpdate(ISpaceSharedNode &, Update &&)
     chassert(false);
 }
 
-void AllocationQueue::updateMinMaxAllocated(ResourceCost new_value)
+void AllocationQueue::updateMinMaxAllocated(ResourceCost new_value, ResourceCost new_soft_limit)
 {
     std::lock_guard lock(mutex);
     min_max_allocated = new_value;
+    min_soft_limit = new_soft_limit;
+    publishLimits(new_value, new_soft_limit);
 
     // Reject pending allocations that can never succeed because they exceed the new limit.
     // Unlink the allocation from every intrusive container before notifying the owner — see

@@ -33,7 +33,7 @@ CREATE WORKLOAD $workload SETTINGS max_memory = '1Gi', max_memory_before_spill =
 SELECT count() FROM numbers(20e6) l INNER JOIN numbers(20e6) r USING (number) SETTINGS max_memory_usage='1Gi';
 
 CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '1Gi', max_memory_before_spill = '500Mi';
-SELECT * FROM numbers(20e6) l LEFT JOIN numbers(20e6) r USING (number) FORMAT Null SETTINGS max_memory_usage='500Mi'; -- { serverError MEMORY_LIMIT_EXCEEDED }
+SELECT * FROM numbers(20e6) l LEFT JOIN numbers(20e6) r USING (number) FORMAT Null SETTINGS max_memory_usage='500Mi';
 
 CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '1Gi', max_memory_before_spill = '200Mi';
 SELECT count() FROM numbers(20e6) l INNER JOIN numbers(20e6) r USING (number) SETTINGS max_memory_usage='500Mi';

@@ -9,12 +9,10 @@
 #include <Processors/Port.h>
 #include <Processors/ISpillable.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
-#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
 
 namespace ProfileEvents
 {
-    extern const Event JoinBuildPostProcessingMicroseconds;
     extern const Event JoinBuildTableRowCount;
     extern const Event JoinProbeTableRowCount;
     extern const Event JoinResultRowCount;
@@ -349,10 +347,20 @@ FillingRightJoinSideTransform::FillingRightJoinSideTransform(
 
 InputPort * FillingRightJoinSideTransform::addTotalsPort()
 {
-    if (inputs.size() > 1)
+    if (totals_input)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Totals port was already added to FillingRightJoinSideTransform");
 
-    return &inputs.emplace_back(inputs.front().getHeader(), this);
+    totals_input = &inputs.emplace_back(inputs.front().getHeader(), this);
+    return totals_input;
+}
+
+InputPort * FillingRightJoinSideTransform::addBuildStepPort()
+{
+    if (build_step_input)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Build step port was already added to FillingRightJoinSideTransform");
+
+    build_step_input = &inputs.emplace_back(Block(), this);
+    return build_step_input;
 }
 
 OutputPort * FillingRightJoinSideTransform::addSealPort(SealPayloadGetter seal_payload_getter_)
@@ -432,17 +440,16 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
         return Status::Ready;
     }
 
-    if (inputs.size() > 1)
+    if (totals_input)
     {
-        auto & totals_input = inputs.back();
-        if (!totals_input.isFinished())
+        if (!totals_input->isFinished())
         {
-            totals_input.setNeeded();
+            totals_input->setNeeded();
 
-            if (!totals_input.hasData())
+            if (!totals_input->hasData())
                 return Status::NeedData;
 
-            chunk = totals_input.pull(true);
+            chunk = totals_input->pull(true);
             for_totals = true;
             return Status::Ready;
         }
@@ -453,6 +460,9 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
         for_totals = true;
         return Status::Ready;
     }
+
+    if (build_step_input)
+        return prepareBuildStep();
 
     if (finish_counter->isLast())
     {
@@ -472,11 +482,57 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
     return Status::Finished;
 }
 
+IProcessor::Status FillingRightJoinSideTransform::prepareBuildStep()
+{
+    if (!helped)
+    {
+        helped = true;
+        help_pending = true;
+        return Status::Ready;
+    }
+
+    if (build_step_input->hasData())
+    {
+        /// Not needed until the step has run: the coordinator ends a step once every stream asks for the next one.
+        auto info = build_step_input->pull(/*set_not_needed=*/ true).getChunkInfos().get<JoinBuildStepInfo>();
+        if (!info)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A build step came without its chunk info");
+        if (info->step)
+        {
+            step = info->step;
+            return Status::Ready;
+        }
+        /// The build is complete. One stream emits the seal.
+        completed_the_build = build_context.getStream() == 0;
+    }
+    else if (!build_step_input->isFinished())
+    {
+        build_step_input->setNeeded();
+        return Status::NeedData;
+    }
+
+    finishSealPort(/*emit=*/ true);
+    outputs.front().finish();
+    return Status::Finished;
+}
+
 void FillingRightJoinSideTransform::work()
 {
+    if (step)
+    {
+        step->run(build_context.getStream());
+        step.reset();
+        return;
+    }
+    if (help_pending)
+    {
+        help_pending = false;
+        join->helpBuild(build_context.getStream());
+        return;
+    }
+
     if (post_build_phase)
     {
-        ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::JoinBuildPostProcessingMicroseconds);
         join->runPostBuildPhase();
         return;
     }
@@ -494,6 +550,85 @@ void FillingRightJoinSideTransform::work()
     }
 
     set_totals = for_totals;
+}
+
+JoinBuildCoordinatorTransform::JoinBuildCoordinatorTransform(JoinPtr join_, size_t num_streams)
+    : IProcessor(InputPorts{}, OutputPorts(num_streams, Block()))
+    , join(std::move(join_))
+{
+}
+
+IProcessor::Status JoinBuildCoordinatorTransform::prepare()
+{
+    size_t waiting = 0;
+    for (const auto & output : outputs)
+        waiting += output.canPush();
+    if (waiting != waiting_streams)
+    {
+        waiting_streams = waiting;
+        join->onBuildStreamsWaiting(waiting);
+    }
+
+    for (auto & output : outputs)
+    {
+        if (output.isFinished())
+        {
+            /// The step goes first, so that the round it holds ends in `abandonBuildSteps`, under the lock of the join.
+            next.reset();
+            join->abandonBuildSteps();
+            for (auto & other : outputs)
+                other.finish();
+            return Status::Finished;
+        }
+        if (!output.canPush())
+            return Status::PortFull;
+    }
+
+    if (next)
+    {
+        const bool complete = *next == nullptr;
+        const size_t receivers = complete ? outputs.size() : std::min((*next)->numWorkers(), outputs.size());
+        auto output = outputs.begin();
+        for (size_t i = 0; i < receivers; ++i, ++output)
+        {
+            Chunk chunk;
+            chunk.getChunkInfos().add(std::make_shared<JoinBuildStepInfo>(join, *next));
+            output->push(std::move(chunk));
+        }
+        next.reset();
+        if (!complete)
+            return Status::PortFull;
+        for (auto & other : outputs)
+            other.finish();
+        return Status::Finished;
+    }
+
+    return Status::Ready;
+}
+
+void JoinBuildCoordinatorTransform::work()
+{
+    if (!build_phase_finished)
+    {
+        /// The end of the build starts in the next `work`, after the executor has refreshed the stats of the join. They must
+        /// show nothing to spill before the end of the build allocates or writes to disk.
+        build_phase_finished = true;
+        join->onBuildPhaseFinish();
+        return;
+    }
+
+    JoinBuildStepPtr step = join->nextBuildStep();
+    /// A step with one share runs here: waking a stream for it costs more than it saves.
+    while (step && step->numWorkers() <= 1)
+    {
+        step->run(/*stream=*/ 0);
+        /// The step holds the round: it goes first, so that the round ends in `nextBuildStep`, before the join may switch.
+        step.reset();
+        step = join->nextBuildStep();
+    }
+    if (!step && join->hasPostBuildPhase())
+        join->runPostBuildPhase();
+    next = std::move(step);
 }
 
 DelayedJoinedBlocksWorkerTransform::DelayedJoinedBlocksWorkerTransform(

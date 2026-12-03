@@ -62,7 +62,7 @@ void JoinSwitcher::onBuildPhaseFinish()
 bool JoinSwitcher::switchJoin(JoinBuildContext context)
 {
     HashJoin * hash_join = assert_cast<HashJoin *>(join.get());
-    BlocksList right_blocks = hash_join->releaseJoinedBlocks(true);
+    BlocksList right_blocks = hash_join->releaseJoinedBlocks();
 
     /// Destroy old join & create new one.
     join = std::make_shared<MergeJoin>(table_join, std::make_shared<const Block>(right_sample_block));

@@ -3,6 +3,9 @@
 #include <Common/Scheduler/ResourceAllocation.h>
 #include <Common/Scheduler/ISpaceSharedNode.h>
 
+#include <atomic>
+#include <limits>
+
 namespace DB
 {
 
@@ -66,6 +69,24 @@ public:
     /// and marks the queue as unusable. Any further calls will throw an exception.
     /// Can only be called from the scheduler thread.
     virtual void purgeQueue() = 0;
+
+    /// The lowest `max_memory` and the lowest soft limit (`max_memory_before_spill`, `max_memory_to_spill_ratio`) of the
+    /// workloads above this queue, for a query thread that checks a large allocation before it makes it. The maximum of
+    /// `ResourceCost` means no limit.
+    ResourceCost getPublishedLimit() const { return published_limit.load(std::memory_order_relaxed); }
+    ResourceCost getPublishedSoftLimit() const { return published_soft_limit.load(std::memory_order_relaxed); }
+
+protected:
+    /// Called by the scheduler thread when the limits change.
+    void publishLimits(ResourceCost limit, ResourceCost soft_limit)
+    {
+        published_limit.store(limit, std::memory_order_relaxed);
+        published_soft_limit.store(soft_limit, std::memory_order_relaxed);
+    }
+
+private:
+    std::atomic<ResourceCost> published_limit{std::numeric_limits<ResourceCost>::max()};
+    std::atomic<ResourceCost> published_soft_limit{std::numeric_limits<ResourceCost>::max()};
 };
 
 }

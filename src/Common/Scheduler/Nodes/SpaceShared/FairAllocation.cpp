@@ -32,7 +32,7 @@ void FairAllocation::attachChild(const std::shared_ptr<ISchedulerNode> & child_b
             "Can't add another child with the same path: {}",
             it->second->getPath());
     child->setParentNode(this);
-    child->updateMinMaxAllocated(min_max_allocated);
+    child->updateMinMaxAllocated(min_max_allocated, min_soft_limit);
     child->setUsageKey(-1, 0); // force key update
     propagateUpdate(*child, Update()
         .setAttached(child.get())
@@ -51,7 +51,7 @@ void FairAllocation::removeChild(ISchedulerNode * child_base)
             .setDecrease(nullptr));
         child->setUsageKey(-1, 0); // do not leave garbage
         child->setParentNode(nullptr);
-        child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max());
+        child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max(), std::numeric_limits<ResourceCost>::max());
         children.erase(iter);
     }
 }
@@ -281,11 +281,12 @@ ResourceAllocation * FairAllocation::selectAllocationToSpill(ResourceCost at_lea
     return reclaimable_children.rbegin()->selectAllocationToSpill(at_least, details);
 }
 
-void FairAllocation::updateMinMaxAllocated(ResourceCost new_value)
+void FairAllocation::updateMinMaxAllocated(ResourceCost new_value, ResourceCost new_soft_limit)
 {
     min_max_allocated = new_value;
+    min_soft_limit = new_soft_limit;
     for (auto & [name, child] : children)
-        child->updateMinMaxAllocated(min_max_allocated);
+        child->updateMinMaxAllocated(min_max_allocated, min_soft_limit);
 }
 
 }

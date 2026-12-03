@@ -18,7 +18,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# A join with a spill threshold sizes its tables from an estimate of its keys, not from the cache of hash table sizes.
 opts=(
+    --max_bytes_before_external_join=0
+    --max_bytes_ratio_before_external_join=0
     --join_algorithm='parallel_hash'
     # `query_plan_join_swap_table=true` forces every join to swap sides during reorder so the
     # right children are reorder-built sub-join nodes (rather than the left-deep originals).

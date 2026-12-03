@@ -202,7 +202,7 @@ IColumn::Selector hashToSelector(const PaddedPODArray<UInt32> & hashes, Sharder 
     return selector;
 }
 
-/// The hash `scatterBlockByHash` gives every row of one shard, if they all have one.
+/// The hash that `scatterBlockByHash` gives every row of shard `shard`, if all those rows have the same hash.
 struct ShardHash
 {
     explicit ShardHash(size_t shard_) : shard(shard_) {}
@@ -214,11 +214,11 @@ struct ShardHash
 };
 
 Blocks scatterBlockByHash(const Strings & key_columns_names, const Block & block, size_t num_shards, ShardHash * shard_hash = nullptr);
-/// Frees each column of `block` once it is scattered. One shard is `block` itself.
+/// Frees each column of `block` once it is scattered. With one shard, the result is `block` itself.
 Blocks scatterBlockByHash(const Strings & key_columns_names, Block && block, size_t num_shards, ShardHash * shard_hash = nullptr);
 Blocks scatterBlockByHash(const Strings & key_columns_names, const Blocks & blocks, size_t num_shards);
 Blocks scatterBlockByHash(const Strings & key_columns_names, const BlocksList & blocks, size_t num_shards);
-/// The hash `scatterBlockByHash` gives every row of `block`, if they all have one: no number of shards splits them.
+/// The hash that `scatterBlockByHash` gives every row of `block`, if all rows have the same hash: no number of shards splits them.
 std::optional<UInt32> oneScatterHash(const Strings & key_columns_names, const Block & block);
 
 constexpr bool hasNonJoinedBlocks(JoinKind kind, JoinStrictness strictness)

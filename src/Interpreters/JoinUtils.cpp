@@ -834,7 +834,7 @@ static std::optional<UInt32> sharedHash(const PaddedPODArray<UInt32> & hash, InS
     if (first == hash.size())
         return {};
 
-    /// Branch-free within a chunk, so that rows of one hash vectorize, while different hashes stop after a chunk.
+    /// Branch-free within a chunk, so that the loop vectorizes. A row with another hash stops the scan at the end of its chunk.
     static constexpr size_t chunk = 64;
     UInt32 diff = 0;
     for (size_t begin = first; begin < hash.size() && !diff; begin += chunk)
@@ -880,13 +880,10 @@ static Blocks scatterBlockByHashImpl(
 
     for (size_t i = 0; i < num_cols; ++i)
     {
-        ColumnPtr column;
-        if constexpr (owned)
-            column = std::move(block.getByPosition(i).column);
-        else
-            column = block.getByPosition(i).column;
+        auto & column = block.getByPosition(i).column;
         auto dispatched_columns = column->scatter(num_shards, selector);
-        column.reset();
+        if constexpr (owned)
+            column.reset();
         chassert(result.size() == dispatched_columns.size());
         for (size_t block_index = 0; block_index < num_shards; ++block_index)
         {

@@ -1,8 +1,12 @@
 Algorithm: SpillingHashJoin(HashJoin)
 100	4950
+switched or spilled without the scheduler: 0
+100	4950
 JoinSpillingHashJoinSwitchedToGraceJoin: 1
 ExternalJoinUncompressedBytes > 0
 FillingRightJoinSide	4
-1000000	499999500000
+built without the scheduler: 1
+switched or spilled without the scheduler: 0
+1000000	1499998500000
 JoinSpillingHashJoinSwitchedToGraceJoin: 1
 ExternalJoinUncompressedBytes > 0
