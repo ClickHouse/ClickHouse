@@ -146,9 +146,9 @@ def is_leader(node, table_name="test_le"):
     """Check if the node considers itself the leader by attempting an insert.
 
     The probe value is `x = 0` and every count-based assertion in the test suite
-    filters with `x > 0`, so the probe rows are not cleaned up — `s3_plain_rewritable`
-    (the shared-metadata disk these tests require) does not support mutations, and
-    we would not be able to issue an `ALTER ... DELETE` here even on the leader.
+    filters with `x > 0`, so the probe rows are not cleaned up: a cleanup would be
+    one more write that only the leader can do, and a mutation of every table that
+    is probed.
 
     `x` is named explicitly so that the probe also fits the tables of this module that
     carry more than that one column: a bare `VALUES (0)` is a `SYNTAX_ERROR` there, and
@@ -4698,9 +4698,8 @@ def test_vanished_patch_parts_retired_on_refresh_and_takeover(started_cluster):
         )
 
         # The documented follower contract: a lightweight update is fenced with
-        # `TABLE_IS_READ_ONLY` (it must neither build a patch part nor fall back to the
-        # `SUPPORT_IS_DISABLED` of a heavy mutation), and `OPTIMIZE ... DRY RUN` is rejected with
-        # `SUPPORT_IS_DISABLED` on every node, the follower included.
+        # `TABLE_IS_READ_ONLY` (it must not build a patch part), and `OPTIMIZE ... DRY RUN` is
+        # rejected with `SUPPORT_IS_DISABLED` on every node, the follower included.
         error = follower.query_and_get_error(
             f"UPDATE {table} SET y = y + 1000 WHERE x = 2",
             settings={"enable_lightweight_update": 1},
@@ -6016,3 +6015,91 @@ def test_follower_query_does_not_read_reused_part_name(started_cluster, scenario
                     node.query(f"DROP TABLE IF EXISTS {table_to_drop} SYNC")
                 except Exception:
                     pass
+
+
+SHARED_UUID_MUTATIONS = "12345678-abcd-abcd-abcd-12345678ab70"
+
+
+def test_mutations_run_on_leader_and_continue_after_failover(started_cluster):
+    """Mutations run on the leader, and the next leader finishes what the previous one left.
+
+    The disks of the policy have hard links enabled (the default of `plain_rewritable`). In the
+    directory of a `leader_election` table a hard link is made as a copy, so a mutation copies the
+    files it does not change, and no node has to know the number of links to a blob that another
+    node made. The entry of a mutation is a file on the shared storage: a node that takes over
+    loads the entries of the previous leader, finishes the ones that are not done, and gives its
+    own mutations the versions above them.
+    """
+    table = "test_mutations"
+    for node in (node1, node2):
+        ensure_node_up(node)
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+    def rows(node):
+        return node.query(f"SELECT count(), sum(y) FROM {table} WHERE x > 0").strip()
+
+    try:
+        node1.query(
+            f"CREATE TABLE {table} UUID '{SHARED_UUID_MUTATIONS}' (x UInt64, y UInt64)"
+            f" ENGINE = MergeTree ORDER BY x SETTINGS {TABLE_SETTINGS}"
+        )
+        node2.query(
+            f"ATTACH TABLE {table} UUID '{SHARED_UUID_MUTATIONS}' (x UInt64, y UInt64)"
+            f" ENGINE = MergeTree ORDER BY x SETTINGS {TABLE_SETTINGS}"
+        )
+        leader, followers = wait_for_leader([node1, node2], table_name=table)
+        follower = followers[0]
+
+        leader.query(f"INSERT INTO {table} SELECT number + 1, number + 1 FROM numbers(10)")
+        leader.query(
+            f"ALTER TABLE {table} UPDATE y = y + 100 WHERE x > 0 SETTINGS mutations_sync = 1"
+        )
+        assert rows(leader) == "10\t1055"
+        assert _wait_until(lambda: rows(follower) == "10\t1055"), (
+            f"The follower does not see the result of the mutation: {rows(follower)}"
+        )
+
+        error = follower.query_and_get_error(f"ALTER TABLE {table} DELETE WHERE x = 1")
+        assert "TABLE_IS_READ_ONLY" in error, error
+
+        # The leader accepts a mutation and does not get to run it.
+        leader.query(f"SYSTEM STOP MERGES {table}")
+        leader.query(f"ALTER TABLE {table} DELETE WHERE x = 1")
+        assert (
+            leader.query(
+                f"SELECT count() FROM system.mutations"
+                f" WHERE database = currentDatabase() AND table = '{table}' AND NOT is_done"
+            ).strip()
+            == "1"
+        )
+        assert rows(leader) == "10\t1055"
+        leader.stop_clickhouse()
+
+        assert _wait_until(lambda: rows(follower) == "9\t954"), (
+            "The node that took over did not finish the mutation of the previous leader:"
+            f" {rows(follower)}"
+        )
+
+        follower.query(
+            f"ALTER TABLE {table} UPDATE y = 0 WHERE x = 2 SETTINGS mutations_sync = 1"
+        )
+        assert rows(follower) == "9\t852"
+        assert (
+            follower.query(
+                f"SELECT count(), countIf(is_done) FROM system.mutations"
+                f" WHERE database = currentDatabase() AND table = '{table}'"
+            ).strip()
+            == "3\t3"
+        )
+
+        leader.start_clickhouse()
+        assert _wait_until(lambda: rows(leader) == "9\t852"), (
+            f"The restarted node does not see the mutations of the new leader: {rows(leader)}"
+        )
+    finally:
+        for node in (node1, node2):
+            try:
+                ensure_node_up(node)
+                node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+            except Exception:
+                pass

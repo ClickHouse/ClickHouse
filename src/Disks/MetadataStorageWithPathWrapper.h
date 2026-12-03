@@ -192,7 +192,7 @@ public:
 
     [[nodiscard]] bool appliesOperationsEagerly() const override { return delegate->appliesOperationsEagerly(); }
 
-    [[nodiscard]] bool writesMetadataSnapshot() const override { return delegate->writesMetadataSnapshot(); }
+    void registerPathSharedWithOtherServers(const std::string & path) override { delegate->registerPathSharedWithOtherServers(wrappedPath(path)); }
 
     [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> getListedStateTime() const override { return delegate->getListedStateTime(); }
 

@@ -2,6 +2,7 @@
 
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/FsSnapshot.h>
 
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -40,10 +41,24 @@ using PlainRewritableRemoteLayout = std::unordered_map<std::string, DirectoryRem
   */
 static constexpr UInt64 SNAPSHOT_FORMAT_VERSION = 1;
 
+/** A file with this format version has no state in it, and the readers load the state by listing the object storage,
+  * as if there were no file. A disk that could not write its changes to the snapshot file replaces the file with
+  * such one (see `MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase`). The file is not removed instead,
+  * because it is replaced by conditional writes, and some object storages apply a write that is conditional on the ETag
+  * of an object to an object that does not exist.
+  *
+  * The rest of the file is a random string, so that every such file, and so its ETag, differs from every other one.
+  */
+static constexpr UInt64 SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE = 0;
+
 void writePlainRewritableSnapshot(const PlainRewritableRemoteLayout & layout, WriteBuffer & out);
 
+/// Writes a file without the state, see `SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE`.
+void writePlainRewritableSnapshotWithoutState(WriteBuffer & out);
+
+/// Returns nothing for a file without the state (see `SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE`).
 /// Throws `UNKNOWN_FORMAT_VERSION` if the file was written by a newer version that changed the format,
 /// and other exceptions on malformed content.
-PlainRewritableRemoteLayout readPlainRewritableSnapshot(ReadBuffer & in);
+std::optional<PlainRewritableRemoteLayout> readPlainRewritableSnapshot(ReadBuffer & in);
 
 }

@@ -20,8 +20,6 @@ $CLICKHOUSE_CLIENT -q "
             name = '05843_le_${CLICKHOUSE_DATABASE}',
             type = s3_plain_rewritable,
             read_only = 1,
-            enable_hard_links = 0,
-            metadata_snapshot_enabled = 0,
             endpoint = 'http://localhost:11111/test/05843_le_${CLICKHOUSE_DATABASE}/',
             access_key_id = clickhouse,
             secret_access_key = clickhouse),

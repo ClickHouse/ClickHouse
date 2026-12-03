@@ -199,9 +199,9 @@ bool MetadataStorageFromCacheObjectStorage::isWriteOnce() const
     return underlying->isWriteOnce();
 }
 
-bool MetadataStorageFromCacheObjectStorage::writesMetadataSnapshot() const
+void MetadataStorageFromCacheObjectStorage::registerPathSharedWithOtherServers(const std::string & path)
 {
-    return underlying->writesMetadataSnapshot();
+    underlying->registerPathSharedWithOtherServers(path);
 }
 
 std::optional<std::chrono::steady_clock::time_point> MetadataStorageFromCacheObjectStorage::getListedStateTime() const

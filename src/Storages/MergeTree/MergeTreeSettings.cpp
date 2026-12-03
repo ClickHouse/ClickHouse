@@ -3088,8 +3088,7 @@ This setting is not supported for `ReplicatedMergeTree`.
 Enable leader election for non-replicated MergeTree tables on shared `S3` object storage.
 When enabled, the table uses conditional writes on the object storage to elect a single leader among
 multiple server instances sharing the same data. Only the leader can perform writes and merges.
-Heavy mutations (`ALTER TABLE ... UPDATE`/`DELETE`) need hard links, which the required disks do not have,
-so they are rejected even on the leader.
+Mutations (`ALTER TABLE ... UPDATE`/`DELETE`) run on the leader as well.
 Follower instances act as read-only replicas. Every follower keeps a small object next to the lease on the
 object storage and rewrites it at every heartbeat. It tells the leader how recent the follower's set of parts is
 and which outdated parts the queries on the follower still read. The leader removes a part replaced by a merge or
@@ -3101,10 +3100,16 @@ such a follower can fail with an exception after the leader has removed the part
 Requires every disk in the storage policy to be an `S3`
 object storage disk with `metadata_type = plain_rewritable` — the only metadata layout currently
 accepted — so that after a failover the new leader sees the parts written by the previous leader.
-The disks must also have hard links disabled (`enable_hard_links = false`, which is not the default),
-because the link counts of blobs shared between directories are not coordinated between nodes,
-and the metadata snapshot disabled (`metadata_snapshot_enabled = false`, which is not the default either),
-because every node that writes to the disk publishes the snapshot of the whole disk without coordination.
+The disks need no other settings. Two things that such a disk keeps only in the memory of one server are handled
+for the directory of the table, because the lease does not coordinate them between the nodes.
+With `enable_hard_links` (the default), a hard link from or to the directory of the table is made as a copy of the
+file on the object storage, so no blob of the table is shared between two files: a mutation copies the files that it
+does not change instead of linking them.
+With `metadata_snapshot_enabled` (the default), a node replaces the snapshot of the disk only with a state that is
+known to be not older than the snapshot. While one node makes all the changes on the disk, it keeps the snapshot up
+to date. When several nodes change the disk at the same time (they lead different tables), the snapshot is marked as
+not up to date most of the time, and the read-only disks list the object storage, as without the snapshot.
+A node with `metadata_snapshot_enabled = false` only marks the snapshot as not up to date after its changes.
 Tables on disks with any other metadata layout, including the default per-replica
 `metadata_type = local`, are rejected at creation.
 (`Azure` object storage is implemented but not yet test-covered, so it is rejected for now.)

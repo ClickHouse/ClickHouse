@@ -1,0 +1,13 @@
+-- update, delete and lightweight delete on the leader
+98	4939	33	4939
+-- a part attached from another table, then mutated and cloned by a mutation of another partition
+148	12389	33	9944
+148
+-- a part of the table attached to another table
+149	17445	14950
+-- the files of the table are intact
+1
+0
+-- no blob of the table is linked twice, unlike the blobs of a table without leader_election
+0
+plain shares blobs

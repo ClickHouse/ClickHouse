@@ -384,40 +384,20 @@ StorageMergeTree::StorageMergeTree(
                     " invisible to its peers. Use a disk with `metadata_type = plain_rewritable`.",
                     disk->getName());
             }
-
-            /// Hard links on `plain_rewritable` (`enable_hard_links`, on by default) let a blob be shared by several
-            /// directories, with the number of links kept only in the memory of each node. Nothing of the
-            /// election protocol accounts for that: a node that loads the disk metadata recomputes the links from
-            /// its own, possibly stale, listing, and its startup recovery deletes the blobs of unfinished removals
-            /// that it believes are no longer linked - which may be a blob the live leader has just linked into a
-            /// new part. Without hard links every blob belongs to exactly one directory, so the layout that the
-            /// protocol is built and tested for is the one where hard links are disabled.
-            if (disk->supportsHardLinks())
-            {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "The `leader_election` setting requires every disk in the storage policy to have hard links"
-                    " disabled, because the link counts of blobs shared between directories are not coordinated"
-                    " between nodes. Disk '{}' supports hard links. Set `enable_hard_links = false` for this disk.",
-                    disk->getName());
-            }
-
-            /// Every writable `plain_rewritable` disk with `metadata_snapshot_enabled` (the default) publishes the snapshot
-            /// of the whole disk on its own schedule, and a demoted leader keeps doing so: the snapshot writer belongs to the
-            /// disk, not to the table, so the lease of a table cannot fence it. A delayed publication by a former leader can
-            /// then overwrite the snapshot of the current one, and a `read_only` disk that trusts the snapshot instead of
-            /// listing the storage misses committed parts or refers to removed files. The election nodes themselves list
-            /// the storage, which does not repair the snapshot for the readers. Until the publication is coordinated between
-            /// the nodes, the snapshot has to be disabled.
-            if (disk->getMetadataStorage()->writesMetadataSnapshot())
-            {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "The `leader_election` setting requires every disk in the storage policy to have the metadata snapshot"
-                    " disabled, because the snapshot of the whole disk is published by every node that writes to it, without"
-                    " coordination between the nodes. Disk '{}' writes the metadata snapshot. Set"
-                    " `metadata_snapshot_enabled = false` for this disk.",
-                    disk->getName());
-            }
         }
+
+        /// The lease coordinates what the nodes do with the table, but not what a disk keeps only in the memory of one
+        /// node. On `plain_rewritable` that is the number of links to a blob shared by several directories
+        /// (`enable_hard_links`, on by default) and the snapshot of the whole disk that every writable disk publishes for
+        /// the read-only ones (`metadata_snapshot_enabled`, on by default): a node that loads the disk recomputes the
+        /// links from its own listing, which may be older than a link that the leader has just made, and a node whose
+        /// state is older than the snapshot would replace it. So the directory of the table is declared to the disk as
+        /// written by other servers, before anything is written to it: a hard link from or to it is made as a copy, so
+        /// every blob of the table has exactly one link, and the snapshot is replaced only by a state that is known to
+        /// be not older. Only after every disk is validated: the declaration changes how the disk publishes the snapshot,
+        /// and it stays in effect for as long as the server works.
+        for (const auto & disk : getDisks())
+            disk->getMetadataStorage()->registerPathSharedWithOtherServers(relative_data_path_for_lease);
 
         /// Create the election state before the storage is exposed: `CREATE` / `ATTACH` publish the
         /// table before calling `startup`, and a concurrent `INSERT` must already see a follower then.

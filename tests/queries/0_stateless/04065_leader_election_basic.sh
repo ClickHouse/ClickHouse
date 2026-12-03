@@ -35,8 +35,6 @@ $CLICKHOUSE_CLIENT -q "
         disk = disk(
             name = '04065_le_${CLICKHOUSE_DATABASE}',
             type = s3_plain_rewritable,
-            enable_hard_links = 0,
-            metadata_snapshot_enabled = 0,
             endpoint = 'http://localhost:11111/test/04065_le_${CLICKHOUSE_DATABASE}/',
             access_key_id = clickhouse,
             secret_access_key = clickhouse),
@@ -59,71 +57,12 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM test_leader_election_s3"
 # Verify data correctness.
 $CLICKHOUSE_CLIENT -q "SELECT sum(x) FROM test_leader_election_s3"
 
-# The documented mutation contract of the only supported layout: `leader_election` requires
-# `s3_plain_rewritable` with `enable_hard_links = 0`, so `checkMutationIsPossible` rejects `ALTER ... DELETE/UPDATE` with
-# `SUPPORT_IS_DISABLED` even here, on the leader. Assert it instead of describing it: the path
-# (`InterpreterAlterQuery` -> `checkMutationIsPossible` -> `StorageMergeTree::mutate`) is not
-# exercised by any other check in this suite, so a regression there would go unnoticed.
-# Follower-side rejection of writes is covered by the integration test.
-$CLICKHOUSE_CLIENT -q "ALTER TABLE test_leader_election_s3 DELETE WHERE x = 1" 2>&1 | grep -o -m1 -F "SUPPORT_IS_DISABLED"
-$CLICKHOUSE_CLIENT -q "ALTER TABLE test_leader_election_s3 UPDATE s = 'x' WHERE x = 1" 2>&1 | grep -o -m1 -F "SUPPORT_IS_DISABLED"
+# Mutations run on the leader. The disk has hard links enabled (the default), and in the directory of a
+# `leader_election` table a hard link is made as a copy, so the files that a mutation does not change are copied
+# into the new part. Follower-side rejection of writes is covered by the integration test.
+$CLICKHOUSE_CLIENT -q "ALTER TABLE test_leader_election_s3 DELETE WHERE x = 1 SETTINGS mutations_sync = 1"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE test_leader_election_s3 UPDATE s = 'x' WHERE x = 2 SETTINGS mutations_sync = 1"
 
-# The rejected mutations left the data untouched.
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM test_leader_election_s3"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(x), countIf(s = 'x') FROM test_leader_election_s3"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE test_leader_election_s3"
-
-# A disk with hard links (`enable_hard_links` is on by default) is rejected: the link counts of
-# blobs shared between directories are not coordinated between the nodes.
-$CLICKHOUSE_CLIENT -q "
-    CREATE TABLE test_leader_election_s3_hard_links (x UInt64)
-    ENGINE = MergeTree ORDER BY x
-    SETTINGS
-        disk = disk(
-            name = '04065_le_hl_${CLICKHOUSE_DATABASE}',
-            type = s3_plain_rewritable,
-            endpoint = 'http://localhost:11111/test/04065_le_hl_${CLICKHOUSE_DATABASE}/',
-            access_key_id = clickhouse,
-            secret_access_key = clickhouse),
-        leader_election = true
-" 2>&1 | grep -o -m1 -F "Set \`enable_hard_links = false\` for this disk"
-$CLICKHOUSE_CLIENT -q "EXISTS TABLE test_leader_election_s3_hard_links"
-
-# A disk that publishes the metadata snapshot (`metadata_snapshot_enabled` is on by default) is rejected:
-# every node that writes to the disk publishes the snapshot of the whole disk without coordination.
-$CLICKHOUSE_CLIENT -q "
-    CREATE TABLE test_leader_election_s3_snapshot (x UInt64)
-    ENGINE = MergeTree ORDER BY x
-    SETTINGS
-        disk = disk(
-            name = '04065_le_snap_${CLICKHOUSE_DATABASE}',
-            type = s3_plain_rewritable,
-            enable_hard_links = 0,
-            endpoint = 'http://localhost:11111/test/04065_le_snap_${CLICKHOUSE_DATABASE}/',
-            access_key_id = clickhouse,
-            secret_access_key = clickhouse),
-        leader_election = true
-" 2>&1 | grep -o -m1 -F "Set \`metadata_snapshot_enabled = false\` for this disk"
-$CLICKHOUSE_CLIENT -q "EXISTS TABLE test_leader_election_s3_snapshot"
-
-# The same applies to a disk that wraps such a disk: an encrypted disk does not publish the snapshot itself,
-# but the disk it wraps does.
-$CLICKHOUSE_CLIENT -q "
-    CREATE TABLE test_leader_election_s3_snapshot_encrypted (x UInt64)
-    ENGINE = MergeTree ORDER BY x
-    SETTINGS
-        disk = disk(
-            type = encrypted,
-            name = '04065_le_snap_enc_${CLICKHOUSE_DATABASE}',
-            path = 'encrypted/',
-            key = '1234567812345678',
-            disk = disk(
-                name = '04065_le_snap_enc_inner_${CLICKHOUSE_DATABASE}',
-                type = s3_plain_rewritable,
-                enable_hard_links = 0,
-                endpoint = 'http://localhost:11111/test/04065_le_snap_enc_${CLICKHOUSE_DATABASE}/',
-                access_key_id = clickhouse,
-                secret_access_key = clickhouse)),
-        leader_election = true
-" 2>&1 | grep -o -m1 -F "Set \`metadata_snapshot_enabled = false\` for this disk"
-$CLICKHOUSE_CLIENT -q "EXISTS TABLE test_leader_election_s3_snapshot_encrypted"
