@@ -73,9 +73,11 @@ INSERT INTO t_group_by_limit_stops_reading_projection SELECT 7 FROM numbers(5000
 ALTER TABLE t_group_by_limit_stops_reading_projection ADD PROJECTION p (SELECT k, count() GROUP BY k);
 INSERT INTO t_group_by_limit_stops_reading_projection SELECT number FROM numbers(1000);
 
+-- With parallel replicas the projection is read by a partial aggregation whose result is merged with the replicas, and the
+-- cutoff does not apply to that stage.
 SELECT k FROM t_group_by_limit_stops_reading_projection GROUP BY k LIMIT 5
 SETTINGS max_threads = 4, max_streams_for_merge_tree_reading = 1, optimize_use_projections = 1, force_optimize_projection = 1,
-    log_comment = 'gbl_stop_projection' FORMAT Null;
+    enable_parallel_replicas = 0, log_comment = 'gbl_stop_projection' FORMAT Null;
 
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, result_rows,
