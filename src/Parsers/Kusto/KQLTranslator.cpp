@@ -9,7 +9,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTOrderByElement.h>
-#include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -772,8 +771,8 @@ private:
         /// Semi and anti joins return only the columns of the side they keep. The other side
         /// is needed only for its join keys, so it is reduced to those keys under generated
         /// names. No column of the kept side can then have the name of a column of the other
-        /// side, and the `kql_left_N.*` or `kql_right_N.*` below returns the plain column
-        /// names. Otherwise a name used by both sides could come back as `kql_right_N.name`,
+        /// side, so the join returns the columns of the kept side under their plain names.
+        /// Otherwise a name used by both sides could come back as `kql_right_N.name`,
         /// depending on the side and on `single_join_prefer_left_table`, and a later operator
         /// could not refer to it.
         const bool keeps_left_side = op.join_kind == KQLJoinKind::LeftSemi || op.join_kind == KQLJoinKind::LeftAnti;
@@ -867,10 +866,14 @@ private:
 
         if (keeps_left_side || keeps_right_side)
         {
-            auto qualified = make_intrusive<ASTQualifiedAsterisk>();
-            qualified->qualifier = ident(keeps_left_side ? left_alias : right_alias);
-            qualified->children.push_back(qualified->qualifier);
-            builder.setProjection({qualified});
+            /// All columns except the generated keys, which are the only columns of the
+            /// dropped side. Not `kql_left_N.*`: the qualifier of an asterisk is looked up as
+            /// a column first, so a `Tuple` column of the kept side that has the name of the
+            /// alias would be expanded in place of the table.
+            std::vector<String> dropped_keys;
+            for (size_t i = 0; i < op.join_keys.size(); ++i)
+                dropped_keys.push_back(droppedSideKeyName(i));
+            builder.setProjection({asteriskExcept(dropped_keys)});
         }
     }
 

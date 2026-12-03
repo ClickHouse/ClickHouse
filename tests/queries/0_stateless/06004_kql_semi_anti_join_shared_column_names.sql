@@ -101,3 +101,27 @@ datatable (K:long, __kql_join_key_1:long) [1, 2, 3, 0]
 | where __kql_join_key_1 > 1
 | join kind=rightsemi (datatable (K:long, V:string) [1, 'x', 3, 'y']) on K
 | project K, V;
+
+-- The inputs of the join are subqueries with generated aliases, `kql_left_N` and
+-- `kql_right_N`. A column with such a name is an ordinary column of its input.
+
+print '-- a kept left column has the name of the alias of the left input --';
+datatable (K:long) [1, 2]
+| extend kql_left_1 = tuple(11, 22)
+| join kind=leftsemi (datatable (R:long) [2]) on $left.K == $right.R
+| project K, kql_left_1;
+
+print '-- a kept right column has the name of the alias of the right input --';
+datatable (L:long) [2]
+| join kind=rightanti (datatable (K:long) [1, 2] | extend kql_right_1 = tuple(11, 22)) on $left.L == $right.K
+| project K, kql_right_1;
+
+print '-- such a column without a projection after the join --';
+datatable (K:long) [1]
+| extend kql_left_1 = tuple(11, 22)
+| join kind=leftanti (datatable (R:long) [5]) on $left.K == $right.R;
+
+print '-- a dropped column has the name of the alias of its input --';
+datatable (K:long) [1, 2]
+| join kind=leftsemi (datatable (R:long) [2] | extend kql_right_1 = tuple(11, 22)) on $left.K == $right.R
+| project K;

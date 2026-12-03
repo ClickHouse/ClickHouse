@@ -189,7 +189,7 @@ Rejected with a parse error, rather than mistranslated:
 - **Column names that start with `__kql_` are reserved.** The translator generates such names
   for its own columns: `__kql_groupkey_N` for a computed `summarize` key, and
   `__kql_join_key_N` for the side that a semi or anti join drops. A query over a column of
-  yours with one of these names can fail.
+  yours with one of these names can fail, or return a result without that column.
 
 ## Reporting a problem
 

@@ -31,3 +31,11 @@
 1	1	y
 -- a where on such a column before the join --
 1	x
+-- a kept left column has the name of the alias of the left input --
+2	(11,22)
+-- a kept right column has the name of the alias of the right input --
+1	(11,22)
+-- such a column without a projection after the join --
+1	(11,22)
+-- a dropped column has the name of the alias of its input --
+2
