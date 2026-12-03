@@ -10,6 +10,8 @@
 #include <Formats/FormatSettings.h>
 #include <boost/functional/hash.hpp>
 
+#include <ranges>
+
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
@@ -141,6 +143,11 @@ void ColumnMapper::setStorageColumnEncoding(ColumnNameToFieldId && storage_encod
             throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Duplicate field id {}", field_id);
 }
 
+bool ColumnMapper::isReservedIcebergFieldId(Int64 field_id)
+{
+    return field_id > 2147483447; /// Integer.MAX_VALUE - 200
+}
+
 String ColumnMapper::getIcebergParentPath(const String & path) const
 {
     if (const String * struct_path = getIcebergStructPath(path))
@@ -176,7 +183,7 @@ UInt64 ColumnMapper::getIcebergInitialDefaultsHash() const
 {
     if (iceberg_initial_defaults.empty())
         return 0;
-    std::vector<std::pair<std::string_view, const Field *>> sorted;
+    VectorWithMemoryTracking<std::pair<std::string_view, const Field *>> sorted;
     sorted.reserve(iceberg_initial_defaults.size());
     for (const auto & [path, initial_default] : iceberg_initial_defaults)
         sorted.emplace_back(path, &initial_default.value);
@@ -523,10 +530,11 @@ std::optional<std::shared_ptr<const KeyCondition>> FormatFilterInfo::tryGetJoinR
 
     /// The predicate reads each key as the type of the read step's output; KeyCondition would compare the statistics of
     /// a column of another type wrongly. Renamed, the column is unknown to the predicate, which then ignores that key.
-    for (const auto & descriptor : join_runtime_filter_predicate->getDescriptors())
+    for (const auto * input : join_runtime_filter_predicate->getDescriptors()
+            | std::views::transform(&RuntimeFilterIndexAnalysisDescriptor::getKeyInputs) | std::views::join)
     {
-        auto it = std::ranges::find(columns, descriptor.key_column_name, &ColumnWithTypeAndName::name);
-        if (it != columns.end() && !it->type->equals(*descriptor.key_column_type))
+        auto it = std::ranges::find(columns, input->result_name, &ColumnWithTypeAndName::name);
+        if (it != columns.end() && !it->type->equals(*input->result_type))
             it->name = "__join_runtime_filter_key_of_another_type_" + it->name;
     }
 

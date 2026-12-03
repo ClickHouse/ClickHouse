@@ -48,6 +48,7 @@
 #include <Planner/PlannerProjection.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/GatherFunctionQuantileVisitor.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/ProjectionsDescription.h>
@@ -251,9 +252,7 @@ static const ActionsDAG::Node * buildResidualFilterNode(
     while (filter_root->type == ActionsDAG::ActionType::ALIAS && !filter_root->children.empty())
         filter_root = filter_root->children.front();
 
-    auto query_atoms = ActionsDAG::extractConjunctionAtoms(filter_root);
-    /// `extractConjunctionAtoms` yields the atoms right to left, while the rebuilt `and` is evaluated left to right.
-    std::ranges::reverse(query_atoms);
+    auto query_atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter_root);
 
     VectorWithMemoryTracking<ASTPtr> proj_conjuncts;
     extractConjunctsFromAST(projection_where, proj_conjuncts);
@@ -363,15 +362,16 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
 {
     AggregateFunctionMatches res;
 
-    /// Index (projection agg function name) -> pos
+    /// Index (projection agg function name) -> pos. The singular and plural
+    /// spellings of a quantile function share a state, and so share a key.
     UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<size_t>> projection_aggregate_functions;
     for (size_t i = 0; i < info.aggregates.size(); ++i)
-        projection_aggregate_functions[info.aggregates[i].function->getName()].push_back(i);
+        projection_aggregate_functions[GatherFunctionQuantileData::toFusedNameOrSelf(info.aggregates[i].function->getName())].push_back(i);
 
     for (const auto & aggregate : aggregates)
     {
         /// Get a list of candidates by name first.
-        auto it = projection_aggregate_functions.find(aggregate.function->getName());
+        auto it = projection_aggregate_functions.find(GatherFunctionQuantileData::toFusedNameOrSelf(aggregate.function->getName()));
         if (it == projection_aggregate_functions.end())
             return {};
 
@@ -391,9 +391,9 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
             /// In some cases it's possible only to check that states are equal,
             /// e.g. for quantile(0.3)(...) and quantile(0.5)(...).
             ///
-            /// Note we already checked that aggregate function names are equal,
-            /// so that functions sum(...) and sumIf(...) with equal states will
-            /// not match.
+            /// Note we already checked that aggregate function names are equal
+            /// (or are spellings of one quantile function), so that functions
+            /// sum(...) and sumIf(...) with equal states will not match.
             if (!candidate.function->getStateType()->equals(*aggregate.function->getStateType()))
                 continue;
 
@@ -474,9 +474,14 @@ static void appendAggregateFunctions(
         const auto & match = matched_aggregates[i];
         auto type = std::make_shared<DataTypeAggregateFunction>(aggregate.function, match.argument_types, aggregate.parameters);
 
+        /// The type of the state stored in the projection, as the aggregation header builds it. It can differ from the
+        /// query's (e.g. `quantile(0.3)` in projection and `quantile(0.5)` in query), and then the cast below makes
+        /// the states carry the function of the query.
         auto & input = inputs[match.description];
         if (!input)
-            input = &proj_dag.addInput(match.description->column_name, type);
+            input = &proj_dag.addInput(
+                match.description->column_name,
+                std::make_shared<DataTypeAggregateFunction>(match.description->function, match.argument_types, match.description->parameters));
 
         const auto * node = input;
 
@@ -818,7 +823,7 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
 
 /// The implicit `minmax_count` projection aggregates only with `min`, `max` and `count`
 /// (`ProjectionDescription::getMinMaxCountProjection`), and `matchAggregateFunctions` pairs a query
-/// aggregate with a projection one by exact function name, so no other name can ever match.
+/// aggregate with a projection one by function name (merging only quantile spellings), so no other name can ever match.
 static bool canMinMaxCountProjectionMatchAggregates(const AggregateDescriptions & aggregates)
 {
     for (const auto & aggregate : aggregates)

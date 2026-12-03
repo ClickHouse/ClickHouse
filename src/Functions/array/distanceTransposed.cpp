@@ -54,6 +54,57 @@ extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
 namespace
 {
 
+/// The levels of two adjacent codes, see `dequantizeCodes`.
+struct DequantizedPair
+{
+    Float32 levels[2];
+};
+
+/// For `precision <= 4` the level of a raw code byte depends only on its top nibble (every retained prefix covers whole
+/// 16-code blocks of `transposedDequantLUT`), so the levels of two adjacent codes are one of 256 pairs, indexed by both top nibbles.
+void buildDequantizedPairs(const std::array<Float32, 256> & dequant, std::array<DequantizedPair, 256> & pairs)
+{
+    for (size_t high = 0; high < 16; ++high)
+        for (size_t low = 0; low < 16; ++low)
+            pairs[(high << 4) | low] = DequantizedPair{{dequant[low << 4], dequant[high << 4]}};
+}
+
+/// dst[i] = dequant[codes[i]] for i < count. `pairs` (precision <= 4, else nullptr) gives two levels per table load.
+ALWAYS_INLINE void dequantizeCodes(
+    const uint8_t * __restrict codes,
+    size_t count,
+    const std::array<Float32, 256> & dequant,
+    const DequantizedPair * __restrict pairs,
+    Float32 * __restrict dst)
+{
+    size_t i = 0;
+    if (pairs)
+    {
+        for (; i + 8 <= count; i += 8)
+        {
+            const UInt64 word = unalignedLoadLittleEndian<UInt64>(codes + i);
+            /// Pair index of the 16-bit lane `k`: `(codes[i + 2k] >> 4) | (codes[i + 2k + 1] & 0xF0)`.
+            const UInt64 index = ((word >> 4) & 0x000F000F000F000FULL) | ((word >> 8) & 0x00F000F000F000F0ULL);
+            const DequantizedPair levels[4]
+                = {pairs[index & 0xFF], pairs[(index >> 16) & 0xFF], pairs[(index >> 32) & 0xFF], pairs[(index >> 48) & 0xFF]};
+            memcpy(dst + i, levels, sizeof(levels));
+        }
+    }
+    else
+    {
+        for (; i + 8 <= count; i += 8)
+        {
+            const UInt64 word = unalignedLoadLittleEndian<UInt64>(codes + i);
+            Float32 levels[8];
+            for (size_t k = 0; k < 8; ++k)
+                levels[k] = dequant[(word >> (8 * k)) & 0xFF];
+            memcpy(dst + i, levels, sizeof(levels));
+        }
+    }
+    for (; i < count; ++i)
+        dst[i] = dequant[codes[i]];
+}
+
 /// Number of differing bits between two byte strings of `bytes` bytes.
 ALWAYS_INLINE size_t hammingDistance(const UInt8 * __restrict a, const UInt8 * __restrict b, size_t bytes)
 {
@@ -463,6 +514,10 @@ public:
         if (!is_uint_size(arguments[arguments.size() - 2]))
             return {};
 
+        /// The sizes are user-controllable constants: reject anything above the maximum QBit dimension up front, so impossible sizes
+        /// fall through to the user-facing path with a clear error and later arithmetic on them cannot overflow.
+        auto is_valid_dimension = [](size_t n) { return n != 0 && n <= DataTypeQBit::MAX_DIMENSION; };
+
         InternalArguments res{};
 
         /// Strided form has a second UInt size (the stride) right before the used_dims size.
@@ -473,7 +528,7 @@ public:
             res.used_dims = arguments[arguments.size() - 2].column->getUInt(0);
             res.num_planes = arguments.size() - 3;
 
-            if (res.stride == 0 || res.used_dims == 0 || res.used_dims % res.stride != 0)
+            if (!is_valid_dimension(res.stride) || !is_valid_dimension(res.used_dims) || res.used_dims % res.stride != 0)
                 return {};
             const size_t num_groups = res.used_dims / res.stride;
             if (res.num_planes == 0 || res.num_planes % num_groups != 0)
@@ -486,6 +541,9 @@ public:
             res.stride = res.used_dims;
             res.num_planes = arguments.size() - 2;
             res.precision = res.num_planes;
+
+            if (!is_valid_dimension(res.used_dims))
+                return {};
         }
 
         if (res.precision == 0 || res.precision > max_precision)
@@ -1399,6 +1457,10 @@ private:
         /// Reconstruction table for this precision: maps a raw code byte to its Float32 prefix centroid (or the exact
         /// BFloat16 Lloyd-Max reconstruction at precision 8).
         const std::array<Float32, 256> & dequant = LloydMax::transposedDequantLUT()[precision];
+        std::array<DequantizedPair, 256> dequant_pairs{};
+        if (precision <= 4)
+            buildDequantizedPairs(dequant, dequant_pairs);
+        const DequantizedPair * dequant_pairs_ptr = precision <= 4 ? dequant_pairs.data() : nullptr;
 
         /// We process 32 rows per iteration, mirroring executeDistanceCalculation.
         constexpr size_t block_size = 32;
@@ -1445,12 +1507,7 @@ private:
             /// entries are meaningful:
             /// strided groups pack contiguously, and for the single non-strided group the trailing entries are padding.
             for (size_t r = 0; r < rows_in_block; ++r)
-            {
-                const uint8_t * src_codes = codes_row(r);
-                Float32 * dst = block_row(r);
-                for (size_t i = 0; i < used_dims; ++i)
-                    dst[i] = dequant[src_codes[i]];
-            }
+                dequantizeCodes(codes_row(r), used_dims, dequant, dequant_pairs_ptr, block_row(r));
 
             /// Calculate distance
             for (size_t r = 0; r < rows_in_block; ++r)
