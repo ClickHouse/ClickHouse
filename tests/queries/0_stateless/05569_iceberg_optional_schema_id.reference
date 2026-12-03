@@ -111,22 +111,22 @@ ICEBERG_SPECIFICATION_VIOLATION: data files without field ids have to be read th
 1	Alex	view
 2	Lisa	download
 3	Alan	click
-row_id IS NULL, pruning 1: 0
-row_id IS NULL AND action = 'click', pruning 1: 0
-row_id >= 2, pruning 1: 19
-row_id IS NULL, pruning 0: 0
-row_id IS NULL AND action = 'click', pruning 0: 0
-row_id >= 2, pruning 0: 19
+row_id IS NULL, pruning 1:	0
+row_id IS NULL AND length(action) = 5, pruning 1:	0
+row_id >= 2, pruning 1:	19
+row_id IS NULL, pruning 0:	0
+row_id IS NULL AND length(action) = 5, pruning 0:	0
+row_id >= 2, pruning 0:	19
 --- legacy, manifest without schema, renamed with a snapshot, legacy_v1_orc
 \N	Alan	click
 \N	Alex	view
 \N	Lisa	download
-row_id IS NULL, pruning 1: 3
-row_id IS NULL AND action = 'click', pruning 1: 1
-row_id >= 2, pruning 1: 0
-row_id IS NULL, pruning 0: 3
-row_id IS NULL AND action = 'click', pruning 0: 1
-row_id >= 2, pruning 0: 0
+row_id IS NULL, pruning 1:	3
+row_id IS NULL AND length(action) = 5, pruning 1:	1
+row_id >= 2, pruning 1:	0
+row_id IS NULL, pruning 0:	3
+row_id IS NULL AND length(action) = 5, pruning 0:	1
+row_id >= 2, pruning 0:	0
 --- snapshots, absent
 ok
 0	val0	0	2020-01-01	\N

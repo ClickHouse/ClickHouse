@@ -25,13 +25,13 @@ local_query()
     $CLICKHOUSE_LOCAL --session_timezone UTC --query "$1" < /dev/null
 }
 
-# Prints whether the query skips data files by the partition values or the statistics of their manifest entries.
-local_query_skips_files()
+# Runs the query, then tells whether it skipped data files by the partition values or the statistics of their manifest entries.
+local_query_and_skipped_files()
 {
-    local pruned_files
-    pruned_files=$($CLICKHOUSE_LOCAL --session_timezone UTC --print-profile-events --query "$1 FORMAT Null" < /dev/null 2>&1 \
-        | grep -c -E 'Iceberg(Partition|MinMaxIndex)PrunedFiles')
-    if [[ "$pruned_files" -gt 0 ]]; then
+    local profile_events="$TMP_DIR/profile_events"
+    $CLICKHOUSE_LOCAL --session_timezone UTC --print-profile-events --query "$1" < /dev/null 2> "$profile_events" \
+        || cat "$profile_events" >&2
+    if grep -q -E 'Iceberg(Partition|MinMaxIndex)PrunedFiles' "$profile_events"; then
         echo 'skips data files'
     else
         echo 'reads every data file'
@@ -43,8 +43,7 @@ echo '--- legacy'
 local_query "DESCRIBE icebergLocal('$T')"
 local_query "SELECT * FROM icebergLocal('$T') ORDER BY id"
 local_query "SELECT count(), countIf(id > 10), countIf(action != 'click') FROM icebergLocal('$T')"
-local_query "SELECT action, count() FROM icebergLocal('$T') WHERE event_time >= '2020-01-01 10:00:00' GROUP BY action ORDER BY action"
-local_query_skips_files "SELECT count() FROM icebergLocal('$T') WHERE event_time >= '2020-01-01 10:00:00'"
+local_query_and_skipped_files "SELECT action, count() FROM icebergLocal('$T') WHERE event_time >= '2020-01-01 10:00:00' GROUP BY action ORDER BY action"
 local_query "SELECT count() FROM icebergLocal('$T') SETTINGS iceberg_snapshot_id = 8270633197658268308"
 local_query "SELECT count() FROM icebergLocal('$T') SETTINGS iceberg_timestamp_ms = 1598853488440"
 local_query "
@@ -204,8 +203,7 @@ json.dump(metadata, open(path, 'w'))
 " "$TMP_DIR/no_schema" "$mode"
     local_query_or_refusal "SELECT count(), countIf(id > 10), countIf(action != 'click') FROM icebergLocal('$TMP_DIR/no_schema')"
     if [[ "$mode" == snapshot_present || "$mode" == snapshot_missing_with_mapping || "$mode" == existing_entry_with_mapping ]]; then
-        local_query "SELECT action, count() FROM icebergLocal('$TMP_DIR/no_schema') WHERE event_time >= '2020-01-01 10:00:00' GROUP BY action ORDER BY action"
-        local_query_skips_files "SELECT count() FROM icebergLocal('$TMP_DIR/no_schema') WHERE event_time >= '2020-01-01 10:00:00'"
+        local_query_and_skipped_files "SELECT action, count() FROM icebergLocal('$TMP_DIR/no_schema') WHERE event_time >= '2020-01-01 10:00:00' GROUP BY action ORDER BY action"
         local_query "
             CREATE TABLE t_no_schema ENGINE = IcebergLocal('$TMP_DIR/no_schema');
             SELECT groupUniqArray(schema_id) FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't_no_schema';
@@ -296,14 +294,15 @@ json.dump(metadata, open(sys.argv[1] + '/metadata/v%d.metadata.json' % (version 
 open(sys.argv[1] + '/metadata/version-hint.text', 'w').write(str(version + 1))
 " "$TMP_DIR/renamed_with_snapshot"
     local_query_or_refusal "SELECT row_id, user, action FROM icebergLocal('$TMP_DIR/renamed_with_snapshot') ORDER BY row_id, user LIMIT 3"
+    queries=''
     for pruning in 1 0; do
-        for filter in "row_id IS NULL" "row_id IS NULL AND action = 'click'" "row_id >= 2"; do
-            echo -n "$filter, pruning $pruning: "
-            local_query_or_refusal "
-                SELECT count() FROM icebergLocal('$TMP_DIR/renamed_with_snapshot') WHERE $filter
-                SETTINGS use_iceberg_partition_pruning = $pruning"
+        for filter in "row_id IS NULL" "row_id IS NULL AND length(action) = 5" "row_id >= 2"; do
+            queries+="
+                SELECT '$filter, pruning $pruning:', count() FROM icebergLocal('$TMP_DIR/renamed_with_snapshot')
+                WHERE $filter SETTINGS use_iceberg_partition_pruning = $pruning;"
         done
     done
+    local_query_or_refusal "$queries"
 done
 
 # Format version 2 snapshots whose `schema-id` is absent or null: the data files keep the schema of their manifest, and time travel
