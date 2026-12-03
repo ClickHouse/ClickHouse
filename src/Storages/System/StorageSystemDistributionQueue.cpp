@@ -9,8 +9,6 @@
 #include <Storages/StorageDistributed.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Access/ContextAccess.h>
-#include <Common/HiddenSecret.h>
-#include <Common/StringUtils.h>
 #include <Common/typeid_cast.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -19,19 +17,6 @@
 
 namespace DB
 {
-
-/// The last component of `path` and the same with everything before its last '@' hidden. Both are empty
-/// when it has no '@', so that nothing is replaced.
-static std::pair<String, String> shardDirectoryWithHiddenCredentials(std::string_view path)
-{
-    while (path.ends_with('/'))
-        path.remove_suffix(1);
-    const std::string_view directory = path.substr(path.rfind('/') + 1);
-    const size_t at_sign = directory.rfind('@');
-    if (at_sign == std::string_view::npos)
-        return {};
-    return {String(directory), String(HIDDEN_SECRET) + String(directory.substr(at_sign))};
-}
 
 
 ColumnsDescription StorageSystemDistributionQueue::getColumnsDescription()
@@ -142,12 +127,7 @@ void StorageSystemDistributionQueue::fillData(MutableColumns & res_columns, Cont
             size_t col_num = 0;
             res_columns[col_num++]->insert(database);
             res_columns[col_num++]->insert(table);
-            /// The directory of a shard can be named `user:password@host:port#db`
-            /// (`use_compact_format_in_distributed_parts_names = 0`), so its credentials are hidden.
-            const auto [directory, masked_directory] = shardDirectoryWithHiddenCredentials(status.path);
-            String path = status.path;
-            replaceAll(path, directory, masked_directory);
-            res_columns[col_num++]->insert(path);
+            res_columns[col_num++]->insert(status.path);
             res_columns[col_num++]->insert(status.is_blocked);
             res_columns[col_num++]->insert(status.error_count);
             res_columns[col_num++]->insert(status.files_count);
@@ -156,11 +136,7 @@ void StorageSystemDistributionQueue::fillData(MutableColumns & res_columns, Cont
             res_columns[col_num++]->insert(status.broken_bytes_count);
 
             if (status.last_exception)
-            {
-                String message = getExceptionMessage(status.last_exception, false);
-                replaceAll(message, directory, masked_directory);
-                res_columns[col_num++]->insert(message);
-            }
+                res_columns[col_num++]->insert(getExceptionMessage(status.last_exception, false));
             else
                 res_columns[col_num++]->insertDefault();
             res_columns[col_num++]->insert(static_cast<UInt32>(std::chrono::system_clock::to_time_t(status.last_exception_time)));
