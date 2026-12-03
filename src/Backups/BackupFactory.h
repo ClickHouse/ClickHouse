@@ -48,7 +48,6 @@ public:
         /// See BackupSettings::backup_use_packed_format.
         bool backup_use_packed_format = false;
         BackupDataFileNameGeneratorType data_file_name_generator = BackupDataFileNameGeneratorType::FirstFileName;
-        size_t data_file_name_prefix_length = 3;
         std::shared_ptr<IBackupCoordination> backup_coordination;
         std::optional<UUID> backup_uuid;
         String backup_id;

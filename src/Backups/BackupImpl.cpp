@@ -93,6 +93,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int NO_BASE_BACKUP;
     extern const int WRONG_BASE_BACKUP;
+    extern const int BACKUP_ENTRY_ALREADY_EXISTS;
     extern const int BACKUP_ENTRY_NOT_FOUND;
     extern const int BACKUP_IS_EMPTY;
     extern const int CANNOT_RESTORE_TO_NONENCRYPTED_DISK;
@@ -153,7 +154,7 @@ namespace
     /// A backup stores one object per data_file_name -- byte-identical files share one, and a file that is empty
     /// or comes entirely from the base backup has none. A plain backup (`deduplicate_files` = 0) instead stores one
     /// object per file, empty files included. This is what `num_entries` / `size_of_entries` count on read; the
-    /// write side counts the same objects by `data_file_index` (see writeBackupMetadata).
+    /// write side counts the same objects in `BackupCoordinationFileInfos::prepare`.
     bool claimPhysicalEntry(
         const BackupFileInfo & info, bool deduplicate_files, UnorderedSetWithMemoryTracking<String> & counted_objects)
     {
@@ -280,7 +281,6 @@ BackupImpl::BackupImpl(
     , archive_params(archive_params_)
     , open_mode(OpenMode::WRITE)
     , writer(std::move(writer_))
-    , data_file_name_generator(params.data_file_name_generator)
     , coordination(params.backup_coordination)
     , uuid(params.backup_uuid)
     , backup_id(params.backup_id)
@@ -669,8 +669,8 @@ void BackupImpl::writeBackupMetadata()
     *out << "<uuid>" << toString(*uuid) << "</uuid>";
     if (!backup_id.empty())
         *out << "<backup_id>" << xml << xml_string("backup_id", backup_id) << "</backup_id>";
-    if (data_file_name_generator != BackupDataFileNameGeneratorType::FirstFileName)
-        *out << "<data_file_name_generator>" << SettingFieldBackupDataFileNameGeneratorTypeTraits::toString(data_file_name_generator)
+    if (params.data_file_name_generator != BackupDataFileNameGeneratorType::FirstFileName)
+        *out << "<data_file_name_generator>" << SettingFieldBackupDataFileNameGeneratorTypeTraits::toString(params.data_file_name_generator)
              << "</data_file_name_generator>";
 
     if (has_packs)
@@ -715,17 +715,12 @@ void BackupImpl::writeBackupMetadata()
 
     num_files = num_all_file_infos;
     total_size = 0;
-    num_entries = 0;
-    size_of_entries = 0;
-    size_t position = 0;
+    num_entries = coordination->getNumEntries();
+    size_of_entries = coordination->getSizeOfEntries();
 
     *out << "<contents>";
     coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & info)
     {
-        /// An entry stores its data file's object exactly when it is the data file's representative: duplicates and
-        /// references point at another position, and an entry without a data file has `data_file_index` -1.
-        const bool owns_object = (info.data_file_index == position++);
-
         *out << "<file>";
 
         *out << "<name>" << xml << xml_string("name", info.file_name) << "</name>";
@@ -759,19 +754,10 @@ void BackupImpl::writeBackupMetadata()
         }
 
         total_size += info.size;
-        if (owns_object && (info.pack_id < 0))
-        {
-            ++num_entries;
-            size_of_entries += info.size - info.base_size;
-        }
 
         *out << "</file>";
     });
     *out << "</contents>";
-
-    /// One entry per pack object, sized as writeFilePack wrote it.
-    num_entries += packs.count;
-    size_of_entries += packs.total_size;
 
     *out << "</config>";
 
@@ -791,20 +777,13 @@ void BackupImpl::recalculateMetadataCounters()
 {
     num_files = 0;
     total_size = 0;
-    num_entries = 0;
-    size_of_entries = 0;
-    size_t position = 0;
+    num_entries = coordination->getNumEntries();
+    size_of_entries = coordination->getSizeOfEntries();
 
     coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & info)
     {
         ++num_files;
         total_size += info.size;
-        /// Same rule as in writeBackupMetadata.
-        if (info.data_file_index == position++)
-        {
-            ++num_entries;
-            size_of_entries += info.size - info.base_size;
-        }
     });
 
     uncompressed_size = size_of_entries + writer->getFileSize(METADATA_FILE_NAME);
@@ -1991,6 +1970,52 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
 }
 
 
+void BackupImpl::checkDataFileNamesDoNotCollideIgnoringCase()
+{
+    /// The checksum generator names data files in lowercase hex.
+    if (params.deduplicate_files && (params.data_file_name_generator == BackupDataFileNameGeneratorType::Checksum))
+        return;
+
+    if (!writer->isCaseInsensitive())
+        return;
+
+    std::vector<std::string_view> names;
+    coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & info)
+    {
+        /// Files with an object key are not written to the destination.
+        if (!info.object_key.empty())
+            return;
+        if (!info.data_file_name.empty())
+            names.emplace_back(info.data_file_name);
+        for (const auto & data_file_copy : info.data_file_copies)
+            names.emplace_back(data_file_copy);
+    });
+
+    auto less_ignoring_case = [](std::string_view lhs, std::string_view rhs)
+    {
+        return std::lexicographical_compare(
+            lhs.begin(), lhs.end(), rhs.begin(), rhs.end(), [](char x, char y) { return toLowerASCII(x) < toLowerASCII(y); });
+    };
+    std::sort(names.begin(), names.end(), less_ignoring_case);
+
+    /// Equal names belong to deduplicated files, which share one data file.
+    auto it = std::adjacent_find(
+        names.begin(), names.end(), [](std::string_view lhs, std::string_view rhs) { return (lhs != rhs) && equalsCaseInsensitive(lhs, rhs); });
+    if (it == names.end())
+        return;
+
+    throw Exception(
+        ErrorCodes::BACKUP_ENTRY_ALREADY_EXISTS,
+        "Cannot write backup {} to a case-insensitive destination: its files {} and {} differ only in case, so one would overwrite "
+        "the other. Use {}",
+        backup_name_for_logging,
+        quoteString(*it),
+        quoteString(*std::next(it)),
+        params.deduplicate_files ? "the setting data_file_name_generator = 'checksum', an archive, or a case-sensitive destination"
+                                 : "an archive or a case-sensitive destination");
+}
+
+
 void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
 {
     /// we don't write anything for reference files
@@ -2019,11 +2044,14 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
     bool from_immutable_file = entry->isFromImmutableFile();
     String src_file_desc = src_file_path.empty() ? "memory buffer" : ("file " + src_file_path);
 
-    if (info.data_file_name.empty())
+    if (!info.hasDataToWrite())
     {
         LOG_TRACE(log, "Writing backup for file {} from {}: skipped, {}", info.data_file_name, src_file_desc, !info.size ? "empty" : "base backup has it");
         return;
     }
+
+    if (!isArchive())
+        callOnce(data_file_names_check_once, [this] { checkDataFileNamesDoNotCollideIgnoringCase(); });
 
     if (!coordination->startWritingFile(info.data_file_index))
     {
@@ -2129,8 +2157,8 @@ void BackupImpl::writeFilePack(size_t pack_id, const PackMembers & members)
         writer->syncFileToDisk(pack_object);
 
     /// A pack is one entry sized as the whole object, front index included; num_files/total_size still track
-    /// logical files. writeBackupMetadata resets these counters and adds the packs back from `packs`;
-    /// readBackupMetadata mirrors it.
+    /// logical files. writeBackupMetadata replaces these counters with the ones `assignPacks` computed;
+    /// readBackupMetadata counts the packs in loadPackIndexes.
     std::lock_guard lock{mutex};
     num_files += members.size();
     total_size += total_logical_size;
@@ -2138,7 +2166,6 @@ void BackupImpl::writeFilePack(size_t pack_id, const PackMembers & members)
     size_of_entries += pack_object_size;
     uncompressed_size += pack_object_size;
     ++packs.count;
-    packs.total_size += pack_object_size;
 }
 
 

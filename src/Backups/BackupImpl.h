@@ -9,6 +9,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/callOnce.h>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -163,6 +164,9 @@ private:
     /// Calculates and sets `compressed_size`.
     void setCompressedSize();
 
+    /// Throws if the destination is case-insensitive and two data files of the backup differ only in case.
+    void checkDataFileNamesDoNotCollideIgnoringCase();
+
     std::unique_ptr<ReadBufferFromFileBase>
     readFileImpl(const String & file_name, const SizeAndChecksum & size_and_checksum, bool read_encrypted) const;
 
@@ -192,7 +196,6 @@ private:
         /// By pack id; empty unless restoring a packed backup from object storage to a local temporary volume. Sized once
         /// at open and never resized, so a slot's address stays valid without `mutex`; each slot locks itself.
         mutable VectorWithMemoryTracking<PackDownload> downloads;
-        UInt64 total_size = 0; /// Total size of the written pack objects, front indexes included.
     };
 
     /// Reads each pack's front index (packs_0000 .. packs_{packs.count-1}), checks that every member fits in its pack,
@@ -233,7 +236,6 @@ private:
     String original_endpoint; /// endpoint of source disk, we need to write it to metafile to restore a snapshot.
     String original_namespace; /// namespace of source disk, we need to write it to metafile to restore a snapshot.
 
-    BackupDataFileNameGeneratorType data_file_name_generator = BackupDataFileNameGeneratorType::FirstFileName;
     std::shared_ptr<IBackupCoordination> coordination;
 
     mutable std::mutex mutex;
@@ -276,6 +278,7 @@ private:
 #endif
     String lock_file_contents;
     std::atomic<bool> lock_file_before_first_file_checked = false;
+    OnceFlag data_file_names_check_once;
 
     bool writing_finalized = false;
     bool started_writing_metadata = false;
