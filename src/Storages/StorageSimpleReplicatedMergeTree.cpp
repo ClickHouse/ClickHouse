@@ -109,7 +109,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char simple_replicated_merge_tree_pause_before_adding_fetched_part[];
-    extern const char simple_replicated_merge_tree_keeper_error_after_adding_fetched_source_part[];
+    extern const char simple_replicated_merge_tree_keeper_error_after_adding_fetched_part[];
 }
 
 namespace ActionLocks
@@ -1110,6 +1110,7 @@ void StorageSimpleReplicatedMergeTree::syncWithKeeper(const zkutil::ZooKeeperPtr
     }
 
     reconcileParts(zookeeper);
+    registerReplicaForObtainedParts(zookeeper);
     updateMutationsState(zookeeper);
 
     bool has_work = false;
@@ -1286,9 +1287,10 @@ void StorageSimpleReplicatedMergeTree::reconcileParts(const zkutil::ZooKeeperPtr
             /// The range is not needed anymore, unless a part inside it is being obtained right now, and only the range tells
             /// that the part must not be added to the working set:
             /// - a part that was inserted just before the marker is being added to the working set;
-            /// - a part is being fetched or loaded from the shared storage, and the replica has already registered itself for it;
+            /// - a part is being fetched: it is added to the working set according to the state in memory, which can be obsolete;
+            /// - a part is being loaded from the shared storage, and the replica has already registered itself for it;
             /// - a source part of a merge is being fetched: such a part is not in the common set, so nothing else is checked for it;
-            /// - the result of a merge or a mutation is registered and is being added to the working set.
+            /// - the result of a merge or a mutation is being added to the working set, and the replica registers itself for it in between.
             /// The task of a missing part works only with the parts inside the missing part.
             auto is_inside_range = [&](const String & name)
             {
@@ -1539,6 +1541,37 @@ void StorageSimpleReplicatedMergeTree::checkPartHeadersAreEqual(const String & e
     expected_header.getChecksums().checkEqual(actual_header.getChecksums(), /*check_uncompressed_hash_in_compressed_files=*/ true, part_name);
 }
 
+bool StorageSimpleReplicatedMergeTree::checkPartHeaderInEntry(
+    const zkutil::ZooKeeperPtr & zookeeper, PartEntry & entry, const String & header, const String & part_name) const
+{
+    bool changed = false;
+
+    if (entry.isProduced() && entry.part_header != header)
+    {
+        /// The replicas that were removed can remain in the entry. If no existing replica has the part,
+        /// nobody can provide the part with the checksums of the entry, so this replica becomes the first one that has produced it.
+        const Strings existing_replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
+        size_t removed = std::erase_if(entry.replicas, [&](const String & replica)
+        {
+            return std::ranges::find(existing_replicas, replica) == existing_replicas.end();
+        });
+        changed |= removed > 0;
+    }
+
+    if (entry.isProduced())
+    {
+        checkPartHeadersAreEqual(entry.part_header, header, part_name);
+    }
+    else if (entry.part_header != header)
+    {
+        /// Nobody has the part: this replica is the first one that has produced it.
+        entry.part_header = header;
+        changed = true;
+    }
+
+    return changed;
+}
+
 bool StorageSimpleReplicatedMergeTree::registerReplicaForPart(
     const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const String & header_to_check)
 {
@@ -1555,30 +1588,7 @@ bool StorageSimpleReplicatedMergeTree::registerReplicaForPart(
         bool changed = false;
 
         if (!header_to_check.empty() && entry.type != PartEntry::Type::Drop)
-        {
-            if (entry.isProduced() && entry.part_header != header_to_check)
-            {
-                /// The replicas that were removed can remain in the entry. If no existing replica has the part,
-                /// nobody can provide the part with the checksums of the entry, so this replica becomes the first one that has produced it.
-                const Strings existing_replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
-                size_t removed = std::erase_if(entry.replicas, [&](const String & replica)
-                {
-                    return std::ranges::find(existing_replicas, replica) == existing_replicas.end();
-                });
-                changed |= removed > 0;
-            }
-
-            if (entry.isProduced())
-            {
-                checkPartHeadersAreEqual(entry.part_header, header_to_check, part_name);
-            }
-            else if (entry.part_header != header_to_check)
-            {
-                /// Nobody has the part: this replica is the first one that has produced it.
-                entry.part_header = header_to_check;
-                changed = true;
-            }
-        }
+            changed = checkPartHeaderInEntry(zookeeper, entry, header_to_check, part_name);
 
         if (!entry.hasReplica(replica_name))
         {
@@ -1642,6 +1652,46 @@ void StorageSimpleReplicatedMergeTree::registerReplicaForSourcePart(
             return;
         if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
             throw Coordination::Exception::fromPath(code, path);
+    }
+}
+
+void StorageSimpleReplicatedMergeTree::registerReplicaForObtainedPart(
+    const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name)
+{
+    /// If the part is not in the common set, it is a source part of a merge or a mutation whose result this replica does not have.
+    /// The replica has its rows now, and the inserts with a quorum take it into account.
+    if (!registerReplicaForPart(zookeeper, info, part_name, {}))
+        registerReplicaForSourcePart(zookeeper, info, part_name);
+
+    std::lock_guard lock(state_mutex);
+    parts_to_register.erase(part_name);
+}
+
+void StorageSimpleReplicatedMergeTree::registerReplicaForObtainedParts(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    Strings part_names;
+    {
+        std::lock_guard lock(state_mutex);
+        for (const auto & part_name : parts_to_register)
+            if (!currently_fetching_parts.contains(part_name))
+                part_names.push_back(part_name);
+    }
+
+    for (const auto & part_name : part_names)
+    {
+        const auto info = MergeTreePartInfo::fromPartName(part_name, format_version);
+
+        if (getPartIfExists(info, {DataPartState::Active}))
+        {
+            LOG_INFO(log, "The replica has the part {}, but the request that tells about it has failed. Repeating it", part_name);
+            registerReplicaForObtainedPart(zookeeper, info, part_name);
+        }
+        else
+        {
+            /// The part was replaced or removed on the replica in the meantime, there is nothing to tell about.
+            std::lock_guard lock(state_mutex);
+            parts_to_register.erase(part_name);
+        }
     }
 }
 
@@ -2132,6 +2182,15 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             continue;
         }
 
+        /// A part with the same name remains from an attempt that was rolled back, or it was removed recently.
+        /// It has to be deleted from the disks before the part can be obtained again.
+        if (getPartIfExists(info, {DataPartState::Outdated, DataPartState::Deleting}))
+        {
+            cleanup_task->schedule();
+            postpone(part_name, "A part with the same name is being deleted from the disks");
+            continue;
+        }
+
         Strings other_replicas;
         for (const auto & replica : entry.replicas)
             if (replica != replica_name)
@@ -2520,39 +2579,42 @@ bool StorageSimpleReplicatedMergeTree::fetchPart(const String & part_name, const
         if (!expected_header.empty())
             checkPartHeadersAreEqual(expected_header, getPartHeader(part), part_name);
 
-        /// The replica is registered as having the part before the part is added to the working set
-        /// (if the server stops in between, it will be found and fixed after the restart).
-        /// If the part was removed from the common set in the meantime, it can be still needed as a source part
-        /// of a part that the replica does not have, so it is checked against the state in memory.
-        bool is_registered = is_part_of_common_set && registerReplicaForPart(zookeeper, part_info, part_name, {});
-
         /// The range of the part can be removed while the part is being fetched.
         FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_adding_fetched_part);
 
-        Transaction transaction(*this, NO_TRANSACTION_RAW);
-        if (!addPartToWorkingSetIfNeeded(part, transaction, /*check_common_set=*/ is_part_of_common_set && !is_registered, &replaced_parts))
+        /// The part is added to the working set before the replica is registered as having it. The queries that wait for the replicas
+        /// (an `INSERT` with a quorum, a query with `alter_sync`) read the registration: when such a query returns,
+        /// the replica has the part on its disks under its name, and the queries on the replica see the part.
+        /// If the part is removed from the common set while it is being fetched, it can be still needed as a source part
+        /// of a part that the replica does not have, so it is checked against the state in memory.
+        ///
+        /// When the part is in the working set, it is not fetched again if the request to Keeper fails. The request is repeated:
+        /// - by `syncWithKeeper`, see `registerReplicaForObtainedParts`;
+        /// - after a restart of the server, by `checkPartsOnStart` for a part of the common set
+        ///   and by `selectPartTask` for a source part of a merge or a mutation.
+        /// The part is remembered before it is added: nothing can fail between these two steps,
+        /// and if the part is not added, `registerReplicaForObtainedParts` forgets it.
         {
-            if (is_registered)
-                unregisterReplicaForPart(zookeeper, part_info, part_name);
+            std::lock_guard lock(state_mutex);
+            parts_to_register.insert(part_name);
+        }
 
+        Transaction transaction(*this, NO_TRANSACTION_RAW);
+        if (!addPartToWorkingSetIfNeeded(part, transaction, /*check_common_set=*/ is_part_of_common_set, &replaced_parts))
+        {
             LOG_DEBUG(log, "Part {} was fetched from replica {}, but it is not needed anymore", part_name, fetched_from);
+            std::lock_guard lock(state_mutex);
+            parts_to_register.erase(part_name);
             return false;
         }
 
-        /// The part is not in the common set: it is a source part of a merge or a mutation whose result this replica does not have.
-        /// The replica has its rows now, and the inserts with a quorum take it into account.
-        /// The part is already in the working set, so it is not fetched again if the request to Keeper fails:
-        /// the replica tells about the part when it looks at the result of the merge or the mutation the next time, see `selectPartTask`.
-        if (!is_registered)
+        fiu_do_on(FailPoints::simple_replicated_merge_tree_keeper_error_after_adding_fetched_part,
         {
-            fiu_do_on(FailPoints::simple_replicated_merge_tree_keeper_error_after_adding_fetched_source_part,
-            {
-                throw Coordination::Exception::fromMessage(Coordination::Error::ZCONNECTIONLOSS,
-                    "Injected fault: the connection with Keeper is lost after the fetched source part was added to the working set");
-            });
+            throw Coordination::Exception::fromMessage(Coordination::Error::ZCONNECTIONLOSS,
+                "Injected fault: the connection with Keeper is lost after the fetched part was added to the working set");
+        });
 
-            registerReplicaForSourcePart(zookeeper, part_info, part_name);
-        }
+        registerReplicaForObtainedPart(zookeeper, part_info, part_name);
 
         prewarmCachesForObtainedPart(part);
 
@@ -2751,6 +2813,83 @@ bool StorageSimpleReplicatedMergeTree::commitProducedPart(MutableDataPartPtr & p
     }
 
     return true;
+}
+
+bool StorageSimpleReplicatedMergeTree::commitMergedOrMutatedPart(MutableDataPartPtr & part, const String & part_name, Transaction & transaction)
+{
+    auto zookeeper = getZooKeeper();
+    assertNotReadonly();
+
+    const String header = getPartHeader(part);
+
+    /// If another replica has already produced the part, the results are compared while the part of this replica is temporary:
+    /// if they differ, an exception is thrown, the temporary part is removed, and the part is fetched from that replica.
+    {
+        String data;
+        if (!zookeeper->tryGet(getPartPath(part->info, part_name), data))
+            return false;
+
+        /// The changes of the entry are not written here: it is done by the registration below.
+        auto entry = PartEntry::parse(data);
+        if (entry.type != PartEntry::Type::Drop)
+            checkPartHeaderInEntry(zookeeper, entry, header, part_name);
+    }
+
+    /// The part is moved to its place on the disk before the replica is registered as having it, and after that only the state
+    /// in memory is changed to make the part visible for the queries. The queries that wait for the replicas read the registration
+    /// (`alter_sync`): when such a query returns, the replica has the part on its disks under its name,
+    /// and the queries on the replica see the part, apart from the moment that the change of the state in memory takes.
+    if (!renamePartToItsPlace(part, transaction))
+        return false;
+
+    /// The first replica that has produced the part writes its checksums, and the other replicas compare their results with it.
+    /// The results are compared once again: another replica could produce the part in the meantime.
+    /// If the part is not registered, the transaction is rolled back by the caller, and the part is removed.
+    if (!registerReplicaForPart(zookeeper, part->info, part_name, header))
+        return false;
+
+    /// The part is in the common set of parts, as the replica has just registered itself for it. The state in memory
+    /// is not checked, because it can be obsolete. If the part is removed from the common set right now,
+    /// it will be removed from the replica when the replica finds it out.
+    if (!commitRenamedPart(part, transaction))
+    {
+        unregisterReplicaForPart(zookeeper, part->info, part_name);
+        return false;
+    }
+
+    return true;
+}
+
+bool StorageSimpleReplicatedMergeTree::renamePartToItsPlace(MutableDataPartPtr & part, Transaction & transaction)
+{
+    {
+        std::lock_guard state_lock(state_mutex);
+        if (isInRemovedRange(part->info))
+            return false;
+    }
+
+    /// The limits on the size of the table are not checked: the part is already accepted to the common set of parts.
+    auto parts_lock = lockParts();
+    return renameTempPartAndReplaceUnlocked(part, transaction, parts_lock, /*rename_in_transaction=*/ false, /*check_table_size_limits=*/ false);
+}
+
+bool StorageSimpleReplicatedMergeTree::commitRenamedPart(const DataPartPtr & part, Transaction & transaction)
+{
+    {
+        /// The mutex is locked while the part is being made visible, so it cannot happen
+        /// after the removal of its range was processed, see `processDropMarkers`.
+        std::lock_guard state_lock(state_mutex);
+
+        if (!isInRemovedRange(part->info))
+        {
+            auto parts_lock = lockParts();
+            transaction.commit(parts_lock);
+            return true;
+        }
+    }
+
+    transaction.rollback();
+    return false;
 }
 
 bool StorageSimpleReplicatedMergeTree::waitForReplicaToSync(

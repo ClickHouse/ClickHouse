@@ -356,7 +356,7 @@ void SimpleReplicatedMergeMutateTask::finalize()
     MergeTreeData::Transaction transaction(storage, NO_TRANSACTION_RAW);
 
     /// Throws if the result differs from the result of another replica.
-    bool committed = storage.commitProducedPart(new_part, task.part_name, transaction);
+    bool committed = storage.commitMergedOrMutatedPart(new_part, task.part_name, transaction);
 
     if (!committed)
     {

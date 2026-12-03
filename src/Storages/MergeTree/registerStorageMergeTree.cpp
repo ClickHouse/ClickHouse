@@ -4939,6 +4939,7 @@ A table uses one node in ClickHouse Keeper for every data part, regardless of th
 ## Supported features {#supported-features}
 
 - `INSERT` with deduplication of blocks (see the `replicated_deduplication_window` and `replicated_deduplication_window_seconds` settings) and with `insert_quorum`.
+  An `INSERT` with a quorum returns when the requested number of replicas have the inserted rows in their sets of parts, so the queries on these replicas see the rows.
 - Background merges, `OPTIMIZE`, TTL.
 - Mutations: `ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`, lightweight `DELETE`, `KILL MUTATION`.
 - `ALTER` of the structure of the table. The settings and the comment of a table are not replicated.

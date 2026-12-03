@@ -25,6 +25,7 @@
 #include <Storages/TableZnodeInfo.h>
 #include <Common/ActionBlocker.h>
 #include <Common/EventNotifier.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/Throttler.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
@@ -477,6 +478,10 @@ private:
     /// The parts that are being fetched right now. A part can be needed by two tasks at once:
     /// as a part of the common set and as a source part of a merge that was assigned in the meantime.
     std::set<String> currently_fetching_parts;
+    /// The parts that were fetched and added to the working set, while the replica is not registered as having them yet:
+    /// the request to Keeper is in progress, or it has failed. In the latter case it is repeated by `syncWithKeeper`,
+    /// see `registerReplicaForObtainedParts`.
+    SetWithMemoryTracking<String> parts_to_register;
 
     std::map<Int64, MutationEntry> mutations;
     /// The version of the `mutations` node that corresponds to `mutations`.
@@ -583,6 +588,10 @@ private:
     /// Throws if the headers are different.
     static void checkPartHeadersAreEqual(const String & expected, const String & actual, const String & part_name);
 
+    /// Compares the header of a part of this replica with the entry of the part: throws if a replica has the part with another header;
+    /// if nobody has the part, sets the header in the entry. Returns true if the entry was changed.
+    bool checkPartHeaderInEntry(const zkutil::ZooKeeperPtr & zookeeper, PartEntry & entry, const String & header, const String & part_name) const;
+
     /// Add this replica to the list of the replicas that have the part. Returns false if there is no such part in the common set.
     /// If `header_to_check` is not empty: if nobody has produced the part yet, set its header; otherwise check that the header is the same (throws if not).
     bool registerReplicaForPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const String & header_to_check);
@@ -627,9 +636,29 @@ private:
     /// Returns false if the part was not fetched (for example, it is not needed anymore).
     bool fetchPart(const String & part_name, const Strings & source_replicas, bool is_part_of_common_set);
 
-    /// Add the part produced by a merge or a mutation to the working set, if its result is the same as on other replicas.
-    /// Returns false if the part is not needed anymore. Throws if the result is different.
+    /// Tells that the replica has the part that it has fetched and added to the working set: registers the replica for the part
+    /// if the part is in the common set, otherwise the part is a source part of a merge or a mutation, see `registerReplicaForSourcePart`.
+    void registerReplicaForObtainedPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name);
+
+    /// Repeats `registerReplicaForObtainedPart` for the parts whose requests have failed, see `parts_to_register`.
+    void registerReplicaForObtainedParts(const zkutil::ZooKeeperPtr & zookeeper);
+
+    /// Add the part to the working set under the name of a part of the common set, if it is the same as on other replicas:
+    /// the replica is registered as having the part, and then the temporary part is renamed and added.
+    /// If it returns false (the part is not needed anymore) or throws (the part is different), the part remains a temporary part,
+    /// so it can be still used under another name. It is used by an `INSERT` of the data that another replica has already inserted.
     bool commitProducedPart(MutableDataPartPtr & part, const String & part_name, Transaction & transaction);
+
+    /// Add the part produced by a merge or a mutation to the working set, if its result is the same as on other replicas.
+    /// The part is moved to its place on the disk before the replica is registered as having it, and it becomes visible
+    /// for the queries right after that. Returns false if the part is not needed anymore. Throws if the result is different.
+    /// In both cases the part is removed by the rollback of the transaction.
+    bool commitMergedOrMutatedPart(MutableDataPartPtr & part, const String & part_name, Transaction & transaction);
+
+    /// The two steps of `commitMergedOrMutatedPart`. The first one renames the temporary part and adds it to the transaction,
+    /// the second one commits the transaction, unless the range of the part was removed in the meantime (then it is rolled back).
+    bool renamePartToItsPlace(MutableDataPartPtr & part, Transaction & transaction);
+    bool commitRenamedPart(const DataPartPtr & part, Transaction & transaction);
 
     /// Add the part to the working set if it is still a part of the common set and is not inside a removed range.
     /// If `is_in_place`, the directory of the part already has its final name, otherwise it is a temporary directory that is renamed.
