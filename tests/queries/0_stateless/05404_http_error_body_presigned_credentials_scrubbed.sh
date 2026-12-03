@@ -20,6 +20,9 @@ import os
 import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socketserver
+# `HTTPServer.server_bind` resolves its own address with `socket.getfqdn`, which can take 35 s on macOS.
+ThreadingHTTPServer.server_bind = socketserver.TCPServer.server_bind
 
 
 class Handler(BaseHTTPRequestHandler):

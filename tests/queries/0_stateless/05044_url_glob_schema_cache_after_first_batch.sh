@@ -19,6 +19,9 @@ rm -f "$PORT_FILE"
 python3 -u - "$PORT_FILE" <<'EOF' &
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socketserver
+# `HTTPServer.server_bind` resolves its own address with `socket.getfqdn`, which can take 35 s on macOS.
+ThreadingHTTPServer.server_bind = socketserver.TCPServer.server_bind
 
 class Handler(BaseHTTPRequestHandler):
     def respond(self, with_body):

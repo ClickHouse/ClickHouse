@@ -36,6 +36,9 @@ $CLICKHOUSE_LOCAL --query "SELECT number AS x, toString(number) AS s FROM number
 python3 -u -c "
 import threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+import socketserver
+# `HTTPServer.server_bind` resolves its own address with `socket.getfqdn`, which can take 35 s on macOS.
+ThreadingHTTPServer.server_bind = socketserver.TCPServer.server_bind
 
 with open('$DATA_FILE', 'rb') as f:
     DATA = f.read()
