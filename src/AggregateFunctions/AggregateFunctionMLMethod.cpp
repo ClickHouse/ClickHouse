@@ -131,9 +131,19 @@ namespace
         }
     }
 
-    void addWeightedColumn(VectorWithMemoryTracking<Float64> & results, const IColumn & column, Float64 weight, size_t offset)
+    void addWeightedColumnOfAnyType(VectorWithMemoryTracking<Float64> & results, const IColumn & column, Float64 weight, size_t offset)
     {
         addWeightedColumn<UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, Float32, Float64>(results, column, weight, offset);
+    }
+
+    ALWAYS_INLINE void addWeightedColumn(VectorWithMemoryTracking<Float64> & results, const IColumn & column, Float64 weight, size_t offset)
+    {
+        /// With a nonconstant model column, `ColumnAggregateFunction::predictValues` predicts row by row, and one value
+        /// is cheaper to read with `getFloat64` (inline, without a call) than to dispatch on the type for.
+        if (results.size() == 1)
+            results[0] += weight * column.getFloat64(offset);
+        else
+            addWeightedColumnOfAnyType(results, column, weight, offset);
     }
 }
 
