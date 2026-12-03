@@ -58,4 +58,6 @@ arr
 4
 0
 -- more than 10^9 elements in a block
-2000050000
+3
+1
+-- arrayWithConstant in SQL limits the elements of zero bytes

@@ -104,6 +104,17 @@ DROP VIEW v_sizes;
 DROP TABLE t_sizes_base;
 
 SELECT '-- more than 10^9 elements in a block';
-SELECT sum(length(arrayWithConstant(20000 + number % 2, ()))) FROM numbers(100000) SETTINGS max_block_size = 100000;
+DROP TABLE IF EXISTS t_sizes_big;
+CREATE TABLE t_sizes_big (arr Array(Tuple())) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+INSERT INTO t_sizes_big SELECT arrayWithConstant(600000000 + number, ()) FROM numbers(2) SETTINGS max_block_size = 1;
+OPTIMIZE TABLE t_sizes_big FINAL;
+SELECT count() FROM (SELECT 1 FROM t_sizes_big ARRAY JOIN arr LIMIT 3) SETTINGS max_threads = 1, max_block_size = 65409, preferred_block_size_bytes = 0;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT 1 FROM t_sizes_big ARRAY JOIN arr) WHERE explain LIKE '%arrayWithConstant%';
+SELECT count() FROM (SELECT 1 FROM t_sizes_big ARRAY JOIN arrayWithConstant(length(arr), ()) AS x LIMIT 3) SETTINGS max_threads = 1, max_block_size = 65409, preferred_block_size_bytes = 0; -- { serverError TOO_LARGE_ARRAY_SIZE }
+DROP TABLE t_sizes_big;
+
+SELECT '-- arrayWithConstant in SQL limits the elements of zero bytes';
+SELECT sum(length(arrayWithConstant(20000 + number % 2, ()))) FROM numbers(100000) SETTINGS max_block_size = 100000; -- { serverError TOO_LARGE_ARRAY_SIZE }
 SELECT sum(length(arrayWithConstant(20000 + number % 2, 1))) FROM numbers(100000) SETTINGS max_block_size = 100000; -- { serverError TOO_LARGE_ARRAY_SIZE }
 SELECT arrayWithConstant(materialize(9223372036854775807), ()) FROM numbers(3) SETTINGS max_block_size = 10 FORMAT Null; -- { serverError TOO_LARGE_ARRAY_SIZE }
+SELECT length(arrayConcat(arrayWithConstant(9223372036854775807, ()), arrayWithConstant(9223372036854775807, ()), [(), ()])); -- { serverError TOO_LARGE_ARRAY_SIZE }

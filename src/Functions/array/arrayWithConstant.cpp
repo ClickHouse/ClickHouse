@@ -1,5 +1,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/IFunctionAdaptors.h>
+#include <Functions/array/arrayWithConstant.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnArray.h>
@@ -30,7 +32,9 @@ class FunctionArrayWithConstant final : public IFunction
 public:
     static constexpr auto name = "arrayWithConstant";
 
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayWithConstant>(); }
+    explicit FunctionArrayWithConstant(bool limit_zero_byte_values_) : limit_zero_byte_values(limit_zero_byte_values_) {}
+
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayWithConstant>(true); }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
@@ -72,8 +76,7 @@ public:
             if (unlikely(common::addOverflow(offset, static_cast<ColumnArray::Offset>(array_size), offset)))
                 throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size {} while executing function {}", array_size, getName());
 
-            /// a value of zero bytes takes no memory
-            if (unlikely(element_size != 0 && offset > max_arrays_size_in_columns))
+            if (unlikely((limit_zero_byte_values || element_size != 0) && offset > max_arrays_size_in_columns))
                 throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size {} (will generate at least {} elements) while executing function {}", array_size, offset, getName());
 
             offsets.push_back(offset);
@@ -81,7 +84,16 @@ public:
 
         return ColumnArray::create(col_value->replicate(offsets)->convertToFullColumnIfConst(), std::move(offsets_col));
     }
+
+private:
+    /// other functions add the sizes of arrays without a check of overflow
+    const bool limit_zero_byte_values;
 };
+
+FunctionOverloadResolverPtr createInternalFunctionArrayWithConstantOfSizes()
+{
+    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionArrayWithConstant>(false));
+}
 
 REGISTER_FUNCTION(ArrayWithConstant)
 {

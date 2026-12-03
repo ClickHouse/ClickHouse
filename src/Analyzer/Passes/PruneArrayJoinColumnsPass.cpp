@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeTuple.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/array/arrayWithConstant.h>
 
 #include <Interpreters/Context.h>
 
@@ -333,7 +334,8 @@ bool keepOnlyArraySizes(ColumnNode & column_node, const ContextPtr & context)
     auto unit_type = std::make_shared<DataTypeTuple>(DataTypes{});
     auto units = std::make_shared<FunctionNode>("arrayWithConstant");
     units->getArguments().getNodes() = {std::move(length), std::make_shared<ConstantNode>(Tuple{}, unit_type)};
-    resolveOrdinaryFunctionNodeByName(*units, "arrayWithConstant", context);
+    /// the original `ARRAY JOIN` does not limit the number of elements in a block
+    units->resolveAsFunction(createInternalFunctionArrayWithConstantOfSizes()->build(units->getArgumentColumns()));
 
     column_node.getExpression() = std::move(units);
     column_node.setColumnType(std::move(unit_type));
