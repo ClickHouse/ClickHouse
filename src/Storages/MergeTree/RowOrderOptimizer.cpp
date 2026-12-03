@@ -40,7 +40,7 @@ std::vector<size_t> getOtherColumnIndexes(const Block & block, const SortDescrip
     if (sorting_key_columns_count == 0)
     {
         other_column_indexes.resize(block.columns());
-        iota(other_column_indexes.begin(), other_column_indexes.end(), 0);
+        iota(other_column_indexes.data(), other_column_indexes.size(), size_t{0});
     }
     else
     {
@@ -129,7 +129,7 @@ void updatePermutationInEqualRange(
     LOG_TEST(log, "Starting optimization in equal range");
 
     std::vector<size_t> column_order(other_column_indexes.size());
-    iota(column_order.begin(), column_order.end(), 0);
+    iota(column_order.data(), column_order.size(), size_t{0});
     auto cmp = [&](size_t lhs, size_t rhs) -> bool { return cardinalities[lhs] < cardinalities[rhs]; };
     stable_sort(column_order.begin(), column_order.end(), cmp);
 
