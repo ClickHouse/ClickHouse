@@ -4523,9 +4523,10 @@ def test_moved_parts_followed_by_follower_refresh(started_cluster):
         assert follower.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").split() == [
             "1", "2", "3", "4",
         ], "The follower cannot read the partition the leader moved to another disk"
-        assert follower.contains_in_log("the shared storage has it on disk"), (
-            "The relocated-parts retirement never ran on the follower"
-        )
+        # Which pass of the refresh brought the follower there is not asserted. It refreshes its
+        # listings of the two disks separately, so it either finds the part on the new disk and not
+        # on the old one in the same refresh and replaces it at once, or finds it gone from the old
+        # disk first and loads the copy on the new disk in the next refresh.
 
         # And the moved partition must survive the failover that the stale disk pointer used to
         # break: the new leader reads and serves it from the disk it is actually on.
