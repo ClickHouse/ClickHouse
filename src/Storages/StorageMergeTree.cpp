@@ -6815,9 +6815,10 @@ void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collec
     BackupEntryFencedByLeadership::CheckLeadership check_leadership;
     if (leader_election_ptr)
     {
-        check_leadership = std::make_shared<const std::function<void()>>([weak_storage = weak_from_this(), storage_id = getStorageID(), admission_epoch]
+        std::weak_ptr<const StorageMergeTree> weak_storage = std::static_pointer_cast<const StorageMergeTree>(shared_from_this());
+        check_leadership = std::make_shared<const std::function<void()>>([weak_storage, storage_id = getStorageID(), admission_epoch]
         {
-            auto storage = std::static_pointer_cast<const StorageMergeTree>(weak_storage.lock());
+            auto storage = weak_storage.lock();
             if (!storage)
                 throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table {} was dropped while it was being backed up", storage_id.getNameForLogs());
 
