@@ -64,7 +64,7 @@ class FiberSocket
 public:
     FiberSocket() = default;
 
-    /// Adopt an accepted plaintext connection (owns the fd).
+    /// Adopt an accepted plaintext connection (owns the fd; it is closed also if the adoption throws).
     static FiberSocket adopt(int fd);
 
     /// Connect to an address (plaintext). Throws on failure.
@@ -77,6 +77,7 @@ public:
         Poco::Net::Context::Ptr context, const String & sni);
 
     /// Adopt an accepted connection and terminate TLS on it (server-side handshake, silk fiber BIO).
+    /// Owns the fd; it is closed also if the adoption throws.
     static FiberSocket adoptTLS(int fd, Poco::Net::Context::Ptr context);
 
     /// Switch an accepted plaintext connection to TLS in-band and run the server-side handshake, for a protocol

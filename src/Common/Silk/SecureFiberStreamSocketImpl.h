@@ -15,12 +15,10 @@ class SecureFiberStreamSocketImpl final : public Poco::Net::SecureStreamSocketIm
 public:
     explicit SecureFiberStreamSocketImpl(Poco::Net::Context::Ptr context);
 
-    /// Server-side socket: adopt an already-accepted plaintext fd and arm the server-side
-    /// TLS handshake (performed lazily on the first read or write). Used by a TLS-terminating proxy.
-    SecureFiberStreamSocketImpl(int accepted_fd, Poco::Net::Context::Ptr context);
-
-    /// The same over an accepted connection that was served in plaintext so far, for a protocol
-    /// that switches to TLS in-band. The fiber socket keeps owning the descriptor.
+    /// Server-side socket over an accepted plaintext connection: arm the server-side TLS handshake
+    /// (performed lazily on the first read or write). Used by a TLS-terminating proxy, either right
+    /// after the connection is accepted, or for a protocol that switches to TLS in-band.
+    /// The plaintext socket keeps owning the descriptor.
     SecureFiberStreamSocketImpl(Poco::AutoPtr<Poco::Net::StreamSocketImpl> accepted_socket, Poco::Net::Context::Ptr context);
 
     bool pollImpl(Poco::Timespan & timeout, int mode) override;

@@ -92,11 +92,28 @@ void FiberSocket::armHandshakeDeadline(UInt64 timeout_ms)
         handshake_deadline = std::make_unique<HandshakeDeadline>(adopted_fd >= 0 ? adopted_fd : fd(), timeout_ms);
 }
 
+/// Take ownership of an accepted descriptor: from now on the returned socket closes it. If the socket
+/// cannot be allocated, nothing owns the descriptor yet, so it is closed here.
+static Poco::AutoPtr<Silk::FiberStreamSocketImpl> ownAcceptedDescriptor(int fd)
+{
+    try
+    {
+        return Poco::AutoPtr<Silk::FiberStreamSocketImpl>(new Silk::FiberStreamSocketImpl(fd));
+    }
+    catch (...)
+    {
+        [[maybe_unused]] int err = ::close(fd);
+        throw;
+    }
+}
+
 FiberSocket FiberSocket::adopt(int fd)
 {
+    /// Owned first, so that a failure of any allocation below closes it.
+    Poco::AutoPtr<Silk::FiberStreamSocketImpl> plain = ownAcceptedDescriptor(fd);
     FiberSocket result;
     result.adopted_fd = fd;
-    result.socket = Poco::Net::StreamSocket(new Silk::FiberStreamSocketImpl(fd));
+    result.socket = Poco::Net::StreamSocket(plain.duplicate());
     /// Disable Nagle's algorithm: the proxy relays small protocol packets, and without this a
     /// request/response round-trip stalls for tens of milliseconds on Nagle/delayed-ACK.
     result.socket.setNoDelay(true);
@@ -144,9 +161,12 @@ String FiberSocket::tlsServerName()
 
 FiberSocket FiberSocket::adoptTLS(int fd, Poco::Net::Context::Ptr context)
 {
+    /// Owned first, so that a failure of any allocation below closes it.
+    Poco::AutoPtr<Silk::FiberStreamSocketImpl> plain = ownAcceptedDescriptor(fd);
     FiberSocket result;
     result.adopted_fd = fd;
-    result.socket = Poco::Net::StreamSocket(new Silk::SecureFiberStreamSocketImpl(fd, context));
+    result.socket = Poco::Net::StreamSocket(
+        new Silk::SecureFiberStreamSocketImpl(Poco::AutoPtr<Poco::Net::StreamSocketImpl>(plain.duplicate()), context));
     result.socket.setNoDelay(true);
     result.is_plaintext = false;
     return result;

@@ -87,20 +87,22 @@ int connectionFiber(HandlerParams * params) noexcept
             return 0;
         }
 
-        FiberSocket client;
+#if !USE_SSL
         if (ctx.listener.secure)
         {
-#if USE_SSL
-            client = FiberSocket::adoptTLS(params->fd, ctx.server_tls_context);
-#else
             [[maybe_unused]] int err = ::close(params->fd);
             return 0;
+        }
 #endif
-        }
-        else
-        {
-            client = FiberSocket::adopt(params->fd);
-        }
+
+        /// Nothing is allocated before the descriptor is adopted: the adoption closes it if it fails.
+#if USE_SSL
+        FiberSocket client = ctx.listener.secure
+            ? FiberSocket::adoptTLS(params->fd, ctx.server_tls_context)
+            : FiberSocket::adopt(params->fd);
+#else
+        FiberSocket client = FiberSocket::adopt(params->fd);
+#endif
         /// Bounds everything up to `runRelay`, including the TLS handshake of a secure listener.
         client.armHandshakeDeadline(ctx.config.handshake_timeout_ms);
 
