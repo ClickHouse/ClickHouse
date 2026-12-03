@@ -164,16 +164,15 @@ std::vector<Document> DistinctHandler::handle(const std::vector<OpMessageSection
     /// is still an error.
     auto make_empty_reply = []
     {
-        bson_t * empty_reply = bson_new();
+        BSON::DocumentBuilder empty_reply;
 
-        bson_t values;
+        BSON::DocumentBuilder values;
         static constexpr std::string_view key_identifier = "values";
-        bson_append_array_begin(empty_reply, key_identifier.data(), static_cast<int>(key_identifier.size()), &values);
-        bson_append_array_end(empty_reply, &values);
-        BSON_APPEND_DOUBLE(empty_reply, "ok", 1.0);
+        empty_reply.addArray(key_identifier, values.build());
+        empty_reply.addDouble("ok", 1.0);
 
         std::vector<Document> result;
-        result.push_back(Document(empty_reply));
+        result.push_back(Document(empty_reply.build()));
         return result;
     };
 
@@ -186,12 +185,11 @@ std::vector<Document> DistinctHandler::handle(const std::vector<OpMessageSection
       * each of them, so an oversized result cancels the query rather than being materialized as
       * one string and parsed into a document of its own first.
       */
-    bson_t * reply = bson_new();
+    BSON::DocumentBuilder reply;
     try
     {
         static constexpr std::string_view key_identifier = "values";
-        bson_t values;
-        bson_append_array_begin(reply, key_identifier.data(), static_cast<int>(key_identifier.size()), &values);
+        BSON::DocumentBuilder values;
 
         bool has_names = false;
         DataTypePtr type;
@@ -219,11 +217,11 @@ std::vector<Document> DistinctHandler::handle(const std::vector<OpMessageSection
                 return;
             }
 
-            appendTypedValue(&values, std::to_string(index++), first, type);
+            appendTypedValue(values, std::to_string(index++), first, type);
 
-            /// The `values` array grows in place inside `reply`, so its running size is exact;
-            /// an oversized result is rejected before the whole reply is built.
-            if (values.len > MAX_BSON_OBJECT_SIZE)
+            /// The `values` array is a part of the reply, so an oversized result is rejected
+            /// before the whole reply is built.
+            if (values.size() > MAX_BSON_OBJECT_SIZE)
                 throw Exception(
                     ErrorCodes::LIMIT_EXCEEDED,
                     "The result is larger than the largest reply that can be sent ({} bytes). "
@@ -233,11 +231,11 @@ std::vector<Document> DistinctHandler::handle(const std::vector<OpMessageSection
 
         executor->executeStreaming(sql_query + " FORMAT JSONCompactEachRowWithNamesAndTypes", on_row);
 
-        bson_append_array_end(reply, &values);
-        BSON_APPEND_DOUBLE(reply, "ok", 1.0);
+        reply.addArray(key_identifier, values.build());
+        reply.addDouble("ok", 1.0);
 
         /// The bound holds for the reply document sent on the wire, envelope included.
-        if (reply->len > MAX_BSON_OBJECT_SIZE)
+        if (reply.size() > MAX_BSON_OBJECT_SIZE)
             throw Exception(
                 ErrorCodes::LIMIT_EXCEEDED,
                 "The result is larger than the largest reply that can be sent ({} bytes). "
@@ -246,20 +244,14 @@ std::vector<Document> DistinctHandler::handle(const std::vector<OpMessageSection
     }
     catch (const Exception & e)
     {
-        bson_destroy(reply);
         /// The collection was dropped after the probe: its distinct values are `[]` all the same.
         if (!failedOnMissingCollection(e, executor, collection))
             throw;
         return make_empty_reply();
     }
-    catch (...)
-    {
-        bson_destroy(reply);
-        throw;
-    }
 
     std::vector<Document> result;
-    result.push_back(Document(reply));
+    result.push_back(Document(reply.build()));
     return result;
 }
 

@@ -121,7 +121,7 @@ String getDatabaseName(const Document & command, const String & command_name);
   * recurses element by element. A value whose column type carries no more information than
   * the JSON itself (`JSON`, `Dynamic`) is converted structurally.
   */
-void appendTypedValue(bson_t * document, const String & key, const rapidjson::Value & value, const DataTypePtr & type);
+void appendTypedValue(BSON::DocumentBuilder & document, const String & key, const rapidjson::Value & value, const DataTypePtr & type);
 
 /** Parses one line of a result into `row`, returning false when it is not valid JSON. A value of a
   * positional row whose type - followed down from the type of its column in `column_types` - is an
@@ -197,7 +197,7 @@ String truncateErrorMessage(const String & message, size_t max_bytes);
   * all fail with a large message still has a reply under `MAX_BSON_OBJECT_SIZE`; once it is spent,
   * the index and the code are still reported, with a short message.
   */
-void appendWriteError(bson_t * write_errors, size_t error_number, size_t statement_index, const Exception & e, size_t & message_bytes);
+void appendWriteError(BSON::DocumentBuilder & write_errors, size_t error_number, size_t statement_index, const Exception & e, size_t & message_bytes);
 
 struct IHandler
 {

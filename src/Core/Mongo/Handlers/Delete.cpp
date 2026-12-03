@@ -9,7 +9,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <Common/Exception.h>
 
-#include <bson/bson.h>
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
@@ -36,12 +35,12 @@ bool isOrderedDelete(const Document & command)
     return ordered->value.GetBool();
 }
 
-void appendCount(bson_t * document, const char * name, Int64 count)
+void appendCount(BSON::DocumentBuilder & document, const char * name, Int64 count)
 {
     if (count <= INT32_MAX)
-        BSON_APPEND_INT32(document, name, static_cast<Int32>(count));
+        document.addInt32(name, static_cast<Int32>(count));
     else
-        BSON_APPEND_INT64(document, name, count);
+        document.addInt64(name, count);
 }
 
 }
@@ -91,10 +90,8 @@ std::vector<Document> DeleteHandler::handle(const std::vector<OpMessageSection> 
     /// The 'delete' command carries one or more delete specs, each with its own 'q' filter.
     /// Execute every spec. Each spec is translated before it is run, so a malformed filter is
     /// still an error for a collection that does not exist.
-    /// Owned until the reply is built, so a request refused half-way through does not leak it.
-    std::unique_ptr<bson_t, decltype(&bson_destroy)> bson_doc_holder(bson_new(), &bson_destroy);
-    bson_t * bson_doc = bson_doc_holder.get();
-    bson_t write_errors;
+    BSON::DocumentBuilder bson_doc;
+    BSON::DocumentBuilder write_errors;
     bool has_write_errors = false;
     size_t error_count = 0;
     size_t error_message_bytes = 0;
@@ -164,26 +161,24 @@ std::vector<Document> DeleteHandler::handle(const std::vector<OpMessageSection> 
         {
             if (!has_write_errors)
             {
-                bson_append_array_begin(bson_doc, "writeErrors", -1, &write_errors);
                 has_write_errors = true;
             }
-            appendWriteError(&write_errors, error_count++, delete_index, e, error_message_bytes);
+            appendWriteError(write_errors, error_count++, delete_index, e, error_message_bytes);
             if (ordered)
                 break;
         }
     }
 
     if (has_write_errors)
-        bson_append_array_end(bson_doc, &write_errors);
+        bson_doc.addArray("writeErrors", write_errors.build());
     /// A `DELETE FROM` does not report how many rows it removed. A `SELECT count()` before it would
     /// be a separate query with no shared snapshot, so concurrent writes could make it report
     /// documents this command never deleted; the count is reported as unknown (`0`) instead.
     appendCount(bson_doc, "n", 0);
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    bson_t * released = bson_doc_holder.release();
-    result.push_back(Document(released));
+    result.push_back(Document(bson_doc.build()));
     return result;
 }
 

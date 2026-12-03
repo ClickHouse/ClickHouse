@@ -10,7 +10,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <Common/Exception.h>
 
-#include <bson/bson.h>
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>

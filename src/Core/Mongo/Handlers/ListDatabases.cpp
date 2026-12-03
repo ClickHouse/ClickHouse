@@ -4,7 +4,6 @@
 
 #include <Common/Exception.h>
 
-#include <bson/bson.h>
 
 namespace DB::ErrorCodes
 {
@@ -50,14 +49,11 @@ std::vector<Document> ListDatabasesHandler::handle(
             non_empty_databases.insert(std::move(database));
     }
 
-    /// Owned until the reply is built, so a request refused half-way through does not leak it.
-    std::unique_ptr<bson_t, decltype(&bson_destroy)> bson_doc_holder(bson_new(), &bson_destroy);
-    bson_t * bson_doc = bson_doc_holder.get();
+    BSON::DocumentBuilder bson_doc;
 
     {
         static constexpr std::string_view key_identifier = "databases";
-        bson_t databases;
-        bson_append_array_begin(bson_doc, key_identifier.data(), static_cast<int>(key_identifier.size()), &databases);
+        BSON::DocumentBuilder databases;
 
         size_t index = 0;
         for (const auto & name : names)
@@ -65,23 +61,21 @@ std::vector<Document> ListDatabasesHandler::handle(
             if (name.empty() || (filter_name && name != *filter_name))
                 continue;
 
-            bson_t database_doc;
-            bson_init(&database_doc);
-            BSON_APPEND_UTF8(&database_doc, "name", name.c_str());
+            BSON::DocumentBuilder database_doc;
+            database_doc.addString("name", name);
             /// With `nameOnly` the reply carries the name of each database and nothing else.
             if (!name_only)
-                BSON_APPEND_BOOL(&database_doc, "empty", !non_empty_databases.contains(name));
+                database_doc.addBool("empty", !non_empty_databases.contains(name));
 
             auto key_str = std::to_string(index);
             ++index;
-            bson_append_document(&databases, key_str.c_str(), static_cast<int>(key_str.size()), &database_doc);
-            bson_destroy(&database_doc);
+            databases.addDocument(key_str, database_doc.build());
 
             /// The reply is one BSON document, and a reply larger than the `maxBsonObjectSize`
             /// advertised by `isMaster` must be rejected rather than sent: there is no `getMore`
-            /// to split it over. The length of the array under construction is live while its
-            /// writer is open; the envelope around it is checked below, once the reply is whole.
-            if (databases.len > MAX_BSON_OBJECT_SIZE)
+            /// to split it over. The array is checked as it grows; the envelope around it is checked
+            /// below, once the reply is whole.
+            if (databases.size() > MAX_BSON_OBJECT_SIZE)
             {
                 throw Exception(
                     ErrorCodes::LIMIT_EXCEEDED,
@@ -90,11 +84,11 @@ std::vector<Document> ListDatabasesHandler::handle(
             }
         }
 
-        bson_append_array_end(bson_doc, &databases);
+        bson_doc.addArray(key_identifier, databases.build());
     }
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+    bson_doc.addDouble("ok", 1.0);
 
-    if (bson_doc->len > MAX_BSON_OBJECT_SIZE)
+    if (bson_doc.size() > MAX_BSON_OBJECT_SIZE)
     {
         throw Exception(
             ErrorCodes::LIMIT_EXCEEDED,
@@ -103,8 +97,7 @@ std::vector<Document> ListDatabasesHandler::handle(
     }
 
     std::vector<Document> result;
-    bson_t * released = bson_doc_holder.release();
-    result.push_back(Document(released));
+    result.push_back(Document(bson_doc.build()));
     return result;
 }
 

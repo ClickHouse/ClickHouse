@@ -11,7 +11,6 @@
 #include <Interpreters/Session.h>
 #include <base/types.h>
 
-#include <bson/bson.h>
 
 #include <Poco/Net/SocketAddress.h>
 

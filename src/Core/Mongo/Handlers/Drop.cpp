@@ -12,12 +12,12 @@ namespace DB::MongoProtocol
 namespace
 {
 
-void appendNamespaceNotFound(bson_t * bson_doc)
+void appendNamespaceNotFound(BSON::DocumentBuilder & bson_doc)
 {
-    BSON_APPEND_UTF8(bson_doc, "errmsg", "ns not found");
-    BSON_APPEND_INT32(bson_doc, "code", 26);
-    BSON_APPEND_UTF8(bson_doc, "codeName", "NamespaceNotFound");
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 0.0);
+    bson_doc.addString("errmsg", "ns not found");
+    bson_doc.addInt32("code", 26);
+    bson_doc.addString("codeName", "NamespaceNotFound");
+    bson_doc.addDouble("ok", 0.0);
 }
 
 }
@@ -56,12 +56,12 @@ std::vector<Document> DropHandler::handle(const std::vector<OpMessageSection> & 
         }
     }
 
-    bson_t * bson_doc = bson_new();
+    BSON::DocumentBuilder bson_doc;
     if (dropped)
     {
-        BSON_APPEND_INT32(bson_doc, "nIndexesWas", 1);
-        BSON_APPEND_UTF8(bson_doc, "ns", namespace_name.c_str());
-        BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+        bson_doc.addInt32("nIndexesWas", 1);
+        bson_doc.addString("ns", namespace_name);
+        bson_doc.addDouble("ok", 1.0);
     }
     else
     {
@@ -71,7 +71,7 @@ std::vector<Document> DropHandler::handle(const std::vector<OpMessageSection> & 
     }
 
     std::vector<Document> result;
-    result.push_back(Document(bson_doc));
+    result.push_back(Document(bson_doc.build()));
     return result;
 }
 

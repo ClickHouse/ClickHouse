@@ -7,24 +7,24 @@ namespace DB::MongoProtocol
 
 std::vector<Document> IsMasterHandler::handle(const std::vector<OpMessageSection> &, std::shared_ptr<QueryExecutor>)
 {
-    bson_t * bson_doc = bson_new();
+    BSON::DocumentBuilder bson_doc;
 
-    BSON_APPEND_BOOL(bson_doc, "ismaster", true);
-    BSON_APPEND_BOOL(bson_doc, "isWritablePrimary", true);
-    BSON_APPEND_INT32(bson_doc, "maxBsonObjectSize", static_cast<int32_t>(MAX_BSON_OBJECT_SIZE));
-    BSON_APPEND_INT32(bson_doc, "maxMessageSizeBytes", static_cast<int32_t>(MAX_MESSAGE_SIZE));
-    BSON_APPEND_INT32(bson_doc, "maxWriteBatchSize", static_cast<int32_t>(MAX_WRITE_BATCH_SIZE));
+    bson_doc.addBool("ismaster", true);
+    bson_doc.addBool("isWritablePrimary", true);
+    bson_doc.addInt32("maxBsonObjectSize", static_cast<int32_t>(MAX_BSON_OBJECT_SIZE));
+    bson_doc.addInt32("maxMessageSizeBytes", static_cast<int32_t>(MAX_MESSAGE_SIZE));
+    bson_doc.addInt32("maxWriteBatchSize", static_cast<int32_t>(MAX_WRITE_BATCH_SIZE));
     /// `localTime` is a BSON date rather than a number: a driver reads it as the time of the
     /// server, and an integer of the same milliseconds is a different wire type.
-    BSON_APPEND_DATE_TIME(bson_doc, "localTime", static_cast<int64_t>(time(nullptr)) * 1000);
-    BSON_APPEND_INT32(bson_doc, "logicalSessionTimeoutMinutes", 30);
-    BSON_APPEND_INT32(bson_doc, "minWireVersion", 0);
-    BSON_APPEND_INT32(bson_doc, "maxWireVersion", 19);
-    BSON_APPEND_BOOL(bson_doc, "readOnly", false);
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+    bson_doc.addDateTime("localTime", static_cast<int64_t>(time(nullptr)) * 1000);
+    bson_doc.addInt32("logicalSessionTimeoutMinutes", 30);
+    bson_doc.addInt32("minWireVersion", 0);
+    bson_doc.addInt32("maxWireVersion", 19);
+    bson_doc.addBool("readOnly", false);
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    result.push_back(Document(bson_doc));
+    result.push_back(Document(bson_doc.build()));
     return result;
 }
 

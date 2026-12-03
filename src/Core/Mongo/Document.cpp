@@ -1,11 +1,9 @@
 #include <Core/Mongo/Document.h>
 
-#include <bson/bson.h>
 #include <base/unaligned.h>
 #include <Common/Exception.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Core/Mongo/MongoProtocol.h>
-
-#include <memory>
 
 namespace DB
 {
@@ -18,32 +16,9 @@ extern const int BAD_ARGUMENTS;
 namespace MongoProtocol
 {
 
-Document::Document(bson_t * bson_doc_)
-{
-    if (!bson_doc_)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Trying to construct a Mongo document from a null bson");
-    /// The destructor does not run for an object whose constructor throws, so the `bson_t` this
-    /// object takes ownership of is held here until the copy of its bytes has been allocated.
-    std::unique_ptr<bson_t, decltype(&bson_destroy)> holder(bson_doc_, &bson_destroy);
-    doc_size = bson_doc_->len;
-    document = String(reinterpret_cast<const char *>(bson_get_data(bson_doc_)), doc_size);
-    bson_doc = holder.release();
-}
-
-Document::Document(const String & json)
-{
-    bson_error_t error;
-    std::unique_ptr<bson_t, decltype(&bson_destroy)> holder(
-        bson_new_from_json(reinterpret_cast<const uint8_t *>(json.c_str()), json.size(), &error), &bson_destroy);
-    if (!holder)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Can not create bson from {}", json);
-    doc_size = holder->len;
-    document = String(reinterpret_cast<const char *>(bson_get_data(holder.get())), doc_size);
-    bson_doc = holder.release();
-}
-
 void Document::deserialize(ReadBuffer & in)
 {
+    UInt32 doc_size = 0;
     readBinaryLittleEndian(doc_size, in);
 
     /// The size is the first field of an unvalidated BSON document taken from the wire.
@@ -74,39 +49,25 @@ void Document::deserialize(ReadBuffer & in)
             doc_size,
             in.available() + sizeof(doc_size));
 
-    document.resize(doc_size);
-    unalignedStoreLittleEndian<UInt32>(document.data(), doc_size);
-    in.readStrict(document.data() + sizeof(doc_size), rest_of_document);
+    StringWithMemoryTracking bytes(doc_size, '\0');
+    unalignedStoreLittleEndian<UInt32>(bytes.data(), doc_size);
+    in.readStrict(bytes.data() + sizeof(doc_size), rest_of_document);
 
-    if (bson_doc)
-        bson_destroy(bson_doc);
-    bson_doc = bson_new_from_data(reinterpret_cast<const uint8_t *>(document.data()), document.size());
-    if (!bson_doc)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Malformed BSON document of size {}", doc_size);
+    /// Checks the terminator; the elements are checked when they are read.
+    document = BSON::Document(std::move(bytes));
 }
 
 void Document::serialize(WriteBuffer & out) const
 {
-    out.write(document.data(), document.size());
+    const auto bytes = document.data();
+    out.write(bytes.data(), bytes.size());
 }
 
 std::vector<String> Document::getDocumentKeys() const
 {
-    if (!bson_doc)
-    {
-        bson_doc = bson_new_from_data(reinterpret_cast<const uint8_t *>(document.data()), document.size());
-        if (!bson_doc)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect bson: can not parse the document");
-    }
-
     std::vector<String> result;
-    bson_iter_t iter;
-
-    if (!bson_iter_init(&iter, bson_doc))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect bson: can not iterate through keys");
-
-    while (bson_iter_next(&iter))
-        result.push_back(bson_iter_key(&iter));
+    for (const auto & element : document)
+        result.emplace_back(element.name());
     return result;
 }
 
@@ -121,20 +82,7 @@ rapidjson::Document Document::getRapidJSONRepresentation() const
 
 String Document::getJSON() const
 {
-    if (!bson_doc)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Trying to serialize an empty Mongo document");
-
-    std::unique_ptr<char, decltype(&bson_free)> json_str(bson_as_legacy_extended_json(bson_doc, nullptr), &bson_free);
-    if (!json_str)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect bson: can not convert the document to JSON");
-
-    return String(json_str.get());
-}
-
-Document::~Document()
-{
-    if (bson_doc)
-        bson_destroy(bson_doc);
+    return document.toJSON();
 }
 
 }

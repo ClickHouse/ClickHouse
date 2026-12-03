@@ -9,7 +9,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <Common/Exception.h>
 
-#include <bson/bson.h>
 #include <fmt/format.h>
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
@@ -108,19 +107,16 @@ std::vector<Document> CountHandler::handle(const std::vector<OpMessageSection> &
         }
     }
 
-    /// Owned until the reply is built, so a request refused half-way through does not leak it.
-    std::unique_ptr<bson_t, decltype(&bson_destroy)> bson_doc_holder(bson_new(), &bson_destroy);
-    bson_t * bson_doc = bson_doc_holder.get();
+    BSON::DocumentBuilder bson_doc;
 
     if (count <= INT32_MAX)
-        BSON_APPEND_INT32(bson_doc, "n", static_cast<int32_t>(count));
+        bson_doc.addInt32("n", static_cast<int32_t>(count));
     else
-        BSON_APPEND_INT64(bson_doc, "n", count);
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+        bson_doc.addInt64("n", count);
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    bson_t * released = bson_doc_holder.release();
-    result.push_back(Document(released));
+    result.push_back(Document(bson_doc.build()));
     return result;
 }
 

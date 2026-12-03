@@ -38,29 +38,26 @@ std::vector<Document> ServerCommandsHandler::handle(const std::vector<OpMessageS
 {
     auto command = commandName(documents[0].documents[0]);
 
-    /// Owned until the reply is built, so a request refused half-way through does not leak it.
-    std::unique_ptr<bson_t, decltype(&bson_destroy)> bson_doc_holder(bson_new(), &bson_destroy);
-    bson_t * bson_doc = bson_doc_holder.get();
+    BSON::DocumentBuilder bson_doc;
 
     if (command == "buildInfo" || command == "buildinfo")
     {
         /// A driver reads the version to decide which features it may use. ClickHouse is not a
         /// Mongo server, so the version it reports is its own, and `maxWireVersion` of `isMaster`
         /// is what actually gates the protocol features.
-        BSON_APPEND_UTF8(bson_doc, "version", VERSION_STRING);
-        BSON_APPEND_UTF8(bson_doc, "gitVersion", VERSION_GITHASH);
-        BSON_APPEND_BOOL(bson_doc, "debug", false);
-        BSON_APPEND_INT32(bson_doc, "maxBsonObjectSize", static_cast<int32_t>(MAX_BSON_OBJECT_SIZE));
+        bson_doc.addString("version", VERSION_STRING);
+        bson_doc.addString("gitVersion", VERSION_GITHASH);
+        bson_doc.addBool("debug", false);
+        bson_doc.addInt32("maxBsonObjectSize", static_cast<int32_t>(MAX_BSON_OBJECT_SIZE));
 
-        bson_t version_array;
-        bson_append_array_begin(bson_doc, "versionArray", -1, &version_array);
+        BSON::DocumentBuilder version_array;
         for (size_t i = 0; i < 4; ++i)
         {
             const Int32 version[] = {Int32(VERSION_MAJOR), Int32(VERSION_MINOR), Int32(VERSION_PATCH), 0};
             auto key = std::to_string(i);
-            bson_append_int32(&version_array, key.c_str(), static_cast<int>(key.size()), version[i]);
+            version_array.addInt32(key, version[i]);
         }
-        bson_append_array_end(bson_doc, &version_array);
+        bson_doc.addArray("versionArray", version_array.build());
     }
     else if (command == "killCursors")
     {
@@ -71,50 +68,42 @@ std::vector<Document> ServerCommandsHandler::handle(const std::vector<OpMessageS
         const Document & request = documents[0].documents[0];
         rejectUnsupportedCommandFields(request.getRapidJSONRepresentation(), {"cursors"}, "killCursors");
 
-        bson_iter_t collection_iter;
-        if (!bson_iter_init_find(&collection_iter, request.getBson(), "killCursors")
-            || !BSON_ITER_HOLDS_UTF8(&collection_iter)
-            || bson_iter_utf8(&collection_iter, nullptr)[0] == '\0')
+        const auto request_view = request.view();
+        const auto collection_field = request_view.find("killCursors");
+        if (!collection_field || collection_field->type() != BSONType::STRING || collection_field->getString().empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'killCursors' command must name a collection as a non-empty string");
 
-        bson_iter_t cursors_iter;
-        if (!bson_iter_init_find(&cursors_iter, request.getBson(), "cursors") || !BSON_ITER_HOLDS_ARRAY(&cursors_iter))
+        const auto cursors_field = request_view.find("cursors");
+        if (!cursors_field || cursors_field->type() != BSONType::ARRAY)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'cursors' field of a 'killCursors' command must be an array of cursor ids");
 
         std::vector<Int64> requested_ids;
-        bson_iter_t cursor_iter;
-        if (!bson_iter_recurse(&cursors_iter, &cursor_iter))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect bson: can not iterate through the 'cursors' of a 'killCursors' command");
-        while (bson_iter_next(&cursor_iter))
+        for (const auto & cursor : cursors_field->getArray())
         {
-            if (BSON_ITER_HOLDS_INT64(&cursor_iter))
-                requested_ids.push_back(bson_iter_int64(&cursor_iter));
-            else if (BSON_ITER_HOLDS_INT32(&cursor_iter))
-                requested_ids.push_back(bson_iter_int32(&cursor_iter));
+            if (cursor.type() == BSONType::INT64)
+                requested_ids.push_back(cursor.getInt64());
+            else if (cursor.type() == BSONType::INT32)
+                requested_ids.push_back(cursor.getInt32());
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'cursors' of a 'killCursors' command must be integer cursor ids");
         }
 
-        bson_t killed;
-        bson_append_array_begin(bson_doc, "cursorsKilled", -1, &killed);
-        bson_append_array_end(bson_doc, &killed);
+        BSON::DocumentBuilder killed;
+        bson_doc.addArray("cursorsKilled", killed.build());
 
-        bson_t not_found;
-        bson_append_array_begin(bson_doc, "cursorsNotFound", -1, &not_found);
+        BSON::DocumentBuilder not_found;
         for (size_t i = 0; i < requested_ids.size(); ++i)
         {
             auto key = std::to_string(i);
-            bson_append_int64(&not_found, key.c_str(), static_cast<int>(key.size()), requested_ids[i]);
+            not_found.addInt64(key, requested_ids[i]);
         }
-        bson_append_array_end(bson_doc, &not_found);
+        bson_doc.addArray("cursorsNotFound", not_found.build());
 
-        bson_t alive;
-        bson_append_array_begin(bson_doc, "cursorsAlive", -1, &alive);
-        bson_append_array_end(bson_doc, &alive);
+        BSON::DocumentBuilder alive;
+        bson_doc.addArray("cursorsAlive", alive.build());
 
-        bson_t unknown;
-        bson_append_array_begin(bson_doc, "cursorsUnknown", -1, &unknown);
-        bson_append_array_end(bson_doc, &unknown);
+        BSON::DocumentBuilder unknown;
+        bson_doc.addArray("cursorsUnknown", unknown.build());
     }
     else if (command == "connectionStatus")
     {
@@ -128,51 +117,42 @@ std::vector<Document> ServerCommandsHandler::handle(const std::vector<OpMessageS
         if (!user.empty())
             roles = splitByNewline(executor->execute("SELECT arrayJoin(currentRoles())"));
 
-        bson_t authenticated_users;
-        bson_t authenticated_user_roles;
-        bson_t authentication_info;
-        bson_init(&authentication_info);
+        BSON::DocumentBuilder authenticated_users;
+        BSON::DocumentBuilder authenticated_user_roles;
+        BSON::DocumentBuilder authentication_info;
 
-        bson_append_array_begin(&authentication_info, "authenticatedUsers", -1, &authenticated_users);
         if (!user.empty())
         {
-            bson_t user_doc;
-            bson_init(&user_doc);
-            BSON_APPEND_UTF8(&user_doc, "user", user.c_str());
-            BSON_APPEND_UTF8(&user_doc, "db", "admin");
-            bson_append_document(&authenticated_users, "0", 1, &user_doc);
-            bson_destroy(&user_doc);
+            BSON::DocumentBuilder user_doc;
+            user_doc.addString("user", user);
+            user_doc.addString("db", "admin");
+            authenticated_users.addDocument("0", user_doc.build());
         }
-        bson_append_array_end(&authentication_info, &authenticated_users);
+        authentication_info.addArray("authenticatedUsers", authenticated_users.build());
 
-        bson_append_array_begin(&authentication_info, "authenticatedUserRoles", -1, &authenticated_user_roles);
         size_t index = 0;
         for (const auto & role : roles)
         {
             if (role.empty())
                 continue;
 
-            bson_t role_doc;
-            bson_init(&role_doc);
-            BSON_APPEND_UTF8(&role_doc, "role", role.c_str());
-            BSON_APPEND_UTF8(&role_doc, "db", "admin");
+            BSON::DocumentBuilder role_doc;
+            role_doc.addString("role", role);
+            role_doc.addString("db", "admin");
 
             auto key_str = std::to_string(index);
             ++index;
-            bson_append_document(&authenticated_user_roles, key_str.c_str(), static_cast<int>(key_str.size()), &role_doc);
-            bson_destroy(&role_doc);
+            authenticated_user_roles.addDocument(key_str, role_doc.build());
         }
-        bson_append_array_end(&authentication_info, &authenticated_user_roles);
+        authentication_info.addArray("authenticatedUserRoles", authenticated_user_roles.build());
 
-        BSON_APPEND_DOCUMENT(bson_doc, "authInfo", &authentication_info);
-        bson_destroy(&authentication_info);
+        bson_doc.addDocument("authInfo", authentication_info.build());
     }
 
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    bson_t * released = bson_doc_holder.release();
-    result.push_back(Document(released));
+    result.push_back(Document(bson_doc.build()));
     return result;
 }
 
@@ -191,12 +171,12 @@ std::vector<Document> DropDatabaseHandler::handle(const std::vector<OpMessageSec
     /// has to tolerate it rather than report an error the client does not expect.
     executor->execute(fmt::format("DROP DATABASE IF EXISTS {}", backQuoteIfNeed(database)));
 
-    bson_t * bson_doc = bson_new();
-    BSON_APPEND_UTF8(bson_doc, "dropped", database.c_str());
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+    BSON::DocumentBuilder bson_doc;
+    bson_doc.addString("dropped", database);
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    result.push_back(Document(bson_doc));
+    result.push_back(Document(bson_doc.build()));
     return result;
 }
 

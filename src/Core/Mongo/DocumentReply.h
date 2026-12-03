@@ -17,6 +17,6 @@ namespace DB::MongoProtocol
   * from the string it is written as, and an integer from a number - is taken from the map of the
   * paths of the document that is selected next to it.
   */
-void appendDocumentOfRow(bson_t * document, const rapidjson::Value & row);
+void appendDocumentOfRow(BSON::DocumentBuilder & document, const rapidjson::Value & row);
 
 }

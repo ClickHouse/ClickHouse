@@ -7,12 +7,10 @@
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 
-#include <bson/bson.h>
 #include <rapidjson/document.h>
 
 namespace DB::ErrorCodes
 {
-extern const int BAD_ARGUMENTS;
 extern const int LIMIT_EXCEEDED;
 }
 
@@ -68,13 +66,11 @@ std::vector<Document> ListCollectionsHandler::handle(
     }
 
     /// The reply is `{"cursor": {"firstBatch": [...], "id": 0, "ns": "<db>.$cmd.listCollections"}, "ok": 1}`.
-    bson_t cursor;
-    bson_init(&cursor);
+    BSON::DocumentBuilder cursor;
 
     {
         static constexpr std::string_view key_identifier = "firstBatch";
-        bson_t first_batch;
-        bson_append_array_begin(&cursor, key_identifier.data(), static_cast<int>(key_identifier.size()), &first_batch);
+        BSON::DocumentBuilder first_batch;
 
         size_t index = 0;
         for (const auto & name : names)
@@ -82,45 +78,35 @@ std::vector<Document> ListCollectionsHandler::handle(
             if (name.empty() || (filter_name && name != *filter_name))
                 continue;
 
-            bson_t collection_doc;
-            bson_init(&collection_doc);
+            BSON::DocumentBuilder collection_doc;
 
-            BSON_APPEND_UTF8(&collection_doc, "name", name.c_str());
-            BSON_APPEND_UTF8(&collection_doc, "type", "collection");
+            collection_doc.addString("name", name);
+            collection_doc.addString("type", "collection");
 
             /// With `nameOnly` the reply carries the name and the type of each collection and
             /// nothing else; without it, also the options, the id index and the info.
             if (!name_only)
             {
-                bson_t options_doc;
-                bson_init(&options_doc);
-                bson_t id_index_doc;
-                bson_init(&id_index_doc);
-                bson_t info;
-                bson_init(&info);
-                BSON_APPEND_BOOL(&info, "readOnly", false);
+                BSON::DocumentBuilder options_doc;
+                BSON::DocumentBuilder id_index_doc;
+                BSON::DocumentBuilder info;
+                info.addBool("readOnly", false);
 
-                BSON_APPEND_DOCUMENT(&collection_doc, "options", &options_doc);
-                BSON_APPEND_DOCUMENT(&collection_doc, "idIndex", &id_index_doc);
-                BSON_APPEND_DOCUMENT(&collection_doc, "info", &info);
-
-                bson_destroy(&options_doc);
-                bson_destroy(&id_index_doc);
-                bson_destroy(&info);
+                collection_doc.addDocument("options", options_doc.build());
+                collection_doc.addDocument("idIndex", id_index_doc.build());
+                collection_doc.addDocument("info", info.build());
             }
 
             auto key_str = std::to_string(index);
             ++index;
-            bson_append_document(&first_batch, key_str.c_str(), static_cast<int>(key_str.size()), &collection_doc);
-            bson_destroy(&collection_doc);
+            first_batch.addDocument(key_str, collection_doc.build());
 
             /// The reply is one BSON document, and a reply larger than the `maxBsonObjectSize`
             /// advertised by `isMaster` must be rejected rather than sent: there is no `getMore`
-            /// to split it over. The length of the batch under construction is live while its
-            /// writer is open; the envelope around it is checked below, once the reply is whole.
-            if (first_batch.len > MAX_BSON_OBJECT_SIZE)
+            /// to split it over. The batch is checked as it grows; the envelope around it is checked
+            /// below, once the reply is whole.
+            if (first_batch.size() > MAX_BSON_OBJECT_SIZE)
             {
-                bson_destroy(&cursor);
                 throw Exception(
                     ErrorCodes::LIMIT_EXCEEDED,
                     "The list of collections is larger than the largest reply that can be sent ({} bytes)",
@@ -128,20 +114,17 @@ std::vector<Document> ListCollectionsHandler::handle(
             }
         }
 
-        bson_append_array_end(&cursor, &first_batch);
+        cursor.addArray(key_identifier, first_batch.build());
     }
-    BSON_APPEND_INT64(&cursor, "id", 0);
+    cursor.addInt64("id", 0);
     String namespace_name = database + ".$cmd.listCollections";
-    BSON_APPEND_UTF8(&cursor, "ns", namespace_name.c_str());
+    cursor.addString("ns", namespace_name);
 
-    /// Owned until the reply is built, so a request refused half-way through does not leak it.
-    std::unique_ptr<bson_t, decltype(&bson_destroy)> result_doc_holder(bson_new(), &bson_destroy);
-    bson_t * result_doc = result_doc_holder.get();
-    BSON_APPEND_DOCUMENT(result_doc, "cursor", &cursor);
-    BSON_APPEND_DOUBLE(result_doc, "ok", 1.0);
-    bson_destroy(&cursor);
+    BSON::DocumentBuilder result_doc;
+    result_doc.addDocument("cursor", cursor.build());
+    result_doc.addDouble("ok", 1.0);
 
-    if (result_doc->len > MAX_BSON_OBJECT_SIZE)
+    if (result_doc.size() > MAX_BSON_OBJECT_SIZE)
     {
         throw Exception(
             ErrorCodes::LIMIT_EXCEEDED,
@@ -150,8 +133,7 @@ std::vector<Document> ListCollectionsHandler::handle(
     }
 
     std::vector<Document> result;
-    bson_t * released = result_doc_holder.release();
-    result.push_back(Document(released));
+    result.push_back(Document(result_doc.build()));
     return result;
 }
 

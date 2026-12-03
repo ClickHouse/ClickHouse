@@ -29,16 +29,16 @@ namespace
 /// else created the collection first.
 std::vector<Document> namespaceExistsReply(const CollectionRef & collection)
 {
-    bson_t * error_doc = bson_new();
+    BSON::DocumentBuilder error_doc;
 
     String message = fmt::format("Collection already exists. NS: {}.{}", collection.database, collection.collection);
-    BSON_APPEND_UTF8(error_doc, "errmsg", message.c_str());
-    BSON_APPEND_INT32(error_doc, "code", 48);
-    BSON_APPEND_UTF8(error_doc, "codeName", "NamespaceExists");
-    BSON_APPEND_DOUBLE(error_doc, "ok", 0.0);
+    error_doc.addString("errmsg", message);
+    error_doc.addInt32("code", 48);
+    error_doc.addString("codeName", "NamespaceExists");
+    error_doc.addDouble("ok", 0.0);
 
     std::vector<Document> result;
-    result.push_back(Document(error_doc));
+    result.push_back(Document(error_doc.build()));
     return result;
 }
 
@@ -94,11 +94,11 @@ std::vector<Document> CreateHandler::handle(const std::vector<OpMessageSection> 
         return namespaceExistsReply(collection);
     }
 
-    bson_t * bson_doc = bson_new();
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+    BSON::DocumentBuilder bson_doc;
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    result.push_back(Document(bson_doc));
+    result.push_back(Document(bson_doc.build()));
     return result;
 }
 

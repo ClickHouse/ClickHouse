@@ -152,11 +152,11 @@ std::vector<Document> IndexHandler::handle(const std::vector<OpMessageSection> &
         }
     }
 
-    bson_t * bson_doc = bson_new();
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+    BSON::DocumentBuilder bson_doc;
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    result.push_back(Document(bson_doc));
+    result.push_back(Document(bson_doc.build()));
     return result;
 }
 

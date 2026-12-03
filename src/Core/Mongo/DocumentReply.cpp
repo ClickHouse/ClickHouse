@@ -56,7 +56,7 @@ DataTypePtr untypedValueType()
 }
 
 void appendMembers(
-    bson_t * document, const rapidjson::Value & value, const String & prefix, const std::unordered_map<String, DataTypePtr> & types)
+    BSON::DocumentBuilder & document, const rapidjson::Value & value, const String & prefix, const std::unordered_map<String, DataTypePtr> & types)
 {
     for (auto member = value.MemberBegin(); member != value.MemberEnd(); ++member)
     {
@@ -72,10 +72,9 @@ void appendMembers(
         /// A path that has no type of its own is an embedded document, which is returned as one.
         if (member->value.IsObject())
         {
-            bson_t child;
-            bson_append_document_begin(document, name.data(), static_cast<int>(name.size()), &child);
-            appendMembers(&child, member->value, path, types);
-            bson_append_document_end(document, &child);
+            BSON::DocumentBuilder child;
+            appendMembers(child, member->value, path, types);
+            document.addDocument(name, child.build());
             continue;
         }
 
@@ -85,17 +84,12 @@ void appendMembers(
 
 }
 
-void appendDocumentOfRow(bson_t * document, const rapidjson::Value & row)
+void appendDocumentOfRow(BSON::DocumentBuilder & document, const rapidjson::Value & row)
 {
     /// Mongo writes the object id as the first field of a document, and a driver reads it back as
     /// the identity of the document it inserted.
     if (auto it = row.FindMember(objectIdColumn().c_str()); it != row.MemberEnd() && it->value.IsString())
-        bson_append_utf8(
-            document,
-            objectIdColumn().c_str(),
-            static_cast<int>(objectIdColumn().size()),
-            it->value.GetString(),
-            static_cast<int>(it->value.GetStringLength()));
+        document.addString(objectIdColumn(), std::string_view(it->value.GetString(), it->value.GetStringLength()));
 
     auto it = row.FindMember(documentAlias().c_str());
     if (it == row.MemberEnd() || !it->value.IsObject())

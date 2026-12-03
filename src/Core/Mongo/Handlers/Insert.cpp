@@ -374,10 +374,8 @@ std::vector<Document> InsertHandler::handle(const std::vector<OpMessageSection> 
     /// The object ids of this command, which addresses one document by each of them.
     std::unordered_set<String> object_ids;
     size_t inserted = 0;
-    /// Owned until the reply is built, so a request refused half-way through does not leak it.
-    std::unique_ptr<bson_t, decltype(&bson_destroy)> bson_doc_holder(bson_new(), &bson_destroy);
-    bson_t * bson_doc = bson_doc_holder.get();
-    bson_t write_errors;
+    BSON::DocumentBuilder bson_doc;
+    BSON::DocumentBuilder write_errors;
     bool has_write_errors = false;
     size_t error_count = 0;
     size_t error_message_bytes = 0;
@@ -477,10 +475,9 @@ std::vector<Document> InsertHandler::handle(const std::vector<OpMessageSection> 
         {
             if (!has_write_errors)
             {
-                bson_append_array_begin(bson_doc, "writeErrors", -1, &write_errors);
                 has_write_errors = true;
             }
-            appendWriteError(&write_errors, error_count++, document_index, e, error_message_bytes);
+            appendWriteError(write_errors, error_count++, document_index, e, error_message_bytes);
 
             if (ordered)
                 break;
@@ -488,14 +485,13 @@ std::vector<Document> InsertHandler::handle(const std::vector<OpMessageSection> 
     }
 
     if (has_write_errors)
-        bson_append_array_end(bson_doc, &write_errors);
+        bson_doc.addArray("writeErrors", write_errors.build());
 
-    BSON_APPEND_INT32(bson_doc, "n", static_cast<int32_t>(inserted));
-    BSON_APPEND_DOUBLE(bson_doc, "ok", 1.0);
+    bson_doc.addInt32("n", static_cast<int32_t>(inserted));
+    bson_doc.addDouble("ok", 1.0);
 
     std::vector<Document> result;
-    bson_t * released = bson_doc_holder.release();
-    result.push_back(Document(released));
+    result.push_back(Document(bson_doc.build()));
     return result;
 }
 
