@@ -1,7 +1,6 @@
 #include <Processors/Transforms/RollupTransform.h>
 #include <Processors/Transforms/TotalsHavingTransform.h>
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
@@ -20,7 +19,11 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-GroupByModifierTransform::GroupByModifierTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_)
+GroupByModifierTransform::GroupByModifierTransform(
+    SharedHeader header,
+    AggregatingTransformParamsPtr params_,
+    bool use_nulls_,
+    std::unordered_map<String, Field> constant_key_values_)
     : IAccumulatingTransform(std::move(header), std::make_shared<const Block>(generateOutputHeader(params_->getHeader(), params_->params.keys, use_nulls_)))
     , params(std::move(params_))
     , use_nulls(use_nulls_)
@@ -32,6 +35,21 @@ GroupByModifierTransform::GroupByModifierTransform(SharedHeader header, Aggregat
 
     intermediate_header = getOutputPort().getHeader();
     intermediate_header.erase(0);
+
+    /// The planner keeps the removable constant GROUP BY keys for ROLLUP and CUBE (the grouping
+    /// levels must survive) and passes their values here, so an empty input can synthesize the
+    /// sets that lose these keys. The aggregation header is materialized, so the values cannot be
+    /// recovered from the columns.
+    constant_key_values.resize(keys.size());
+    constant_key_values_by_column.resize(intermediate_header.columns());
+    for (size_t i = 0; i < params->params.keys.size(); ++i)
+    {
+        if (auto it = constant_key_values_.find(params->params.keys[i]); it != constant_key_values_.end())
+        {
+            constant_key_values[i] = it->second;
+            constant_key_values_by_column[keys[i]] = it->second;
+        }
+    }
 
     if (use_nulls)
     {
@@ -98,7 +116,7 @@ MutableColumnPtr GroupByModifierTransform::getColumnWithDefaults(size_t key, siz
 size_t GroupByModifierTransform::leadingConstantKeys() const
 {
     size_t leading_const = 0;
-    while (leading_const < keys.size() && isColumnConst(*intermediate_header.getByPosition(keys[leading_const]).column))
+    while (leading_const < constant_key_values.size() && constant_key_values[leading_const].has_value())
         ++leading_const;
     return leading_const;
 }
@@ -106,10 +124,10 @@ size_t GroupByModifierTransform::leadingConstantKeys() const
 UInt64 GroupByModifierTransform::constantKeysMask() const
 {
     UInt64 mask = 0;
-    const auto size = keys.size();
+    const auto size = constant_key_values.size();
     for (size_t i = 0; i < size; ++i)
         /// Reverse bit order to support previous behaviour.
-        if (isColumnConst(*intermediate_header.getByPosition(keys[i]).column))
+        if (constant_key_values[i].has_value())
             mask |= UInt64(1) << (size - i - 1);
     return mask;
 }
@@ -145,16 +163,19 @@ Chunk GroupByModifierTransform::makeGrandTotalRow(const ColumnsMask & aggregates
         }
         else if (keys_in_set[i])
         {
-            /// A key of the synthesized grouping set: a kept constant column carries its
-            /// constant value, which `insertDefault` yields for a const column.
+            /// A key of the synthesized grouping set: keep its constant value (only constant
+            /// keys join such a set; a constant without a recorded value is the SQL NULL).
             new_column = column.column->cloneEmpty();
-            new_column->insertDefault();
+            if (constant_key_values_by_column[i].has_value() && !constant_key_values_by_column[i]->isNull())
+                new_column->insert(*constant_key_values_by_column[i]);
+            else
+                column.type->insertDefaultInto(*new_column);
         }
         else
         {
             /// A key outside the set: the default of its type (NULL with group_by_use_nulls,
             /// the smallest member for enums), like a GROUPING SETS row over an empty input.
-            new_column = column.type->createColumn();
+            new_column = column.column->cloneEmpty();
             column.type->insertDefaultInto(*new_column);
         }
         columns.push_back(std::move(new_column));
@@ -163,8 +184,12 @@ Chunk GroupByModifierTransform::makeGrandTotalRow(const ColumnsMask & aggregates
     return Chunk(std::move(columns), rows);
 }
 
-RollupTransform::RollupTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_)
-    : GroupByModifierTransform(std::move(header), params_, use_nulls_)
+RollupTransform::RollupTransform(
+    SharedHeader header,
+    AggregatingTransformParamsPtr params_,
+    bool use_nulls_,
+    std::unordered_map<String, Field> constant_key_values_)
+    : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_))
     , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
 {}
 

@@ -13,7 +13,11 @@ namespace DB
 class CubeTransform final : public GroupByModifierTransform
 {
 public:
-    CubeTransform(SharedHeader header, AggregatingTransformParamsPtr params, bool use_nulls_);
+    CubeTransform(
+        SharedHeader header,
+        AggregatingTransformParamsPtr params,
+        bool use_nulls_,
+        std::unordered_map<String, Field> constant_key_values_ = {});
     String getName() const override { return "CubeTransform"; }
 
 protected:

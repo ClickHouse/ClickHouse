@@ -74,6 +74,13 @@ SELECT k, count() FROM t_dist_empty GROUP BY CUBE(k)
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1,
          distributed_plan_fallback_to_local_execution = 0,
          empty_result_for_aggregation_by_empty_set = 1;
+
+-- The constant keys of a serialized plan ride with the Rollup/Cube steps: the deserialized
+-- transform synthesizes the same constant-key level and grand total as a locally built one.
+SELECT grouping('k'), count() FROM t_dist_empty GROUP BY ROLLUP('k') ORDER BY ALL
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1,
+         distributed_plan_fallback_to_local_execution = 0,
+         empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 DROP TABLE t_dist_empty;
 
 -- Regression: constant-only grouping keys honor the constant-keys suppression setting.
@@ -99,11 +106,11 @@ SELECT count() FROM
 );
 
 -- The constant-key grouping set and the grand total, against the GROUPING SETS equivalent.
-SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k')
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k') ORDER BY ALL
 SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
-SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k')
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k') ORDER BY ALL
 SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
-SELECT grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k'), ())
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k'), ()) ORDER BY ALL
 SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 
 -- Without aggregate functions a constant-key set stays keyed and produces no row, so only
@@ -113,7 +120,7 @@ SELECT grouping('k') FROM numbers(0) GROUP BY CUBE('k');
 SELECT grouping('k') FROM numbers(0) GROUP BY GROUPING SETS (('k'), ());
 
 -- The constant-only subtotal of a mixed key list.
-SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY ROLLUP('k', number)
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY ROLLUP('k', number) ORDER BY ALL
 SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
-SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', number), ('k'), ())
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', number), ('k'), ()) ORDER BY ALL
 SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;

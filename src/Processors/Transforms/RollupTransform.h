@@ -2,16 +2,24 @@
 #include <memory>
 #include <optional>
 #include <Core/ColumnNumbers.h>
+#include <Core/Field.h>
 #include <Processors/IAccumulatingTransform.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Processors/Transforms/finalizeChunk.h>
+
+#include <unordered_map>
+#include <vector>
 
 namespace DB
 {
 
 struct GroupByModifierTransform : public IAccumulatingTransform
 {
-    GroupByModifierTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_);
+    GroupByModifierTransform(
+        SharedHeader header,
+        AggregatingTransformParamsPtr params_,
+        bool use_nulls_,
+        std::unordered_map<String, Field> constant_key_values_ = {});
 
 protected:
     void consume(Chunk chunk) override;
@@ -22,8 +30,9 @@ protected:
 
     MutableColumnPtr getColumnWithDefaults(size_t key, size_t n) const;
 
-    /// The number of leading grouping keys that stay constant columns (kept by the planner
-    /// for ROLLUP and CUBE), and the constant-key mask in the cube's reverse-bit layout.
+    /// The number of leading grouping keys that are removable constants (the planner keeps them
+    /// for ROLLUP and CUBE and reports them in `constant_key_values`), and the constant-key mask
+    /// in the cube's reverse-bit layout.
     size_t leadingConstantKeys() const;
     UInt64 constantKeysMask() const;
 
@@ -50,6 +59,12 @@ protected:
     Chunk current_chunk;
 
     bool saw_input = false;
+
+    /// The removable constant grouping keys and their values, indexed by position in `keys`
+    /// (empty when the key is not a removable constant), and by column position in
+    /// `intermediate_header`.
+    std::vector<std::optional<Field>> constant_key_values;
+    std::vector<std::optional<Field>> constant_key_values_by_column;
 };
 
 /// Takes blocks after grouping, with non-finalized aggregate functions.
@@ -57,7 +72,11 @@ protected:
 class RollupTransform final : public GroupByModifierTransform
 {
 public:
-    RollupTransform(SharedHeader header, AggregatingTransformParamsPtr params, bool use_nulls_);
+    RollupTransform(
+        SharedHeader header,
+        AggregatingTransformParamsPtr params,
+        bool use_nulls_,
+        std::unordered_map<String, Field> constant_key_values_ = {});
     String getName() const override { return "RollupTransform"; }
 
 protected:

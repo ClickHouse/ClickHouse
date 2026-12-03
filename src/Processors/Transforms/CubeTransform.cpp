@@ -10,8 +10,12 @@ namespace ErrorCodes
     extern const int TOO_MANY_COLUMNS;
 }
 
-CubeTransform::CubeTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_)
-    : GroupByModifierTransform(std::move(header), params_, use_nulls_)
+CubeTransform::CubeTransform(
+    SharedHeader header,
+    AggregatingTransformParamsPtr params_,
+    bool use_nulls_,
+    std::unordered_map<String, Field> constant_key_values_)
+    : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_))
     , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
 {
     if (keys.size() >= 8 * sizeof(mask))
