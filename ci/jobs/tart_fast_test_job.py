@@ -7,6 +7,7 @@ runs `fast_test_darwin.sh`, returns `ci/tmp` to the host for praktika to report,
 
 import os
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -53,19 +54,22 @@ detail() {
     log show --last 90s --predicate 'process == "mDNSResponder"' --style compact 2>/dev/null | tail -40
 }
 sample() { echo "$(date +%T) uptime_s=$(( $(date +%s) - $(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+).*/\1/') )) $1 getfqdn=$(ms 'socket.getfqdn("127.0.0.1")')"; }
-sample "before"; sleep 60; sample "after 60 s"; sample "again"
-sudo killall -HUP mDNSResponder; sleep 2; sample "after killall -HUP mDNSResponder"; sample "again"
-sudo defaults write /Library/Preferences/com.apple.mDNSResponder.plist NoMulticastAdvertisements -bool YES
-sudo killall mDNSResponder; sleep 5; sample "after NoMulticastAdvertisements and a restart"; sample "again"
-svc=$(networksetup -listallnetworkservices | sed -n 2p); echo "service: $svc, search domains: $(networksetup -getsearchdomains "$svc")"
-sudo networksetup -setsearchdomains "$svc" Empty; sleep 3; sample "after clearing the search domain"; sample "again"
+sample "before"
+sudo killall -HUP mDNSResponder; sleep 2; sample "after a cache flush"
+s=$(date +%s); timeout 15 dig @HOST_NS -x 127.0.0.1 +tries=1 +time=5 | grep -E 'status|ANSWER SECTION' -A1; echo "dig @HOST_NS: $(( $(date +%s) - s )) s"
+svc=$(networksetup -listallnetworkservices | sed -n 2p); sudo networksetup -setdnsservers "$svc" HOST_NS; sleep 3
+scutil --dns | grep -m2 nameserver
+sudo killall -HUP mDNSResponder; sleep 2; sample "with the host's resolver HOST_NS, after a cache flush"; sample "again"
+for i in $(seq 2 21); do sudo ifconfig lo0 alias 127.0.0.$i up; done; sleep 5; sample "after 20 lo0 aliases"
 """
 
 
 def main():
     guest = darwin_tart.Tart.clone(darwin_tart.ensure_golden(), f"job-ft-{int(time.time())}")
     guest.start()
-    return guest.ssh(PROBE, check=False)
+    host_ns = subprocess.check_output("scutil --dns | awk '/nameserver\\[0\\]/ {print $3; exit}'", shell=True, text=True).strip()
+    darwin_tart.log(f"host resolver: {host_ns}")
+    return guest.ssh(PROBE.replace("HOST_NS", host_ns), check=False)
 
 
 if __name__ == "__main__":
