@@ -875,7 +875,6 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
     auto joining_right_rows_match_counter = std::make_shared<RightRowsMatchCounter>();
 
     SharedHeader left_header = left->getSharedHeader();
-    /// A join that waits for a probe row before it reads the right side gets the first one without squashing.
     const bool pass_first_rows = JoiningTransform::readsProbeRowFirst(*join);
     for (size_t i = 0; i < num_streams; ++i)
     {
