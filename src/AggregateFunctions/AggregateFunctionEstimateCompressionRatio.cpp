@@ -23,6 +23,7 @@
 #include <IO/WriteHelpers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseQuery.h>
+#include <base/arithmeticOverflow.h>
 #include <base/defines.h>
 #include <base/types.h>
 #include <Common/Arena.h>
@@ -35,6 +36,7 @@ struct Settings;
 
 namespace ErrorCodes
 {
+extern const int ARGUMENT_OUT_OF_BOUND;
 extern const int BAD_QUERY_PARAMETER;
 extern const int UNKNOWN_QUERY_PARAMETER;
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -182,8 +184,25 @@ public:
     {
         auto [uncompressed_size, compressed_size] = getSizes(rhs);
 
-        data(place).merged_uncompressed_size += uncompressed_size;
-        data(place).merged_compressed_size += compressed_size;
+        const auto add_size = [&](UInt64 lhs, UInt64 value, std::string_view kind)
+        {
+            UInt64 sum = 0;
+            if (common::addOverflow(lhs, value, sum))
+                throw Exception(
+                    ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+                    "Cannot merge states of aggregate function {}: the {} size ({} + {}) does not fit into UInt64",
+                    getName(),
+                    kind,
+                    lhs,
+                    value);
+            return sum;
+        };
+
+        Data & data_ref = data(place);
+        UInt64 new_uncompressed_size = add_size(data_ref.merged_uncompressed_size, uncompressed_size, "uncompressed");
+        UInt64 new_compressed_size = add_size(data_ref.merged_compressed_size, compressed_size, "compressed");
+        data_ref.merged_uncompressed_size = new_uncompressed_size;
+        data_ref.merged_compressed_size = new_compressed_size;
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t>) const override
