@@ -39,6 +39,8 @@ struct AggregationAnalysisResult
     AggregateDescriptions aggregate_descriptions;
     GroupingSetsParamsList grouping_sets_parameters_list;
     bool group_by_with_constant_keys = false;
+    /// Every GROUP BY key is a literal; set in the plain/ROLLUP/CUBE branch of `analyzeAggregation`.
+    bool all_group_by_keys_constant = false;
 };
 
 struct WindowAnalysisResult

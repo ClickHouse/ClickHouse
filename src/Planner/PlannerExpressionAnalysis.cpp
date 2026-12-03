@@ -180,6 +180,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
 
     GroupingSetsParamsList grouping_sets_parameters_list;
     bool group_by_with_constant_keys = false;
+    bool all_group_by_keys_constant = false;
 
     PlannerActionsVisitor actions_visitor(planner_context, correlated_columns_set);
 
@@ -259,10 +260,17 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
             /// lose grouping levels: `GROUP BY CUBE(1, number)` would produce the sets of a single key.
             bool keep_constant_keys = query_node.isGroupByWithRollup() || query_node.isGroupByWithCube();
 
+            /// Whether every GROUP BY key is a literal. With ROLLUP and CUBE the keys are kept, so
+            /// the `empty_result_for_aggregation_by_constant_keys_on_empty_set` translation, which
+            /// requires empty aggregation keys, cannot see them; the caller re-applies the setting
+            /// for all-constant key lists (see `addCubeOrRollupStepIfNeeded`).
+            bool all_keys_constant = !query_node.getGroupBy().getNodes().empty();
+
             for (auto & group_by_key_node : query_node.getGroupBy().getNodes())
             {
                 const auto * constant_key = group_by_key_node->as<ConstantNode>();
                 group_by_with_constant_keys |= (constant_key != nullptr);
+                all_keys_constant = all_keys_constant && (constant_key != nullptr);
 
                 if (constant_key && !keep_constant_keys && !aggregates_descriptions.empty()
                     && (!check_constants_for_group_by_key || canRemoveConstantFromGroupByKey(*constant_key)))
@@ -286,6 +294,8 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
                     before_aggregation_actions_output_node_names.insert(expression_dag_node->result_name);
                 }
             }
+
+            all_group_by_keys_constant = all_keys_constant;
         }
     }
 
@@ -330,6 +340,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     aggregation_analysis_result.aggregate_descriptions = std::move(aggregates_descriptions);
     aggregation_analysis_result.grouping_sets_parameters_list = std::move(grouping_sets_parameters_list);
     aggregation_analysis_result.group_by_with_constant_keys = group_by_with_constant_keys;
+    aggregation_analysis_result.all_group_by_keys_constant = all_group_by_keys_constant;
 
     return aggregation_analysis_result;
 }

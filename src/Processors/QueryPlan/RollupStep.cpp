@@ -20,6 +20,7 @@ namespace QueryPlanSerializationSetting
 {
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
+    extern const QueryPlanSerializationSettingsBool empty_result_for_aggregation_by_empty_set;
     extern const QueryPlanSerializationSettingsNonZeroUInt64 max_block_size;
     extern const QueryPlanSerializationSettingsFloat min_hit_rate_to_use_consecutive_keys_optimization;
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
@@ -98,6 +99,7 @@ void RollupStep::serializeSettings(QueryPlanSerializationSettings & settings, UI
     /// Every version that can read a `Rollup` step also knows this setting name (see the gate in
     /// `serialize`), so unlike `AggregatingStep` no old-peer narrowing applies.
     settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = params.enable_packed_string_keys;
+    settings[QueryPlanSerializationSetting::empty_result_for_aggregation_by_empty_set] = params.empty_result_for_aggregation_by_empty_set;
     /// A later name: a peer that knows it merges with the method of the aggregation that feeds this
     /// step. A peer below the setting's version uses the serialized method for both (see
     /// `AggregatingStep::serializeSettings`). The plan default `false` is that method too, so the name goes
@@ -126,10 +128,6 @@ void RollupStep::serialize(Serialization & ctx) const
         flags |= 2;
     if (use_nulls)
         flags |= 4;
-    /// Old peers ignore the new bit and would not honor the suppression flag in a
-    /// deserialized plan; ClickHouse is a rolling release, so that window is fine.
-    if (params.empty_result_for_aggregation_by_empty_set)
-        flags |= 8;
     writeIntBinary(flags, ctx.out);
 
     writeVarUInt(params.keys.size(), ctx.out);
@@ -160,7 +158,6 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
     const bool final = bool(flags & 1);
     const bool overflow_row = bool(flags & 2);
     const bool use_nulls = bool(flags & 4);
-    const bool empty_result_for_aggregation_by_empty_set = bool(flags & 8);
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, ctx.in);
@@ -190,7 +187,8 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
     /// columns and the non-final output would be built over the wrong column type. The writer's
     /// planner-built params carry `only_merge = false` as well.
     params.only_merge = false;
-    params.empty_result_for_aggregation_by_empty_set = empty_result_for_aggregation_by_empty_set;
+    params.empty_result_for_aggregation_by_empty_set
+        = ctx.settings[QueryPlanSerializationSetting::empty_result_for_aggregation_by_empty_set];
 
     return std::make_unique<RollupStep>(ctx.input_headers.front(), std::move(params), final, use_nulls);
 }

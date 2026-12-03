@@ -4,8 +4,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
-#include <DataTypes/DataTypeEnum.h>
-#include <Core/Field.h>
+#include <DataTypes/IDataType.h>
 #include <Interpreters/AggregateDescription.h>
 #include <Interpreters/Aggregator.h>
 #include <Processors/Chunk.h>
@@ -42,7 +41,12 @@ GroupByModifierTransform::GroupByModifierTransform(SharedHeader header, Aggregat
 
 void GroupByModifierTransform::consume(Chunk chunk)
 {
-    consumed_chunks.emplace_back(std::move(chunk));
+    /// A zero-row chunk (e.g. from `AggregatingInOrderTransform` over an empty input) carries no
+    /// aggregated state to roll up. Drop it here: it must not set `last_removed_key` (which would
+    /// drive the level-up loop over an empty chunk) and must not count as input for the
+    /// grand-total synthesis.
+    if (chunk.hasRows())
+        consumed_chunks.emplace_back(std::move(chunk));
 }
 
 void GroupByModifierTransform::mergeConsumed()
@@ -122,15 +126,10 @@ Chunk GroupByModifierTransform::makeGrandTotalRow(const ColumnsMask & aggregates
         else
         {
             new_column = column.column->cloneEmpty();
-            /// Enum columns have no member with value 0, so the plain default would be an
-            /// invalid member. Insert the member with the smallest value instead, which is
-            /// what a native GROUPING SETS grand-total row reads back as.
-            if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(column.type.get()))
-                new_column->insert(Field(static_cast<Int8>(enum8->getValues().front().number)));
-            else if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(column.type.get()))
-                new_column->insert(Field(static_cast<Int16>(enum16->getValues().front().number)));
-            else
-                new_column->insertDefault();
+            /// Insert the default through the type: enum columns have no member with value 0, and
+            /// `DataTypeEnum::insertDefaultInto` selects the member with the smallest value, which
+            /// is what a native GROUPING SETS grand-total row reads back as.
+            column.type->insertDefaultInto(*new_column);
         }
         columns.push_back(std::move(new_column));
     }
@@ -153,15 +152,7 @@ Chunk RollupTransform::generate()
 
     auto gen_chunk = std::move(current_chunk);
 
-    /// Constant-only grouping keys stay as const columns: a grand-total row over them is
-    /// suppressed by `empty_result_for_aggregation_by_constant_keys_on_empty_set`, which
-    /// the equivalent GROUPING SETS query honors through the planner.
-    const bool all_keys_const = std::all_of(keys.begin(), keys.end(), [&](size_t key)
-    {
-        return isColumnConst(*intermediate_header.getByPosition(key).column);
-    });
-
-    if (last_removed_key && !gen_chunk.empty())
+    if (last_removed_key && gen_chunk.hasRows())
     {
         --last_removed_key;
         auto key = keys[last_removed_key];
@@ -174,9 +165,8 @@ Chunk RollupTransform::generate()
         chunks.emplace_back(std::move(columns), num_rows);
         current_chunk = merge(std::move(chunks), !use_nulls, false);
     }
-    else if (gen_chunk.empty() && !saw_input && !keys.empty() && !generated_grand_total
-             && !params->params.empty_result_for_aggregation_by_empty_set
-             && !all_keys_const)
+    else if (!gen_chunk.hasRows() && !saw_input && !keys.empty() && !generated_grand_total
+             && !params->params.empty_result_for_aggregation_by_empty_set)
     {
         /// Aggregation over an empty input yields no rows to roll up, while the equivalent
         /// `GROUPING SETS ((c0), ())` still reports the grand-total row (the Aggregator creates

@@ -1132,6 +1132,16 @@ void addCubeOrRollupStepIfNeeded(QueryPlan & query_plan,
         settings,
         true /*aggregate_descriptions_remove_arguments*/);
 
+    /// ROLLUP and CUBE keep their constant keys (the grouping levels must survive), so the
+    /// `empty_result_for_aggregation_by_constant_keys_on_empty_set` translation inside
+    /// `getAggregatorParams` -- which requires empty aggregation keys -- never fires for them.
+    /// Re-apply it when every key is constant, so the modifier transform does not synthesize a
+    /// grand-total row the equivalent GROUPING SETS query would not produce.
+    if (settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set]
+        && aggregation_analysis_result.group_by_with_constant_keys
+        && aggregation_analysis_result.all_group_by_keys_constant)
+        aggregator_params.empty_result_for_aggregation_by_empty_set = true;
+
     if (query_node.isGroupByWithRollup())
     {
         auto rollup_step = std::make_unique<RollupStep>(
