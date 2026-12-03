@@ -1170,11 +1170,14 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             size_t src_arr_size = src_arr.size();
 
             const auto & element_type = *(type_array->getNestedType());
+            const auto * array_type_hint = typeid_cast<const DataTypeArray *>(from_type_hint);
+            const auto * element_type_hint = array_type_hint ? array_type_hint->getNestedType().get() : nullptr;
+
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                res[i] = convertFieldToType(src_arr[i], element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
                 /// Strict: a value that is not representable is not a NULL element.
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
                 {
@@ -1202,12 +1205,18 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     dst_tuple_size,
                     src_tuple_size);
 
+            const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(from_type_hint);
+            const auto * tuple_type_hint
+                = typeid_cast<const DataTypeTuple *>(nullable_hint ? nullable_hint->getNestedType().get() : from_type_hint);
+            const bool has_element_type_hints = tuple_type_hint && tuple_type_hint->getElements().size() == src_tuple_size;
+
             Tuple res(dst_tuple_size);
             bool have_unconvertible_element = false;
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
-                res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                const auto * element_type_hint = has_element_type_hints ? tuple_type_hint->getElement(i).get() : nullptr;
+                res[i] = convertFieldToType(src_tuple[i], element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
                 {
                     /*
