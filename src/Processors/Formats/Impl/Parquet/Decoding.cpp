@@ -2162,6 +2162,30 @@ static void fillImpl(const char * src, std::span<char> to, size_t n)
         memcpy(to.data() + i * value_size, src, value_size);
 }
 
+#if defined(__aarch64__)
+/// Writes n copies of the len-byte value at src to dst through a block of up to 4 KiB of copies on the stack, so
+/// that the copies to dst read from L1. Not inlined, so that the block does not enlarge the caller's stack frame.
+static NO_INLINE void fillThroughBlock(UInt8 * dst, const char * src, size_t len, size_t n)
+{
+    alignas(64) char block[4096];
+    chassert(len <= sizeof(block));
+    const size_t block_size = std::min(n, sizeof(block) / len) * len;
+    memcpy(block, src, len);
+    for (size_t filled = len; filled < block_size;)
+    {
+        const size_t chunk = std::min(filled, block_size - filled);
+        memcpy(block + filled, block, chunk);
+        filled += chunk;
+    }
+    const size_t total = len * n;
+    size_t copied = 0;
+    for (; copied + block_size <= total; copied += block_size)
+        memcpy(dst + copied, block, block_size);
+    if (copied < total)
+        memcpy(dst + copied, block, total - copied);
+}
+#endif
+
 void Dictionary::appendRepeated(size_t idx, size_t n, IColumn & out)
 {
     chassert(idx < count);
@@ -2218,7 +2242,15 @@ void Dictionary::appendRepeated(size_t idx, size_t n, IColumn & out)
             chars.resize(old_size + len * n);
             const char * src = data.data() + start;
             auto * dst = chars.data() + old_size;
+#if defined(__aarch64__)
+            /// On Graviton the lines just written to dst are mostly not in L1, so values longer than 32 bytes are not
+            /// doubled in place: they go through a block on the stack, or row by row when the run is short.
+            if (n >= 16 && len > 32 && len <= 2048 && len * n >= 2048)
+                fillThroughBlock(dst, src, len, n);
+            else if (n < 16 || len > 32)
+#else
             if (n < 16)
+#endif
             {
                 for (size_t i = 0; i < n; ++i)
                     memcpy(dst + i * len, src, len);
