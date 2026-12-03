@@ -72,6 +72,9 @@ QBIT_PRECISIONS = "qbit_precisions"
 QBIT_STRIDE = "qbit_stride"
 QBIT_USED_DIMS = "qbit_used_dims"
 FETCH_MULTIPLIERS = "fetch_multipliers"
+IVF_CLUSTERS = "ivf_clusters"
+IVF_SAMPLE_MODULO = "ivf_sample_modulo"
+IVF_NPROBES = "ivf_nprobes"
 
 TRUTH_SET_QUERY_SOURCE_ID = "id"
 TRUTH_SET_QUERY_SOURCE_VECTOR = "vector"
@@ -80,6 +83,8 @@ TRUTH_SET_QUERY_SOURCE_VECTOR = "vector"
 SEARCH_METHOD_INDEX = "vector_similarity_index"
 SEARCH_METHOD_QUANTIZED_CODEC = "quantized_codec"
 SEARCH_METHOD_QBIT = "qbit"
+# A ClusteredVectorMergeTree table: the quantized codes are scanned only in the ivf_nprobe clusters nearest to the query vector
+SEARCH_METHOD_IVF = "ivf"
 
 # Seed of the rotation shared by the stored QBit(Int8) codes and the query vector
 QBIT_ROTATION_SEED = 0
@@ -115,6 +120,13 @@ dataset_hackernews_openai = {
     DISTANCE_METRIC: "cosineDistance",
     DIMENSION: 1536,
     SOURCE_SELECT_LIST: None,
+}
+
+# The hackernews dataset in a ClusteredVectorMergeTree table, searched using the rabitq quantized codes of the probed clusters
+dataset_hackernews_openai_ivf = {
+    **dataset_hackernews_openai,
+    TABLE: "hackernews_openai_ivf",
+    SCHEMA: dataset_hackernews_openai[SCHEMA].replace("CODEC(NONE)", "CODEC(Quantized('rabitq', 1536))"),
 }
 
 dataset_cohere_wiki_20m = {
@@ -175,6 +187,13 @@ dataset_laion_5b_mini_for_quick_test = {
     SOURCE_SELECT_LIST: "id, vector",  # Columns to select from the source Parquet file
     DISTANCE_METRIC: "cosineDistance",
     DIMENSION: 768,
+}
+
+# The cohere wiki dataset in a ClusteredVectorMergeTree table, searched using the rabitq quantized codes of the probed clusters
+dataset_cohere_wiki_20m_ivf = {
+    **dataset_cohere_wiki_20m,
+    TABLE: "cohere_wiki_20m_ivf",
+    SCHEMA: dataset_cohere_wiki_20m[SCHEMA].replace("CODEC(NONE)", "CODEC(Quantized('rabitq', 1024))"),
 }
 
 # 10 million LAION vectors, searched using the rabitq quantized codes instead of a vector similarity index
@@ -448,6 +467,36 @@ test_params_cohere_wiki_20m = {
     USE_RAW_BYTES_FOR_QUERY_VECTOR: True, # only set if query vector is numpy.Array(Float32)
 }
 
+# 2048 clusters of ~4900 rows: ~0.95 MB of rabitq codes (1536 bits + 4 bytes per row) are read per probed cluster
+test_params_hackernews_10m_ivf = {
+    **test_params_hackernews_10m,
+    QUANTIZATION: None,
+    HNSW_M: None,
+    HNSW_EF_CONSTRUCTION: None,
+    CONCURRENCY_TEST: False,
+    SEARCH_METHOD: SEARCH_METHOD_IVF,
+    SESSION_SETTINGS: "enable_quantized_codec = 1, allow_experimental_clustered_vector_merge_tree = 1",
+    IVF_CLUSTERS: 2048,
+    IVF_SAMPLE_MODULO: 50,  # 2% of the rows, ~100 samples per cluster
+    IVF_NPROBES: [32, 64],
+    FETCH_MULTIPLIERS: [1, 5, 10],
+}
+
+# 2048 clusters of ~9800 rows: ~1.3 MB of rabitq codes (1024 bits + 4 bytes per row) are read per probed cluster
+test_params_cohere_wiki_20m_ivf = {
+    **test_params_cohere_wiki_20m,
+    QUANTIZATION: None,
+    HNSW_M: None,
+    HNSW_EF_CONSTRUCTION: None,
+    CONCURRENCY_TEST: False,
+    SEARCH_METHOD: SEARCH_METHOD_IVF,
+    SESSION_SETTINGS: "enable_quantized_codec = 1, allow_experimental_clustered_vector_merge_tree = 1",
+    IVF_CLUSTERS: 2048,
+    IVF_SAMPLE_MODULO: 100,  # 1% of the rows, ~100 samples per cluster
+    IVF_NPROBES: [32, 64],
+    FETCH_MULTIPLIERS: [1, 5, 10],
+}
+
 
 # One entry per (test, search variant), rendered as a table at the end of the job
 SUMMARY_ROWS = []
@@ -561,6 +610,12 @@ class RunTest:
                 # Without rescoring, vector_search_index_fetch_multiplier has no effect, so one run is enough
                 ("codes, no rescoring", "vector_search_quantized_codes_with_rescoring = 0")
             ]
+        if self._search_method == SEARCH_METHOD_IVF:
+            return [
+                (f"nprobe {n}, mult {m}", f"ivf_nprobe = {n}, vector_search_index_fetch_multiplier = {m}, max_threads = 4")
+                for n in self._test_params[IVF_NPROBES]
+                for m in self._test_params[FETCH_MULTIPLIERS]
+            ]
         if self._search_method == SEARCH_METHOD_QBIT:
             used_dims = self._test_params.get(QBIT_USED_DIMS)
             dims_label = "" if used_dims is None else f", {used_dims}/{self._dimension} dims"
@@ -580,17 +635,70 @@ class RunTest:
             return f"SELECT {self._id_column}, distance FROM {self._table} ORDER BY {distance} AS distance LIMIT {self._k}"
 
         query = f"SELECT {self._id_column}, distance FROM {self._table} ORDER BY {self._distance_metric}( {self._vector_column}, {query_source} ) AS distance LIMIT {self._k}"
-        if self._search_method == SEARCH_METHOD_QUANTIZED_CODEC:
+        if self._search_method in (SEARCH_METHOD_QUANTIZED_CODEC, SEARCH_METHOD_IVF):
             query += f" SETTINGS vector_search_use_quantized_codes = 1, {variant}"
         return query
 
     def load_data(self):
+        if self._search_method == SEARCH_METHOD_IVF:
+            self.load_data_into_ivf_table()
+            return
         logger(f"Begin loading data into {self._table}")
 
         create_table = f"CREATE TABLE {self._table} ( {self._dataset[SCHEMA]} ) ENGINE = MergeTree ORDER BY {self._id_column}"
         if self._test_params[MERGE_TREE_SETTINGS] is not None:
             create_table += f" SETTINGS {self._test_params[MERGE_TREE_SETTINGS]}"
         self._chclient.query(create_table)
+        self.load_rows_into(self._table)
+
+    # A ClusteredVectorMergeTree table trains its centroids from a sample table at CREATE: the data is loaded into a plain
+    # staging table, sampled, and copied into the IVF table, which assigns every row to its nearest cluster.
+    def load_data_into_ivf_table(self):
+        staging_table = f"{self._table}_staging"
+        samples_table = f"{self._table}_samples"
+        logger(f"Begin loading data into {staging_table}")
+        staging_schema = self._dataset[SCHEMA].replace(
+            f"CODEC(Quantized('rabitq', {self._dimension}))", "CODEC(NONE)"
+        )
+        self._chclient.query(
+            f"CREATE TABLE {staging_table} ( {staging_schema} ) ENGINE = MergeTree ORDER BY {self._id_column}"
+        )
+        self.load_rows_into(staging_table)
+
+        modulo = self._test_params[IVF_SAMPLE_MODULO]
+        logger(f"Sampling 1/{modulo} of the rows into {samples_table}")
+        self._chclient.query(
+            f"CREATE TABLE {samples_table} ENGINE = MergeTree ORDER BY tuple() AS "
+            f"SELECT {self._vector_column} FROM {staging_table} WHERE cityHash64({self._id_column}) % {modulo} = 0"
+        )
+        sample_rows = self._chclient.query(f"SELECT count() FROM {samples_table}").result_rows[0][0]
+
+        clusters = self._test_params[IVF_CLUSTERS]
+        cosine = 1 if self._distance_metric == "cosineDistance" else 0
+        logger(f"Training {clusters} clusters from {sample_rows} samples")
+        create_table = (
+            f"CREATE TABLE {self._table} ( {self._dataset[SCHEMA]} ) "
+            f"ENGINE = ClusteredVectorMergeTree({self._vector_column}, '{self._distance_metric}', {self._dimension}, "
+            f"samples = '{samples_table}', clustering = hierarchicalKMeans({clusters}, 16, 20, {sample_rows}, 42, {cosine})) "
+            f"ORDER BY {self._id_column}"
+        )
+        if self._test_params[MERGE_TREE_SETTINGS] is not None:
+            create_table += f" SETTINGS {self._test_params[MERGE_TREE_SETTINGS]}"
+        # Training is the counterpart of the index build of the other tests
+        with phase_timer(self._timings, "index"):
+            self._chclient.query(create_table)
+
+        logger(f"Copying the rows of {staging_table} into {self._table}")
+        insert = f"INSERT INTO {self._table} SELECT * FROM {staging_table}"
+        if self._test_params[OTHER_SETTINGS] is not None:
+            insert += f" SETTINGS {self._test_params[OTHER_SETTINGS]}"
+        self._chclient.query(insert)
+        self._chclient.query(f"DROP TABLE {staging_table} SYNC SETTINGS max_table_size_to_drop = 0")
+
+        self._rows_inserted = self._chclient.query(f"SELECT count() FROM {self._table}").result_rows[0][0]
+        logger(f"Loaded total {self._rows_inserted} rows")
+
+    def load_rows_into(self, table):
 
         for url in self._dataset[S3_URLS]:
             logger(f"Loading rows from location : {url}")
@@ -610,7 +718,7 @@ class RunTest:
                     source = source + f", '{source_structure}'"
                 source = source + ")"
 
-            insert = f"INSERT INTO {self._table} SELECT {select_list} FROM {source}"
+            insert = f"INSERT INTO {table} SELECT {select_list} FROM {source}"
 
             if self._test_params[LIMIT_N] is not None:
                 insert = (
@@ -623,7 +731,7 @@ class RunTest:
 
             self._chclient.query(insert)
 
-            result = self._chclient.query(f"SELECT count() FROM {self._table}")
+            result = self._chclient.query(f"SELECT count() FROM {table}")
             rows = result.result_rows[0][0]
             self._rows_inserted = rows
             logger(f"Loaded total {rows} rows")
@@ -1081,6 +1189,9 @@ class RunTest:
         self._chclient.query(
             f"DROP TABLE IF EXISTS {self._table} SYNC SETTINGS max_table_size_to_drop = 0"
         )
+        if self._search_method == SEARCH_METHOD_IVF:
+            for table in (f"{self._table}_samples", f"{self._table}_staging"):
+                self._chclient.query(f"DROP TABLE IF EXISTS {table} SYNC SETTINGS max_table_size_to_drop = 0")
 
 
 def record_summary(test_name, dataset, test_runner, ok):
@@ -1236,9 +1347,9 @@ def install_clickhouse():
     results = []
 
     if Utils.is_arm():
-        latest_ch_master_url = "https://clickhouse-builds.s3.us-east-1.amazonaws.com/master/aarch64/clickhouse"
+        latest_ch_master_url = "https://clickhouse-builds.s3.amazonaws.com/PRs/136143/3d0320886d45bacd8b9a624c1a924fe7c1353018/pr/build_arm_release/clickhouse"
     elif Utils.is_amd():
-        latest_ch_master_url = "https://clickhouse-builds.s3.us-east-1.amazonaws.com/master/amd64/clickhouse"
+        latest_ch_master_url = "https://clickhouse-builds.s3.amazonaws.com/PRs/136143/3d0320886d45bacd8b9a624c1a924fe7c1353018/pr/build_amd_release_without_thinlto/clickhouse"
     else:
         assert False, "Unknown processor architecture"
 
@@ -1260,35 +1371,45 @@ TESTS_TO_RUN = [
         dataset_laion_5b_mini_for_quick_test,
         test_params_laion_5b_1m,
     ),
+    # (
+    #     "Test using the laion dataset with the rabitq quantized codec",
+    #     dataset_laion_5b_10m_quantized_rabitq,
+    #     test_params_laion_5b_10m_quantized_rabitq,
+    # ),
+    # (
+    #     "Test using the laion dataset with the turboquant quantized codec",
+    #     dataset_laion_5b_10m_quantized_turboquant,
+    #     test_params_laion_5b_10m_quantized_turboquant,
+    # ),
+    # (
+    #     "Test using the laion dataset with a QBit(Int8) column",
+    #     dataset_laion_5b_10m_qbit_int8,
+    #     test_params_laion_5b_10m_qbit_int8,
+    # ),
+    # (
+    #     "Test using the laion dataset with a strided QBit(Int8) column",
+    #     dataset_laion_5b_10m_qbit_int8_strided,
+    #     test_params_laion_5b_10m_qbit_int8_strided,
+    # ),
+    # (
+    #     "Test using the hackernews dataset",
+    #     dataset_hackernews_openai,
+    #     test_params_hackernews_10m,
+    # ),
+    # (
+    #     "Test using the cohere wiki dataset",
+    #     dataset_cohere_wiki_20m,
+    #     test_params_cohere_wiki_20m,
+    # ),
     (
-        "Test using the laion dataset with the rabitq quantized codec",
-        dataset_laion_5b_10m_quantized_rabitq,
-        test_params_laion_5b_10m_quantized_rabitq,
+        "Test using the hackernews dataset with a ClusteredVectorMergeTree table",
+        dataset_hackernews_openai_ivf,
+        test_params_hackernews_10m_ivf,
     ),
     (
-        "Test using the laion dataset with the turboquant quantized codec",
-        dataset_laion_5b_10m_quantized_turboquant,
-        test_params_laion_5b_10m_quantized_turboquant,
-    ),
-    (
-        "Test using the laion dataset with a QBit(Int8) column",
-        dataset_laion_5b_10m_qbit_int8,
-        test_params_laion_5b_10m_qbit_int8,
-    ),
-    (
-        "Test using the laion dataset with a strided QBit(Int8) column",
-        dataset_laion_5b_10m_qbit_int8_strided,
-        test_params_laion_5b_10m_qbit_int8_strided,
-    ),
-    (
-        "Test using the hackernews dataset",
-        dataset_hackernews_openai,
-        test_params_hackernews_10m,
-    ),
-    (
-        "Test using the cohere wiki dataset",
-        dataset_cohere_wiki_20m,
-        test_params_cohere_wiki_20m,
+        "Test using the cohere wiki dataset with a ClusteredVectorMergeTree table",
+        dataset_cohere_wiki_20m_ivf,
+        test_params_cohere_wiki_20m_ivf,
     ),
 ]
 

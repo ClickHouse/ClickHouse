@@ -22,9 +22,9 @@ def main():
 
     # Get link to the latest CH binary
     if Utils.is_arm():
-        latest_ch_master_url = "https://clickhouse-builds.s3.us-east-1.amazonaws.com/master/aarch64/clickhouse"
+        latest_ch_master_url = "https://clickhouse-builds.s3.amazonaws.com/PRs/136143/3d0320886d45bacd8b9a624c1a924fe7c1353018/pr/build_arm_release/clickhouse"
     elif Utils.is_amd():
-        latest_ch_master_url = "https://clickhouse-builds.s3.us-east-1.amazonaws.com/master/amd64/clickhouse"
+        latest_ch_master_url = "https://clickhouse-builds.s3.amazonaws.com/PRs/136143/3d0320886d45bacd8b9a624c1a924fe7c1353018/pr/build_amd_release_without_thinlto/clickhouse"
     else:
         assert False, "Unknown processor architecture"
 
