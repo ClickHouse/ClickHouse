@@ -84,7 +84,18 @@ public:
         const NameSet & previous_step_columns = {}) const;
     /// Evaluate defaulted columns if necessary.
     /// `types`: the types the non-null columns of `res_columns` have, empty for the requested types.
-    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns, const DataTypes & types = {}) const;
+    /// `positions`: of the null columns, only these are evaluated, the others stay null; null for all of them.
+    void evaluateMissingDefaults(
+        Block additional_columns,
+        Columns & res_columns,
+        const DataTypes & types = {},
+        const std::vector<size_t> * positions = nullptr) const;
+
+    /// The null positions of `res_columns` grouped into waves, evaluated one after another: a column goes after the columns of
+    /// `patched_columns` its `DEFAULT` reads, directly or through other columns the part does not store, so that it reads
+    /// them patched. A missing sort-key column goes into the first wave. The positions of one column in storage go together.
+    /// Without patched columns there is one wave.
+    std::vector<std::vector<size_t>> getWavesOfMissingDefaults(const Columns & res_columns, const NameSet & patched_columns) const;
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;
@@ -399,6 +410,30 @@ private:
 
     /// Fields of virtual columns that were filled in previous stages.
     VirtualFields virtual_fields;
+
+    /// The `DEFAULT` expressions of the table, analyzed once per reader.
+    struct DefaultExpressionsGraph
+    {
+        /// For a column with a `DEFAULT` expression: the names in storage of the other columns the expression reads.
+        std::unordered_map<String, NameSet> inputs;
+        /// The columns of `inputs` the part does not store, by the same rules as reading.
+        NameSet missing_in_part;
+        /// The names in storage of the columns the sorting key reads.
+        NameSet sorting_key_columns;
+    };
+
+    const DefaultExpressionsGraph & getDefaultExpressionsGraph() const;
+    mutable std::unique_ptr<DefaultExpressionsGraph> default_expressions_graph;
+
+    /// The arguments and the result of the last call of `getWavesOfMissingDefaults`, which are the same for every block.
+    struct WavesOfMissingDefaults
+    {
+        std::vector<bool> null_positions;
+        NameSet patched_columns;
+        std::vector<std::vector<size_t>> waves;
+    };
+
+    mutable std::optional<WavesOfMissingDefaults> waves_of_missing_defaults;
 };
 
 using MergeTreeReaderPtr = std::unique_ptr<IMergeTreeReader>;

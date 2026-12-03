@@ -158,6 +158,16 @@ void addDefaultRequiredExpressionsRecursively(
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
         added_columns.emplace(required_column_name);
     }
+    else if (auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, required_column_name);
+             subcolumn && subcolumn->isSubcolumn() && !block.has(subcolumn->getNameInStorage()))
+    {
+        /// A default expression reads a subcolumn, such as `b.x`, of a column not present in block: evaluate the column,
+        /// the subcolumn is resolved from it.
+        addDefaultRequiredExpressionsRecursively(block,
+            subcolumn->getNameInStorage(), subcolumn->getTypeInStorage(),
+            columns, default_expr_list_accum, added_columns,
+            /*null_as_default=*/ false);
+    }
 }
 
 

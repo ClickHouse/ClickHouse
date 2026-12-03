@@ -1,6 +1,7 @@
 #pragma once
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
+#include <Common/MapWithMemoryTracking.h>
 
 #include <functional>
 
@@ -77,12 +78,16 @@ private:
 
     /// Evaluates default expressions for columns that are absent in part.
     /// `types`: the types the non-null `columns` have, empty for the requested types.
+    /// `positions`: of the null `columns`, the ones to evaluate, null for all.
+    /// `rows`: the rows to evaluate `positions` in, the others get the defaults of the types; null for all.
     void evaluateMissingDefaults(
         MergeTreeRangeReader & range_reader,
         const ReadResult & result,
         const Block & previous_header,
         Columns & columns,
-        const DataTypes & types = {}) const;
+        const DataTypes & types = {},
+        const std::vector<size_t> * positions = nullptr,
+        const IColumn::Filter * rows = nullptr) const;
 
     void executePrewhereActions(
         MergeTreeRangeReader & reader,
@@ -119,6 +124,7 @@ private:
 
     /// Applies the patches of `columns_for_patches` of `stage` with `nulls_to_default`: a `NULL` a patch writes becomes the
     /// row of `defaults`, the values the columns had before any patch was applied to them. `header` has the types of `columns`.
+    /// `rows_with_defaults`, if set, gets for each patched column the rows that hold a row of `defaults` after the patches.
     void applyPatchesKeepingDefaults(
         const Block & header,
         Columns & columns,
@@ -127,7 +133,8 @@ private:
         std::optional<UInt64> max_version,
         const ColumnsForPatches & columns_for_patches,
         ColumnForPatch::Stage stage,
-        const Block & additional_columns) const;
+        const Block & additional_columns,
+        MapWithMemoryTracking<String, IColumn::Filter> * rows_with_defaults = nullptr) const;
 
     RangeReaders range_readers;
     /// The readers of `range_readers` that read columns, not only a filter: see `MergeTreeRangeReader::startReadingChain`.

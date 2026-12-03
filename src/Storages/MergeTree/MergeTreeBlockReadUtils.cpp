@@ -155,6 +155,12 @@ bool injectRequiredColumnsRecursively(
             add_column(column_in_storage->getNameInStorage());
             return false;
         }
+
+        /// A column the part does not store is evaluated on read from its `DEFAULT` expression, but a patch part (a
+        /// lightweight `UPDATE`) may supply its value. Read it, so that the patch is applied to it, instead of evaluating
+        /// its `DEFAULT` inside the expression of the column that reads it. It is not a physical column of the part.
+        if (alter_conversions && alter_conversions->getColumnsUpdatedInPatches().contains(column_in_storage->getNameInStorage()))
+            add_column(column_name);
     }
 
     /// Column doesn't have default value and don't exist in part
