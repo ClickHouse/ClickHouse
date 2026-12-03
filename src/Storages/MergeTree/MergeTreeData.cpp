@@ -6514,6 +6514,21 @@ void MergeTreeData::checkStoredExpressions(const StorageInMemoryMetadata & metad
             metadata.table_ttl.definition_ast, columns, context, metadata.primary_key, TTLValidationMode::SkipValidation);
 }
 
+/// Whether ALTER gives the column a TTL, or replaces the TTL that the column has with another one.
+/// These are the changes of a TTL that ALTER materializes with a mutation, see `AlterCommand::isTTLAlter`.
+static bool setsColumnTTL(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata, const String & name)
+{
+    if (!new_metadata.column_ttls_by_name.contains(name))
+        return false;
+
+    if (!old_metadata.column_ttls_by_name.contains(name))
+        return true;
+
+    const auto new_ttl = new_metadata.columns.get(name).ttl;
+    const auto old_ttl = old_metadata.columns.get(name).ttl;
+    return !new_ttl || !old_ttl || new_ttl->formatIgnoringRedundantParentheses() != old_ttl->formatIgnoringRedundantParentheses();
+}
+
 void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
     /// Reject schema-changing ALTER while a streaming query holds a subscription on this storage.
@@ -7919,13 +7934,15 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (!is_secondary_replay)
         checkColumnTTLsForKeyColumns(new_metadata, old_metadata);
     /// A data part that is sorted by a previous sorting key keeps it in mutations, including the ones that apply a TTL.
+    /// A column of such a key can have a TTL already if the part was attached, or its INSERT has finished, after the TTL
+    /// was set: replacing that TTL with another one is refused as well.
     if (is_initial_alter && !new_metadata.column_ttls_by_name.empty() && old_metadata.hasPreviousSortingKeys())
     {
         for (const auto & name : getColumnsRequiredForPreviousSortingKeysOfParts(storage_metadata_snapshot))
         {
             const auto column = old_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
             const String name_in_storage = column ? column->getNameInStorage() : name;
-            if (new_metadata.column_ttls_by_name.contains(name_in_storage) && !old_metadata.column_ttls_by_name.contains(name_in_storage))
+            if (setsColumnTTL(new_metadata, old_metadata, name_in_storage))
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN,
                     "Trying to set TTL for column {} of a previous sorting key of the table, while the table has data parts "
                     "that are sorted by that key. They are rewritten with the current sorting key by merges, "
@@ -17334,7 +17351,7 @@ std::optional<String> MergeTreeData::getReasonWhyAlterAffectsPreviousSortingKeys
                 addStorageColumnsRequiredForKey(columns_of_previous_keys, old_metadata.previous_sorting_keys[version].sorting_key, old_metadata.columns);
 
         for (const auto & name : columns_of_previous_keys)
-            if (new_metadata.column_ttls_by_name.contains(name) && !old_metadata.column_ttls_by_name.contains(name))
+            if (setsColumnTTL(new_metadata, old_metadata, name))
                 return fmt::format("Cannot set TTL for column {} of a previous sorting key of the table", backQuoteIfNeed(name));
     }
 

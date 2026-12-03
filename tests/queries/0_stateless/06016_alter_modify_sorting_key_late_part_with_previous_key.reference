@@ -27,6 +27,10 @@ x	UInt64
 all_3_3_0	0
 -- MATERIALIZE TTL would change the key column of the part
 ALTER_OF_COLUMN_IS_FORBIDDEN
+-- and ALTER does not replace the TTL of the column with another one, but it can repeat the same TTL
+ILLEGAL_COLUMN
+the same TTL
+0
 -- a mutation that changes the column of the TTL expression only calculates the TTL of the part again, and it finishes
 0
 all_3_3_0_4	0
@@ -35,3 +39,5 @@ all_3_3_0_4	0
 -- a merge writes the part with the sorting key of the table and applies the TTL
 1
 10	0
+-- then the TTL of the column can be replaced
+1

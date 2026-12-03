@@ -101,6 +101,14 @@ $CLIENT -q "
 echo "-- MATERIALIZE TTL would change the key column of the part"
 $CLIENT -q "ALTER TABLE t_late_part_ttl MATERIALIZE TTL" 2>&1 | grep -o -m1 "ALTER_OF_COLUMN_IS_FORBIDDEN"
 
+echo "-- and ALTER does not replace the TTL of the column with another one, but it can repeat the same TTL"
+$CLIENT -q "ALTER TABLE t_late_part_ttl MODIFY COLUMN x UInt64 TTL d + INTERVAL 2 DAY" 2>&1 | grep -o -m1 "ILLEGAL_COLUMN"
+$CLIENT -q "
+    ALTER TABLE t_late_part_ttl MODIFY COLUMN x UInt64 COMMENT 'the same TTL' TTL d + INTERVAL 1 DAY;
+    SELECT comment FROM system.columns WHERE database = currentDatabase() AND table = 't_late_part_ttl' AND name = 'x';
+    SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_late_part_ttl' AND NOT is_done;
+"
+
 echo "-- a mutation that changes the column of the TTL expression only calculates the TTL of the part again, and it finishes"
 $CLIENT -q "
     ALTER TABLE t_late_part_ttl UPDATE d = '2000-01-01 00:00:00' WHERE 1 SETTINGS mutations_sync = 2;
@@ -116,6 +124,12 @@ $CLIENT -q "
     OPTIMIZE TABLE t_late_part_ttl FINAL;
     SELECT DISTINCT sorting_key_version FROM system.parts WHERE database = currentDatabase() AND table = 't_late_part_ttl' AND active;
     SELECT count(), sum(x) FROM t_late_part_ttl;
+"
+
+echo "-- then the TTL of the column can be replaced"
+$CLIENT -q "
+    ALTER TABLE t_late_part_ttl MODIFY COLUMN x UInt64 TTL d + INTERVAL 2 DAY;
+    SELECT position(create_table_query, 'toIntervalDay(2)') > 0 FROM system.tables WHERE database = currentDatabase() AND name = 't_late_part_ttl';
 "
 
 $CLIENT -q "
