@@ -7,42 +7,42 @@
       "versionId": "9821bf51f8d6a08690786bd667a140da0bdcacbe640c3e8135daa0f370d005b0",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-03T00:08:35.841Z",
+          "updatedAt": "2026-12-03T00:18:35.242Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "fr": {
-          "updatedAt": "2026-12-03T00:08:36.696Z",
+          "updatedAt": "2026-12-03T00:18:35.978Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "zh": {
-          "updatedAt": "2026-12-03T00:08:36.460Z",
+          "updatedAt": "2026-12-03T00:18:35.777Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T00:08:36.245Z",
+          "updatedAt": "2026-12-03T00:18:35.573Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "ru": {
-          "updatedAt": "2026-12-03T00:08:36.352Z",
+          "updatedAt": "2026-12-03T00:18:35.676Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "ko": {
-          "updatedAt": "2026-12-03T00:08:36.129Z",
+          "updatedAt": "2026-12-03T00:18:35.468Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "ar": {
-          "updatedAt": "2026-12-03T00:08:36.567Z",
+          "updatedAt": "2026-12-03T00:18:35.878Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         },
         "ja": {
-          "updatedAt": "2026-12-03T00:08:35.985Z",
+          "updatedAt": "2026-12-03T00:18:35.354Z",
           "fileName": "docs.json",
           "postProcessHash": "35d9e910558f8b946ed8a241163b315122e63ef19209548e4f221cf177dfbc26"
         }
@@ -38571,47 +38571,47 @@
     },
     {
       "fileId": "8af19838ae2d15923a4fcdfffc0175ac3ccfd483d2788d0a462fa7a266d6bc73",
-      "versionId": "dcb2224964b98eee8832823ad1acf91b64b67d33f23e6d3360ef8f4c1083b6ac",
+      "versionId": "1277840186ba6504ff8ee7707355d885955cf640365b520010554ed8da14ad35",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.961Z",
-          "fileName": "es/integrations/clickpipes/postgres/resync.mdx",
-          "postProcessHash": "03759d1d14909dd1b85a8d545a92d1278da0f43932ffdd225821e015c64af12c"
-        },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:07.961Z",
+          "updatedAt": "2026-12-03T00:18:39.036Z",
           "fileName": "ja/integrations/clickpipes/postgres/resync.mdx",
-          "postProcessHash": "56a445ff7aee84e8518e133d407e1b40062715ff0e04a32d59972362a8ef42af"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:07.961Z",
-          "fileName": "ko/integrations/clickpipes/postgres/resync.mdx",
-          "postProcessHash": "b98ae03ab5d7feb8222f587801f12b439bc9dd665ba0ee1cb4d3f242de937073"
+          "postProcessHash": "4e030d747342007b81652a6224f519e016232f4ac4f71e4d9f87b284a5f70436"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.961Z",
+          "updatedAt": "2026-12-03T00:18:39.037Z",
           "fileName": "pt-BR/integrations/clickpipes/postgres/resync.mdx",
-          "postProcessHash": "0c7ae9c32081b28a0ad3f99ed38c2bf797df16651559cd89931589ebd2176b66"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:07.961Z",
-          "fileName": "ru/integrations/clickpipes/postgres/resync.mdx",
-          "postProcessHash": "c87e01c187f540e78340b7e6c57dcc49432fb2da51b1ee22cbd628fde5dc8a10"
+          "postProcessHash": "d8b6d4aec5f2d1cb7112c2667d9312b3500acf845ae451138e21acbb99382477"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:07.962Z",
+          "updatedAt": "2026-12-03T00:18:39.038Z",
           "fileName": "zh/integrations/clickpipes/postgres/resync.mdx",
-          "postProcessHash": "ec4aa15322e16cbc52380f6f8b322ddef414e25a46c57c16055b42a5a9f44dfa"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:07.962Z",
-          "fileName": "ar/integrations/clickpipes/postgres/resync.mdx",
-          "postProcessHash": "dd7ab89f97f1828b29f8c626ee974178d1dbdcbbcc3956a675979c9db6188d95"
+          "postProcessHash": "cfa88b3c9e32a00e1e70f1d46ad94a045af4bf612971acdd0106e0b185705e53"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.962Z",
+          "updatedAt": "2026-12-03T00:18:39.038Z",
           "fileName": "fr/integrations/clickpipes/postgres/resync.mdx",
-          "postProcessHash": "fb681298f005de5a74ffc447c3d8b6900b088c45d18778bfe2e92037923d3aa7"
+          "postProcessHash": "21ac69ea44d34f60c192df620f7ff9ec7d3fd4f68d2286ec519285bf2c657c90"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:18:39.038Z",
+          "fileName": "ar/integrations/clickpipes/postgres/resync.mdx",
+          "postProcessHash": "236ac91ed1cae7045606079176cdb0011cc842c61003d0b564f78da282187326"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:18:39.039Z",
+          "fileName": "ko/integrations/clickpipes/postgres/resync.mdx",
+          "postProcessHash": "9998d53680a6bb459fb8b628e890526d4386a48dc33304e3f956a9f6aca6aab7"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:18:39.039Z",
+          "fileName": "ru/integrations/clickpipes/postgres/resync.mdx",
+          "postProcessHash": "548e422b2439b177ce24e165e955e653384935832c70e77039dd36b2ed3c75f5"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:18:39.039Z",
+          "fileName": "es/integrations/clickpipes/postgres/resync.mdx",
+          "postProcessHash": "54e2885eccce5d0ba4d8d499314534b1d1b00893a699a2162e5205375bab3e20"
         }
       },
       "fileName": "integrations/clickpipes/postgres/resync.mdx"
