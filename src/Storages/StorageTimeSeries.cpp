@@ -23,9 +23,11 @@
 #include <Storages/AlterCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/TimeSeries/TimeSeriesDeduplicationCache.h>
+#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Storages/TimeSeries/TimeSeriesSink.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
+#include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
@@ -37,6 +39,7 @@
 #include <mutex>
 #include <boost/algorithm/string.hpp>
 #include <base/EnumReflection.h>
+#include <fmt/ranges.h>
 
 
 namespace CurrentMetrics
@@ -97,11 +100,13 @@ namespace
     }
 
     /// Only the settings which don't affect the stored data can be altered
-    /// (`id_generator` and `filter_by_min_time_and_max_time` apply to tables of earlier versions, see checkTimeSeriesSettings).
+    /// (`id_generator` and `filter_by_min_time_and_max_time` apply to tables of earlier versions, `native_histogram_bucket_limit` to tables
+    /// storing histogram samples, see checkTimeSeriesSettings).
     void checkSettingCanBeAltered(std::string_view setting_name, std::string_view storage_name)
     {
         if ((setting_name != "id_generator")
             && (setting_name != "filter_by_min_time_and_max_time")
+            && (setting_name != "native_histogram_bucket_limit")
             && (setting_name != "metric_families_deduplication_cache_size_bytes")
             && (setting_name != "metric_families_deduplication_cache_expiration_seconds")
             && (setting_name != "tags_deduplication_cache_size_bytes")
@@ -115,6 +120,17 @@ namespace
     constexpr bool isOptionalTarget(ViewTarget::Kind target_kind)
     {
         return (target_kind == ViewTarget::RecentSamples) || (target_kind == ViewTarget::TimeRanges);
+    }
+
+    /// The codecs of the subcolumns of the generated `histograms` column as `SHOW CREATE TABLE` prints them in its column list.
+    String describeHistogramsCodecsForDocs()
+    {
+        static constexpr std::string_view keyword = "CODEC";
+        Strings lines;
+        for (const auto & declaration : TimeSeriesHistogramsColumns::getCodecDeclarations())
+            lines.push_back(fmt::format("    CODEC `{}.{}` {}",
+                TimeSeriesColumnNames::Histograms, declaration.subcolumn, declaration.codec.substr(keyword.size())));
+        return fmt::format("{}", fmt::join(lines, ",\n"));
     }
 }
 
@@ -397,6 +413,14 @@ bool StorageTimeSeries::isInnerTable(ViewTarget::Kind target_kind) const
 }
 
 
+bool StorageTimeSeries::hasInnerRequiredTables() const
+{
+    return isInnerTable(ViewTarget::Samples)
+        || isInnerTable(ViewTarget::Tags)
+        || isInnerTable(ViewTarget::MetricFamilies);
+}
+
+
 void StorageTimeSeries::createOrDropTagsDeduplicationCache()
 {
     std::lock_guard lock{caches_mutex};
@@ -528,7 +552,7 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
 {
     checkTimeSeriesVersionIsSupported(*this);
 
-    if (!hasInnerTables())
+    if (!hasInnerRequiredTables())
     {
         throw Exception(ErrorCodes::INCORRECT_QUERY, "TimeSeries table {} targets only existing tables. Execute the statement directly on it.",
                         getStorageID().getNameForLogs());
@@ -652,7 +676,7 @@ bool StorageTimeSeries::optimize(
 {
     checkTimeSeriesVersionIsSupported(*this);
 
-    if (!hasInnerTables())
+    if (!hasInnerRequiredTables())
     {
         throw Exception(ErrorCodes::INCORRECT_QUERY, "TimeSeries table {} targets only existing tables. Execute the statement directly on it.",
                         getStorageID().getNameForLogs());
@@ -712,16 +736,16 @@ void StorageTimeSeries::alter(const AlterCommands & params, ContextPtr local_con
 
     if (has_settings_changes)
     {
-        chassert(new_metadata.settings_changes);
+        chassert(new_metadata.hasSettingsChanges());
         /// Round-trip through `TimeSeriesSettings` to validate the names/values and
         /// to write them back in a canonical form.
         new_settings = std::make_unique<TimeSeriesSettings>();
-        new_settings->applyChanges(new_metadata.settings_changes->as<const ASTSetQuery &>().changes);
+        new_settings->applyChanges(new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes);
         checkTimeSeriesSettings(*new_settings);
         auto settings_ast = make_intrusive<ASTSetQuery>();
         settings_ast->is_standalone = false;
         settings_ast->changes = new_settings->changes();
-        new_metadata.settings_changes = settings_ast;
+        new_metadata.setSettingsChanges(settings_ast);
     }
 
     auto time_series_table_id = getStorageID();
@@ -790,7 +814,9 @@ void StorageTimeSeries::renameInMemory(const StorageID & new_table_id)
             auto rename = make_intrusive<ASTRenameQuery>();
             rename->addElement(inner_table_id.database_name, inner_table_id.table_name,
                                new_table_id.database_name, new_inner_table_name);
-            InterpreterRenameQuery(rename, getContext()).execute();
+            InterpreterRenameQuery interpreter(rename, getContext());
+            interpreter.setSkipDatabaseLocks(true);
+            interpreter.execute();
         }
     }
 
@@ -871,7 +897,9 @@ void StorageTimeSeries::readImpl(
     /// Run the generated read query on a child context with a few settings pinned so its results
     /// don't depend on the caller's session/profile (see getSettingsForSelectFromTimeSeries).
     auto read_context = Context::createCopy(local_context);
-    read_context->applySettingsChanges(getSettingsForSelectFromTimeSeries());
+    /// The generated query names resolved tables: they are read as written.
+    read_context->setAllowCompoundTableIdentifierQualification(false);
+    read_context->applySettingsChanges(getSettingsForSelectFromTimeSeries(*getStorageSettings(), query_info.isFinal()));
 
     NameSet requested_columns{column_names.begin(), column_names.end()};
     auto select_query = makeASTSelectFromTimeSeries(*this, requested_columns, query_info, read_context);
@@ -936,6 +964,17 @@ std::shared_ptr<const StorageTimeSeries> storagePtrToTimeSeries(ConstStoragePtr 
 void registerStorageTimeSeries(StorageFactory & factory);
 void registerStorageTimeSeries(StorageFactory & factory)
 {
+    /// The version numbers in the documentation below come from the constants, so that a renumbering leaves no stale text behind
+    /// (the numbers of the earlier versions are history and stay literal).
+    const String latest_version = std::to_string(TimeSeriesVersion::LATEST);
+    const String histograms_version = std::to_string(TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
+
+    /// The documentation of the histogram columns is rendered from their registry, so that the names, the types, the codecs and
+    /// the descriptions are written once; the fragments are spliced into the markdown below at the places where they are shown.
+    const String histograms_type = TimeSeriesHistogramsColumns::describeHistogramsArrayTypeForDocs();
+    const String histograms_elements = TimeSeriesHistogramsColumns::describeHistogramsElementsForDocs();
+    const String histograms_codecs = describeHistogramsCodecsForDocs();
+
     factory.registerStorage("TimeSeries", [](const StorageFactory::Arguments & args)
     {
         /// Pass local_context here to convey setting to inner tables.
@@ -951,9 +990,7 @@ void registerStorageTimeSeries(StorageFactory & factory)
         .has_builtin_setting_fn = TimeSeriesSettings::hasBuiltin,
     },
     Documentation{
-        .description = R"DOCS_MD(
-import PrivatePreviewBadge from '@theme/badges/PrivatePreviewBadge';
-
+        .description = String{R"DOCS_MD(
 # TimeSeries table engine
 
 <PrivatePreviewBadge/>
@@ -1011,8 +1048,8 @@ CREATE TABLE my_table ENGINE=TimeSeries
 ```
 
 Then this table can be used with the following protocols (a port must be assigned in the server configuration):
-- [prometheus remote-write](/concepts/features/interfaces/prometheus#remote-write)
-- [prometheus remote-read](/concepts/features/interfaces/prometheus#remote-read)
+- [prometheus remote-write](/concepts/features/connect-to-clickhouse/prometheus#remote-write)
+- [prometheus remote-read](/concepts/features/connect-to-clickhouse/prometheus#remote-read)
 
 ### Outer columns {#outer-columns}
 
@@ -1022,7 +1059,8 @@ Columns of a TimeSeries table are generated automatically. These are outer colum
 |---|---|---|
 | `metric_name` | `String` | The name of the metric |
 | `tags` | `Map(String, String)` | Map of tags (labels) for the time series |
-| `samples` | `Array(Tuple(DateTime64(3), Float64))` by default | Array of (timestamp, value) pairs for a time series. The tuple's timestamp and value element types can be derived from the samples `INNER COLUMNS` declaration (see [Specifying outer columns](#specifying-outer-columns)). The column is named `time_series` in tables of [version](#schema-versioning) 2 and earlier |
+| `samples` | `Array(Tuple(DateTime64(3), Float64))` by default | Array of (timestamp, value) pairs for a time series, sorted by timestamp. A `SELECT` from a table with buckets of samples returns the rows of the [samples](#samples-table) table as they are, so a time series is returned in several rows (one per bucket; `SELECT ... FINAL` merges the rows of the same bucket which are not merged yet); use the aggregate function `timeSeriesGroupArray` to merge the rows of a time series into one array. The tuple's timestamp and value element types can be derived from the samples `INNER COLUMNS` declaration (see [Specifying outer columns](#specifying-outer-columns)). The column is named `time_series` in tables of [version](#schema-versioning) 2 and earlier |
+| `histograms` | `)DOCS_MD"} + histograms_type + R"DOCS_MD(` by default | Array of the native histogram samples of a time series, sorted by timestamp, with the elements described in [Native histogram samples](#native-histogram-samples). A `SELECT` returns the rows of the [samples](#samples-table) table as they are, like `samples` (`SELECT ... FINAL` merges the rows of the same bucket which are not merged yet). Tables of [versions](#schema-versioning) before )DOCS_MD" + histograms_version + R"DOCS_MD( have no such column |
 | `metric_family` | `String` | The name of the metric family (for metrics metadata) |
 | `type` | `String` | The type of the metric (e.g. "counter", "gauge") |
 | `unit` | `String` | The unit of the metric |
@@ -1052,6 +1090,25 @@ INSERT INTO my_table (metric_name, tags, samples, metric_family, type, unit, hel
      'http_requests_total', 'counter', 'requests', 'Total HTTP requests')
 ```
 
+#### Native histogram samples {#native-histogram-samples}
+
+The tuples of the `histograms` column have the following elements:
+
+| Element | Type | Description |
+|---|---|---|
+)DOCS_MD" + histograms_elements + R"DOCS_MD(
+An element is addressed by its name, for example `histograms.count_int` is the array of the total counts of the integer histograms
+of a row; the whole `histograms` column is read for it. `INSERT ... VALUES` takes the tuples with all their elements in order.
+`INSERT ... SELECT` can insert named tuples with only some of the elements: the elements are matched by their names, the missing ones
+get their default values, and the elements with other names are ignored:
+
+```sql
+INSERT INTO my_table (metric_name, tags, histograms)
+SELECT 'http_request_duration_seconds', map('job', 'api'),
+    CAST([(toDateTime64('2024-01-01 00:00:00', 3), 5, 2.5, [(0, 3), (1, 2)])],
+         'Array(Tuple(timestamp DateTime64(3), count_int Int64, sum Float64, positive_int Array(Tuple(index Int32, count Int64))))')
+```
+
 ### Specifying outer columns {#specifying-outer-columns}
 
 The outer `samples` column can be listed explicitly in a `CREATE TABLE` statement to override its default `Array(Tuple(DateTime64(3), Float64))` type (its old name `time_series` is accepted too). ClickHouse extracts the timestamp and value types from the tuple and propagates them to the inner samples table:
@@ -1060,11 +1117,12 @@ The outer `samples` column can be listed explicitly in a `CREATE TABLE` statemen
 CREATE TABLE my_table (samples Array(Tuple(UInt32, Float32))) ENGINE=TimeSeries
 ```
 
-This is equivalent to declaring the timestamp and value column types in the samples `INNER COLUMNS` clause directly:
+This is equivalent to declaring the `samples` column of the samples table in the `INNER COLUMNS` clause directly:
 
 ```sql
 CREATE TABLE my_table ENGINE=TimeSeries
-SAMPLES INNER COLUMNS (timestamp UInt32 CODEC(Delta, T64, ZSTD(3)), value Float32 CODEC(ALP, ZSTD(3)))
+SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp UInt32, value Float32))),
+                       CODEC samples.timestamp (Delta, T64, ZSTD(3)), CODEC samples.value (ALP, ZSTD(4)))
 ```
 
 If both forms are used in the same `CREATE TABLE` statement, the declared types must match.
@@ -1089,33 +1147,86 @@ The target tables are the following:
 
 The _samples_ table contains time series associated with some identifier.
 
+A row of the _samples_ table contains the samples of one time series with timestamps in one time bucket. The length of the buckets
+is defined by the [samples_bucket_step_seconds](#settings) setting (1 hour by default): when data is inserted, the samples of a time series
+are sorted by timestamp, deduplicated (for samples with the same timestamp the sample with the greatest value is kept), and split into buckets;
+each bucket makes a row. The rows with the same `id` and `bucket` are merged in the background by the `AggregatingMergeTree` engine
+using the aggregate function `timeSeriesGroupArray`, which keeps the array of samples sorted and deduplicated.
+Because of that, reading the table before a merge can return several rows for the same `id` and `bucket`.
+
+From [version](#schema-versioning) )DOCS_MD" + histograms_version + R"DOCS_MD( a row also holds the native histogram samples of the time series within the bucket in the column
+`histograms`, an array of tuples sorted by timestamp and merged by the same aggregate function `timeSeriesGroupArray` (for histograms
+with the same timestamp a stale marker loses to any histogram that isn't one, then the one with the greatest total count is kept, on ties
+the greatest sum, then the other elements decide).
+An integer histogram keeps its counts as `Int64` in the `*_int` elements, a float histogram as `Float64` in the `*_float` elements;
+`is_float` tells the flavour. The readers ignore the elements of the other flavour: remote write leaves them 0 and empty,
+and an `INSERT` isn't validated for them.
+The buckets of a side are pairs of the bucket index and the count sorted by index.
+A row of a float-only series has an empty `histograms` array, a row of a histogram-only series has an empty `samples` array.
+The Prometheus remote-read protocol returns both kinds of samples; a histogram with the counter reset hint `reset` is returned with
+an unknown hint, as Prometheus itself returns the first sample of a chunk, so the reader detects the reset from the data instead of
+trusting the hint; the first histogram of a series in the response, whose predecessor isn't in it, gets an unknown hint too
+unless it is a gauge. PromQL queries evaluate the float samples only until the functions
+support native histograms: the histogram samples of the selected series are ignored, only their timestamps are read to find the
+rows with samples in the queried range.
+
+Counter reset hints are maintained in two places with one set of rules. On insert, after sorting and deduplication, the hint of every
+histogram sample but the first one of each row of the samples tables is detected from the data against its predecessor, whatever
+hint it was sent with: a decrease of the total count is a reset; with the same schema and zero threshold, so is a decrease of any
+bucket count, the disappearance of a populated bucket, or a change of the custom bucket bounds; a change of the schema or of the zero
+threshold leaves the hint unknown, for the reader to resolve from the data, as Prometheus does. The first sample of a row gets an
+unknown hint: its predecessor is in another row, which can be inserted or merged in any order, so the reader detects the reset from
+the data, as for the first sample of a chunk in Prometheus. Gauge markers are kept. A stale sample gets an unknown hint. A counter
+sample following a gauge sample, the sample following a stale one, and a sample of the other flavour than its predecessor (an integer
+histogram after a float one or the reverse) get an unknown hint whatever their counts.
+When rows are merged by `timeSeriesGroupArray` (in background merges, in reads with `FINAL`, and when the aggregate is called
+directly), the hint of every sample whose predecessor may have changed (the first sample of every appended array but the first, and in
+arrays overlapping in time every sample after one of another array) is detected again the same way against its predecessor in the
+result, and the first sample of the result gets an unknown hint unless it is a gauge: its predecessor isn't in the result, e.g. when
+`timeSeriesSelector` cuts a row at the start of the queried range. So a stored hint depends only on the sample and its final
+predecessor, not on the order of the merges, and a reset the sender reported but the data doesn't show is not stored: Prometheus
+doesn't return one either, its readers detect the resets from the data.
+
 The _samples_ table must have columns:
 
 | Name | Mandatory? | Default type | Possible types | Description |
 |---|---|---|---|---|
 | `id` | [x] | `Tuple(UInt64, LowCardinality(UUID))` | any | Identifies a combination of a metric names and tags |
-| `timestamp` | [x] | `DateTime64(3)` | `DateTime64(X)` | A time point |
-| `value` | [x] | `Float64` | `Float32` or `Float64` | A value associated with the `timestamp` |
+| `samples` | [x] | `SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64)))` | `SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(X), value Float32 or Float64)))`, the elements must be named `timestamp` and `value` | The samples of a time series within the bucket sorted by timestamp |
+| `histograms` | [x] from version )DOCS_MD" + histograms_version + R"DOCS_MD( | `SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD()` | the same with `DateTime64(X)` as the type of the timestamps | The native histogram samples of a time series within the bucket sorted by timestamp (see above). The elements are described in [Native histogram samples](#native-histogram-samples) |
+| `bucket` | [x] | `DateTime64(3)` | the type of the timestamps | The start of the bucket: the timestamps of the samples rounded down to a multiple of the bucket length |
+| `min_time` | [x] | `SimpleAggregateFunction(min, DateTime64(3))` | `SimpleAggregateFunction(min, ...)` of the type of the timestamps | The minimum timestamp of the samples in the row |
+| `max_time` | [x] | `SimpleAggregateFunction(max, DateTime64(3))` | `SimpleAggregateFunction(max, ...)` of the type of the timestamps | The maximum timestamp of the samples in the row |
 
-Columns the engine creates itself get time-series compression codecs:
-`timestamp CODEC(Delta, T64, ZSTD(3))` and `value CODEC(ALP, ZSTD(3))`. Near-monotonic timestamps barely
-compress under generic codecs and can otherwise dominate the on-disk size of the samples table.
-The engine enables `ALP` for its inner samples and recent samples tables without requiring `enable_alp_codec` to be set.
+The `samples` column the engine creates itself gets time-series compression codecs declared for the elements of its tuples, as codecs for subcolumns:
+`CODEC samples.timestamp (Delta, T64, ZSTD(3))` and `CODEC samples.value (ALP, ZSTD(4))`; the subcolumns of the generated `histograms` column get
+codecs in the same form, see the example in [Creation](#creation).
+Near-monotonic timestamps barely compress under generic codecs and can otherwise dominate the on-disk size of the samples table. The `bucket`, `min_time` and `max_time` columns the engine
+creates itself get the codec of the timestamps, `CODEC(Delta, T64, ZSTD(3))`: they dominate the size of the rows with few samples.
+Tables of [version](#schema-versioning) 10 and earlier store one sample per row in the columns `timestamp` and `value`, and the columns the engine
+created itself got the codecs `timestamp CODEC(Delta, T64, ZSTD(3))` and `value CODEC(ALP, ZSTD(3))`.
+The engine enables the codecs for subcolumns for its inner samples and recent samples tables without requiring the setting
+[enable_subcolumn_codecs](/reference/settings/session-settings/enable#enable_subcolumn_codecs) to be set.
 See also [Adjusting types of columns](#adjusting-column-types).
+
+Queries reading a time range use the `bucket` column to select granules by the primary key `(id, bucket)`, and the `min_time` and `max_time`
+columns to skip the rows whose samples are all outside of the range. The function `timeSeriesSliceSortedArray` then cuts out the requested interval
+of the sorted array of samples.
 
 ### Recent samples table {#recent-samples-table}
 
 The _recent samples_ table is optional and enabled by default (see the [recent_samples_ttl_seconds](#settings) setting;
 setting it to zero disables the table). It contains a copy of the samples newer than the TTL defined by that setting,
-and it must have the same columns as the [samples](#samples-table) table.
-The generated `timestamp` column uses `CODEC(Delta, T64, ZSTD(3))`,
-and the generated `value` column uses `CODEC(ALP, ZSTD(3))`.
+and it must have the same columns as the [samples](#samples-table) table. Its buckets are shorter: their length is defined by
+the [recent_samples_bucket_step_seconds](#settings) setting (15 minutes by default).
 
 Every inserted sample is written both to the samples table and to the recent samples table.
 Queries whose time range fits in the TTL window read from the recent samples table instead of the main samples table
 because it's much smaller (this can be disabled with the query-level setting `time_series_prefer_recent_samples_table`).
 
-The TTL of the inner recent samples table is always derived from the [recent_samples_ttl_seconds](#settings) setting.
+The TTL of the inner recent samples table is always derived from the [recent_samples_ttl_seconds](#settings) setting:
+a row expires when all its samples are older than the TTL, i.e. the TTL expression is
+`toDateTime(bucket) + toIntervalSecond(recent_samples_ttl_seconds + recent_samples_bucket_step_seconds)`.
 
 ### Tags table {#tags-table}
 
@@ -1192,27 +1303,40 @@ CREATE TABLE my_table
     `metric_name` String,
     `tags` Map(String, String),
     `samples` Array(Tuple(DateTime64(3), Float64)),
+    `histograms` )DOCS_MD" + histograms_type + R"DOCS_MD(,
     `metric_family` String,
     `type` String,
     `unit` String,
     `help` String
 )
 ENGINE = TimeSeries
-SETTINGS version = 9, recent_samples_ttl_seconds = 345600
+SETTINGS version = )DOCS_MD" + latest_version + R"DOCS_MD(, recent_samples_ttl_seconds = 345600, samples_bucket_step_seconds = 3600, recent_samples_bucket_step_seconds = 900
 SAMPLES INNER COLUMNS
 (
     `id` Tuple(UInt64, LowCardinality(UUID)),
-    `timestamp` DateTime64(3) CODEC(Delta, T64, ZSTD(3)),
-    `value` Float64 CODEC(ALP, ZSTD(3))
+    `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
+    `histograms` SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD(),
+    `bucket` DateTime64(3) CODEC(Delta, T64, ZSTD(3)),
+    `min_time` SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta, T64, ZSTD(3)),
+    `max_time` SimpleAggregateFunction(max, DateTime64(3)) CODEC(Delta, T64, ZSTD(3)),
+    CODEC `samples.timestamp` (Delta, T64, ZSTD(3)),
+    CODEC `samples.value` (ALP, ZSTD(4)),
+)DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-SAMPLES INNER ENGINE = MergeTree ORDER BY (id, timestamp) SETTINGS index_granularity = 32768
+SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144
 RECENT SAMPLES INNER COLUMNS
 (
-    `id` Tuple(UInt64, UUID),
-    `timestamp` DateTime64(3) CODEC(Delta, T64, ZSTD(3)),
-    `value` Float64 CODEC(ALP, ZSTD(3))
+    `id` Tuple(UInt64, LowCardinality(UUID)),
+    `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
+    `histograms` SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD(),
+    `bucket` DateTime64(3) CODEC(Delta, T64, ZSTD(3)),
+    `min_time` SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta, T64, ZSTD(3)),
+    `max_time` SimpleAggregateFunction(max, DateTime64(3)) CODEC(Delta, T64, ZSTD(3)),
+    CODEC `samples.timestamp` (Delta, T64, ZSTD(3)),
+    CODEC `samples.value` (ALP, ZSTD(4)),
+)DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-RECENT SAMPLES INNER ENGINE = MergeTree PARTITION BY toStartOfInterval(toDateTime(timestamp, 'UTC'), toIntervalHour(5)) ORDER BY (id, timestamp) TTL toDateTime(timestamp) + toIntervalSecond(345600) SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1
+RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
 TAGS INNER COLUMNS
 (
     `id` Tuple(UInt64, LowCardinality(UUID)) DEFAULT tuple(sipHash64(metric_name), toLowCardinality(reinterpretAsUUID(sipHash128(tags)))),
@@ -1239,8 +1363,9 @@ METRIC FAMILIES INNER ENGINE = ReplacingMergeTree ORDER BY metric_family
 ```
 
 So the columns were generated automatically and also there are five inner target tables with their own column definitions
-stored in the `INNER COLUMNS` clauses. The `recent_samples_ttl_seconds` setting was written into the `SETTINGS` clause
-with its default value: the setting defines the TTL of the recent samples table, so its effective value is fixed at creation.
+stored in the `INNER COLUMNS` clauses. The `recent_samples_ttl_seconds`, `samples_bucket_step_seconds` and `recent_samples_bucket_step_seconds`
+settings were written into the `SETTINGS` clause with their default values: they define the TTL of the recent samples table and
+the buckets of the samples tables, so their effective values are fixed at creation.
 Also the latest schema version was pinned into the `version` setting (see [Schema versioning](#schema-versioning)).
 
 Inner target tables have names like `.inner_id.samples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`,
@@ -1252,26 +1377,39 @@ and each target table has its own set of columns:
 CREATE TABLE default.`.inner_id.samples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
 (
     `id` Tuple(UInt64, LowCardinality(UUID)),
-    `timestamp` DateTime64(3) CODEC(Delta(8), T64, ZSTD(3)),
-    `value` Float64 CODEC(ALP, ZSTD(3))
+    `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
+    `histograms` SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD(),
+    `bucket` DateTime64(3) CODEC(Delta(8), T64, ZSTD(3)),
+    `min_time` SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta(8), T64, ZSTD(3)),
+    `max_time` SimpleAggregateFunction(max, DateTime64(3)) CODEC(Delta(8), T64, ZSTD(3)),
+    CODEC `samples.timestamp` (Delta(8), T64, ZSTD(3)),
+    CODEC `samples.value` (ALP, ZSTD(4))
+    -- the codecs of the subcolumns of `histograms` as in `SAMPLES INNER COLUMNS` above, `Delta` with the byte size: `Delta(8)`, `Delta(4)`
 )
-ENGINE = MergeTree
-ORDER BY (id, timestamp)
-SETTINGS index_granularity = 32768
+ENGINE = AggregatingMergeTree
+PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC'))
+ORDER BY (id, bucket)
+SETTINGS index_granularity = 256, index_granularity_bytes = 262144
 ```
 
 ```sql
 CREATE TABLE default.`.inner_id.recentsamples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
 (
-    `id` Tuple(UInt64, UUID),
-    `timestamp` DateTime64(3) CODEC(Delta(8), T64, ZSTD(3)),
-    `value` Float64 CODEC(ALP, ZSTD(3))
+    `id` Tuple(UInt64, LowCardinality(UUID)),
+    `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
+    `histograms` SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD(),
+    `bucket` DateTime64(3) CODEC(Delta(8), T64, ZSTD(3)),
+    `min_time` SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta(8), T64, ZSTD(3)),
+    `max_time` SimpleAggregateFunction(max, DateTime64(3)) CODEC(Delta(8), T64, ZSTD(3)),
+    CODEC `samples.timestamp` (Delta(8), T64, ZSTD(3)),
+    CODEC `samples.value` (ALP, ZSTD(4))
+    -- the codecs of the subcolumns of `histograms` as in `SAMPLES INNER COLUMNS` above, `Delta` with the byte size: `Delta(8)`, `Delta(4)`
 )
-ENGINE = MergeTree
-PARTITION BY toStartOfInterval(toDateTime(timestamp, 'UTC'), toIntervalHour(5))
-ORDER BY (id, timestamp)
-TTL toDateTime(timestamp) + toIntervalSecond(345600)
-SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1
+ENGINE = AggregatingMergeTree
+PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5))
+ORDER BY (id, bucket)
+TTL toDateTime(bucket) + toIntervalSecond(346500)
+SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
 ```
 
 ```sql
@@ -1338,19 +1476,30 @@ structure, e.g. the current `id` type and default identifier expression, and the
 
 ## Adjusting types of columns {#adjusting-column-types}
 
-You can adjust the types of columns in the inner target tables using the `INNER COLUMNS` clause. For example, to store timestamps in microseconds and values as `Float32` use:
+You can adjust the types of columns in the inner target tables using the `INNER COLUMNS` clause.
+The simplest way to store timestamps in microseconds and values as `Float32` is to declare the outer `samples` column
+(see [Specifying outer columns](#specifying-outer-columns)):
+
+```sql
+CREATE TABLE my_table (samples Array(Tuple(DateTime64(6), Float32))) ENGINE=TimeSeries
+```
+
+The same can be done by declaring the `samples` column of the samples table:
 
 ```sql
 CREATE TABLE my_table ENGINE=TimeSeries
-SAMPLES INNER COLUMNS (timestamp DateTime64(6) CODEC(Delta, T64, ZSTD(3)), value Float32 CODEC(ALP, ZSTD(3)))
+SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float32))),
+                       CODEC samples.timestamp (Delta, T64, ZSTD(3)), CODEC samples.value (ALP, ZSTD(4)))
 ```
 
 Specifying inner columns without codecs means using the default codec for them:
 
 ```sql
 CREATE TABLE my_table ENGINE=TimeSeries
-SAMPLES INNER COLUMNS (timestamp DateTime64(6), value Float32)
+SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float32))))
 ```
+
+The columns `timestamp` and `value` of the older schema versions are not allowed in the samples `INNER COLUMNS` clause.
 
 ## The `id` column {#id-column}
 
@@ -1388,17 +1537,12 @@ SETTINGS tags_to_columns = {'instance': 'instance', 'job': 'job'}
 This statement will add columns `instance` and `job` to the inner [tags](#tags-table) target table.
 The values of the tags `instance` and `job` will be stored both in those columns and in the `tags` column.
 
-<Note>
-In tables created by older versions of ClickHouse the `tags` column contains only the tags without dedicated
-columns and without the metric name, and the `all_tags` column is an ephemeral column which was filled on insertion
-with all the tags except the metric name.
-</Note>
-
 ## Table engines of inner target tables {#inner-table-engines}
 
 By default inner target tables use the following table engines:
-- the [samples](#samples-table) table uses [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree);
-- the [recent samples](#recent-samples-table) table uses [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) partitioned by 5-hour buckets (see the [recent_samples_partition_by](#settings) setting) with a `TTL` derived from
+- the [samples](#samples-table) table uses [AggregatingMergeTree](/reference/engines/table-engines/mergetree-family/aggregatingmergetree) because the rows
+of the same time series and the same bucket must be merged into one sorted array of samples; it's partitioned by month (see the [samples_partition_by](#settings) setting);
+- the [recent samples](#recent-samples-table) table uses [AggregatingMergeTree](/reference/engines/table-engines/mergetree-family/aggregatingmergetree) partitioned by 5-hour intervals (see the [recent_samples_partition_by](#settings) setting) with a `TTL` derived from
 the [recent_samples_ttl_seconds](#settings) setting and with `ttl_only_drop_parts` enabled, so expired parts are dropped as a whole;
 - the [tags](#tags-table) table uses [ReplacingMergeTree](/reference/engines/table-engines/mergetree-family/replacingmergetree) because the same data is often inserted multiple times to this table so we need a way
 to remove duplicates (tables of [version](#schema-versioning) 7 or earlier use [AggregatingMergeTree](/reference/engines/table-engines/mergetree-family/aggregatingmergetree) instead because they aggregate the columns `min_time` and `max_time` in this table).
@@ -1424,18 +1568,28 @@ Other table engines also can be used for inner target tables if it's specified s
 
 ```sql
 CREATE TABLE my_table ENGINE=TimeSeries
-SAMPLES ENGINE=ReplicatedMergeTree
-RECENT SAMPLES ENGINE=ReplicatedMergeTree
+SAMPLES ENGINE=ReplicatedAggregatingMergeTree
+RECENT SAMPLES ENGINE=ReplicatedAggregatingMergeTree
 TAGS ENGINE=ReplicatedReplacingMergeTree
 TIME RANGES ENGINE=ReplicatedAggregatingMergeTree
 METRIC FAMILIES ENGINE=ReplicatedReplacingMergeTree
 ```
+
+The [samples](#samples-table) and [recent samples](#recent-samples-table) tables of a table with buckets of samples require an engine
+of the `AggregatingMergeTree` family (`AggregatingMergeTree`, `ReplicatedAggregatingMergeTree` or `SharedAggregatingMergeTree`), because the rows
+of the same time series and bucket must be merged by `timeSeriesGroupArray`. `CREATE TABLE ... AS` doesn't copy an inner engine of another kind
+than the new table generates (e.g. `MergeTree` of a samples table of [version](#schema-versioning) 10 or earlier): the copy gets the generated engine
+of the same family, without the arguments of the old engine.
 
 The [tags](#tags-table) table keeps the tag columns (and the `tags` Map) outside its sorting key,
 which `AggregatingMergeTree` rejects by default (see [`allow_dimensions_outside_sorting_key`](/reference/engines/table-engines/mergetree-family/aggregatingmergetree)).
 This is safe here because those columns are functionally dependent on `id`, which is part of the sorting key, so all
 rows that a background merge collapses together share the same values. When an aggregating engine of the inner tags table
 is generated (tables of version 7 or earlier) or specified inline, `TimeSeries` sets `allow_dimensions_outside_sorting_key = 1` on it automatically.
+
+The default partition keys of the inner samples tables and the TTL of the inner recent samples table are expressions over
+the start of the bucket converted to a date-time (`toDateTime(bucket, 'UTC')` and `toDateTime(bucket)`), so they work for any type
+of the timestamps (e.g. a raw `UInt32`) and the partitions don't depend on the server timezone.
 
 ## Retention {#retention}
 
@@ -1444,14 +1598,12 @@ To delete old samples, declare a `TTL` in the engine of the inner samples table:
 
 ```sql
 CREATE TABLE my_table ENGINE=TimeSeries
-SETTINGS recent_samples_partition_by = 'toStartOfInterval(toDateTime(timestamp, ''UTC''), toIntervalHour(5))'
-SAMPLES INNER ENGINE = MergeTree PARTITION BY toDate(timestamp, 'UTC') ORDER BY (id, timestamp)
-    TTL toDateTime(timestamp, 'UTC') + INTERVAL 30 DAY SETTINGS ttl_only_drop_parts = 1
+SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toDate(bucket, 'UTC') ORDER BY (id, bucket)
+    TTL toDateTime(bucket, 'UTC') + INTERVAL 30 DAY SETTINGS ttl_only_drop_parts = 1
 ```
 
 With `ttl_only_drop_parts` a part is dropped as a whole when all its samples are expired, instead of being rewritten.
-Partitioning by the UTC day keeps the samples of different days in different parts, so each day is dropped once its newest sample expires.
-The [recent_samples_partition_by](#settings) setting keeps the default 5-hour partitions of the recent samples table, but computes them in UTC too.
+Partitioning by the UTC day of the bucket keeps the samples of different days in different parts, so each day is dropped once its newest bucket expires.
 A partition key that depends on the server time zone can make a query skip parts with matching samples after that time zone changes.
 
 The [recent samples](#recent-samples-table) table keeps its own `TTL` set by the [recent_samples_ttl_seconds](#settings) setting.
@@ -1466,6 +1618,7 @@ The following settings can be changed after `CREATE`:
 
 - `metric_families_deduplication_cache_size_bytes`, `metric_families_deduplication_cache_expiration_seconds`
 - `tags_deduplication_cache_size_bytes`, `tags_deduplication_cache_expiration_seconds`
+- `native_histogram_bucket_limit` (tables of [version](#schema-versioning) )DOCS_MD" + histograms_version + R"DOCS_MD( or later)
 
 ```sql
 ALTER TABLE my_table MODIFY SETTING metric_families_deduplication_cache_expiration_seconds = 600;
@@ -1474,6 +1627,8 @@ ALTER TABLE my_table RESET SETTING metric_families_deduplication_cache_expiratio
 
 Changing a setting of a deduplication cache replaces the cache with an empty one, so the next insert writes all its rows again.
 Setting the size or the expiration to 0 disables the cache.
+Changing `native_histogram_bucket_limit` applies to the inserts started after the change; the histograms already stored are not
+checked again.
 
 <Note>
 Tables of earlier [versions](#schema-versioning) can also change the settings of those versions which don't affect the stored data:
@@ -1492,17 +1647,23 @@ Here is a list of settings which can be specified while defining a `TimeSeries` 
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `version` | UInt64 | 10 | The version of the table: it identifies the set of the target tables and their structure. The version is pinned automatically when a table is created and can't be changed afterwards, normally it should be omitted in the `CREATE TABLE` query (see [Schema versioning](#schema-versioning)) |
+| `version` | UInt64 | )DOCS_MD" + latest_version + R"DOCS_MD( | The version of the table: it identifies the set of the target tables and their structure. The version is pinned automatically when a table is created and can't be changed afterwards, normally it should be omitted in the `CREATE TABLE` query (see [Schema versioning](#schema-versioning)) |
 | `tags_to_columns` | Map | {} | Map specifying which tags should be put to separate columns in the [tags](#tags-table) table. Syntax: `{'tag1': 'column1', 'tag2' : column2, ...}` |
 | `store_time_ranges` | Bool | true | If set to true then the table stores the time range of each time series in the [time ranges](#time-ranges-table) table and uses it to filter time series by time. Set to false to disable the time ranges table. Not applicable to tables of [version](#schema-versioning) 7 or earlier, they use `store_min_time_and_max_time` instead |
+| `samples_bucket_step_seconds` | UInt64 | 3600 | The length in seconds of the time buckets of the [samples](#samples-table) table: a row of the table contains the samples of one time series with timestamps in one bucket, and the `bucket` column contains the start of the bucket, i.e. the timestamp rounded down to a multiple of this setting. The default is 1 hour; the effective value is pinned into the table definition at CREATE time |
+| `samples_partition_by` | Expression | `toYYYYMM(toDateTime(bucket, 'UTC'))` | Partition key of the inner [samples](#samples-table) table, for example `toStartOfWeek(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per month is used |
 | `metric_families_deduplication_cache_size_bytes` | UInt64 | 10485760 | Maximum size in bytes of the deduplication cache of the [metric families](#metric-families-table) table. The cache remembers the descriptions of the metric families written recently, so they aren't written again with every insert. When the cache is full, the entries used only once are evicted first, then the least recently used ones (SLRU). Set to 0 to disable the cache, see also `metric_families_deduplication_cache_expiration_seconds` |
-| `metric_families_deduplication_cache_expiration_seconds` | UInt64 | 3600 | Time after which an entry of the deduplication cache of the [metric families](#metric-families-table) table expires, counted from the moment the metric family was written. So every metric family is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Set to 0 to disable the cache |
+| `metric_families_deduplication_cache_expiration_seconds` | UInt64 | 3600 | Time after which an entry of the deduplication cache of the [metric families](#metric-families-table) table expires, counted from the moment the metric family was written. The actual lifetime of an entry is uniformly random in the range `[0.8 * expiration_seconds, expiration_seconds]`, so the metric families written together aren't all written again at the same moment. So every metric family is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Set to 0 to disable the cache |
 | `tags_deduplication_cache_size_bytes` | UInt64 | 104857600 | Maximum size in bytes of the deduplication cache of the [tags](#tags-table) table. The cache remembers the time series written recently, so their tags aren't written again with every insert. When the cache is full, the entries used only once are evicted first, then the least recently used ones (SLRU). The cache is used only when the [tags](#tags-table) table doesn't store `min_time` and `max_time` (tables of [version](#schema-versioning) 7 or earlier store them unless `store_min_time_and_max_time` is disabled), because otherwise every insert changes these columns: the default value is ignored then, and an explicit non-zero value is rejected. Set to 0 to disable the cache, see also `tags_deduplication_cache_expiration_seconds` |
-| `tags_deduplication_cache_expiration_seconds` | UInt64 | 3600 | Time after which an entry of the deduplication cache of the [tags](#tags-table) table expires, counted from the moment the time series was written. So every time series is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Used only when the [tags](#tags-table) table doesn't store `min_time` and `max_time`, see `tags_deduplication_cache_size_bytes`. Set to 0 to disable the cache |
-| `samples_index_granularity` | UInt64 | 32768 | Sets `index_granularity` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine |
-| `recent_samples_ttl_seconds` | UInt64 | 345600 | Retention of the additional `recent samples` target table, which every inserted sample is written to as well. An inner recent samples table always gets `TTL toDateTime(timestamp) + toIntervalSecond(recent_samples_ttl_seconds)` derived from this setting (overriding any TTL from the engine declaration). Queries whose time range fits in the TTL window prefer the recent samples table to the main samples table (see the query-level setting `time_series_prefer_recent_samples_table`). The default is 4 days; the effective value is pinned into the table definition at CREATE time. Set to 0 to disable the recent samples table |
-| `recent_samples_partition_by` | Expression | `toStartOfInterval(toDateTime(timestamp, 'UTC'), toIntervalHour(5))` | Partition key of the inner `recent samples` table, for example `toStartOfHour(timestamp)`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per 5 hours is used. Requires `recent_samples_ttl_seconds` to be non-zero |
-| `recent_samples_index_granularity` | UInt64 | 8192 | Sets `index_granularity` of the inner `recent samples` table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. Requires `recent_samples_ttl_seconds` to be non-zero |
+| `tags_deduplication_cache_expiration_seconds` | UInt64 | 3600 | Time after which an entry of the deduplication cache of the [tags](#tags-table) table expires, counted from the moment the time series was written. The actual lifetime of an entry is uniformly random in the range `[0.8 * expiration_seconds, expiration_seconds]`, so the time series written together aren't all written again at the same moment. So every time series is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Used only when the [tags](#tags-table) table doesn't store `min_time` and `max_time`, see `tags_deduplication_cache_size_bytes`. Set to 0 to disable the cache |
+| `samples_index_granularity` | UInt64 | 256 | Sets `index_granularity` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 32768 for tables of [version](#schema-versioning) 10 or earlier, which store one sample per row |
+| `samples_index_granularity_bytes` | UInt64 | 262144 | Sets `index_granularity_bytes` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity_bytes` from the engine declaration. Ignored for a non-MergeTree engine |
+| `recent_samples_ttl_seconds` | UInt64 | 345600 | Retention of the additional [recent samples](#recent-samples-table) target table, which every inserted sample is written to as well. An inner recent samples table always gets `TTL toDateTime(bucket) + toIntervalSecond(recent_samples_ttl_seconds + recent_samples_bucket_step_seconds)` derived from this setting (overriding any TTL from the engine declaration): a row expires when all its samples are older than the TTL. Queries whose time range fits in the TTL window prefer the recent samples table to the main samples table (see the query-level setting `time_series_prefer_recent_samples_table`). The default is 4 days; the effective value is pinned into the table definition at CREATE time. Set to 0 to disable the recent samples table |
+| `recent_samples_bucket_step_seconds` | UInt64 | 900 | The length in seconds of the time buckets of the [recent samples](#recent-samples-table) table, see `samples_bucket_step_seconds`. The default is 15 minutes; the effective value is pinned into the table definition at CREATE time. Requires `recent_samples_ttl_seconds` to be non-zero |
+| `recent_samples_partition_by` | Expression | `toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5))` | Partition key of the inner [recent samples](#recent-samples-table) table, for example `toStartOfHour(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per 5 hours is used. Requires `recent_samples_ttl_seconds` to be non-zero |
+| `recent_samples_index_granularity` | UInt64 | 256 | Sets `index_granularity` of the inner [recent samples](#recent-samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 8192 for tables of [version](#schema-versioning) 10 or earlier, which store one sample per row. Requires `recent_samples_ttl_seconds` to be non-zero |
+| `recent_samples_index_granularity_bytes` | UInt64 | 131072 | Sets `index_granularity_bytes` of the inner [recent samples](#recent-samples-table) table. When set explicitly, it overrides `index_granularity_bytes` from the engine declaration. Ignored for a non-MergeTree engine. Requires `recent_samples_ttl_seconds` to be non-zero |
+| `native_histogram_bucket_limit` | UInt64 | 0 | The maximum number of buckets (positive and negative together) a single native histogram sample may have. Unlike the Prometheus scrape option of the same name, it doesn't reduce the number of buckets of a bigger histogram by lowering its resolution: an insert with such a histogram is rejected. 0 means no limit. Requires `version` to be at least 12. Can be changed with `ALTER TABLE ... MODIFY SETTING` (see [Altering settings](#altering-settings)) |
 | `tags_index_granularity` | UInt64 | 8192 | Sets `index_granularity` of the inner [tags](#tags-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine |
 
 ### Settings of the earlier versions {#settings-of-earlier-versions}
@@ -1523,7 +1684,7 @@ The following settings apply to tables of earlier [versions](#schema-versioning)
 The `TimeSeries` table engine and the PromQL execution layer are under active development:
 the set of the target tables and their structure can change between ClickHouse versions.
 To make such changes detectable, every `TimeSeries` table stores its version in the [version](#settings) setting.
-The version is pinned automatically into the `CREATE` query when a table is created - its value is the latest version known to the server (currently 9) -
+The version is pinned automatically into the `CREATE` query when a table is created - its value is the latest version known to the server (currently )DOCS_MD" + latest_version + R"DOCS_MD() -
 persists in the table metadata, and can't be changed by `ALTER`. Tables created before the setting was introduced are considered as version 0.
 Normally the setting should just be omitted in the `CREATE TABLE` query - then the table gets the latest version.
 An explicit `version` is accepted if the server supports that version; then the table is defined the way that version does it (see [Version history](#version-history)).
@@ -1555,6 +1716,8 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | 8 | The columns `min_time` and `max_time` were moved from the [tags](#tags-table) table to the new optional [time ranges](#time-ranges-table) table (the inner table `.inner_id.timeranges.<uuid>`, the keyword `TIME RANGES`), which is enabled by the [`store_time_ranges`](#settings) setting. The time ranges are always aggregated and always used to filter time series by time. The settings `store_min_time_and_max_time`, `aggregate_min_time_and_max_time` and `filter_by_min_time_and_max_time` apply to the earlier versions only. The inner tags table of a new table uses `ReplacingMergeTree` |
 | 9 | The default partition key of an inner [recent samples](#recent-samples-table) table names the timezone: `toStartOfInterval(toDateTime(timestamp, 'UTC'), toIntervalHour(5))`. Earlier versions generate it without one, and `toStartOfInterval` counts hours from local midnight, so a change of the server timezone moves the meaning of the partition values they have already written. Existing tables keep the key they were created with, which no `ALTER` can change |
 | 10 | External target tables are not supported for new tables: every target of a table of this version is an inner table. The settings `id_type` and `id_generator` are not supported either: the type of the `id` column and the expression generating identifiers are declared in `TAGS INNER COLUMNS` (see [The `id` column](#id-column)). Tables of earlier versions keep their external target tables and these settings. The stored data didn't change |
+| 11 | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store buckets of samples: a row keeps the samples of one time series within one time bucket (the columns `samples`, `bucket`, `min_time`, `max_time`) in an `AggregatingMergeTree` ordered by `(id, bucket)`. The settings [`samples_bucket_step_seconds`](#settings), [`samples_partition_by`](#settings), [`samples_index_granularity_bytes`](#settings), [`recent_samples_bucket_step_seconds`](#settings) and [`recent_samples_index_granularity_bytes`](#settings) were introduced, and the defaults of [`samples_index_granularity`](#settings) and [`recent_samples_index_granularity`](#settings) changed. Tables of earlier versions store one sample per row in the columns `timestamp` and `value`: they can still be read, written into and queried with PromQL, and the [timeSeriesSelector](/reference/functions/table-functions/timeSeriesSelector) table function reads them without a conversion when its argument `return_columns` is `'timestamp_and_value'` |
+| )DOCS_MD" + histograms_version + R"DOCS_MD( | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store native histogram samples in the column `histograms` of the same rows as the float samples (integer and float histograms with their own count types, the buckets as pairs of the bucket index and the count), with counter reset hints updated as described [above](#samples-table), and merged by `timeSeriesGroupArray`; the outer column `histograms` and the setting [`native_histogram_bucket_limit`](#settings) were introduced. Tables of earlier versions store no histograms: the Prometheus remote-write protocol drops the native histograms sent to them with a warning |
 
 # Functions {#functions}
 
