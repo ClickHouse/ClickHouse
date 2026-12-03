@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 
 from helpers.cluster import CLICKHOUSE_CI_MIN_TESTED_VERSION, ClickHouseCluster
@@ -299,14 +301,32 @@ def test_split_topology_merge_join_rolling_upgrade(start_cluster):
 
     # Without the local plan any replica can create the stream, including a 26.5 one that reads it in order.
     no_local_plan_settings = {**split_settings, "parallel_replicas_local_plan": 0}
+    query_ids = []
     for _ in range(10):
+        query_id = f"merge_join_no_local_plan_{uuid.uuid4().hex}"
+        query_ids.append(query_id)
         assert (
             split_topology_nodes[2].query(
                 "SELECT count() FROM tm AS x INNER JOIN (SELECT number AS a FROM numbers(100000)) AS y ON x.a = y.a",
                 settings=no_local_plan_settings,
+                query_id=query_id,
             )
             == "1000000\n"
         )
+
+    # When a 26.5 replica created the stream, the replica of the current build is left out and reads no marks.
+    split_topology_nodes[2].query("SYSTEM FLUSH LOGS query_log")
+    query_id_list = ", ".join(f"'{query_id}'" for query_id in query_ids)
+    assert (
+        int(
+            split_topology_nodes[2].query(
+                "SELECT countIf(marks = 0) FROM (SELECT sum(ProfileEvents['ParallelReplicasReadMarks']) AS marks "
+                f"FROM system.query_log WHERE initial_query_id IN ({query_id_list}) AND NOT is_initial_query "
+                "GROUP BY initial_query_id)"
+            )
+        )
+        > 0
+    ), "no run had a 26.5 replica create the stream"
 
     for node in split_topology_nodes:
         node.query("drop table tm sync")
