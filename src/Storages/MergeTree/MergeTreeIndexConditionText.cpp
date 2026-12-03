@@ -942,7 +942,8 @@ bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & no
 
 bool MergeTreeIndexConditionText::preprocessorMakesNull(const Field & needle) const
 {
-    if (!has_preprocessor)
+    /// Do not evaluate a preprocessor that cannot make NULL: it may throw on a needle that the caller does not preprocess.
+    if (!has_preprocessor || !preprocessor->canProduceNull())
         return false;
 
     auto makes_null = [&](const Field & value)
@@ -1449,7 +1450,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     }
 
     /// Only the needle of an argument of this index, as it is searched after the conversions above.
-    if (preprocessorMakesNull(value_field))
+    /// The array needle of a text-search function is a list of tokens, searched verbatim without the preprocessor.
+    const bool is_verbatim_needle = value_field.getType() == Field::Types::Array && isPreprocessedFunction(function_name);
+    if (!is_verbatim_needle && preprocessorMakesNull(value_field))
         return false;
 
     const auto & settings = getContext()->getSettingsRef();
