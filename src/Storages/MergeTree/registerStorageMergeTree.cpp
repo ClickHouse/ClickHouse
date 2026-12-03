@@ -5024,6 +5024,9 @@ otherwise the markers of the removed ranges will wait for it. The parts that exi
 If the lost replica has assigned a merge of parts and no other replica has all source parts of this merge, the merge cannot be finished:
 remove its result part with `ALTER TABLE ... DROP PART`.
 
+A new replica can be created with the name of a replica that was removed. The records about the parts of the removed replica are deleted
+from ClickHouse Keeper when the new replica is created, so an `INSERT` with `insert_quorum` does not count on the new replica for the data that it has not obtained yet.
+
 ## Testing {#testing}
 
 With the `replace_replicated_merge_tree_with_simple_replicated_merge_tree` setting, a `CREATE` query creates the tables of the `Replicated*MergeTree` family

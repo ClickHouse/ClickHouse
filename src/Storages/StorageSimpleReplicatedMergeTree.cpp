@@ -34,6 +34,7 @@
 #include <Common/FailPoint.h>
 #include <Common/Hex.h>
 #include <Common/ProfileEventsScope.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -441,6 +442,16 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(const zkuti
                     metadata_snapshot->getColumns().toString(true), columns_from_keeper.toString(true));
 
             metadata_version = metadata_stat.version;
+
+            if (zookeeper->exists(replica_path))
+                throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS, "Replica {} already exists", replica_path);
+
+            if (!removeReplicaFromPartEntries(zookeeper))
+            {
+                /// The table is being removed right now.
+                sleepForMilliseconds(100);
+                continue;
+            }
         }
 
         Coordination::Requests replica_ops;
@@ -480,6 +491,122 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(const zkuti
     throw Exception(ErrorCodes::TABLE_WAS_NOT_DROPPED,
         "Cannot create the table in Keeper at {}: it is being removed for too long. "
         "If it was not removed completely, remove the node manually", zookeeper_path);
+}
+
+bool StorageSimpleReplicatedMergeTree::removeReplicaFromPartEntries(const zkutil::ZooKeeperPtr & zookeeper) const
+{
+    const String parts_path = fs::path(zookeeper_path) / "parts";
+
+    Strings partitions;
+    auto code = zookeeper->tryGetChildren(parts_path, partitions);
+    if (code == Coordination::Error::ZNONODE)
+        return false;
+    if (code != Coordination::Error::ZOK)
+        throw Coordination::Exception::fromPath(code, parts_path);
+
+    size_t num_changed_entries = 0;
+
+    for (const auto & partition_id : partitions)
+    {
+        const String partition_path = getPartitionPath(partition_id);
+
+        /// The entries that do not have the name of the replica. Such an entry cannot get the name while the replica does not exist:
+        /// only a replica adds itself to an existing entry. But a new entry inherits the names from the entries of its source parts,
+        /// see `prepareReplacementOfSourceParts`, so the partition is listed again if an entry was replaced before the name was removed from it.
+        /// The transaction that replaces the entries checks their versions, so it cannot use what it has read before the name was removed.
+        UnorderedSetWithMemoryTracking<String> checked_parts;
+
+        while (true)
+        {
+            Strings part_names;
+            code = zookeeper->tryGetChildren(partition_path, part_names);
+            if (code == Coordination::Error::ZNONODE)
+                return false;
+            if (code != Coordination::Error::ZOK)
+                throw Coordination::Exception::fromPath(code, partition_path);
+
+            std::erase_if(part_names, [&](const String & part_name) { return checked_parts.contains(part_name); });
+
+            bool changed_concurrently = false;
+
+            for (size_t batch_begin = 0; batch_begin < part_names.size(); batch_begin += KEEPER_BATCH_SIZE)
+            {
+                size_t batch_end = std::min(part_names.size(), batch_begin + KEEPER_BATCH_SIZE);
+
+                std::vector<String> paths;
+                paths.reserve(batch_end - batch_begin);
+                for (size_t i = batch_begin; i < batch_end; ++i)
+                    paths.push_back(fs::path(partition_path) / part_names[i]);
+
+                auto responses = zookeeper->tryGet(paths);
+
+                /// The name is removed only while the replica does not exist: if another server creates the replica with the same name
+                /// at the same time, the parts that it has already registered must remain.
+                Coordination::Requests ops;
+                zkutil::addCheckNotExistsRequest(ops, *zookeeper, replica_path);
+
+                Strings changed_parts;
+                for (size_t i = batch_begin; i < batch_end; ++i)
+                {
+                    const auto & response = responses[i - batch_begin];
+                    if (response.error == Coordination::Error::ZNONODE)
+                    {
+                        changed_concurrently = true;
+                        continue;
+                    }
+                    if (response.error != Coordination::Error::ZOK)
+                        throw Coordination::Exception::fromPath(response.error, paths[i - batch_begin]);
+
+                    auto entry = PartEntry::parse(response.data);
+
+                    const Strings replicas_of_entry = entry.getReplicasWithSomeData();
+                    if (std::ranges::find(replicas_of_entry, replica_name) == replicas_of_entry.end())
+                    {
+                        checked_parts.insert(part_names[i]);
+                        continue;
+                    }
+
+                    entry.removeReplica(replica_name);
+                    ops.emplace_back(zkutil::makeSetRequest(paths[i - batch_begin], entry.toString(), response.stat.version));
+                    changed_parts.push_back(part_names[i]);
+                }
+
+                if (changed_parts.empty())
+                    continue;
+
+                Coordination::Responses multi_responses;
+                code = zookeeper->tryMulti(ops, multi_responses);
+
+                if (code == Coordination::Error::ZOK)
+                {
+                    num_changed_entries += changed_parts.size();
+                    checked_parts.insert(changed_parts.begin(), changed_parts.end());
+                }
+                else if (code == Coordination::Error::ZNODEEXISTS)
+                {
+                    throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS, "Replica {} already exists", replica_path);
+                }
+                else if (code == Coordination::Error::ZBADVERSION || code == Coordination::Error::ZNONODE)
+                {
+                    if (!zookeeper->exists(fs::path(zookeeper_path) / "replicas"))
+                        return false;
+                    changed_concurrently = true;
+                }
+                else
+                {
+                    zkutil::KeeperMultiException::check(code, ops, multi_responses);
+                }
+            }
+
+            if (!changed_concurrently)
+                break;
+        }
+    }
+
+    if (num_changed_entries)
+        LOG_INFO(log, "A replica with the name {} existed before: removed it from the entries of {} parts", replica_name, num_changed_entries);
+
+    return true;
 }
 
 void StorageSimpleReplicatedMergeTree::removeTableFromKeeperIfNoReplicas(const zkutil::ZooKeeperPtr & zookeeper, const String & table_path, LoggerPtr logger)

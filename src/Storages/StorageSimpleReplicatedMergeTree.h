@@ -532,6 +532,10 @@ private:
     /// If the table already exists, check that its structure is the same.
     /// If the replica has data parts (`has_local_parts`), the table must already exist: the parts are compared with its common set of parts.
     void createTableAndReplicaInKeeper(const zkutil::ZooKeeperPtr & zookeeper, bool has_local_parts);
+    /// A replica with the same name could exist before, and it is not removed from the entries of the parts when it is dropped.
+    /// Remove the name from the entries of all parts before the replica is created: the new replica does not have these parts and their rows.
+    /// Returns false if the table is being removed from Keeper.
+    bool removeReplicaFromPartEntries(const zkutil::ZooKeeperPtr & zookeeper) const;
     static void removeTableFromKeeperIfNoReplicas(const zkutil::ZooKeeperPtr & zookeeper, const String & table_path, LoggerPtr logger);
 
     /// --- The tasks ---
