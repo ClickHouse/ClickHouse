@@ -1,9 +1,9 @@
 [
   {
-    "group": "Organização",
+    "group": "Organization",
     "pages": [
       {
-        "group": "Organização",
+        "group": "Organization",
         "pages": [
           "GET /v1/organizations",
           "GET /v1/organizations/{organizationId}",
@@ -29,7 +29,7 @@
         ]
       },
       {
-        "group": "Notificações",
+        "group": "Notifications",
         "pages": [
           "products/cloud/api-reference/notifications/notification-get-list",
           "products/cloud/api-reference/notifications/notification-types-get-list",
@@ -38,7 +38,7 @@
         ]
       },
       {
-        "group": "Faturamento",
+        "group": "Billing",
         "pages": [
           "GET /v1/organizations/{organizationId}/usageCost",
           "products/cloud/api-reference/billing/observability-usage-cost-get",
@@ -48,7 +48,7 @@
         ]
       },
       {
-        "group": "Gerenciamento de usuários",
+        "group": "User management",
         "pages": [
           "products/cloud/api-reference/user-management/whoami-get",
           "GET /v1/organizations/{organizationId}/members",
@@ -62,7 +62,7 @@
         ]
       },
       {
-        "group": "Gerenciamento de Funções",
+        "group": "Role Management",
         "pages": [
           "GET /v1/organizations/{organizationId}/roles",
           "POST /v1/organizations/{organizationId}/roles",
@@ -91,10 +91,10 @@
     ]
   },
   {
-    "group": "Serviço",
+    "group": "Service",
     "pages": [
       {
-        "group": "Serviço",
+        "group": "Service",
         "pages": [
           "GET /v1/organizations/{organizationId}/serviceProfiles",
           "GET /v1/organizations/{organizationId}/services",
@@ -145,7 +145,7 @@
         ]
       },
       {
-        "group": "Captura instantânea",
+        "group": "Snapshot",
         "pages": [
           "products/cloud/api-reference/snapshot/snapshot-get-list",
           "products/cloud/api-reference/snapshot/snapshot-get",
@@ -154,7 +154,7 @@
         ]
       },
       {
-        "group": "Endpoints da API de consultas",
+        "group": "Query API endpoints",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/query-api-endpoints",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/query-api-endpoints",
@@ -164,7 +164,7 @@
         ]
       },
       {
-        "group": "Consultas salvas",
+        "group": "Saved queries",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/saved-queries",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/saved-queries",
@@ -176,7 +176,7 @@
     ]
   },
   {
-    "group": "Chaves de API",
+    "group": "API keys",
     "pages": [
       "GET /v1/organizations/{organizationId}/keys",
       "POST /v1/organizations/{organizationId}/keys",
