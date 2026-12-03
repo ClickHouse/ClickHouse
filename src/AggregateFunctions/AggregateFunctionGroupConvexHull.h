@@ -66,6 +66,20 @@ private:
         if (accumulated.empty())
             return {};
 
+        /// `boost::geometry::convex_hull` over only zero-vertex ranges never assigns its extreme
+        /// points, and the output ring would contain uninitialized coordinates.
+        bool any_points = false;
+        for (const auto & poly : accumulated)
+        {
+            if (!poly.outer().empty())
+            {
+                any_points = true;
+                break;
+            }
+        }
+        if (!any_points)
+            return {};
+
         Polygon<Point> hull;
         boost::geometry::convex_hull(accumulated, hull);
 
@@ -163,6 +177,9 @@ public:
 
     static void accumulateRing(Data & state, Ring<Point> && ring, bool should_correct)
     {
+        /// Empty inputs contribute no points and would leave zero-vertex shells in the accumulator.
+        if (ring.empty())
+            return;
         Polygon<Point> polygon;
         polygon.outer() = std::move(ring);
         if (should_correct)
@@ -173,6 +190,8 @@ public:
 
     static void accumulatePolygon(Data & state, Polygon<Point> && poly, bool should_correct)
     {
+        if (poly.outer().empty())
+            return;
         if (should_correct)
             boost::geometry::correct(poly);
         state.accumulated.emplace_back(std::move(poly));
@@ -183,15 +202,19 @@ public:
     {
         for (auto & poly : mpoly)
         {
+            if (poly.outer().empty())
+                continue;
             if (should_correct)
                 boost::geometry::correct(poly);
             state.accumulated.emplace_back(std::move(poly));
+            state.has_value = true;
         }
-        state.has_value = true;
     }
 
     static void accumulateLineString(Data & state, LineString<Point> && ls, bool should_correct)
     {
+        if (ls.empty())
+            return;
         Polygon<Point> polygon;
         polygon.outer().assign(ls.begin(), ls.end());
         if (should_correct)
@@ -204,13 +227,15 @@ public:
     {
         for (auto & ls : mls)
         {
+            if (ls.empty())
+                continue;
             Polygon<Point> polygon;
             polygon.outer().assign(ls.begin(), ls.end());
             if (should_correct)
                 boost::geometry::correct(polygon);
             state.accumulated.emplace_back(std::move(polygon));
+            state.has_value = true;
         }
-        state.has_value = true;
     }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
@@ -352,11 +377,28 @@ public:
         if (!state.has_value)
         {
             /// Insert an empty ring.
-            column_array.getOffsets().push_back(column_array.getOffsets().back());
+            column_array.insertDefault();
             return;
         }
 
         /// Compute the convex hull of the accumulated multi-polygon.
+        /// Zero-vertex input never assigns the extreme points inside `boost::geometry::convex_hull`,
+        /// so the output ring would contain uninitialized coordinates.
+        bool any_points = false;
+        for (const auto & poly : state.accumulated)
+        {
+            if (!poly.outer().empty())
+            {
+                any_points = true;
+                break;
+            }
+        }
+        if (!any_points)
+        {
+            column_array.insertDefault();
+            return;
+        }
+
         Polygon<Point> hull_polygon;
         boost::geometry::convex_hull(state.accumulated, hull_polygon);
 

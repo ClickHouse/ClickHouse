@@ -2,6 +2,8 @@
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
+#include <Common/Exception.h>
+#include <Common/NaNUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <base/EnumReflection.h>
@@ -35,6 +37,16 @@ Point getPointFromField(const Field & field)
     const auto & point = field.safeGet<Tuple>();
     auto x = point.at(0).safeGet<Float64>();
     auto y = point.at(1).safeGet<Float64>();
+
+    /// The Boost.Geometry overlay and hull algorithms have no defined behavior for NaN and infinite
+    /// coordinates. The scalar geo functions reject them in `ColumnToPointsConverter` with the same
+    /// error code and messages.
+    if (isNaN(x) || isNaN(y))
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Point's component must not be NaN");
+
+    if (std::isinf(x) || std::isinf(y))
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Point's component must not be infinite");
+
     return {x, y};
 }
 

@@ -225,7 +225,7 @@ public:
 
         if (!state.has_value)
         {
-            column_array.getOffsets().push_back(column_array.getOffsets().back());
+            column_array.insertDefault();
             return;
         }
 
