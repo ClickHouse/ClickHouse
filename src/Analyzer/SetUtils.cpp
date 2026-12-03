@@ -20,6 +20,7 @@
 #include <Interpreters/Set.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertColumnToType.h>
+#include <Interpreters/convertFieldToType.h>
 
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
@@ -797,6 +798,11 @@ DataTypes adaptSetKeyTypesToConstantMembers(DataTypes key_types, const DataTypeP
 {
     /// The members of a literal collection are matched by the bytes of a `FixedString(N, 'representation')` that a `String` faces,
     /// whichever of the members it is: a key of a single element, or of each element of a multi-column key.
+    /// Nothing to adapt, or to reject, without such a `FixedString` on one of the sides.
+    if (!hasFixedStringWithTextRepresentation(*rhs_type)
+        && std::ranges::none_of(key_types, [](const auto & key_type) { return hasFixedStringWithTextRepresentation(*key_type); }))
+        return key_types;
+
     const DataTypes member_types = getCollectionMemberTypes(rhs_type);
     if (key_types.size() == 1)
     {

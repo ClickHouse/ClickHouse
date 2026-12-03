@@ -724,7 +724,8 @@ public:
             argument.type = recursiveRemoveLowCardinality(argument.type);
         }
 
-        castToCommonTypeIfFixedStringWithTextRepresentation(new_arguments);
+        if (needsCommonTypeForTextRepresentation(new_arguments))
+            return executeInCommonType(new_arguments, result_type);
 
         return executeArrayImpl(new_arguments, result_type);
     }
@@ -737,31 +738,18 @@ private:
     using NullMaps = std::pair<const NullMap *, const NullMap *>;
 
     /// FixedString(N, 'representation') stores raw bytes, while String values are its text representation.
-    /// The specialized implementations (e.g. for constant arrays) compare values as is,
-    /// so cast the array elements and the value to the common type, which decodes the strings.
-    static void castToCommonTypeIfFixedStringWithTextRepresentation(ColumnsWithTypeAndName & arguments)
+    /// The specialized implementations (e.g. for constant arrays) compare values as is, so the array elements and
+    /// the value are cast to the common type, which decodes the strings (also a value nested in an Array or a Tuple).
+    static bool needsCommonTypeForTextRepresentation(const ColumnsWithTypeAndName & arguments)
     {
         const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
         if (!array_type)
-            return;
+            return false;
 
         const DataTypePtr & element_type = array_type->getNestedType();
         const DataTypePtr & value_type = arguments[1].type;
-        if (element_type->equals(*value_type))
-            return;
-
-        /// Also a value nested in an Array or a Tuple: `has([[fixed_string]], [['text']])`.
-        if (!hasFixedStringWithTextRepresentation(*element_type) && !hasFixedStringWithTextRepresentation(*value_type))
-            return;
-
-        DataTypePtr common_type = getLeastSupertype(DataTypes{element_type, value_type});
-        DataTypePtr common_array_type = std::make_shared<DataTypeArray>(common_type);
-
-        /// An accurate cast: a text that is not valid is an error, and not a NULL that matches the NULL of the array.
-        arguments[0].column = castColumnAccurate(arguments[0], common_array_type);
-        arguments[0].type = common_array_type;
-        arguments[1].column = castColumnAccurate(arguments[1], common_type);
-        arguments[1].type = common_type;
+        return !element_type->equals(*value_type)
+            && (hasFixedStringWithTextRepresentation(*element_type) || hasFixedStringWithTextRepresentation(*value_type));
     }
 
     static bool allowArguments(const DataTypePtr & inner_type, const DataTypePtr & arg)

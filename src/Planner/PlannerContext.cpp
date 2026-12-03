@@ -235,7 +235,8 @@ PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_ope
 {
     /// Here and in other places, ignore the CTE name to make the distributed header compatible (we substitute CTE with a subquery).
     const auto set_source_hash = set_source_node->getTreeHash({ .compare_aliases = false, .ignore_cte = true });
-    if (set_source_node->as<ConstantNode>())
+    /// A subquery is parsed according to a `FixedString(N, 'representation')` on the left (see `prepareSubquerySetSource`), so the set depends on the type.
+    if (set_source_node->as<ConstantNode>() || hasFixedStringWithTextRepresentation(*left_operand_type))
     {
         /* We need to hash the type of the left operand because we can build different sets for different types.
          * (It's done for performance reasons. It's cheaper to convert a small set of values from literal to the type of the left operand.)
@@ -247,10 +248,6 @@ PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_ope
          */
         return "__set_" + left_operand_type->getName() + '_' + toString(set_source_hash);
     }
-
-    /// A subquery is parsed according to a `FixedString(N, 'representation')` on the left (see `prepareSubquerySetSource`), so the set depends on the type.
-    if (hasFixedStringWithTextRepresentation(*left_operand_type))
-        return "__set_" + left_operand_type->getName() + '_' + toString(set_source_hash);
 
     /// For other cases we will cast left operand to the type of the set source, so no difference in types.
     return "__set_" + toString(set_source_hash);

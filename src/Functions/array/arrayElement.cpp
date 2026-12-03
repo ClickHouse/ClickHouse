@@ -57,7 +57,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-extern const int INCORRECT_DATA;
 extern const int LOGICAL_ERROR;
 extern const int ILLEGAL_COLUMN;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
@@ -3471,16 +3470,8 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
                     && isString(removeNullable(removeLowCardinality(arguments[1].type))))
                 {
                     const auto nullable_key_type = makeNullable(key_type);
-                    ColumnPtr casted_index = castColumn(arguments[1], nullable_key_type);
-
-                    /// The cast to Nullable turns a text that cannot be parsed into NULL, which must stay an error here.
-                    for (size_t i = 0; i < input_rows_count; ++i)
-                        if (casted_index->isNullAt(i) != arguments[1].column->isNullAt(i))
-                            throw Exception(
-                                ErrorCodes::INCORRECT_DATA,
-                                "Cannot parse '{}' as the key type {} of the map",
-                                (*arguments[1].column)[i],
-                                key_type->getName());
+                    /// An exact cast: a text that cannot be parsed is an error and not a NULL.
+                    ColumnPtr casted_index = castColumnToCommonType(arguments[1], nullable_key_type);
 
                     nested_arguments[1] = columnGetNested({casted_index, nullable_key_type, arguments[1].name});
                 }

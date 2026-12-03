@@ -23,7 +23,6 @@
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeMap.h>
-#include <DataTypes/Serializations/SerializationFixedStringWithTextRepresentation.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -59,7 +58,6 @@ namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
@@ -2174,8 +2172,7 @@ public:
     /// Returns nullptr if none of the arguments is a FixedString with a text representation other than 'Raw'.
     [[nodiscard]] ColumnPtr executeFixedStringWithTextRepresentation(
         const ColumnWithTypeAndName & left,
-        const ColumnWithTypeAndName & right,
-        size_t input_rows_count) const
+        const ColumnWithTypeAndName & right) const
     {
         const auto * left_fixed_string = typeid_cast<const DataTypeFixedString *>(left.type.get());
         const auto * right_fixed_string = typeid_cast<const DataTypeFixedString *>(right.type.get());
@@ -2206,42 +2203,10 @@ public:
         if (!WhichDataType(source.type).isString())
             return nullptr;
 
-        ColumnPtr converted_source;
-        if (const auto * source_const = checkAndGetColumnConst<ColumnString>(source.column.get()))
-        {
-            /// Parse the constant once. Throws if it is not a valid text representation, like comparison of other types with constant strings.
-            Field converted = convertFieldToType(source_const->getField(), *target.type, source.type.get(), params.format_settings);
-            converted_source = target.type->createColumnConst(input_rows_count, converted);
-        }
-        else if (const auto * source_string = checkAndGetColumn<ColumnString>(source.column.get()))
-        {
-            /// Any text that is not valid throws, including the empty string, as for a constant. The rows behind a NULL
-            /// are not passed here: the default implementation for Nullable filters them out (see `canBeExecutedOnDefaultArguments`),
-            /// and the null-safe comparison replaces them with a valid text.
-            const size_t n = target_type.getN();
-            auto decoded = ColumnFixedString::create(n);
-            auto & decoded_chars = decoded->getChars();
-            decoded_chars.resize_fill(input_rows_count * n);
-            FixedStringConversionBudget budget;
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                const std::string_view encoded = source_string->getDataAt(i);
-                if (!SerializationFixedStringWithTextRepresentation::tryDecode(
-                        target_type.getTextRepresentation(), n, encoded, &decoded_chars[i * n], &budget))
-                    throw Exception(
-                        ErrorCodes::INCORRECT_DATA,
-                        "Cannot parse '{}' as {}: expected a valid {} representation of exactly {} bytes",
-                        encoded.substr(0, 128),
-                        target_type.getName(),
-                        fixedStringTextRepresentationToString(target_type.getTextRepresentation()),
-                        n);
-            }
-            converted_source = std::move(decoded);
-        }
-        else
-        {
-            converted_source = castColumnAccurate(source, target.type);
-        }
+        /// An exact cast: a text that is not valid throws, including the empty string. The rows behind a NULL are not passed
+        /// here: the default implementation for Nullable filters them out (see `canBeExecutedOnDefaultArguments`),
+        /// and the null-safe comparison replaces them with a valid text. A constant is parsed once.
+        ColumnPtr converted_source = castColumnAccurate(source, target.type);
 
         return left_is_target ? executeString(target.column.get(), converted_source.get())
                               : executeString(converted_source.get(), target.column.get());
@@ -2321,7 +2286,7 @@ public:
         bool types_equal = left_type->equals(*right_type);
 
         ColumnPtr res;
-        if ((res = executeFixedStringWithTextRepresentation(col_with_type_and_name_left, col_with_type_and_name_right, input_rows_count)))
+        if ((res = executeFixedStringWithTextRepresentation(col_with_type_and_name_left, col_with_type_and_name_right)))
             return res;
 
         if (left_is_num && right_is_num && !date_and_time_datetime

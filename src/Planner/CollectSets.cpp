@@ -10,8 +10,6 @@
 
 #include <Analyzer/ConstantNode.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeString.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/QueryNode.h>

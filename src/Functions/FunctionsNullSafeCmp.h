@@ -1,8 +1,5 @@
 #pragma once
 #include <DataTypes/DataTypeNothing.h>
-#include <DataTypes/DataTypeFixedString.h>
-#include <DataTypes/Serializations/SerializationFixedStringWithTextRepresentation.h>
-#include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/IFunction.h>

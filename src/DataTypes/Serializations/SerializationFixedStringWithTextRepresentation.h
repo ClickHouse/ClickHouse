@@ -12,16 +12,6 @@ namespace DB
 
 class ColumnFixedString;
 
-/** Serialization of FixedString(N, 'representation') where representation is not 'Raw'.
-  *
-  * The value is always stored as exactly N raw bytes, so all binary serializations
-  * (including the on-disk format) are delegated to SerializationFixedString and are identical
-  * to plain FixedString(N).
-  *
-  * Only the text formats differ: the value is encoded to Hex / Base64 / Base64URL / Base58 on output,
-  * and text input is decoded and must produce exactly N bytes, otherwise an exception is thrown
-  * (or false is returned by the tryDeserialize* methods).
-  */
 /// The generic Base58 conversion is quadratic in the size of the value, so a loop over a block of values can run for a long
 /// time between two checks of the pipeline. A budget adds up the work of all the values that a loop converts, and checks the time
 /// limit and the cancellation of the current query once the work is large. Create one for each loop.
@@ -44,6 +34,16 @@ private:
     size_t work_since_check = 0;
 };
 
+/** Serialization of FixedString(N, 'representation') where representation is not 'Raw'.
+  *
+  * The value is always stored as exactly N raw bytes, so all binary serializations
+  * (including the on-disk format) are delegated to SerializationFixedString and are identical
+  * to plain FixedString(N).
+  *
+  * Only the text formats differ: the value is encoded to Hex / Base64 / Base64URL / Base58 on output,
+  * and text input is decoded and must produce exactly N bytes, otherwise an exception is thrown
+  * (or false is returned by the tryDeserialize* methods).
+  */
 class SerializationFixedStringWithTextRepresentation final : public ISerialization
 {
 private:
