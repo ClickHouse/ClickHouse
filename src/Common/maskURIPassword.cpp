@@ -326,7 +326,7 @@ bool DB::maskPresignedURLParameters(std::string & url)
 
 bool DB::maskURICredentials(std::string & url)
 {
-    bool masked = maskURIUserinfo(url) || maskURIPassword(url);
+    bool masked = maskURIUserinfo(url);
     masked |= maskPresignedURLParameters(url);
     if (std::string without_credentials = maskSensitiveQueryParametersInURI(url); without_credentials != url)
     {

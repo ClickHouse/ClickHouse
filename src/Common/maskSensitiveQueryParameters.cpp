@@ -142,7 +142,7 @@ std::string maskSensitiveQueryParametersInURI(const std::string & uri, const std
 }
 
 /// The query parameters of an S3 or GCS presigned URL. The prefixes are header names, so any case: SigV2 sends
-/// `x-amz-security-token`. `presignedURLCredentials` reads the secret ones among them, so extend both together.
+/// `x-amz-security-token`. `urlCredentials` reads the secret ones among them, so extend both together.
 constexpr std::array<std::string_view, 4> presigned_url_names = {"AWSAccessKeyId", "Signature", "Expires", "GoogleAccessId"};
 constexpr std::array<std::string_view, 2> presigned_url_prefixes = {"X-Amz-", "X-Goog-"};
 
@@ -154,7 +154,7 @@ bool isPresignedURLParameterName(std::string_view name)
                [&](std::string_view prefix) { return equalsCaseInsensitive(name.substr(0, prefix.length()), prefix); });
 }
 
-std::vector<std::string> presignedURLCredentials(std::string_view uri)
+std::vector<std::string> urlCredentials(std::string_view uri)
 {
     /// `sig` is the signature of an Azure SAS.
     static constexpr std::array<std::string_view, 8> credential_names{
@@ -188,7 +188,7 @@ std::vector<std::string> presignedURLCredentials(std::string_view uri)
         const std::string name = normalizeParameterName(pair.substr(0, eq));
         const std::string_view value = pair.substr(eq + 1);
 
-        if (std::ranges::find(credential_names, name) != credential_names.end())
+        if (std::ranges::find(credential_names, name) != credential_names.end() || isSensitiveParameterName(pair.substr(0, eq)))
         {
             /// An echo can reproduce the value as sent or percent-decoded.
             std::string decoded = decodeQueryComponent(value);

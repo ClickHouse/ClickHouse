@@ -3557,6 +3557,27 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
         configuration.url, std::move(resolved_format), is_replayed_definition);
 }
 
+/// `url` and `URL` take failover options separated by `|`, which is not URL syntax: mask each option on its own.
+static bool maskFailoverURLCredentials(String & url)
+{
+    bool masked = false;
+    String result;
+    for (size_t begin = 0;;)
+    {
+        size_t end = std::min(url.find('|', begin), url.size());
+        String option = url.substr(begin, end - begin);
+        masked |= maskURICredentials(option);
+        result += option;
+        if (end == url.size())
+            break;
+        result += '|';
+        begin = end + 1;
+    }
+    if (masked)
+        url = std::move(result);
+    return masked;
+}
+
 SecretArgumentsSpec urlSecretArguments(size_t url_offset)
 {
     return {.custom = [url_offset](FunctionSecretArgumentsFinder & finder)
@@ -3598,7 +3619,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
                     String url;
                     if (equals_func->arguments->at(1)->tryGetString(&url, /* allow_identifier= */ false))
                     {
-                        if (maskURICredentials(url))
+                        if (maskFailoverURLCredentials(url))
                             finder.result.replaced_arguments[i] = "url = " + quoteString(url);
                     }
                     else
@@ -3617,7 +3638,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
         if (finder.tryGetStringFromArgument(url_offset, &uri, /* allow_identifier= */ false))
         {
             /// A readable url literal: mask only its credentials, keeping the host and path visible.
-            if (maskURICredentials(uri))
+            if (maskFailoverURLCredentials(uri))
                 finder.result.replaced_arguments[url_offset] = quoteString(uri);
         }
         else

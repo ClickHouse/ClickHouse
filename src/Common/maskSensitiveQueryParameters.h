@@ -37,9 +37,11 @@ std::string decodeQueryComponent(std::string_view name);
 /// `Expires`, `GoogleAccessId`, or `X-Amz-*`/`X-Goog-*` in any case. `S3::URI` then reads no key from the query.
 bool isPresignedURLParameterName(std::string_view name);
 
-/// Returns the credentials in the query string of a presigned S3, GCS or Azure SAS URL (SigV4 and SigV2): the signature, the
-/// session token and the access key id, each as sent and percent-decoded, so that a text echoing them back can be
-/// scrubbed. Names are matched percent-decoded and case-insensitively. URL metadata such as `X-Amz-Date` is not included.
-std::vector<std::string> presignedURLCredentials(std::string_view uri);
+/// Returns the credentials in the query string of a URL, each as sent and percent-decoded, so that a text echoing them
+/// back can be scrubbed: those of a presigned S3, GCS or Azure SAS URL (SigV4 and SigV2: the signature, the session token
+/// and the access key id) and the values of the parameters with a common credential name, the ones
+/// `maskSensitiveQueryParametersInURI` hides. Names are matched percent-decoded and case-insensitively. URL metadata such
+/// as `X-Amz-Date` is not included.
+std::vector<std::string> urlCredentials(std::string_view uri);
 
 }
