@@ -7,6 +7,7 @@
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
@@ -29,6 +30,7 @@
 #include <Storages/TimeSeries/makePrometheusHistogramsBlock.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
+#include <prompb/io/prometheus/write/v2/types.pb.h>
 
 #include <chrono>
 #include <span>
@@ -52,6 +54,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int ASYNC_INSERT_FLUSH_TIMEOUT;
+    extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TIME_SERIES_TAGS;
     extern const int LOGICAL_ERROR;
@@ -78,11 +81,19 @@ std::string_view metricTypeToString(prometheus::MetricMetadata::MetricType metri
     return "";
 }
 
+std::string_view metricTypeToString(io::prometheus::write::v2::Metadata::MetricType metric_type)
+{
+    return metricTypeToString(static_cast<prometheus::MetricMetadata::MetricType>(metric_type));
+}
+
+template <typename TimeSeriesProto, typename ForEachLabel>
 Block makeTimeSeriesBlock(
-    std::span<const prometheus::TimeSeries * const> time_series,
+    std::span<const TimeSeriesProto * const> time_series,
     size_t num_metadata_rows,
     const StorageInMemoryMetadata & metadata,
-    const String & samples_column_name)
+    const String & samples_column_name,
+    ForEachLabel && for_each_label,
+    int missing_metric_name_error_code = ErrorCodes::ILLEGAL_TIME_SERIES_TAGS)
 {
     const size_t num_rows = time_series.size() + num_metadata_rows;
 
@@ -112,22 +123,22 @@ Block makeTimeSeriesBlock(
     {
         std::string_view metric_name;
         bool has_metric_name = false;
-        for (const auto & label : element->labels())
+        for_each_label(*element, [&](std::string_view name, std::string_view value)
         {
-            if (!has_metric_name && label.name() == TimeSeriesTagNames::MetricName && !label.value().empty())
+            if (!has_metric_name && name == TimeSeriesTagNames::MetricName && !value.empty())
             {
-                metric_name = label.value();
+                metric_name = value;
                 has_metric_name = true;
             }
             else
             {
-                tags_names->insertData(label.name().data(), label.name().size());
-                tags_values->insertData(label.value().data(), label.value().size());
+                tags_names->insertData(name.data(), name.size());
+                tags_values->insertData(value.data(), value.size());
             }
-        }
+        });
         if (metric_name.empty())
             throw Exception(
-                ErrorCodes::ILLEGAL_TIME_SERIES_TAGS,
+                missing_metric_name_error_code,
                 "Metric name is missing: a time series has no `{}` label with a non-empty value",
                 TimeSeriesTagNames::MetricName);
         metric_name_column->insertData(metric_name.data(), metric_name.size());
@@ -167,8 +178,27 @@ Block makeTimeSeriesBlock(
     return block;
 }
 
+Block makeTimeSeriesBlock(
+    std::span<const prometheus::TimeSeries * const> time_series,
+    size_t num_metadata_rows,
+    const StorageInMemoryMetadata & metadata,
+    const String & samples_column_name)
+{
+    return makeTimeSeriesBlock(
+        time_series,
+        num_metadata_rows,
+        metadata,
+        samples_column_name,
+        [](const prometheus::TimeSeries & element, const auto & add_label)
+        {
+            for (const auto & label : element.labels())
+                add_label(label.name(), label.value());
+        });
+}
+
+template <typename MetadataRange>
 Block makeMetricsMetadataBlock(
-    const google::protobuf::RepeatedPtrField<prometheus::MetricMetadata> & metrics_metadata,
+    const MetadataRange & metrics_metadata,
     size_t num_time_series_rows,
     const StorageInMemoryMetadata & metadata)
 {
@@ -321,6 +351,19 @@ void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutableP
     finishExecutedQuery(io, {});
 }
 
+struct V2MetricsMetadata
+{
+    std::string_view metric_family_name_value;
+    io::prometheus::write::v2::Metadata::MetricType type_value;
+    std::string_view unit_value;
+    std::string_view help_value;
+
+    [[nodiscard]] std::string_view metric_family_name() const { return metric_family_name_value; }
+    [[nodiscard]] io::prometheus::write::v2::Metadata::MetricType type() const { return type_value; }
+    [[nodiscard]] std::string_view unit() const { return unit_value; }
+    [[nodiscard]] std::string_view help() const { return help_value; }
+};
+
 }
 
 
@@ -379,6 +422,123 @@ void PrometheusRemoteWriteProtocol::write(
         time_series.size(),
         metrics_metadata.size(),
         num_exemplars);
+}
+
+PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::write(const io::prometheus::write::v2::Request & request)
+{
+    const auto & symbols = request.symbols();
+    const auto lookup = [&](UInt32 ref) -> const std::string &
+    {
+        if (ref >= static_cast<UInt32>(symbols.size()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid Prometheus remote write v2 symbol reference {}", ref);
+        return symbols[static_cast<int>(ref)];
+    };
+
+    const bool store_histograms = time_series_storage->getStorageSettings()->hasHistogramsInSamples();
+    WrittenCounts written;
+    VectorWithMemoryTracking<const io::prometheus::write::v2::TimeSeries *> selected_time_series;
+    selected_time_series.reserve(request.timeseries_size());
+    VectorWithMemoryTracking<V2MetricsMetadata> metrics_metadata;
+
+    for (const auto & element : request.timeseries())
+    {
+        if (element.exemplars_size())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 exemplars are not supported");
+        if (element.samples().empty() && element.histograms().empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 time series must contain samples or histograms");
+        if (!element.samples().empty() && !element.histograms().empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 time series cannot contain both samples and histograms");
+        if (element.labels_refs_size() % 2 != 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 labels_refs size must be even");
+
+        std::string_view metric_name;
+        for (int i = 0; i < element.labels_refs_size(); i += 2)
+        {
+            const auto & name = lookup(element.labels_refs(i));
+            const auto & value = lookup(element.labels_refs(i + 1));
+            if (metric_name.empty() && name == TimeSeriesTagNames::MetricName && !value.empty())
+                metric_name = value;
+        }
+        if (metric_name.empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Metric name is missing: a time series has no `{}` label with a non-empty value",
+                TimeSeriesTagNames::MetricName);
+
+        for (const auto & sample : element.samples())
+        {
+            if (sample.start_timestamp())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 sample start timestamps are not supported");
+            ++written.samples;
+        }
+        for (const auto & histogram : element.histograms())
+        {
+            if (histogram.start_timestamp())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 histogram start timestamps are not supported");
+            if (store_histograms)
+                ++written.histograms;
+            else
+                ++written.dropped_histograms;
+        }
+
+        const bool is_selected = element.samples_size() || (store_histograms && element.histograms_size());
+        if (is_selected)
+            selected_time_series.push_back(&element);
+
+        if (element.has_metadata())
+        {
+            const auto & element_metadata = element.metadata();
+            const auto & unit = lookup(element_metadata.unit_ref());
+            const auto & help = lookup(element_metadata.help_ref());
+            if (is_selected)
+                metrics_metadata.emplace_back(metric_name, element_metadata.type(), unit, help);
+        }
+    }
+
+    const auto storage_id = time_series_storage->getStorageID();
+    LOG_TRACE(
+        log,
+        "{}: Writing {} time series and {} metrics metadata",
+        storage_id.getNameForLogs(),
+        selected_time_series.size(),
+        metrics_metadata.size());
+
+    auto metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
+    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion());
+
+    Block block;
+    if (!selected_time_series.empty())
+    {
+        appendBlock(
+            block,
+            makeTimeSeriesBlock(
+                std::span<const io::prometheus::write::v2::TimeSeries * const>(selected_time_series),
+                metrics_metadata.size(),
+                *metadata,
+                samples_column_name,
+                [&](const io::prometheus::write::v2::TimeSeries & element, const auto & add_label)
+                {
+                    for (int i = 0; i < element.labels_refs_size(); i += 2)
+                        add_label(lookup(element.labels_refs(i)), lookup(element.labels_refs(i + 1)));
+                },
+                ErrorCodes::BAD_ARGUMENTS));
+    }
+    if (!metrics_metadata.empty())
+        appendBlock(block, makeMetricsMetadataBlock(metrics_metadata, selected_time_series.size(), *metadata));
+    if (store_histograms)
+        appendBlock(block, makePrometheusHistogramsBlock(selected_time_series, metrics_metadata.size(), *metadata));
+    else
+        dropPrometheusHistograms(request.timeseries(), *time_series_storage);
+
+    insertBlock(std::move(block), *time_series_storage, getContext(), [] {});
+
+    LOG_TRACE(
+        log,
+        "{}: {} time series and {} metrics metadata written",
+        storage_id.getNameForLogs(),
+        selected_time_series.size(),
+        metrics_metadata.size());
+    return written;
 }
 
 }

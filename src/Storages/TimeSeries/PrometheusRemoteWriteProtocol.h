@@ -8,6 +8,10 @@
 #include <Storages/IStorage_fwd.h>
 #include <prompb/remote.pb.h>
 
+namespace io::prometheus::write::v2
+{
+class Request;
+}
 
 namespace DB
 {
@@ -17,12 +21,20 @@ class StorageTimeSeries;
 class PrometheusRemoteWriteProtocol : WithMutableContext
 {
 public:
+    struct WrittenCounts
+    {
+        size_t samples = 0;
+        size_t histograms = 0;
+        size_t dropped_histograms = 0;
+    };
+
     PrometheusRemoteWriteProtocol(StoragePtr time_series_storage_, const ContextMutablePtr & context_);
     ~PrometheusRemoteWriteProtocol();
 
     void write(
         const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
         const google::protobuf::RepeatedPtrField<prometheus::MetricMetadata> & metrics_metadata);
+    WrittenCounts write(const io::prometheus::write::v2::Request & request);
 
 private:
     std::shared_ptr<StorageTimeSeries> time_series_storage;
