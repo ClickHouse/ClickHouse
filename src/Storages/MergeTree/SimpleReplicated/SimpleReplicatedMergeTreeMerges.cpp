@@ -311,6 +311,19 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
         mutations_version = mutations_node_version;
     }
 
+    /// The parts are merged with the metadata as of their data version, see `getMetadataAsOfDataVersion`.
+    /// If it is not the metadata of the table, the rows would be compared by the previous structure of the table,
+    /// while the query is checked with the current one (and it can name the columns that the previous structure does not have).
+    if (deduplicate
+        && getMetadataAsOfDataVersion(metadata_snapshot, future_part->parts, future_part->part_info.getDataVersion()) != metadata_snapshot)
+        return std::unexpected(SelectMergeFailure{
+            .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
+            .explanation = PreformattedMessage::create(
+                "Cannot deduplicate the rows of parts from {} to {}: the mutations of ALTER queries are not applied to them yet, "
+                "so the parts do not have the current structure of the table",
+                future_part->parts.front()->name, future_part->parts.back()->name),
+        });
+
     PartEntry entry;
     entry.type = PartEntry::Type::Merge;
     entry.create_time = time(nullptr);
@@ -442,8 +455,8 @@ std::optional<String> StorageSimpleReplicatedMergeTree::selectAndAssignMutation(
                     break;
 
                 /// The mutations before an ALTER are applied with the metadata that the table had before it,
-                /// see `getMetadataForMutation`, so the mutation of an ALTER is not applied along with the previous mutations.
-                /// It is not about an ALTER that the part is already written with.
+                /// see `getMetadataAsOfDataVersion`, so the mutation of an ALTER is not applied along with the previous mutations.
+                /// (The metadata of a task is not older than the metadata that the part is written with.)
                 if (target_version && mutation.alter_version > part->getMetadataVersion())
                     break;
 
@@ -730,7 +743,8 @@ bool StorageSimpleReplicatedMergeTree::optimize(
                 return std::optional<String>();
 
             /// The parts of the partition can be unavailable for a merge, because the replica is obtaining the parts that will replace them,
-            /// or because the state of the replica is not up to date. Wait and try again.
+            /// because the state of the replica is not up to date, or (for a merge that deduplicates the rows)
+            /// because the mutation of an ALTER is not applied to them yet. Wait and try again.
             if (!final_in_partition || watch.elapsedMilliseconds() >= timeout_ms)
                 return std::unexpected(std::move(result.error().explanation));
 

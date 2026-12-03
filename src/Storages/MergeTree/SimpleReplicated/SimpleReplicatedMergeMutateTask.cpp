@@ -216,6 +216,9 @@ void SimpleReplicatedMergeMutateTask::prepare()
 
     if (isMerge())
     {
+        /// The table can have the metadata of the later ALTER queries already, and their mutations are not applied to the parts yet.
+        metadata_snapshot = storage.getMetadataAsOfDataVersion(metadata_snapshot, task.source_parts, new_part_info.getDataVersion());
+
         LOG_TRACE(log, "Merging {} parts from {} to {} into {}",
             task.source_parts.size(), task.source_parts.front()->name, task.source_parts.back()->name, task.part_name);
 
@@ -306,7 +309,7 @@ void SimpleReplicatedMergeMutateTask::prepare()
                 max_alter_version, metadata_snapshot->getMetadataVersion());
 
         /// The table can have the metadata of the later ALTER queries already, and their mutations are not applied to the part yet.
-        metadata_snapshot = storage.getMetadataForMutation(metadata_snapshot, source_part, new_part_info.mutation);
+        metadata_snapshot = storage.getMetadataAsOfDataVersion(metadata_snapshot, task.source_parts, new_part_info.getDataVersion());
 
         LOG_TRACE(log, "Mutating part {} to {} with {} commands of mutations {}",
             source_part->name, task.part_name, commands->size(), fmt::join(mutation_ids, ", "));

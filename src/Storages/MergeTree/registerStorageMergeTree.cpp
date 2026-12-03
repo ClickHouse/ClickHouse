@@ -4934,9 +4934,11 @@ Every modification of the table is one atomic transaction in ClickHouse Keeper t
 - A mutation of a part works in the same way as a merge with a single source part.
 - An `ALTER` of the structure of the table replaces the metadata, and a replica applies the latest metadata at once,
   without waiting for the mutations of the previous `ALTER` queries. The mutation of an `ALTER` keeps the metadata
-  that the `ALTER` has replaced, and the mutations before it are applied to a part with that metadata.
+  that the `ALTER` has replaced, and the parts that the mutation is not applied to yet are merged and mutated with that metadata.
   For example, an `UPDATE` that makes the values of a column convertible is applied before the `MODIFY COLUMN` query
   that changes the type of the column, even if the replica has the new type in the metadata already.
+  A merge that deduplicates the rows (`OPTIMIZE ... DEDUPLICATE`) is not assigned for such parts until the mutation is applied to them
+  (`OPTIMIZE ... FINAL` waits for it).
 - `DROP PARTITION`, `DETACH PARTITION`, `DROP PART`, and `TRUNCATE` replace the nodes of the removed parts with a marker of the removed range of blocks.
   Every replica removes the local parts inside the range. The marker is removed when all replicas have done it.
 

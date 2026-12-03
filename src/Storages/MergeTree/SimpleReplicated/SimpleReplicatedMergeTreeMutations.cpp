@@ -806,7 +806,7 @@ MutationCommands StorageSimpleReplicatedMergeTree::MutationsSnapshot::getOnFlyMu
 
     /// A mutation of a part reads the source part with the commands of the mutations up to the version of its result,
     /// see `MutateTask::prepare`: a later mutation is applied by its own task, after the mutations between them.
-    /// The task also has the metadata as of that version, see `getMetadataForMutation`.
+    /// The task also has the metadata as of that version, see `getMetadataAsOfDataVersion`.
     const Int64 max_mutation_version = getMaxMutationVersionForPartition(params, part->info.getPartitionId());
 
     for (const auto & [mutation_version, mutation] : mutations_by_version | std::views::reverse)
@@ -817,8 +817,8 @@ MutationCommands StorageSimpleReplicatedMergeTree::MutationsSnapshot::getOnFlyMu
         if (mutation.alter_version != -1)
         {
             /// The commands of a mutation that belongs to an ALTER of metadata are applied to the parts
-            /// that were written with the older metadata, regardless of their data version: a part that is merged
-            /// from the parts that are not mutated yet is already written with the new metadata.
+            /// that were written with the older metadata, regardless of their data version: a part with the older metadata
+            /// can be attached after the ALTER, and its data version is greater than the version of the mutation.
             /// And the mutation is not applied if the query uses the older metadata.
             if (mutation.alter_version > params.metadata_version)
                 continue;
@@ -1155,7 +1155,8 @@ void StorageSimpleReplicatedMergeTree::alter(
         entry.commands = std::make_shared<MutationCommands>(mutation_commands);
         entry.alter_version = new_metadata_version;
 
-        /// The mutations before this one are applied to the parts with the metadata that the ALTER replaces, see `getMetadataForMutation`.
+        /// The parts that this mutation is not applied to yet are merged and mutated with the metadata that the ALTER replaces,
+        /// see `getMetadataAsOfDataVersion`.
         /// The transaction checks the version of the `metadata` node, and the `columns` node is changed only along with it,
         /// so if the transaction succeeds, these values are the metadata of that version.
         Coordination::Stat previous_metadata_stat;
@@ -1323,9 +1324,13 @@ StorageInMemoryMetadata StorageSimpleReplicatedMergeTree::buildMetadataFromKeepe
     return new_metadata;
 }
 
-StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataForMutation(
-    const StorageMetadataPtr & current_metadata, const DataPartPtr & source_part, Int64 to_version) const
+StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
+    const StorageMetadataPtr & current_metadata, const DataPartsVector & source_parts, Int64 data_version) const
 {
+    Int64 max_source_metadata_version = 0;
+    for (const auto & part : source_parts)
+        max_source_metadata_version = std::max<Int64>(max_source_metadata_version, part->getMetadataVersion());
+
     String metadata_str;
     String columns_str;
     Int64 alter_version = -1;
@@ -1333,12 +1338,12 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataForMutation(
     {
         std::lock_guard lock(state_mutex);
 
-        for (auto it = mutations.upper_bound(to_version); it != mutations.end(); ++it)
+        for (auto it = mutations.upper_bound(data_version); it != mutations.end(); ++it)
         {
             const auto & mutation = it->second;
 
-            /// A part that is merged from the parts that are not mutated yet is already written with the metadata of the ALTER.
-            if (mutation.alter_version == -1 || mutation.alter_version <= source_part->getMetadataVersion())
+            /// The metadata must not be older than the metadata that a source part is written with.
+            if (mutation.alter_version == -1 || mutation.alter_version <= max_source_metadata_version)
                 continue;
 
             /// The metadata of this replica is older than the next ALTER.
@@ -1352,13 +1357,14 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataForMutation(
         }
     }
 
-    /// There are no ALTER queries with mutations after these mutations. There can be ALTER queries without mutations
+    /// There are no ALTER queries with mutations after this version. There can be ALTER queries without mutations
     /// (for example, the ones that add a column): they do not change how the data of a part is read.
     if (alter_version == -1)
         return current_metadata;
 
-    LOG_TRACE(log, "The mutations up to {} are applied to the part {} with the metadata of version {}, the metadata of the table has version {}",
-        MutationEntry::znodeName(to_version), source_part->name, alter_version - 1, current_metadata->getMetadataVersion());
+    LOG_TRACE(log, "A part with the data version {} is produced from the parts from {} to {} with the metadata of version {}, "
+        "the metadata of the table has version {}",
+        data_version, source_parts.front()->name, source_parts.back()->name, alter_version - 1, current_metadata->getMetadataVersion());
 
     return std::make_shared<const StorageInMemoryMetadata>(
         buildMetadataFromKeeper(metadata_str, columns_str, static_cast<Int32>(alter_version - 1), current_metadata, getContext()));

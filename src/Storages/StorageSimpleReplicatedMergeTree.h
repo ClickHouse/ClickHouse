@@ -78,8 +78,8 @@ namespace DB
   *                                    is changed whenever a mutation is added or removed.
   *                                    The mutation of an ALTER of metadata also has the metadata that the ALTER has replaced:
   *                                    a replica applies the latest metadata at once, without waiting for the mutations of the previous
-  *                                    ALTER queries, and the mutations before an ALTER are applied to a part with the metadata
-  *                                    that the table had before it, see `getMetadataForMutation`.
+  *                                    ALTER queries, and the parts that the mutation of an ALTER is not applied to yet are merged
+  *                                    and mutated with the metadata that the table had before it, see `getMetadataAsOfDataVersion`.
   *  {table_path}/replicas/{replica}/host
   *                                  - the address of the replica for fetching parts from it.
   *  {table_path}/replicas/{replica}/is_active
@@ -274,7 +274,7 @@ private:
         /// The version of the table metadata that the mutation was created along with, or -1 if it does not belong to an `ALTER` of metadata.
         Int64 alter_version = -1;
         /// The metadata that the `ALTER` has replaced (the values of the `metadata` and `columns` nodes), if the mutation belongs to an `ALTER`.
-        /// The mutations before this one are applied with it, see `getMetadataForMutation`.
+        /// The parts that this mutation is not applied to yet are merged and mutated with it, see `getMetadataAsOfDataVersion`.
         String previous_metadata;
         String previous_columns;
 
@@ -779,12 +779,16 @@ private:
     StorageInMemoryMetadata buildMetadataFromKeeper(
         const String & metadata_str, const String & columns_str, Int32 version, const StorageMetadataPtr & current_metadata, ContextPtr alter_context) const;
 
-    /// The metadata to apply the mutations up to `to_version` to the part: the metadata that the table had before the first `ALTER`
-    /// with a mutation after them. This replica can have the metadata of the later `ALTER` queries already, and a mutation must not
-    /// read the part with it. For example, the type of a column can be changed only after an `UPDATE` that makes its values convertible,
-    /// so the mutations before the `UPDATE` must read the column with the old type.
-    /// The `ALTER` queries that the part is already written with are not taken into account.
-    StorageMetadataPtr getMetadataForMutation(const StorageMetadataPtr & current_metadata, const DataPartPtr & source_part, Int64 to_version) const;
+    /// The metadata to produce a part with the data version from the source parts by a merge or by a mutation:
+    /// the metadata that the table had before the first `ALTER` with a mutation after that version.
+    /// This replica can have the metadata of the later `ALTER` queries already, but their mutations are not applied to the parts yet,
+    /// and the parts must not be read with it. For example, the type of a column can be changed only after an `UPDATE`
+    /// that makes its values convertible, so the parts are merged, and the mutations up to the `UPDATE` are applied,
+    /// with the old type of the column. And when a merge is assigned, its source parts cannot be mutated anymore,
+    /// so a merge that cannot convert the values would never finish.
+    /// The result is not older than the metadata that the source parts are written with.
+    StorageMetadataPtr getMetadataAsOfDataVersion(
+        const StorageMetadataPtr & current_metadata, const DataPartsVector & source_parts, Int64 data_version) const;
 
     /// Returns false if the locks of the table cannot be acquired right now (only if `alter_lock_is_held` is not set).
     bool applyMetadataFromKeeper(
