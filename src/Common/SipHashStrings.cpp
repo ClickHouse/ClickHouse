@@ -131,8 +131,7 @@ namespace
 /// The functions below hash at most this many rows at a time, from buffers on the stack.
 constexpr size_t stack_rows = 256;
 
-/// `sipHash64` and `sipHash128` of the same bytes run the same rounds, and `sipHash64` is the XOR of the two halves of the
-/// 128-bit hash.
+/// `sipHash64` of some bytes is the XOR of the two halves of their `sipHash128`.
 void fold(const UInt128 * hashes128, size_t num_rows, UInt64 * hashes)
 {
     for (size_t i = 0; i < num_rows; ++i)

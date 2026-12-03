@@ -73,8 +73,7 @@ private:
 
 /// The `hash128` of the rows [0, end) of `key_columns` for a caller that reads them in ascending order: `get` hashes the
 /// next `chunk_rows` rows through `Hash128ManyRows::buildRange` when it reaches a row past the hashed ones. A row below the
-/// current chunk, and every row of a key that `Hash128ManyRows` hashes per row, is hashed alone. The caller must not `get`
-/// a row that `skip` marks, see `Hash128ManyRows::buildRange`.
+/// current chunk is hashed alone. The caller must not `get` a row that `skip` marks, see `Hash128ManyRows::buildRange`.
 class Hash128InOrder
 {
 public:

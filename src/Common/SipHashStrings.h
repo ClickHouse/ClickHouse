@@ -18,7 +18,7 @@ void sipHash128PaddedStringRows(const char * chars, const UInt64 * offsets, cons
 /// The same for strings of `n` bytes, string `r` at `chars + r * n`.
 void sipHash128PaddedFixedStringRows(const char * chars, size_t n, const UInt32 * rows, size_t num_rows, UInt128 * hashes);
 
-/// The same two with `sipHash64`.
+/// The same as `sipHash128PaddedStrings` and `sipHash128PaddedFixedStrings`, with `sipHash64`.
 void sipHash64PaddedStrings(const char * chars, const UInt64 * offsets, size_t num_rows, UInt64 * hashes);
 void sipHash64PaddedFixedStrings(const char * chars, size_t n, size_t num_rows, UInt64 * hashes);
 
@@ -32,4 +32,6 @@ void sipHash64Combine(UInt64 * hashes, const UInt64 * rhs, size_t num_rows);
 void sipHash64CombineWith(UInt64 * hashes, UInt64 rhs, size_t num_rows);
 
 /// Whether the functions above hash several rows at a time. Where they do not, collecting rows for them gains nothing.
+/// It is a function, not a check of `__AVX2__` in this header, because a caller can be compiled without AVX2 while
+/// `SipHashStrings.cpp` is compiled with it.
 bool sipHashManyRowsIsVectorized();

@@ -6,8 +6,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # `sipHash64` and `sipHash128` of every type, of nested types, of several arguments and of constants. The checksums in
 # the reference were computed by the code that hashes one row at a time, so they must not change. Every value is made
-# from `number`. The same query runs over the first 64 rows with blocks of 1 row, over the first 301 rows with blocks of 7
-# and 9 rows, and over all 1003 rows with blocks of 257 and 65536 rows.
+# from `number`, so the same rows give the same checksums at every block size. Blocks of 7 and 9 rows are just under
+# and just over the 8 rows hashed at once, and blocks of 257 rows are just over a chunk of 256 rows.
 
 # Special values of an integer type for `k` < 5 (0, 1, all bits set, the maximum and the minimum of the signed type),
 # random bits otherwise.
@@ -106,8 +106,8 @@ EOF
 )
 
 # `str` has every length from 0 to 300 twice, then about 4 KB or short. `f64` has signed zeros, NaNs, infinities
-# and subnormals. The values of `dyn` have 6 types and NULL. The arrays in `js` are never empty, because the type of an
-# empty array in JSON comes from the other rows of the block.
+# and subnormals. The arrays in `js` are never empty, because the type of an empty array in JSON comes from the other
+# rows of the block.
 source_query()
 {
     echo "

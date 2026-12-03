@@ -1,5 +1,5 @@
-/// The expected checksums below were computed by the master code that hashes one row at a time
-/// (`updateHashWithValue` of each key column into one `SipHash`) and must not change.
+/// The expected checksums below are `hash128` of each key, `updateHashWithValue` of each key column into one `SipHash`.
+/// They must not change: the states of `uniqExact` of several arguments store these hashes.
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
@@ -248,8 +248,8 @@ Field variantAt(size_t row)
     }
 }
 
-/// A value goes into the first existing variant that accepts its `Field` type, and `ColumnVector::tryInsert` narrows
-/// without a check, so the first value of each kind is the one that needs the widest type (Int64 min, UInt64 max).
+/// A value goes into the first existing variant that accepts it, so the first value of each kind is the one that needs
+/// the widest type (Int64 min, UInt64 max).
 Field dynamicValueAt(size_t row)
 {
     const size_t seed = row / 9;
@@ -741,7 +741,7 @@ TEST(ColumnsHashing, Hash128ManyRowsAtOnce)
         for (size_t row = 0; row < rows; ++row)
             expected[row] = ColumnsHashing::hash128(row, key_columns.size(), key_columns);
 
-        /// Few skipped rows (every 16th) and many (all but every 3rd), see the two paths of `Hash128ManyRows::buildRange`.
+        /// Few skipped rows and many, for the two paths of `Hash128ManyRows::buildRange`.
         std::vector<UInt8> few_skipped(rows);
         std::vector<UInt8> many_skipped(rows);
         for (size_t row = 0; row < rows; ++row)
@@ -777,7 +777,7 @@ TEST(ColumnsHashing, Hash128ManyRowsAtOnce)
                 ASSERT_EQ(in_order.get(row), expected[row]) << "row " << row;
         }
         {
-            /// Skips, a skip over a whole chunk, and a read back.
+            /// Rows read with gaps, some longer than a chunk, then an earlier row.
             ColumnsHashing::Hash128InOrder in_order(key_columns, rows);
             for (size_t row = 0; row < rows; row += 1 + row % 300)
                 ASSERT_EQ(in_order.get(row), expected[row]) << "row " << row;

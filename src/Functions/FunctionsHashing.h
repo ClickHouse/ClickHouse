@@ -1242,7 +1242,6 @@ private:
                Impl::applyCombineWith(hashes, ToType{}, n);
            };
 
-    /// Where `SipHashStrings` hashes one row at a time, every row is hashed as without `hashes_many_rows`.
     static bool hashManyRows()
     {
         if constexpr (hashes_many_rows)
@@ -1251,7 +1250,6 @@ private:
             return false;
     }
 
-    /// `sipHash128` hashes many strings on every platform, `sipHash64` only where `hashManyRows`.
     static bool hashManyStrings()
     {
         if constexpr (hashes_many_strings && std::is_same_v<ToType, UInt128>)
@@ -1407,7 +1405,7 @@ private:
             if (!hashManyRows())
                 return false;
             constexpr size_t max_chunk_rows = 256;
-            /// `applyCombine` hashes fewer rows than this one by one, so they are combined here one by one.
+            /// Below this many rows `applyCombine` hashes one row at a time, so the rows left are finished here one by one.
             constexpr size_t min_rows = 8;
             std::array<UInt64, max_chunk_rows> starts{};
             std::array<UInt64, max_chunk_rows> sizes{};

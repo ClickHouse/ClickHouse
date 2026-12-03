@@ -327,7 +327,7 @@ void FunctionArrayEnumerateRankedExtended<Derived>::executeMethodImpl(
 
     VectorWithMemoryTracking<size_t> columns_indices(columns.size());
 
-    /// When every argument has the depth we look at, the row of an element in every column is the element itself.
+    /// When every argument has the depth we look at, the index of an element is its row in every column.
     std::optional<ColumnsHashing::Hash128InOrder> element_hashes;
     if (std::ranges::all_of(arrays_depths.depths, [&](DepthType depth) { return depth == depth_to_look; }))
         element_hashes.emplace(columns, offsets.empty() ? 0 : offsets.back());

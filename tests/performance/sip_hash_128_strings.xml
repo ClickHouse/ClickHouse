@@ -66,10 +66,9 @@
     <query>SELECT count() FROM maps_0_5 WHERE NOT ignore(sipHash128(m)) SETTINGS max_threads = 1</query>
     <!-- Blocks of 7 rows are smaller than a group of rows hashed side by side. -->
     <query>SELECT count() FROM numbers(1000000) WHERE NOT ignore(sipHash64(toUInt8(number))) SETTINGS max_block_size = 7, max_threads = 1</query>
-    <!-- One array of 1000 elements in every 256 rows, the others of 0-8 elements. -->
     <query>SELECT count() FROM arrays_long_among_short WHERE NOT ignore(sipHash64(a)) SETTINGS max_threads = 1</query>
-    <!-- About half of `n` is NULL. -->
-    <query>SELECT count() FROM uint32_nullable_values WHERE NOT ignore(sipHash64(x, n)) SETTINGS max_threads = 1</query>
+    <!-- In a tuple, a NULL in `n` is hashed; as an argument of its own, it would make the result NULL. -->
+    <query>SELECT count() FROM uint32_nullable_values WHERE NOT ignore(sipHash64(x, tuple(n))) SETTINGS max_threads = 1</query>
 
     <drop_query>DROP TABLE IF EXISTS strings_0_15</drop_query>
     <drop_query>DROP TABLE IF EXISTS strings_16_64</drop_query>

@@ -1,4 +1,4 @@
--- An INSERT block is split by the hash of its partition key, and the partitions are numbered in the order of their
+-- An `INSERT` block is split by the hash of its partition key, and the partitions are numbered in the order of their
 -- first rows. One block of 510 rows with 17 partition keys, the rows of each key not adjacent.
 -- The hashes of the split reach no output (partition IDs come from `MergeTreePartition::getID`, a different hash), so
 -- they are pinned in `gtest_column_hash128.cpp`, and this test pins the split.
