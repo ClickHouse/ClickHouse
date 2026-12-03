@@ -175,15 +175,15 @@ TEST(KafkaClientPartitioner, ChoosePartition)
     const std::optional<Bytes> empty_key = Bytes{};
     const std::optional<Bytes> key = Bytes{"kafka"};
 
-    /// A record without a key goes to the sticky partition for every partitioner except `random`.
-    for (const auto type :
-         {PartitionerType::ConsistentRandom,
-          PartitionerType::Consistent,
-          PartitionerType::Murmur2Random,
-          PartitionerType::Murmur2,
-          PartitionerType::FNV1ARandom,
-          PartitionerType::FNV1A})
+    /// A record without a key goes to the sticky partition for the partitioners with the `_random` suffix.
+    for (const auto type : {PartitionerType::ConsistentRandom, PartitionerType::Murmur2Random, PartitionerType::FNV1ARandom})
         EXPECT_FALSE(choosePartition(type, no_key, count).has_value());
+
+    /// The partitioners without the suffix hash it as a record with an empty key, as librdkafka does:
+    /// the partition does not change from one record to another and from one `INSERT` to another.
+    EXPECT_EQ(choosePartition(PartitionerType::Consistent, no_key, count), 0);
+    EXPECT_EQ(choosePartition(PartitionerType::Murmur2, no_key, count), partitionForKey("", count));
+    EXPECT_EQ(choosePartition(PartitionerType::FNV1A, no_key, count), static_cast<Int32>(0x7ee3623bu % count));
 
     /// An empty key is a key, except for the default partitioner of librdkafka.
     EXPECT_FALSE(choosePartition(PartitionerType::ConsistentRandom, empty_key, count).has_value());

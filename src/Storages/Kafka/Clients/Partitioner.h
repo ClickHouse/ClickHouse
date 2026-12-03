@@ -30,12 +30,17 @@ enum class PartitionerType : UInt8
     /// CRC-32 of the key; records with an empty key or without a key go to the sticky partition.
     /// The default of librdkafka.
     ConsistentRandom,
-    /// CRC-32 of the key, also of an empty one.
+    /// CRC-32 of the key, also of an empty one. A record without a key is hashed as a record with
+    /// an empty key, so all such records go to one partition: the partition 0.
     Consistent,
-    /// The partitioner of the Java client: `murmur2` of the key.
+    /// The partitioner of the Java client: `murmur2` of the key; records without a key go to the
+    /// sticky partition.
     Murmur2Random,
+    /// `murmur2` of the key; a record without a key is hashed as a record with an empty key.
     Murmur2,
+    /// FNV-1a of the key; records without a key go to the sticky partition.
     FNV1ARandom,
+    /// FNV-1a of the key; a record without a key is hashed as a record with an empty key.
     FNV1A,
     /// A random partition for every record.
     Random,
@@ -44,8 +49,10 @@ enum class PartitionerType : UInt8
 std::optional<PartitionerType> tryParsePartitionerType(std::string_view name);
 
 /// The partition for a record, or nothing when the record goes to the sticky partition: this is
-/// what all partitioners except `Random` do for a record without a key (as librdkafka does since
-/// it has sticky partitioning; the `_random` suffix of a name does not change it anymore).
+/// what the partitioners with the `_random` suffix do for a record without a key (librdkafka sends
+/// such records to a sticky partition since it has sticky partitioning, and to a random one before
+/// that). The partitioners without the suffix always hash the key, as in librdkafka: the partition
+/// of a record without a key is a function of the number of partitions only.
 std::optional<Int32> choosePartition(PartitionerType type, const std::optional<Bytes> & key, Int32 partition_count);
 
 /// Sticky choice for unkeyed records (the Java >= 2.4 behavior): all records

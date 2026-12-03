@@ -144,19 +144,19 @@ std::optional<Int32> choosePartition(PartitionerType type, const std::optional<B
                 return std::nullopt;
             return static_cast<Int32>(crc32(*key) % count);
         case PartitionerType::Consistent:
-            if (!key)
-                return std::nullopt;
-            return static_cast<Int32>(crc32(*key) % count);
+            return static_cast<Int32>(crc32(key ? std::string_view(*key) : std::string_view()) % count);
         case PartitionerType::Murmur2Random:
-        case PartitionerType::Murmur2:
             if (!key)
                 return std::nullopt;
             return partitionForKey(*key, partition_count);
+        case PartitionerType::Murmur2:
+            return partitionForKey(key ? std::string_view(*key) : std::string_view(), partition_count);
         case PartitionerType::FNV1ARandom:
-        case PartitionerType::FNV1A:
             if (!key)
                 return std::nullopt;
             return static_cast<Int32>(fnv1a(*key) % count);
+        case PartitionerType::FNV1A:
+            return static_cast<Int32>(fnv1a(key ? std::string_view(*key) : std::string_view()) % count);
     }
     throw Exception(ErrorKind::Config, "Unknown partitioner");
 }
