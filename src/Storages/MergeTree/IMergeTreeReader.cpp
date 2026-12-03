@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <vector>
-#include <map>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <functional>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/ColumnsCache.h>
@@ -503,20 +504,13 @@ const IMergeTreeReader::DefaultExpressionsGraph & IMergeTreeReader::getDefaultEx
     return *default_expressions_graph;
 }
 
-std::vector<std::vector<size_t>> IMergeTreeReader::getWavesOfMissingDefaults(const Columns & res_columns, const NameSet & patched_columns) const
+VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> IMergeTreeReader::getWavesOfDefaults(
+    const NamesAndTypesList & columns, const VectorWithMemoryTracking<size_t> & positions, const NameSet & patched_columns) const
 {
-    std::vector<bool> null_positions(res_columns.size());
-    for (size_t pos = 0; pos < res_columns.size(); ++pos)
-        null_positions[pos] = res_columns[pos] == nullptr;
-
-    if (waves_of_missing_defaults && waves_of_missing_defaults->null_positions == null_positions
-        && waves_of_missing_defaults->patched_columns == patched_columns)
-        return waves_of_missing_defaults->waves;
-
     const auto & graph = getDefaultExpressionsGraph();
 
     NameSet patched_columns_in_storage;
-    for (const auto & column : original_requested_columns)
+    for (const auto & column : columns)
     {
         if (patched_columns.contains(column.name))
             patched_columns_in_storage.insert(column.getNameInStorage());
@@ -524,7 +518,7 @@ std::vector<std::vector<size_t>> IMergeTreeReader::getWavesOfMissingDefaults(con
 
     /// The level of a column is the number of patched columns it reads one after another through the columns the part does not
     /// store. A column is evaluated after its patched inputs are evaluated and patched.
-    std::unordered_map<String, size_t> levels;
+    UnorderedMapWithMemoryTracking<String, size_t> levels;
     std::function<size_t(const String &)> get_level = [&](const String & name) -> size_t
     {
         /// Under the invariant that the value of a sort-key column never changes, its inputs are not updated.
@@ -549,25 +543,158 @@ std::vector<std::vector<size_t>> IMergeTreeReader::getWavesOfMissingDefaults(con
         return level;
     };
 
-    std::map<size_t, std::vector<size_t>> positions_by_level;
-    auto it = original_requested_columns.begin();
-    for (size_t pos = 0; pos < res_columns.size(); ++pos, ++it)
+    VectorWithMemoryTracking<NameAndTypePair> columns_vector(columns.begin(), columns.end());
+    MapWithMemoryTracking<size_t, VectorWithMemoryTracking<size_t>> positions_by_level;
+    for (size_t pos : positions)
+        positions_by_level[get_level(columns_vector.at(pos).getNameInStorage())].push_back(pos);
+
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> waves;
+    waves.reserve(positions_by_level.size());
+    for (auto & [_, level_positions] : positions_by_level)
+        waves.push_back(std::move(level_positions));
+
+    return waves;
+}
+
+VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> IMergeTreeReader::getWavesOfMissingDefaults(const Columns & res_columns, const NameSet & patched_columns) const
+{
+    VectorWithMemoryTracking<bool> null_positions(res_columns.size());
+    for (size_t pos = 0; pos < res_columns.size(); ++pos)
+        null_positions[pos] = res_columns[pos] == nullptr;
+
+    if (waves_of_missing_defaults && waves_of_missing_defaults->null_positions == null_positions
+        && waves_of_missing_defaults->patched_columns == patched_columns)
+        return waves_of_missing_defaults->waves;
+
+    VectorWithMemoryTracking<size_t> positions;
+    for (size_t pos = 0; pos < res_columns.size(); ++pos)
     {
         if (null_positions[pos])
-            positions_by_level[get_level(it->getNameInStorage())].push_back(pos);
+            positions.push_back(pos);
     }
 
-    std::vector<std::vector<size_t>> waves;
-    waves.reserve(positions_by_level.size());
-    for (auto & [_, positions] : positions_by_level)
-        waves.push_back(std::move(positions));
-
+    auto waves = getWavesOfDefaults(original_requested_columns, positions, patched_columns);
     waves_of_missing_defaults = WavesOfMissingDefaults{std::move(null_positions), patched_columns, waves};
     return waves;
 }
 
+bool IMergeTreeReader::defaultsReadAnyOf(const NamesAndTypesList & columns, const NameSet & changed_columns_in_storage) const
+{
+    const auto & graph = getDefaultExpressionsGraph();
+
+    UnorderedMapWithMemoryTracking<String, bool> reads_changed;
+    std::function<bool(const String &)> reads = [&](const String & name) -> bool
+    {
+        auto [it, inserted] = reads_changed.emplace(name, false);
+        if (!inserted)
+            return it->second;
+
+        bool result = false;
+        if (auto inputs_it = graph.inputs.find(name); inputs_it != graph.inputs.end())
+        {
+            for (const auto & input : inputs_it->second)
+            {
+                if (changed_columns_in_storage.contains(input) || (graph.missing_in_part.contains(input) && reads(input)))
+                {
+                    result = true;
+                    break;
+                }
+            }
+        }
+
+        reads_changed[name] = result;
+        return result;
+    };
+
+    return std::ranges::any_of(columns, [&](const NameAndTypePair & column) { return reads(column.getNameInStorage()); });
+}
+
+bool IMergeTreeReader::isColumnOfSortingKey(const String & name_in_storage) const
+{
+    return getDefaultExpressionsGraph().sorting_key_columns.contains(name_in_storage);
+}
+
+void IMergeTreeReader::evaluateDefaults(Block & block, const NamesAndTypesList & columns_to_evaluate) const
+{
+    try
+    {
+        NameSet names_to_evaluate;
+        for (const auto & column : columns_to_evaluate)
+            names_to_evaluate.insert(column.name);
+
+        /// The expressions read every column but the ones they produce.
+        Block inputs;
+        for (const auto & column : block)
+        {
+            if (!names_to_evaluate.contains(column.name))
+                inputs.insert(column);
+        }
+
+        /// For the `DEFAULT` expressions that read no column at all.
+        addDummyColumnWithRowCount(inputs, block.rows());
+
+        /// Defaults are evaluated on full columns to get correct values for subcolumns.
+        NameSet full_requested_columns_set;
+        NamesAndTypesList full_requested_columns;
+        for (const auto & column : columns_to_evaluate)
+        {
+            auto name_in_storage = column.getNameInStorage();
+            if (full_requested_columns_set.emplace(name_in_storage).second)
+                full_requested_columns.emplace_back(name_in_storage, column.getTypeInStorage());
+        }
+
+        auto context_copy = createContextForDefaultExpressions();
+        auto combined_columns = buildCombinedColumnsForDefaultExpressions();
+
+        auto dag = DB::evaluateMissingDefaults(inputs, full_requested_columns, combined_columns, context_copy);
+
+        if (dag)
+        {
+            addSubcolumnInputsFromParents(inputs, *dag);
+            dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
+            auto actions = std::make_shared<ExpressionActions>(
+                std::move(*dag),
+                ExpressionActionsSettings(context_copy->getSettingsRef()));
+            actions->execute(inputs);
+        }
+
+        for (const auto & column : columns_to_evaluate)
+        {
+            auto & result = block.getByName(column.name);
+
+            if (inputs.has(column.name))
+                result.column = inputs.getByName(column.name).column;
+            else if (column.isSubcolumn())
+                result.column = tryGetSubcolumnFromBlock(inputs, column.getTypeInStorage(), column);
+            else
+                result.column = inputs.getByName(column.getNameInStorage()).column;
+        }
+    }
+    catch (Exception & e)
+    {
+        const auto & part_storage = data_part_info_for_read->getDataPartStorage();
+        e.addMessage(
+            "(while reading from part " + part_storage->getFullPath()
+            + " located on disk " + part_storage->getDiskName()
+            + " of type " + part_storage->getDiskType() + ")");
+        throw;
+    }
+}
+
+void IMergeTreeReader::performConversionsWithDefaults(
+    Block & block, const NamesAndTypesList & required_columns, const NameSet & columns_with_nulls_to_default) const
+{
+    DB::performRequiredConversions(
+        block,
+        required_columns,
+        data_part_info_for_read->getContext(),
+        storage_snapshot->metadata->getColumns().getDefaults(),
+        /*forbid_default_defaults=*/ false,
+        columns_with_nulls_to_default);
+}
+
 void IMergeTreeReader::evaluateMissingDefaults(
-    Block additional_columns, Columns & res_columns, const DataTypes & types, const std::vector<size_t> * positions) const
+    Block additional_columns, Columns & res_columns, const DataTypes & types, const VectorWithMemoryTracking<size_t> * positions) const
 {
     try
     {
@@ -581,7 +708,7 @@ void IMergeTreeReader::evaluateMissingDefaults(
             throw Exception(ErrorCodes::LOGICAL_ERROR, "invalid number of types passed to MergeTreeReader::evaluateMissingDefaults. "
                             "Expected {}, got {}", num_columns, types.size());
 
-        std::vector<bool> is_evaluated(num_columns, positions == nullptr);
+        VectorWithMemoryTracking<bool> is_evaluated(num_columns, positions == nullptr);
         if (positions)
         {
             for (size_t pos : *positions)

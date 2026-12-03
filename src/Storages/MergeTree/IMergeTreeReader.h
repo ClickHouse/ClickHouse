@@ -5,6 +5,8 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/ColumnsCache.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -89,13 +91,32 @@ public:
         Block additional_columns,
         Columns & res_columns,
         const DataTypes & types = {},
-        const std::vector<size_t> * positions = nullptr) const;
+        const VectorWithMemoryTracking<size_t> * positions = nullptr) const;
 
     /// The null positions of `res_columns` grouped into waves, evaluated one after another: a column goes after the columns of
     /// `patched_columns` its `DEFAULT` reads, directly or through other columns the part does not store, so that it reads
     /// them patched. A missing sort-key column goes into the first wave. The positions of one column in storage go together.
     /// Without patched columns there is one wave.
-    std::vector<std::vector<size_t>> getWavesOfMissingDefaults(const Columns & res_columns, const NameSet & patched_columns) const;
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> getWavesOfMissingDefaults(const Columns & res_columns, const NameSet & patched_columns) const;
+
+    /// The same for `positions` of `columns`, which need not be the requested columns, without the cache.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> getWavesOfDefaults(
+        const NamesAndTypesList & columns, const VectorWithMemoryTracking<size_t> & positions, const NameSet & patched_columns) const;
+
+    /// Whether the `DEFAULT` of a column of `columns` reads a column of `changed_columns_in_storage`, directly or through
+    /// other columns the part does not store.
+    bool defaultsReadAnyOf(const NamesAndTypesList & columns, const NameSet & changed_columns_in_storage) const;
+
+    bool isColumnOfSortingKey(const String & name_in_storage) const;
+
+    /// Evaluates the `DEFAULT` expressions of `columns_to_evaluate`, present in `block`, and replaces their values in `block`.
+    /// The other columns of `block` are the inputs of the expressions.
+    void evaluateDefaults(Block & block, const NamesAndTypesList & columns_to_evaluate) const;
+
+    /// Converts the columns of `block` to `required_columns`, with the `DEFAULT` expressions of the table, which may read
+    /// the other columns of `block`. See `DB::performRequiredConversions` for `columns_with_nulls_to_default`.
+    void performConversionsWithDefaults(
+        Block & block, const NamesAndTypesList & required_columns, const NameSet & columns_with_nulls_to_default) const;
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;
@@ -109,6 +130,9 @@ public:
 
     [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return data_part_info_for_read->isWidePart() ? converted_requested_columns : original_requested_columns; }
     [[nodiscard]] size_t numColumnsInResult() const { return getColumns().size(); }
+    /// The columns as requested, at the positions of `getColumns`: a flattened `Nested` field is a column, with its own
+    /// `DEFAULT`, not a subcolumn of the `Nested` column.
+    [[nodiscard]] const NamesAndTypesList & getOriginalRequestedColumns() const { return original_requested_columns; }
 
     /// Returns column names and types as they are stored on disk (may differ from requested types
     /// when there are pending type-changing mutations). Used to build correct `ColumnsWithTypeAndName`
@@ -415,7 +439,7 @@ private:
     struct DefaultExpressionsGraph
     {
         /// For a column with a `DEFAULT` expression: the names in storage of the other columns the expression reads.
-        std::unordered_map<String, NameSet> inputs;
+        UnorderedMapWithMemoryTracking<String, NameSet> inputs;
         /// The columns of `inputs` the part does not store, by the same rules as reading.
         NameSet missing_in_part;
         /// The names in storage of the columns the sorting key reads.
@@ -428,9 +452,9 @@ private:
     /// The arguments and the result of the last call of `getWavesOfMissingDefaults`, which are the same for every block.
     struct WavesOfMissingDefaults
     {
-        std::vector<bool> null_positions;
+        VectorWithMemoryTracking<bool> null_positions;
         NameSet patched_columns;
-        std::vector<std::vector<size_t>> waves;
+        VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> waves;
     };
 
     mutable std::optional<WavesOfMissingDefaults> waves_of_missing_defaults;
