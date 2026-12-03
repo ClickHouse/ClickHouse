@@ -738,13 +738,13 @@ static void logQueryMetricLogFinish(ContextPtr context, bool internal, String qu
     }
 }
 
-static ResultProgress flushQueryProgress(const QueryPipeline & pipeline, bool pulling_pipeline, const ProgressCallback & progress_callback, QueryStatusPtr process_list_elem)
+static ResultProgress flushQueryProgress(BlockIO & io, bool pulling_pipeline, const ProgressCallback & progress_callback, QueryStatusPtr process_list_elem)
 {
     ResultProgress res(0, 0, 0);
 
     if (pulling_pipeline)
     {
-        pipeline.tryGetResultRowsAndBytes(res.result_rows, res.result_bytes);
+        io.pipeline.tryGetResultRowsAndBytes(res.result_rows, res.result_bytes);
     }
     else if (process_list_elem) /// will be used only for ordinary INSERT queries
     {
@@ -762,6 +762,7 @@ static ResultProgress flushQueryProgress(const QueryPipeline & pipeline, bool pu
         Progress p;
         p.incrementPiecewiseAtomically(Progress{res});
         progress_callback(p);
+        io.result_progress_reported = true;
     }
 
     return res;
@@ -1074,7 +1075,8 @@ static void logQueryFinishImpl(
                 result_progress.result_bytes = progress_out.written_bytes;
             }
 
-            if (auto progress_callback = context->getProgressCallback())
+            if (auto progress_callback = context->getProgressCallback();
+                progress_callback && !query_pipeline_finalized_info.result_progress_reported)
             {
                 Progress p;
                 p.incrementPiecewiseAtomically(Progress{result_progress});
@@ -4885,7 +4887,7 @@ std::future<void> executeQueryInBackground(std::string_view query, ContextMutabl
     auto background_query_execution_started = std::make_shared<ExecutionStart>();
     background_context->setQueryExecutionStartedCallback([background_query_execution_started] { background_query_execution_started->setStarted(); });
 
-    context->getBackgroundQueryPool().scheduleOrThrow([query_text = String(query), background_context, background_query_execution_started]
+    context->getBackgroundQueryPool().scheduleOrThrow(NamedJob{ThreadName::BACKGROUND_QUERY, [query_text = String(query), background_context, background_query_execution_started]
     {
         try
         {
@@ -4930,7 +4932,7 @@ std::future<void> executeQueryInBackground(std::string_view query, ContextMutabl
             tryLogCurrentException("executeQueryInBackground");
             background_query_execution_started->setException(std::current_exception());
         }
-    });
+    }});
 
     return background_query_execution_started->promise.get_future();
 }
@@ -5454,7 +5456,7 @@ void executeQuery(
                     captured_output_format->writeFinalProgress(progress);
                 };
 
-                flushQueryProgress(pipeline, pulling_pipeline, progress_callback, context->getProcessListElement());
+                flushQueryProgress(streams, pulling_pipeline, progress_callback, context->getProcessListElement());
 
                 /// Test-only: emulate a failure after the final counters were stashed in the framing
                 /// format (see `writeFinalProgress` above) but before the query fully finished - the
@@ -5523,7 +5525,7 @@ void executeQuery(
             {
                 /// Flush the progress (result_rows/result_bytes) before query_finish_callback sends the final HTTP header,
                 /// so the X-ClickHouse-Summary header is correct.
-                flushQueryProgress(pipeline, pulling_pipeline, context->getProgressCallback(), context->getProcessListElement());
+                flushQueryProgress(streams, pulling_pipeline, context->getProgressCallback(), context->getProcessListElement());
                 query_finish_callback();
             };
         }
