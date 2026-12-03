@@ -201,7 +201,7 @@ private:
     std::list<std::shared_ptr<ThreadStatus>> thread_statuses;
     /// If named_collection is specified.
     String collection_name;
-    /// The named collection sets the schema, so the consumer does not use the definer.
+    /// The schema in use comes from the named collection, so the consumer does not use the definer.
     const bool schema_from_named_collection;
 
     void scheduleStreamingTasksImpl() override;

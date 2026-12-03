@@ -118,7 +118,7 @@ struct PayloadSplit
 PayloadSplit splitPayloadColumns(const Block & header, bool map_virtual_columns_on_write);
 
 /// `SQL SECURITY NONE` is not supported. A definer runs the schema query, so its text must be part of the
-/// table definition: when the table's named collection sets the schema, a definer is refused.
+/// table definition: when the schema in use comes from the table's named collection, a definer is refused.
 void checkSQLSecurity(const ASTSQLSecurity & sql_security, bool schema_from_named_collection, const String & collection_name);
 
 void checkAlterIsPossible(

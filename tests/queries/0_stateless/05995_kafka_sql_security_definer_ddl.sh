@@ -16,7 +16,7 @@ kafka_settings="kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', ka
 
 cleanup()
 {
-    for t in k k2 k3 k4 k_none k_nc0 k_nc1 k_nc2 k_nc3 k_creator k_bk; do
+    for t in k k2 k3 k4 k_none k_nc0 k_nc1 k_nc2 k_nc3 k_nc4 k_nc5 k_nc6 k_nc7 k_creator k_bk; do
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS $t SYNC" 2>/dev/null
     done
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_schema" 2>/dev/null
@@ -141,17 +141,40 @@ $CLICKHOUSE_CLIENT -q "
 expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_CLIENT -q "
     CREATE TABLE k_nc3 (x String) ENGINE = Kafka(${nc}_kschema) DEFINER = ${u}_def4 SQL SECURITY DEFINER"
 
+echo "-- a value in the table definition wins over the named collection"
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE k_nc4 (x String) ENGINE = Kafka(${nc}_kschema)
+    SETTINGS format_schema_source = 'query', format_schema = 'SELECT 2'
+    DEFINER = ${u}_def4 SQL SECURITY DEFINER"
+has_definer k_nc4 "${u}_def4"
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE k_nc5 (x String) ENGINE = Kafka(${nc}_kschema, kafka_schema = 'SELECT 2')
+    SETTINGS format_schema_source = 'query'
+    DEFINER = ${u}_def4 SQL SECURITY DEFINER"
+has_definer k_nc5 "${u}_def4"
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE k_nc6 (x String) ENGINE = Kafka(${nc}_schema)
+    SETTINGS format_schema_source = 'query', format_schema = 'SELECT 2'
+    DEFINER = ${u}_def4 SQL SECURITY DEFINER"
+has_definer k_nc6 "${u}_def4"
+# The collection's `format_schema` wins over the table's `kafka_schema`.
+expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_CLIENT -q "
+    CREATE TABLE k_nc7 (x String) ENGINE = Kafka(${nc}_schema)
+    SETTINGS format_schema_source = 'query', kafka_schema = 'SELECT 2'
+    DEFINER = ${u}_def4 SQL SECURITY DEFINER"
+
 echo "-- a named collection with the connection only"
 $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${nc}_plain AS
         kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', kafka_group_name = 'g', kafka_format = 'ProtobufSingle'"
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE k_nc2 (x String) ENGINE = Kafka(${nc}_plain)
-    SETTINGS format_schema_source = 'query', format_schema = 'SELECT 1'
+    SETTINGS format_schema_source = 'query', kafka_schema = 'SELECT 1'
     DEFINER = ${u}_def4 SQL SECURITY DEFINER"
 has_definer k_nc2 "${u}_def4"
 
 echo "-- the collection sets the schema later: the table loads, the definer cannot be set again"
+# Its `format_schema` wins over the table's `kafka_schema`.
 $CLICKHOUSE_CLIENT -q "ALTER NAMED COLLECTION ${nc}_plain SET format_schema = 'SELECT 2'"
 $CLICKHOUSE_CLIENT -q "DETACH TABLE k_nc2 PERMANENTLY"
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE k_nc2"

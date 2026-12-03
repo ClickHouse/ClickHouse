@@ -108,12 +108,15 @@ $CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
     CREATE MATERIALIZED VIEW mv2 TO dst2 AS SELECT id, name FROM k2;
 "
 
-# An existing table without a definer, whose named collection holds the connection only.
+# An existing table without a definer, whose named collection holds the connection only. Its schema is a
+# `kafka_schema`, so a `format_schema` the collection sets later wins over it.
 $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${nc} AS
         kafka_broker_list = '$KAFKA_BROKER', kafka_topic_list = '$KAFKA_TOPIC', kafka_group_name = '${group}_k',
         kafka_format = 'ProtobufSingle';
-    CREATE TABLE k (id Int64, name String) ENGINE = Kafka(${nc}) SETTINGS ${consumer_settings};
+    CREATE TABLE k (id Int64, name String) ENGINE = Kafka(${nc})
+    SETTINGS format_schema_source = 'query', kafka_schema = '${schema_query}', format_schema_message_name = '${message}',
+             kafka_max_block_size = 100;
     CREATE MATERIALIZED VIEW mv TO dst AS SELECT id, name FROM k;
 "
 

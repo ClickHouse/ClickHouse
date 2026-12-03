@@ -34,6 +34,11 @@ BAD_ARGUMENTS
 BAD_ARGUMENTS
 BAD_ARGUMENTS
 BAD_ARGUMENTS
+-- a value in the table definition wins over the named collection
+1
+1
+1
+BAD_ARGUMENTS
 -- a named collection with the connection only
 1
 -- the collection sets the schema later: the table loads, the definer cannot be set again

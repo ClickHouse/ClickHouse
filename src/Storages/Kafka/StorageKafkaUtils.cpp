@@ -143,7 +143,11 @@ void registerStorageKafka(StorageFactory & factory)
 
             kafka_settings->loadFromNamedCollection(named_collection);
             collection_name = assert_cast<const ASTIdentifier *>(args.engine_args[0].get())->name();
-            schema_from_named_collection = named_collection->has("format_schema") || named_collection->has("kafka_schema");
+            /// The schema in use is `format_schema` if set, else `kafka_schema`; a value in the table definition wins over the collection.
+            auto in_definition = [&](const String & key)
+            { return named_collection->isQueryOverridden(key) || (has_settings && args.storage_def->settings->changes.tryGet(key)); };
+            schema_from_named_collection = !in_definition("format_schema")
+                && (named_collection->has("format_schema") || (named_collection->has("kafka_schema") && !in_definition("kafka_schema")));
         }
 
         if (has_settings)
@@ -554,7 +558,7 @@ DEFINER = alice SQL SECURITY DEFINER;
 - A query run by a user, such as `INSERT` or a direct `SELECT`, runs the schema query as that user.
 - The definer needs `SELECT` on what the schema query reads. Naming another user requires the `SET DEFINER` privilege.
 - To set the definer of an existing table, use `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`. `MODIFY SQL SECURITY INVOKER` removes it.
-- The schema must be set in the table's `SETTINGS`. A definer is refused when the table's named collection sets `format_schema` or `kafka_schema`, and is not used once the table is loaded again after the collection sets one of them.
+- The schema must come from the table definition. A `format_schema` wins over a `kafka_schema`, and a value in the table definition wins over its named collection. A definer is refused when the schema in use comes from the named collection, and is not used once the table is loaded again after it does.
 - `SQL SECURITY NONE` is not supported.
 
 ## TLS and SASL with named collections {#kafka-tls-sasl-named-collections}
