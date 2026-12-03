@@ -479,13 +479,21 @@ static bool canComputeJoinKeyTwice(const JoinActionRef & key)
     return true;
 }
 
+/// An alias has the value of its child.
+static const ActionsDAG::Node * skipAliases(const ActionsDAG::Node * node)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.front();
+    return node;
+}
+
 /// A JOIN key that is an expression, such as `toDate(l.ts)`, is not an input of the filter above the JOIN:
 /// the filter computes it again, so no input has the key's name. Returns the nodes of `filter_dag` that
 /// compute such a key from `key_names`, with the name of that key.
 static UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> findJoinKeyExpressionsInFilter(
     const ActionsDAG & filter_dag,
     const JoinStepLogical & join_step,
-    const VectorWithMemoryTracking<JoinActionRefPair> & equivalent_expressions,
+    const std::vector<JoinActionRefPair> & equivalent_expressions,
     const NameSet & key_names)
 {
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> key_nodes;

@@ -681,7 +681,7 @@ public:
     static std::optional<ActionsForFilterPushDown> createActionsForConjunction(
         NodeRawConstPtrs conjunction,
         const ColumnsWithTypeAndName & all_inputs,
-        UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping = nullptr);
+        std::unordered_map<const Node *, const Node *> * cloned_nodes_mapping = nullptr);
 
 private:
     NodeRawConstPtrs getParents(const Node * target) const;
