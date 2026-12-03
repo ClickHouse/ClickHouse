@@ -1039,6 +1039,14 @@ String childRequestPath(const String & path, std::string_view name)
     return path + "." + String(name);
 }
 
+/// The hint for the keys of a map from the type `key` requested for them (may be null): the keys of a map are
+/// never `Nullable`, while a request for them can add the nullability to the output (`t.keys Array(Nullable(String))`),
+/// which is applied when the column is cast to the requested type, and is not a valid key type of the hint.
+DataTypePtr mapKeyHint(const DataTypePtr & key)
+{
+    return key ? removeNullableOrLowCardinalityNullable(key) : key;
+}
+
 /// The type requested for the decoded column of type `type` at the dotted `path` (below `array_depth` arrays)
 /// by the requested column of that name, or else by `requested` (the part of the type requested for an enclosing
 /// column that describes this one, may be null), with the requested subcolumns below it merged in, and the decoded
@@ -1097,7 +1105,7 @@ DataTypePtr requestedTypeOrSubcolumns(
             map->getValueType(), childRequestPath(path, "values"), array_depth + 1, find_requested, case_insensitive, requested_value);
         if (key.get() == requested_key.get() && value.get() == requested_value.get())
             return requested;
-        return std::make_shared<DataTypeMap>(key ? key : map->getKeyType(), value ? value : map->getValueType());
+        return std::make_shared<DataTypeMap>(key ? mapKeyHint(key) : map->getKeyType(), value ? value : map->getValueType());
     }
     return requested;
 }
@@ -1619,7 +1627,7 @@ DataTypePtr keyLookupSourceHint(
             if (!key_hint)
                 key_hint = map->getKeyType();
             /// The whole rest of the name is the serialized key, so the looked-up value has the requested type.
-            return std::make_shared<DataTypeMap>(key_hint, subcolumn_type);
+            return std::make_shared<DataTypeMap>(mapKeyHint(key_hint), subcolumn_type);
         }
         if ((component == "keys" || component == "values") && !rest.empty())
         {
@@ -1634,7 +1642,8 @@ DataTypePtr keyLookupSourceHint(
             if (!elements_hint)
                 return nullptr;
             const DataTypePtr element_hint = assert_cast<const DataTypeArray &>(*elements_hint).getNestedType();
-            return std::make_shared<DataTypeMap>(keys ? element_hint : map->getKeyType(), keys ? map->getValueType() : element_hint);
+            return std::make_shared<DataTypeMap>(
+                keys ? mapKeyHint(element_hint) : map->getKeyType(), keys ? map->getValueType() : element_hint);
         }
     }
 
