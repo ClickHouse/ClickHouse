@@ -310,9 +310,51 @@ struct ReplaceRegexpImpl
         return found_match;
     }
 
+    /// `Instructions` for `processStringJIT`. The literals are in a padded buffer, so that they can be copied with
+    /// `memcpySmallAllowReadWriteOverflow15` like the parts of the haystack.
+    struct JITInstructions
+    {
+        struct Step
+        {
+            /// If not negative, the step substitutes this capturing group, otherwise it pastes the literal.
+            int substitution_num;
+            const char * literal;
+            size_t literal_size;
+        };
+
+        VectorWithMemoryTracking<Step> steps;
+        PaddedPODArray<char> literals;
+        size_t num_substitutions = 0;
+
+        explicit JITInstructions(const Instructions & source)
+        {
+            size_t literals_size = 0;
+            for (const auto & instr : source)
+                literals_size += instr.literal.size();
+            /// Not resized later, so the pointers to the literals stay valid.
+            literals.resize(literals_size);
+
+            steps.reserve(source.size());
+            size_t literal_pos = 0;
+            for (const auto & instr : source)
+            {
+                if (instr.substitution_num >= 0)
+                    ++num_substitutions;
+                if (!instr.literal.empty())
+                    memcpy(&literals[literal_pos], instr.literal.data(), instr.literal.size());
+                steps.push_back({instr.substitution_num, literals.data() + literal_pos, instr.literal.size()});
+                literal_pos += instr.literal.size();
+            }
+        }
+    };
+
     /// `processString` for a JIT-compiled matcher (see `CompileRegexp.h`). Mirrors the loop above,
     /// but uses the native matcher to find matches and capture pointers for `\N` substitutions.
     /// `capture_starts`/`capture_ends` are scratch arrays of at least `matcher.num_captures` elements.
+    ///
+    /// The loop over the matches is limited by the frontend of the CPU (on x86-64 it executes about 5.7 instructions per
+    /// cycle, calling the matcher for every match), so it has few branches: the result is reserved once per match and every
+    /// part of it is copied with `memcpySmallAllowReadWriteOverflow15` instead of a call to `memcpy`.
     static void processStringJIT(
         const char * haystack_data,
         size_t haystack_length,
@@ -321,7 +363,7 @@ struct ReplaceRegexpImpl
         const RegexpJITMatcher & matcher,
         const uint8_t ** capture_starts,
         const uint8_t ** capture_ends,
-        const Instructions & instructions,
+        const JITInstructions & instructions,
         CancellationBudget & budget)
     {
         const auto * begin = reinterpret_cast<const uint8_t *>(haystack_data);
@@ -341,38 +383,44 @@ struct ReplaceRegexpImpl
                 const size_t match_length = match_end - match_start;
 
                 const size_t bytes_to_copy = match_start - copy_pos;
-                res_data.resize(res_data.size() + bytes_to_copy);
-                memcpySmallAllowReadWriteOverflow15(&res_data[res_offset], haystack_data + copy_pos, bytes_to_copy);
-                res_offset += bytes_to_copy;
+                /// Every capturing group is a part of the match, so this is enough for the prefix and the replacement.
+                res_data.reserve(
+                    res_offset + bytes_to_copy + instructions.literals.size() + instructions.num_substitutions * match_length);
+                char * out = reinterpret_cast<char *>(res_data.data() + res_offset);
+                memcpySmallAllowReadWriteOverflow15(out, haystack_data + copy_pos, bytes_to_copy);
+                out += bytes_to_copy;
                 copy_pos += bytes_to_copy + match_length;
                 match_pos = copy_pos;
 
                 /// Charged from inside the loop in chunks, see `processString`.
                 size_t units_since_charge = 0;
-                for (const auto & instr : instructions)
+                for (const auto & instr : instructions.steps)
                 {
-                    std::string_view replacement;
+                    const char * replacement = instr.literal;
+                    size_t replacement_size = instr.literal_size;
                     if (instr.substitution_num >= 0)
                     {
                         const uint8_t * s = capture_starts[instr.substitution_num];
                         const uint8_t * e = capture_ends[instr.substitution_num];
-                        if (s != nullptr && e != nullptr)
-                            replacement = std::string_view(reinterpret_cast<const char *>(s), e - s);
+                        /// A capturing group that did not participate in the match has null pointers. The haystack
+                        /// stands in for them, as the copy reads (and MSan unpoisons) the bytes after its source.
+                        const bool participated = s != nullptr && e != nullptr;
+                        replacement = participated ? reinterpret_cast<const char *>(s) : haystack_data;
+                        replacement_size = participated ? e - s : 0;
                     }
-                    else
-                        replacement = instr.literal;
 
-                    res_data.resize(res_data.size() + replacement.size());
-                    if (!replacement.empty())
-                        memcpy(&res_data[res_offset], replacement.data(), replacement.size());
-                    res_offset += replacement.size();
-                    units_since_charge += 1 + replacement.size() / CancellationBudget::bytes_per_unit;
+                    memcpySmallAllowReadWriteOverflow15(out, replacement, replacement_size);
+                    out += replacement_size;
+                    units_since_charge += 1 + replacement_size / CancellationBudget::bytes_per_unit;
                     if (units_since_charge >= CancellationBudget::units_per_instruction_charge)
                     {
                         budget.chargeUnits(units_since_charge);
                         units_since_charge = 0;
                     }
                 }
+
+                res_offset = out - reinterpret_cast<char *>(res_data.data());
+                res_data.resize_assume_reserved(res_offset);
 
                 /// See `processString`.
                 budget.chargeUnits(1 + units_since_charge + bytes_to_copy / CancellationBudget::bytes_per_unit);
@@ -387,7 +435,7 @@ struct ReplaceRegexpImpl
                     if (match_pos > haystack_length)
                         can_finish_current_string = true;
                 }
-                else if (instructions.empty() && match_pos == haystack_length)
+                else if (instructions.steps.empty() && match_pos == haystack_length)
                 {
                     can_finish_current_string = true;
                 }
@@ -428,6 +476,7 @@ struct ReplaceRegexpImpl
         const Instructions & instructions,
         CancellationBudget budget)
     {
+        const JITInstructions jit_instructions(instructions);
         ColumnString::Offset res_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -438,7 +487,7 @@ struct ReplaceRegexpImpl
             const char * hs_data = reinterpret_cast<const char *>(haystack_data.data() + from);
             const size_t hs_length = static_cast<size_t>(haystack_offsets[i] - from);
 
-            processStringJIT(hs_data, hs_length, res_data, res_offset, matcher, capture_starts, capture_ends, instructions, budget);
+            processStringJIT(hs_data, hs_length, res_data, res_offset, matcher, capture_starts, capture_ends, jit_instructions, budget);
             res_offsets[i] = res_offset;
         }
     }
