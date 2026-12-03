@@ -288,9 +288,14 @@ NameSet injectRequiredColumns(
             if (!storage_snapshot->tryGetColumn(options, column.name))
                 continue;
             available_columns.push_back(column);
-            /// A column that a pending mutation drops is filled from its default, which can read other columns.
-            if (!alter_conversions || !alter_conversions->isColumnDropped(column.name, share_nested)
-                || !defaultReadsColumns(storage_snapshot->metadata->getColumns(), column.name, default_reads_columns))
+            /// A column the part does not store (resolved as in `injectRequiredColumnsRecursively`) is filled from its
+            /// default, which can read other columns.
+            auto name_in_part = column.name;
+            if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+                name_in_part = alter_conversions->getColumnOldName(name_in_part);
+            const bool stored = data_part_info_for_reader.getColumnsDescription().hasPhysical(name_in_part)
+                && !(alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested));
+            if (stored || !defaultReadsColumns(storage_snapshot->metadata->getColumns(), column.name, default_reads_columns))
                 readable_columns.push_back(column);
         }
 

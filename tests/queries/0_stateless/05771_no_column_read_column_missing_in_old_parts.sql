@@ -1,7 +1,8 @@
 -- A read that needs no column does not use a column whose default reads stored columns (also through an alias,
 -- t_alias_reads) where a part does not store it or a pending mutation drops it: computing it reads them and can throw.
 -- A column whose default reads no stored column is still used (t_clear, t_literal, t_constant, t_lambda, t_alias,
--- t_added), and so is a column that old parts store under its name before a pending rename (t_rename_insert, t_rename_readd).
+-- t_added), and so is a column that old parts store under its name before a pending rename (t_rename_insert, t_rename_readd,
+-- t_rename_drop).
 
 DROP TABLE IF EXISTS t_materialized;
 CREATE TABLE t_materialized (k UInt64, flag UInt8, url String) ENGINE = MergeTree ORDER BY k
@@ -226,3 +227,12 @@ INSERT INTO t_added (s) SELECT repeat(hex(sipHash128(number)), 30) FROM numbers(
 SELECT count() FROM t_added SETTINGS query_plan_remove_unused_columns = 1, optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, max_bytes_to_read = 100000;
 SELECT count() FROM t_added SETTINGS query_plan_remove_unused_columns = 0, optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, max_bytes_to_read = 100000;
 DROP TABLE t_added;
+
+DROP TABLE IF EXISTS t_rename_drop;
+CREATE TABLE t_rename_drop (a UInt8, c UInt8 DEFAULT toUInt8(s), s String) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_rename_drop;
+INSERT INTO t_rename_drop (a, c, s) SELECT 0, 0, repeat(hex(sipHash128(number)), 30) FROM numbers(1000);
+ALTER TABLE t_rename_drop RENAME COLUMN a TO retired, RENAME COLUMN c TO a, DROP COLUMN retired SETTINGS alter_sync = 0;
+SELECT count() FROM t_rename_drop WHERE _part_offset % 2 = 0 SETTINGS max_bytes_to_read = 100000;
+DROP TABLE t_rename_drop;
