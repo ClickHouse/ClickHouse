@@ -1188,8 +1188,10 @@ static ColumnPtr extractTupleElementConversionFailures(
             if (source_null_map)
             {
                 const auto & source_nulls = assert_cast<const ColumnUInt8 &>(*source_null_map).getData();
+                /// Both operands are predicates: complementing a truthy source byte such as
+                /// 2 leaves bit 0 clear, which would read that NULL row as present.
                 for (size_t row = 0; row < rows; ++row)
-                    failures[row] |= result_nulls[row] & ~source_nulls[row];
+                    failures[row] |= static_cast<UInt8>(result_nulls[row] != 0) & static_cast<UInt8>(source_nulls[row] == 0);
             }
             else
             {
