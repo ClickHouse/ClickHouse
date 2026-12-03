@@ -4,18 +4,18 @@
 #
 # A distributed plan query (make_distributed_plan = 1) is a DAG of stages, each split into tasks.
 # On the initiator, the execution of the plan is one span with the shape of the DAG in its
-# attributes, and the dispatch of every task is a span under it:
+# attributes, and every stage is a span under it, from its start to the end of its last task:
 #
 #   query (initiator)
-#   └── DistributedPlanExecutor::execute          clickhouse.distributed.{query_id,stages,tasks,stage_dependencies,...}
-#       ├── DistributedPlanTask::dispatch [CLIENT] clickhouse.distributed.{task_id,stage,depends_on}, clickhouse.target_host
-#       ├── DistributedPlanTask::dispatch [CLIENT]
+#   └── DistributedPlanExecutor::execute      clickhouse.distributed.{query_id,stages,tasks,stage_dependencies,...}
+#       ├── DistributedPlanStage::execute     clickhouse.distributed.{stage,depends_on,tasks}, clickhouse.exchange.kind
+#       │   └── (the tasks of the stage)
+#       ├── DistributedPlanStage::execute
 #       └── ...
 #
-# With distributed_plan_execute_locally = 1 nothing is sent: the dispatch spans are INTERNAL and
-# carry no target host. The execution span ends OK with the last stage and ERROR with the failure
-# of a task. Only lower bounds are asserted: the number of stages and tasks is an implementation
-# detail of the planner.
+# The execution span ends OK with the last stage and ERROR with the failure of a task; a stage that
+# did not finish is left UNSET. Only lower bounds are asserted: the number of stages and tasks is an
+# implementation detail of the planner.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -63,29 +63,27 @@ function execution_span_ids
 
 # The spans of one trace, in the order asserted below:
 # 1. `DistributedPlanExecutor::execute` spans with the DAG attributes and the given status;
-# 2. `DistributedPlanTask::dispatch` spans of the given kind with the task attributes, an OK status
-#    and (unless the tasks run locally) a target host, whose parent is an execution span;
-# 3. `DistributedPlanTask::dispatch` spans of the trace that lack any of the above.
+# 2. `DistributedPlanStage::execute` spans with the stage attributes and one of the given statuses,
+#    ending no earlier than they start, whose parent is an execution span;
+# 3. `DistributedPlanStage::execute` spans of the trace that lack any of the above.
 function span_counts_query
 {
     local _trace_id="$1"
     local _query_id="$2"
     local _execute_locally="$3"
     local _execution_status="$4"
-    local _dispatch_kind="$5"
-    local _host_condition="attribute['clickhouse.target_host'] != ''"
-    [[ "$_execute_locally" == 1 ]] && _host_condition="attribute['clickhouse.target_host'] = ''"
+    local _stage_statuses="$5"
     echo "
         with UUIDNumToString(toFixedString(unhex('$_trace_id'), 16)) as t,
-            operation_name = 'DistributedPlanTask::dispatch' and kind = '$_dispatch_kind'
-                and attribute['clickhouse.distributed.task_id'] != ''
+            operation_name = 'DistributedPlanStage::execute' and kind = 'INTERNAL'
                 and attribute['clickhouse.distributed.stage'] != ''
+                and toUInt64OrZero(attribute['clickhouse.distributed.tasks']) >= 1
                 and attribute['clickhouse.initial_query_id'] = '$_query_id'
                 and mapContains(attribute, 'clickhouse.distributed.depends_on')
                 and mapContains(attribute, 'clickhouse.exchange.kind')
-                and $_host_condition
-                and status_code = 'OK'
-                and parent_span_id in ($(execution_span_ids "$_trace_id")) as good_dispatch
+                and status_code in ($_stage_statuses)
+                and finish_time_us >= start_time_us
+                and parent_span_id in ($(execution_span_ids "$_trace_id")) as good_stage
         select
             countIf(operation_name = 'DistributedPlanExecutor::execute' and kind = 'INTERNAL'
                 and attribute['clickhouse.distributed.query_id'] != ''
@@ -96,8 +94,8 @@ function span_counts_query
                 and attribute['clickhouse.distributed.final_result_stream'] != ''
                 and attribute['clickhouse.distributed.execute_locally'] = '$_execute_locally'
                 and status_code = '$_execution_status'),
-            countIf(good_dispatch),
-            countIf(operation_name = 'DistributedPlanTask::dispatch' and not good_dispatch)
+            countIf(good_stage),
+            countIf(operation_name = 'DistributedPlanStage::execute' and not good_stage)
         from system.opentelemetry_span_log
         where finish_date >= yesterday() and trace_id = t
     "
@@ -149,14 +147,14 @@ function check_execution_spans_under_initiator
 }
 
 # $1 - execute_locally, $2 - the expression to aggregate, $3 - expected status of the execution span,
-# $4 - expected kind of the dispatch spans, $5 - expected minimum counts (see span_counts_query),
+# $4 - allowed statuses of the stage spans, $5 - expected minimum counts (see span_counts_query),
 # $6 - label for the output.
 function run_check
 {
     local _execute_locally="$1"
     local _expression="$2"
     local _execution_status="$3"
-    local _dispatch_kind="$4"
+    local _stage_statuses="$4"
     local _expected
     read -ra _expected <<< "$5"
     local _label="$6"
@@ -170,7 +168,7 @@ function run_check
     local _counts_ok=0 _chain_ok=0
     for _retry in {1..30}; do
         ${CLICKHOUSE_CLIENT} -q "system flush logs opentelemetry_span_log"
-        read -ra _counts <<< "$(${CLICKHOUSE_CLIENT} -q "$(span_counts_query "$_trace_id" "$_query_id" "$_execute_locally" "$_execution_status" "$_dispatch_kind")" | tr '\t' ' ')"
+        read -ra _counts <<< "$(${CLICKHOUSE_CLIENT} -q "$(span_counts_query "$_trace_id" "$_query_id" "$_execute_locally" "$_execution_status" "$_stage_statuses")" | tr '\t' ' ')"
         _counts_ok=1
         for _i in "${!_expected[@]}"; do
             [[ "${_counts[$_i]:-0}" -ge "${_expected[$_i]}" ]] || _counts_ok=0
@@ -183,23 +181,23 @@ function run_check
     done
 
     if [[ $_counts_ok -eq 1 ]]; then
-        echo "$_label: execution and dispatch spans: OK"
+        echo "$_label: execution and stage spans: OK"
     else
-        echo "$_label: execution and dispatch spans: FAIL, counts: ${_counts[*]}, expected at least: ${_expected[*]}"
+        echo "$_label: execution and stage spans: FAIL, counts: ${_counts[*]}, expected at least: ${_expected[*]}"
     fi
     if [[ $_chain_ok -eq 1 ]]; then
         echo "$_label: execution spans descend from the initiator query span: OK"
     else
         echo "$_label: execution spans descend from the initiator query span: FAIL"
     fi
-    # Every dispatch span of the trace must be a well-formed child of the execution span: exact.
-    echo "$_label: dispatch spans outside the execution span: ${_counts[2]:-?}"
+    # Every stage span of the trace must be a well-formed child of the execution span: exact.
+    echo "$_label: stage spans outside the execution span: ${_counts[2]:-?}"
 }
 
-run_check 0 "" "OK" "CLIENT" "1 1" "stateless workers"
-run_check 1 "" "OK" "INTERNAL" "1 1" "local execution"
-# A task fails: the execution span records the failure. The dispatch of the failing task itself
-# succeeded (the worker accepted it), so the dispatch spans are still OK.
-run_check 0 "throwIf(x = 5, 'injected task failure')" "ERROR" "CLIENT" "1 1" "failing task"
+run_check 0 "" "OK" "'OK'" "1 1" "stateless workers"
+run_check 1 "" "OK" "'OK'" "1 1" "local execution"
+# A task fails: the execution span records the failure. The stages that finished before it are OK,
+# the others are left UNSET: the failure is on the execution span, not on a stage.
+run_check 0 "throwIf(x = 5, 'injected task failure')" "ERROR" "'OK', 'UNSET'" "1 1" "failing task"
 
 ${CLICKHOUSE_CLIENT} -q "drop table t_dp_otel_dag"
