@@ -45,6 +45,9 @@ namespace ErrorCodes
 }
 
 constexpr UInt64 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_CUBE_STEP = 9;
+/// First query-plan serialization version whose Cube step carries its removable constant
+/// GROUP BY keys (flag bit 8 and the payload after the aggregate descriptions).
+constexpr UInt64 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_MODIFIER_CONSTANT_KEYS = 22;
 
 static ITransformingStep::Traits getTraits()
 {
