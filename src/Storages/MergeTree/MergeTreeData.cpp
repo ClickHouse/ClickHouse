@@ -4732,9 +4732,60 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover, NameSet * sta
     /// under its name by the identity of its directory.
     const bool is_leader_election = (*settings)[MergeTreeSetting::leader_election];
 
-    /// The caller is responsible for refreshing the disk metadata cache before this call
-    /// if it needs the freshest view. The periodic refresh path (`refreshDataParts`) does
-    /// this in a rate-limited way; the leader-election takeover path forces a refresh.
+    /// Under `leader_election` a `PreActive` part belongs here to a write that was admitted while this server was the
+    /// leader in an earlier leadership epoch: a server that is not the writable leader admits no write, and the parts
+    /// that a scan loads itself are committed one by one, each before the next one is looked at. Such a write has put
+    /// the part into the index and has not committed it. It may have published the directory of the part already (a
+    /// merge publishes it in `Transaction::renameParts`, and takes the lock of the parts to commit only after that),
+    /// and then another leader may have loaded that directory and removed the parts that it covers. The commit of the
+    /// write is rejected by the leadership epoch, and for that very reason it leaves the published directory on the
+    /// storage (see `Transaction::undoPublishedRenames`). But until then the part is in the index, so this scan would
+    /// not load the directory listed under its name, while it would forget the covered parts that are gone from the
+    /// storage: the server would serve the table without the rows of that directory, and after a takeover it would
+    /// write to it. So the scan is refused before it changes anything, like on any other failure of it: a takeover is
+    /// retried on a later heartbeat, and a server that is not the leader keeps the set of parts of its previous
+    /// refresh, which is the one it has reported to the leader. The write waits for nothing that the scan holds, so it
+    /// goes on, fails and erases the part from the index, and the next scan loads the directory as any other one.
+    ///
+    /// A takeover makes this check after the leadership epoch was incremented, and under the lock of the parts. So a
+    /// write of an earlier epoch that puts a part into the index after the check publishes nothing: a write either
+    /// checks the epoch after it has indexed the part and before each rename (`Transaction::renameParts`), or holds the
+    /// lock of the parts from its check of the epoch to the commit (`INSERT`, a mutation). And a directory that such a
+    /// write published and gave up before the check is in the listing, which a takeover reads only after the check.
+    ///
+    /// Only the name of the part is read: a write renames the directory of a `PreActive` part without the lock of the parts.
+    if (is_leader_election)
+    {
+        size_t held_parts = 0;
+        String held_part_name;
+        {
+            auto parts_lock = lockParts();
+            for (const auto & part : getDataPartsStateRange(DataPartState::PreActive))
+            {
+                if (held_parts == 0)
+                    held_part_name = part->name;
+                ++held_parts;
+            }
+        }
+
+        if (held_parts != 0)
+            throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                "Cannot synchronize the parts with the shared storage: part {} ({} such parts in total) is still held by a write "
+                "that was admitted in an earlier leadership epoch and has not committed it; {} until the write gives the part up "
+                "(leader_election)",
+                held_part_name, held_parts,
+                strict_takeover ? "refusing to enable writes" : "keeping the current set of parts");
+    }
+
+    /// The periodic refresh (`refreshDataParts`) refreshes the metadata of the disks before this call, in a rate-limited
+    /// way. A takeover needs the listing as of now, and it must be read after the check above, so it is loaded again
+    /// here. A full listing, not `disk->refresh(0)`: an incremental refresh reuses the cached file list of a
+    /// directory whose `prefix.path` did not change, but adding a file to a directory in the implicit form does not
+    /// rewrite it. The state that a takeover loads after the parts reads such long-lived directories (e.g.
+    /// `deduplication_logs`, where the previous leader may have published a new log after this node cached the listing).
+    if (strict_takeover)
+        for (const auto & disk : disks)
+            disk->getMetadataStorage()->dropCache();
 
     PartLoadingTree::PartLoadingInfos parts_to_load;
     UnorderedSetWithMemoryTracking<String> scanned_disks;
@@ -4863,19 +4914,32 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover, NameSet * sta
     /// does not refresh its parts once it is writable, so a directory skipped here stays unknown to it. Its rows would not be
     /// served, and a merge of the neighbouring parts would cover its block numbers. The `retireParts*` passes above have
     /// forgotten every `Active` and `Outdated` part whose directory is no longer the listed one. A part in another state is
-    /// held by an operation that started before this scan: `Deleting` by a cleanup that selected it, `PreActive` by a write
-    /// that published its directory and has not committed it. Such a part cannot be forgotten, because its operation still
-    /// refers to it, and the directory listed under its name is another one in two cases: it replaced the directory of the
-    /// part on the same disk (a name reused after an empty-table restart), or it is on another disk while the directory of the
-    /// part is not listed on its own disk (the other leader moved the replacement there). The operation is fenced by the
-    /// leadership epoch, so it gives the part up as soon as it goes on. Until then the takeover is refused, like on any other
-    /// failure of this scan, and it is retried on a later heartbeat, when the part is either gone or `Outdated` and is
-    /// reconciled by the passes above.
+    /// held by an operation that started before this scan, or by a write of an earlier leadership epoch: `Deleting` by a
+    /// cleanup that selected it, `PreActive` by a write that has not committed it. Such a part cannot be forgotten, because
+    /// its operation still refers to it.
+    /// A `PreActive` part is not committed by its write: the scan has started without such parts (see the beginning of the
+    /// function), so the write has put the part into the index after that, and it is rejected by the leadership epoch before
+    /// it publishes the directory of the part. So whatever directory is listed under the name of the part, it is not the
+    /// one that this part would make active, and it is not loaded while the part is in the index.
+    /// For a `Deleting` part the directory listed under its name is another one in two cases: it replaced the directory of
+    /// the part on the same disk (a name reused after an empty-table restart), or it is on another disk while the directory
+    /// of the part is not listed on its own disk (the other leader moved the replacement there).
+    /// The operation is fenced by the leadership epoch, so it gives the part up as soon as it goes on. Until then the
+    /// takeover is refused, like on any other failure of this scan, and it is retried on a later heartbeat, when the part
+    /// is either gone or `Outdated` and is reconciled by the passes above.
     /// Must be called with the parts lock held, with a part that is indexed under the part info of a listed directory.
-    auto refuse_takeover_if_held_part_hides_another_directory = [&](const DataPartPtr & part)
+    auto refuse_takeover_if_held_part_hides_listed_directory = [&](const DataPartPtr & part)
     {
         if (part->getState() == DataPartState::Active || part->getState() == DataPartState::Outdated)
             return;
+
+        /// The directory of a `PreActive` part is not read: its write renames it without the lock of the parts.
+        if (part->getState() == DataPartState::PreActive)
+            throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                "Part {} is held by a write that was admitted in an earlier leadership epoch and has not committed it, "
+                "while a directory with the same name is listed on the shared storage and is not loaded because of it; "
+                "refusing to enable writes until the write gives the part up (leader_election)",
+                part->getNameWithState());
 
         const auto & part_storage = part->getDataPartStorage();
         const auto disk_name = part_storage.getDiskName();
@@ -4914,7 +4978,7 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover, NameSet * sta
             return;
         }
         if (strict_takeover)
-            refuse_takeover_if_held_part_hides_another_directory(*it);
+            refuse_takeover_if_held_part_hides_listed_directory(*it);
         if ((*it)->getState() != DataPartState::Active)
             for (const auto & [_, child] : node->children)
                 seed(child);

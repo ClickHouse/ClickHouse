@@ -561,11 +561,11 @@ void StorageMergeTree::startup()
                     /// so advancing `increment` past that max is sufficient to avoid block-number
                     /// reuse.
                     ///
-                    /// Force the refresh here (bypassing the rate limit) rather than inside
-                    /// `loadNewlyAppearedParts`, so the periodic follower path
-                    /// (`refreshDataParts`) does not double-refresh on every cycle. Leadership
-                    /// transitions are infrequent, so the extra unrate-limited listing pressure
-                    /// is bounded.
+                    /// The strict scan forces that reload itself (bypassing the rate limit of the
+                    /// periodic follower path, `refreshDataParts`), after it has checked that no
+                    /// write of an earlier leadership epoch still holds a part: see the beginning
+                    /// of `loadNewlyAppearedParts`. Leadership transitions are infrequent, so the
+                    /// extra unrate-limited listing pressure is bounded.
                     ///
                     /// User-facing writes are gated by `writes_enabled` in
                     /// `MergeTreeLeaderElection`, which the election task flips to true only
@@ -578,13 +578,6 @@ void StorageMergeTree::startup()
                     /// election task will retry on the next heartbeat.
                     try
                     {
-                        /// A full listing, not `disk->refresh(0)`: an incremental refresh reuses the cached
-                        /// file list of a directory whose `prefix.path` did not change, but adding a file to a
-                        /// directory in the implicit form does not rewrite it. The state loaded below reads
-                        /// such long-lived directories (e.g. `deduplication_logs`, where the previous leader
-                        /// may have published a new log after this node cached the listing).
-                        for (const auto & disk : getStoragePolicy()->getDisks())
-                            disk->getMetadataStorage()->dropCache();
                         /// Strict load: broken/duplicate parts get the cleanup (detach/remove)
                         /// that the read-only pre-lease and follower loaders skipped, replayed
                         /// here under the held lease — bounded by `max_suspicious_broken_parts`,
