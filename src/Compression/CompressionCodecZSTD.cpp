@@ -11,6 +11,7 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/PerCPU.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/memory.h>
@@ -226,7 +227,7 @@ UInt32 CompressionCodecZSTD::doCompressData(const char * source, UInt32 source_s
 
 UInt32 CompressionCodecZSTD::doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const
 {
-    MemoryTrackerBlockerInThread blocker;
+    ServerOwnedMemoryScope blocker;
     LockMemoryExceptionInThread lock(VariableContext::Global);
     auto holder = getDecompressionContext();
     size_t res = ZSTD_decompressDCtx(holder->get(), dest, uncompressed_size, source, source_size);
@@ -272,7 +273,7 @@ void ZstdIncrementalDecompressor::reset()
         impl->next_frames_to_decompress_at_once = 1;
 
     --num_incremental_frames;
-    MemoryTrackerBlockerInThread blocker;
+    ServerOwnedMemoryScope blocker;
     LockMemoryExceptionInThread lock(VariableContext::Global);
     releaseDecompressionContext(impl->context);
 }
@@ -306,7 +307,7 @@ bool ZstdIncrementalDecompressor::start(const char * source, size_t source_size,
     if (!impl)
         impl = std::make_unique<Impl>();
     {
-        MemoryTrackerBlockerInThread blocker;
+        ServerOwnedMemoryScope blocker;
         LockMemoryExceptionInThread lock(VariableContext::Global);
         impl->context = getDecompressionContext();
     }
@@ -415,7 +416,7 @@ void registerCodecZSTD(CompressionCodecFactory & factory)
 
             const auto children = arguments->children;
             const auto * literal = children[0]->as<ASTLiteral>();
-            if (!literal)
+            if (!literal || !isInt64OrUInt64orBoolFieldType(literal->value.getType()))
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "ZSTD codec argument must be integer");
 
             level = static_cast<int>(literal->value.safeGet<UInt64>());
@@ -428,7 +429,7 @@ void registerCodecZSTD(CompressionCodecFactory & factory)
             if (arguments->children.size() > 1)
             {
                 const auto * window_literal = children[1]->as<ASTLiteral>();
-                if (!window_literal)
+                if (!window_literal || !isInt64OrUInt64orBoolFieldType(window_literal->value.getType()))
                     throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "ZSTD codec second argument must be integer");
 
                 const int window_log = static_cast<int>(window_literal->value.safeGet<UInt64>());
