@@ -33,6 +33,7 @@ public:
         const StorageID & table_id,
         const StorageInMemoryMetadata & metadata,
         bool attach,
+        bool fresh_definition,
         std::string_view primary_key_,
         const std::string & root_path_,
         UInt64 keys_limit_,
