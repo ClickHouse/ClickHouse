@@ -33,16 +33,18 @@ PatchParts getPatchesForPart(const MergeTreePartInfo & source_part, const DataPa
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected patch part, got: {}", patch_part->name);
 
     std::shared_ptr<const KeyDescription> sorting_key;
+    bool sorted_by_identity_within_keys = false;
     NameSet stored_sorting_key_columns;
     const auto & patch_part_index = patch_part->getPatchPartIndex();
 
     if (patch_part_index.getFormatVersion() == MergeTreePatchPartsVersion::V2)
     {
-        sorting_key = patch_part->storage.getPatchPartSortingKey(*patch_part);
+        std::tie(sorting_key, sorted_by_identity_within_keys) = patch_part->storage.getPatchPartSortingKey(*patch_part);
         stored_sorting_key_columns = getSortingKeyColumnsInPatch(patch_part->getMetadataSnapshot());
     }
 
-    return patch_part_index.getPatchParts(source_part, patch_part, std::move(sorting_key), std::move(stored_sorting_key_columns));
+    return patch_part_index.getPatchParts(
+        source_part, patch_part, std::move(sorting_key), sorted_by_identity_within_keys, std::move(stored_sorting_key_columns));
 }
 
 static String getColumnsHash(Names column_names)
@@ -479,7 +481,7 @@ bool patchHasHigherDataVersion(const IMergeTreeDataPartInfoForReader & patch, In
     return patchHasHigherDataVersion(patch.getPartName(), min_patch_version, max_patch_version, max_data_version);
 }
 
-PartsRange getPatchesToApplyOnMerge(const std::vector<MergeTreePartInfo> & patch_parts, PartsRangeView range, Int64 next_mutation_version)
+PartsRange getPatchesToApplyOnMerge(const std::vector<MergeTreePartInfo> & patch_parts, const PartsRange & range, Int64 next_mutation_version)
 {
     if (range.empty())
         return {};
