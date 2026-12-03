@@ -444,6 +444,16 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
 {
     StorageID target_id = getTableToWrite(local_context);
     auto target = DatabaseCatalog::instance().getTable(target_id, local_context);
+
+    /// Any grant on the target table implies `SHOW_TABLES` on it, so a user with no access to it is denied here, before
+    /// the refresh below, which could otherwise cost them remote I/O or show them its errors.
+    if (!local_context->getAccess()->isGranted(AccessType::SHOW_TABLES, target_id.database_name, target_id.table_name))
+        local_context->checkAccess(AccessType::INSERT, target_id.database_name, target_id.table_name);
+
+    /// The outer `INSERT` refreshes only the `Merge` table, so a data lake target would keep the schema of its last
+    /// direct query, and the values of the columns added to it since then would be silently left out below.
+    /// A lazy stand-in that is not loaded yet would report the columns of its `CREATE` query.
+    resolveStorageProxyLoading(target)->updateExternalDynamicMetadataIfExists(local_context);
     auto target_metadata = target->getInMemoryMetadataPtr(local_context, false);
 
     /// The columns of the `Merge` table that the target table does not have are not written, as they are read
