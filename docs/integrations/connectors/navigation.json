@@ -245,7 +245,8 @@
         "integrations/connectors/tools/gui",
         "integrations/connectors/tools/proxy",
         "integrations/connectors/tools/third-party-libraries",
-        "integrations/connectors/tools/nightingale/index"
+        "integrations/connectors/tools/nightingale/index",
+        "integrations/connectors/tools/gridpin/index"
       ]
     }
   ],
