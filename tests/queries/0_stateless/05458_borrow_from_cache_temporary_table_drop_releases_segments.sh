@@ -44,29 +44,31 @@ SETTINGS disk = disk(
     wait_for_blob_removal = 1
 );
 
--- The borrowed \`MergeTree\` table keeps a few files of its own on the disk, so compare with this baseline.
-CREATE TABLE baseline ENGINE = Memory AS SELECT count() AS c FROM system.filesystem_cache WHERE cache_name = '${cache_name}';
+-- The borrowed \`MergeTree\` table keeps a few files of its own on the disk, and the \`cache_creator\` table
+-- uses the same cache, so remember the segments that exist now and count only the other ones. Do not compare
+-- the total count with the baseline: background activity of these tables can remove a segment of the baseline.
+CREATE TABLE baseline ENGINE = Memory AS SELECT key, file_segment_range_begin FROM system.filesystem_cache WHERE cache_name = '${cache_name}';
 
 SELECT 'StripeLog';
 CREATE TEMPORARY TABLE t (k UInt64) ENGINE = StripeLog SETTINGS disk = '${disk_name}';
 INSERT INTO t VALUES (1), (2);
-SELECT count() > (SELECT c FROM baseline) FROM system.filesystem_cache WHERE cache_name = '${cache_name}';
+SELECT count() > 0 FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
 DROP TABLE t;
-SELECT count() - (SELECT c FROM baseline) FROM system.filesystem_cache WHERE cache_name = '${cache_name}';
+SELECT count() FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
 
 SELECT 'Set';
 CREATE TEMPORARY TABLE t (k UInt64) ENGINE = Set SETTINGS disk = '${disk_name}';
 INSERT INTO t VALUES (1), (2);
-SELECT count() > (SELECT c FROM baseline) FROM system.filesystem_cache WHERE cache_name = '${cache_name}';
+SELECT count() > 0 FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
 DROP TABLE t;
-SELECT count() - (SELECT c FROM baseline) FROM system.filesystem_cache WHERE cache_name = '${cache_name}';
+SELECT count() FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
 
 SELECT 'Join';
 CREATE TEMPORARY TABLE t (k UInt64, v String) ENGINE = Join(ANY, LEFT, k) SETTINGS disk = '${disk_name}';
 INSERT INTO t VALUES (1, 'a'), (2, 'b');
-SELECT count() > (SELECT c FROM baseline) FROM system.filesystem_cache WHERE cache_name = '${cache_name}';
+SELECT count() > 0 FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
 DROP TABLE t;
-SELECT count() - (SELECT c FROM baseline) FROM system.filesystem_cache WHERE cache_name = '${cache_name}';
+SELECT count() FROM system.filesystem_cache WHERE cache_name = '${cache_name}' AND (key, file_segment_range_begin) NOT IN (SELECT key, file_segment_range_begin FROM baseline);
 
 DROP TABLE baseline;
 DROP TABLE borrowed;
