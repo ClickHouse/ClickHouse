@@ -455,18 +455,22 @@ class JobConfigs:
             runs_on=RunnerLabels.MACOS_ARM_SMALL,
             requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
         ),
-        # The same fast test in a throwaway Tart VM; the first run on a host builds the image.
-        Job.ParamSet(
-            parameter=f"{BuildTypes.ARM_DARWIN}, tart",
-            runs_on=RunnerLabels.MACOS_ARM_SMALL,
-            requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
-            command="python3 ./ci/jobs/tart_fast_test_job.py",
-            timeout=3600,
-        ),
+        # The same fast test in a throwaway Tart VM, 15 times; the first run on a host builds the image.
+        *[
+            Job.ParamSet(
+                parameter=f"{BuildTypes.ARM_DARWIN}, tart, {i}",
+                runs_on=RunnerLabels.MACOS_ARM_SMALL,
+                requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
+                command="python3 ./ci/jobs/tart_fast_test_job.py",
+                timeout=3600,
+            )
+            for i in range(1, 16)
+        ],
     )
-    # The Tart job touches no host diagnostics, loopback aliases or test processes.
-    darwin_fast_test_jobs[1].pre_hooks = []
-    darwin_fast_test_jobs[1].post_hooks = ["python3 ./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py"]
+    # The Tart jobs touch no host diagnostics, loopback aliases or test processes.
+    for job in darwin_fast_test_jobs[1:]:
+        job.pre_hooks = []
+        job.post_hooks = ["python3 ./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py"]
     # The clang-tidy build does not link anything, so its object files are split
     # across independent shards, see `write_tidy_shard_targets` in `build_clickhouse.py`.
     tidy_build_arm_jobs = common_build_job_config.parametrize(

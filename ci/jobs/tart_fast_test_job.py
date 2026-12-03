@@ -43,6 +43,9 @@ def main():
     golden = darwin_tart.ensure_golden()
     guest = darwin_tart.Tart.clone(golden, f"job-ft-{int(time.time())}")
     guest.start()
+    imds = "http://169.254.169.254/latest"
+    exposed = guest.ssh(f"curl -sf -m 5 -o /dev/null {imds}/meta-data/ || curl -sf -m 5 -o /dev/null -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' {imds}/api/token", check=False) == 0
+    assert not exposed, f"the VM gets an answer from the EC2 instance metadata at {imds}"
     guest.ssh(f"sudo mkdir -p {shlex.quote(str(REPO))} && sudo chown {darwin_tart.GUEST_USER} {shlex.quote(str(REPO))}")
     guest.ssh(f"sudo rm -rf {DIAGNOSTIC_REPORTS}/*")
     darwin_tart.log("copying the checkout and job inputs into the VM")
