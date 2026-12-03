@@ -93,6 +93,10 @@ FROM (SELECT number * 1e96 AS y, 0.5e-100 * y * (1 + (toFloat64(number % 7) - 3)
 SELECT countIf(pointInPolygon((x, y), [(1e-100, 0.), (4., 0.), (4., 3.), (3.9, 3.), (3.9, 1.000000000000002), (0.1, 1.), (0.1, 3.), (0., 3.)])
     != pointInPolygon((x, y), materialize([(1e-100, 0.), (4., 0.), (4., 3.), (3.9, 3.), (3.9, 1.000000000000002), (0.1, 1.), (0.1, 3.), (0., 3.)])))
 FROM (SELECT 0.1 + (number % 97) * 0.04 AS x, 1. + intDiv(number, 97) * 2.220446049250313e-16 AS y FROM numbers(970));
+-- The last point of the outer ring is only near the first one, so the ring is closed by an edge between them.
+WITH [[(0.125, 0.125), (0.875, 0.125), (0.875, 0.875), (0.125, 0.875), (0., 0.5), (0.12499999999999997, 0.12500000000000003)],
+    [(0.15, 0.15), (0.18, 0.15), (0.18, 0.18), (0.15, 0.18)]] AS polygon
+SELECT pointInPolygon((0.12499999999999997, 0.125), polygon), pointInPolygon((0.12499999999999997, 0.125), materialize(polygon));
 
 DROP TABLE pip_pk;
 DROP TABLE pip_nopk;

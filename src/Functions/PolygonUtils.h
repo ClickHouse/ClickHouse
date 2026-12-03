@@ -453,6 +453,19 @@ void PointInPolygonWithGrid<CoordinateType>::calcGridAttributes(
 template <typename CoordinateType>
 void PointInPolygonWithGrid<CoordinateType>::buildGrid()
 {
+    /// The edges of a ring are ring[i] -> ring[i + 1], but `Geo::correct` leaves a ring open if its last point is near the first.
+    auto close_ring = [](Ring & ring)
+    {
+        if (!ring.empty() && !(ring.back() == ring.front()))
+        {
+            Point first = ring.front();
+            ring.push_back(first);
+        }
+    };
+    close_ring(polygon.outer);
+    for (auto & inner : polygon.inners)
+        close_ring(inner);
+
     Box box;
     calcGridAttributes(box);
 

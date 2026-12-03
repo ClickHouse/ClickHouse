@@ -11,8 +11,8 @@ hole outside shell, counts	4480	4480
 valid hole, dense	4480	4480
 valid hole forces key, dense	4480
 valid hole forces key, lightweight	4480
-degenerate ring, dense	14	14
-degenerate ring, lightweight	14	14
+degenerate ring, dense	11	11
+degenerate ring, lightweight	11	11
 valid ring, dense	1681	1681
 valid ring, lightweight	1681	1681
 valid ring forces key, dense	1681
