@@ -90,48 +90,20 @@ void KafkaConsumer2::updateOffsets(TopicPartitionOffsets && topic_partition_offs
 {
     chassert(client);
 
-    /// Offsets missing from Keeper resolve to the broker-committed offset of
-    /// the group, and to the earliest offset when the group has none either.
-    std::vector<Kafka::TopicPartition> unresolved;
-    for (const auto & tpo : topic_partition_offsets)
-        if (tpo.offset == INVALID_OFFSET)
-            unresolved.push_back(Kafka::TopicPartition{tpo.topic, tpo.partition_id});
-
-    CurrentOffsetsMap resolved;
-    if (!unresolved.empty())
-    {
-        for (const auto & committed : client->fetchCommittedOffsets(group, unresolved, OFFSET_RESOLUTION_TIMEOUT))
-            if (committed.offset >= 0)
-                resolved.emplace(TopicPartition{committed.topic, committed.partition}, committed.offset);
-
-        for (const auto & tp : unresolved)
-        {
-            if (resolved.contains(TopicPartition{tp.topic, tp.partition}))
-                continue;
-            const auto earliest = client->listOffset(tp, Kafka::OffsetSpec::earliest(), OFFSET_RESOLUTION_TIMEOUT);
-            LOG_TRACE(
-                log,
-                "Topic-partition [{}:{}] has no committed offset in Keeper or Kafka, starting from the earliest offset {}",
-                tp.topic,
-                tp.partition,
-                earliest);
-            resolved.emplace(TopicPartition{tp.topic, tp.partition}, earliest);
-        }
-    }
-
-    std::unordered_set<TopicPartition, TopicPartitionHash, TopicPartitionEquality> new_partitions;
+    /// No requests to the brokers here. This is also how the consumer is returned to the committed
+    /// offsets after a failure, so it must not depend on the brokers being reachable, and a topic
+    /// that the brokers do not know must not take the other partitions of the assignment with it.
     CurrentOffsetsMap new_offsets;
     for (const auto & tpo : topic_partition_offsets)
-    {
-        new_partitions.insert(tpo);
-        const auto offset = tpo.offset == INVALID_OFFSET ? resolved.at(tpo) : tpo.offset;
-        new_offsets.emplace(tpo, offset);
-    }
+        new_offsets.emplace(tpo, tpo.offset);
 
-    std::erase_if(readers, [&](const auto & entry) { return !new_partitions.contains(entry.first); });
+    std::erase_if(readers, [&](const auto & entry) { return !new_offsets.contains(entry.first); });
     for (const auto & [tp, offset] : new_offsets)
     {
-        if (const auto it = readers.find(tp); it != readers.end())
+        /// Without an offset, where to start is asked from the brokers at the first poll of the partition, see `readerFor`.
+        if (offset == INVALID_OFFSET)
+            readers.erase(tp);
+        else if (const auto it = readers.find(tp); it != readers.end())
             it->second.seek(offset);
         else
             readers.try_emplace(tp, *client, Kafka::TopicPartition{tp.topic, tp.partition_id}, offset);
@@ -144,6 +116,46 @@ void KafkaConsumer2::updateOffsets(TopicPartitionOffsets && topic_partition_offs
         offsets_snapshot = std::move(new_offsets);
     }
     stalled_status = StalledStatus::NOT_STALLED;
+}
+
+Kafka::PartitionReader & KafkaConsumer2::readerFor(const TopicPartition & topic_partition)
+{
+    if (const auto it = readers.find(topic_partition); it != readers.end())
+        return it->second;
+
+    {
+        std::lock_guard lock(offsets_snapshot_mutex);
+        if (!offsets_snapshot.contains(topic_partition))
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Topic-partition [{}:{}] is not assigned; `updateOffsets` must assign it first",
+                topic_partition.topic,
+                topic_partition.partition_id);
+    }
+
+    /// The partition has no offset in Keeper. It starts at the offset that the consumer group has
+    /// in the brokers, and at the earliest offset when the group has none either.
+    const Kafka::TopicPartition tp{topic_partition.topic, topic_partition.partition_id};
+    Int64 offset = -1;
+    for (const auto & committed : client->fetchCommittedOffsets(group, {tp}, OFFSET_RESOLUTION_TIMEOUT))
+        offset = committed.offset;
+    if (offset < 0)
+    {
+        offset = client->listOffset(tp, Kafka::OffsetSpec::earliest(), OFFSET_RESOLUTION_TIMEOUT);
+        LOG_TRACE(
+            log,
+            "Topic-partition [{}:{}] has no committed offset in Keeper or Kafka, starting from the earliest offset {}",
+            tp.topic,
+            tp.partition,
+            offset);
+    }
+
+    auto & reader = readers.try_emplace(topic_partition, *client, tp, offset).first->second;
+    {
+        std::lock_guard lock(offsets_snapshot_mutex);
+        offsets_snapshot[topic_partition] = offset;
+    }
+    return reader;
 }
 
 // it does the poll when needed
@@ -166,14 +178,6 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
 
     stalled_status = StalledStatus::NO_MESSAGES_RETURNED;
 
-    const auto reader = readers.find(topic_partition);
-    if (reader == readers.end())
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "No reader for topic-partition [{}:{}]; `updateOffsets` must assign it first",
-            topic_partition.topic,
-            topic_partition.partition_id);
-
     LOG_TRACE(log, "Batch size {}", batch_size);
     /// The requested count may exceed the configured batch size (e.g. when a large intent is
     /// replayed), but a single pull must still respect `kafka_poll_max_batch_size`. The caller
@@ -181,9 +185,11 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
     const auto messages_to_pull = std::min<uint64_t>(message_count.value_or(batch_size), batch_size);
 
     Messages new_messages;
+    Kafka::PartitionReader * reader = nullptr;
     try
     {
-        new_messages = reader->second.poll(std::chrono::milliseconds(poll_timeout), messages_to_pull);
+        reader = &readerFor(topic_partition);
+        new_messages = reader->poll(std::chrono::milliseconds(poll_timeout), messages_to_pull);
     }
     catch (const Kafka::Exception & e)
     {
@@ -228,7 +234,7 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
     current_topic_partition = topic_partition;
     {
         std::lock_guard lock(offsets_snapshot_mutex);
-        offsets_snapshot[topic_partition] = reader->second.position();
+        offsets_snapshot[topic_partition] = reader->position();
     }
     LOG_TRACE(
         log,
@@ -236,7 +242,7 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
         messages.size(),
         topic_partition.topic,
         topic_partition.partition_id,
-        reader->second.position());
+        reader->position());
 
     ProfileEvents::increment(ProfileEvents::KafkaMessagesPolled, messages.size());
 

@@ -40,9 +40,9 @@ using KafkaConsumer2Ptr = std::shared_ptr<KafkaConsumer2>;
 class KafkaConsumer2 : public IKafkaExceptionInfoSink, public std::enable_shared_from_this<KafkaConsumer2>
 {
 public:
-    /// Sentinel for "no offset stored in Keeper". The consumer resolves it to
-    /// the broker-committed offset of the consumer group, falling back to the
-    /// earliest offset (the `auto.offset.reset=earliest` behavior of the
+    /// Sentinel for "no offset stored in Keeper". At the first poll of such a partition the
+    /// consumer resolves it to the broker-committed offset of the consumer group, falling back
+    /// to the earliest offset (the `auto.offset.reset=earliest` behavior of the
     /// librdkafka-based implementation).
     static inline constexpr int64_t INVALID_OFFSET = -1001;
 
@@ -112,9 +112,9 @@ public:
     /// True when the last `consume` was cut short by a stop, leaving the batch incomplete.
     inline bool wasStoppedWhileConsuming() const { return stalled_status == StalledStatus::CONSUMER_STOPPED; }
 
-    /// Positions the readers of the given topic-partitions at the given
-    /// offsets, resolving INVALID_OFFSET sentinels through the broker.
-    /// Partitions missing from the list are dropped.
+    /// Positions the readers of the given topic-partitions at the given offsets. A partition with
+    /// the `INVALID_OFFSET` sentinel gets its position at its first poll. Partitions missing from
+    /// the list are dropped. It makes no requests to the brokers.
     void updateOffsets(TopicPartitionOffsets && topic_partition_offsets);
 
     /// Polls batch of messages from the given topic-partition and returns read buffer containing the next message or
@@ -187,11 +187,13 @@ private:
     /// The records do not carry their topic-partition; it is the one of the last poll.
     TopicPartition current_topic_partition;
 
-    /// One positioned reader per assigned topic-partition.
+    /// One positioned reader per assigned topic-partition whose start offset is known. The
+    /// assigned topic-partitions are the keys of `offsets_snapshot`.
     std::unordered_map<TopicPartition, Kafka::PartitionReader, TopicPartitionHash, TopicPartitionEquality> readers;
 
     /// Reader positions for `getStat`, which runs concurrently with `consume`
-    /// (PartitionReader itself is single-threaded).
+    /// (PartitionReader itself is single-threaded). `INVALID_OFFSET` for a partition
+    /// that was not polled yet and has no offset in Keeper.
     mutable std::mutex offsets_snapshot_mutex;
     CurrentOffsetsMap offsets_snapshot TSA_GUARDED_BY(offsets_snapshot_mutex);
 
@@ -202,6 +204,9 @@ private:
 
     void resetIfStopped();
     ReadBufferPtr getNextMessage();
+    /// The reader of an assigned topic-partition. It asks the brokers for the start offset of
+    /// a partition that has none in Keeper, so it throws `Kafka::Exception`.
+    Kafka::PartitionReader & readerFor(const TopicPartition & topic_partition);
 };
 
 }
