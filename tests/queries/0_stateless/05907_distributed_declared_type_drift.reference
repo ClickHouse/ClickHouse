@@ -32,6 +32,9 @@ additional_table_filters
 2
 1
 2
+2
+2
+2
 argument names
 1	n=1\tbitNot(n)=65534	1
 2	n=2\tbitNot(n)=65533	2

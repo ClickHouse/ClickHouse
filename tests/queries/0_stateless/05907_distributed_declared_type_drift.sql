@@ -3,6 +3,7 @@
 -- A `Distributed` table may declare a column with a type that the shard table's type converts to without
 -- reordering (05227). A shard resolves its own table, so the query sent to it casts such a column to the
 -- declared type, and expressions, filters and aggregate states come out as over a table of the declared types.
+-- The `formatRow` lines set `serialize_query_plan = 0`: a serialized plan names the arguments by its actions, also on master.
 
 DROP TABLE IF EXISTS b16_2;
 DROP TABLE IF EXISTS b16;
@@ -53,16 +54,19 @@ SELECT count() FROM d2 SETTINGS additional_table_filters = {'d2': 'dec / 3 > 0.3
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(x -> bitNot(n) > x, [65533])'};
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(n -> bitNot(n) = 254, [toUInt8(k)])'};
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': '(n AS x) > 0 AND bitNot(x) > 65533'};
-SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'formatRowNoNewline(\'TSKV\', n, bitNot(n)) = \'n=1\\tbitNot(n)=65534\''};
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'formatRowNoNewline(\'TSKV\', n, bitNot(n)) = \'n=1\\tbitNot(n)=65534\''}, serialize_query_plan = 0;
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'bitNot(tupleElement(tuple(n), \'n\')) = 65533'}, enable_named_columns_in_function_tuple = 1;
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'n'};
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': '(toUInt8(2) AS n) = 2 AND bitNot(n) = 253 AND k = 2'};
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': '(toString(k) AS n) = \'2\' AND length(n) = 1'};
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': '(bitNot(n) AS n) = 65533 AND n > 65000'};
 
 SELECT 'argument names';
-SELECT k, formatRowNoNewline('TSKV', n, bitNot(n)), tupleElement(tuple(n), 'n') FROM d1 ORDER BY k SETTINGS enable_named_columns_in_function_tuple = 1;
-SELECT formatRowNoNewline('TSKV', n) AS f, count() FROM d2 GROUP BY f ORDER BY f;
+SELECT k, formatRowNoNewline('TSKV', n, bitNot(n)), tupleElement(tuple(n), 'n') FROM d1 ORDER BY k SETTINGS enable_named_columns_in_function_tuple = 1, serialize_query_plan = 0;
+SELECT formatRowNoNewline('TSKV', n) AS f, count() FROM d2 GROUP BY f ORDER BY f SETTINGS serialize_query_plan = 0;
 SELECT k, bitNot(n) AS n FROM d1 ORDER BY k;
 SELECT k, arrayMap(n -> n + d1.n, [1]) FROM d1 ORDER BY k;
-SELECT k, arrayMap(x -> formatRowNoNewline('TSKV', n, x), [7]) FROM d1 ORDER BY k;
+SELECT k, arrayMap(x -> formatRowNoNewline('TSKV', n, x), [7]) FROM d1 ORDER BY k SETTINGS serialize_query_plan = 0;
 
 SELECT 'aggregates';
 -- The aggregate states of the shards are those of the declared types.
@@ -120,16 +124,16 @@ SELECT max(x) FROM d_arr2 ARRAY JOIN a AS x;
 SELECT k, n.null FROM d_arr WHERE n.null = 1 OR k = 2 ORDER BY k;
 SELECT n.null, count() FROM d_arr GROUP BY ROLLUP(n.null) ORDER BY n.null SETTINGS group_by_use_nulls = 1;
 SELECT k FROM d_arr ORDER BY k SETTINGS additional_table_filters = {'d_arr': 'n.null = 1 OR k = 2'};
-SELECT k FROM d_arr ORDER BY k SETTINGS additional_table_filters = {'d_arr': 'formatRowNoNewline(\'TSKV\', n, n.null) = \'n=1\\tn.null=0\''};
+SELECT k FROM d_arr ORDER BY k SETTINGS additional_table_filters = {'d_arr': 'formatRowNoNewline(\'TSKV\', n, n.null) = \'n=1\\tn.null=0\''}, serialize_query_plan = 0;
 SELECT t_r.k, d_arr.n.null FROM d_arr RIGHT JOIN t_r ON d_arr.k = t_r.k ORDER BY t_r.k SETTINGS join_use_nulls = 1;
-SELECT k, formatRowNoNewline('TSKV', n.null), t.n FROM d_arr ARRAY JOIN [tuple(n)] AS t ORDER BY k SETTINGS enable_named_columns_in_function_tuple = 1;
+SELECT k, formatRowNoNewline('TSKV', n.null), t.n FROM d_arr ARRAY JOIN [tuple(n)] AS t ORDER BY k SETTINGS enable_named_columns_in_function_tuple = 1, serialize_query_plan = 0;
 -- A column named like the subcolumn is read as stored; a dotted column is cast like any other.
 CREATE TABLE t_s (k UInt32, n UInt8, `n.null` UInt8, `p.q` UInt8) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_s VALUES (1, 1, 7, 1), (2, 2, 8, 2);
 CREATE TABLE d_s (k UInt32, n Nullable(UInt16), `n.null` UInt8, `p.q` UInt16) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_s);
 SELECT k, n.null, bitNot(n), bitNot(p.q) FROM d_s WHERE n.null = 8 ORDER BY k;
 SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'n.null = 8'};
-SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'formatRowNoNewline(\'TSKV\', n) = \'n=1\' AND n.null = 7'};
+SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'formatRowNoNewline(\'TSKV\', n) = \'n=1\' AND n.null = 7'}, serialize_query_plan = 0;
 SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'bitNot(p.q) > 65533'};
 SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'bitNot(`p.q`) > 65533'};
 
