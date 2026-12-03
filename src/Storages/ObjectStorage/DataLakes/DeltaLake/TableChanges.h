@@ -5,6 +5,7 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelPointerWrapper.h>
 #include <mutex>
+#include <optional>
 #include "delta_kernel_ffi.hpp"
 
 namespace DeltaLake
@@ -24,7 +25,10 @@ public:
         const std::string & format_name_,
         DB::ContextPtr context_);
 
-    DB::Chunk next();
+    /// Returns the next batch of the change data feed, or `std::nullopt` when there are no more batches.
+    /// A batch can have no rows: delta-kernel-rs reads a data file whose deletion vector was changed by a commit
+    /// in batches, and a batch in which the deletion vector has not changed any row comes back empty.
+    std::optional<DB::Chunk> next();
 
     DB::NamesAndTypesList getSchema() const;
 
