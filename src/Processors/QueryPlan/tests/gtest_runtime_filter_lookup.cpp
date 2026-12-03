@@ -211,10 +211,10 @@ TEST(RuntimeFilterLookup, PruningPredicateRejectsKeyOfAnotherType)
     auto lookup = createRuntimeFilterLookup();
     lookup->add("runtime_filter", "runtime_filter", std::move(filter));
 
+    ActionsDAG key_dag;
+    key_dag.getOutputs().push_back(&key_dag.addInput("k", std::make_shared<DataTypeUInt8>()));
     const VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> descriptors{
-        {.filter_id = "runtime_filter", .key_column_name = "k", .key_column_type = std::make_shared<DataTypeUInt8>(),
-         .is_global_row_index = false,
-         .key_cast = nullptr}};
+        RuntimeFilterIndexAnalysisDescriptor("runtime_filter", std::move(key_dag))};
     ActionsDAG dag;
     try
     {
