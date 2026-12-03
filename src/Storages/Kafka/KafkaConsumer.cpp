@@ -1,11 +1,15 @@
 #include <Storages/Kafka/KafkaConsumer.h>
 
 #include <algorithm>
+#include <Formats/FormatSettings.h>
+#include <IO/Operators.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
+#include <Storages/Kafka/Clients/Error.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
 #include <base/defines.h>
 #include <boost/algorithm/string/join.hpp>
-#include <cppkafka/cppkafka.h>
 #include <fmt/ranges.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/DateLUT.h>
@@ -28,6 +32,7 @@ extern const Event KafkaRebalanceErrors;
 extern const Event KafkaMessagesPolled;
 extern const Event KafkaCommitFailures;
 extern const Event KafkaCommits;
+extern const Event KafkaConsumerErrors;
 }
 
 namespace DB
@@ -41,7 +46,56 @@ namespace ErrorCodes
 using namespace std::chrono_literals;
 const auto MAX_TIME_TO_WAIT_FOR_ASSIGNMENT_MS = 15000;
 const std::size_t POLL_TIMEOUT_WO_ASSIGNMENT_MS = 50;
-const auto DRAIN_TIMEOUT_MS = 5000ms;
+/// How long the consumer waits for the coordinator to confirm that it left the group.
+const auto LEAVE_GROUP_TIMEOUT_MS = 5000ms;
+
+namespace
+{
+
+Kafka::TopicPartitionOffset makeOffset(const Kafka::TopicPartition & topic_partition, Int64 offset)
+{
+    Kafka::TopicPartitionOffset res;
+    res.topic = topic_partition.topic;
+    res.partition = topic_partition.partition;
+    res.offset = offset;
+    return res;
+}
+
+String formatPartitions(const std::vector<Kafka::TopicPartition> & topic_partitions)
+{
+    WriteBufferFromOwnString out;
+    out << "[";
+    for (size_t i = 0; i < topic_partitions.size(); ++i)
+    {
+        if (i != 0)
+            out << ", ";
+        out << topic_partitions[i].topic << "[" << topic_partitions[i].partition << "]";
+    }
+    out << "]";
+    return out.str();
+}
+
+String formatOffsets(const std::vector<Kafka::TopicPartitionOffset> & offsets)
+{
+    WriteBufferFromOwnString out;
+    out << "[";
+    for (size_t i = 0; i < offsets.size(); ++i)
+    {
+        if (i != 0)
+            out << ", ";
+        out << offsets[i].topic << "[" << offsets[i].partition << ":";
+        /// A negative offset means that no message of the partition was returned yet.
+        if (offsets[i].offset < 0)
+            out << "#";
+        else
+            out << offsets[i].offset;
+        out << "]";
+    }
+    out << "]";
+    return out.str();
+}
+
+}
 
 
 KafkaConsumer::KafkaConsumer(
@@ -64,95 +118,129 @@ KafkaConsumer::KafkaConsumer(
 {
 }
 
-void KafkaConsumer::createConsumer(cppkafka::Configuration consumer_config)
+void KafkaConsumer::createConsumer(
+    Kafka::ClientConfig client_config, Kafka::GroupConsumerConfig group_config, std::chrono::milliseconds statistics_interval_)
 {
-    chassert(!consumer.get());
+    chassert(!consumer);
 
-    /// Using this should be safe, since cppkafka::Consumer can poll messages
-    /// (including statistics, which will trigger the callback below) only via
-    /// KafkaConsumer.
-    if (consumer_config.get("statistics.interval.ms") != "0")
-    {
-        consumer_config.set_stats_callback([this](cppkafka::KafkaHandleBase &, const std::string & stat_json)
-        {
-            setRDKafkaStat(stat_json);
-        });
-    }
-    consumer = std::make_shared<cppkafka::Consumer>(std::move(consumer_config));
-    consumer->set_destroy_flags(RD_KAFKA_DESTROY_F_NO_CONSUMER_CLOSE);
+    client_id = client_config.client_id;
+    statistics_interval = statistics_interval_;
 
+    auto link = std::make_shared<CallbackLink>();
+    link->owner = this;
+
+    Kafka::GroupConsumer::Callbacks callbacks;
     // called (synchronously, during poll) when we enter the consumer group
-    consumer->set_assignment_callback([this](const cppkafka::TopicPartitionList & topic_partitions)
+    callbacks.on_assigned = [link](const std::vector<Kafka::TopicPartition> & topic_partitions)
     {
-        CurrentMetrics::add(CurrentMetrics::KafkaAssignedPartitions, topic_partitions.size());
-        ProfileEvents::increment(ProfileEvents::KafkaRebalanceAssignments);
-
-        if (topic_partitions.empty())
-        {
-            LOG_INFO(log, "Got empty assignment: Not enough partitions in the topic for all consumers?");
-        }
-        else
-        {
-            LOG_TRACE(log, "Topics/partitions assigned: {}", topic_partitions);
-            CurrentMetrics::add(CurrentMetrics::KafkaConsumersWithAssignment, 1);
-        }
-
-        assignment = topic_partitions;
-        waited_for_assignment = 0;
-        num_rebalance_assignments++;
-    });
-
+        std::lock_guard lock(link->mutex);
+        if (link->owner)
+            link->owner->onAssigned(topic_partitions);
+    };
     // called (synchronously, during poll) when we leave the consumer group
-    consumer->set_revocation_callback([this](const cppkafka::TopicPartitionList & topic_partitions)
+    callbacks.on_revoked = [link](const std::vector<Kafka::TopicPartition> & topic_partitions)
     {
-        ProfileEvents::increment(ProfileEvents::KafkaRebalanceRevocations);
-
-        // Rebalance is happening now, and now we have a chance to finish the work
-        // with topics/partitions we were working with before rebalance
-        LOG_TRACE(log, "Rebalance initiated. Revoking partitions: {}", topic_partitions);
-
-        // we can not flush data to target from that point (it is pulled, not pushed)
-        // so the best we can now it to
-        // 1) repeat last commit in sync mode (async could be still in queue, we need to be sure is is properly committed before rebalance)
-        // 2) stop / brake the current reading:
-        //     * clean buffered non-committed messages
-        //     * set flag / flush
-
-        cleanUnprocessed();
-        cleanBlockStartOffsets();
-
-        stalled_status = REBALANCE_HAPPENED;
-        last_rebalance_timestamp = timeInSeconds(std::chrono::system_clock::now());
-
-        chassert(!assignment.has_value() || topic_partitions.size() == assignment->size());
-        cleanAssignment();
-        waited_for_assignment = 0;
-
-        /// For now we use the slower (but reliable) synchronous commit in the main loop, so there is no need to commit here.
-        num_rebalance_revocations++;
-    });
-
-    consumer->set_rebalance_error_callback([this](cppkafka::Error err)
+        std::lock_guard lock(link->mutex);
+        if (link->owner)
+            link->owner->onRevoked(topic_partitions);
+    };
+    callbacks.on_error = [link](const Kafka::Exception & e)
     {
-        LOG_ERROR(log, "Rebalance error: {}", err);
-        ProfileEvents::increment(ProfileEvents::KafkaRebalanceErrors);
-        IKafkaExceptionInfoSink::setExceptionInfo(err, /* with_stacktrace = */ true);
-    });
+        std::lock_guard lock(link->mutex);
+        if (link->owner)
+            link->owner->onError(e);
+    };
+    callbacks.on_rebalance_failed = [] { ProfileEvents::increment(ProfileEvents::KafkaRebalanceErrors); };
+
+    consumer = std::make_shared<Kafka::GroupConsumer>(std::move(client_config), std::move(group_config), std::move(callbacks));
+    callback_link = std::move(link);
 }
 
-ConsumerPtr && KafkaConsumer::moveConsumer()
+void KafkaConsumer::onAssigned(const std::vector<Kafka::TopicPartition> & topic_partitions)
 {
-    // messages & assignment should be destroyed before consumer
+    CurrentMetrics::add(CurrentMetrics::KafkaAssignedPartitions, topic_partitions.size());
+    ProfileEvents::increment(ProfileEvents::KafkaRebalanceAssignments);
+
+    if (topic_partitions.empty())
+    {
+        LOG_INFO(log, "Got empty assignment: Not enough partitions in the topic for all consumers?");
+    }
+    else
+    {
+        LOG_TRACE(log, "Topics/partitions assigned: {}", formatPartitions(topic_partitions));
+        CurrentMetrics::add(CurrentMetrics::KafkaConsumersWithAssignment, 1);
+    }
+
+    assignment = topic_partitions;
+    waited_for_assignment = 0;
+    num_rebalance_assignments++;
+}
+
+void KafkaConsumer::onRevoked(const std::vector<Kafka::TopicPartition> & topic_partitions)
+{
+    ProfileEvents::increment(ProfileEvents::KafkaRebalanceRevocations);
+
+    // Rebalance is happening now, and now we have a chance to finish the work
+    // with topics/partitions we were working with before rebalance
+    LOG_TRACE(log, "Rebalance initiated. Revoking partitions: {}", formatPartitions(topic_partitions));
+
+    // we can not flush data to target from that point (it is pulled, not pushed)
+    // so the best we can now it to
+    // 1) repeat last commit in sync mode (async could be still in queue, we need to be sure is is properly committed before rebalance)
+    // 2) stop / brake the current reading:
+    //     * clean buffered non-committed messages
+    //     * set flag / flush
+
     cleanUnprocessed();
+    cleanBlockStartOffsets();
+
+    stalled_status = REBALANCE_HAPPENED;
+    last_rebalance_timestamp = timeInSeconds(std::chrono::system_clock::now());
+
+    chassert(!assignment.has_value() || topic_partitions.size() == assignment->size());
+    cleanAssignment();
+    waited_for_assignment = 0;
+
+    /// For now we use the slower (but reliable) synchronous commit in the main loop, so there is no need to commit here.
+    num_rebalance_revocations++;
+}
+
+void KafkaConsumer::onError(const Kafka::Exception & e)
+{
+    /// The client has already logged the error.
+    ProfileEvents::increment(ProfileEvents::KafkaConsumerErrors);
+    ++num_errors;
+    /// The stack trace would only show the client's own frames, which says nothing about the error of a broker.
+    setExceptionInfo(e.message(), /* with_stacktrace = */ false);
+}
+
+void KafkaConsumer::detachCallbacks()
+{
+    if (!callback_link)
+        return;
+    {
+        std::lock_guard lock(callback_link->mutex);
+        callback_link->owner = nullptr;
+    }
+    callback_link.reset();
+}
+
+KafkaConsumer::GroupConsumerPtr KafkaConsumer::moveConsumer()
+{
+    /// The group consumer revokes the assignment when it is closed, but it does not reach this object anymore.
+    detachCallbacks();
+
+    cleanUnprocessed();
+    cleanBlockStartOffsets();
     cleanAssignment();
 
-    StorageKafkaUtils::consumerGracefulStop(
-        *consumer,
-        DRAIN_TIMEOUT_MS,
-        log,
-        [this](const cppkafka::Error & err) { IKafkaExceptionInfoSink::setExceptionInfo(err, /* with_stacktrace = */ true); });
+    subscribed = false;
+    current_subscription_valid = false;
+    waited_for_assignment = 0;
+    if (stalled_status != CONSUMER_STOPPED)
+        stalled_status = NO_MESSAGES_RETURNED;
 
-    return std::move(consumer);
+    return std::exchange(consumer, nullptr);
 }
 
 KafkaConsumer::~KafkaConsumer()
@@ -160,47 +248,30 @@ KafkaConsumer::~KafkaConsumer()
     if (!consumer)
         return;
 
+    detachCallbacks();
     cleanUnprocessed();
     cleanAssignment();
 
-    StorageKafkaUtils::consumerGracefulStop(
-        *consumer,
-        DRAIN_TIMEOUT_MS,
-        log,
-        [this](const cppkafka::Error & err) { IKafkaExceptionInfoSink::setExceptionInfo(err, /* with_stacktrace = */ true); });
+    try
+    {
+        consumer->close(LEAVE_GROUP_TIMEOUT_MS);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "While closing a Kafka consumer");
+    }
 }
 
 
 void KafkaConsumer::commit()
 {
-    auto print_offsets = [this] (const char * prefix, const cppkafka::TopicPartitionList & offsets)
+    for (const auto & position : consumer->getPositions())
     {
-        for (const auto & topic_part : offsets)
-        {
-            auto print_special_offset = [&topic_part]
-            {
-                switch (topic_part.get_offset())
-                {
-                    case cppkafka::TopicPartition::OFFSET_BEGINNING: return "BEGINNING";
-                    case cppkafka::TopicPartition::OFFSET_END: return "END";
-                    case cppkafka::TopicPartition::OFFSET_STORED: return "STORED";
-                    case cppkafka::TopicPartition::OFFSET_INVALID: return "INVALID";
-                    default: return "";
-                }
-            };
-
-            if (topic_part.get_offset() < 0)
-            {
-                LOG_TRACE(log, "{} {} (topic: {}, partition: {})", prefix, print_special_offset(), topic_part.get_topic(), topic_part.get_partition());
-            }
-            else
-            {
-                LOG_TRACE(log, "{} {} (topic: {}, partition: {})", prefix, topic_part.get_offset(), topic_part.get_topic(), topic_part.get_partition());
-            }
-        }
-    };
-
-    print_offsets("Polled offset", consumer->get_offsets_position(consumer->get_assignment()));
+        if (position.offset < 0)
+            LOG_TRACE(log, "Polled offset INVALID (topic: {}, partition: {})", position.topic, position.partition);
+        else
+            LOG_TRACE(log, "Polled offset {} (topic: {}, partition: {})", position.offset, position.topic, position.partition);
+    }
 
     if (hasMorePolledMessages())
     {
@@ -209,6 +280,11 @@ void KafkaConsumer::commit()
 
     if (offsets_stored > 0)
     {
+        std::vector<Kafka::TopicPartitionOffset> offsets;
+        offsets.reserve(stored_offsets.size());
+        for (const auto & [topic_partition, offset] : stored_offsets)
+            offsets.push_back(makeOffset(topic_partition, offset));
+
         // if we will do async commit here (which is faster)
         // we may need to repeat commit in sync mode in revocation callback,
         // but it seems like existing API doesn't allow us to to that
@@ -221,27 +297,20 @@ void KafkaConsumer::commit()
         {
             try
             {
-                // See https://github.com/confluentinc/librdkafka/issues/1470
                 // broker may reject commit if during offsets.commit.timeout.ms (5000 by default),
                 // there were not enough replicas available for the __consumer_offsets topic.
                 // also some other temporary issues like client-server connectivity problems are possible
-                consumer->commit(StorageKafkaUtils::COMMIT_TIMEOUT_MS);
+                consumer->commit(offsets, StorageKafkaUtils::COMMIT_TIMEOUT_MS);
                 committed = true;
-                print_offsets("Committed offset", consumer->get_offsets_committed(consumer->get_assignment()));
+                for (const auto & offset : offsets)
+                    LOG_TRACE(log, "Committed offset {} (topic: {}, partition: {})", offset.offset, offset.topic, offset.partition);
                 last_commit_timestamp = timeInSeconds(std::chrono::system_clock::now());
                 num_commits += 1;
             }
-            catch (const cppkafka::HandleException & e)
+            catch (const Kafka::Exception & e)
             {
-                // If there were actually no offsets to commit, return. Retrying won't solve
-                // anything here
-                if (e.get_error() == RD_KAFKA_RESP_ERR__NO_OFFSET)
-                    committed = true;
-                else
-                {
-                    LOG_ERROR(log, "Exception during commit attempt: {}", e.what());
-                    setExceptionInfo(e.what(), /* with_stacktrace = */ true);
-                }
+                LOG_ERROR(log, "Exception during commit attempt: {}", e.message());
+                setExceptionInfo(e.message(), /* with_stacktrace = */ true);
             }
             --max_retries;
         }
@@ -256,6 +325,7 @@ void KafkaConsumer::commit()
         }
 
         ProfileEvents::increment(ProfileEvents::KafkaCommits);
+        stored_offsets.clear();
     }
     else
     {
@@ -273,14 +343,12 @@ void KafkaConsumer::subscribe()
     if (stalled_status != CONSUMER_STOPPED)
         stalled_status = NO_MESSAGES_RETURNED;
 
-    auto subscription = consumer->get_subscription();
-
-    if (!subscription.empty())
+    if (subscribed)
     {
-        LOG_TRACE(log, "Already subscribed to topics: [{}]", boost::algorithm::join(subscription, ", "));
+        LOG_TRACE(log, "Already subscribed to topics: [{}]", boost::algorithm::join(topics, ", "));
 
         if (assignment.has_value())
-            LOG_TRACE(log, "Already assigned to: {}", assignment.value());
+            LOG_TRACE(log, "Already assigned to: {}", formatPartitions(assignment.value()));
         else
             LOG_TRACE(log, "No assignment");
 
@@ -288,56 +356,20 @@ void KafkaConsumer::subscribe()
             return;
     }
 
-    size_t max_retries = 5;
-
-    while (true)
+    if (stopped)
     {
-        --max_retries;
-
-        if (stopped)
-        {
-            LOG_TRACE(log, "Consumer is stopped; cannot subscribe.");
-            return;
-        }
-
-        LOG_TRACE(log, "Subscribing to topics: [{}]", boost::algorithm::join(topics, ", "));
-
-        try
-        {
-            consumer->subscribe(topics);
-        }
-        catch (const cppkafka::HandleException & e)
-        {
-            LOG_ERROR(log, "Exception during subscribe: {}", e.what());
-
-            if (max_retries > 0 && e.get_error() == RD_KAFKA_RESP_ERR__TIMED_OUT)
-                continue;
-
-            setExceptionInfo(e.what(), /* with_stacktrace = */ true);
-            throw;
-        }
-
-        subscription = consumer->get_subscription();
-
-        if (subscription.empty())
-        {
-            if (max_retries > 0)
-            {
-                LOG_WARNING(log, "Subscription is empty. Will try to resubscribe.");
-                continue;
-            }
-            else
-            {
-                throw Exception(ErrorCodes::CANNOT_COMMIT_OFFSET, "Can not get subscription.");
-            }
-        }
-        else
-        {
-            LOG_TRACE(log, "Subscribed to topics: [{}]", boost::algorithm::join(subscription, ", "));
-            break;
-        }
+        LOG_TRACE(log, "Consumer is stopped; cannot subscribe.");
+        return;
     }
 
+    LOG_TRACE(log, "Subscribing to topics: [{}]", boost::algorithm::join(topics, ", "));
+
+    /// The consumer was marked dirty: it leaves the group and joins it again as a new member, which
+    /// makes the group rebalance and resets the positions to the committed offsets.
+    if (subscribed)
+        consumer->rejoin(LEAVE_GROUP_TIMEOUT_MS);
+
+    subscribed = true;
     current_subscription_valid = true;
 
     // Immediately poll for messages (+callbacks) after successful subscription.
@@ -349,6 +381,7 @@ void KafkaConsumer::cleanUnprocessed()
     messages.clear();
     current = messages.end();
     offsets_stored = 0;
+    stored_offsets.clear();
 }
 
 /// Sole owner of the decrements for `KafkaAssignedPartitions` and `KafkaConsumersWithAssignment`.
@@ -383,9 +416,10 @@ void KafkaConsumer::resetToLastCommitted(const char * msg)
         LOG_TRACE(log, "Not assigned; cannot reset to last committed position.");
         return;
     }
-    auto committed_offset = consumer->get_offsets_committed(consumer->get_assignment());
-    consumer->assign(committed_offset);
-    LOG_TRACE(log, "{} Returned to committed position: {}", msg, committed_offset);
+    /// The committed offsets are requested by the next poll.
+    for (const auto & topic_partition : *assignment)
+        consumer->seekToCommitted(topic_partition);
+    LOG_TRACE(log, "{} Returned to committed position: {}", msg, formatPartitions(*assignment));
 }
 
 void KafkaConsumer::rewindToLastCommitted()
@@ -400,28 +434,35 @@ void KafkaConsumer::rewindToLastCommitted()
         return;
     }
 
+    std::vector<Kafka::TopicPartitionOffset> block_starts;
+    block_starts.reserve(block_start_offsets.size());
+    for (const auto & [topic_partition, offset] : block_start_offsets)
+        block_starts.push_back(makeOffset(topic_partition, offset));
+
     /// Rewind to where the in-flight block started. Re-commit the block partitions
     size_t max_retries = 5;
     while (max_retries > 0)
     {
         try
         {
-            auto positions = consumer->get_offsets_committed(consumer->get_assignment());
-            for (auto & tp : positions)
-                for (const auto & start : block_start_offsets)
-                    if (tp.get_partition() == start.get_partition() && tp.get_topic() == start.get_topic())
-                        tp.set_offset(start.get_offset());
+            for (const auto & topic_partition : *assignment)
+            {
+                const auto it = block_start_offsets.find(topic_partition);
+                if (it != block_start_offsets.end())
+                    consumer->seek(makeOffset(topic_partition, it->second));
+                else
+                    consumer->seekToCommitted(topic_partition);
+            }
 
-            consumer->assign(positions);
-            consumer->commit(block_start_offsets, StorageKafkaUtils::COMMIT_TIMEOUT_MS);
-            LOG_TRACE(log, "Aborted in-flight block, rewound to block start: {}", block_start_offsets);
+            consumer->commit(block_starts, StorageKafkaUtils::COMMIT_TIMEOUT_MS);
+            LOG_TRACE(log, "Aborted in-flight block, rewound to block start: {}", formatOffsets(block_starts));
             cleanBlockStartOffsets();
             return;
         }
-        catch (const cppkafka::HandleException & e)
+        catch (const Kafka::Exception & e)
         {
             --max_retries;
-            LOG_WARNING(log, "Exception while rewinding to block start (attempts left: {}): {}", max_retries, e.what());
+            LOG_WARNING(log, "Exception while rewinding to block start (attempts left: {}): {}", max_retries, e.message());
             if (max_retries == 0)
                 throw;
         }
@@ -446,17 +487,34 @@ void KafkaConsumer::doPoll()
                         ? std::min(POLL_TIMEOUT_WO_ASSIGNMENT_MS,poll_timeout)
                         : poll_timeout;
 
-        /// Don't drop old messages immediately, since we may need them for virtual columns.
-        auto new_messages = consumer->poll_batch(batch_size,
-                            std::chrono::milliseconds(actual_poll_timeout_ms));
-        last_poll_timestamp = timeInSeconds(std::chrono::system_clock::now());
+        const UInt64 errors_before = num_errors;
 
-        // Remove messages with errors and log any exceptions.
-        auto num_errors = StorageKafkaUtils::eraseMessageErrors(
-            new_messages,
-            log,
-            [this](const cppkafka::Error & err) { IKafkaExceptionInfoSink::setExceptionInfo(err, /* with_stacktrace = */ true); });
+        /// Don't drop old messages immediately, since we may need them for virtual columns.
+        Messages new_messages;
+        try
+        {
+            new_messages = consumer->poll(std::chrono::milliseconds(actual_poll_timeout_ms), batch_size);
+        }
+        catch (const Kafka::Exception & e)
+        {
+            ProfileEvents::increment(ProfileEvents::KafkaConsumerErrors);
+            setExceptionInfo(e.message(), /* with_stacktrace = */ true);
+            last_poll_timestamp = timeInSeconds(std::chrono::system_clock::now());
+            /// A configuration that cannot work, like an empty name of the consumer group, is not
+            /// going to work on the next attempt either: the one who reads has to get the error
+            /// instead of an empty result.
+            if (e.getKind() == Kafka::ErrorKind::Config || e.getKind() == Kafka::ErrorKind::NotSupported)
+                throw;
+            /// An error that the client does not retry by itself, like a failed authentication.
+            /// The consumer stays usable: the next attempt to read tries to join the group again.
+            LOG_ERROR(log, "Exception during poll: {}", e.message());
+            /// Polling again right away would only repeat the error.
+            stalled_status = ERRORS_RETURNED;
+            return;
+        }
+        last_poll_timestamp = timeInSeconds(std::chrono::system_clock::now());
         num_messages_read += new_messages.size();
+        updateStatistics();
 
         resetIfStopped();
 
@@ -499,7 +557,7 @@ void KafkaConsumer::doPoll()
                 return;
             }
 
-            if (num_errors > 0)
+            if (num_errors != errors_before)
             {
                 LOG_WARNING(log, "Only errors polled.");
                 stalled_status = ERRORS_RETURNED;
@@ -519,7 +577,7 @@ void KafkaConsumer::doPoll()
             log,
             "Polled batch of {} messages. Offsets position: {}",
             messages.size(),
-            consumer->get_offsets_position(consumer->get_assignment()));
+            formatOffsets(consumer->getPositions()));
 
         stalled_status = NOT_STALLED;
 
@@ -549,17 +607,17 @@ ReadBufferPtr KafkaConsumer::consume()
 
 ReadBufferPtr KafkaConsumer::getNextMessage()
 {
-    if (current == messages.end())
-        return nullptr;
+    while (current != messages.end())
+    {
+        const auto & value = current->record.value;
+        ++current;
 
-    const auto * data = current->get_payload().get_data();
-    size_t size = current->get_payload().get_size();
-    ++current;
+        /// A message without a value (a tombstone) is skipped, as well as one that is shorter than the prefix to skip.
+        if (value && value->size() >= skip_bytes)
+            return std::make_shared<ReadBufferFromMemory>(value->data() + skip_bytes, value->size() - skip_bytes);
+    }
 
-    if (data && size >= skip_bytes)
-        return std::make_shared<ReadBufferFromMemory>(data + skip_bytes, size - skip_bytes);
-
-    return getNextMessage();
+    return nullptr;
 }
 
 
@@ -579,18 +637,16 @@ void KafkaConsumer::storeLastReadMessageOffset()
 {
     if (!isStalled())
     {
-        trackCurrentBlockStart(*(current - 1));
-        consumer->store_offset(*(current - 1));
+        const auto & message = *(current - 1);
+        trackCurrentBlockStart(message);
+        stored_offsets[Kafka::TopicPartition{*message.topic, message.partition}] = message.record.offset + 1;
         ++offsets_stored;
     }
 }
 
-void KafkaConsumer::trackCurrentBlockStart(const cppkafka::Message & message)
+void KafkaConsumer::trackCurrentBlockStart(const Kafka::ConsumedRecord & message)
 {
-    for (const auto & tp : block_start_offsets)
-        if (tp.get_partition() == message.get_partition() && tp.get_topic() == message.get_topic())
-            return;
-    block_start_offsets.emplace_back(message.get_topic(), message.get_partition(), message.get_offset());
+    block_start_offsets.try_emplace(Kafka::TopicPartition{*message.topic, message.partition}, message.record.offset);
 }
 
 void KafkaConsumer::setExceptionInfo(const std::string & text, bool with_stacktrace)
@@ -613,38 +669,114 @@ std::string KafkaConsumer::getMemberId() const
     if (!consumer)
         return "";
 
-    return consumer->get_member_id();
+    return consumer->getMemberID();
+}
+
+/// The statistics have the structure of the statistics of librdkafka (the subset that makes sense
+/// for this client), because this is what the column `rdkafka_stat` of `system.kafka_consumers` had,
+/// and what the tools that read it expect.
+void KafkaConsumer::updateStatistics()
+{
+    if (statistics_interval == 0ms)
+        return;
+
+    const auto now = Clock::now();
+    {
+        std::lock_guard lock(statistics_mutex);
+        if (!statistics_json.empty() && now - statistics_updated_at < statistics_interval)
+            return;
+    }
+
+    const auto statistics = consumer->getStatistics();
+    const auto wall_now = std::chrono::system_clock::now();
+
+    WriteBufferFromOwnString out;
+    out << "{\"name\":";
+    writeJSONString(client_id + "#consumer", out, {});
+    out << ",\"client_id\":";
+    writeJSONString(client_id, out, {});
+    out << ",\"type\":\"consumer\"";
+    out << ",\"ts\":" << timeInMicroseconds(wall_now);
+    out << ",\"time\":" << timeInSeconds(wall_now);
+    out << ",\"rxmsgs\":" << statistics.records_consumed;
+    out << ",\"rxmsg_bytes\":" << statistics.bytes_consumed;
+    out << ",\"fetch_requests\":" << statistics.fetch_requests;
+    out << ",\"fetch_errors\":" << statistics.fetch_errors;
+
+    out << ",\"topics\":{";
+    std::string_view current_topic;
+    bool first_topic = true;
+    bool first_partition = true;
+    /// The partitions are ordered by the topic.
+    for (const auto & partition : statistics.partitions)
+    {
+        if (first_topic || partition.partition.topic != current_topic)
+        {
+            if (!first_topic)
+                out << "}},";
+            first_topic = false;
+            first_partition = true;
+            current_topic = partition.partition.topic;
+            writeJSONString(partition.partition.topic, out, {});
+            out << ":{\"topic\":";
+            writeJSONString(partition.partition.topic, out, {});
+            out << ",\"partitions\":{";
+        }
+        if (!first_partition)
+            out << ",";
+        first_partition = false;
+
+        const Int64 consumed_up_to = std::max(partition.position, partition.committed_offset);
+        const Int64 consumer_lag = partition.high_watermark >= 0 && consumed_up_to >= 0
+            ? std::max<Int64>(0, partition.high_watermark - consumed_up_to)
+            : -1;
+        out << "\"" << partition.partition.partition << "\":{";
+        out << "\"partition\":" << partition.partition.partition;
+        out << ",\"leader\":" << partition.leader;
+        out << ",\"fetch_state\":\"" << (partition.fetch_offset >= 0 ? "active" : "offset-query") << "\"";
+        out << ",\"next_offset\":" << partition.fetch_offset;
+        out << ",\"app_offset\":" << partition.position;
+        out << ",\"committed_offset\":" << partition.committed_offset;
+        out << ",\"lo_offset\":" << partition.log_start_offset;
+        out << ",\"hi_offset\":" << partition.high_watermark;
+        out << ",\"ls_offset\":" << partition.last_stable_offset;
+        out << ",\"consumer_lag\":" << consumer_lag;
+        out << ",\"fetchq_cnt\":" << partition.records_buffered;
+        out << ",\"rxmsgs\":" << partition.records_consumed;
+        out << ",\"rxbytes\":" << partition.bytes_consumed;
+        out << "}";
+    }
+    if (!first_topic)
+        out << "}}";
+    out << "}";
+
+    out << ",\"cgrp\":{\"state\":";
+    writeJSONString(statistics.state, out, {});
+    out << ",\"member_id\":";
+    writeJSONString(statistics.member_id, out, {});
+    out << ",\"generation_id\":" << statistics.generation_id;
+    out << ",\"assignment_strategy\":";
+    writeJSONString(statistics.assignment_strategy, out, {});
+    out << ",\"rebalance_age\":" << statistics.rebalance_age_ms;
+    out << ",\"rebalance_cnt\":" << statistics.rebalances;
+    out << ",\"assignment_size\":" << statistics.partitions.size();
+    out << ",\"heartbeats\":" << statistics.heartbeats;
+    out << ",\"commits\":" << statistics.commits;
+    out << "}}";
+
+    std::lock_guard lock(statistics_mutex);
+    statistics_json = std::move(out.str());
+    statistics_updated_at = now;
 }
 
 KafkaConsumer::Stat KafkaConsumer::getStat() const
 {
     KafkaConsumer::Stat::Assignments assignments;
-    cppkafka::TopicPartitionList cpp_assignments;
-    cppkafka::TopicPartitionList cpp_offsets;
 
     if (consumer)
     {
-        try
-        {
-            cpp_assignments = consumer->get_assignment();
-        }
-        catch (const cppkafka::HandleException & e)
-        {
-            /// A consumer with an empty `group.id` has no assignment, librdkafka reports it as an unknown group.
-            if (e.get_error() != RD_KAFKA_RESP_ERR__UNKNOWN_GROUP)
-                throw;
-        }
-        cpp_offsets = consumer->get_offsets_position(cpp_assignments);
-    }
-
-    for (size_t num = 0; num < cpp_assignments.size(); ++num)
-    {
-        assignments.push_back({
-            cpp_assignments[num].get_topic(),
-            cpp_assignments[num].get_partition(),
-            cpp_offsets[num].get_offset(),
-            std::nullopt,
-        });
+        for (auto & position : consumer->getPositions())
+            assignments.push_back({std::move(position.topic), position.partition, position.offset, std::nullopt});
     }
 
     return {
@@ -667,8 +799,8 @@ KafkaConsumer::Stat KafkaConsumer::getStat() const
         .last_used_usec = last_used_usec.load(),
         .rdkafka_stat = [&]()
         {
-            std::lock_guard<std::mutex> lock(rdkafka_stat_mutex);
-            return rdkafka_stat;
+            std::lock_guard<std::mutex> lock(statistics_mutex);
+            return statistics_json;
         }(),
     };
 }

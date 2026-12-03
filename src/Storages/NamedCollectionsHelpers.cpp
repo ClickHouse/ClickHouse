@@ -105,7 +105,7 @@ namespace
         return normalized;
     }
 
-    /// The librdkafka property that a `Kafka` key sets, and whether the key is a flat `kafka_*` table setting.
+    /// The property of the Kafka client that a `Kafka` key sets, and whether the key is a flat `kafka_*` table setting.
     /// `KafkaConfigLoader` sets the properties from nested collection keys (`kafka.<property>`, `kafka.consumer.<property>`
     /// and `kafka.producer.<property>`, with `_` converted to `.`), and the non-empty flat settings overwrite them afterwards.
     struct KafkaProperty
@@ -138,7 +138,7 @@ namespace
                 continue;
 
             KafkaProperty property{String(key.substr(prefix.size())), false};
-            /// `log_level` is the only librdkafka property with an underscore.
+            /// `log_level` is the only property of the Kafka client with an underscore.
             if (property.name != "log_level")
                 std::ranges::replace(property.name, '_', '.');
             return property;
@@ -177,7 +177,7 @@ namespace
                 return true;
         }
 
-        /// A flat `Kafka` setting and a nested collection key that set the same librdkafka property replace each other.
+        /// A flat `Kafka` setting and a nested collection key that set the same property of the Kafka client replace each other.
         const auto kafka_property = getKafkaProperty(key);
         const auto other_kafka_property = getKafkaProperty(other);
         if (kafka_property && other_kafka_property && kafka_property->name == other_kafka_property->name

@@ -31,7 +31,7 @@
 #include <Storages/Kafka/Kafka2Source.h>
 #include <Storages/Kafka/KafkaConfigLoader.h>
 #include <Storages/Kafka/KafkaConsumer2.h>
-#include <Storages/Kafka/KafkaProducer2.h>
+#include <Storages/Kafka/KafkaProducer.h>
 #include <Storages/Kafka/KafkaSettings.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
 #include <Storages/MessageQueueSink.h>
@@ -549,13 +549,9 @@ StorageKafka2::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
     if (topics.size() > 1)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't write to Kafka table with multiple topics");
 
-    KafkaConfigLoader::Kafka2ConfigParams config_params{
+    KafkaConfigLoader::ProducerConfigParams config_params{
         {getContext()->getConfigRef(), collection_name, topics, log, getContext()}, brokers, client_id};
-    auto kafka2_configuration = KafkaConfigLoader::getKafka2Configuration(*this, config_params);
-
-    Kafka::TopicProducer::Options producer_options;
-    producer_options.compression = kafka2_configuration.compression;
-    producer_options.compression_level = static_cast<int>(kafka2_configuration.compression_level);
+    auto producer_configuration = KafkaConfigLoader::getProducerConfiguration(*this, config_params);
 
     const Settings & settings = getContext()->getSettingsRef();
     size_t poll_timeout = settings[Setting::stream_poll_timeout_ms].totalMilliseconds();
@@ -564,11 +560,12 @@ StorageKafka2::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
     const bool map_virtual_columns_on_write = (*kafka_settings)[KafkaSetting::kafka_map_virtual_columns_on_write];
     auto payload_split = StorageKafkaUtils::splitPayloadColumns(header, map_virtual_columns_on_write);
 
-    auto producer = std::make_unique<KafkaProducer2>(
-        std::move(kafka2_configuration.client),
-        producer_options,
+    auto producer_options = KafkaProducer::makeOptions(producer_configuration, std::chrono::milliseconds(poll_timeout));
+
+    auto producer = std::make_unique<KafkaProducer>(
+        std::move(producer_configuration.client),
+        std::move(producer_options),
         topics[0],
-        std::chrono::milliseconds(poll_timeout),
         shutdown_called,
         header,
         map_virtual_columns_on_write);
@@ -704,13 +701,15 @@ KafkaConsumer2Ptr StorageKafka2::createKafkaConsumer(size_t consumer_number)
 
 Kafka::ClientConfig StorageKafka2::getConsumerClientConfig(size_t consumer_number)
 {
-    KafkaConfigLoader::Kafka2ConfigParams params{
+    KafkaConfigLoader::ConsumerConfigParams params{
         {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
         brokers,
-        client_id,
+        group,
         num_consumers > 1,
-        consumer_number};
-    return KafkaConfigLoader::getKafka2Configuration(*this, params).client;
+        consumer_number,
+        client_id,
+        getMaxBlockSize()};
+    return KafkaConfigLoader::getConsumerConfiguration(*this, params).client;
 }
 
 size_t StorageKafka2::getMaxBlockSize() const

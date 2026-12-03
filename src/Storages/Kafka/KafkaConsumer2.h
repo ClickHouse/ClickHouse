@@ -9,6 +9,7 @@
 #include <base/types.h>
 #include <Common/CurrentMetrics.h>
 
+#include <mutex>
 #include <unordered_map>
 
 namespace CurrentMetrics

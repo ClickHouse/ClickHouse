@@ -3,6 +3,7 @@
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/StreamingHandleErrorMode.h>
 #include <Storages/IStorage.h>
+#include <Storages/Kafka/KafkaConfigLoader.h>
 #include <Storages/Kafka/KafkaConsumer.h>
 #include <Storages/Kafka/Kafka_fwd.h>
 #include <Storages/IStreamingStorage.h>
@@ -14,9 +15,7 @@
 
 #include <condition_variable>
 #include <mutex>
-#include <list>
 #include <atomic>
-#include <cppkafka/cppkafka.h>
 
 namespace DB
 {
@@ -25,22 +24,14 @@ namespace AWSMSKIAMAuth { struct OAuthBearerTokenRefreshContext; }
 
 struct KafkaSettings;
 class ReadFromStorageKafka;
-class ThreadStatus;
-
-template <typename TStorageKafka>
-struct KafkaInterceptors;
 
 using KafkaConsumerPtr = std::shared_ptr<KafkaConsumer>;
-using ConsumerPtr = std::shared_ptr<cppkafka::Consumer>;
 
 /** Implements a Kafka queue table engine that can be used as a persistent queue / buffer,
   * or as a basic building block for creating pipelines with a continuous insertion / ETL.
   */
 class StorageKafka final : public IStreamingStorage, WithContext
 {
-    using KafkaInterceptors = KafkaInterceptors<StorageKafka>;
-    friend KafkaInterceptors;
-
 public:
     StorageKafka(
         const StorageID & table_id_,
@@ -155,18 +146,20 @@ private:
 
     std::unique_ptr<ThreadFromGlobalPool> cleanup_thread;
 
-    /// For memory accounting in the librdkafka threads.
-    std::mutex thread_statuses_mutex;
-    std::list<std::shared_ptr<ThreadStatus>> thread_statuses;
+    /// The Kafka client has no threads of its own, so the sessions of the consumers in their
+    /// consumer group are kept alive by this task: a consumer can spend more than the session
+    /// timeout on writing one block, and it stays a member of the group while it waits in the
+    /// pool to be used again.
+    BackgroundSchedulePoolTaskHolder heartbeat_task;
 
-    /// Creates KafkaConsumer object without real consumer (cppkafka::Consumer)
+    /// Creates KafkaConsumer object without real consumer (`Kafka::GroupConsumer`)
     KafkaConsumerPtr createKafkaConsumer(size_t consumer_number);
     /// Returns full consumer related configuration, also the configuration
     /// contains global kafka properties.
-    cppkafka::Configuration getConsumerConfiguration(size_t consumer_number, IKafkaExceptionInfoSinkPtr exception_info_sink_ptr);
+    KafkaConfigLoader::ConsumerConfiguration getConsumerConfiguration(size_t consumer_number);
     /// Returns full producer related configuration, also the configuration
     /// contains global kafka properties.
-    cppkafka::Configuration getProducerConfiguration();
+    KafkaConfigLoader::ProducerConfiguration getProducerConfiguration();
 
     /// If named_collection is specified.
     String collection_name;
@@ -174,6 +167,7 @@ private:
     void scheduleStreamingTasksImpl() override;
 
     void threadFunc(size_t idx);
+    void heartbeatFunc();
 
     size_t getPollMaxBatchSize() const;
     size_t getMaxBlockSize() const;
@@ -184,6 +178,8 @@ private:
 
     void cleanConsumersByTTL();
     void cleanConsumers();
+    /// Makes the detached consumers leave the consumer group. Must be called without `mutex`.
+    void closeConsumers(std::vector<KafkaConsumer::GroupConsumerPtr> & consumers_to_close);
 };
 
 }

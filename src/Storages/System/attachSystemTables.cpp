@@ -161,7 +161,7 @@
 #include <Storages/System/StorageSystemSymbols.h>
 #endif
 
-#if USE_RDKAFKA
+#if USE_KAFKA
 #include <Storages/System/StorageSystemKafkaConsumers.h>
 #endif
 
@@ -2342,7 +2342,7 @@ address_end:      219235708 -- 219.24 million
 ```
 )DOCS_MD");
 #endif
-#if USE_RDKAFKA
+#if USE_KAFKA
     attach<StorageSystemKafkaConsumers>(context, system_database, "kafka_consumers", R"DOCS_MD(
 .description
 Contains information about Kafka consumers.
@@ -2351,10 +2351,10 @@ Applicable for [Kafka table engine](/reference/engines/table-engines/integration
 <Info>
 **Availability**
 
-`system.kafka_consumers` is present only in ClickHouse builds compiled with Kafka support (`USE_RDKAFKA`). On builds without it, the table does not exist and queries against it will fail with `UNKNOWN_TABLE`. You can check whether your build has it enabled with:
+`system.kafka_consumers` is present only in ClickHouse builds compiled with Kafka support (`USE_KAFKA`). On builds without it, the table does not exist and queries against it will fail with `UNKNOWN_TABLE`. You can check whether your build has it enabled with:
 
 ```sql
-SELECT value FROM system.build_options WHERE name = 'USE_RDKAFKA';
+SELECT value FROM system.build_options WHERE name = 'USE_KAFKA';
 ```
 </Info>
 

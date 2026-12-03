@@ -197,11 +197,11 @@ if (TARGET ch_contrib::sqlite)
     add_headers_and_sources(dbms Databases/SQLite)
 endif()
 
-if (TARGET ch_contrib::rdkafka)
+if (USE_KAFKA)
     add_headers_and_sources(dbms Storages/Kafka)
 endif()
 
-# The Kafka protocol client; compiled unconditionally (it does not need librdkafka).
+# The Kafka protocol client; compiled unconditionally (it needs only the libraries that are always built).
 # Its record-batch codec links the always-built compression codecs below (snappy is
 # optional and guarded by USE_SNAPPY in the sources).
 add_headers_and_sources(dbms Storages/Kafka/Clients)
@@ -743,15 +743,6 @@ target_link_libraries (clickhouse_common_io PUBLIC absl::stacktrace)
 target_link_libraries(dbms PUBLIC ch_contrib::roaring)
 if (TARGET ch_contrib::fastpfor)
     target_link_libraries(dbms PUBLIC ch_contrib::fastpfor)
-endif()
-
-if (TARGET ch_contrib::rdkafka)
-    target_link_libraries(dbms PUBLIC ch_contrib::rdkafka ch_contrib::cppkafka)
-endif()
-
-
-if (TARGET ch_contrib::sasl2)
-    target_link_libraries(dbms PRIVATE ch_contrib::sasl2)
 endif()
 
 if (TARGET ch_contrib::krb5)

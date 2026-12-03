@@ -897,8 +897,8 @@ StorageKafkaUtils::ConsumerStatistics KeeperHandlingConsumer::getStat() const
         .exceptions_buffer = std::move(consumer_stat.exceptions_buffer),
         .in_use = in_use.load(),
         .last_used_usec = last_used_usec.load(),
-        /// The in-tree client emits no statistics JSON (the librdkafka-based Kafka2 had them
-        /// disabled anyway, see the old `statistics.interval.ms = 0` workaround).
+        /// No statistics JSON for `Kafka2` (it never had them: with librdkafka they were turned off
+        /// with `statistics.interval.ms = 0`).
         .rdkafka_stat = "",
     };
 }

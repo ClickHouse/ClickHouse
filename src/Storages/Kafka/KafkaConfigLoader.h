@@ -1,22 +1,34 @@
 #pragma once
 
 #include <base/types.h>
-#include <cppkafka/cppkafka.h>
 #include <Core/Names.h>
 #include <Storages/Kafka/Clients/Config.h>
+#include <Storages/Kafka/Clients/GroupConsumer.h>
+#include <Storages/Kafka/Clients/TopicProducer.h>
 #include <Storages/Kafka/Clients/Types.h>
 #include <Interpreters/Context_fwd.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/Logger.h>
-#include <Storages/Kafka/IKafkaExceptionInfoSink.h>
+
+#include <chrono>
 
 namespace DB
 {
 struct KafkaSettings;
 class NamedCollection;
-class VirtualColumnsDescription;
-class StorageKafka2;
 
+/// Builds the configuration of the Kafka client from the settings of a table and from the `<kafka>`
+/// sections of the server configuration or of a named collection.
+///
+/// The properties in these sections have the names of the librdkafka configuration properties
+/// (with `_` in place of `.`), because that is what the tables were configured with when the engines
+/// used librdkafka. Every property is one of:
+///  - supported: mapped to the corresponding option of the client;
+///  - accepted and ignored: it tunes an internal mechanism of librdkafka that the client does not
+///    have (queues, threads, sockets), so a configuration that sets it must continue to work;
+///  - not supported: the client cannot do what the property asks for, and ignoring it would change
+///    the behaviour in a way that matters (for example, an authentication method). It is an error.
+///  - unknown: not a property of librdkafka. It is an error.
 struct KafkaConfigLoader
 {
     static inline const String CONFIG_KAFKA_TAG = "kafka";
@@ -24,8 +36,6 @@ struct KafkaConfigLoader
     static inline const String CONFIG_NAME_TAG = "name";
     static inline const String CONFIG_KAFKA_CONSUMER_TAG = "consumer";
     static inline const String CONFIG_KAFKA_PRODUCER_TAG = "producer";
-    using LogCallback = cppkafka::Configuration::LogCallback;
-
 
     struct LoadConfigParams
     {
@@ -52,38 +62,37 @@ struct KafkaConfigLoader
         String client_id;
     };
 
-    template <typename TKafkaStorage>
-    static cppkafka::Configuration getConsumerConfiguration(TKafkaStorage & storage, const ConsumerConfigParams & params, IKafkaExceptionInfoSinkPtr exception_info_sink_ptr = IKafkaExceptionInfoSinkPtr());
-
-    template <typename TKafkaStorage>
-    static cppkafka::Configuration getProducerConfiguration(TKafkaStorage & storage, const ProducerConfigParams & params);
-
-    /// --- The Kafka2 engine (the in-tree client) ---
-
-    struct Kafka2ConfigParams : public LoadConfigParams
-    {
-        String brokers;
-        String client_id;
-        bool multiple_consumers = false;
-        size_t consumer_number = 0;
-    };
-
-    /// One unified client configuration serves both consumption and production;
-    /// the producer-only compression knobs ride along separately.
-    struct Kafka2Configuration
+    struct ConsumerConfiguration
     {
         Kafka::ClientConfig client;
-        Kafka::Compression compression = Kafka::Compression::None;
-        Int64 compression_level = -1;
+        /// `group_id` and `topics` are filled from the parameters.
+        Kafka::GroupConsumerConfig group;
+        /// `statistics.interval.ms`: how often the statistics shown in `system.kafka_consumers`
+        /// are refreshed. Zero disables them.
+        std::chrono::milliseconds statistics_interval{3'000};
     };
 
-    /// Builds the in-tree client configuration from the table settings and the
-    /// server configuration. Only a small allowlist of librdkafka-style
-    /// properties is meaningful for the in-tree client; every other property
-    /// found in the `<kafka>` sections is logged and ignored.
-    static Kafka2Configuration getKafka2Configuration(StorageKafka2 & storage, const Kafka2ConfigParams & params);
+    struct ProducerConfiguration
+    {
+        Kafka::ClientConfig client;
+        /// The defaults are the ones of librdkafka where they differ from the ones of the client:
+        /// the `consistent_random` partitioner, and topics that do not exist are created.
+        Kafka::TopicProducer::Options options;
+        /// `batch.num.messages` and `linger.ms`: messages are collected into one produce request
+        /// until one of the limits (or the size limit in `options`) is reached.
+        size_t batch_num_messages = 10'000;
+        std::chrono::milliseconds linger{5};
+    };
 
-    /// Throws if a named collection created with SQL sets a librdkafka property that is not explicitly allowed.
+    /// `TKafkaStorage` is `StorageKafka` or `StorageKafka2`: the source of the table settings and
+    /// the owner of the context of AWS MSK IAM authentication.
+    template <typename TKafkaStorage>
+    static ConsumerConfiguration getConsumerConfiguration(TKafkaStorage & storage, const ConsumerConfigParams & params);
+
+    template <typename TKafkaStorage>
+    static ProducerConfiguration getProducerConfiguration(TKafkaStorage & storage, const ProducerConfigParams & params);
+
+    /// Throws if a named collection created with SQL sets a property that is not explicitly allowed.
     /// The same check is done when the configuration of a consumer or a producer is loaded, because the named
     /// collection can change while the table exists.
     static void checkNamedCollection(const NamedCollection & collection);
