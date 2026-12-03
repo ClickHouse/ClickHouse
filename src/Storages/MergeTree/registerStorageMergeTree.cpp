@@ -5006,6 +5006,7 @@ The following is not supported yet:
   such a replica does not apply mutations and does not know about their failures, so the query throws an exception.
 - The retries of an `INSERT` when the connection with ClickHouse Keeper is lost (`insert_keeper_max_retries`).
 - `ATTACH TABLE ... AS REPLICATED` and `ATTACH TABLE ... AS NOT REPLICATED`, `SYSTEM RESTORE REPLICA`.
+  The `convert_to_replicated` flag does not change a table with this engine.
 - The `system.replication_queue` table does not show tables with this engine.
   There is no replication queue and no replication log. `SYSTEM STOP REPLICATION QUEUES` keeps the replica from obtaining the parts
   of the common set, but the changes of the structure of the table are applied. The settings that limit the replication queue

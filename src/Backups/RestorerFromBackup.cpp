@@ -1136,14 +1136,25 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
         if (context->getSettingsRef()[Setting::restore_replicated_merge_tree_to_shared_merge_tree])
         {
             LOG_INFO(log, "`restore_replicated_merge_tree_to_shared_merge_tree` enabled, will try to replace Replicated engine with Shared");
+
+            /// The engines of the `SimpleReplicatedMergeTree` family have the same arguments, and they are replaced as well.
+            auto replace_engine_name = [](String & engine_name)
+            {
+                static constexpr std::string_view simple_replicated_engine_prefix = "SimpleReplicated";
+                if (engine_name.starts_with(simple_replicated_engine_prefix))
+                    engine_name.replace(0, simple_replicated_engine_prefix.size(), "Shared");
+                else
+                    boost::replace_first(engine_name, "Replicated", "Shared");
+            };
+
             ASTStorage * storage = create_table_query->storage;
             if (storage != nullptr && storage->engine != nullptr)
-                boost::replace_first(storage->engine->name, "Replicated", "Shared");
+                replace_engine_name(storage->engine->name);
             else if (create_table_query->is_materialized_view_with_inner_table())
             {
                 storage = create_table_query->targets->getInnerEngine(ViewTarget::To);
                 if (storage != nullptr && storage->engine != nullptr)
-                    boost::replace_first(storage->engine->name, "Replicated", "Shared");
+                    replace_engine_name(storage->engine->name);
             }
         }
 

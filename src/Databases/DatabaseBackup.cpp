@@ -127,6 +127,8 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
 
     static constexpr std::string_view shared_engine_prefix = "Shared";
 
+    static constexpr std::string_view simple_replicated_engine_prefix = "SimpleReplicated";
+
     if (storage->engine->name.starts_with(replicated_engine_prefix))
     {
         is_replicated_or_shared_engine = true;
@@ -136,6 +138,11 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
     {
         is_replicated_or_shared_engine = true;
         engine->name = storage->engine->name.substr(shared_engine_prefix.size());
+    }
+    else if (storage->engine->name.starts_with(simple_replicated_engine_prefix))
+    {
+        is_replicated_or_shared_engine = true;
+        engine->name = storage->engine->name.substr(simple_replicated_engine_prefix.size());
     }
     else
     {

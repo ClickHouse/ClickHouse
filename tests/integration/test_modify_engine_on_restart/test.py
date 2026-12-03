@@ -69,6 +69,15 @@ def create_tables():
     # Not MergeTree table
     q(ch1, "CREATE TABLE log ( A Int64, D Date, S String ) ENGINE Log;")
 
+    # SimpleReplicatedMergeTree table is replicated already, so it will not be converted
+    ch1.query(
+        database=database_name,
+        sql="CREATE TABLE simple ( A Int64, D Date, S String ) ENGINE SimpleReplicatedMergeTree('/clickhouse/tables/modify_engine/simple', '{replica}') PARTITION BY toYYYYMM(D) ORDER BY A;",
+        settings={"enable_simple_replicated_merge_tree": 1},
+    )
+
+    q(ch1, "INSERT INTO simple SELECT number, today(), '' FROM numbers(1e5);")
+
 
 def check_tables(converted):
     engine_prefix = ""
@@ -81,23 +90,23 @@ def check_tables(converted):
             ch1,
             "SHOW TABLES",
         ).strip()
-        == "log\nmt\nreplacing\nrmt"
+        == "log\nmt\nreplacing\nrmt\nsimple"
     )
 
     # Check engines
     assert (
         q(
             ch1,
-            f"SELECT name, engine FROM system.tables WHERE database = '{database_name}' AND (name != 'log' AND name != 'mt')",
+            f"SELECT name, engine FROM system.tables WHERE database = '{database_name}' AND (name = 'replacing' OR name = 'rmt')",
         ).strip()
         == f"replacing\t{engine_prefix}ReplacingMergeTree\nrmt\t{engine_prefix}MergeTree"
     )
     assert (
         q(
             ch1,
-            f"SELECT name, engine FROM system.tables WHERE database = '{database_name}' AND (name = 'log' OR name = 'mt')",
+            f"SELECT name, engine FROM system.tables WHERE database = '{database_name}' AND (name = 'log' OR name = 'mt' OR name = 'simple')",
         ).strip()
-        == "log\tLog\nmt\tMergeTree"
+        == "log\tLog\nmt\tMergeTree\nsimple\tSimpleReplicatedMergeTree"
     )
 
     # Check values
@@ -109,6 +118,8 @@ def check_tables(converted):
             ).strip()
             == "1100000"
         )
+
+    assert q(ch1, "SELECT count() FROM simple").strip() == "100000"
 
 
 def check_replica_added():
@@ -148,7 +159,7 @@ def test_modify_engine_on_restart(started_cluster):
 
     check_tables(False)
 
-    set_convert_flags(ch1, database_name, ["rmt", "replacing", "log"])
+    set_convert_flags(ch1, database_name, ["rmt", "replacing", "log", "simple"])
 
     ch1.restart_clickhouse()
 

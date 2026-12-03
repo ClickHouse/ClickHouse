@@ -1795,7 +1795,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
     /// The Keeper path gets a random suffix, so unlike the corpus paths stripped above, fuzzed copies of
     /// a table do not collide. The default path is no option: its `{uuid}` is rejected outside ON CLUSTER.
     if (!engine_swapped && endsWith(engine_name, "MergeTree") && !startsWith(engine_name, "Shared")
-        && !startsWith(engine_name, "Replicated") && fuzz_rand() % 30 == 0)
+        && !startsWith(engine_name, "Replicated") && !startsWith(engine_name, "SimpleReplicated") && fuzz_rand() % 30 == 0)
     {
         engine_swapped = true;
         engine_name = String(has_shared_engines && fuzz_rand() % 2 == 0 ? "Shared" : "Replicated") + engine_name;
