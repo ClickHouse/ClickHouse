@@ -565,10 +565,19 @@ std::optional<VectorWithMemoryTracking<size_t>> removeUnusedPrewhereInputsFromFo
         if (to_remove.contains(info.source_header.getByPosition(position).name))
             dropped_output_positions.push_back(position);
 
+    /// A requested subcolumn that stays is extracted from the column the format returns, e.g. `n.null` from `n`,
+    /// so the format keeps returning that column, as in `updateFormatPrewhereInfo`.
+    NameSet still_read_from_format;
+    for (const auto & column : info.requested_columns)
+        if (!to_remove.contains(column.name))
+            still_read_from_format.insert(column.getNameInStorage());
+
     for (const auto & name : to_remove)
     {
-        info.format_header.erase(name);
         info.source_header.erase(name);
+        if (still_read_from_format.contains(name))
+            continue;
+        info.format_header.erase(name);
         if (info.columns_description.has(name))
             info.columns_description.remove(name);
     }

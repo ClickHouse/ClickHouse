@@ -66,6 +66,8 @@ SELECT count(), sum(w) FROM file(currentDatabase() || '_05327_glob_{1,2}.parquet
 SELECT count(), sum(length(s)) FROM file(currentDatabase() || '_05327.parquet') WHERE s != '';
 SELECT count(), sum(w) FROM file(currentDatabase() || '_05327.parquet') WHERE n = '2';
 SELECT count(), sum(w) FROM file(currentDatabase() || '_05327.parquet') WHERE n IS NULL;
+-- `n` leaves the output, but the format still returns it: `n.null` is extracted from it.
+SELECT count() FROM file(currentDatabase() || '_05327.parquet') WHERE n IS NOT NULL AND n.null = 0;
 SELECT count(), sum(w) FROM file(currentDatabase() || '_05327.parquet') WHERE lc = '3';
 SELECT count(), sum(w) FROM file(currentDatabase() || '_05327.parquet') WHERE has(arr, 7);
 SELECT count(), sum(length(t.b)) FROM file(currentDatabase() || '_05327.parquet') WHERE t.a = 7;
