@@ -1,3 +1,4 @@
+add_subdirectory (Deflate)
 add_subdirectory (LZMA)
 
 if (ENABLE_EXAMPLES)

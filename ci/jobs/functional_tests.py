@@ -1218,7 +1218,11 @@ def main():
             f"prof_prefix:{temp_dir}/jemalloc_profiles/clickhouse.jemalloc"
         )
 
-        if not is_llvm_coverage:
+        # Bugfix validation runs with downloaded master-side binaries and has no
+        # CI Logs credentials provisioned for it, so configuring the export would
+        # only emit a "Failed to configure log export" workflow warning. Its system
+        # logs are not exported, so skip the setup entirely.
+        if not is_llvm_coverage and not is_bugfix_validation:
             commands.append(configure_log_export)
 
         results.append(
@@ -1292,7 +1296,9 @@ def main():
                 # triaging Kafka/Avro test failures caused by a broken setup.
                 return False
 
-            if not Info().is_local_run:
+            # Skipped for bugfix validation, which never configured the export
+            # (see the INSTALL stage); there is nothing to start.
+            if not Info().is_local_run and not is_bugfix_validation:
                 if not CH.start_log_exports(stop_watch.start_time):
                     info.add_workflow_warning("Failed to start log export")
                     print("Failed to start log export")
