@@ -421,8 +421,13 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         metadata_path = DatabaseCatalog::getMetadataDirPath(database_name);
     }
 
+    /// `ATTACH DATABASE` with the definition of a database whose metadata does not exist makes a new database,
+    /// as `CREATE DATABASE` does: the settings which allow the experimental engines are for it too. A database
+    /// which exists is attached without them.
+    bool need_write_metadata = !create.attach || !default_db_disk->existsFile(metadata_file_path);
+
     if (create.storage->engine->name == "MaterializedPostgreSQL"
-        && !getContext()->getSettingsRef()[Setting::enable_database_materialized_postgresql] && !internal && !create.attach)
+        && !getContext()->getSettingsRef()[Setting::enable_database_materialized_postgresql] && !internal && need_write_metadata)
     {
         throw Exception(ErrorCodes::UNKNOWN_DATABASE_ENGINE,
                         "MaterializedPostgreSQL is an experimental database engine. "
@@ -430,7 +435,7 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     }
 
     if ((create.storage->engine->name == "MaterializedMySQL" || create.storage->engine->name == "MaterializeMySQL")
-        && !getContext()->getSettingsRef()[Setting::enable_database_materialized_mysql] && !internal && !create.attach)
+        && !getContext()->getSettingsRef()[Setting::enable_database_materialized_mysql] && !internal && need_write_metadata)
     {
         throw Exception(ErrorCodes::UNKNOWN_DATABASE_ENGINE,
                         "MaterializedMySQL is an experimental database engine. "
@@ -438,7 +443,6 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
                         "(it is a setting of a query, of a session or of a user profile)");
     }
 
-    bool need_write_metadata = !create.attach || !default_db_disk->existsFile(metadata_file_path);
     bool need_lock_uuid = internal || need_write_metadata;
     auto mode = getLoadingStrictnessLevel(create.attach, force_attach, has_force_restore_data_flag, /*secondary*/ false);
 

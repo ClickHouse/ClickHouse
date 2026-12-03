@@ -1092,7 +1092,14 @@ void MySQLReplicationHandler::scheduleSnapshot(const String & table, const Strin
 
 void MySQLReplicationHandler::forgetTable(const String & table)
 {
-    resetBuffer(table);
+    /// Nothing is kept about a table which is not there anymore: the names of the tables come and go
+    /// (the tools for online schema changes make a table with a new name for every change), and what is kept
+    /// by a name would grow for all the time while the replication works.
+    buffers.erase(table);
+    rows_written.erase(table);
+    rows_read.erase(table);
+    updateBufferedSizes();
+
     state.tables.erase(table);
     state_is_changed = true;
 }
