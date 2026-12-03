@@ -15,7 +15,8 @@ INSERT INTO t_prewhere SELECT number, number * 7, number FROM numbers(1000000);
 INSERT INTO t_folded SELECT number, number * 7 FROM numbers(1000000);
 INSERT INTO t_plan_based SELECT number, number * 7 FROM numbers(1000000);
 
-SET enable_parallel_replicas = 1, max_parallel_replicas = 3,
+-- Ignoring the thresholds would apply the plan with parallel replicas, whose lambda is not compiled with plan-based parallel replicas.
+SET enable_parallel_replicas = 1, max_parallel_replicas = 3, automatic_parallel_replicas_ignore_thresholds = 0,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 1,
     automatic_parallel_replicas_min_bytes_per_replica = 1, max_threads = 16, use_query_condition_cache = 0,
