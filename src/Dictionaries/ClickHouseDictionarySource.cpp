@@ -556,6 +556,10 @@ A dictionary that was created without the clause keeps reading as the `default` 
 The clause can be specified only for a ClickHouse source that reads from the same server and has no `user` and `password`, neither in the definition nor in its named collection. Otherwise `CREATE DICTIONARY` fails with a `BAD_ARGUMENTS` error, and the setting does not add the clause: such a source authenticates as before.
 
 A dictionary with the clause never reads its source as anybody else. If its source turns out to be another server (for example, on a replica where the `host` of the definition is not a local address), or the named collection of the source gets `user` or `password` later, the dictionary fails to load.
+
+With `ON CLUSTER`, the initiator checks the clause and resolves the definer before the query is sent to the hosts. As for a view, the definer must exist on every host: a host where it does not exist fails the query with an `UNKNOWN_USER` error. This includes the persistent copy `<user>:definer` of a definer from the `memory` user directory, which is created on the initiator.
+
+A server version that does not support the clause cannot parse the definition of a dictionary that has it. Use the clause, and enable the setting, after all the servers of a cluster are upgraded, and create such dictionaries again without the clause before a downgrade.
 )DOCS_MD",
         .syntax = "SOURCE(CLICKHOUSE(host 'host' port 9000 user 'user' password 'password' db 'db' table 'table'))",
         .related = {"mysql", "postgresql"}});
