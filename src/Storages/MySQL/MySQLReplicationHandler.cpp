@@ -371,6 +371,8 @@ void MySQLReplicationHandler::runAttempt()
     {
         std::lock_guard lock(info_mutex);
         synchronized_position = state.position;
+        has_synchronized_position = true;
+        has_pending_snapshots = hasPendingSnapshots();
         if (!hasBrokenTables())
             info.last_synchronized_time = time(nullptr);
         info_condition.notify_all();
@@ -956,14 +958,14 @@ void MySQLReplicationHandler::snapshotPendingTables()
         return;
     }
 
-    /// The rows which are collected are of the positions before this one.
-    flush();
-
     {
         std::lock_guard lock(info_mutex);
         info.status = "Snapshot";
         has_pending_snapshots = true;
     }
+
+    /// The rows which are collected are of the positions before this one.
+    flush();
 
     for (size_t round = 0; !pending.empty(); ++round)
     {
@@ -1554,7 +1556,7 @@ void MySQLReplicationHandler::waitUntilSynchronized(
     {
         /// The tables which are detached by queries are not forgotten yet, or the lists of the tables are changed
         /// and the tables do not correspond to them yet.
-        if (has_pending_snapshots || has_removed_tables || applied_lists_version < requested_lists_version)
+        if (!has_synchronized_position || has_pending_snapshots || has_removed_tables || applied_lists_version < requested_lists_version)
             return false;
         if (use_gtid)
             return synchronized_position.gtid_set.contains(target.gtid_set);
@@ -1925,6 +1927,10 @@ void MySQLReplicationHandler::flush()
     {
         std::lock_guard lock(info_mutex);
         synchronized_position = finished_position;
+        has_synchronized_position = true;
+        /// A table which a statement of this position has made to be read again is read after the rows are written:
+        /// the position is not told without it.
+        has_pending_snapshots = hasPendingSnapshots();
         /// The transactions which are prepared are seen, they are just not finished.
         for (const auto & [xid, transaction] : prepared_transactions)
             if (transaction.gtid)

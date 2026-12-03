@@ -46,9 +46,13 @@ public:
     void waitDatabaseStarted() const override;
     void stopLoading() override;
 
+    /// The tables into which the tables of MySQL are being read are tables only for the engine itself, for the code
+    /// of the database (and for a query which drops the database). For the queries of the users they do not exist,
+    /// whatever way a query asks about a table: they are not found by the name, are not listed, and have no definition.
+    static bool isHiddenTable(const String & table_name, const ContextPtr & local_context);
+
+    bool isTableExist(const String & name, ContextPtr local_context) const override;
     StoragePtr tryGetTable(const String & name, ContextPtr local_context) const override;
-    /// The tables into which the tables of MySQL are being read are tables only for the engine itself
-    /// (and for a query which drops the database): they are not listed for the other queries.
     DatabaseTablesIteratorPtr getTablesIterator(
         ContextPtr local_context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
     /// The iterator of the tables gives the `ReplacingMergeTree` tables: this is what the system tables, the metrics
@@ -87,6 +91,9 @@ public:
     /// The lists of the tables which are replicated and which are not, as the settings have them now.
     std::pair<NameSet, NameSet> getTablesLists() const;
 
+protected:
+    ASTPtr getCreateTableQueryImpl(const String & table_name, ContextPtr local_context, bool throw_on_error) const override;
+
 private:
     MySQLReplication::ConnectionParameters connection_parameters;
     /// The settings are changed by `ALTER DATABASE ... MODIFY SETTING` and by `DETACH TABLE ... PERMANENTLY`, which hold
@@ -97,6 +104,8 @@ private:
 
     /// It is made when the database is started and lives until the database is destroyed.
     std::shared_ptr<MySQLReplicationHandler> getHandler() const;
+    /// For the queries about the replication: waits until the database is started, and throws if the replication is not.
+    std::shared_ptr<MySQLReplicationHandler> getStartedHandler() const;
 
     void checkTableIsNotDetachedPermanently(const String & table_name) const;
 

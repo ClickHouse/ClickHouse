@@ -667,10 +667,13 @@ GTIDEvent EventParser::parseGTIDTagged(std::string_view body) const
         throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
             "Unknown version {} of the format of a GTID_TAGGED_LOG_EVENT", format_version);
 
+    /// The message is the whole body of the event (MySQL 8.4 and 9.7): the fields are read up to the end of it,
+    /// and a message which tells another size is not the one which is read.
     const UInt64 message_size = in.readSerializedUInt();
-    if (message_size > body.size())
+    if (message_size != body.size())
         throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
-            "A GTID_TAGGED_LOG_EVENT is truncated: it has {} bytes of {}", body.size(), message_size);
+            "The size of the message of a GTID_TAGGED_LOG_EVENT ({}) is not the size of the body of the event ({})",
+            message_size, body.size());
 
     /// The number of the last field which a reader must know, plus one; zero if there is no such field.
     /// MySQL 8.4 and 9.7 write zero: a reader may skip every field of theirs.

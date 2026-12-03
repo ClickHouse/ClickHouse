@@ -1570,10 +1570,10 @@ void MySQLReplicationHandler::processRows(const RowsEvent & event)
     }
     catch (const Exception & e)
     {
-        for (auto & column : buffer.columns)
-            if (column->size() > rows_before)
-                column->popBack(column->size() - rows_before);
-
+        /// The columns can have a part of a row, and a column of a row can have a part of a value (the mark of a value
+        /// which is not `NULL` without the value): they are not put back to what they were. The table is stopped,
+        /// and its buffer is dropped as a whole.
+        resetBuffer(table);
         markTableBroken(table, fmt::format("the rows of the table cannot be read from the binary log: {}", e.message()));
         return;
     }

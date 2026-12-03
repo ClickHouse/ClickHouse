@@ -418,8 +418,11 @@ private:
     mutable std::mutex info_mutex;
     std::condition_variable info_condition;
     MaterializedMySQLDatabaseInfo info;
-    /// The position up to which the changes are in the tables, for `waitUntilSynchronized`.
+    /// The position up to which the changes are in the tables, for `waitUntilSynchronized`, and whether some tables
+    /// have to be read from MySQL (again): such a table does not have what the position tells about. They are
+    /// published together, under one lock: a query which waits must not see the position without the tables.
     Position synchronized_position;
+    bool has_synchronized_position = false;
     bool has_pending_snapshots = false;
     UInt64 events_read = 0;
     UInt64 bytes_read = 0;

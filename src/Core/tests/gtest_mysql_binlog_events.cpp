@@ -235,6 +235,16 @@ TEST(MySQLEventParser, TaggedGTID)
     /// An event which is shorter than it tells.
     EXPECT_THROW(parseEvent(EventType::GTIDTagged, body.substr(0, body.size() - 1)), Exception);
     EXPECT_THROW(parseEvent(EventType::GTIDTagged, body.substr(0, 20)), Exception);
+
+    /// An event which is longer than it tells: the size of the message is 20 or 61, and the body has 62 bytes;
+    /// and a body with a byte after the message.
+    for (const int message_size : {20, 61})
+    {
+        String other_size = body;
+        other_size[1] = static_cast<char>(message_size * 2);
+        EXPECT_THROW(parseEvent(EventType::GTIDTagged, other_size), Exception) << message_size;
+    }
+    EXPECT_THROW(parseEvent(EventType::GTIDTagged, body + String(1, '\0')), Exception);
 }
 
 TEST(MySQLEventParser, MariaDBGTIDWithXA)
@@ -350,6 +360,45 @@ TEST(MySQLBinaryJSON, EmptyAndNotFinite)
     EXPECT_THROW(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf8\x7f", 9)), Exception);
     EXPECT_THROW(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf0\x7f", 9)), Exception);
     EXPECT_THROW(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf0\xff", 9)), Exception);
+}
+
+TEST(MySQLBinaryJSON, OpaqueDecimal)
+{
+    auto convert = [](const String & data)
+    {
+        WriteBufferFromOwnString out;
+        convertBinaryJSONToText(data, out, true);
+        return out.str();
+    };
+
+    /// An opaque value: the type of the column (`DECIMAL` is 246), the length, then the precision, the scale
+    /// and the value: `DECIMAL(1, 0)` takes one byte, `DECIMAL(10, 2)` takes five.
+    EXPECT_EQ(convert(String("\x0f\xf6\x03\x01\x00\x81", 6)), "1");
+    EXPECT_EQ(convert(String("\x0f\xf6\x07\x0a\x02\x80\x00\x00\x7b\x2d", 10)), "123.45");
+
+    /// The values as MySQL 8.0 writes them: arrays of one number. The precision is the one of the value of the server,
+    /// not of a column: 9 for `CAST(1 AS DECIMAL(1, 0))`, 10 for `CAST(-0.5 AS DECIMAL(3, 1))`, 66 for a value
+    /// of `DECIMAL(65, 30)`, 72 for a number of 65 digits; and a literal with 40 digits of the fraction.
+    EXPECT_EQ(convert(fromHex("0201000f000f0700f606090080000001")), "[1]");
+    EXPECT_EQ(convert(fromHex("02010010000f0700f6070a017ffffffffa")), "[-0.5]");
+    EXPECT_EQ(convert(fromHex("02010018000f0700f60f1d1480000000000000000000000000")), "[0.00000000000000000000]");
+    EXPECT_EQ(convert(fromHex(
+        "02010029000f0700f620421e7a0a1f00c4653600c4653600c4653600c4653600c4653600c4653600fc18")),
+        "[-99999999999999999999999999999999999.999999999999999999999999999999]");
+    EXPECT_EQ(convert(fromHex(
+        "0201002b000f0700f6224800800000633b9ac9ff3b9ac9ff3b9ac9ff3b9ac9ff3b9ac9ff3b9ac9ff3b9ac9ff")),
+        "[99999999999999999999999999999999999999999999999999999999999999999]");
+    EXPECT_EQ(convert(fromHex("0ff615292880075bcd1500bc614e35b7bf87350e34c01ed2")), "0.1234567890123456789012345678901234567890");
+
+    /// More digits than a value of the server can have.
+    EXPECT_THROW(convert(fromHex("0ff6275200") + String(37, '\x80')), Exception);
+
+    /// The length tells about more bytes than the value of this precision and scale takes, or about less:
+    /// a damaged value, not a number with something after it.
+    EXPECT_THROW(convert(String("\x0f\xf6\x04\x01\x00\x81\xff", 7)), Exception);
+    EXPECT_THROW(convert(String("\x0f\xf6\x08\x0a\x02\x80\x00\x00\x7b\x2d\x00", 11)), Exception);
+    EXPECT_THROW(convert(String("\x0f\xf6\x06\x0a\x02\x80\x00\x00\x7b", 9)), Exception);
+    EXPECT_THROW(convert(String("\x0f\xf6\x02\x01\x00", 5)), Exception);
 }
 
 TEST(MySQLBinaryDecimal, Groups)

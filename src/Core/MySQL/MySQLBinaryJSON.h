@@ -30,8 +30,8 @@ void convertBinaryJSONToText(std::string_view data, WriteBuffer & out, bool whol
 /// The number must be finite.
 void writeDoubleAsMySQL(Float64 value, WriteBuffer & out);
 
-/// The value of a `DECIMAL` in the binary form of MySQL as text. Returns the number of bytes which the value takes.
-size_t writeBinaryDecimalAsText(std::string_view data, UInt32 precision, UInt32 scale, WriteBuffer & out);
+/// The value of a `DECIMAL` in the binary form of MySQL as text. `data` is the value: all the bytes of it and no other ones.
+void writeBinaryDecimalAsText(std::string_view data, UInt32 precision, UInt32 scale, WriteBuffer & out);
 
 }
 

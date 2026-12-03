@@ -223,6 +223,7 @@ void writeOpaque(UInt8 type, std::string_view data, WriteBuffer & out)
             /// The precision, the scale and the value.
             if (data.size() < 2)
                 throwInvalid("a decimal value is too short");
+            /// The value takes all the bytes which follow them: no less and no more.
             const UInt32 precision = static_cast<UInt8>(data[0]);
             const UInt32 scale = static_cast<UInt8>(data[1]);
             writeBinaryDecimalAsText(data.substr(2), precision, scale, out);
@@ -537,18 +538,47 @@ void writeDoubleAsMySQL(Float64 value, WriteBuffer & out)
     }
 }
 
-size_t writeBinaryDecimalAsText(std::string_view data, UInt32 precision, UInt32 scale, WriteBuffer & out)
+void writeBinaryDecimalAsText(std::string_view data, UInt32 precision, UInt32 scale, WriteBuffer & out)
 {
-    if (scale > precision || precision > 65)
+    /// It is a value of the server, not of a column: the precision is the one which the server had for it
+    /// (66 for a value of `DECIMAL(65, 30)`, 72 for a number of 65 digits), and a literal can have a longer fraction
+    /// than a column can. So the digits are written as they are, without a number of ClickHouse in between.
+    if (scale > precision || precision > max_binary_decimal_digits)
         throwInvalid("the parameters of a decimal value are out of range");
 
-    const size_t size = getBinaryDecimalSize(precision, scale);
-    if (data.size() < size)
-        throwInvalid("a decimal value is too short");
+    if (data.size() != getBinaryDecimalSize(precision, scale))
+        throwInvalid("the size of a decimal value is not the one of its precision and scale");
 
-    const Int256 value = readBinaryDecimal<Int256>(data.substr(0, size), precision, scale);
-    writeText(Decimal256(value), scale, out, /*trailing_zeros=*/ true);
-    return size;
+    String integer_part;
+    String fraction;
+    const bool negative = readBinaryDecimalGroups(data, precision, scale, max_binary_decimal_digits,
+        [&](UInt32 group, size_t digits, bool is_fraction)
+        {
+            String & part = is_fraction ? fraction : integer_part;
+            const size_t offset = part.size();
+            part.resize(offset + digits);
+            for (size_t i = digits; i > 0; --i)
+            {
+                part[offset + i - 1] = static_cast<char>('0' + group % 10);
+                group /= 10;
+            }
+        });
+
+    /// As the server shows it: the integer part without the zeros at the beginning, all the digits of the fraction.
+    const size_t first_digit = integer_part.find_first_not_of('0');
+    const bool is_zero = first_digit == String::npos && fraction.find_first_not_of('0') == String::npos;
+
+    if (negative && !is_zero)
+        out.write('-');
+    if (first_digit == String::npos)
+        out.write('0');
+    else
+        out.write(integer_part.data() + first_digit, integer_part.size() - first_digit);
+    if (!fraction.empty())
+    {
+        out.write('.');
+        out.write(fraction.data(), fraction.size());
+    }
 }
 
 }

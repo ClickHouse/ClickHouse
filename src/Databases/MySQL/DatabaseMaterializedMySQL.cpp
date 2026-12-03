@@ -37,6 +37,7 @@ namespace ErrorCodes
     extern const int ABORTED;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_BACKUP_TABLE;
+    extern const int CANNOT_GET_CREATE_TABLE_QUERY;
     extern const int NOT_IMPLEMENTED;
     extern const int QUERY_NOT_ALLOWED;
 }
@@ -77,6 +78,17 @@ std::shared_ptr<MySQLReplicationHandler> DatabaseMaterializedMySQL::getHandler()
 {
     std::lock_guard lock(handler_mutex);
     return handler;
+}
+
+std::shared_ptr<MySQLReplicationHandler> DatabaseMaterializedMySQL::getStartedHandler() const
+{
+    /// After the server has started, the replication is started in the background: a query about it waits for that.
+    waitDatabaseStarted();
+
+    auto current_handler = getHandler();
+    if (!current_handler)
+        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "The replication of the database {} is not started", getDatabaseName());
+    return current_handler;
 }
 
 LoadTaskPtr DatabaseMaterializedMySQL::startupDatabaseAsync(AsyncLoader & async_loader, LoadJobSet startup_after, LoadingStrictnessLevel mode)
@@ -122,6 +134,17 @@ void DatabaseMaterializedMySQL::stopLoading()
     DatabaseAtomic::stopLoading();
 }
 
+bool DatabaseMaterializedMySQL::isHiddenTable(const String & table_name, const ContextPtr & local_context)
+{
+    /// The code of the database itself asks with the global context (whether a table which is being created exists).
+    return table_name.starts_with(temporary_table_prefix) && !local_context->isInternalQuery() && !local_context->isGlobalContext();
+}
+
+bool DatabaseMaterializedMySQL::isTableExist(const String & name, ContextPtr local_context) const
+{
+    return !isHiddenTable(name, local_context) && DatabaseAtomic::isTableExist(name, local_context);
+}
+
 StoragePtr DatabaseMaterializedMySQL::tryGetTable(const String & name, ContextPtr local_context) const
 {
     auto table = DatabaseAtomic::tryGetTable(name, local_context);
@@ -131,12 +154,9 @@ StoragePtr DatabaseMaterializedMySQL::tryGetTable(const String & name, ContextPt
 DatabaseTablesIteratorPtr DatabaseMaterializedMySQL::getTablesIterator(
     ContextPtr local_context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const
 {
-    if (local_context->isInternalQuery())
-        return DatabaseAtomic::getTablesIterator(local_context, filter_by_table_name, skip_not_loaded);
-
-    auto filter = [filter_by_table_name](const String & name)
+    auto filter = [filter_by_table_name, local_context](const String & name)
     {
-        return !name.starts_with(temporary_table_prefix) && (!filter_by_table_name || filter_by_table_name(name));
+        return !isHiddenTable(name, local_context) && (!filter_by_table_name || filter_by_table_name(name));
     };
     return DatabaseAtomic::getTablesIterator(local_context, filter, skip_not_loaded);
 }
@@ -147,10 +167,21 @@ StoragePtr DatabaseMaterializedMySQL::getTableForRead(const String & table_name,
     if (!table || local_context->isInternalQuery())
         return table;
 
-    if (table_name.starts_with(temporary_table_prefix))
+    if (isHiddenTable(table_name, local_context))
         return nullptr;
 
     return std::make_shared<StorageMaterializedMySQL>(table);
+}
+
+ASTPtr DatabaseMaterializedMySQL::getCreateTableQueryImpl(const String & table_name, ContextPtr local_context, bool throw_on_error) const
+{
+    if (isHiddenTable(table_name, local_context))
+    {
+        if (throw_on_error)
+            throw Exception(ErrorCodes::CANNOT_GET_CREATE_TABLE_QUERY, "Table {} doesn't exist", backQuote(table_name));
+        return nullptr;
+    }
+    return DatabaseAtomic::getCreateTableQueryImpl(table_name, local_context, throw_on_error);
 }
 
 void DatabaseMaterializedMySQL::createTable(ContextPtr local_context, const String & table_name, const StoragePtr & table, const ASTPtr & query)
@@ -208,9 +239,7 @@ StoragePtr DatabaseMaterializedMySQL::detachTable(ContextPtr local_context, cons
 
 void DatabaseMaterializedMySQL::detachTablePermanently(ContextPtr local_context, const String & table_name)
 {
-    auto current_handler = getHandler();
-    if (!current_handler)
-        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "The replication of the database {} is not started", getDatabaseName());
+    auto current_handler = getStartedHandler();
 
     /// The list is saved first: if the server stops in the middle, the table is removed when the replication starts.
     {
@@ -319,6 +348,9 @@ void DatabaseMaterializedMySQL::applySettingsChanges(const SettingsChanges & set
                 "The setting `{}` cannot be changed for a database which exists: it is used when the database is created", change.name);
     }
 
+    /// The settings are changed for the replication which is started.
+    waitDatabaseStarted();
+
     std::unique_lock lock(settings_mutex);
 
     MaterializedMySQLSettings new_settings(*settings);
@@ -401,9 +433,7 @@ void DatabaseMaterializedMySQL::drop(ContextPtr local_context)
 
 void DatabaseMaterializedMySQL::waitUntilSynchronized(UInt64 timeout_ms, ContextPtr query_context)
 {
-    auto current_handler = getHandler();
-    if (!current_handler)
-        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "The replication of the database {} is not started", getDatabaseName());
+    auto current_handler = getStartedHandler();
     /// The names of the tables which the user is not allowed to see are not told to it.
     const auto access = query_context->getAccess();
     const String database_name = getDatabaseName();
@@ -418,9 +448,7 @@ void DatabaseMaterializedMySQL::waitUntilSynchronized(UInt64 timeout_ms, Context
 
 void DatabaseMaterializedMySQL::restartTable(const String & table_name)
 {
-    auto current_handler = getHandler();
-    if (!current_handler)
-        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "The replication of the database {} is not started", getDatabaseName());
+    auto current_handler = getStartedHandler();
     current_handler->restartTable(table_name);
 }
 
