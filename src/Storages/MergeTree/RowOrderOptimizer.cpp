@@ -9,7 +9,6 @@
 #include <Common/iota.h>
 #include <Common/logger_useful.h>
 
-#include <numeric>
 
 namespace DB
 {
@@ -56,7 +55,7 @@ std::vector<size_t> getOtherColumnIndexes(const Block & block, const SortDescrip
         sorted_column_indexes.erase(std::unique(sorted_column_indexes.begin(), sorted_column_indexes.end()), sorted_column_indexes.end());
 
         std::vector<size_t> all_column_indexes(all_columns_count);
-        std::iota(all_column_indexes.begin(), all_column_indexes.end(), 0);
+        iota(all_column_indexes.data(), all_column_indexes.size(), size_t{0});
         std::set_difference(
             all_column_indexes.begin(),
             all_column_indexes.end(),

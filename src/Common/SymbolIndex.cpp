@@ -11,6 +11,7 @@
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUntrackedAllocationsBlockerInThread.h>
 #include <Common/SymbolIndex.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <atomic>
@@ -18,7 +19,6 @@
 #include <exception>
 #include <limits>
 #include <new>
-#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -1197,7 +1197,7 @@ void SymbolIndex::load()
             throw std::runtime_error("Too many symbols for SymbolIndex scan order");
 
         data.symbol_scan_order.resize(data.symbols.size());
-        std::iota(data.symbol_scan_order.begin(), data.symbol_scan_order.end(), 0);
+        iota(data.symbol_scan_order.data(), data.symbol_scan_order.size(), UInt32{0});
         std::sort(data.symbol_scan_order.begin(), data.symbol_scan_order.end(), [this](uint32_t lhs_index, uint32_t rhs_index)
         {
             const auto & lhs = data.symbols[lhs_index];

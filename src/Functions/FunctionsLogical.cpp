@@ -22,12 +22,12 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Columns/ColumnsCommon.h>
 #include <base/TypeLists.h>
 
 #include <algorithm>
 #include <cstring>
-#include <numeric>
 #include <optional>
 
 namespace ProfileEvents
@@ -790,7 +790,7 @@ ColumnPtr FunctionAnyArityLogical<Impl, Name>::executeShortCircuit(
     }
 
     VectorWithMemoryTracking<size_t> order(arguments.size());
-    std::iota(order.begin(), order.end(), 0);
+    iota(order.data(), order.size(), size_t{0});
     bool lazy_arguments_reordered = has_statistics && orderArgumentsByStatistics(order, statistics);
 
     /// Counted once per block, after the final execution order is known.

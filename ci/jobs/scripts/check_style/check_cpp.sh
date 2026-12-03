@@ -255,6 +255,9 @@ xargs < "$STYLE_TMPDIR/nobase_excluded" rg '([!=]=\s*LoadingStrictnessLevel::ATT
 # Forbid using std::shared_mutex and point to the faster alternative
 xargs < "$STYLE_TMPDIR/nobase_excluded" grep 'std::shared_mutex' | \
   xargs -I{} echo "Found std::shared_mutex '{}'. Please use DB::SharedMutex instead"
+
+# Forbid std::iota and std::ranges::iota and point to the auto-vectorized alternative (std::views::iota is a lazy range, it is fine)
+xargs < "$STYLE_TMPDIR/nobase_excluded" rg -n 'std::(ranges::)?iota\b' | grep -vE ':[[:space:]]*//' && echo "Use DB::iota from Common/iota.h instead of std::iota"
 } > "$O.07a" 2>&1 &
 
 # 07b: Forbidden patterns in nobase_excluded (part 2)

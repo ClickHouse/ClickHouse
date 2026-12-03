@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <numeric>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
@@ -15,6 +14,7 @@
 #include <Interpreters/sortBlock.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <Common/iota.h>
 
 using namespace DB;
 
@@ -42,7 +42,7 @@ ColumnWithTypeAndName strings(const String & name, const std::vector<String> & v
 ColumnWithTypeAndName arrivals(size_t rows)
 {
     std::vector<UInt64> values(rows);
-    std::iota(values.begin(), values.end(), 0);
+    iota(values.data(), values.size(), UInt64{0});
     return numbers("arrival", values);
 }
 

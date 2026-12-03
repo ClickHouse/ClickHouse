@@ -1,6 +1,5 @@
 #include <memory>
 #include <base/arithmeticOverflow.h>
-#include <numeric>
 #include <stack>
 #include <unordered_set>
 
@@ -54,6 +53,7 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/StorageSnapshot.h>
 #include <Common/HashTable/HashSet.h>
+#include <Common/iota.h>
 
 
 namespace DB
@@ -450,7 +450,7 @@ ColumnPtr getFilterByPathAndFileIndexes(
         return ColumnUInt64::create();
 
     auto indexes = ColumnUInt64::create(num_rows);
-    std::iota(indexes->getData().begin(), indexes->getData().end(), 0);
+    iota(indexes->getData().data(), indexes->getData().size(), UInt64{0});
     FilterDescription filter(*filter_column);
     return indexes->filter(*filter.data, -1);
 }

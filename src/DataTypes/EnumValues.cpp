@@ -5,7 +5,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <algorithm>
-#include <numeric>
+#include <Common/iota.h>
 
 
 namespace DB
@@ -62,7 +62,7 @@ void EnumValues<T>::buildLookupStructures(ValidationMode validation_mode)
 
     /// Build name-sorted index for binary search on names
     name_sorted_index.resize(n);
-    std::iota(name_sorted_index.begin(), name_sorted_index.end(), static_cast<uint16_t>(0));
+    iota(name_sorted_index.data(), name_sorted_index.size(), UInt16{0});
 
     ::sort(name_sorted_index.begin(), name_sorted_index.end(), [this](uint16_t a, uint16_t b)
     {

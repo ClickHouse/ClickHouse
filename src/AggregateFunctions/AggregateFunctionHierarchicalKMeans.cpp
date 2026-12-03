@@ -21,6 +21,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/iota.h>
 
 #include <pcg_random.hpp>
 
@@ -645,7 +646,7 @@ VectorWithMemoryTracking<size_t> apportion(const VectorWithMemoryTracking<size_t
     /// Seed one leaf per non-empty child, largest first, so that a `num_leaves` smaller than the number of
     /// non-empty children goes to the biggest ones.
     VectorWithMemoryTracking<size_t> by_population(num_children);
-    std::iota(by_population.begin(), by_population.end(), 0);
+    iota(by_population.data(), by_population.size(), size_t{0});
     std::sort(by_population.begin(), by_population.end(), [&](size_t lhs, size_t rhs) { return population[lhs] > population[rhs]; });
 
     size_t placed = 0;
@@ -678,7 +679,7 @@ VectorWithMemoryTracking<size_t> apportion(const VectorWithMemoryTracking<size_t
     /// Largest remainder first, then keep sweeping for anything the per-child capacity clamp displaced.
     /// Terminates: every sweep either places a leaf or stops, and total placement is bounded by `capacity`.
     VectorWithMemoryTracking<size_t> by_fraction(num_children);
-    std::iota(by_fraction.begin(), by_fraction.end(), 0);
+    iota(by_fraction.data(), by_fraction.size(), size_t{0});
     std::sort(by_fraction.begin(), by_fraction.end(), [&](size_t lhs, size_t rhs) { return fraction[lhs] > fraction[rhs]; });
 
     size_t still_to_place = remaining - placed_by_floor;
@@ -1055,7 +1056,7 @@ struct HierarchicalKMeansData
 
         /// Same for `other`, but it is const, so permute an index array instead of the rows.
         VectorWithMemoryTracking<UInt64> order(have_theirs);
-        std::iota(order.begin(), order.end(), 0);
+        iota(order.data(), order.size(), UInt64{0});
         for (UInt64 slot = 0; slot < take_theirs; ++slot)
         {
             const UInt64 pick = slot + genRandom(have_theirs - slot);

@@ -20,13 +20,13 @@
 #include <Common/assert_cast.h>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <numeric>
 #include <span>
 #include <tuple>
 #include <utility>
@@ -431,7 +431,7 @@ struct HierarchicalCentroids
                 for (size_t row = 0; row < rows; ++row)
                 {
                     const Float32 * row_scores = scores.data() + row * stride;
-                    std::iota(order.begin(), order.end(), 0);
+                    iota(order.data(), order.size(), UInt32{0});
                     std::nth_element(order.begin(), order.begin() + COARSE_PROBES, order.end(),
                         [row_scores](UInt32 a, UInt32 b) { return row_scores[a] < row_scores[b] || (row_scores[a] == row_scores[b] && a < b); });
                     std::copy_n(order.begin(), COARSE_PROBES, probes.begin() + (chunk_start + row) * COARSE_PROBES);
