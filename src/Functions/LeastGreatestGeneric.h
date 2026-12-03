@@ -15,6 +15,7 @@
 #include <Core/Settings.h>
 #include <Functions/castTypeToEither.h>
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
 
 namespace DB
@@ -38,28 +39,8 @@ enum class LeastGreatest : uint8_t
     Greatest
 };
 
-inline DataTypePtr getLeastGreatestComparableSupertype(const DataTypes & types, const String & function_name)
-{
-    for (const auto & type : types)
-    {
-        if (!type->isComparable())
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of argument of function {}, because it is not comparable",
-                type->getName(),
-                function_name);
-    }
-
-    auto result_type = getLeastSupertype(types);
-    if (!result_type->isComparable())
-        throw Exception(
-            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-            "Common type {} of arguments of function {} is not comparable",
-            result_type->getName(),
-            function_name);
-
-    return result_type;
-}
+DataTypePtr getLeastGreatestComparableSupertype(const DataTypes & types, const String & function_name);
+void checkLeastGreatestDynamicColumn(const IColumn & column, const String & function_name);
 
 /// Whether `candidate` replaces `best` as the result: NaN loses against any number, and on ties `best` is kept.
 template <LeastGreatest kind, typename T>
@@ -111,6 +92,10 @@ private:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+        for (const auto & argument : arguments)
+            if (argument.type->hasDynamicStructure())
+                checkLeastGreatestDynamicColumn(*argument.column, getName());
+
         if (arguments.size() == 1)
             return arguments[0].column;
 
