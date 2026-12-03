@@ -8,7 +8,8 @@
 # so its minimum never skips it: the condition on the sort column is moved to PREWHERE (pinned with
 # `optimize_move_to_prewhere = 1`), so the best value of a row group is taken among the rows that pass it. A row group
 # with NULLs has no range of the sort column, so it is read again. The files are in a directory of this test's database,
-# so the first runs miss the cache.
+# so the first runs miss the cache. Every file of a glob decides the threshold, so a glob with a file whose version token
+# is not settled yet (an mtime less than 3 s ago) uses no TopK entries.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -38,6 +39,29 @@ ${CLICKHOUSE_CLIENT} --query "
 # An mtime in the past, so that the query condition cache trusts the version token of the file.
 touch -d '2020-01-01 00:00:00' "${USER_FILES_PATH:?}/${DIR}"/*.parquet
 
+# Two files for a glob. An mtime in the future keeps the version token of the second one unsettled until it is touched below.
+cp "${USER_FILES_PATH:?}/${DIR}/06016.parquet" "${USER_FILES_PATH:?}/${DIR}/06016_peer_a.parquet"
+${CLICKHOUSE_CLIENT} --query "
+    INSERT INTO FUNCTION file('${DIR}/06016_peer_b.parquet', Parquet, 's String, n UInt64')
+        SELECT concat('z', toString(number)), number FROM numbers(10) SETTINGS ${WRITE}"
+touch -d '2020-01-01 00:00:00' "${USER_FILES_PATH:?}/${DIR}/06016_peer_a.parquet"
+touch -d 'tomorrow' "${USER_FILES_PATH:?}/${DIR}/06016_peer_b.parquet"
+
+# $1: name, $2: query
+run_case() {
+    local reference result expected
+    reference=$(${CLICKHOUSE_CLIENT} --query "$2 SETTINGS ${SETTINGS}, use_query_condition_cache = 0")
+    # One session: the server writes the TopK entries of a query when it destroys its pipeline, before it reads the next one.
+    # Three reruns: a concurrent test that attaches a MergeTree table clears the whole query condition cache.
+    result=$(${CLICKHOUSE_CLIENT} --query "
+        $2 SETTINGS ${SETTINGS}, log_comment = '06016_$1_1';
+        $2 SETTINGS ${SETTINGS}, log_comment = '06016_$1_2';
+        $2 SETTINGS ${SETTINGS}, log_comment = '06016_$1_2';
+        $2 SETTINGS ${SETTINGS}, log_comment = '06016_$1_2';")
+    expected=$(for _ in 1 2 3 4; do echo "${reference}"; done)
+    [ "${result}" = "${expected}" ] && echo "$1: same results" || echo "$1: different results"
+}
+
 for query in \
     "asc|SELECT s FROM t_06016 WHERE s != '' ORDER BY s LIMIT 10" \
     "desc|SELECT s FROM t_06016 WHERE s != '' ORDER BY s DESC LIMIT 10" \
@@ -49,37 +73,32 @@ for query in \
     "plain|SELECT s FROM file('${DIR}/06016_plain.parquet') WHERE s != '' ORDER BY s LIMIT 10" \
     "nulls|SELECT s FROM file('${DIR}/06016_nulls.parquet') WHERE s != '' ORDER BY s LIMIT 10" \
     "nulls_first|SELECT s FROM file('${DIR}/06016_nulls.parquet') ORDER BY s DESC NULLS FIRST LIMIT 10" \
-    "poison|SELECT s FROM t_06016 WHERE s > 'c' ORDER BY s LIMIT 10"
+    "poison|SELECT s FROM t_06016 WHERE s > 'c' ORDER BY s LIMIT 10" \
+    "nofilter_desc|SELECT s FROM t_06016 ORDER BY s DESC LIMIT 10"
 do
-    name=${query%%|*}
-    sql=${query#*|}
-    reference=$(${CLICKHOUSE_CLIENT} --query "${sql} SETTINGS ${SETTINGS}, use_query_condition_cache = 0")
-    # One session: the server writes the TopK entries of a query when it destroys its pipeline, before it reads the next one.
-    # Three reruns: a concurrent test that attaches a MergeTree table clears the whole query condition cache.
-    result=$(${CLICKHOUSE_CLIENT} --query "
-        ${sql} SETTINGS ${SETTINGS}, log_comment = '06016_${name}_1';
-        ${sql} SETTINGS ${SETTINGS}, log_comment = '06016_${name}_2';
-        ${sql} SETTINGS ${SETTINGS}, log_comment = '06016_${name}_2';
-        ${sql} SETTINGS ${SETTINGS}, log_comment = '06016_${name}_2';")
-    expected=$(for _ in 1 2 3 4; do echo "${reference}"; done)
-    [ "${result}" = "${expected}" ] && echo "${name}: same results" || echo "${name}: different results"
+    run_case "${query%%|*}" "${query#*|}"
 done
 
-# The reruns of the last query read only the row groups that its TopK entry kept, so they must not write an entry of
+PEERS="SELECT s FROM file('${DIR}/06016_peer_*.parquet', Parquet, 's String, n UInt64') WHERE s != '' ORDER BY s LIMIT 10"
+run_case unsettled_peer "${PEERS}"
+touch -d '2020-01-01 00:00:00' "${USER_FILES_PATH:?}/${DIR}/06016_peer_b.parquet"
+run_case settled_peers "${PEERS}"
+
+# The reruns of the `poison` query read only the row groups that its TopK entry kept, so they must not write an entry of
 # its predicate, which would drop the other row groups for every read with that predicate.
 ${CLICKHOUSE_CLIENT} --query "
     SELECT 'count with the cache', count() FROM t_06016 WHERE s > 'c' SETTINGS ${SETTINGS}, use_query_condition_cache = 1;
     SELECT 'count without the cache', count() FROM t_06016 WHERE s > 'c' SETTINGS ${SETTINGS}, use_query_condition_cache = 0;"
 
 # A rerun skips the row groups through the cache, and reads a few of the 100 row groups, except over the file with
-# NULLs, where no row group has a range of the sort column. Only the queries above: the test runner gives the other
-# queries of this test its file name as log_comment, which starts with 06016_ as well.
+# NULLs, where no row group has a range of the sort column, and over the glob with an unsettled file. Only the queries
+# above: the test runner gives the other queries of this test its file name as log_comment, which starts with 06016_ as well.
 ${CLICKHOUSE_CLIENT} --query "
     SYSTEM FLUSH LOGS query_log;
     SELECT log_comment, max(ProfileEvents['QueryConditionCacheHits'] > 0), max(ProfileEvents['ParquetReadRowGroups'] < 10)
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
-        AND match(log_comment, '^06016_(asc|desc|offset|nullable|lowcardinality|lowcardinality_desc|lowcardinality_nullable|plain|nulls|nulls_first|poison)_[12]\$')
+        AND match(log_comment, '^06016_(asc|desc|offset|nullable|lowcardinality|lowcardinality_desc|lowcardinality_nullable|plain|nulls|nulls_first|poison|nofilter_desc|unsettled_peer|settled_peers)_[12]\$')
     GROUP BY log_comment
     ORDER BY log_comment;
     DROP TABLE t_06016;"

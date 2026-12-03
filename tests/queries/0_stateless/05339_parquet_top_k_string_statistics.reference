@@ -85,7 +85,13 @@ t_05339_s3: the reruns return the result without the cache: 1
 t_05339_s3: the count after the reruns is the count without the cache: 1
 t_05339_s3: the first run skips no row group by the cache:	1
 t_05339_s3: the rerun skips row groups by the cache:	1
+t_05339_s3: the reruns without a filter return the result without the cache: 1
+t_05339_s3: the first run without a filter skips no row group by the cache:	1
+t_05339_s3: the rerun without a filter skips row groups by the cache:	1
 t_05339_iceberg: the reruns return the result without the cache: 1
 t_05339_iceberg: the count after the reruns is the count without the cache: 1
 t_05339_iceberg: the first run skips no row group by the cache:	1
 t_05339_iceberg: the rerun skips row groups by the cache:	1
+t_05339_iceberg: the reruns without a filter return the result without the cache: 1
+t_05339_iceberg: the first run without a filter skips no row group by the cache:	1
+t_05339_iceberg: the rerun without a filter skips row groups by the cache:	1

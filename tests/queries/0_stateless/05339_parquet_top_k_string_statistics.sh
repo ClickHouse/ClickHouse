@@ -280,6 +280,19 @@ for t in t_05339_s3 t_05339_iceberg; do
 ${t}: the count after the reruns is the count without the cache: ${same_count}"
 done
 
+# The same without a filter condition. LIMIT 4: no query above wrote TopK entries of this TopN.
+declare -A nofilter_results
+for t in t_05339_s3 t_05339_iceberg; do
+    topn="SELECT s FROM ${t} ORDER BY s DESC LIMIT 4"
+    with_cache=$(${CLICKHOUSE_CLIENT} --query "
+        ${topn} SETTINGS ${qcc_settings}, use_query_condition_cache = 1, log_comment = '${t}_nofilter_1';
+        ${topn} SETTINGS ${qcc_settings}, use_query_condition_cache = 1, log_comment = '${t}_nofilter_2'")
+    reference=$(${CLICKHOUSE_CLIENT} --query "${topn} SETTINGS ${qcc_settings}, use_query_condition_cache = 0")
+    same_results=0
+    [ "${with_cache}" = "$(printf '%s\n%s' "${reference}" "${reference}")" ] && same_results=1
+    nofilter_results[${t}]="${t}: the reruns without a filter return the result without the cache: ${same_results}"
+done
+
 # One scan of `system.query_log`, which is slow.
 ${CLICKHOUSE_CLIENT} --query "
     SYSTEM FLUSH LOGS query_log;
@@ -339,6 +352,14 @@ for t in t_05339_s3 t_05339_iceberg; do
         SELECT '${t}: the rerun skips row groups by the cache:',
             ProfileEvents['QueryConditionCacheHits'] > 0 AND ProfileEvents['ObjectStorageQueryConditionCacheSkippedRowGroups'] > 0
         FROM log_05339 WHERE log_comment = '${t}_rerun_2';"
+    echo "${nofilter_results[${t}]}"
+    ${CLICKHOUSE_CLIENT} --query "
+        SELECT '${t}: the first run without a filter skips no row group by the cache:',
+            ProfileEvents['ObjectStorageQueryConditionCacheSkippedRowGroups'] = 0
+        FROM log_05339 WHERE log_comment = '${t}_nofilter_1';
+        SELECT '${t}: the rerun without a filter skips row groups by the cache:',
+            ProfileEvents['QueryConditionCacheHits'] > 0 AND ProfileEvents['ObjectStorageQueryConditionCacheSkippedRowGroups'] > 0
+        FROM log_05339 WHERE log_comment = '${t}_nofilter_2';"
 done
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_05339; DROP TABLE t_05339_s3; DROP TABLE t_05339_s3_glob; DROP TABLE t_05339_iceberg; DROP TABLE log_05339"

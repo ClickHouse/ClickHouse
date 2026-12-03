@@ -3750,6 +3750,9 @@ StorageFileSource::TopKQueryConditionCacheKeyPtr ReadFromFile::makeTopKQueryCond
         struct stat file_stat{};
         if (0 != stat(path.c_str(), &file_stat) || !S_ISREG(file_stat.st_mode))
             return {};
+        /// Every file decides the threshold, so an entry of any file is valid only while no token of the set can be kept by a rewrite.
+        if (!isFileCacheVersionTokenSettled(file_stat))
+            return {};
 
         String token = computeFileCacheVersionToken(file_stat);
         files_hash.update(path.size());
