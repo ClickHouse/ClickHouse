@@ -142,7 +142,7 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
     /// A shard has one stream.
     const size_t share = max_bytes_before_external_join / std::max<size_t>(1, num_shards);
     const size_t least_share = std::min(max_bytes_before_external_join, min_shard_threshold_for_stream);
-    shard_join->max_bytes_before_external_join = std::max<size_t>(1, std::max(share, least_share));
+    shard_join->max_bytes_before_external_join = std::max<size_t>({1, share, least_share});
 
     if (keep_left_block_order)
         shard_join->keepLeftPipelineInOrder();
