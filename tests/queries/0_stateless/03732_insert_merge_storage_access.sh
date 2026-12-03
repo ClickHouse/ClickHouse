@@ -178,6 +178,13 @@ for _ in $(seq 1 20); do
     $CLICKHOUSE_CLIENT -q "GRANT $grant TO $user"
 done | sed "s/${CLICKHOUSE_DATABASE}/default/g" | sort
 
+# A missing grant deeper in the chain is found only when the nested `INSERT` that needs it starts, so a failed
+# attempt above could have written into the tables before it. Check the data of one insert with all the grants.
+for i in 1 2 3 4 5 6; do
+    $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE complex_table_$i"
+done
+$CLICKHOUSE_USER_CLIENT -q "INSERT INTO complex_merge_1 VALUES (7)"
+
 $CLICKHOUSE_CLIENT --multiline -q """
     SELECT '-- check data written';
     SELECT _table, * FROM merge($CLICKHOUSE_DATABASE, 'complex_table_[1-5]') ORDER BY ALL;

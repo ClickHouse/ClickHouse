@@ -30,10 +30,33 @@ NestedInsertSink::NestedInsertSink(
 {
     for (const auto & name : columns_to_insert)
         insert_header.insert(getHeader().getByName(name));
+}
 
-    /// The nested query is built here, when the chain of the outer query is built, and not in `onStart`, so that
-    /// the errors it finds (an unknown table, missing grants, also deeper in a chain of forwarding storages) are
-    /// thrown before any data is written into the other tables of the outer query.
+NestedInsertSink::~NestedInsertSink()
+{
+    /// On cancellation without an exception (e.g. `KILL QUERY`) neither
+    /// onFinish() nor onException() runs, leaving the nested executor started but unfinished.
+    /// Cancel it so ~PushingPipelineExecutor's finished-or-unwinding invariant holds.
+    if (executor)
+    {
+        try
+        {
+            executor->cancel();
+        }
+        catch (...)
+        {
+            tryLogCurrentException("NestedInsertSink");
+        }
+    }
+}
+
+void NestedInsertSink::onStart()
+{
+    /// The nested query is built here and not when the chain of the outer query is built: building it creates the
+    /// sinks of the target tables, which is not free of side effects (e.g. `File` truncates its file), so it must
+    /// not happen for `EXPLAIN PIPELINE`; and its errors must be thrown inside the chain, where the outer query
+    /// handles them (e.g. `materialized_views_ignore_errors` for a materialized view writing into this table).
+    /// The grants on the target table are already checked by the `write` method of the forwarding storage.
     auto insert = make_intrusive<ASTInsertQuery>();
     insert->table_id = target_table_id;
     if (explicit_column_list)
@@ -86,28 +109,7 @@ NestedInsertSink::NestedInsertSink(
             insert_context);
         converting_actions = std::make_shared<ExpressionActions>(std::move(converting_dag));
     }
-}
 
-NestedInsertSink::~NestedInsertSink()
-{
-    /// On cancellation without an exception (e.g. `KILL QUERY`) neither
-    /// onFinish() nor onException() runs, leaving the nested executor started but unfinished.
-    /// Cancel it so ~PushingPipelineExecutor's finished-or-unwinding invariant holds.
-    if (executor)
-    {
-        try
-        {
-            executor->cancel();
-        }
-        catch (...)
-        {
-            tryLogCurrentException("NestedInsertSink");
-        }
-    }
-}
-
-void NestedInsertSink::onStart()
-{
     executor = std::make_unique<PushingPipelineExecutor>(block_io.pipeline);
     executor->start();
 }
