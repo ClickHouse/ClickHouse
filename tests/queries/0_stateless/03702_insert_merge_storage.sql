@@ -70,6 +70,9 @@ SELECT * FROM test_mt_3 ORDER BY ALL;
 CREATE TABLE test_cycle_1 (a Int) Engine=Merge(database(), 'test_cycle.*', test_cycle_2);
 CREATE TABLE test_cycle_2 Engine=Merge(database(), 'test_cycle.*', test_cycle_1);
 INSERT INTO test_cycle_1 VALUES (1); -- { serverError TOO_DEEP_RECURSION }
+-- The two tables also read each other: drop them at once, or a concurrent `SELECT FROM system.tables` overflows the stack on them.
+DROP TABLE test_cycle_1;
+DROP TABLE test_cycle_2;
 
 -- Type check
 CREATE TABLE test_types_1 (name String) ORDER BY name;
