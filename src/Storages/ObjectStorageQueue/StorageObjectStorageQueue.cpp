@@ -832,6 +832,10 @@ private:
     /// Must be called under `mutex`; the decrement cannot allocate, so it is safe to use as a rollback.
     static void decrementLocked(const ObjectStorageQueueMetadata * metadata, const String & holder_key);
 
+    /// Publish the count and holder entry of this set for `metadata` so that an allocation failure publishes neither
+    /// (a leaked count with no owner would block the queue's later committing reads and background commits forever). Must be called under `mutex`.
+    static void takeLockedCount(const ObjectStorageQueueMetadata * metadata, const String & holder_key);
+
     static std::mutex mutex;
     static std::condition_variable cv;
     static std::unordered_map<String, std::weak_ptr<CommittingSelectLocks>> queries TSA_GUARDED_BY(mutex);
@@ -2466,8 +2470,6 @@ public:
     std::optional<size_t> queue_index;
     /// Set in `lock` once this reader took the unit of its queue; cleared in `release`.
     bool holds_unit = false;
-    /// Set once `release` ran, so that `finishEarly` and the destructor release the locks exactly once.
-    bool released = false;
     /// The queue that is actually blocking this reader in `lock` (for a pending batch, the first not-free queue of it, which may be other than the reader's own queue; for a locked batch, the reader's own queue, whose unit belongs to a sibling reader), set while the reader waits and cleared when the wait ends.
     /// An edge of the wait graph that `deadlockCycleThrough` walks. Touched only while holding the set mutex, so the walk (which holds it) never reads a torn state.
     const ObjectStorageQueueMetadata * waiting_on = nullptr;
@@ -2487,13 +2489,11 @@ private:
     const std::shared_ptr<CommittingSelectLocks> locks;
     const ObjectStorageQueueMetadata & queue;
 
-    /// Releases exactly this reader's share of the locks; idempotent (called from `finishEarly` and from the
-    /// destructor, whichever comes first). A reader without a unit only removes itself from the queue's readers.
+    /// Releases exactly this reader's share of the locks; idempotent by state (called from `finishEarly` and from the
+    /// destructor, whichever comes first, and again after a re-acquisition), so the unit is released whenever this
+    /// reader dies. A reader without a unit only removes itself from the queue's readers.
     void release()
     {
-        if (released)
-            return;
-        released = true;
         if (!registered)
             return;
         {
@@ -2613,6 +2613,38 @@ void StorageObjectStorageQueue::CommittingSelectLocks::decrementLocked(const Obj
     }
 }
 
+void StorageObjectStorageQueue::CommittingSelectLocks::takeLockedCount(const ObjectStorageQueueMetadata * metadata, const String & holder_key)
+{
+    /// Publish the holder entry before the count, so that a failure rolls back to nothing published.
+    try
+    {
+        holders_of[metadata].push_back(holder_key);
+    }
+    catch (...)
+    {
+        /// A failed reallocation keeps the vector's contents, so no key landed; drop the node `operator[]` inserted.
+        if (auto it = holders_of.find(metadata); it != holders_of.end() && it->second.empty())
+            holders_of.erase(it);
+        throw;
+    }
+    try
+    {
+        ++locked_queues[metadata];
+    }
+    catch (...)
+    {
+        auto it = holders_of.find(metadata);
+        if (it != holders_of.end())
+        {
+            auto & holders = it->second;
+            holders.erase(std::remove(holders.begin(), holders.end(), holder_key), holders.end());
+            if (holders.empty())
+                holders_of.erase(it);
+        }
+        throw;
+    }
+}
+
 bool StorageObjectStorageQueue::CommittingSelectLocks::tryAcquire(Reading & reader)
 {
     const int64_t now_ns
@@ -2646,8 +2678,7 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::tryAcquire(Reading & read
         {
             for (size_t i = num_locked; i < queues.size(); ++i)
             {
-                ++locked_queues[queues[i].metadata.get()];
-                holders_of[queues[i].metadata.get()].push_back(key);
+                takeLockedCount(queues[i].metadata.get(), key);
                 ++taken;
             }
         }
@@ -2673,8 +2704,7 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::tryAcquire(Reading & read
     {
         /// The unit is gone (released by its holder, or never taken): take a new one. `locked_queues` erases
         /// counts at zero, so the successful check in the loop above means the queue is free.
-        ++locked_queues[queue.metadata.get()];
-        holders_of[queue.metadata.get()].push_back(key);
+        takeLockedCount(queue.metadata.get(), key);
         queue.unit_live = true;
         queue.unit_held_since_ns = now_ns;
     }
