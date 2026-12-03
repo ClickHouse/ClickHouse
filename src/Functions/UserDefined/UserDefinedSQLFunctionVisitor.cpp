@@ -43,10 +43,16 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
 {
     chassert(ast);
 
+    /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
+    const auto * ttl_element = ast->template as<ASTTTLElement>();
+
     for (auto & child : ast->children)
     {
         if (!child)
             return;
+
+        if (ttl_element && child == ttl_element->recompression_codec)
+            continue;
 
         auto * old_ptr = child.get();
         visit(child, context_);
@@ -56,15 +62,6 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
         /// We have to replace them if the child was replaced.
         if (new_ptr != old_ptr)
             ast->updatePointerToChild(old_ptr, new_ptr);
-    }
-
-    /// `GROUP BY` keys and `SET` assignments of a `TTL` rule are not among its children.
-    if (auto * ttl_element = ast->template as<ASTTTLElement>())
-    {
-        for (auto & key : ttl_element->group_by_key)
-            visit(key, context_);
-        for (auto & assignment : ttl_element->group_by_assignments)
-            visit(assignment, context_);
     }
 
     if (const auto * function = ast->template as<ASTFunction>())

@@ -41,6 +41,10 @@ public:
 
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
 
+    /// The expressions are among `children` as well, so set them with `IAST::set`.
+    /// They are stored, and are evaluated later in the context of the query reading the table. A pass that
+    /// rewrites a query for the context of the query being executed has to skip them,
+    /// see `AddDefaultDatabaseVisitor::visitDDL`.
     ASTPtr update_assignments;  // ASTExpressionList of ASTAssignment objects
     ASTPtr where_condition;
 
@@ -56,11 +60,14 @@ public:
 
     QueryKind getQueryKind() const override { return QueryKind::Create; }
 
-    /// The expressions are not in `children`, so they are checked here.
-    bool hasSecretParts() const override;
-
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        f(nullptr, &update_assignments);
+        f(nullptr, &where_condition);
+    }
 };
 
 }

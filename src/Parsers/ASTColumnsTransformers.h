@@ -38,10 +38,13 @@ public:
     ASTPtr clone() const override
     {
         auto res = make_intrusive<ASTColumnsApplyTransformer>(*this);
+        res->children.clear();
+        res->parameters.reset();
+        res->lambda.reset();
         if (parameters)
-            res->parameters = parameters->clone();
+            res->set(res->parameters, parameters->clone());
         if (lambda)
-            res->lambda = lambda->clone();
+            res->set(res->lambda, lambda->clone());
         return res;
     }
     void appendColumnName(WriteBuffer & ostr) const override;
@@ -49,8 +52,16 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    /// `parameters` and `lambda` are not in `children`, so they are checked here.
+    /// The function `func_name` is not a node of the tree, so the rule about its secret arguments is checked here.
     bool hasSecretParts() const override;
+
+    /// `parameters` and `lambda` are separate pointers to nodes that `children` holds too
+    /// (set them with `IAST::set`), so a visitor that replaces a child has to be able to repair them.
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        f(nullptr, &parameters);
+        f(nullptr, &lambda);
+    }
 
     // Case 1  APPLY (quantile(0.9))
     String func_name;
