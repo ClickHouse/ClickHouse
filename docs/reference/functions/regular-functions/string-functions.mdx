@@ -850,6 +850,41 @@ GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
 └─────────────┴─────────────┘
 ```
 
+## concatWithSeparatorIgnoreNulls {#concatWithSeparatorIgnoreNulls}
+
+Introduced in: v26.12.0
+
+Concatenates the values in order with a constant separator, skipping top-level `NULL` values.
+Empty strings are kept. If no values are supplied or all values are `NULL`, a non-`NULL` separator yields `''`.
+Values of types other than `String` and `FixedString` are converted to strings using their default text serialization.
+
+**Syntax**
+
+```sql
+concatWithSeparatorIgnoreNulls(separator[, value1, value2, ...])
+```
+
+**Arguments**
+
+- `separator` — A constant `String` or `FixedString`, including nullable and low-cardinality forms, or the `NULL` literal. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring) or [`Nullable(String)`](/reference/data-types/nullable) or [`Nullable(FixedString)`](/reference/data-types/nullable) or [`LowCardinality`](/reference/data-types/lowcardinality) or [`NULL`](/reference/syntax#null)
+- `value1, value2, ...` — Values to concatenate. [`Any`](/reference/data-types/index)
+
+**Returned value**
+
+Returns the concatenated string. The result is `Nullable(String)` if the separator type is nullable, including the `NULL` literal, and `String` otherwise. A `NULL` separator returns `NULL`. [`String`](/reference/data-types/string) or [`Nullable(String)`](/reference/data-types/nullable)
+
+**Examples**
+
+**Skip null values**
+
+```sql title=Query
+SELECT concatWithSeparatorIgnoreNulls(',', 'x', NULL, 'y') AS result
+```
+
+```response title=Response
+x,y
+```
+
 ## conv {#conv}
 
 Introduced in: v25.10.0
@@ -1388,6 +1423,152 @@ SELECT endsWithUTF8('данных', 'ых');
 └──────────────────────────────┘
 ```
 
+## extractHTMLAll {#extractHTMLAll}
+
+Introduced in: v26.12.0
+
+Returns all fragments of an HTML document matching a CSS selector, in the document order, similarly to `document.querySelectorAll` in JavaScript.
+If matched elements are nested, both are returned.
+
+The selector supports a subset of CSS selectors, compatible with `document.querySelector` in browsers:
+- type selectors and the universal selector: `div`, `*`;
+- identifiers and classes: `#main`, `.item`;
+- attribute selectors: `[href]`, `[lang=en]`, `[class~=item]`, `[lang|=en]`, `[href^=https]`, `[href$=".pdf"]`, `[href*=example]`; values are compared case-sensitively, except for the attributes listed in the HTML standard as case-insensitive (like `type`, `rel`, `lang`, `method`), and this can be overridden with the flags `i` and `s`: `[title=hello i]`, `[type=text s]`;
+- combinators: descendant (`div p`), child (`ul > li`), next sibling (`h2 + p`), subsequent sibling (`h2 ~ p`);
+- pseudo-classes `:first-child`, `:nth-child(an+b)` (also `odd` and `even`), `:not(...)` with a list of compound selectors, `:root`;
+- selector lists: `h1, h2`.
+
+The result is selected by an optional pseudo-element at the end of the selector (like in Scrapy):
+- by default, the matched element is returned with its tags and content (like `outerHTML`);
+- `::text` returns the text content of the element, extracted by the rules of the `extractTextFromHTML` function, except that the content of `script` and `style` elements is returned as is (useful to extract JSON-LD), and the content of `title` and `textarea` with collapsed whitespace;
+- `::attr(name)` returns the value of the attribute; elements without this attribute are skipped.
+
+The HTML is parsed approximately in a single pass, but taking into account the most important rules of HTML parsers:
+void elements (`br`, `img`, ...), self-closing tags (`<x/>`), comments, `CDATA`, raw text elements (`script`, `style`, `textarea`, `title`),
+elements without end tags (`p`, `li`, `td`, `tr`, `option`, ...), and unmatched end tags.
+Tag and attribute names are case-insensitive. Missing `html`, `head` and `body` elements are not inserted.
+HTML entities are not decoded, use the `decodeHTMLComponent` function for that.
+
+**Syntax**
+
+```sql
+extractHTMLAll(html, selector)
+```
+
+**Arguments**
+
+- `html` — HTML document or fragment. [`String`](/reference/data-types/string)
+- `selector` — CSS selector. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns the array of matched fragments. [`Array(String)`](/reference/data-types/array)
+
+**Examples**
+
+**Elements**
+
+```sql title=Query
+SELECT extractHTMLAll('<ul><li>One<li>Two</ul>', 'li')
+```
+
+```response title=Response
+['<li>One','<li>Two']
+```
+
+**Links**
+
+```sql title=Query
+SELECT extractHTMLAll('<a href="/a">A</a> <a name="x">X</a> <a href="/b">B</a>', 'a::attr(href)')
+```
+
+```response title=Response
+['/a','/b']
+```
+
+**Table cells**
+
+```sql title=Query
+SELECT extractHTMLAll('<table><tr><td>1<td>2<tr><td>3<td>4</table>', 'tr > td:nth-child(2)::text')
+```
+
+```response title=Response
+['2','4']
+```
+
+## extractHTMLOne {#extractHTMLOne}
+
+Introduced in: v26.12.0
+
+Returns the first fragment of an HTML document matching a CSS selector, similarly to `document.querySelector` in JavaScript.
+Returns an empty string if nothing matches.
+
+The selector supports a subset of CSS selectors, compatible with `document.querySelector` in browsers:
+- type selectors and the universal selector: `div`, `*`;
+- identifiers and classes: `#main`, `.item`;
+- attribute selectors: `[href]`, `[lang=en]`, `[class~=item]`, `[lang|=en]`, `[href^=https]`, `[href$=".pdf"]`, `[href*=example]`; values are compared case-sensitively, except for the attributes listed in the HTML standard as case-insensitive (like `type`, `rel`, `lang`, `method`), and this can be overridden with the flags `i` and `s`: `[title=hello i]`, `[type=text s]`;
+- combinators: descendant (`div p`), child (`ul > li`), next sibling (`h2 + p`), subsequent sibling (`h2 ~ p`);
+- pseudo-classes `:first-child`, `:nth-child(an+b)` (also `odd` and `even`), `:not(...)` with a list of compound selectors, `:root`;
+- selector lists: `h1, h2`.
+
+The result is selected by an optional pseudo-element at the end of the selector (like in Scrapy):
+- by default, the matched element is returned with its tags and content (like `outerHTML`);
+- `::text` returns the text content of the element, extracted by the rules of the `extractTextFromHTML` function, except that the content of `script` and `style` elements is returned as is (useful to extract JSON-LD), and the content of `title` and `textarea` with collapsed whitespace;
+- `::attr(name)` returns the value of the attribute; elements without this attribute are skipped.
+
+The HTML is parsed approximately in a single pass, but taking into account the most important rules of HTML parsers:
+void elements (`br`, `img`, ...), self-closing tags (`<x/>`), comments, `CDATA`, raw text elements (`script`, `style`, `textarea`, `title`),
+elements without end tags (`p`, `li`, `td`, `tr`, `option`, ...), and unmatched end tags.
+Tag and attribute names are case-insensitive. Missing `html`, `head` and `body` elements are not inserted.
+HTML entities are not decoded, use the `decodeHTMLComponent` function for that.
+
+**Syntax**
+
+```sql
+extractHTMLOne(html, selector)
+```
+
+**Arguments**
+
+- `html` — HTML document or fragment. [`String`](/reference/data-types/string)
+- `selector` — CSS selector. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns the first matched fragment, or an empty string. [`String`](/reference/data-types/string)
+
+**Examples**
+
+**Element**
+
+```sql title=Query
+SELECT extractHTMLOne('<ul><li>One</li><li class="x">Two</li></ul>', 'li.x')
+```
+
+```response title=Response
+<li class="x">Two</li>
+```
+
+**Text**
+
+```sql title=Query
+SELECT extractHTMLOne('<html><head><title>Hello</title></head><body><h1>Title <b>here</b></h1></body></html>', 'h1::text')
+```
+
+```response title=Response
+Title here
+```
+
+**Attribute**
+
+```sql title=Query
+SELECT extractHTMLOne('<meta property="og:image" content="https://example.com/a.png">', 'meta[property="og:image"]::attr(content)')
+```
+
+```response title=Response
+https://example.com/a.png
+```
+
 ## extractTextFromHTML {#extractTextFromHTML}
 
 Introduced in: v21.3.0
@@ -1396,7 +1577,7 @@ Extracts text content from HTML or XHTML.
 
 This function removes HTML tags, comments, and script/style elements, leaving only the text content. It handles:
 - Removal of all HTML/XML tags
-- Removal of comments (`{/* */}`)
+- Removal of comments (`<!-- -->`)
 - Removal of script and style elements with their content
 - Processing of CDATA sections (copied verbatim)
 - Proper whitespace handling and normalization
@@ -2062,12 +2243,16 @@ münchen
 
 Introduced in: v26.3.0
 
-The function is used for natural sorting.
+Returns a key for natural sorting: strings ordered by their keys are in natural order, in which a sequence of digits is compared as a number, so `a2` is before `a10`.
+
+The optional argument `mode` selects how the characters that are not digits are compared:
+- `0` (default): the characters are compared one by one with the characters or the number at the same position of the other string. So `host-1` is before `host2`, because `-` is compared with the number `2`.
+- `1`: a sequence of non-digit characters is compared as a whole with the sequence at the same position of the other string, and a number is compared only if the sequences before it are equal. So `host2` is before `host-1`, because `host` is compared with `host-`. This is the order of the PromQL function `sort_by_label`.
 
 **Syntax**
 
 ```sql
-naturalSortKey(s)
+naturalSortKey(s[, mode])
 ```
 
 **Aliases**: `NATURAL_SORT_KEY`
@@ -2075,6 +2260,7 @@ naturalSortKey(s)
 **Arguments**
 
 - `s` — A string to convert to natural sort key. [`String`](/reference/data-types/string)
+- `mode` — Optional. How non-digit characters are compared: `0` (default) or `1`. [`const UInt*`](/reference/data-types/int-uint)
 
 **Returned value**
 
@@ -2096,6 +2282,20 @@ SELECT s FROM t ORDER BY naturalSortKey(s);
 │ a1  │
 │ a02 │
 └─────┘
+```
+
+**The two modes**
+
+```sql title=Query
+SELECT
+    arraySort(s -> naturalSortKey(s), ['host-1', 'host10', 'host2']) AS default_mode,
+    arraySort(s -> naturalSortKey(s, 1), ['host-1', 'host10', 'host2']) AS mode_1;
+```
+
+```response title=Response
+┌─default_mode────────────────┬─mode_1──────────────────────┐
+│ ['host-1','host2','host10'] │ ['host2','host10','host-1'] │
+└─────────────────────────────┴─────────────────────────────┘
 ```
 
 ## normalizeUTF8NFC {#normalizeUTF8NFC}
