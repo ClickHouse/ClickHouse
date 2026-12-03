@@ -4619,6 +4619,11 @@ def test_kafka_stream_cursor(kafka_cluster, create_query_generator):
         # The dot in the topic name is not escaped.
         unescaped = f"SELECT key FROM test.{kafka_table} STREAM BOUNDED CURSOR {{'{topic}': {{'0': 0}}}}"
         assert "INVALID_CURSOR_LOOKUP" in instance.query_and_get_error(unescaped, settings={"enable_streaming_queries": 1})
+        # A topic or a partition of the cursor that the table does not read is an error, instead of reading the rest from the beginning.
+        other_topic = f"SELECT key FROM test.{kafka_table} STREAM BOUNDED CURSOR {{'{cursor_topic}': {{'0': 0}}, 'other_{suffix}': {{'0': 0}}}}"
+        assert "INVALID_CURSOR_LOOKUP" in instance.query_and_get_error(other_topic, settings={"enable_streaming_queries": 1})
+        missing_partition = f"SELECT key FROM test.{kafka_table} STREAM BOUNDED CURSOR {{'{cursor_topic}': {{'0': 0, '5': 0}}}}"
+        assert "INVALID_CURSOR_LOOKUP" in instance.query_and_get_error(missing_partition, settings={"enable_streaming_queries": 1})
 
         # An unbounded stream waits for new messages.
         produce(0, [3])

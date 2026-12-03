@@ -18,9 +18,11 @@
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 
+#include <algorithm>
 #include <chrono>
 #include <limits>
 
+#include <fmt/ranges.h>
 #include <librdkafka/rdkafka.h>
 #include <unistd.h>
 
@@ -145,6 +147,11 @@ void KafkaStreamSource::start()
             if (!topic_cursor)
                 throwInvalidCursorShape(key);
             const String topic = unescapeTopicName(key);
+            /// Only the topics of the table are read: the offsets of another topic (e.g. a misspelled one, or one removed
+            /// from the table) would be silently ignored, and the topics of the table would be read from the beginning.
+            if (std::find(params.topics.begin(), params.topics.end(), topic) == params.topics.end())
+                throw Exception(ErrorCodes::INVALID_CURSOR_LOOKUP,
+                    "The cursor has the topic {}, which is not in the topics of the table: {}", topic, fmt::join(params.topics, ", "));
 
             for (const auto & [partition_key, partition_entry] : **topic_cursor)
             {
@@ -177,6 +184,14 @@ void KafkaStreamSource::start()
     rd_kafka_queue_io_event_enable(consumer->get_consumer_queue().get_handle(), wakeup_pipe.fds_rw[1], &wakeup_payload, 1);
 
     discoverPartitions();
+
+    /// The partitions of a topic are never removed, so the cursor cannot have a partition that does not exist.
+    for (const auto & [topic_partition, offset] : cursor_offsets)
+        if (!partitions.contains(topic_partition))
+            throw Exception(ErrorCodes::INVALID_CURSOR_LOOKUP,
+                "The cursor has the offset {} for partition {} of topic {}, which does not exist",
+                offset, topic_partition.second, topic_partition.first);
+
     assignPartitions();
     since_partitions_discovery.restart();
 }
