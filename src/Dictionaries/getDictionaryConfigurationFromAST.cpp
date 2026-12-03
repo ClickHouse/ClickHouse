@@ -841,7 +841,7 @@ getDictionaryConfigurationFromAST(const ASTCreateQuery & query, ContextPtr conte
 
             AutoPtr<Element> type_element(xml_document->createElement("type"));
             sql_security_element->appendChild(type_element);
-            AutoPtr<Text> type_value(xml_document->createTextNode(toXMLString(String(magic_enum::enum_name(*sql_security.type)))));
+            AutoPtr<Text> type_value(xml_document->createTextNode(toXMLString(magic_enum::enum_name(*sql_security.type))));
             type_element->appendChild(type_value);
 
             if (sql_security.definer)
