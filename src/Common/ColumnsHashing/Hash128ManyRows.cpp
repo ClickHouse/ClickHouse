@@ -427,7 +427,7 @@ Hash128InOrder::Hash128InOrder(const ColumnRawPtrs & key_columns, size_t end_, c
 
 UInt128 Hash128InOrder::hashNext(size_t row)
 {
-    if (row < ready_begin + ready_size || row >= end)
+    if (row < ready_begin || row >= end)
         return key.build(row);
     ready_begin = row;
     ready_size = std::min(chunk_rows, end - row);

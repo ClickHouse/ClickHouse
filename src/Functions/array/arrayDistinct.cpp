@@ -9,7 +9,6 @@
 #include <Columns/ColumnString.h>
 #include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/HashTable/ClearableHashSet.h>
-#include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 
 

@@ -157,7 +157,6 @@ void combine(T * hashes, Rhs && rhs, size_t num_rows)
     /// 8 bytes before the first pair and after the last one, as `sipHash128PaddedFixedStrings` requires.
     char pairs[8 + stack_rows * pair_size + 8];
     memset(pairs, 0, 8);
-    [[maybe_unused]] UInt128 hashes128[std::is_same_v<T, UInt64> ? stack_rows : 1];
     for (size_t begin = 0; begin < num_rows; begin += stack_rows)
     {
         const size_t rows = std::min(num_rows - begin, stack_rows);
@@ -168,14 +167,9 @@ void combine(T * hashes, Rhs && rhs, size_t num_rows)
         }
         memset(pairs + 8 + rows * pair_size, 0, 8);
         if constexpr (std::is_same_v<T, UInt128>)
-        {
             sipHash128PaddedFixedStrings(pairs + 8, pair_size, rows, hashes + begin);
-        }
         else
-        {
-            sipHash128PaddedFixedStrings(pairs + 8, pair_size, rows, hashes128);
-            fold(hashes128, rows, hashes + begin);
-        }
+            sipHash64PaddedFixedStrings(pairs + 8, pair_size, rows, hashes + begin);
     }
 }
 
