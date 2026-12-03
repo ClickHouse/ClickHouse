@@ -562,6 +562,14 @@ inline Float64 pointSegment(const Point & p, const Point & a, const Point & b, S
     if (measure == SegmentMeasure::Projection)
         return pointDistance(p, nearest);
 
+    /// The distance to the inside of a horizontal or of a vertical segment is the difference of one coordinate.
+    /// It is exact, while the formula below has rounding errors: a point at the distance 0.1 from such a segment
+    /// would be at 0.10000000000000002, and not within 0.1 of it. PostGIS returns the exact distance there as well.
+    if (dy == 0)
+        return std::fabs(p.y - a.y);
+    if (dx == 0)
+        return std::fabs(p.x - a.x);
+
     const Float64 s = ((a.y - p.y) * dx - (a.x - p.x) * dy) / length_squared;
     return std::fabs(s) * std::sqrt(length_squared);
 }

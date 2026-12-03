@@ -490,3 +490,9 @@ SELECT distanceCartesian(CAST([(nan, 1), (0, 0)] AS LineString), CAST((0, 0) AS 
 SELECT pointInsideCircle(readWKTLineString('LINESTRING(0 0,1 1)'), 0, 0, 5); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT distanceCartesian('POINT(0 0)'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT azimuthCartesian('POINT(0 0)', 1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+-- The distance to the inside of a horizontal or of a vertical segment is the difference of one coordinate,
+-- so it has no rounding error: a point at the distance 0.1 from such a segment is within 0.1 of it.
+SELECT ST_Distance('POINT(0.3 0.1)', 'LINESTRING(0.3 0.2,0.35 0.2,0.35 0.225)'), ST_DWithin('POINT(0.3 0.1)', 'LINESTRING(0.3 0.2,0.35 0.2,0.35 0.225)', 0.1);
+SELECT ST_Distance('POINT(0.3 2.4)', 'LINESTRING(0.2 2.5,0.9 2.5)'), ST_Distance('LINESTRING(0.2 2.5,0.9 2.5)', 'POINT(0.3 2.4)') = 2.5 - 2.4;
+SELECT ST_Distance('POINT(2.4 0.3)', 'POLYGON((2.5 0.2,3 0.2,3 0.9,2.5 0.9,2.5 0.2))'), ST_DWithin('POLYGON((2.5 0.2,3 0.2,3 0.9,2.5 0.9,2.5 0.2))', 'POINT(2.4 0.3)', 2.5 - 2.4);
