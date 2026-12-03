@@ -531,14 +531,16 @@ struct NamedObjects
 };
 
 /// Collects what the stored CREATE of an object in `database` names, where `overlay_sources` gives the dumped sources of
-/// each dumped `Overlay` database and `inner_owner` the owner of each hidden helper table.
+/// each dumped `Overlay` database, `inner_owner` the owner of each hidden helper table and `collections` the named
+/// collections, unless this session cannot list them.
 class NameCollector
 {
 public:
     NameCollector(
         const String & database_, const NamesByDatabase & emitted_, const std::map<String, std::set<String>> & overlay_sources_,
-        const std::map<QualifiedName, InnerOwner> & inner_owner_)
-        : database(database_), emitted(emitted_), overlay_sources(overlay_sources_), inner_owner(inner_owner_), binding(database_)
+        const std::map<QualifiedName, InnerOwner> & inner_owner_, const std::optional<std::set<String>> & collections_)
+        : database(database_), emitted(emitted_), overlay_sources(overlay_sources_), inner_owner(inner_owner_)
+        , collections(collections_), binding(database_)
     {
     }
 
@@ -549,6 +551,8 @@ private:
     const NamesByDatabase & emitted;
     const std::map<String, std::set<String>> & overlay_sources;
     const std::map<QualifiedName, InnerOwner> & inner_owner;
+    const std::optional<std::set<String>> & collections;
+    const NameMatcher any_name = [](const String &) { return true; };
     NamedObjects result;
     /// Where a name goes and the database of a name without one, which a string the server parses later changes.
     std::set<QualifiedName> * added = &result.names;
@@ -572,6 +576,8 @@ private:
         added->insert(*name);
         return name;
     }
+
+    bool isCollection(const String & name) const { return collections && collections->contains(name); }
 
     void addGuess(const IAST & node)
     {
@@ -672,6 +678,12 @@ private:
 
         if (named_database && added == &result.names)
             result.merge_databases.push_back(database_matches);
+        addMatches(database_matches, table_matches);
+    }
+
+    /// The emitted tables that the matchers select, also through an `Overlay` database and a hidden helper table's owner.
+    void addMatches(const NameMatcher & database_matches, const NameMatcher & table_matches)
+    {
         for (const auto & [db, tables] : emitted)
             if (database_matches(db))
                 for (const auto & table : tables)
@@ -727,6 +739,32 @@ private:
             added->insert(splitName(function.name, binding));
         if (!readsClickHouseTables(function.name))
             return;
+        /// The table of a named collection, whose values this client may not see, can be any one.
+        if (const auto * identifier = arguments.empty() ? nullptr : arguments[0]->as<ASTIdentifier>();
+            identifier && isCollection(identifier->name()))
+        {
+            addMatches(any_name, any_name);
+            return;
+        }
+        /// `loop` reads a table function, or the table of a database and a table name, which it can compute.
+        if (function.name == "loop")
+        {
+            if (const auto * nested = arguments.size() == 1 ? arguments[0]->as<ASTFunction>() : nullptr)
+            {
+                addCall(*nested, false);
+                return;
+            }
+            const auto database_name = arguments.size() == 2 ? plainName(*arguments[0]) : std::nullopt;
+            const auto table_name = arguments.size() == 2 ? plainName(*arguments[1]) : std::nullopt;
+            if (arguments.size() == 2 && (!database_name || !table_name))
+            {
+                const auto exact = [](const String & name) { return NameMatcher([name](const String & other) { return other == name; }); };
+                addMatches(
+                    database_name ? exact(database_name->empty() ? binding : *database_name) : any_name,
+                    table_name ? exact(*table_name) : any_name);
+                return;
+            }
+        }
         if (readsRemotely(function.name))
         {
             if (function.arguments)
@@ -839,8 +877,9 @@ NamedObjects NameCollector::collect(const ASTCreateQuery & create)
         result.names.emplace(create.as_database.empty() ? database : create.as_database, create.as_table);
     addFunctionCalls(create, result.calls);
 
-    /// A `CLICKHOUSE` dictionary source reads a table by name, or by its `WHERE` condition, its query, its attribute
-    /// expressions and its query settings, which bind a name without a database to `default`, as the server does.
+    /// A `CLICKHOUSE` dictionary source reads a table by name or through a named collection, or by its `WHERE` condition, its
+    /// query, its attribute expressions and its query settings, which bind a name without a database to `default`, as the
+    /// server does.
     if (clickhouse_source)
     {
         binding = "default";
@@ -852,7 +891,9 @@ NamedObjects NameCollector::collect(const ASTCreateQuery & create)
             const auto text = pair && pair->second ? plainName(*pair->second) : std::nullopt;
             if (!text)
                 continue;
-            if (pair->first == "db")
+            if (pair->first == "name" && isCollection(*text))
+                addMatches(any_name, any_name);
+            else if (pair->first == "db")
                 source_database = text;
             else if (pair->first == "table")
                 source_table = text;
@@ -1470,6 +1511,22 @@ void dumpDatabaseSchema(
         return it == inner_owner.end() ? name : it->second.owner;
     };
 
+    /// The named collections, whose tables can be any.
+    std::optional<std::set<String>> collections;
+    try
+    {
+        std::set<String> names;
+        for (const auto & row : fetch("SELECT name FROM system.named_collections"))
+            names.insert(row[0].safeGet<String>());
+        collections = std::move(names);
+    }
+    catch (const Exception & e)
+    {
+        /// Denied only under `select_from_system_db_requires_grant`; otherwise the table lists the collections the user may see.
+        if (e.code() != ErrorCodes::ACCESS_DENIED)
+            throw;
+    }
+
     /// What an object's own CREATE names, including through the server's columns, is an edge of the object that creates
     /// it on replay: a helper's edges move to its owner, and an edge to a helper goes to the helper's owner.
     std::map<QualifiedName, std::set<QualifiedName>> unseen_references;
@@ -1478,7 +1535,7 @@ void dumpDatabaseSchema(
     std::map<QualifiedName, std::set<String>> call_identifiers;
     for (const auto & object : objects)
     {
-        NamedObjects named = NameCollector(object.database, emitted, overlay_sources, inner_owner).collect(object.create());
+        NamedObjects named = NameCollector(object.database, emitted, overlay_sources, inner_owner, collections).collect(object.create());
         /// The names that the server computed or a local table expression gives, which are not guesses.
         std::set<QualifiedName> & referenced = named.referenced;
         std::set<QualifiedName> & names = named.names;
@@ -1623,22 +1680,9 @@ void dumpDatabaseSchema(
 
     /// A named collection lives on the server, not in a database, and its values can hold credentials, so the dump
     /// reports its uses instead of creating it.
-    std::optional<std::set<String>> collections;
-    try
-    {
-        std::set<String> names;
-        for (const auto & row : fetch("SELECT name FROM system.named_collections"))
-            names.insert(row[0].safeGet<String>());
-        collections = std::move(names);
-    }
-    catch (const Exception & e)
-    {
-        /// Denied only under `select_from_system_db_requires_grant`; otherwise the table lists the collections the user may see.
-        if (e.code() != ErrorCodes::ACCESS_DENIED)
-            throw;
+    if (!collections)
         err << "Warning: this session cannot read system.named_collections, so named-collection uses were not checked.\n";
-    }
-    if (collections)
+    else
     {
         for (const auto & db : target_databases)
             for (const auto & collection : namedCollectionUses(database_asts.at(db)->as<const ASTCreateQuery &>(), *collections))
