@@ -142,6 +142,8 @@ SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'n.null
 SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'formatRowNoNewline(\'TSKV\', n) = \'n=1\' AND n.null = 7'}, serialize_query_plan = 0;
 SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'bitNot(p.q) > 65533'};
 SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'bitNot(`p.q`) > 65533'};
+SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'arrayExists(`p.q` -> bitNot(p.q) = 254, [toUInt8(k)]) AND bitNot(p.q) > 65532'};
+SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'arrayExists(`n.q` -> n.q = 1, [toUInt8(k)]) AND formatRowNoNewline(\'TSKV\', n) = \'n=1\''}, serialize_query_plan = 0;
 
 SELECT 'after ALTER of the Distributed table';
 CREATE TABLE da (k UInt32, n UInt8, dec Decimal(9, 2)) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t8);
