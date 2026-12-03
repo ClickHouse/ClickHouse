@@ -564,7 +564,7 @@ IcebergStorageSink::IcebergStorageSink(
     , partitioner(std::move(partitioner_))
     , data_file_uploads(max_data_files_in_upload)
     , column_sketches(session->createColumnSketches())
-    , snapshot_interval_ns(snapshotIntervalNanoseconds(context->getSettingsRef()[Setting::iceberg_insert_snapshot_interval_minutes]))
+    , snapshot_interval_ns(snapshotIntervalNanoseconds(static_cast<Float64>(context->getSettingsRef()[Setting::iceberg_insert_snapshot_interval_minutes])))
 {
 }
 
