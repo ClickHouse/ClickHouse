@@ -1871,6 +1871,23 @@ TCPHandler에서 쿼리를 수신한 후 대기하는 시간입니다.
 새로 제출된 SQL의 표현식이 테이블 메타데이터, 뷰(view), SQL 함수 또는 뮤테이션에 저장될 때, 이 설정값이 저장 전에 함께 기록됩니다.
 기존 정의와 `ATTACH` 쿼리는 이 설정과 관계없이 원래의 나눗셈 의미 체계를 그대로 유지합니다.
 
+## sql_security_view_isolation {#sql_security_view_isolation}
+
+<SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "새로운 설정"}]}]} />
+
+뷰(view)를 읽는 사용자에게 일부 행을 숨기는 `SQL SECURITY DEFINER` 또는 `NONE` 뷰가 해당 사용자의 쿼리에서 무엇을 가져올지 지정합니다.
+
+가능한 값:
+
+* `opaque` — 아무것도 가져오지 않습니다. 뷰 전체를 읽은 다음, 그 결과에 쿼리의 조건을 적용합니다.
+* `key_lookup` — `column`이 뷰가 읽는 `MergeTree` 테이블의 프라이머리 키 또는 파티션 키(partition key)에 속하는 컬럼이면 `column = constant` 및 `column IN (constants)` 형식의 조건을 가져옵니다. 이 조건은 뷰 내부에서 적용됩니다.
+
+`key_lookup`은 격리성(isolation)을 일부 포기하는 대신 성능을 높입니다. 사용자는 쿼리가 읽는 데이터의 양을 보고 뷰가 숨기는 행에 키 컬럼(Key column)의 특정 값이 포함되어 있는지 알아낼 수 있습니다. 키 컬럼의 값이 기밀이라면 이 값을 사용하지 마십시오.
+
+뷰를 읽는 사용자가 설정한 값은 무시됩니다. 이 설정은 뷰 정의자(definer)의 설정에서만 적용되며, `SQL SECURITY NONE` 뷰는 기본 프로필(default profile)에서만 적용됩니다.
+
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />

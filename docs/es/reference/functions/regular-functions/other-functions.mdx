@@ -2664,6 +2664,7 @@ Las macros se definen en la sección [`<macros>`](/es/reference/settings/server-
 Si la función se ejecuta en el contexto de una tabla distribuida, genera una columna normal con valores correspondientes a cada segmento.
 
 Requiere el privilegio `SELECT` sobre `system.macros`, igual que para leer esa tabla.
+Requiere que no haya ninguna política de filas sobre `system.macros` o que, si la hay, su condición sea la constante `1` (`true`); de lo contrario, se devuelve un error `ACCESS_DENIED`.
 
 <Note>
   Esta función no es determinista: puede devolver resultados distintos para los mismos argumentos.
@@ -2738,6 +2739,7 @@ Introducido en: v25.6.0
 Devuelve el valor actual de un SETTING de MergeTree.
 
 Requiere el privilegio `SELECT` en `system.merge_tree_settings`, al igual que para leer esa tabla.
+Requiere que no exista ninguna política de filas en `system.merge_tree_settings` o que exista una cuya condición sea la constante `1` (`true`); de lo contrario, se devuelve un error `ACCESS_DENIED`.
 
 <Note>
   Esta función no es determinista: puede devolver resultados diferentes para los mismos argumentos.
@@ -2751,7 +2753,7 @@ getMergeTreeSetting(setting_name)
 
 **Argumentos**
 
-* `setting_name` — El nombre del SETTING. [`String`](/es/reference/data-types/string)
+* `setting_name` — El nombre del ajuste. [`String`](/es/reference/data-types/string)
 
 **Valor devuelto**
 
@@ -2851,9 +2853,10 @@ SELECT getServerPort('tcp_port');
 
 Introducido en: v25.6.0
 
-Devuelve el valor establecido actualmente a partir del nombre de un SETTING del servidor.
+Devuelve el valor establecido actualmente a partir del nombre del ajuste del servidor.
 
 Requiere el privilegio `SELECT` en `system.server_settings`, al igual que para leer esa tabla.
+Requiere que no exista ninguna política de filas en `system.server_settings` o que la existente tenga como condición la constante `1` (`true`); de lo contrario, se devuelve un error `ACCESS_DENIED`.
 
 <Note>
   Esta función no es determinista: puede devolver resultados diferentes para los mismos argumentos.
@@ -2867,7 +2870,7 @@ getServerSetting(setting_name')
 
 **Argumentos**
 
-* `setting_name` — El nombre del SETTING del servidor. [`String`](/es/reference/data-types/string)
+* `setting_name` — El nombre del ajuste del servidor. [`String`](/es/reference/data-types/string)
 
 **Valor devuelto**
 

@@ -210,6 +210,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "title": "NLB 대상이 정상인데도 AWS PrivateLink를 통한 ClickPipes 연결에서 시간 초과 발생",
+      "description": "모든 AWS 상태 확인 결과가 정상이더라도 VPC 엔드포인트 서비스에 연결된 Network Load Balancer의 보안 그룹이 ClickPipes 트래픽을 차단할 수 있습니다. 원인을 확인하고 해결하는 방법을 안내합니다.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Data Ingestion",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "security/common-rbac-queries",
       "title": "일반적인 RBAC 쿼리",
       "description": "사용자에게 특정 권한을 부여하는 데 도움이 되는 쿼리입니다.",
@@ -621,6 +633,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/manage-ip-access-list-with-cloud-api",
+      "title": "API로 ClickHouse Cloud 서비스의 IP 액세스 목록 항목을 추가하거나 제거하는 방법",
+      "description": "ClickHouse Cloud API를 사용하여 PATCH 요청 한 번으로 서비스의 IP 액세스 목록에 주소를 추가하거나 제거하고, 변경된 목록을 확인하십시오.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Tools and Utilities"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "사용자 정의 설정으로 동적 행 정책(row policy)을 구성하는 방법",
       "description": "하나의 행 정책(row policy)으로 테이블(table)을 테넌트별로 필터링하십시오. 이 정책은 getSetting으로 사용자 정의 SQL_ 설정을 읽으며, 각 쿼리(query), 세션 또는 사용자가 해당 설정값을 제공합니다.",
@@ -650,6 +674,18 @@ export const kbIndex = {
       "href": "/ko/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
       "category": "Data management",
       "tags": [
+        "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "title": "SQL로 ClickHouse Cloud 서비스의 CPU 및 메모리 할당량과 사용량을 확인하는 방법",
+      "description": "시스템 테이블(system tables)을 조회하는 SQL 쿼리로 ClickHouse Cloud 서비스의 각 레플리카(replica)에 할당된 CPU와 메모리, 시간에 따른 사용량을 확인합니다.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
         "Performance and Optimizations"
       ]
     },
@@ -794,6 +830,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "security/cloud-user-and-role-with-full-access-to-one-database",
+      "title": "ClickHouse Cloud에서 단일 데이터베이스에 대한 전체 액세스 권한이 있는 사용자와 역할을 생성하는 방법",
+      "description": "GRANT CURRENT GRANTS를 사용하여 하나의 데이터베이스에 부여할 수 있는 모든 권한을 가진 역할을 생성하고 사용자에게 할당한 후, 사용자가 수행할 수 있는 작업과 수행할 수 없는 작업을 확인하십시오.",
+      "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
+      "category": "Security & access control",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
       "title": "뮤테이션 대신 REPLACE PARTITION으로 행(rows)을 대량으로 삭제하거나 수정하는 방법",
       "description": "뮤테이션 없이 파티션으로 나뉜 MergeTree 테이블(MergeTree table)의 행(rows)을 대량으로 삭제하거나 수정합니다. 대상 파티션을 스테이징 테이블에서 다시 구성한 다음 REPLACE PARTITION으로 교체합니다.",
@@ -879,6 +926,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-size-history-from-system-tables",
+      "title": "시스템 테이블에서 ClickHouse Cloud 서비스의 규모 변경 이력을 조회하는 방법",
+      "description": "system.asynchronous_metric_log를 쿼리하여 시간에 따른 ClickHouse Cloud 서비스의 레플리카 수, 총 CPU 및 메모리 용량과 각 항목이 변경된 시점을 확인하십시오.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -1553,6 +1612,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/alter-fails-previous-mutations-not-finished",
+      "title": "ALTER 실행 시 \"이전 뮤테이션 쿼리가 아직 완료되지 않았습니다\" 오류 해결",
+      "description": "테이블의 이전 뮤테이션(mutation)이 완료되지 않아 ALTER가 거부되거나 실패합니다. system.mutations에서 진행이 멈춘 뮤테이션을 찾아 KILL MUTATION으로 제거하십시오.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
       "title": "\"테이블 또는 파티션이 삭제되지 않았습니다: 크기가 max_[table/partition]_size_to_drop보다 큽니다\" 오류 해결 방법",
       "description": "ClickHouse가 오류 359를 반환하며 대용량 MergeTree 테이블(MergeTree table) 또는 파티션(partition)의 삭제나 데이터 비우기를 거부하는 이유와 단일 쿼리 또는 서버 전체에 대해 제한을 해제하거나 플래그 파일로 제한을 해제하는 방법을 설명합니다.",
@@ -1716,6 +1787,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "integrations/tableau-cloud-ip-access-list",
+      "title": "Tableau Cloud에서 ClickHouse Cloud에 연결할 수 없는 문제: IP 액세스 목록에 Tableau Cloud IP 주소 추가",
+      "description": "Tableau Cloud에 게시된 데이터 소스는 로컬 컴퓨터가 아닌 Tableau Cloud 서버에서 연결됩니다. 해당 서버의 IP 주소를 ClickHouse Cloud 서비스의 IP 액세스 목록에 추가하십시오.",
+      "href": "/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list",
+      "category": "Integrations & client libraries",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "integrations/terraform-example",
       "title": "Terraform example on how to use Cloud API",
       "description": "This covers an example of how you can use terraform to create/delete clusters using the API",
@@ -1733,6 +1816,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "title": "ClickHouse Cloud MySQL 인터페이스 사용 시 \"MySQL 서버와의 연결이 끊어졌습니다\" 오류 해결",
+      "description": "MySQL 클라이언트가 ClickHouse Cloud에 연결할 때 ERROR 2013 \"MySQL 서버와의 연결이 끊어졌습니다\" 오류가 발생하면 인터페이스 활성화 설정, 사용자 이름, IP 액세스 목록, 비밀번호 유형의 네 가지 항목을 확인하십시오.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Native Clients and Interfaces",
+        "Managing Cloud"
       ]
     },
     {

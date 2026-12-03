@@ -22,7 +22,7 @@ SELECT <expr_list> INTO OUTFILE file_name [AND STDOUT] [APPEND | TRUNCATE] [COMP
 
 A compressão `'gzip'` é executada em até `max_generic_compression_threads` threads, valor que, por padrão, corresponde ao número de núcleos de CPU; defina essa configuração como `1` para comprimir em uma única thread. A saída continua sendo um stream gzip padrão, legível por qualquer descompressor; apenas a etapa de gravação é paralelizada.
 
-`level` é um literal numérico. Há suporte para inteiros positivos nos seguintes intervalos: `1-12` para os tipos `gzip`, `deflate` e `lz4`, `1-22` para o tipo `zstd` e `1-9` para os demais tipos de compressão. Para `gzip` e `deflate`, níveis acima de `9` exigem a compilação padrão com `libdeflate`; uma compilação sem `libdeflate` oferece suporte aos níveis `1-9`.
+`level` é um literal numérico. Há suporte para inteiros positivos nos seguintes intervalos: `1-12` para os tipos `gzip`, `deflate` e `lz4`, `1-22` para o tipo `zstd` e `1-9` para os demais tipos de compressão.
 
 ## Detalhes de implementação {#implementation-details}
 

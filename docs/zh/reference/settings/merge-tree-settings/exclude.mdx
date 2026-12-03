@@ -18,9 +18,6 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 如果启用，则在选择要合并的数据分区片段时，将使用数据分区片段的预计实际大小 (即排除通过 `DELETE FROM` 删除的那些行) 。请注意，此行为仅对在启用此设置后执行 `DELETE FROM` 所影响的数据分区片段生效。
-计算得到的行数还可用于优化未分组的 `count` 查询。
-启用此设置不会为现有 parts 计算行数；如需在加载这些 parts 时计算行数，请使用
-`load_existing_rows_count_for_old_parts`。
 
 可能的值：
 

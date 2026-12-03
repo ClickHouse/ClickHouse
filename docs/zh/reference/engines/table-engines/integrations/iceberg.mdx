@@ -372,6 +372,7 @@ ts = now();
 * 否则：
   * 选择版本号最大的文件
   * (在格式为 `V.metadata.json` 或 `V-uuid.metadata.json` 的文件名中，版本号显示为 `V`)
+  * 读取时，文件名中不含版本号的文件 (即名称不符合 `v<N>.metadata.json`、`v<N>-<uuid>.metadata.json` 或 `<N>-<uuid>.metadata.json` 格式的文件) 会被跳过
 
 **注意**：上述提到的所有设置 (除非另有明确说明) 均为引擎级设置，必须在创建表时按如下所示指定：
 
@@ -390,6 +391,17 @@ CREATE TABLE example_table ENGINE = Iceberg(
 ## 元数据缓存 {#metadata-cache}
 
 `Iceberg` 表引擎和表函数支持元数据缓存，可缓存 manifest 文件、manifest 列表和 metadata json 的相关信息。缓存存储在内存中。此功能由设置 `use_iceberg_metadata_files_cache` 控制，默认启用。
+
+## 截断 {#truncate}
+
+ClickHouse 支持对 Iceberg 表执行 `TRUNCATE TABLE`。该操作会保留表结构，并清除所有可见行。对象存储中的文件不会被删除，而是会创建一个保留表结构的空元数据文件。对于由目录支持的表，新的元数据文件会通过目录以原子方式提交；对于直接从对象存储读取的表，新的元数据文件会与版本提示一并写入。
+
+此操作需要设置 `allow_insert_into_iceberg = 1`。该设置在 26.2 版本进入 Beta 之前名为 `allow_experimental_insert_into_iceberg`，旧名称目前仍可作为别名使用。
+
+以下两种情况会拒绝执行 `TRUNCATE`。在这两种情况下，新的元数据文件都不是读取器实际解析的文件，因此截断操作不会生效：
+
+* 表不由目录支持，且通过 `iceberg_metadata_file_path` 固定了某个元数据文件。此类表会被冻结在该元数据文件上，以支持时间旅行和可重现的读取。
+* 表的根路径被推导为所查询路径的真子路径，即实际的表目录位于创建表时所用路径之下。此时请直接基于表目录本身创建该表。
 
 ## 异步元数据预取 {#async-metadata-prefetch}
 

@@ -134,10 +134,34 @@ ALTER TABLE table2 [ON CLUSTER cluster] ATTACH PARTITION partition_expr FROM tab
 要使查询成功执行，必须满足以下条件：
 
 * 两个表必须具有相同的结构。
-* 两个表必须具有相同的分区键、相同的 ORDER BY 键和相同的主键。
+* 两个表必须具有相同的 ORDER BY 键和相同的主键。
+* 两个表必须具有相同的分区键，或者 `table1` 的分区键粒度更细，参见[具有不同分区键的表](#attach-partition-from-different-partition-keys)。
 * 两个表必须具有相同的存储策略。
 * 如果源分片使用非自适应索引粒度，则两个表必须具有相同的 `index_granularity`：此类分片不存储每个标记对应的行数，因此需要使用目标表的该值来解释其标记。
 * 目标表必须包含源表中的所有索引和投影。如果目标表启用了 `enforce_index_structure_match_on_partition_manipulation` 设置，则索引和投影必须完全一致。否则，目标表中的索引和投影可以是源表的超集。
+
+### 分区键不同的表 {#attach-partition-from-different-partition-keys}
+
+`table1` 的分区键可以与 `table2` 的分区键不同，前提是其粒度更细，即 `table1` 中某个分区的所有行都属于 `table2` 的同一个分区。例如，使用 `PARTITION BY toDate(time)` 的表的分区，可以附加到使用 `PARTITION BY toYYYYMM(time)` 的表，也可以附加到没有分区键的表。与分区键相同时一样，数据不会被重写。
+
+此时，`partition_expr` 是 `table1` 的一个分区，而 `table2` 的分区则由数据决定：
+
+```sql
+CREATE TABLE daily (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toDate(time) ORDER BY time;
+CREATE TABLE monthly (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(time) ORDER BY time;
+
+INSERT INTO daily VALUES ('2026-11-29 12:00:00', 1), ('2026-11-30 12:00:00', 2);
+
+-- The data is attached to the partition `202611` of the table `monthly`.
+ALTER TABLE monthly ATTACH PARTITION '2026-11-30' FROM daily;
+```
+
+ClickHouse 不会通过读取数据来确定 `table2` 的分区，而是使用分区键各列的最小值和最大值，这些值存储在每个数据分区片段中。只有当 `table2` 分区键中的每个表达式都满足以下条件之一时，才会执行该查询：
+
+* 由在 `table1` 的分区中只有单一值的列构成的表达式，其中可以包含任意函数。例如，`table1` 中为 `PARTITION BY date`，`table2` 中为 `PARTITION BY toYYYYMM(date)`；或者 `table1` 中为 `PARTITION BY (region, date)`，`table2` 中为 `PARTITION BY cityHash64(region) % 16`。
+* 包裹在函数中的列，且这些函数在该列于 `table1` 分区内的取值范围上单调，并且在该范围两端取值相同。此类函数包括 `toYYYYMM`、`toStartOfMonth`、`toDate` 和 `intDiv`。例如，`table1` 中为 `PARTITION BY toDate(time)`，`table2` 中为 `PARTITION BY toYYYYMM(time)`。
+
+否则，即使该分区的所有行都属于 `table2` 的同一个分区，查询也会抛出异常。具体而言，`table2` 的分区键只能使用 `table1` 的分区键中用到的列。这些列必须为整数类型、`Decimal`、`Date`、`Date32`、`Time`、`Time64`、`DateTime`、`DateTime64`、`Enum`、`String`、`FixedString`、`UUID`、`IPv4` 或 `IPv6`，也可以包装在 `LowCardinality` 中。不支持浮点类型和 `Nullable` 类型的列。
 
 ## REPLACE PARTITION {#replace-partition}
 
@@ -171,7 +195,8 @@ ALTER TABLE table_source [ON CLUSTER cluster] MOVE PARTITION partition_expr TO T
 要使该查询成功运行，必须满足以下条件：
 
 * 两个表必须具有相同的结构。
-* 两个表必须具有相同的分区键、相同的 ORDER BY 键以及相同的主键。
+* 两个表必须具有相同的 ORDER BY 键以及相同的主键。
+* 两个表必须具有相同的分区键，或者 `table_source` 的分区键粒度必须更细。具体条件与 [ATTACH PARTITION FROM](#attach-partition-from-different-partition-keys) 相同。例如，使用 `PARTITION BY toDate(time)` 的表中的分区可以移动到使用 `PARTITION BY toYYYYMM(time)` 的表中。
 * 两个表必须具有相同的存储策略。
 * 两个表必须属于同一引擎家族 (复制型或非复制型) 。
 * 如果源分片使用非自适应索引粒度，则两个表必须具有相同的 `index_granularity`：此类分片不存储每个标记对应的行数，因此需要使用目标表的取值来解释其标记。

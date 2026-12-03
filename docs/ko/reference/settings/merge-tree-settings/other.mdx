@@ -331,8 +331,6 @@ Possible values:
 [exclude&#95;deleted&#95;rows&#95;for&#95;part&#95;size&#95;in&#95;merge](/ko/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge)와 함께 활성화하면,
 기존 데이터 파트의 삭제된 행 수를 테이블 시작 과정에서 계산합니다. 이로 인해
 시작 시 테이블 로딩이 느려질 수 있습니다.
-또한 이렇게 계산된 정확한 행 수를 바탕으로, 경량 삭제(lightweight deletes)가 적용된 파트에서도 암시적 프로젝션(implicit projection)을 사용해
-그룹화되지 않은 `count` 쿼리를 최적화할 수 있습니다.
 
 가능한 값:
 
@@ -598,6 +596,28 @@ below the threshold)`에 비례합니다.
   `(sorting_key_columns..., _block_number, _block_offset)` 기준으로 정렬됩니다. 적용 중 메모리 사용량은 동일한 정렬 키를 가진 가장 큰 연속 구간의 크기로 제한됩니다.
 
 이 설정과 관계없이 디스크에 저장된 이전 포맷 패치는 계속 읽을 수 있습니다.
+
+## persist_ttl_merge_times {#persist_ttl_merge_times}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "마지막 TTL 머지 시간을 파트에 저장하여 재시작 후에도 `merge_with_ttl_timeout`이 유지되도록 하는 새로운 설정입니다."}]}]} />
+
+삭제 TTL을 사용한 마지막 머지 시간과 재압축 TTL을 사용한 마지막 머지 시간을 파트의
+`ttl.txt` 파일에 저장하고, 이 시간을 기준으로 `merge_with_ttl_timeout` 및 `merge_with_recompression_ttl_timeout`을
+계산합니다. 이 설정을 사용하지 않으면 시간은 메모리에만 보관됩니다. 따라서 서버를 재시작하면 만료된
+행(rows)이 있는 모든 파티션에서 TTL 머지가 한꺼번에 수행되며, `ReplicatedMergeTree` 테이블의 각 레플리카는 자신이 직접 할당한 TTL 머지를 기준으로 타임아웃을
+계산합니다.
+
+비활성화하면 저장된 시간은 무시되며, `ttl.txt`를 다시 쓰는 머지와 뮤테이션도
+이 시간을 새 파트에 이어 기록하지 않습니다.
+
+모든 레플리카를 이 설정을 지원하는 버전으로 업그레이드한 후에만 활성화하십시오. 이전 버전은
+시간 정보 없이 `ttl.txt`를 쓰기 때문에, 이전 버전에서 실행된 TTL 머지 결과는 이 설정을 사용해 실행한 동일한 머지 결과와 바이트 수준에서 동일하지 않습니다.
+따라서 나중에 해당 머지를 커밋하는 레플리카는 병합된 파트를 가져와야 합니다.
+
+모든 레플리카에서 동일한 값을 사용하십시오. `ALTER TABLE ... MODIFY SETTING`은 복제되지 않으므로 `ON CLUSTER`를 사용하십시오.
+값이 서로 다르면 머지되거나 변경 적용된 파트의 체크섬이 달라질 수 있으며, 이 경우 레플리카는 해당 파트를 가져와야 합니다.
 
 ## propagate_types_serialization_versions_to_nested_types {#propagate_types_serialization_versions_to_nested_types}
 

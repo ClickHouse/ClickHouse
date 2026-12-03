@@ -29,12 +29,12 @@ prometheusQuery('time_series_table', 'promql_query', evaluation_time)
 
 تُرجع الدالة أعمدة مختلفة بحسب نوع نتيجة الاستعلام المُمرَّر إلى المعامل `promql_query`:
 
-| نوع النتيجة | أعمدة النتيجة                                                                       | مثال                                                |
-| ----------- | ----------------------------------------------------------------------------------- | --------------------------------------------------- |
-| vector      | tags Array(Tuple(String, String)), timestamp DateTime64(S, TZ), value Float64       | prometheusQuery(mytable, &#39;up&#39;)              |
-| matrix      | tags Array(Tuple(String, String)), samples Array(Tuple(DateTime64(S, TZ), Float64)) | prometheusQuery(mytable, &#39;up[1m]&#39;)          |
-| scalar      | timestamp DateTime64(S, TZ), value Float64                                          | prometheusQuery(mytable, &#39;1h30m&#39;)           |
-| string      | timestamp DateTime64(S, TZ), value String                                           | prometheusQuery(mytable, &#39;&quot;abc&quot;&#39;) |
+| نوع النتيجة | أعمدة النتيجة                                                              | مثال                                                |
+| ----------- | -------------------------------------------------------------------------- | --------------------------------------------------- |
+| vector      | tags Map(String, String), timestamp DateTime64(S, TZ), value Float64       | prometheusQuery(mytable, &#39;up&#39;)              |
+| matrix      | tags Map(String, String), samples Array(Tuple(DateTime64(S, TZ), Float64)) | prometheusQuery(mytable, &#39;up[1m]&#39;)          |
+| scalar      | timestamp DateTime64(S, TZ), value Float64                                 | prometheusQuery(mytable, &#39;1h30m&#39;)           |
+| string      | timestamp DateTime64(S, TZ), value String                                  | prometheusQuery(mytable, &#39;&quot;abc&quot;&#39;) |
 
 تكون القيم دائمًا من النوع `Float64` بغض النظر عن نوع القيم في جدول TimeSeries. وتساوي دقة `S` للطوابع الزمنية دقتها
 في الجدول، على ألا تقل عن 3 (مللي ثانية). وتكون المنطقة الزمنية `TZ` هي المنطقة الزمنية لـ`evaluation_time` إذا كان

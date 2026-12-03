@@ -318,6 +318,8 @@ ClickHouse에서 `iceberg` 테이블 함수를 사용할 때 시스템은 Iceber
 
 * (버전은 `V.metadata.json` 또는 `V-uuid.metadata.json` 형식의 파일명에서 `V`로 표시됩니다)
 
+* 읽을 때 이름에 버전 번호가 없는 파일(`v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` 또는 `<N>-<uuid>.metadata.json` 이외의 이름)은 건너뜁니다
+
 **참고**: 여기서 언급한 설정 중 `iceberg_list_only_v_prefixed_metadata_files`를 제외한 모든 설정은 테이블 함수 설정(전역 설정이나 쿼리 수준 설정이 아님)이며, 아래와 같이 지정해야 합니다:
 
 ```sql

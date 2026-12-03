@@ -134,10 +134,34 @@ Observe que:
 Para que a consulta seja executada com sucesso, as seguintes condições devem ser atendidas:
 
 * Ambas as tabelas devem ter a mesma estrutura.
-* Ambas as tabelas devem ter a mesma chave de partição, a mesma chave ORDER BY e a mesma chave primária.
+* Ambas as tabelas devem ter a mesma chave de ordenação e a mesma chave primária.
+* Ambas as tabelas devem ter a mesma chave de particionamento, ou a chave de particionamento de `table1` deve ser mais granular; consulte [Tabelas com chaves de particionamento diferentes](#attach-partition-from-different-partition-keys).
 * Ambas as tabelas devem ter a mesma política de armazenamento.
 * Se a parte de origem tiver granularidade de índice não adaptativa, ambas as tabelas deverão ter a mesma `index_granularity`: essa parte não armazena contagens de linhas por marca; portanto, o valor da tabela de destino é usado para interpretar suas marcas.
 * A tabela de destino deve incluir todos os índices e projeções da tabela de origem. Se a configuração `enforce_index_structure_match_on_partition_manipulation` estiver habilitada na tabela de destino, os índices e as projeções deverão ser idênticos. Caso contrário, a tabela de destino pode ter um superconjunto dos índices e projeções da tabela de origem.
+
+### Tabelas com chaves de particionamento diferentes {#attach-partition-from-different-partition-keys}
+
+A chave de particionamento de `table1` pode ser diferente da chave de particionamento de `table2` se for mais granular, ou seja, se todas as linhas de uma partição de `table1` pertencerem a uma única partição de `table2`. Por exemplo, uma partição de uma tabela com `PARTITION BY toDate(time)` pode ser anexada a uma tabela com `PARTITION BY toYYYYMM(time)` ou a uma tabela sem chave de particionamento. Assim como acontece quando a chave de particionamento é a mesma, os dados não são reescritos.
+
+Nesse caso, `partition_expr` é uma partição de `table1`, e a partição de `table2` é determinada pelos dados:
+
+```sql
+CREATE TABLE daily (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toDate(time) ORDER BY time;
+CREATE TABLE monthly (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(time) ORDER BY time;
+
+INSERT INTO daily VALUES ('2026-11-29 12:00:00', 1), ('2026-11-30 12:00:00', 2);
+
+-- The data is attached to the partition `202611` of the table `monthly`.
+ALTER TABLE monthly ATTACH PARTITION '2026-11-30' FROM daily;
+```
+
+O ClickHouse não lê os dados para encontrar a partição de `table2`. Ele usa os valores mínimo e máximo das colunas da chave de particionamento, que são armazenados em cada parte de dados. A consulta é executada se cada expressão da chave de particionamento de `table2` for uma das seguintes:
+
+* Uma expressão de colunas que têm um único valor na partição de `table1`. Ela pode conter quaisquer funções. Por exemplo, `PARTITION BY date` em `table1` e `PARTITION BY toYYYYMM(date)` em `table2`, ou `PARTITION BY (region, date)` em `table1` e `PARTITION BY cityHash64(region) % 16` em `table2`.
+* Uma coluna dentro de funções que sejam monotônicas no intervalo de seus valores na partição de `table1` e que tenham o mesmo valor nas duas extremidades desse intervalo. Exemplos dessas funções são `toYYYYMM`, `toStartOfMonth`, `toDate` e `intDiv`. Por exemplo, `PARTITION BY toDate(time)` em `table1` e `PARTITION BY toYYYYMM(time)` em `table2`.
+
+Caso contrário, a consulta lança uma exceção, mesmo que todas as linhas da partição pertençam a uma única partição de `table2`. Em particular, a chave de particionamento de `table2` só pode usar as colunas usadas pela chave de particionamento de `table1`. Essas colunas devem ser de um tipo inteiro, `Decimal`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, `Enum`, `String`, `FixedString`, `UUID`, `IPv4` ou `IPv6`, possivelmente dentro de `LowCardinality`. Colunas de tipos de ponto flutuante e `Nullable` não são suportadas.
 
 ## REPLACE PARTITION {#replace-partition}
 
@@ -171,9 +195,10 @@ Esta consulta move a partição de dados de `table_source` para `table_dest`, ex
 Para que a consulta seja executada com sucesso, as seguintes condições devem ser atendidas:
 
 * Ambas as tabelas devem ter a mesma estrutura.
-* Ambas as tabelas devem ter a mesma chave de partição, a mesma chave ORDER BY e a mesma chave primária.
+* Ambas as tabelas devem ter a mesma chave de ordenação e a mesma chave primária.
+* Ambas as tabelas devem ter a mesma chave de particionamento, ou a chave de particionamento de `table_source` deve ser mais granular. As condições são as mesmas de [ATTACH PARTITION FROM](#attach-partition-from-different-partition-keys). Por exemplo, uma partição de uma tabela com `PARTITION BY toDate(time)` pode ser movida para uma tabela com `PARTITION BY toYYYYMM(time)`.
 * Ambas as tabelas devem ter a mesma política de armazenamento.
-* Ambas as tabelas devem pertencer à mesma família de engines (replicada ou não replicada).
+* Ambas as tabelas devem pertencer à mesma família de motores (replicada ou não replicada).
 * Se a parte de origem tiver granularidade de índice não adaptativa, ambas as tabelas deverão ter o mesmo `index_granularity`: essa parte não armazena contagens de linhas por marca, portanto o valor da tabela de destino é usado para interpretar suas marcas.
 * A tabela de destino deve incluir todos os índices e projeções da tabela de origem. Se a configuração `enforce_index_structure_match_on_partition_manipulation` estiver habilitada na tabela de destino, os índices e as projeções deverão ser idênticos. Caso contrário, a tabela de destino poderá ter um superconjunto dos índices e das projeções da tabela de origem.
 

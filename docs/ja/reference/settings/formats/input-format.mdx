@@ -1244,6 +1244,14 @@ Valuesフォーマットでは、フィールドをストリーミングパー�
 
 Vortex ファイルの読み取り時に、top-level の整数、floating-point、文字列/バイナリ、`Bool`、`Date`、`Date32`、`DateTime64` カラムに対する WHERE 条件のうち変換可能な部分をスキャンにプッシュダウンします。これにより、選択性の高いクエリで読み取りおよびデコードされるデータ量が削減されます。スキャン内で適用されるのは、条件のうち変換された部分のみです。一部しか変換できない条件は、一致する行をすべて確実に保持する条件へと緩和されるため、一致しない行も読み取られてデコードされる場合があります。ClickHouse はスキャン後にフィルタ全体を再適用します。
 
+## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Vortex リーダーが返すブロック内の最大行数を指定する新しい設定。"}]}]} />
+
+Vortex リーダーが返すブロック内の最大行数です。リーダーは、ファイルの各分割を、この行数以下のブロックに変換します。クエリが読み取るカラムの型が `IPv6`、`Int128`、`UInt128`、`Int256`、`UInt256` のいずれかである場合 (別の型の内部に含まれる場合も含む) 、各分割は 1 つのブロックになります。これは、文字列がこれらの型の raw bytes であるかテキストであるかを、リーダーがブロック内のすべての値をもとに判断するためです。
+
 ## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

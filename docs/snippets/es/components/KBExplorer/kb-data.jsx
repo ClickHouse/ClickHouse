@@ -210,6 +210,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "title": "Se agota el tiempo de espera de ClickPipes a través de AWS PrivateLink aunque los destinos del NLB funcionan correctamente",
+      "description": "Un grupo de seguridad del balanceador de carga de red situado detrás de un servicio de punto de conexión de VPC puede descartar el tráfico de ClickPipes aunque todas las comprobaciones de estado de AWS sigan siendo satisfactorias. Cómo confirmarlo y solucionarlo.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Data Ingestion",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "security/common-rbac-queries",
       "title": "Consultas RBAC comunes",
       "description": "Consultas para ayudar a otorgar permisos específicos a los usuarios.",
@@ -621,6 +633,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/manage-ip-access-list-with-cloud-api",
+      "title": "Cómo añadir o eliminar entradas de la lista de acceso IP de un servicio de ClickHouse Cloud mediante la API",
+      "description": "Utilice la API de ClickHouse Cloud para añadir y eliminar direcciones de la lista de acceso IP de un servicio con una sola solicitud PATCH y comprobar la lista resultante.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Tools and Utilities"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "Cómo crear una política de filas dinámica con un parámetro de configuración personalizado",
       "description": "Filtre una table por inquilino con una única política de filas: la política lee un parámetro de configuración personalizado SQL_ mediante getSetting y cada consulta, sesión o usuario proporciona el valor.",
@@ -650,6 +674,18 @@ export const kbIndex = {
       "href": "/es/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
       "category": "Data management",
       "tags": [
+        "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "title": "Cómo consultar mediante SQL la CPU y la memoria asignadas a un servicio de ClickHouse Cloud y su uso",
+      "description": "Consultas SQL a las tablas del sistema que muestran la CPU y la memoria asignadas a cada réplica de un servicio de ClickHouse Cloud y su uso a lo largo del tiempo.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
         "Performance and Optimizations"
       ]
     },
@@ -794,6 +830,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "security/cloud-user-and-role-with-full-access-to-one-database",
+      "title": "Cómo crear un usuario y un rol con acceso completo a una única base de datos en ClickHouse Cloud",
+      "description": "Cree un rol que reúna todos los privilegios que pueda conceder sobre una base de datos mediante GRANT CURRENT GRANTS, asígnelo a un usuario y compruebe qué puede hacer el usuario y qué no.",
+      "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
+      "category": "Seguridad y control de acceso",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
       "title": "Cómo eliminar o corregir filas de forma masiva con REPLACE PARTITION en lugar de una mutación",
       "description": "Elimine o corrija muchas filas de una tabla MergeTree particionada sin recurrir a una mutación: reconstruya las particiones afectadas en una tabla temporal de preparación y sustituya las originales con REPLACE PARTITION.",
@@ -879,6 +926,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-size-history-from-system-tables",
+      "title": "Cómo obtener el historial del tamaño de un servicio de ClickHouse Cloud a partir de las tablas del sistema",
+      "description": "Consulte system.asynchronous_metric_log para ver cómo han evolucionado el número de réplicas, la CPU total y la memoria total de un servicio de ClickHouse Cloud y cuándo se han producido cambios.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -1553,6 +1612,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/alter-fails-previous-mutations-not-finished",
+      "title": "Cómo resolver el error «Previous mutation queries are not finished yet» al ejecutar ALTER",
+      "description": "Una instrucción ALTER se rechaza o falla porque las mutaciones anteriores de la table no han finalizado. Busque la mutación bloqueada en system.mutations y elimínela con KILL MUTATION.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
       "title": "Cómo resolver el error «No se eliminó la table o partición: el tamaño es mayor que max_[table/partition]_size_to_drop»",
       "description": "Por qué ClickHouse impide eliminar o truncar una tabla MergeTree o una partición de gran tamaño y devuelve el error 359, y cómo eliminar el límite para una consulta, para el servidor o mediante un archivo indicador.",
@@ -1716,6 +1787,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "integrations/tableau-cloud-ip-access-list",
+      "title": "Tableau Cloud no puede conectarse a ClickHouse Cloud: añada las direcciones IP de Tableau Cloud a la lista de acceso IP",
+      "description": "Un origen de datos publicado en Tableau Cloud se conecta desde los servidores de Tableau Cloud, no desde su equipo. Añada las direcciones IP de esos servidores a la lista de acceso IP de su servicio de ClickHouse Cloud.",
+      "href": "/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list",
+      "category": "Integrations & client libraries",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "integrations/terraform-example",
       "title": "Terraform example on how to use Cloud API",
       "description": "This covers an example of how you can use terraform to create/delete clusters using the API",
@@ -1733,6 +1816,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "title": "Resolución del error «Lost connection to MySQL server» con la interfaz de MySQL de ClickHouse Cloud",
+      "description": "Cuatro aspectos que debe comprobar cuando un cliente MySQL falla con ERROR 2013 «Lost connection to MySQL server» al conectarse a ClickHouse Cloud: la activación de la interfaz, el nombre de usuario, la lista de acceso IP y el tipo de contraseña.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "category": "Solución de problemas y errores",
+      "tags": [
+        "Errors and Exceptions",
+        "Native Clients and Interfaces",
+        "Managing Cloud"
       ]
     },
     {

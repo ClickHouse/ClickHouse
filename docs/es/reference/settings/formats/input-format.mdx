@@ -1245,6 +1245,14 @@ Para el formato Values: si el campo no puede analizarse con el analizador de str
 
 Al leer archivos Vortex, delega al escaneo las partes traducibles de las condiciones WHERE sobre columnas top-level de tipo integer, de coma flotante, cadena/binary, `Bool`, `Date`, `Date32` y `DateTime64`, de modo que una consulta selectiva lea y decodifique menos datos. Dentro del escaneo solo se aplica la parte traducida de la condición: una condición que solo es parcialmente traducible se amplía a otra que conserva, como mínimo, todas las filas coincidentes, por lo que es posible que se sigan leyendo y decodificando filas que no coinciden. ClickHouse vuelve a aplicar el filtro completo después del escaneo.
 
+## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Nueva configuración para el número máximo de filas de un bloque que devuelve el lector de Vortex."}]}]} />
+
+Número máximo de filas de un bloque que devuelve el lector de Vortex. El lector convierte cada división del archivo en bloques de, como máximo, este número de filas. Si una columna que lee la consulta es de tipo `IPv6`, `Int128`, `UInt128`, `Int256` o `UInt256`, aunque esté dentro de otro tipo, cada división se convierte en un único bloque, ya que el lector determina a partir de todos los valores de un bloque si las cadenas son los bytes sin procesar de estos tipos o texto.
+
 ## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

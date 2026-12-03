@@ -2664,6 +2664,7 @@ As macros são definidas na seção [`<macros>`](/pt-BR/reference/settings/serve
 Se a função for executada no contexto de uma tabela distribuída, ela gerará uma coluna normal com valores correspondentes a cada shard.
 
 Requer o privilégio `SELECT` em `system.macros`, assim como para ler essa tabela.
+Requer que não haja nenhuma política de linha em `system.macros` ou que haja uma cuja condição seja a constante `1` (`true`); caso contrário, será retornado um erro `ACCESS_DENIED`.
 
 <Note>
   Esta função é não determinística: pode retornar resultados diferentes para os mesmos argumentos.
@@ -2738,6 +2739,7 @@ Introduzido em: v25.6.0
 Retorna o valor atual de uma configuração do MergeTree.
 
 Exige o privilégio `SELECT` em `system.merge_tree_settings`, assim como a leitura dessa tabela.
+Exige que não haja nenhuma política de linha em `system.merge_tree_settings` ou que a política existente tenha como condição a constante `1` (`true`); caso contrário, é retornado um erro `ACCESS_DENIED`.
 
 <Note>
   Esta função é não determinística: pode retornar resultados diferentes para os mesmos argumentos.
@@ -2854,6 +2856,7 @@ Introduzido em: v25.6.0
 Retorna o valor definido no momento para a configuração do servidor informada.
 
 Requer o privilégio `SELECT` em `system.server_settings`, assim como para ler essa tabela.
+Requer que não exista nenhuma política de linha em `system.server_settings` ou que exista uma cuja condição seja a constante `1` (`true`); caso contrário, será retornado um erro `ACCESS_DENIED`.
 
 <Note>
   Esta função é não determinística: pode retornar resultados diferentes para os mesmos argumentos.

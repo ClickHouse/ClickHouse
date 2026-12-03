@@ -2664,6 +2664,7 @@ SELECT getClientHTTPHeader('Content-Type') SETTINGS allow_get_client_http_header
 この関数を分散テーブルのコンテキストで実行すると、各分片に対応する値を持つ通常のカラムが生成されます。
 
 そのテーブルを読み取る場合と同様に、`system.macros` に対する `SELECT` 権限が必要です。
+また、`system.macros` に行ポリシーが設定されていないか、条件が定数 `1` (`true`) の行ポリシーのみである必要があります。それ以外の場合は `ACCESS_DENIED` エラーが返されます。
 
 <Note>
   この関数は非決定論的です。同じ引数に対して異なる結果を返すことがあります。
@@ -2738,6 +2739,7 @@ SELECT getMaxTableNameLengthForDatabase('default');
 MergeTree設定の現在の値を返します。
 
 このテーブルを読み取る場合と同様に、`system.merge_tree_settings` に対する `SELECT` 権限が必要です。
+また、`system.merge_tree_settings` に行ポリシーが存在しないか、条件が定数 `1` (`true`) である行ポリシーのみが存在する必要があります。それ以外の場合は `ACCESS_DENIED` エラーが返されます。
 
 <Note>
   この関数は非決定論的です。同じ引数でも異なる結果を返すことがあります。
@@ -2854,6 +2856,7 @@ SELECT getServerPort('tcp_port');
 サーバー設定名を指定すると、現在設定されている値を返します。
 
 このテーブルを直接読み取る場合と同様に、`system.server_settings` に対する `SELECT` 権限が必要です。
+また、`system.server_settings` に行ポリシーが存在しないか、存在する場合はその条件が定数 `1` (`true`) である必要があります。そうでない場合は `ACCESS_DENIED` エラーが返されます。
 
 <Note>
   この関数は非決定論的です。同じ引数でも異なる結果を返すことがあります。

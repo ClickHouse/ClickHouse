@@ -29,12 +29,12 @@ prometheusQuery('time_series_table', 'promql_query', evaluation_time)
 
 A função retorna colunas diferentes, dependendo do tipo de resultado da consulta fornecida no parâmetro `promql_query`:
 
-| Tipo de resultado | Colunas retornadas                                                                  | Exemplo                                             |
-| ----------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------- |
-| vector            | tags Array(Tuple(String, String)), timestamp DateTime64(S, TZ), value Float64       | prometheusQuery(mytable, &#39;up&#39;)              |
-| matrix            | tags Array(Tuple(String, String)), samples Array(Tuple(DateTime64(S, TZ), Float64)) | prometheusQuery(mytable, &#39;up[1m]&#39;)          |
-| scalar            | timestamp DateTime64(S, TZ), value Float64                                          | prometheusQuery(mytable, &#39;1h30m&#39;)           |
-| string            | timestamp DateTime64(S, TZ), value String                                           | prometheusQuery(mytable, &#39;&quot;abc&quot;&#39;) |
+| Tipo de resultado | Colunas retornadas                                                         | Exemplo                                             |
+| ----------------- | -------------------------------------------------------------------------- | --------------------------------------------------- |
+| vector            | tags Map(String, String), timestamp DateTime64(S, TZ), value Float64       | prometheusQuery(mytable, &#39;up&#39;)              |
+| matrix            | tags Map(String, String), samples Array(Tuple(DateTime64(S, TZ), Float64)) | prometheusQuery(mytable, &#39;up[1m]&#39;)          |
+| scalar            | timestamp DateTime64(S, TZ), value Float64                                 | prometheusQuery(mytable, &#39;1h30m&#39;)           |
+| string            | timestamp DateTime64(S, TZ), value String                                  | prometheusQuery(mytable, &#39;&quot;abc&quot;&#39;) |
 
 Os valores são sempre do tipo `Float64`, independentemente do tipo dos valores na tabela TimeSeries. A escala `S` dos timestamps é a escala
 dos timestamps na tabela, mas nunca inferior a 3 (milissegundos). O fuso horário `TZ` é o fuso horário de `evaluation_time` se ele for

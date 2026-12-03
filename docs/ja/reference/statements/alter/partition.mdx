@@ -134,10 +134,34 @@ ALTER TABLE table2 [ON CLUSTER cluster] ATTACH PARTITION partition_expr FROM tab
 クエリを正常に実行するには、次の条件を満たす必要があります。
 
 * 両方のテーブルの構造が同一である必要があります。
-* 両方のテーブルが同じパーティションキー、同じ ORDER BY キー、同じ主キーを持っている必要があります。
+* 両方のテーブルが同じソートキーと同じ主キーを持っている必要があります。
+* 両方のテーブルが同じパーティションキーを持っているか、`table1` のパーティションキーの方が粒度が細かい必要があります。詳しくは[異なるパーティションキーを持つテーブル](#attach-partition-from-different-partition-keys)を参照してください。
 * 両方のテーブルが同じストレージポリシーを持っている必要があります。
-* ソースパーツが非アダプティブなインデックス粒度を持つ場合、両方のテーブルが同じ `index_granularity` を持っている必要があります。このようなパートはマークごとの行数を保存しないため、そのマークを解釈する際には宛先テーブルの値が使用されます。
+* ソースパーツが非アダプティブなインデックス粒度を持つ場合、両方のテーブルが同じ `index_granularity` を持っている必要があります。このようなパーツはマークごとの行数を保存しないため、そのマークを解釈する際には宛先テーブルの値が使用されます。
 * 宛先テーブルには、ソーステーブルのすべての索引とプロジェクションが含まれている必要があります。宛先テーブルで `enforce_index_structure_match_on_partition_manipulation` 設定が有効になっている場合、索引とプロジェクションは完全に一致している必要があります。そうでない場合、宛先テーブルはソーステーブルの索引およびプロジェクションの上位集合を持つことができます。
+
+### パーティションキーが異なるテーブル {#attach-partition-from-different-partition-keys}
+
+`table1` のパーティションキーが `table2` のパーティションキーよりも細かい粒度である場合、つまり `table1` の 1 つのパーティションに含まれるすべての行が `table2` の 1 つのパーティションに属する場合は、両者のパーティションキーが異なっていてもかまいません。例えば、`PARTITION BY toDate(time)` が指定されたテーブルのパーティションは、`PARTITION BY toYYYYMM(time)` が指定されたテーブル、またはパーティションキーのないテーブルにアタッチできます。パーティションキーが同じ場合と同様に、データは書き換えられません。
+
+この場合、`partition_expr` は `table1` のパーティションを指し、`table2` 側のパーティションはデータに基づいて決定されます。
+
+```sql
+CREATE TABLE daily (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toDate(time) ORDER BY time;
+CREATE TABLE monthly (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(time) ORDER BY time;
+
+INSERT INTO daily VALUES ('2026-11-29 12:00:00', 1), ('2026-11-30 12:00:00', 2);
+
+-- The data is attached to the partition `202611` of the table `monthly`.
+ALTER TABLE monthly ATTACH PARTITION '2026-11-30' FROM daily;
+```
+
+ClickHouse は `table2` のパーティションを特定するためにデータを読み取りません。代わりに、各データパーツに保存されているパーティションキーのカラムの最小値と最大値を使用します。`table2` のパーティションキーのすべての式が次のいずれかに該当する場合に、クエリが実行されます。
+
+* `table1` のパーティション内で単一の値を持つカラムからなる式。任意の関数を含めることができます。例えば、`table1` が `PARTITION BY date`、`table2` が `PARTITION BY toYYYYMM(date)` の場合や、`table1` が `PARTITION BY (region, date)`、`table2` が `PARTITION BY cityHash64(region) % 16` の場合です。
+* 関数の内部にあるカラムで、その関数が `table1` のパーティション内におけるそのカラムの値の範囲で単調であり、かつ範囲の両端で同じ値をとるもの。このような関数の例としては、`toYYYYMM`、`toStartOfMonth`、`toDate`、`intDiv` があります。例えば、`table1` が `PARTITION BY toDate(time)`、`table2` が `PARTITION BY toYYYYMM(time)` の場合です。
+
+それ以外の場合は、パーティション内のすべての行が `table2` の 1 つのパーティションに属していても、クエリは例外をスローします。特に、`table2` のパーティションキーでは、`table1` のパーティションキーが使用しているカラムしか使用できません。これらのカラムの型は、整数型、`Decimal`、`Date`、`Date32`、`Time`、`Time64`、`DateTime`、`DateTime64`、`Enum`、`String`、`FixedString`、`UUID`、`IPv4`、`IPv6` のいずれかである必要があります (`LowCardinality` でラップされていても構いません) 。floating-point 型および `Nullable` 型のカラムはサポートされていません。
 
 ## REPLACE PARTITION {#replace-partition}
 
@@ -171,10 +195,11 @@ ALTER TABLE table_source [ON CLUSTER cluster] MOVE PARTITION partition_expr TO T
 このクエリを正常に実行するには、次の条件を満たしている必要があります。
 
 * 両方のテーブルの構造が同一であること。
-* 両方のテーブルが同じパーティションキー、同じ ORDER BY キー、および同じ主キーを持つこと。
+* 両方のテーブルが同じソートキー、および同じ主キーを持つこと。
+* 両方のテーブルが同じパーティションキーを持つか、`table_source` のパーティションキーの方がより細かい粒度であること。条件は [ATTACH PARTITION FROM](#attach-partition-from-different-partition-keys) と同じです。例えば、`PARTITION BY toDate(time)` のテーブルのパーティションは、`PARTITION BY toYYYYMM(time)` のテーブルへ移動できます。
 * 両方のテーブルが同じストレージポリシーを持つこと。
 * 両方のテーブルが同じエンジンファミリー (レプリケート または non-replicated) であること。
-* ソースパーツが非アダプティブインデックス粒度の場合、両方のテーブルが同じ `index_granularity` を持つ必要があります。そのようなパートはマークごとの行数を保存しないため、そのマークを解釈する際には宛先テーブルの値が使用されます。
+* ソースパーツが非アダプティブインデックス粒度の場合、両方のテーブルが同じ `index_granularity` を持つ必要があります。そのようなパーツはマークごとの行数を保存しないため、そのマークを解釈する際には宛先テーブルの値が使用されます。
 * 宛先テーブルに、ソーステーブルのすべての索引とプロジェクションが含まれていること。宛先テーブルで `enforce_index_structure_match_on_partition_manipulation` 設定が有効になっている場合、索引とプロジェクションは完全に一致している必要があります。そうでない場合、宛先テーブルにはソーステーブルの索引とプロジェクションの上位集合を含めることができます。
 
 ## CLEAR COLUMN IN PARTITION {#clear-column-in-partition}

@@ -1243,6 +1243,14 @@ Values 형식에서 필드를 streaming parser로 파싱할 수 없으면 SQL pa
 
 Vortex 파일을 읽을 때 최상위 정수(integer), floating-point, 문자열/바이너리, `Bool`, `Date`, `Date32`, `DateTime64` 컬럼에 대한 WHERE 조건 중 변환 가능한 부분을 스캔 단계로 푸시다운하여, 선택도가 높은 쿼리에서 읽고 디코딩하는 데이터 양을 줄입니다. 스캔 내부에서는 조건 중 변환된 부분만 적용됩니다. 일부만 변환 가능한 조건은 일치하는 행을 모두 포함하도록 범위가 확장되므로, 일치하지 않는 행도 읽히고 디코딩될 수 있습니다. ClickHouse는 스캔 후 전체 필터를 다시 적용합니다.
 
+## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Vortex 리더가 반환하는 블록당 최대 행 수를 지정하는 새로운 설정입니다."}]}]} />
+
+Vortex 리더가 반환하는 블록당 최대 행(rows) 수입니다. 리더는 파일의 각 분할(split)을 이 값 이하의 행으로 구성된 블록(blocks)으로 변환합니다. 쿼리가 읽는 컬럼의 타입이 `IPv6`, `Int128`, `UInt128`, `Int256` 또는 `UInt256`이면(다른 타입 내부에 포함된 경우 포함) 각 분할은 하나의 블록이 됩니다. 리더가 블록의 모든 값을 기준으로 문자열(strings)이 해당 타입의 원시 바이트인지 텍스트인지 판단하기 때문입니다.
+
 ## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

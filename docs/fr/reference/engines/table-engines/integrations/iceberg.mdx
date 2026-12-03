@@ -364,16 +364,17 @@ Lors de l’utilisation du moteur de table `Iceberg` dans ClickHouse, le systèm
 
 ### Sélection du fichier le plus récent {#most-recent-file}
 
-Après avoir identifié les fichiers candidats à l’aide des règles ci-dessus, le système détermine lequel est le plus récent :
+Après avoir identifié les fichiers candidats à l’aide des règles ci-dessus, le système détermine lequel est le plus récent :
 
-* Si `iceberg_recent_metadata_file_by_last_updated_ms_field` est activé :
+* Si `iceberg_recent_metadata_file_by_last_updated_ms_field` est activé :
   * Le fichier ayant la valeur `last-updated-ms` la plus élevée est sélectionné
 
-* Sinon :
+* Sinon :
   * Le fichier ayant le numéro de version le plus élevé est sélectionné
   * (La version apparaît sous la forme `V` dans les noms de fichier au format `V.metadata.json` ou `V-uuid.metadata.json`)
+  * Lors de la lecture, tout fichier dont le nom ne comporte pas de numéro de version (c’est-à-dire un nom autre que `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` ou `<N>-<uuid>.metadata.json`) est ignoré
 
-**Remarque** : Tous les paramètres mentionnés (sauf indication contraire explicite) sont des paramètres au niveau du moteur et doivent être spécifiés lors de la création de la table, comme indiqué ci-dessous :
+**Remarque** : Tous les paramètres mentionnés (sauf indication contraire explicite) sont des paramètres au niveau du moteur et doivent être spécifiés lors de la création de la table, comme indiqué ci-dessous :
 
 ```sql
 CREATE TABLE example_table ENGINE = Iceberg(
@@ -381,7 +382,7 @@ CREATE TABLE example_table ENGINE = Iceberg(
 ) SETTINGS iceberg_metadata_table_uuid = '6f6f6407-c6a5-465f-a808-ea8900e35a38';
 ```
 
-**Remarque** : Bien que les catalogues Iceberg gèrent généralement la résolution des métadonnées, le moteur de table `Iceberg` de ClickHouse interprète directement les fichiers stockés dans S3 comme des tables Iceberg, d’où l’importance de comprendre ces règles de résolution.
+**Remarque** : Bien que les catalogues Iceberg gèrent généralement la résolution des métadonnées, le moteur de table `Iceberg` de ClickHouse interprète directement les fichiers stockés dans S3 comme des tables Iceberg, d’où l’importance de comprendre ces règles de résolution.
 
 ## Cache de données {#data-cache}
 
@@ -390,6 +391,17 @@ Le moteur de table `Iceberg` et la fonction de table correspondante prennent en 
 ## Cache de métadonnées {#metadata-cache}
 
 Le moteur de table et la fonction de table `Iceberg` prennent en charge un cache de métadonnées qui stocke des informations sur les fichiers manifeste, la liste de manifestes et le JSON de métadonnées. Le cache est stocké en mémoire. Cette fonctionnalité est contrôlée par le paramètre `use_iceberg_metadata_files_cache`, qui est activé par défaut.
+
+## Truncate {#truncate}
+
+ClickHouse prend en charge `TRUNCATE TABLE` pour les tables Iceberg. Le schéma de table est conservé et toutes les lignes visibles sont effacées. Aucun fichier n’est supprimé du stockage d’objet : nous créons à la place un fichier de métadonnées vide qui conserve le schéma de table. Pour une table adossée à un catalogue, le nouveau fichier de métadonnées est validé de manière atomique via le catalogue ; pour une table lue directement depuis le stockage d’objet, il est écrit en même temps que l’indice de version.
+
+Cette opération nécessite `allow_insert_into_iceberg = 1`. Ce paramètre s’appelait `allow_experimental_insert_into_iceberg` avant de passer en bêta dans la version 26.2, et cet ancien nom reste utilisable comme alias.
+
+`TRUNCATE` est refusé dans deux cas. Dans chacun d’eux, le nouveau fichier de métadonnées ne serait pas celui que résolvent les lecteurs, si bien que la troncature resterait invisible :
+
+* La table n’est pas adossée à un catalogue et fixe un fichier de métadonnées avec `iceberg_metadata_file_path`. Une telle table est gelée sur ce fichier de métadonnées afin de permettre le voyage dans le temps et des lectures reproductibles.
+* La racine de la table a été déduite comme un descendant strict du chemin interrogé, c’est-à-dire que le répertoire réel de la table se trouve sous le chemin utilisé lors de la création de la table. Créez plutôt la table directement sur le répertoire de la table.
 
 ## Préchargement asynchrone des métadonnées {#async-metadata-prefetch}
 

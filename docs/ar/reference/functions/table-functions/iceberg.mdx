@@ -318,6 +318,8 @@ SELECT * FROM spark_catalog.db.time_travel_example_3 TIMESTAMP AS OF ts; -- Fini
 
 * (يظهر الإصدار بصيغة `V` في أسماء الملفات المنسّقة على النحو `V.metadata.json` أو `V-uuid.metadata.json`)
 
+* عند القراءة، يُتجاهَل أي ملف لا يتضمن اسمه رقم إصدار (أي اسم يختلف عن `v<N>.metadata.json` أو `v<N>-<uuid>.metadata.json` أو `<N>-<uuid>.metadata.json`)
+
 **ملاحظة**: جميع الإعدادات المذكورة، باستثناء `iceberg_list_only_v_prefixed_metadata_files`، هي إعدادات دالة الجدول (وليست إعدادات عامة أو على مستوى الاستعلام) ويجب تحديدها كما هو موضح أدناه:
 
 ```sql

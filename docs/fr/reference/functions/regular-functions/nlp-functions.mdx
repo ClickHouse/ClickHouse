@@ -119,8 +119,10 @@ Introduit dans : v21.9.0
 </Warning>
 
 Effectue la lemmatisation d’un mot donné.
-Le modèle anglais (`en`) est intégré. Il s’agit du modèle LemmaGen entraîné sur le lexique anglais MULTEXT,
-distribué sous licence [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+Le modèle anglais (`en`) est intégré. Il s’agit du modèle LemmaGen anglais de [lemmagen3](https://github.com/vpodpecan/lemmagen3), développé par Vid Podpečan,
+induit à partir du lexique anglais des [MULTEXT-East free lexicons 4.0](http://hdl.handle.net/11356/1041) de Tomaž Erjavec et al. (Institut Jožef Stefan).
+LemmaGen est décrit dans : Matjaž Juršič, Igor Mozetič, Tomaž Erjavec, Nada Lavrač, « LemmaGen: Multilingual Lemmatisation with Induced Ripple-Down Rules », 2010.
+Le modèle et les lexiques sont distribués sous licence [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 Les modèles pour d’autres langues sont disponibles sur [GitHub](https://github.com/vpodpecan/lemmagen3/tree/master/src/lemmagen3/models)
 et peuvent être spécifiés dans la configuration du serveur, qui remplace alors également le modèle intégré :
 
@@ -168,6 +170,7 @@ Introduit dans : v21.9.0
 Effectue la racinisation d’un mot ou d’un tableau de mots à l’aide des algorithmes Snowball.
 Chaque chaîne d’entrée doit être un seul mot en minuscules ; les chaînes contenant des espaces provoquent une exception.
 La présence de caractères majuscules produit des résultats indéfinis.
+Les mots de plus de 64 Mio provoquent une exception.
 Renvoie String pour les entrées scalaires (y compris FixedString) et Array(String) pour les entrées de tableau.
 Les variantes Nullable et LowCardinality de String et FixedString sont prises en charge.
 La liste des identifiants de langue pris en charge est disponible dans [system.stemmers](/fr/reference/system-tables/stemmers).

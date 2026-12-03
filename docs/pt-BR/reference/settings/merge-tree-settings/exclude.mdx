@@ -21,9 +21,6 @@ Se habilitada, a estimativa do tamanho real das partes de dados (ou seja, exclui
 que foram removidas por `DELETE FROM`) será usada ao selecionar
 partes para mesclar. Observe que esse comportamento só é aplicado a partes de dados
 afetadas por `DELETE FROM` executado depois que essa configuração for habilitada.
-As contagens de linhas calculadas também podem otimizar consultas `count` sem agrupamento.
-Habilitar essa configuração não calcula as contagens das partes já existentes; use
-`load_existing_rows_count_for_old_parts` ao carregar essas partes.
 
 Valores possíveis:
 

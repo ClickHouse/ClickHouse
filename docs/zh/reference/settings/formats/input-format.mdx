@@ -1244,6 +1244,14 @@ Parquet 读取器 输出的平均块字节数
 
 读取 Vortex 文件时，将 WHERE 条件中作用于顶层整数、浮点、字符串/二进制、`Bool`、`Date`、`Date32` 和 `DateTime64` 列的可转换部分下推到扫描中，使选择性较高的查询读取和解码更少的数据。扫描中仅执行条件中已转换的部分：仅部分可转换的条件会被放宽为至少保留所有匹配行的条件，因此不匹配的行仍可能被读取和解码。ClickHouse 会在扫描后重新应用完整的过滤器。
 
+## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "新增设置，用于指定 Vortex 读取器返回的每个块的最大行数。"}]}]} />
+
+Vortex 读取器返回的每个块的最大行数。读取器会将文件的每个拆分转换为若干块，每块最多包含该数量的行。如果查询读取的某列类型为 `IPv6`、`Int128`、`UInt128`、`Int256` 或 `UInt256` (包括嵌套在其他类型中的情况) ，则每个拆分只生成一个块，因为读取器需要根据块中的全部值来判断字符串是这些类型的原始字节还是文本。
+
 ## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

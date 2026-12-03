@@ -349,8 +349,6 @@ Valores possíveis:
 Se estiver habilitada junto com [exclude&#95;deleted&#95;rows&#95;for&#95;part&#95;size&#95;in&#95;merge](/pt-BR/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge),
 a contagem de linhas excluídas das partes de dados existentes será calculada durante a
 inicialização da tabela. Observe que isso pode tornar mais lento o carregamento da tabela na inicialização.
-Essas contagens exatas de linhas também permitem que projeções implícitas otimizem consultas
-`count` não agrupadas em partes com exclusões leves.
 
 Valores possíveis:
 
@@ -643,6 +641,28 @@ Valores possíveis:
   `(sorting_key_columns..., _block_number, _block_offset)`. O uso de memória durante a aplicação é limitado à maior sequência com a mesma chave de ordenação.
 
 Os patches no formato antigo em disco permanecem legíveis independentemente desta configuração.
+
+## persist_ttl_merge_times {#persist_ttl_merge_times}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração para armazenar nas partes o momento da última mesclagem por TTL, de modo que `merge_with_ttl_timeout` seja preservado após um restart."}]}]} />
+
+Armazena o momento da última mesclagem com TTL de exclusão e da última mesclagem com TTL de recompressão no
+arquivo `ttl.txt` das partes e calcula `merge_with_ttl_timeout` e `merge_with_recompression_ttl_timeout`
+a partir dele. Sem ela, o momento é mantido apenas em memória: após um restart do servidor, toda partição com linhas
+expiradas passa imediatamente por uma mesclagem por TTL, e cada réplica de uma tabela `ReplicatedMergeTree` calcula o tempo limite
+a partir das mesclagens por TTL que ela mesma atribuiu.
+
+Quando desabilitada, os momentos armazenados são ignorados, e as mesclagens e mutações que regravam `ttl.txt`
+não os transferem para as novas partes.
+
+Habilite-a somente depois que todas as réplicas tiverem passado por upgrade para uma versão que reconheça esta configuração: as versões mais antigas
+gravam `ttl.txt` sem o momento, de modo que uma mesclagem por TTL executada por elas não é idêntica byte a byte à mesma mesclagem
+executada com esta configuração, e a réplica que fizer o commit dela posteriormente terá de obter a parte mesclada.
+
+Use o mesmo valor em todas as réplicas: `ALTER TABLE ... MODIFY SETTING` não é replicado, portanto use `ON CLUSTER`.
+Com valores diferentes, uma parte mesclada ou alterada por mutação pode ter um checksum diferente, e a réplica terá de obtê-la.
 
 ## propagate_types_serialization_versions_to_nested_types {#propagate_types_serialization_versions_to_nested_types}
 

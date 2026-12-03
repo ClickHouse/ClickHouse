@@ -334,10 +334,8 @@ drop 或 rebuild 之类的操作。
 
 如果启用此设置，并同时启用 [exclude&#95;deleted&#95;rows&#95;for&#95;part&#95;size&#95;in&#95;merge](/zh/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge)，
 系统会在表启动时计算现有数据parts中的已删除行数。请注意，这可能会减慢表启动时的加载速度。
-借助这些精确的行数，隐式投影还可以针对包含轻量级删除的 parts 优化未分组的
-`count` 查询。
 
-可选值：
+可能的值：
 
 * `true`
 * `false`
@@ -618,6 +616,24 @@ below the threshold)` 成比例增长。
   `(sorting_key_columns..., _block_number, _block_offset)` 排序。应用时的内存使用量以最大的一段相同排序键连续数据为上限。
 
 无论此设置为何值，磁盘上的旧格式补丁仍可读取。
+
+## persist_ttl_merge_times {#persist_ttl_merge_times}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于在 parts 中存储上一次生存时间 (TTL) 合并的时间，使 `merge_with_ttl_timeout` 在重启后依然有效。"}]}]} />
+
+将上一次删除型生存时间 (TTL) 合并和上一次重新压缩型生存时间 (TTL) 合并的时间存储在 parts 的
+`ttl.txt` 文件中，并以此为起点计算 `merge_with_ttl_timeout` 和 `merge_with_recompression_ttl_timeout`。
+若不启用此设置，该时间仅保存在内存中：服务器重启后，每个包含已过期行的分区都会立即执行一次生存时间 (TTL) 合并；
+同时，`ReplicatedMergeTree` 表的每个副本都会以自身分配的生存时间 (TTL) 合并为起点计算超时。
+
+禁用时，已存储的时间将被忽略，且重新写入 `ttl.txt` 的合并和变更也不会将这些时间保留到新的 parts 中。
+
+请在所有副本都升级到支持此设置的版本后再启用：旧版本写入的 `ttl.txt` 不包含该时间，因此由旧版本执行的生存时间 (TTL) 合并与启用此设置后执行的同一合并并非逐字节一致，之后提交该合并的副本就必须拉取已合并的数据片段。
+
+请在所有副本上使用相同的值：`ALTER TABLE ... MODIFY SETTING` 不会同步到其他副本，因此请使用 `ON CLUSTER`。
+若各副本取值不同，已合并或已变更的 part 可能产生不同的校验和，导致副本必须重新拉取该 part。
 
 ## propagate_types_serialization_versions_to_nested_types {#propagate_types_serialization_versions_to_nested_types}
 

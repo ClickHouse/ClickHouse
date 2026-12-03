@@ -210,6 +210,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "title": "ClickPipes excede o tempo limite via AWS PrivateLink mesmo com os destinos do NLB íntegros",
+      "description": "Um grupo de segurança no Network Load Balancer por trás de um serviço de endpoint da VPC pode descartar o tráfego do ClickPipes mesmo quando todas as verificações de integridade da AWS indicam sucesso. Saiba como confirmar e corrigir o problema.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Data Ingestion",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "security/common-rbac-queries",
       "title": "Consultas RBAC comuns",
       "description": "Consultas para ajudar a conceder permissões específicas aos usuários.",
@@ -621,6 +633,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/manage-ip-access-list-with-cloud-api",
+      "title": "Como adicionar ou remover entradas da lista de acesso por IP de um serviço do ClickHouse Cloud com a API",
+      "description": "Use a API do ClickHouse Cloud para adicionar e remover endereços da lista de acesso por IP de um serviço com uma única solicitação PATCH e verificar a lista resultante.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Tools and Utilities"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "Como criar uma política de linha dinâmica com uma configuração personalizada",
       "description": "Filtre uma tabela por locatário com uma única política de linha: a política lê uma configuração personalizada SQL_ usando getSetting, e cada consulta, sessão ou usuário fornece o valor.",
@@ -650,6 +674,18 @@ export const kbIndex = {
       "href": "/pt-BR/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
       "category": "Data management",
       "tags": [
+        "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "title": "Como verificar com SQL a alocação e o uso de CPU e memória de um serviço do ClickHouse Cloud",
+      "description": "Consultas SQL em tabelas de sistema que mostram a CPU e a memória alocadas a cada réplica de um serviço do ClickHouse Cloud e quanto desses recursos o serviço utiliza ao longo do tempo.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
         "Performance and Optimizations"
       ]
     },
@@ -794,6 +830,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "security/cloud-user-and-role-with-full-access-to-one-database",
+      "title": "Como criar um usuário e uma função com acesso total a um único banco de dados no ClickHouse Cloud",
+      "description": "Use GRANT CURRENT GRANTS para criar uma função com todos os privilégios que você pode conceder em um único banco de dados, atribua-a a um usuário e verifique o que ele pode e não pode fazer.",
+      "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
+      "category": "Segurança e controle de acesso",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
       "title": "Como excluir ou corrigir linhas em massa com REPLACE PARTITION em vez de uma mutação",
       "description": "Remova ou corrija várias linhas de uma tabela MergeTree particionada sem recorrer a uma mutação: reconstrua as partições afetadas em uma staging table e substitua as originais com REPLACE PARTITION.",
@@ -879,6 +926,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-size-history-from-system-tables",
+      "title": "Como obter o histórico do tamanho de um serviço do ClickHouse Cloud a partir de tabelas de sistema",
+      "description": "Consulte system.asynchronous_metric_log para ver o número de réplicas, o total de CPU e o total de memória de um serviço do ClickHouse Cloud ao longo do tempo e quando esses valores mudaram.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -1553,6 +1612,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/alter-fails-previous-mutations-not-finished",
+      "title": "Como resolver o erro “As consultas de mutação anteriores ainda não foram concluídas” ao executar ALTER",
+      "description": "Um comando ALTER é rejeitado ou falha porque as mutações anteriores da tabela ainda não foram concluídas. Localize a mutação travada em system.mutations e remova-a com KILL MUTATION.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
       "title": "Como resolver \"A tabela ou partição não foi excluída: o tamanho é maior que max_[table/partition]_size_to_drop\"",
       "description": "Por que o ClickHouse retorna o erro 359 ao tentar executar DROP ou TRUNCATE em uma tabela MergeTree ou partição de grande tamanho e como remover o limite para uma única consulta, para o servidor ou por meio de um arquivo de sinalização.",
@@ -1716,6 +1787,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "integrations/tableau-cloud-ip-access-list",
+      "title": "O Tableau Cloud não consegue se conectar ao ClickHouse Cloud: adicione os endereços IP do Tableau Cloud à lista de acesso por IP",
+      "description": "Uma fonte de dados publicada no Tableau Cloud se conecta a partir dos servidores do Tableau Cloud, não do seu computador. Adicione os endereços IP desses servidores à lista de acesso por IP do seu serviço do ClickHouse Cloud.",
+      "href": "/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list",
+      "category": "Integrations & client libraries",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "integrations/terraform-example",
       "title": "Terraform example on how to use Cloud API",
       "description": "This covers an example of how you can use terraform to create/delete clusters using the API",
@@ -1733,6 +1816,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "title": "Solução do erro “Conexão perdida com o servidor MySQL” na interface MySQL do ClickHouse Cloud",
+      "description": "Quatro itens a verificar quando um cliente MySQL apresenta ERROR 2013 “Conexão perdida com o servidor MySQL” ao se conectar ao ClickHouse Cloud: a opção de ativação da interface, o nome de usuário, a lista de acesso por IP e o tipo de senha.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "category": "Solução de problemas e erros",
+      "tags": [
+        "Errors and Exceptions",
+        "Native Clients and Interfaces",
+        "Managing Cloud"
       ]
     },
     {

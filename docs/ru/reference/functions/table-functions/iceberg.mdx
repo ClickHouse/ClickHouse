@@ -318,6 +318,8 @@ SELECT * FROM spark_catalog.db.time_travel_example_3 TIMESTAMP AS OF ts; -- Fini
 
 * (Версия обозначается как `V` в именах файлов формата `V.metadata.json` или `V-uuid.metadata.json`)
 
+* При чтении файл, в имени которого нет номера версии (то есть имя не соответствует шаблонам `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` или `<N>-<uuid>.metadata.json`), пропускается
+
 **Примечание**: Все упомянутые настройки, кроме `iceberg_list_only_v_prefixed_metadata_files`, относятся к настройкам табличной функции (а не к глобальным настройкам или настройкам уровня запроса) и должны быть указаны, как показано ниже:
 
 ```sql

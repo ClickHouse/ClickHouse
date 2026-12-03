@@ -1245,6 +1245,14 @@ Pour le format Values : si le champ n’a pas pu être analysé par le parseur 
 
 Lors de la lecture de fichiers Vortex, pousse les parties traduisibles des conditions WHERE portant sur des colonnes de premier niveau de type entier, à virgule flottante, string/binaire, `Bool`, `Date`, `Date32` et `DateTime64` jusque dans le parcours, afin qu&#39;une requête sélective lise et décode moins de données. Seule la partie traduite de la condition est appliquée lors du parcours : une condition qui n&#39;est que partiellement traduisible est élargie en une condition qui conserve au moins toutes les lignes correspondantes, si bien que des lignes non correspondantes peuvent malgré tout être lues et décodées. ClickHouse réapplique ensuite le filtre complet après le parcours.
 
+## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "Nouveau paramètre définissant le nombre maximal de lignes par bloc renvoyé par le lecteur Vortex."}]}]} />
+
+Nombre maximal de lignes par bloc renvoyé par le lecteur Vortex. Le lecteur convertit chaque division du fichier en blocs comptant au plus ce nombre de lignes. Si une colonne lue par la requête est de type `IPv6`, `Int128`, `UInt128`, `Int256` ou `UInt256`, y compris imbriquée dans un autre type, chaque division forme un seul bloc, car le lecteur s&#39;appuie sur l&#39;ensemble des valeurs d&#39;un bloc pour déterminer si les chaînes de caractères correspondent aux octets bruts de ces types ou à du texte.
+
 ## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

@@ -119,8 +119,10 @@ Introducido en: v21.9.0
 </Warning>
 
 Realiza la lematización de una palabra dada.
-El modelo en inglés (`en`) viene integrado. Se trata del modelo LemmaGen entrenado con el léxico inglés de MULTEXT,
-con licencia [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+El modelo en inglés (`en`) viene integrado. Se trata del modelo LemmaGen en inglés de [lemmagen3](https://github.com/vpodpecan/lemmagen3), de Vid Podpečan,
+inducido a partir del léxico inglés de [MULTEXT-East free lexicons 4.0](http://hdl.handle.net/11356/1041), de Tomaž Erjavec et al. (Jožef Stefan Institute).
+LemmaGen se describe en: Matjaž Juršič, Igor Mozetič, Tomaž Erjavec, Nada Lavrač, &quot;LemmaGen: Multilingual Lemmatisation with Induced Ripple-Down Rules&quot;, 2010.
+El modelo y los léxicos tienen licencia [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 Los modelos para otros idiomas pueden obtenerse de [github](https://github.com/vpodpecan/lemmagen3/tree/master/src/lemmagen3/models)
 y especificarse en la configuración del servidor, que además sobrescribe el modelo integrado:
 
@@ -168,6 +170,7 @@ Introducido en: v21.9.0
 Aplica stemming a una palabra o a un Array de palabras mediante los algoritmos Snowball.
 Cada cadena de entrada debe ser una única palabra en minúsculas; las cadenas que contienen espacios en blanco provocan una excepción.
 Si se pasan caracteres en mayúsculas, los resultados no están definidos.
+Las palabras de más de 64 MiB provocan una excepción.
 Devuelve String para entradas escalares (incluido FixedString) y Array(String) para entradas de Array.
 Se admiten variantes Nullable y LowCardinality de String y FixedString.
 La lista de identificadores de idioma admitidos está disponible en [system.stemmers](/es/reference/system-tables/stemmers).

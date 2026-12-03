@@ -39,7 +39,11 @@
             "ja/resources/support-center/knowledge-base/cloud-services/ingest-failures-23-9-release",
             "ja/resources/support-center/knowledge-base/cloud-services/multi-region-replication",
             "ja/resources/support-center/knowledge-base/cloud-services/opt-out-core-dump-collection",
-            "ja/resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service"
+            "ja/resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service",
+            "ja/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+            "ja/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+            "ja/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+            "ja/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules"
           ]
         },
         {
@@ -89,7 +93,8 @@
             "ja/resources/support-center/knowledge-base/integrations/terraform-example",
             "ja/resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size",
             "ja/resources/support-center/knowledge-base/integrations/python-clickhouse-connect-arrow-stream-chunk-size",
-            "ja/resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps"
+            "ja/resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps",
+            "ja/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list"
           ]
         },
         {
@@ -130,7 +135,9 @@
             "ja/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
             "ja/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
             "ja/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
-            "ja/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote"
+            "ja/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
+            "ja/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+            "ja/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud"
           ]
         },
         {
@@ -216,7 +223,8 @@
             "ja/resources/support-center/knowledge-base/security/create-read-only-user",
             "ja/resources/support-center/knowledge-base/security/grafana-dashboard-grants",
             "ja/resources/support-center/knowledge-base/security/remove-default-user-in-cluster-use-secret",
-            "ja/resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings"
+            "ja/resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings",
+            "ja/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database"
           ]
         },
         {

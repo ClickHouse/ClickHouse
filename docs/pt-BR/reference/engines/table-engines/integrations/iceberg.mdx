@@ -372,8 +372,9 @@ Depois de identificar os arquivos candidatos usando as regras acima, o sistema d
 * Caso contrário:
   * O arquivo com o maior número de versão será selecionado
   * (A versão aparece como `V` em nomes de arquivo no formato `V.metadata.json` ou `V-uuid.metadata.json`)
+  * Durante a leitura, um arquivo cujo nome não contém número de versão (um nome diferente de `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` ou `<N>-<uuid>.metadata.json`) é ignorado
 
-**Observação**: Todas as configurações mencionadas (salvo indicação explícita em contrário) são configurações no nível da engine e devem ser especificadas durante a criação da tabela, como mostrado abaixo:
+**Observação**: Todas as configurações mencionadas (salvo indicação explícita em contrário) são configurações no nível do motor e devem ser especificadas durante a criação da tabela, como mostrado abaixo:
 
 ```sql
 CREATE TABLE example_table ENGINE = Iceberg(
@@ -390,6 +391,17 @@ O motor de tabela e a função de tabela `Iceberg` oferecem suporte a cache de d
 ## Cache de metadados {#metadata-cache}
 
 O motor de tabela `Iceberg` e a função de tabela oferecem suporte a um cache de metadados que armazena informações dos arquivos de manifesto, da lista de manifestos e do JSON de metadados. O cache é armazenado em memória. Esse recurso é controlado pela configuração `use_iceberg_metadata_files_cache`, que vem habilitada por padrão.
+
+## Truncate {#truncate}
+
+O ClickHouse oferece suporte a `TRUNCATE TABLE` para tabelas Iceberg. O esquema da tabela é preservado e todas as linhas visíveis são removidas. Nenhum arquivo é excluído do armazenamento de objetos. Em vez disso, é criado um arquivo de metadados vazio que preserva o esquema da tabela. Para uma tabela gerenciada por catálogo, o novo arquivo de metadados é confirmado de forma atômica por meio do catálogo; para uma tabela lida diretamente do armazenamento de objetos, ele é gravado junto com a indicação de versão.
+
+Isso requer `allow_insert_into_iceberg = 1`. A configuração se chamava `allow_experimental_insert_into_iceberg` antes de passar para Beta na versão 26.2, e esse nome ainda funciona como alias.
+
+O `TRUNCATE` é recusado em dois casos. Em ambos, o novo arquivo de metadados não seria o resolvido pelos leitores e, portanto, o TRUNCATE não teria efeito visível:
+
+* A tabela não é gerenciada por um catálogo e fixa um arquivo de metadados com `iceberg_metadata_file_path`. Essa tabela fica congelada nesse arquivo de metadados para viagem no tempo e leituras reproduzíveis.
+* A raiz da tabela foi derivada como descendente próprio do caminho consultado, ou seja, o diretório real da tabela fica abaixo do caminho usado na criação da tabela. Nesse caso, crie a tabela apontando diretamente para o diretório da tabela.
 
 ## Pré-busca assíncrona de metadados {#async-metadata-prefetch}
 

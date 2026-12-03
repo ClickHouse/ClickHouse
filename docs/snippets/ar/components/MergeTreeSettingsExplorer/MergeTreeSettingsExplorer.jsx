@@ -924,7 +924,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "أخرى",
-      count: 62,
+      count: 63,
       settings: [
         { name: "adaptive_codec_selection_period", path: "/other#adaptive_codec_selection_period", default: "8" },
         { name: "adaptive_write_buffer_initial_size", path: "/other#adaptive_write_buffer_initial_size", default: "16384" },
@@ -969,6 +969,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
         { name: "packed_skip_index_max_bytes", path: "/other#packed_skip_index_max_bytes", default: "1048576" },
         { name: "part_minmax_index_columns", path: "/other#part_minmax_index_columns", default: "partition_key_only" },
         { name: "patch_parts_version", path: "/other#patch_parts_version", default: "v2" },
+        { name: "persist_ttl_merge_times", path: "/other#persist_ttl_merge_times", default: "0" },
         { name: "propagate_types_serialization_versions_to_nested_types", path: "/other#propagate_types_serialization_versions_to_nested_types", default: "1" },
         { name: "ratio_of_defaults_for_sparse_serialization", path: "/other#ratio_of_defaults_for_sparse_serialization", default: "0.9375" },
         { name: "reduce_blocking_parts_sleep_ms", path: "/other#reduce_blocking_parts_sleep_ms", default: "5000" },

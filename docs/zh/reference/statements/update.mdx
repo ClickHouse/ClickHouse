@@ -15,7 +15,7 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 
 <Note>
   轻量级更新目前处于 Beta 阶段。
-  如果您遇到问题，请在 [ClickHouse 仓库](https://github.com/clickhouse/clickhouse/issues) 中提交 issue。
+  如果遇到问题，请在 [ClickHouse 代码仓库](https://github.com/clickhouse/clickhouse/issues) 中提交议题。
 </Note>
 
 轻量级 `UPDATE` 语句会更新表 `[db.]table` 中与表达式 `filter_expr` 匹配的行。
@@ -27,7 +27,7 @@ UPDATE [db.]table [ON CLUSTER cluster] SET column1 = expr1 [, ...] [IN PARTITION
 ```
 
 `filter_expr` 必须是 `UInt8` 类型。此查询会将指定列在 `filter_expr` 取非零值的行中的值，更新为相应表达式的值。
-这些值会使用 `CAST` 运算符转换为列类型。不支持更新用于计算主键或分区键的列。
+这些值会使用 `CAST` 运算符转换为列类型。不支持更新用于计算主键或分区键的列，也不支持更新 `TTL` 表达式中使用的列。
 
 `IN PARTITION` 子句会将更新限制在所列出的分区内。若不使用该子句，在 `ReplicatedMergeTree` 家族的表上，当启用 [optimize&#95;mutations&#95;with&#95;partition&#95;pruning](/zh/reference/settings/session-settings/optimize) 设置 (默认启用) 时，ClickHouse 会自动检测 `filter_expr` 中的分区键条件，并仅更新受影响的分区。在非复制的 `MergeTree` 表上，请使用显式的 `IN PARTITION` 子句将更新限制在特定分区。
 

@@ -317,6 +317,8 @@ Après avoir identifié les fichiers candidats à l’aide des règles ci-dessus
 
 * (La version apparaît sous la forme `V` dans les noms de fichiers au format `V.metadata.json` ou `V-uuid.metadata.json`)
 
+* Lors de la lecture, tout fichier dont le nom ne comporte pas de numéro de version (c’est-à-dire un nom autre que `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` ou `<N>-<uuid>.metadata.json`) est ignoré
+
 **Remarque** : tous les paramètres mentionnés, à l’exception de `iceberg_list_only_v_prefixed_metadata_files`, sont des paramètres de fonction de table (et non des paramètres globaux ou au niveau de la requête) et doivent être spécifiés comme indiqué ci-dessous :
 
 ```sql

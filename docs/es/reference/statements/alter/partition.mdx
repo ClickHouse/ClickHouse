@@ -134,10 +134,34 @@ Tenga en cuenta que:
 Para que la consulta se ejecute correctamente, deben cumplirse las siguientes condiciones:
 
 * Ambas tablas deben tener la misma estructura.
-* Ambas tablas deben tener la misma clave de partición, la misma clave de ORDER BY y la misma clave primaria.
+* Ambas tablas deben tener la misma clave de ORDER BY y la misma clave primaria.
+* Ambas tablas deben tener la misma clave de partición, o bien la clave de partición de `table1` debe ser más granular; consulte [Tablas con claves de partición diferentes](#attach-partition-from-different-partition-keys).
 * Ambas tablas deben tener la misma política de almacenamiento.
 * Si la parte de origen tiene granularidad de índice no adaptativa, ambas tablas deben tener el mismo `index_granularity`: dicha parte no almacena recuentos de filas por marca, por lo que se utiliza el valor de la tabla de destino para interpretar sus marcas.
-* La tabla de destino debe incluir todos los índices y las proyecciones de la tabla de origen. Si la configuración `enforce_index_structure_match_on_partition_manipulation` está habilitada en la tabla de destino, los índices y las proyecciones deben ser idénticos. En caso contrario, la tabla de destino puede tener un superconjunto de los índices y las proyecciones de la tabla de origen.
+* La tabla de destino debe incluir todos los índices y las proyecciones de la tabla de origen. Si el parámetro de configuración `enforce_index_structure_match_on_partition_manipulation` está habilitado en la tabla de destino, los índices y las proyecciones deben ser idénticos. En caso contrario, la tabla de destino puede tener un superconjunto de los índices y las proyecciones de la tabla de origen.
+
+### Tablas con claves de partición diferentes {#attach-partition-from-different-partition-keys}
+
+La clave de partición de `table1` puede ser distinta de la de `table2` si es más granular, es decir, si todas las filas de una partición de `table1` pertenecen a una única partición de `table2`. Por ejemplo, una partición de una tabla con `PARTITION BY toDate(time)` puede adjuntarse a una tabla con `PARTITION BY toYYYYMM(time)` o a una tabla sin clave de partición. Al igual que cuando la clave de partición es la misma, los datos no se reescriben.
+
+En este caso, `partition_expr` es una partición de `table1`, y la partición de `table2` se determina a partir de los datos:
+
+```sql
+CREATE TABLE daily (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toDate(time) ORDER BY time;
+CREATE TABLE monthly (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(time) ORDER BY time;
+
+INSERT INTO daily VALUES ('2026-11-29 12:00:00', 1), ('2026-11-30 12:00:00', 2);
+
+-- The data is attached to the partition `202611` of the table `monthly`.
+ALTER TABLE monthly ATTACH PARTITION '2026-11-30' FROM daily;
+```
+
+ClickHouse no lee los datos para determinar la partición de `table2`. Utiliza los valores mínimo y máximo de las columnas de la clave de partición, que se almacenan en cada parte de datos. La consulta se ejecuta si cada expresión de la clave de partición de `table2` cumple una de las siguientes condiciones:
+
+* Es una expresión de columnas que tienen un único valor en la partición de `table1`. Puede contener cualquier función. Por ejemplo, `PARTITION BY date` en `table1` y `PARTITION BY toYYYYMM(date)` en `table2`, o `PARTITION BY (region, date)` en `table1` y `PARTITION BY cityHash64(region) % 16` en `table2`.
+* Es una columna dentro de funciones que son monótonas en el rango de sus valores en la partición de `table1` y que tienen el mismo valor en ambos extremos del rango. Algunos ejemplos de este tipo de funciones son `toYYYYMM`, `toStartOfMonth`, `toDate` e `intDiv`. Por ejemplo, `PARTITION BY toDate(time)` en `table1` y `PARTITION BY toYYYYMM(time)` en `table2`.
+
+En caso contrario, la consulta lanza una excepción, aunque todas las filas de la partición pertenezcan a una única partición de `table2`. En concreto, la clave de partición de `table2` solo puede usar las columnas que utiliza la clave de partición de `table1`. Estas columnas deben ser de un tipo entero, `Decimal`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, `Enum`, `String`, `FixedString`, `UUID`, `IPv4` o `IPv6`, opcionalmente dentro de `LowCardinality`. No se admiten columnas de tipos de coma flotante ni `Nullable`.
 
 ## REPLACE PARTITION {#replace-partition}
 
@@ -171,11 +195,12 @@ Esta consulta mueve la partición de datos de `table_source` a `table_dest` y el
 Para que la consulta se ejecute correctamente, deben cumplirse las siguientes condiciones:
 
 * Ambas tablas deben tener la misma estructura.
-* Ambas tablas deben tener la misma clave de partición, la misma clave de ORDER BY y la misma clave primaria.
+* Ambas tablas deben tener la misma clave de ORDER BY y la misma clave primaria.
+* Ambas tablas deben tener la misma clave de partición, o bien la clave de partición de `table_source` debe ser más granular. Las condiciones son las mismas que para [ATTACH PARTITION FROM](#attach-partition-from-different-partition-keys). Por ejemplo, una partición de una tabla con `PARTITION BY toDate(time)` puede moverse a una tabla con `PARTITION BY toYYYYMM(time)`.
 * Ambas tablas deben tener la misma política de almacenamiento.
-* Ambas tablas deben pertenecer a la misma familia de motores (replicated o non-replicated).
+* Ambas tablas deben pertenecer a la misma familia de motores (replicados o no replicados).
 * Si la parte de origen tiene granularidad de índice no adaptativa, ambas tablas deben tener el mismo valor de `index_granularity`: dicha parte no almacena recuentos de filas por marca, por lo que se usa el valor de la tabla de destino para interpretar sus marcas.
-* La tabla de destino debe incluir todos los índices y proyecciones de la tabla de origen. Si la configuración `enforce_index_structure_match_on_partition_manipulation` está habilitada en la tabla de destino, los índices y las proyecciones deben ser idénticos. De lo contrario, la tabla de destino puede tener un superconjunto de los índices y proyecciones de la tabla de origen.
+* La tabla de destino debe incluir todos los índices y proyecciones de la tabla de origen. Si el parámetro de configuración `enforce_index_structure_match_on_partition_manipulation` está habilitado en la tabla de destino, los índices y las proyecciones deben ser idénticos. De lo contrario, la tabla de destino puede tener un superconjunto de los índices y proyecciones de la tabla de origen.
 
 ## CLEAR COLUMN IN PARTITION {#clear-column-in-partition}
 

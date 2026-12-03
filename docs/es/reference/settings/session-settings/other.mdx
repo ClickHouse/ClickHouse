@@ -1883,6 +1883,23 @@ ni a las funciones explícitas `intDiv`, `divideDecimal` y `divideOrNull`.
 La elección queda registrada en el SQL recién enviado antes de que las expresiones se almacenen en la metadata de tablas, vistas, funciones SQL o mutaciones.
 Las definiciones existentes y las consultas `ATTACH` conservan su semántica de división original, con independencia de este parámetro de configuración.
 
+## sql_security_view_isolation {#sql_security_view_isolation}
+
+<SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "nueva configuración"}]}]} />
+
+Determina qué toma de la consulta del usuario una vista `SQL SECURITY DEFINER` o `NONE` que oculta filas al usuario que la lee.
+
+Valores posibles:
+
+* `opaque` — Nada. La vista se lee por completo y las condiciones de la consulta se aplican a su resultado.
+* `key_lookup` — Las condiciones de la forma `column = constant` y `column IN (constants)`, si `column` es una columna de la clave primaria o de la clave de partición de la tabla `MergeTree` que lee la vista. Estas condiciones se aplican dentro de la vista.
+
+`key_lookup` sacrifica aislamiento a cambio de rendimiento. A partir de la cantidad de datos que lee una consulta, el usuario puede deducir si las filas que oculta la vista contienen un valor determinado de una columna clave. No lo utilice si los valores de las columnas clave son confidenciales.
+
+Se ignora el valor que establezca el usuario que lee la vista. Este parámetro de configuración solo surte efecto en los ajustes del definidor de la vista o, en el caso de una vista `SQL SECURITY NONE`, en el perfil predeterminado.
+
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />

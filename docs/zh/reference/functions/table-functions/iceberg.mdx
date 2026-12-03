@@ -317,6 +317,8 @@ SELECT * FROM spark_catalog.db.time_travel_example_3 TIMESTAMP AS OF ts; -- Fini
 
 * (对于格式为 `V.metadata.json` 或 `V-uuid.metadata.json` 的文件名，版本号显示为 `V`)
 
+* 读取时，文件名中不含版本号的文件 (即名称不属于 `v<N>.metadata.json`、`v<N>-<uuid>.metadata.json` 或 `<N>-<uuid>.metadata.json` 形式的文件) 会被跳过
+
 **注意**：除 `iceberg_list_only_v_prefixed_metadata_files` 外，上述所有设置都是表函数设置 (不是全局设置，也不是查询级设置) ，必须按如下所示指定：
 
 ```sql

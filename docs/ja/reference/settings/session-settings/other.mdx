@@ -1862,6 +1862,23 @@ TCPHandler でクエリを受信した後のスリープ時間
 この設定の値は、新たに送信された SQL の式がテーブルのメタデータ、ビュー、SQL関数、またはミューテーションに保存される前に、その式に記録されます。
 既存の定義および `ATTACH` クエリは、この設定に関係なく、元の除算のセマンティクスを維持します。
 
+## sql_security_view_isolation {#sql_security_view_isolation}
+
+<SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "新しい設定"}]}]} />
+
+読み取りを行うユーザーから行を隠す `SQL SECURITY DEFINER` または `NONE` のビューが、そのユーザーのクエリから何を取り込むかを指定します。
+
+設定可能な値:
+
+* `opaque` — 何も取り込みません。ビューは全体が読み取られ、クエリの条件はその結果に対して適用されます。
+* `key_lookup` — `column = constant` および `column IN (constants)` 形式の条件を取り込みます。ただし、`column` がビューの読み取り対象である `MergeTree` テーブルの主キーまたはパーティションキーのカラムである場合に限ります。取り込まれた条件はビューの内部で適用されます。
+
+`key_lookup` は分離性を犠牲にしてパフォーマンスを高めます。ユーザーは、クエリが読み取るデータ量から、ビューが隠している行にキーカラムの特定の値が含まれているかどうかを推測できます。キーカラムの値が機密情報である場合は使用しないでください。
+
+ビューを読み取るユーザーが設定した値は無視されます。この設定は、ビューの定義者の設定、または `SQL SECURITY NONE` のビューの場合はデフォルトプロファイルで指定した場合にのみ有効です。
+
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />

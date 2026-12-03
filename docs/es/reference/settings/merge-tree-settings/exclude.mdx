@@ -21,9 +21,6 @@ Si está habilitada, al seleccionar las
 partes que se van a fusionar se usará el tamaño real estimado de las partes de datos (es decir, excluyendo las filas
 que se hayan eliminado mediante `DELETE FROM`). Ten en cuenta que este comportamiento solo se activa para las partes de datos
 afectadas por `DELETE FROM` ejecutado después de habilitar esta configuración.
-Los recuentos de filas calculados también pueden optimizar las consultas `count` no agrupadas.
-Al habilitar esta configuración no se calculan los recuentos de las partes existentes; usa
-`load_existing_rows_count_for_old_parts` al cargar esas partes.
 
 Valores posibles:
 

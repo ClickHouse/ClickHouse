@@ -345,10 +345,8 @@ Valeurs possibles :
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 Si ce paramètre est activé avec [exclude&#95;deleted&#95;rows&#95;for&#95;part&#95;size&#95;in&#95;merge](/fr/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge),
-le nombre de lignes supprimées dans les parties de données existantes sera calculé lors du démarrage de la
+le nombre de lignes supprimées dans les data parts existantes sera calculé lors du démarrage de la
 table. Notez que cela peut ralentir le chargement de la table au démarrage.
-Ces nombres exacts de lignes permettent également aux projections implicites d’optimiser les requêtes `count`
-non regroupées sur les parties de données comportant des suppressions légères.
 
 Valeurs possibles :
 
@@ -642,6 +640,28 @@ Valeurs possibles :
   `(sorting_key_columns..., _block_number, _block_offset)`. L&#39;utilisation de la mémoire lors de l&#39;application est limitée à la plus longue séquence de clés de tri identiques.
 
 Les patchs sur disque au format ancien restent lisibles, quel que soit ce paramètre.
+
+## persist_ttl_merge_times {#persist_ttl_merge_times}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant de stocker l’heure de la dernière fusion TTL dans les parts, afin que `merge_with_ttl_timeout` soit conservé après un redémarrage."}]}]} />
+
+Stocke l’heure de la dernière fusion avec TTL de suppression et de la dernière fusion avec TTL de recompression dans le
+fichier `ttl.txt` des parts, et calcule `merge_with_ttl_timeout` et `merge_with_recompression_ttl_timeout`
+à partir de celle-ci. Sans ce paramètre, l’heure n’est conservée qu’en mémoire : après un redémarrage du serveur, toutes les partitions contenant des
+lignes expirées subissent immédiatement une fusion TTL, et chaque réplique d’une table `ReplicatedMergeTree` calcule le délai
+à partir des seules fusions TTL qu’elle s’est elle-même assignées.
+
+Lorsque ce paramètre est désactivé, les heures stockées sont ignorées, et les fusions ainsi que les mutations qui réécrivent `ttl.txt`
+ne les reportent pas dans les nouvelles parts.
+
+Ne l’activez qu’une fois toutes les répliques mises à niveau vers une version qui prend en charge ce paramètre : les versions antérieures
+écrivent `ttl.txt` sans l’heure, de sorte qu’une fusion TTL exécutée par celles-ci n’est pas byte-identical à la même fusion
+exécutée avec ce paramètre, et la réplique qui la valide ensuite doit récupérer la partie fusionnée.
+
+Utilisez la même valeur sur toutes les répliques : `ALTER TABLE ... MODIFY SETTING` n’est pas répliqué, utilisez donc `ON CLUSTER`.
+Avec des valeurs différentes, une partie fusionnée ou modifiée peut obtenir une somme de contrôle différente, et la réplique doit alors la récupérer.
 
 ## propagate_types_serialization_versions_to_nested_types {#propagate_types_serialization_versions_to_nested_types}
 

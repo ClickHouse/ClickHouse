@@ -29,12 +29,12 @@ prometheusQuery('time_series_table', 'promql_query', evaluation_time)
 
 この関数は、パラメータ `promql_query` に渡されたクエリの結果タイプに応じて、異なるカラムを返します。
 
-| 結果タイプ  | 結果カラム                                                                               | 例                                                   |
-| ------ | ----------------------------------------------------------------------------------- | --------------------------------------------------- |
-| vector | tags Array(Tuple(String, String)), timestamp DateTime64(S, TZ), value Float64       | prometheusQuery(mytable, &#39;up&#39;)              |
-| matrix | tags Array(Tuple(String, String)), samples Array(Tuple(DateTime64(S, TZ), Float64)) | prometheusQuery(mytable, &#39;up[1m]&#39;)          |
-| scalar | timestamp DateTime64(S, TZ), value Float64                                          | prometheusQuery(mytable, &#39;1h30m&#39;)           |
-| string | timestamp DateTime64(S, TZ), value String                                           | prometheusQuery(mytable, &#39;&quot;abc&quot;&#39;) |
+| 結果タイプ  | 結果カラム                                                                      | 例                                                   |
+| ------ | -------------------------------------------------------------------------- | --------------------------------------------------- |
+| vector | tags Map(String, String), timestamp DateTime64(S, TZ), value Float64       | prometheusQuery(mytable, &#39;up&#39;)              |
+| matrix | tags Map(String, String), samples Array(Tuple(DateTime64(S, TZ), Float64)) | prometheusQuery(mytable, &#39;up[1m]&#39;)          |
+| scalar | timestamp DateTime64(S, TZ), value Float64                                 | prometheusQuery(mytable, &#39;1h30m&#39;)           |
+| string | timestamp DateTime64(S, TZ), value String                                  | prometheusQuery(mytable, &#39;&quot;abc&quot;&#39;) |
 
 TimeSeries テーブル内の値の型にかかわらず、返される値の型は常に `Float64` です。タイムスタンプのスケール `S` はテーブル内のタイムスタンプと同じですが、3 (ミリ秒) 未満にはなりません。タイムゾーン `TZ` は、`evaluation_time` がタイムゾーン付きの `DateTime` または `DateTime64` 型であればそのタイムゾーンを使用し、それ以外の場合はテーブル内のタイムスタンプのタイムゾーンを使用します。
 

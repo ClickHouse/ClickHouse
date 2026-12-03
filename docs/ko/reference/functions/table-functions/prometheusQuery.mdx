@@ -29,12 +29,12 @@ prometheusQuery('time_series_table', 'promql_query', evaluation_time)
 
 함수는 `promql_query` 매개변수에 전달된 쿼리의 결과 유형에 따라 반환하는 컬럼이 달라집니다:
 
-| 결과 유형  | 결과 컬럼                                                                               | 예시                                                  |
-| ------ | ----------------------------------------------------------------------------------- | --------------------------------------------------- |
-| vector | tags Array(Tuple(String, String)), timestamp DateTime64(S, TZ), value Float64       | prometheusQuery(mytable, &#39;up&#39;)              |
-| matrix | tags Array(Tuple(String, String)), samples Array(Tuple(DateTime64(S, TZ), Float64)) | prometheusQuery(mytable, &#39;up[1m]&#39;)          |
-| scalar | timestamp DateTime64(S, TZ), value Float64                                          | prometheusQuery(mytable, &#39;1h30m&#39;)           |
-| string | timestamp DateTime64(S, TZ), value String                                           | prometheusQuery(mytable, &#39;&quot;abc&quot;&#39;) |
+| 결과 유형  | 결과 컬럼                                                                      | 예시                                                  |
+| ------ | -------------------------------------------------------------------------- | --------------------------------------------------- |
+| vector | tags Map(String, String), timestamp DateTime64(S, TZ), value Float64       | prometheusQuery(mytable, &#39;up&#39;)              |
+| matrix | tags Map(String, String), samples Array(Tuple(DateTime64(S, TZ), Float64)) | prometheusQuery(mytable, &#39;up[1m]&#39;)          |
+| scalar | timestamp DateTime64(S, TZ), value Float64                                 | prometheusQuery(mytable, &#39;1h30m&#39;)           |
+| string | timestamp DateTime64(S, TZ), value String                                  | prometheusQuery(mytable, &#39;&quot;abc&quot;&#39;) |
 
 값은 TimeSeries 테이블에 저장된 값의 유형과 관계없이 항상 `Float64`입니다. 타임스탬프의 정밀도 `S`는 테이블에 저장된
 타임스탬프의 정밀도와 같지만 최소 3(밀리초)입니다. `evaluation_time`이 시간대가 지정된 `DateTime` 또는

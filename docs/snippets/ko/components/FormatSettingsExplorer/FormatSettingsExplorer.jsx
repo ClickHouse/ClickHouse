@@ -132,7 +132,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "input_format_*",
-      count: 136,
+      count: 137,
       settings: [
         { name: "input_format_allow_errors_num", path: "/input-format#input_format_allow_errors_num", default: "0" },
         { name: "input_format_allow_errors_ratio", path: "/input-format#input_format_allow_errors_ratio", default: "0" },
@@ -295,6 +295,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
         { name: "input_format_values_deduce_templates_of_expressions", path: "/input-format#input_format_values_deduce_templates_of_expressions", default: "1" },
         { name: "input_format_values_interpret_expressions", path: "/input-format#input_format_values_interpret_expressions", default: "1" },
         { name: "input_format_vortex_filter_push_down", path: "/input-format#input_format_vortex_filter_push_down", default: "1" },
+        { name: "input_format_vortex_max_block_size", path: "/input-format#input_format_vortex_max_block_size", default: "65409" },
         { name: "input_format_vortex_preserve_order", path: "/input-format#input_format_vortex_preserve_order", default: "0" },
         { name: "input_format_with_names_use_header", path: "/input-format#input_format_with_names_use_header", default: "1" },
         { name: "input_format_with_types_use_header", path: "/input-format#input_format_with_types_use_header", default: "1" }

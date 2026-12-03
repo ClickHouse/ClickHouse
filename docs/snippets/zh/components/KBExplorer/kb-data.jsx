@@ -210,6 +210,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "title": "NLB 目标健康状况正常，但 ClickPipes 通过 AWS PrivateLink 连接时超时",
+      "description": "即使所有 AWS 健康检查均正常，VPC endpoint service 后端网络负载均衡器上的安全组仍可能丢弃 ClickPipes 流量。了解如何确认并解决此问题。",
+      "href": "/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Data Ingestion",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "security/common-rbac-queries",
       "title": "常见 RBAC 查询",
       "description": "帮助向用户授予特定权限的查询。",
@@ -621,6 +633,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/manage-ip-access-list-with-cloud-api",
+      "title": "如何使用 API 添加或删除 ClickHouse Cloud 服务的 IP 访问列表条目",
+      "description": "使用 ClickHouse Cloud API，通过一次 PATCH 请求向服务的 IP 访问列表添加地址或从中删除地址，并检查更新后的列表。",
+      "href": "/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Tools and Utilities"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "如何使用自定义设置构建动态行策略",
       "description": "使用单个行策略按租户过滤表中的数据：该策略通过 getSetting 读取自定义 SQL_ 设置，其值由各个查询、会话或用户提供。",
@@ -650,6 +674,18 @@ export const kbIndex = {
       "href": "/zh/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
       "category": "Data management",
       "tags": [
+        "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "title": "如何使用 SQL 查看 ClickHouse Cloud 服务的 CPU 和内存分配量及使用量",
+      "description": "通过 SQL 查询系统表，查看 ClickHouse Cloud 服务各副本的 CPU 和内存分配量，以及服务的资源使用量随时间的变化。",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
         "Performance and Optimizations"
       ]
     },
@@ -794,6 +830,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "security/cloud-user-and-role-with-full-access-to-one-database",
+      "title": "如何在 ClickHouse Cloud 中创建对单个数据库拥有完整访问权限的用户和角色",
+      "description": "创建一个角色，使用 GRANT CURRENT GRANTS 将您可授予的某个数据库的所有权限授予该角色，再将其分配给用户，并检查用户能够和不能执行的操作。",
+      "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
+      "category": "Security & access control",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
       "title": "如何使用 REPLACE PARTITION 代替变更来批量删除或修正行",
       "description": "不通过变更操作，删除或修正分区 MergeTree 表中的大量行：在暂存表中重建受影响的分区，再使用 REPLACE PARTITION 替换原表中的对应分区。",
@@ -879,6 +926,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-size-history-from-system-tables",
+      "title": "如何从系统表获取 ClickHouse Cloud 服务规模的历史记录",
+      "description": "查询 system.asynchronous_metric_log，查看 ClickHouse Cloud 服务的副本数量、CPU 总量和内存总量随时间的变化，以及各次变化发生的时间。",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -1553,6 +1612,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/alter-fails-previous-mutations-not-finished",
+      "title": "解决执行 ALTER 时出现的“先前的变更查询尚未完成”问题",
+      "description": "如果表上先前的变更尚未完成，ALTER 会被拒绝或执行失败。在 system.mutations 中找到卡住的变更，并使用 KILL MUTATION 将其终止。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
       "title": "解决“表或分区未被删除：大小超过 max_[table/partition]_size_to_drop”错误",
       "description": "为什么 ClickHouse 会拒绝删除或截断大型 MergeTree 表或分区并报错 359，以及如何为单次查询或整个服务器解除限制，或通过标志文件解除限制。",
@@ -1716,6 +1787,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "integrations/tableau-cloud-ip-access-list",
+      "title": "Tableau Cloud 无法连接到 ClickHouse Cloud：将 Tableau Cloud 的 IP 地址添加到 IP 访问列表",
+      "description": "发布到 Tableau Cloud 的数据源会从 Tableau Cloud 的服务器而非您的计算机发起连接。请将这些服务器的 IP 地址添加到 ClickHouse Cloud 服务的 IP 访问列表。",
+      "href": "/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list",
+      "category": "Integrations & client libraries",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "integrations/terraform-example",
       "title": "Terraform example on how to use Cloud API",
       "description": "This covers an example of how you can use terraform to create/delete clusters using the API",
@@ -1733,6 +1816,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "title": "排查使用 ClickHouse Cloud MySQL 接口时出现的“与 MySQL 服务器的连接丢失”问题",
+      "description": "MySQL 客户端连接 ClickHouse Cloud 时，若出现 ERROR 2013“与 MySQL 服务器的连接丢失”错误，请检查以下四项：接口开关、用户名、IP 访问列表和密码类型。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Native Clients and Interfaces",
+        "Managing Cloud"
       ]
     },
     {

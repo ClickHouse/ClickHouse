@@ -372,6 +372,7 @@ ClickHouse에서 `Iceberg` 테이블 엔진을 사용할 때 시스템은 Iceber
 * 그렇지 않은 경우:
   * 버전 번호가 가장 높은 파일이 선택됩니다
   * (버전은 `V.metadata.json` 또는 `V-uuid.metadata.json` 형식의 파일 이름에서 `V`로 표시됩니다)
+  * 읽을 때 이름에 버전 번호가 없는 파일(`v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` 또는 `<N>-<uuid>.metadata.json` 이외의 이름)은 건너뜁니다
 
 **참고**: 언급된 모든 설정은(명시적으로 달리 지정되지 않는 한) 엔진 수준 설정이며, 아래와 같이 테이블 생성 시 지정해야 합니다:
 
@@ -381,7 +382,7 @@ CREATE TABLE example_table ENGINE = Iceberg(
 ) SETTINGS iceberg_metadata_table_uuid = '6f6f6407-c6a5-465f-a808-ea8900e35a38';
 ```
 
-**참고**: 일반적으로 Iceberg 카탈로그가 메타데이터 해석을 담당하지만, ClickHouse의 `Iceberg` 테이블 엔진은 S3에 저장된 파일을 Iceberg 테이블로 직접 해석합니다. 따라서 이러한 해석 규칙을 이해하는 것이 중요합니다.
+**참고**: 일반적으로 Iceberg 카탈로그(Catalog)가 메타데이터 해상도를 담당하지만, ClickHouse의 `Iceberg` 테이블 엔진은 S3에 저장된 파일을 Iceberg 테이블로 직접 해석합니다. 따라서 이러한 해상도 규칙을 이해하는 것이 중요합니다.
 
 ## 데이터 캐시 {#data-cache}
 
@@ -390,6 +391,17 @@ CREATE TABLE example_table ENGINE = Iceberg(
 ## 메타데이터 캐시 {#metadata-cache}
 
 `Iceberg` 테이블 엔진과 테이블 함수는 manifest 파일, manifest 목록, 메타데이터 JSON 정보를 저장하는 메타데이터 캐시를 지원합니다. 이 캐시는 메모리에 저장됩니다. 이 기능은 `use_iceberg_metadata_files_cache` 설정으로 제어되며, 기본적으로 활성화되어 있습니다.
+
+## 테이블 비우기 {#truncate}
+
+ClickHouse는 Iceberg 테이블(Iceberg tables)에 대해 `TRUNCATE TABLE`을 지원합니다. 테이블 스키마(table schema)는 그대로 유지되고, 조회 가능한 모든 행(rows)이 비워집니다. 객체 스토리지에서 파일이 삭제되지는 않으며, 대신 테이블 스키마를 유지하는 빈 메타데이터 파일이 새로 생성됩니다. 카탈로그(Catalog) 기반 테이블에서는 새 메타데이터 파일이 카탈로그(Catalog)를 통해 원자적으로 커밋되고, 객체 스토리지에서 직접 읽는 테이블에서는 버전 힌트와 함께 기록됩니다.
+
+이 기능을 사용하려면 `allow_insert_into_iceberg = 1`로 설정해야 합니다. 이 설정은 26.2에서 베타로 전환되기 전에는 `allow_experimental_insert_into_iceberg`라는 이름이었으며, 이전 이름도 별칭으로 계속 사용할 수 있습니다.
+
+다음 두 가지 경우에는 `TRUNCATE`가 거부됩니다. 두 경우 모두 리더가 참조하는 파일이 새 메타데이터 파일이 아니므로, 테이블 비우기 결과가 반영되지 않습니다.
+
+* 테이블이 카탈로그(Catalog) 기반이 아니고 `iceberg_metadata_file_path`로 메타데이터 파일을 고정한 경우입니다. 이러한 테이블은 시점 조회와 재현 가능한 읽기를 위해 해당 메타데이터 파일에 고정되어 있습니다.
+* 테이블 루트가 조회한 경로의 하위 경로로 도출된 경우, 즉 실제 테이블 디렉터리가 테이블 생성 시 지정한 경로보다 하위에 있는 경우입니다. 이때는 테이블 디렉터리 자체를 대상으로 테이블을 생성하십시오.
 
 ## 비동기 메타데이터 프리페치 {#async-metadata-prefetch}
 

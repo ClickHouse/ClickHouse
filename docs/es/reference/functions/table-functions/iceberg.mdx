@@ -318,6 +318,8 @@ Después de identificar los archivos candidatos mediante las reglas anteriores, 
 
 * (La versión aparece como `V` en nombres de archivo con formato `V.metadata.json` o `V-uuid.metadata.json`)
 
+* Durante la lectura, se omite cualquier archivo cuyo nombre no incluya un número de versión (es decir, un nombre distinto de `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` o `<N>-<uuid>.metadata.json`)
+
 **Nota**: Todos los ajustes mencionados, excepto `iceberg_list_only_v_prefixed_metadata_files`, son ajustes de la función de tabla (no ajustes globales ni a nivel de consulta) y deben especificarse como se muestra a continuación:
 
 ```sql

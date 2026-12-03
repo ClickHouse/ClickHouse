@@ -347,8 +347,6 @@ Valores posibles:
 Si se habilita junto con la configuración [exclude&#95;deleted&#95;rows&#95;for&#95;part&#95;size&#95;in&#95;merge](/es/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge),
 el recuento de filas eliminadas de las partes de datos existentes se calculará durante el
 arranque de la tabla. Tenga en cuenta que esto puede ralentizar la carga de la tabla al arrancar.
-Estos recuentos exactos de filas también permiten que las proyecciones implícitas optimicen las consultas
-`count` no agrupadas en partes con eliminaciones ligeras.
 
 Valores posibles:
 
@@ -643,6 +641,28 @@ Valores posibles:
   `(sorting_key_columns..., _block_number, _block_offset)`. El uso de memoria durante la aplicación está limitado por la mayor secuencia de filas con la misma clave de ordenación.
 
 Los parches con formato antiguo almacenados en disco siguen siendo legibles independientemente de esta configuración.
+
+## persist_ttl_merge_times {#persist_ttl_merge_times}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración para almacenar en las partes la hora de la última fusión por TTL, de modo que `merge_with_ttl_timeout` se conserve tras un reinicio."}]}]} />
+
+Almacena la hora de la última fusión con TTL de eliminación y de la última fusión con TTL de recompresión en el
+archivo `ttl.txt` de las partes, y calcula `merge_with_ttl_timeout` y `merge_with_recompression_ttl_timeout`
+a partir de ella. Si no está activado, la hora se conserva solo en memoria: tras un reinicio del servidor, todas las particiones con filas
+expiradas reciben una fusión por TTL de inmediato, y cada réplica de una tabla `ReplicatedMergeTree` calcula el tiempo de espera
+a partir de las fusiones por TTL que se asignó a sí misma.
+
+Cuando está deshabilitado, las horas almacenadas se ignoran, y las fusiones y mutaciones que vuelven a escribir `ttl.txt`
+no las trasladan a las nuevas partes.
+
+Actívelo solo cuando todas las réplicas se hayan actualizado a una versión que reconozca este parámetro de configuración: las versiones anteriores
+escriben `ttl.txt` sin la hora, por lo que una fusión por TTL ejecutada por ellas no es byte-identical a la misma fusión
+ejecutada con este parámetro activado, y la réplica que la confirme (commit) más tarde tendrá que recuperar la parte fusionada.
+
+Use el mismo valor en todas las réplicas: `ALTER TABLE ... MODIFY SETTING` no se replica, así que utilice `ON CLUSTER`.
+Con valores distintos, una parte fusionada o modificada puede acabar con una suma de comprobación diferente, y la réplica tendrá que recuperarla.
 
 ## propagate_types_serialization_versions_to_nested_types {#propagate_types_serialization_versions_to_nested_types}
 

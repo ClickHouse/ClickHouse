@@ -1855,6 +1855,23 @@ TCPHandler 收到查询后休眠的时长
 对于新提交的 SQL，该设置的取值会在表达式存储到表元数据、视图、SQL 函数或变更之前被记录下来。
 现有定义和 `ATTACH` 查询将保留其原有的除法语义，不受此设置影响。
 
+## sql_security_view_isolation {#sql_security_view_isolation}
+
+<SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "新增设置"}]}]} />
+
+对于会向读取它的用户隐藏部分行的 `SQL SECURITY DEFINER` 或 `NONE` 视图，此设置决定该视图会从该用户的查询中获取哪些内容。
+
+可选值：
+
+* `opaque` — 不获取任何内容。视图会被完整读取，然后再将查询中的条件应用于其结果。
+* `key_lookup` — 获取 `column = constant` 和 `column IN (constants)` 形式的条件，前提是 `column` 是该视图所读取的 `MergeTree` 表的主键列或分区键列。这些条件会在视图内部应用。
+
+`key_lookup` 以牺牲隔离性为代价换取性能。用户可以根据查询读取的数据量，推断出视图所隐藏的行中是否包含某个键列的特定值。如果键列的值属于机密信息，请勿使用该选项。
+
+读取视图的用户所设置的值会被忽略。此设置仅在视图定义者的设置中生效；对于 `SQL SECURITY NONE` 视图，则仅在默认配置文件中生效。
+
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />

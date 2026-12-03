@@ -210,6 +210,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "title": "NLB ターゲットが正常でも AWS PrivateLink 経由の ClickPipes がタイムアウトする",
+      "description": "AWS のヘルスチェックがすべて正常でも、VPC エンドポイントサービスの背後にある Network Load Balancer のセキュリティグループが ClickPipes のトラフィックを破棄することがあります。その確認方法と対処方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Data Ingestion",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "security/common-rbac-queries",
       "title": "一般的なRBACクエリ",
       "description": "ユーザーに特定の権限を付与するためのクエリ。",
@@ -621,6 +633,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/manage-ip-access-list-with-cloud-api",
+      "title": "API を使用して ClickHouse Cloud サービスの IP アクセスリストのエントリを追加・削除する方法",
+      "description": "ClickHouse Cloud API を使用して、1 回の PATCH リクエストでサービスの IP アクセスリストへのアドレスの追加・削除を行い、変更後のリストを確認します。",
+      "href": "/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Tools and Utilities"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "カスタム設定を使用して動的な行ポリシーを作成する方法",
       "description": "単一の行ポリシーでテナントごとにテーブルをフィルタリングします。ポリシーはgetSettingでカスタムのSQL_設定を読み取り、その値はクエリ、セッション、ユーザーごとに指定します。",
@@ -650,6 +674,18 @@ export const kbIndex = {
       "href": "/ja/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
       "category": "Data management",
       "tags": [
+        "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "title": "SQL を使用して ClickHouse Cloud サービスの CPU とメモリの割り当て量および使用量を確認する方法",
+      "description": "システムテーブルへの SQL クエリで、ClickHouse Cloud サービスの各レプリカに割り当てられた CPU とメモリの量、およびサービスの使用量の推移を確認します。",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
         "Performance and Optimizations"
       ]
     },
@@ -794,6 +830,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "security/cloud-user-and-role-with-full-access-to-one-database",
+      "title": "ClickHouse Cloud で単一のデータベースへのフルアクセス権を持つユーザーとロールを作成する方法",
+      "description": "GRANT CURRENT GRANTS を使用して、1 つのデータベースに対して付与可能なすべての権限を持つロールを作成し、ユーザーに割り当てて、そのユーザーが実行できる操作とできない操作を確認します。",
+      "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
+      "category": "Security & access control",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
       "title": "ミューテーションの代わりに REPLACE PARTITION で行を一括削除または修正する方法",
       "description": "パーティション分割された MergeTreeテーブルの多数の行を、ミューテーションを使わずに削除または修正する方法を解説します。対象のパーティションをステージングテーブルで再構築し、REPLACE PARTITION で置き換えます。",
@@ -879,6 +926,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-size-history-from-system-tables",
+      "title": "システムテーブルから ClickHouse Cloud サービスのサイズの履歴を取得する方法",
+      "description": "system.asynchronous_metric_log にクエリを実行して、ClickHouse Cloud サービスのレプリカ数、CPU とメモリの合計量の推移、およびそれぞれの変更時点を確認します。",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -1553,6 +1612,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/alter-fails-previous-mutations-not-finished",
+      "title": "ALTER 実行時の「Previous mutation queries are not finished yet」の解決方法",
+      "description": "テーブルの先行するミューテーションが完了していないために、ALTER が拒否されたり失敗したりする場合の対処方法です。system.mutations で処理が止まっているミューテーションを特定し、KILL MUTATION で削除します。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
       "title": "「テーブルまたはパーティションが削除されませんでした：サイズが max_[table/partition]_size_to_drop を超えています」の解決方法",
       "description": "ClickHouse がエラー 359 で大きな MergeTreeテーブルまたはパーティションの削除や切り詰めを拒否する理由と、単一のクエリに対して、サーバー全体に対して、またはフラグファイルを使用して制限を解除する方法を説明します。",
@@ -1716,6 +1787,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "integrations/tableau-cloud-ip-access-list",
+      "title": "Tableau Cloud から ClickHouse Cloud に接続できない場合：Tableau Cloud の IPアドレスを IP アクセスリストに追加する",
+      "description": "Tableau Cloud に公開したデータソースは、お使いのコンピューターではなく Tableau Cloud のサーバーから接続します。そのサーバーの IPアドレスを ClickHouse Cloud サービスの IP アクセスリストに追加してください。",
+      "href": "/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list",
+      "category": "Integrations & client libraries",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "integrations/terraform-example",
       "title": "Terraform example on how to use Cloud API",
       "description": "This covers an example of how you can use terraform to create/delete clusters using the API",
@@ -1733,6 +1816,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "title": "ClickHouse Cloud の MySQL インターフェイスで発生する「Lost connection to MySQL server」のトラブルシューティング",
+      "description": "MySQL クライアントから ClickHouse Cloud への接続が ERROR 2013「Lost connection to MySQL server」で失敗する場合に確認すべき 4 つの項目は、インターフェイスの有効化設定、ユーザー名、IP アクセスリスト、パスワードタイプです。",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Native Clients and Interfaces",
+        "Managing Cloud"
       ]
     },
     {

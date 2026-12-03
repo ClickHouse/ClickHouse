@@ -345,8 +345,6 @@ drop や rebuild のようなアクションをトリガーすることなく、
 [exclude&#95;deleted&#95;rows&#95;for&#95;part&#95;size&#95;in&#95;merge](/ja/reference/settings/merge-tree-settings/exclude#exclude_deleted_rows_for_part_size_in_merge) とあわせて有効にすると、
 既存のデータパーツの削除済み行数が、テーブルの起動時に
 計算されます。なお、これにより起動時のテーブル読み込みが遅くなる可能性があります。
-また、この正確な行数を利用することで、論理削除を含むパーツに対するグループ化されていない
-`count` クエリを、暗黙的なプロジェクションで最適化できるようになります。
 
 設定可能な値:
 
@@ -626,6 +624,23 @@ below the threshold)` に比例します。
   `(sorting_key_columns..., _block_number, _block_offset)` でソートされます。適用時のメモリ使用量は、同一ソートキーが連続する範囲のうち最大のものに抑えられます。
 
 ディスク上の旧形式のパッチは、この設定にかかわらず引き続き読み取れます。
+
+## persist_ttl_merge_times {#persist_ttl_merge_times}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "最後の TTL マージの時刻をパーツに保存し、再起動後も `merge_with_ttl_timeout` が維持されるようにする新しい設定です。"}]}]} />
+
+削除 TTL による最後のマージの時刻と、再圧縮 TTL による最後のマージの時刻をパーツの
+`ttl.txt` ファイルに保存し、`merge_with_ttl_timeout` と `merge_with_recompression_ttl_timeout`
+をその時刻を起点として計算します。この設定を使用しない場合、時刻はメモリ上にのみ保持されます。そのため、サーバーの再起動後には期限切れの行を含むすべてのパーティションで一斉に TTL マージが実行され、`ReplicatedMergeTree` テーブルの各レプリカは、自身が割り当てた TTL マージを起点としてタイムアウトを計算します。
+
+無効の場合、保存済みの時刻は無視されます。また、`ttl.txt` を再度書き込むマージやミューテーションでも、その時刻は新しいパーツに引き継がれません。
+
+この設定は、すべてのレプリカをこの設定に対応したバージョンへアップグレードした後にのみ有効化してください。古いバージョンは時刻を含まない `ttl.txt` を書き込むため、古いバージョンで実行された TTL マージは、この設定を有効にして実行した同じマージとバイト単位で同一になりません。その結果、後からそのマージをコミットするレプリカは、マージ済みパーツをフェッチする必要が生じます。
+
+すべてのレプリカで同じ値を使用してください。`ALTER TABLE ... MODIFY SETTING` はレプリケーションされないため、`ON CLUSTER` を使用してください。
+値が異なると、マージ済みまたはミューテーション適用済みのパーツのチェックサムが一致しなくなる可能性があり、その場合レプリカはそのパーツをフェッチする必要があります。
 
 ## propagate_types_serialization_versions_to_nested_types {#propagate_types_serialization_versions_to_nested_types}
 

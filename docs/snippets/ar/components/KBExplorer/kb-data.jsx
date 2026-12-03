@@ -210,6 +210,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "title": "انتهاء مهلة ClickPipes عبر AWS PrivateLink رغم سلامة أهداف NLB",
+      "description": "قد تُسقط مجموعة أمان مرتبطة بموازن تحميل الشبكة الذي تعمل من خلاله خدمة نقطة نهاية VPC حركة مرور ClickPipes، حتى مع نجاح جميع فحوصات الحالة التشغيلية في AWS. تعرّف على كيفية التحقق من المشكلة وحلها.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Data Ingestion",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "security/common-rbac-queries",
       "title": "استعلامات RBAC الشائعة",
       "description": "استعلامات للمساعدة في منح أذونات محددة للمستخدمين.",
@@ -621,6 +633,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/manage-ip-access-list-with-cloud-api",
+      "title": "كيفية إضافة إدخالات إلى قائمة الوصول لعناوين IP لخدمة ClickHouse Cloud أو إزالتها منها باستخدام واجهة برمجة التطبيقات",
+      "description": "استخدم واجهة برمجة تطبيقات ClickHouse Cloud لإضافة عناوين إلى قائمة الوصول لعناوين IP الخاصة بخدمة وإزالتها منها بطلب PATCH واحد، والتحقق من القائمة الناتجة.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Tools and Utilities"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "كيفية إنشاء سياسة صفوف ديناميكية باستخدام إعداد مخصص",
       "description": "صفِّ بيانات جدول حسب المستأجر باستخدام سياسة صفوف واحدة: تقرأ السياسة إعدادًا مخصصًا بالبادئة SQL_ باستخدام getSetting، وتُحدَّد قيمته لكل استعلام أو جلسة أو مستخدم.",
@@ -650,6 +674,18 @@ export const kbIndex = {
       "href": "/ar/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
       "category": "Data management",
       "tags": [
+        "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "title": "كيفية التحقق من موارد CPU والذاكرة المخصصة لخدمة ClickHouse Cloud والمستخدمة فيها باستخدام SQL",
+      "description": "استعلامات SQL على جداول النظام تعرض موارد CPU والذاكرة المخصصة لكل نسخة متماثلة من خدمة ClickHouse Cloud، ومقدار ما تستخدمه الخدمة منها بمرور الوقت.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
         "Performance and Optimizations"
       ]
     },
@@ -794,6 +830,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "security/cloud-user-and-role-with-full-access-to-one-database",
+      "title": "كيفية إنشاء مستخدم ودور بصلاحيات وصول كاملة إلى قاعدة بيانات واحدة في ClickHouse Cloud",
+      "description": "أنشئ دورًا يضم جميع الأذونات التي يمكنك منحها على قاعدة بيانات واحدة باستخدام GRANT CURRENT GRANTS، وأسنده إلى مستخدم، وتحقق مما يمكن للمستخدم فعله وما لا يمكنه فعله.",
+      "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
+      "category": "الأمان والتحكم في الوصول",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
       "title": "كيفية حذف الصفوف أو تصحيحها دفعة واحدة باستخدام REPLACE PARTITION بدلًا من إجراء تعديل",
       "description": "احذف أو صحّح عددًا كبيرًا من الصفوف في جدول MergeTree مقسّم إلى أقسام دون إجراء تعديل: أعد بناء التقسيمات المتأثرة في جدول مرحلي، ثم استبدل التقسيمات الأصلية بها باستخدام REPLACE PARTITION.",
@@ -879,6 +926,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-size-history-from-system-tables",
+      "title": "كيفية الحصول على سجل تغيّرات حجم خدمة ClickHouse Cloud من جداول النظام",
+      "description": "استعلم من system.asynchronous_metric_log للاطلاع على عدد النسخ المتماثلة وإجمالي موارد CPU والذاكرة لخدمة ClickHouse Cloud بمرور الوقت، ومعرفة أوقات تغيّرها.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -1553,6 +1612,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/alter-fails-previous-mutations-not-finished",
+      "title": "حل مشكلة «لم تنتهِ استعلامات تعديل البيانات السابقة بعد» عند تنفيذ ALTER",
+      "description": "يُرفض أمر ALTER أو يفشل لأن عمليات التعديل السابقة على الجدول لم تكتمل بعد. حدّد عملية التعديل العالقة في system.mutations وأزلها باستخدام KILL MUTATION.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
       "title": "معالجة «لم يُحذف الجدول أو التقسيم: الحجم أكبر من max_[table/partition]_size_to_drop»",
       "description": "لماذا يرفض ClickHouse حذف جدول MergeTree كبير أو تقسيم كبير أو اقتطاعه، ويُرجع error 359، وكيفية رفع الحد لاستعلام واحد أو على مستوى الخادم أو باستخدام ملف علامة.",
@@ -1716,6 +1787,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "integrations/tableau-cloud-ip-access-list",
+      "title": "يتعذر على Tableau Cloud الاتصال بـ ClickHouse Cloud: أضف عناوين IP الخاصة بـ Tableau Cloud إلى قائمة الوصول لعناوين IP",
+      "description": "يتصل مصدر البيانات المنشور على Tableau Cloud عبر خوادم Tableau Cloud، وليس من جهاز الكمبيوتر الخاص بك. أضف عناوين IP لهذه الخوادم إلى قائمة الوصول لعناوين IP الخاصة بخدمتك في ClickHouse Cloud.",
+      "href": "/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list",
+      "category": "Integrations & client libraries",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "integrations/terraform-example",
       "title": "Terraform example on how to use Cloud API",
       "description": "This covers an example of how you can use terraform to create/delete clusters using the API",
@@ -1733,6 +1816,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "title": "استكشاف خطأ «فُقد الاتصال بخادم MySQL» وإصلاحه عند استخدام واجهة MySQL في ClickHouse Cloud",
+      "description": "أربعة أمور يجب التحقق منها عند فشل عميل MySQL في الاتصال بـ ClickHouse Cloud وظهور الخطأ ERROR 2013 «فُقد الاتصال بخادم MySQL»: مفتاح تفعيل الواجهة، واسم المستخدم، وقائمة الوصول لعناوين IP، ونوع كلمة المرور.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "category": "استكشاف الأخطاء وإصلاحها",
+      "tags": [
+        "Errors and Exceptions",
+        "Native Clients and Interfaces",
+        "Managing Cloud"
       ]
     },
     {

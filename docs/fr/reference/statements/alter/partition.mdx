@@ -134,10 +134,34 @@ Notez que :
 Pour que la requête s’exécute avec succès, les conditions suivantes doivent être remplies :
 
 * Les deux tables doivent avoir la même structure.
-* Les deux tables doivent avoir la même clé de partition, la même clé ORDER BY et la même clé primaire.
+* Les deux tables doivent avoir la même clé ORDER BY et la même clé primaire.
+* Les deux tables doivent avoir la même clé de partition, ou la clé de partition de `table1` doit être plus granulaire ; voir [Tables avec des clés de partition différentes](#attach-partition-from-different-partition-keys).
 * Les deux tables doivent avoir la même politique de stockage.
 * Si la partie de données source a une granularité d’index non adaptative, les deux tables doivent avoir la même valeur d’`index_granularity` : une telle partie de données ne stocke pas le nombre de lignes par mark, si bien que la valeur de la table de destination est utilisée pour interpréter ses marks.
 * La table de destination doit inclure tous les index et toutes les projections de la table source. Si le paramètre `enforce_index_structure_match_on_partition_manipulation` est activé pour la table de destination, les index et les projections doivent être identiques. Sinon, la table de destination peut contenir un surensemble des index et projections de la table source.
+
+### Tables avec des clés de partition différentes {#attach-partition-from-different-partition-keys}
+
+La clé de partition de `table1` peut différer de celle de `table2` si elle est plus granulaire : toutes les lignes d’une partition de `table1` appartiennent alors à une seule partition de `table2`. Par exemple, une partition d’une table définie avec `PARTITION BY toDate(time)` peut être attachée à une table définie avec `PARTITION BY toYYYYMM(time)`, ou à une table sans clé de partition. Les données ne sont pas réécrites, tout comme lorsque la clé de partition est identique.
+
+Dans ce cas, `partition_expr` est une partition de `table1`, et la partition de `table2` est déterminée par les données :
+
+```sql
+CREATE TABLE daily (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toDate(time) ORDER BY time;
+CREATE TABLE monthly (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(time) ORDER BY time;
+
+INSERT INTO daily VALUES ('2026-11-29 12:00:00', 1), ('2026-11-30 12:00:00', 2);
+
+-- The data is attached to the partition `202611` of the table `monthly`.
+ALTER TABLE monthly ATTACH PARTITION '2026-11-30' FROM daily;
+```
+
+ClickHouse ne lit pas les données pour déterminer la partition de `table2`. Il utilise les valeurs minimum et maximum des colonnes de la clé de partition, qui sont stockées dans chaque partie de données. La requête est exécutée si chaque expression de la clé de partition de `table2` correspond à l&#39;un des cas suivants :
+
+* Une expression portant sur des colonnes qui n&#39;ont qu&#39;une seule valeur dans la partition de `table1`. Elle peut contenir n&#39;importe quelle fonction. Par exemple, `PARTITION BY date` dans `table1` et `PARTITION BY toYYYYMM(date)` dans `table2`, ou `PARTITION BY (region, date)` dans `table1` et `PARTITION BY cityHash64(region) % 16` dans `table2`.
+* Une colonne passée à des fonctions monotones sur la plage de ses valeurs dans la partition de `table1` et qui renvoient la même valeur aux deux extrémités de cette plage. C&#39;est le cas par exemple de `toYYYYMM`, `toStartOfMonth`, `toDate` et `intDiv`. Par exemple, `PARTITION BY toDate(time)` dans `table1` et `PARTITION BY toYYYYMM(time)` dans `table2`.
+
+Dans le cas contraire, la requête lève une exception, même si toutes les lignes de la partition appartiennent à une seule partition de `table2`. En particulier, la clé de partition de `table2` ne peut utiliser que les colonnes utilisées par la clé de partition de `table1`. Ces colonnes doivent être d&#39;un type entier ou de type `Decimal`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, `Enum`, `String`, `FixedString`, `UUID`, `IPv4` ou `IPv6`, éventuellement encapsulé dans `LowCardinality`. Les colonnes de types à virgule flottante et `Nullable` ne sont pas prises en charge.
 
 ## REPLACE PARTITION {#replace-partition}
 
@@ -171,7 +195,8 @@ Cette requête déplace la partition de données de `table_source` vers `table_d
 Pour que la requête s&#39;exécute correctement, les conditions suivantes doivent être remplies :
 
 * Les deux tables doivent avoir la même structure.
-* Les deux tables doivent avoir la même clé de partition, la même clé ORDER BY et la même clé primaire.
+* Les deux tables doivent avoir la même clé ORDER BY et la même clé primaire.
+* Les deux tables doivent avoir la même clé de partition, ou la clé de partition de `table_source` doit être plus granulaire. Les conditions sont les mêmes que pour [ATTACH PARTITION FROM](#attach-partition-from-different-partition-keys). Par exemple, une partition d’une table définie avec `PARTITION BY toDate(time)` peut être déplacée vers une table définie avec `PARTITION BY toYYYYMM(time)`.
 * Les deux tables doivent avoir la même politique de stockage.
 * Les deux tables doivent appartenir à la même famille de moteurs (répliquée ou non répliquée).
 * Si la partie de données source utilise une granularité d’index non adaptative, les deux tables doivent avoir la même valeur de `index_granularity` : une telle partie de données ne stocke pas le nombre de lignes par mark, la valeur de la table de destination est donc utilisée pour interpréter ses marks.

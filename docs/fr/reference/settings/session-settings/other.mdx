@@ -1883,6 +1883,23 @@ ni les fonctions explicites `intDiv`, `divideDecimal` et `divideOrNull`.
 Ce choix est consigné dans le SQL nouvellement soumis, avant que les expressions ne soient stockées dans les métadonnées de table, les vues, les fonctions SQL ou les mutations.
 Les définitions existantes et les requêtes `ATTACH` conservent leur sémantique de division d’origine, quelle que soit la valeur de ce paramètre.
 
+## sql_security_view_isolation {#sql_security_view_isolation}
+
+<SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Nouveau paramètre"}]}]} />
+
+Détermine ce qu&#39;une vue `SQL SECURITY DEFINER` ou `NONE`, qui masque des lignes à l&#39;utilisateur qui la lit, reprend de la requête de cet utilisateur.
+
+Valeurs possibles :
+
+* `opaque` — Rien. La vue est lue en entier, puis les conditions de la requête sont appliquées à son ensemble de résultats.
+* `key_lookup` — Les conditions de la forme `column = constant` et `column IN (constants)`, si `column` est une colonne de la clé primaire ou de la clé de partition de la table `MergeTree` lue par la vue. Ces conditions sont appliquées à l&#39;intérieur de la vue.
+
+`key_lookup` sacrifie l&#39;isolation au profit des performances. À partir de la quantité de données lue par une requête, l&#39;utilisateur peut déduire si les lignes masquées par la vue contiennent une valeur donnée d&#39;une colonne de clé. N&#39;utilisez pas cette valeur si les valeurs des colonnes de clé sont confidentielles.
+
+La valeur définie par l&#39;utilisateur qui lit la vue est ignorée. Le paramètre n&#39;est pris en compte que dans les paramètres du créateur (definer) de la vue, ou dans le profil par défaut pour une vue `SQL SECURITY NONE`.
+
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />

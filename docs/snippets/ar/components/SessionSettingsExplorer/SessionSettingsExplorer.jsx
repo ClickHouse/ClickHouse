@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // يُقيِّم عارض Mintlify في بيئة الإنتاج المكوّنَ المُصدَّر دون
-  // الإبقاء على الارتباطات المعرَّفة على مستوى الوحدة. لذا تُبقي الحالة الكسولة (lazy state) البيانات المُولَّدة ضمن
-  // نطاق التقييم هذا، مع إنشائها مرة واحدة فقط عند كل تركيب (mount) للمكوّن.
+  // يُقيِّم عارض الإنتاج في Mintlify المكوّن المُصدَّر دون
+  // الاحتفاظ بالارتباطات المعرّفة على مستوى الوحدة. لذا تُبقي الحالة الكسولة (lazy state) البيانات المُولَّدة ضمن
+  // نطاق التقييم هذا، مع إنشائها مرة واحدة فقط عند كل تركيب (mount).
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -3185,7 +3185,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "أخرى",
-      count: 167,
+      count: 168,
       settings: [
         { name: "adaptive_aggregator_combine_arg_min_max", path: "/other#adaptive_aggregator_combine_arg_min_max", default: "1" },
         { name: "adaptive_aggregator_disable_thaw", path: "/other#adaptive_aggregator_disable_thaw", default: "0" },
@@ -3330,6 +3330,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "sort_overflow_mode", path: "/other#sort_overflow_mode", default: "throw" },
         { name: "splitby_max_substrings_includes_remaining_string", path: "/other#splitby_max_substrings_includes_remaining_string", default: "0" },
         { name: "sql_compatible_division_for_integers", path: "/other#sql_compatible_division_for_integers", default: "0" },
+        { name: "sql_security_view_isolation", path: "/other#sql_security_view_isolation", default: "opaque" },
         { name: "statistics_max_set_size_for_exact_selectivity_estimation", path: "/other#statistics_max_set_size_for_exact_selectivity_estimation", default: "10000" },
         { name: "stop_refreshable_materialized_views_on_startup", path: "/other#stop_refreshable_materialized_views_on_startup", default: "0" },
         { name: "tcp_keep_alive_timeout", path: "/other#tcp_keep_alive_timeout", default: "290" },

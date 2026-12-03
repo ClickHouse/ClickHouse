@@ -210,6 +210,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "title": "ClickPipes: превышено время ожидания при работе через AWS PrivateLink, хотя целевые ресурсы NLB исправны",
+      "description": "Группа безопасности Network Load Balancer, обслуживающего сервис конечной точки VPC, может блокировать трафик ClickPipes, даже если все проверки работоспособности AWS проходят успешно. Как выявить и устранить проблему.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Data Ingestion",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "security/common-rbac-queries",
       "title": "Распространённые запросы RBAC",
       "description": "Запросы для предоставления определённых разрешений пользователям.",
@@ -621,6 +633,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/manage-ip-access-list-with-cloud-api",
+      "title": "Как добавлять записи в IP Access List сервиса ClickHouse Cloud и удалять их через API",
+      "description": "Используйте ClickHouse Cloud API, чтобы одним запросом PATCH добавить адреса в IP Access List сервиса и удалить их из него, а затем проверить полученный список.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Tools and Utilities"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "Как создать динамическую политику доступа к строкам с помощью пользовательской настройки",
       "description": "Фильтруйте данные таблицы для каждого арендатора с помощью одной политики доступа к строкам: политика считывает пользовательскую настройку SQL_ с помощью getSetting, а её значение задаётся на уровне запроса, сеанса или пользователя.",
@@ -650,6 +674,18 @@ export const kbIndex = {
       "href": "/ru/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
       "category": "Data management",
       "tags": [
+        "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "title": "Как с помощью SQL проверить выделенные и используемые ресурсы CPU и памяти сервиса ClickHouse Cloud",
+      "description": "SQL-запросы к системным таблицам, показывающие ресурсы CPU и памяти, выделенные каждой реплике сервиса ClickHouse Cloud, и их использование сервисом с течением времени.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
         "Performance and Optimizations"
       ]
     },
@@ -794,6 +830,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "security/cloud-user-and-role-with-full-access-to-one-database",
+      "title": "Как создать пользователя и роль с полным доступом к одной базе данных в ClickHouse Cloud",
+      "description": "С помощью GRANT CURRENT GRANTS создайте роль со всеми привилегиями, которые вы можете предоставить для одной базы данных, назначьте её пользователю и проверьте, какие действия ему разрешены, а какие — нет.",
+      "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
+      "category": "Security & access control",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
       "title": "Как массово удалить или исправить строки с помощью REPLACE PARTITION вместо мутации",
       "description": "Удалите или исправьте множество строк в партиционированной таблице семейства MergeTree без мутации: пересоздайте затронутые партиции в staging-таблице и замените ими исходные с помощью REPLACE PARTITION.",
@@ -879,6 +926,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-size-history-from-system-tables",
+      "title": "Как получить историю изменения размера сервиса ClickHouse Cloud из системных таблиц",
+      "description": "Выполните запрос к system.asynchronous_metric_log, чтобы узнать число реплик, суммарные ресурсы CPU и общий объём памяти сервиса ClickHouse Cloud в разные моменты времени, а также когда они менялись.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -1553,6 +1612,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/alter-fails-previous-mutations-not-finished",
+      "title": "Устранение ошибки «Previous mutation queries are not finished yet» при выполнении ALTER",
+      "description": "Запрос ALTER отклоняется или завершается ошибкой, поскольку предыдущие мутации таблицы ещё не завершены. Найдите зависшую мутацию в system.mutations и удалите её с помощью KILL MUTATION.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
       "title": "Устранение ошибки «Таблица или партиция не удалена: размер превышает max_[table/partition]_size_to_drop»",
       "description": "Почему ClickHouse отказывается удалять или очищать большую таблицу семейства MergeTree либо партицию, выдавая ошибку 359, и как снять ограничение для одного запроса, для всего сервера или с помощью файла-флага.",
@@ -1716,6 +1787,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "integrations/tableau-cloud-ip-access-list",
+      "title": "Tableau Cloud не удаётся подключиться к ClickHouse Cloud: добавьте IP-адреса Tableau Cloud в IP Access List",
+      "description": "Источник данных, опубликованный в Tableau Cloud, подключается с серверов Tableau Cloud, а не с вашего компьютера. Добавьте их IP-адреса в IP Access List вашего сервиса ClickHouse Cloud.",
+      "href": "/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list",
+      "category": "Integrations & client libraries",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "integrations/terraform-example",
       "title": "Terraform example on how to use Cloud API",
       "description": "This covers an example of how you can use terraform to create/delete clusters using the API",
@@ -1733,6 +1816,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "title": "Устранение ошибки «Lost connection to MySQL server» при использовании интерфейса MySQL в ClickHouse Cloud",
+      "description": "Если при обращении к ClickHouse Cloud клиент MySQL выдаёт ERROR 2013 «Lost connection to MySQL server», проверьте четыре параметра: состояние переключателя интерфейса, имя пользователя, IP Access List и тип пароля.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Native Clients and Interfaces",
+        "Managing Cloud"
       ]
     },
     {
