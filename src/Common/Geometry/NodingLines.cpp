@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/NodingIntersection.h>
 #include <Common/Geometry/TopologyGraph.h>
 #include <Common/Geometry/TopologyScaling.h>
@@ -226,12 +227,8 @@ void LineNodingWorkspace::node(const GeometryView & geometry, Geometry & result)
         ends.emplace_back(part.data[0].x + 0.0, part.data[0].y + 0.0);
         ends.emplace_back(part.data[part.size - 1].x + 0.0, part.data[part.size - 1].y + 0.0);
     }
-    /// The argument can have millions of lines: the query is looked at from the comparison.
-    std::sort(ends.begin(), ends.end(), [](const Point & a, const Point & b)
-    {
-        checkInterrupt();
-        return lessPoint(a, b);
-    });
+    /// The argument can have millions of lines.
+    interruptibleSort(ends.begin(), ends.end(), [](const Point & a, const Point & b) { return lessPoint(a, b); });
     ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
 
     result.clear(GeometryType::MultiLineString);

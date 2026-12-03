@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Noding.h>
 #include <Common/Geometry/NodingIndex.h>
 #include <Common/Geometry/TopologyGraph.h>
@@ -787,10 +788,9 @@ void PolygonizeWorkspace::buildArea(OverlayEngine & engine, const GeometryView &
     for (size_t i = 0; i < polygonizer.shellCount(); ++i)
         if (impl->is_selected[i])
             selected.push_back(static_cast<UInt32>(i));
-    std::sort(selected.begin(), selected.end(), [&](UInt32 a, UInt32 b)
+    /// Linework that crosses itself has millions of faces.
+    interruptibleSort(selected.begin(), selected.end(), [&](UInt32 a, UInt32 b)
     {
-        /// Linework that crosses itself has millions of faces: the query is looked at from the comparison.
-        checkInterrupt();
         const Float64 area_a = polygonizer.envelopeArea(a);
         const Float64 area_b = polygonizer.envelopeArea(b);
         if (area_a != area_b)

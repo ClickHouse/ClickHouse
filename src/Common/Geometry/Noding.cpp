@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/NodingIntersection.h>
 
 #include <base/defines.h>
@@ -210,12 +211,9 @@ void Noder::sortNodes(const SegmentStrings & strings)
     {
         /// The order along the line: by the segment, and inside a segment its start first, then by the direction
         /// of the segment. Nodes at one place of one segment are one node.
-        std::sort(nodes.begin(), nodes.end(), [&](const Node & a, const Node & b)
+        /// Lines with millions of crossings have as many nodes.
+        interruptibleSort(nodes.begin(), nodes.end(), [&](const Node & a, const Node & b)
         {
-            /// Lines with millions of crossings have as many nodes, and their sort takes seconds:
-            /// the query is looked at from the comparison.
-            checkInterrupt();
-
             if (a.segment != b.segment)
                 return a.segment < b.segment;
             if (a.point == b.point)
@@ -698,14 +696,9 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
         pixel_points.push_back(pixel_points[i]);
     for (const Point & point : input.points)
         pixel_points.push_back(roundToGrid(point, grid));
+    /// There are as many pixels as points and crossings.
     checkInterrupt(pixel_points.size());
-    std::sort(pixel_points.begin(), pixel_points.end(), [](const Point & a, const Point & b)
-    {
-        /// There are as many pixels as points and crossings: the query is looked at from the comparison.
-        checkInterrupt();
-        return lessPoint(a, b);
-    });
-    checkInterrupt(pixel_points.size());
+    interruptibleSort(pixel_points.begin(), pixel_points.end(), [](const Point & a, const Point & b) { return lessPoint(a, b); });
 
     size_t pixel_count = 0;
     for (size_t i = 0; i < pixel_points.size();)

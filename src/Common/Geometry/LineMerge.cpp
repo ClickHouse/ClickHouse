@@ -1,6 +1,7 @@
 #include <Common/Geometry/LineMerge.h>
 
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
 
 #include <algorithm>
@@ -101,11 +102,9 @@ void lineMergeImpl(const GeometryView & geometry, bool directed, Geometry & resu
     Vector<size_t> out_edges(edge_count);
     for (size_t i = 0; i < edge_count; ++i)
         out_edges[i] = i;
-    std::sort(out_edges.begin(), out_edges.end(), [&](size_t a, size_t b)
+    /// There can be millions of lines.
+    interruptibleSort(out_edges.begin(), out_edges.end(), [&](size_t a, size_t b)
     {
-        /// The sort of the ends of millions of lines takes seconds: the query is looked at from the comparison.
-        checkInterrupt();
-
         const Point & p = edges[a].from;
         const Point & q = edges[b].from;
         if (p.x != q.x)

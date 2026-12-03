@@ -1,6 +1,7 @@
 #include <Common/Geometry/TopologyGraph.h>
 
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/NodingIntersection.h>
 
 #include <base/defines.h>
@@ -608,11 +609,9 @@ void TopologyGraph::buildStars()
         const Point & point = origin(static_cast<UInt32>(i));
         origin_keys[i] = OriginKey{point.x, point.y, static_cast<UInt32>(i)};
     }
-    std::sort(origin_keys.begin(), origin_keys.end(), [](const OriginKey & a, const OriginKey & b)
+    /// There can be millions of edges.
+    interruptibleSort(origin_keys.begin(), origin_keys.end(), [](const OriginKey & a, const OriginKey & b)
     {
-        /// The sort of the ends of millions of edges takes seconds: the query is looked at from the comparison.
-        checkInterrupt();
-
         if (a.x != b.x)
             return a.x < b.x;
         if (a.y != b.y)
