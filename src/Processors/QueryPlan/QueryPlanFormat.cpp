@@ -24,6 +24,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
+#include <Processors/QueryPlan/ReadFromDictionaryStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
@@ -198,7 +199,7 @@ namespace QueryPlanFormat
             {
                 WriteBufferFromOwnString buf;
                 writeChar('\'', buf);
-                node->result_type->getDefaultSerialization()->serializeText(*data_col, 0, buf, {});
+                node->result_type->getDefaultSerialization()->serializeText(*data_col, 0, buf, getDefaultFormatSettings());
                 writeChar('\'', buf);
                 return buf.str();
             }
@@ -803,10 +804,7 @@ namespace QueryPlanFormat
 
         for (const auto & func : window_description.window_functions)
         {
-            String pretty;
-
-            if (func.aggregate_function)
-                pretty += func.aggregate_function->getName();
+            String pretty = func.getFunctionName();
 
             pretty += '(';
             for (size_t i = 0; i < func.argument_names.size(); ++i)
@@ -851,6 +849,8 @@ namespace QueryPlanFormat
                 return static_cast<const ReadFromParallelRemoteReplicasStep *>(node->step.get())->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromStorage")
                 return static_cast<const ReadFromStorageStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
+            if (step_name == "ReadFromDictionary")
+                return static_cast<const ReadFromDictionaryStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromMemoryStorage")
                 return static_cast<const ReadFromMemoryStorageStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromTable")
@@ -989,6 +989,7 @@ namespace QueryPlanFormat
         PrettyRuntimeFilterNameMap & runtime_filter_names,
         PrettySetNameMap & subquery_set_names,
         PerPlanColumnMaps & per_plan_columns,
+        bool only_built_child_plans,
         FragmentWalk * fragment_walk = nullptr)
     {
         struct Frame
@@ -1044,7 +1045,8 @@ namespace QueryPlanFormat
                 /// the child's internal expressions; otherwise nested plans compound the rendering, e.g.
                 /// `materialize(materialize(...))`. Runtime-filter and subquery-set names are global ids,
                 /// so they stay shared across the whole tree.
-                auto child_plans = node->step->getChildPlans(/*for_explain=*/ true);
+                auto child_plans
+                    = only_built_child_plans ? node->step->getBuiltChildPlans() : node->step->getChildPlans(/*for_explain=*/ true);
                 /// Pushed back to front so they come off the stack front to back.
                 for (auto it = child_plans.rbegin(); it != child_plans.rend(); ++it)
                     if (*it && (*it)->getRootNode())
@@ -1073,7 +1075,7 @@ namespace QueryPlanFormat
         return result;
     }
 
-    PrettyNamesPerPlan buildPrettyNamesPerPlan(const QueryPlan & plan)
+    PrettyNamesPerPlan buildPrettyNamesPerPlan(const QueryPlan & plan, bool only_built_child_plans)
     {
         /// Runtime-filter and subquery-set names are global ids; keep them shared across the whole tree
         /// so their numbering stays consistent regardless of plan boundaries. Only column names are scoped.
@@ -1085,7 +1087,7 @@ namespace QueryPlanFormat
         auto & top_columns = per_plan_columns[&plan];
         auto * root = plan.getRootNode();
         if (root)
-            buildPrettyNamesForNode(root, top_columns, runtime_filter_names, subquery_set_names, per_plan_columns);
+            buildPrettyNamesForNode(root, top_columns, runtime_filter_names, subquery_set_names, per_plan_columns, only_built_child_plans);
 
         return makePrettyNamesPerPlan(std::move(per_plan_columns), runtime_filter_names, subquery_set_names);
     }
@@ -1102,7 +1104,8 @@ namespace QueryPlanFormat
         for (const auto * plan : fragment_plans)
             if (fragment_walk.visited.insert(plan).second && plan->getRootNode())
                 buildPrettyNamesForNode(
-                    plan->getRootNode(), fragment_columns, runtime_filter_names, subquery_set_names, per_plan_columns, &fragment_walk);
+                    plan->getRootNode(), fragment_columns, runtime_filter_names, subquery_set_names, per_plan_columns,
+                    /*only_built_child_plans=*/ false, &fragment_walk);
 
         for (const auto * plan : fragment_plans)
             per_plan_columns[plan] = fragment_columns;

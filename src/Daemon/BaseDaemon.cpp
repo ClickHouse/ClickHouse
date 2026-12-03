@@ -37,6 +37,7 @@
 #include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
+#include <Common/FilesystemIsolation.h>
 #include <Common/Jemalloc.h>
 #include <Common/getMultipleKeysFromConfig.h>
 #include <Common/CoverageCollection.h>
@@ -201,6 +202,8 @@ void BaseDaemon::closeFDs()
 #endif
 
     const auto & signal_pipe = HandledSignals::instance().signal_pipe;
+    /// With `--daemon`, the process that was started waits on it until the initialization is done.
+    const int daemon_launcher_fd = getDaemonLauncherDescriptor();
     if (fs::is_directory(proc_path)) /// Hooray, proc exists
     {
         /// in /proc/self/fd directory filenames are numeric file descriptors.
@@ -211,7 +214,7 @@ void BaseDaemon::closeFDs()
 
         for (const auto & fd : fds)
         {
-            if (fd > 2 && fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1])
+            if (fd > 2 && fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1] && fd != daemon_launcher_fd)
             {
                 int err = ::close(fd);
                 /// NOTE: it is OK to ignore error here since at least one fd
@@ -232,7 +235,7 @@ void BaseDaemon::closeFDs()
             max_fd = 256; /// bad fallback
         for (int fd = 3; fd < max_fd; ++fd)
         {
-            if (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1])
+            if (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1] && fd != daemon_launcher_fd)
             {
                 int err = ::close(fd);
                 /// NOTE: it is OK to get EBADF here, since it is simply
@@ -247,6 +250,21 @@ void BaseDaemon::closeFDs()
 
 
 void BaseDaemon::initialize(Application & self)
+{
+    try
+    {
+        initializeImpl(self);
+    }
+    catch (...)
+    {
+        /// With `--daemon`, the process that was started shows what the daemon writes to stderr until the initialization
+        /// is done, but stderr may be already redirected to a log file at this point.
+        reportErrorToDaemonLauncher(getCurrentExceptionMessage(false));
+        throw;
+    }
+}
+
+void BaseDaemon::initializeImpl(Application & self)
 {
     closeFDs();
     ServerApplication::initialize(self);
@@ -271,15 +289,6 @@ void BaseDaemon::initialize(Application & self)
     initCoverageFromEnvironment(config().getString("logger.log", ""));
 #endif
 
-#if USE_JEMALLOC
-    Jemalloc::setup(
-        config().getBool(Jemalloc::config_enable_global_profiler, Jemalloc::default_enable_global_profiler),
-        config().getBool(Jemalloc::config_enable_background_threads, Jemalloc::default_enable_background_threads),
-        config().getUInt64(Jemalloc::config_max_background_threads_num, Jemalloc::default_max_background_threads_num),
-        config().getBool(Jemalloc::config_collect_global_profile_samples_in_trace_log, Jemalloc::default_collect_global_profile_samples_in_trace_log),
-        config().getUInt64(Jemalloc::config_profiler_sampling_rate, Jemalloc::default_profiler_sampling_rate));
-#endif
-
     /// This must be done before creation of any files (including logs).
     mode_t umask_num = 0027;
     if (config().has("umask"))
@@ -291,12 +300,27 @@ void BaseDaemon::initialize(Application & self)
     }
     umask(umask_num);
 
+    /// It decrypts the encrypted elements of the configuration, so that the values read from `config` below are
+    /// plain. It also writes the preprocessed configuration into the `path` of the configuration file, which may be
+    /// hidden by the isolation of the filesystem in `beforeStartingThreads`.
     ConfigProcessor(config_path).savePreprocessedConfig(loaded_config, ""
 #if USE_SSL
     , true // skip loading encryption keys from ZK
 #endif
     );
 
+    /// No thread but the background threads of jemalloc has been started up to this point, and `Jemalloc::setup`
+    /// below configures them.
+    beforeStartingThreads();
+
+#if USE_JEMALLOC
+    Jemalloc::setup(
+        config().getBool(Jemalloc::config_enable_global_profiler, Jemalloc::default_enable_global_profiler),
+        config().getBool(Jemalloc::config_enable_background_threads, Jemalloc::default_enable_background_threads),
+        config().getUInt64(Jemalloc::config_max_background_threads_num, Jemalloc::default_max_background_threads_num),
+        config().getBool(Jemalloc::config_collect_global_profile_samples_in_trace_log, Jemalloc::default_collect_global_profile_samples_in_trace_log),
+        config().getUInt64(Jemalloc::config_profiler_sampling_rate, Jemalloc::default_profiler_sampling_rate));
+#endif
 
 #if defined(OS_LINUX)
     /// Configure RLIMIT_SIGPENDING
@@ -382,6 +406,9 @@ void BaseDaemon::initialize(Application & self)
             }
         }
 
+        /// With `--daemon`, to show an error in the rest of the initialization to the user.
+        preserveStderrForDaemonLauncher();
+
         /// musl defines `stderr` and `stdout` as recursive macros `(stderr)` / `(stdout)`,
         /// which trigger `-Wdisabled-macro-expansion` when used as function arguments.
 #pragma clang diagnostic push
@@ -426,8 +453,12 @@ void BaseDaemon::initialize(Application & self)
     if (should_setup_watchdog)
         setupWatchdog();
 
-    /// Create pid file.
-    if (config().has("pid"))
+    /// Create pid file. With the filesystem isolation, the supervisor outside of it has created it, with its own PID,
+    /// and it sends the signals it gets to this process from now on.
+    const auto filesystem_isolation = getFilesystemIsolationStatus();
+    if (filesystem_isolation && filesystem_isolation->created_pid_namespace)
+        registerFilesystemIsolationServingProcess();
+    else if (config().has("pid"))
         pid_file.emplace(config().getString("pid"), StatusFile::write_pid);
 
     if (is_daemon)
@@ -459,6 +490,11 @@ void BaseDaemon::initialize(Application & self)
     {
         graphite_writers.emplace(key, std::make_unique<GraphiteWriter>(key));
     }
+
+    /// With `--daemon`, the process that was started waits until here, and shows what the daemon writes to stdout and
+    /// stderr until then, so that an error in the configuration, or a log or pid file that cannot be opened, is seen.
+    /// After that, the errors go to the logs.
+    detachFromDaemonLauncher(true);
 }
 
 
@@ -640,7 +676,7 @@ void BaseDaemon::setupWatchdog()
         Poco::Pipe notify_sync;
 
         static pid_t pid = -1;
-        /// Temporarily close the logging thread and open it in each process later
+        /// Temporarily close the logging thread and reopen it in the child process later
         auto * async_channel = dynamic_cast<OwnAsyncSplitChannel *>(logger().getChannel());
         if (async_channel)
             async_channel->closeAndJoinThreads();
@@ -660,7 +696,8 @@ void BaseDaemon::setupWatchdog()
         }
 #endif
 
-        if (async_channel)
+        /// The watchdog logs synchronously: it calls `_exit` right after logging how the child ended.
+        if (async_channel && pid == 0)
             async_channel->open();
 
         if (-1 == pid)
@@ -699,6 +736,12 @@ void BaseDaemon::setupWatchdog()
         /// Close the pipe after notifying the service manager.
         /// The child process is waiting for the pipe to be closed.
         notify_sync.close();
+
+        /// With `--daemon`, the child process tells the process that was started when it has initialized,
+        /// and the watchdog, which stays in the background, must not hold the terminal of the user. It keeps the socket
+        /// that the process that was started waits on: if the child dies before it has initialized and the watchdog
+        /// restarts it, the new child tells it instead.
+        releaseDaemonLauncherStreams();
 
         /// Change short thread name and process name.
         DB::setThreadName(ThreadName::CLICKHOUSE_WATCH);
@@ -842,6 +885,10 @@ String BaseDaemon::getStoredBinaryHash() const
 #if defined(OS_LINUX)
 void systemdNotify(const std::string_view & command)
 {
+    /// With the filesystem isolation, through the supervisor outside of it, which is the main process for systemd.
+    if (notifyFilesystemIsolationSupervisor(command))
+        return;
+
     const char * path = getenv("NOTIFY_SOCKET");  // NOLINT(concurrency-mt-unsafe)
 
     if (path == nullptr)
