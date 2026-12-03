@@ -1828,10 +1828,14 @@ void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
                 }
             }
 
-            /// So far we only support the case of two arguments.
-            if (2 == curve.arguments.size()
-                && !WhichDataType(removeNullable(removeLowCardinality(curve.arguments[0].type))).isUInt64()
-                && !WhichDataType(removeNullable(removeLowCardinality(curve.arguments[1].type))).isUInt64())
+            /// So far we only support the case of two arguments. A curve of two arguments encodes unsigned integers of
+            /// up to 32 bits. We can't invert it for any other argument, like a `UInt64` or a range mask `Tuple`.
+            auto is_coordinate = [](const SpaceFillingCurveArgument & argument)
+            {
+                WhichDataType which(removeNullable(removeLowCardinality(argument.type)));
+                return which.isUInt8() || which.isUInt16() || which.isUInt32();
+            };
+            if (2 == curve.arguments.size() && std::ranges::all_of(curve.arguments, is_coordinate))
                 key_space_filling_curves.push_back(std::move(curve));
         }
     }
