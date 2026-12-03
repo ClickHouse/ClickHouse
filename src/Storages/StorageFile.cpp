@@ -3511,7 +3511,8 @@ bool ReadFromFile::canRemoveUnusedColumns() const
 }
 
 ReadFromFile::RemoveUnusedColumnsResult
-ReadFromFile::removeUnusedColumns(const std::vector<size_t> & unneeded_output_positions, const std::vector<PrunedInput> & /*inputs*/)
+ReadFromFile::removeUnusedColumns(
+    const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & /*inputs*/)
 {
     auto dropped_output_positions = removeUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter, unneeded_output_positions);
     if (!dropped_output_positions)

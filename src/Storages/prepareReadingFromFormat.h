@@ -1,4 +1,5 @@
 #pragma once
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Storages/StorageSnapshot.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
@@ -146,8 +147,8 @@ namespace DB
 
     /// Removes from `info` the pass-through PREWHERE inputs at `unneeded_output_positions`; the format still reads them for PREWHERE.
     /// Removes nothing with a DEFAULT column or a `row_level_filter`, nor a hive or virtual column. Returns dropped positions or nullopt.
-    std::optional<std::vector<size_t>> removeUnusedPrewhereInputsFromFormatInfo(
-        ReadFromFormatInfo & info, const FilterDAGInfoPtr & row_level_filter, const std::vector<size_t> & unneeded_output_positions);
+    std::optional<VectorWithMemoryTracking<size_t>> removeUnusedPrewhereInputsFromFormatInfo(
+        ReadFromFormatInfo & info, const FilterDAGInfoPtr & row_level_filter, const VectorWithMemoryTracking<size_t> & unneeded_output_positions);
 
     bool canRemoveUnusedPrewhereInputsFromFormatInfo(const ReadFromFormatInfo & info, const FilterDAGInfoPtr & row_level_filter);
 

@@ -532,8 +532,8 @@ bool canRemoveUnusedPrewhereInputsFromFormatInfo(const ReadFromFormatInfo & info
     return !getRemovablePrewhereInputs(info, row_level_filter).empty();
 }
 
-std::optional<std::vector<size_t>> removeUnusedPrewhereInputsFromFormatInfo(
-    ReadFromFormatInfo & info, const FilterDAGInfoPtr & row_level_filter, const std::vector<size_t> & unneeded_output_positions)
+std::optional<VectorWithMemoryTracking<size_t>> removeUnusedPrewhereInputsFromFormatInfo(
+    ReadFromFormatInfo & info, const FilterDAGInfoPtr & row_level_filter, const VectorWithMemoryTracking<size_t> & unneeded_output_positions)
 {
     const NameSet removable = getRemovablePrewhereInputs(info, row_level_filter);
     if (removable.empty())
@@ -559,7 +559,7 @@ std::optional<std::vector<size_t>> removeUnusedPrewhereInputsFromFormatInfo(
         [&](const ActionsDAG::Node * node)
         { return node != filter_node && node->type == ActionsDAG::ActionType::INPUT && to_remove.contains(node->result_name); });
 
-    std::vector<size_t> dropped_output_positions;
+    VectorWithMemoryTracking<size_t> dropped_output_positions;
     dropped_output_positions.reserve(to_remove.size());
     for (size_t position = 0; position < info.source_header.columns(); ++position)
         if (to_remove.contains(info.source_header.getByPosition(position).name))

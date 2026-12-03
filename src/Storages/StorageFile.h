@@ -530,7 +530,8 @@ public:
 
     /// Only removes PREWHERE inputs that the steps above do not use (see `removeUnusedPrewhereInputsFromFormatInfo`).
     bool canRemoveUnusedColumns() const override;
-    RemoveUnusedColumnsResult removeUnusedColumns(const std::vector<size_t> & unneeded_output_positions, const std::vector<PrunedInput> & inputs) override;
+    RemoveUnusedColumnsResult removeUnusedColumns(
+        const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
     /// TopN dynamic filtering: only the Parquet reader consumes `FormatFilterInfo::top_k_filter`,
     /// and only for a sort column it physically reads from the file.
