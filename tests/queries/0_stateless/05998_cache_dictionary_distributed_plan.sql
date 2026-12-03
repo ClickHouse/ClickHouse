@@ -12,7 +12,8 @@ CREATE DICTIONARY dict_plain (id UInt64, value String DEFAULT 'none')
 PRIMARY KEY id
 SOURCE(CLICKHOUSE(TABLE 't_plain' DB currentDatabase()))
 LAYOUT(CACHE(SIZE_IN_CELLS 16))
-LIFETIME(MIN 1000 MAX 1000);
+LIFETIME(MIN 1000 MAX 1000)
+SETTINGS(parallel_replicas_for_non_replicated_merge_tree = 0);
 
 SELECT dictGet('dict_plain', 'value', toUInt64(1));
 
