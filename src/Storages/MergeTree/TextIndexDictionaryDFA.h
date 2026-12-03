@@ -54,7 +54,7 @@ namespace DB
 ///   - `ac`:    rejected at the 2nd byte. State 1 has no transition for a byte > 'c' and state 0 has none for a byte
 ///              > 'a', so no token after `ac` can match -> stop. `b` and `ca` are never read.
 ///
-/// `MergeTreeIndexGranuleText::analyzeDictionaryForPatterns` selects the dictionary blocks with `acceptsInRange` before reading any.
+/// `MergeTreeIndexGranuleText::analyzeDictionaryForPatterns` selects the dictionary blocks of each window with `acceptsInRange` before reading them.
 class TextIndexDictionaryDFA
 {
 public:

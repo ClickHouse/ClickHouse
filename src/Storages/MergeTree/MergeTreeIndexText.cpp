@@ -584,22 +584,33 @@ DictionaryBlockRanges blocksMatchingTokenKeyRanges(
     return merged_ranges;
 }
 
-/// Marks the blocks in [`range_begin`, `range_end`) whose key range, up to the next block's first token, holds a token accepted by `automaton`.
+/// The walk of one automaton over the sparse index, kept across windows.
+struct AutomatonBlockWalk
+{
+    explicit AutomatonBlockWalk(const TextIndexDictionaryDFA & automaton_) : automaton(automaton_), cursor(automaton_) {}
+
+    const TextIndexDictionaryDFA & automaton;
+    TextIndexDictionaryDFA::Cursor cursor;
+    /// The first block not walked yet; the end once no further token can match.
+    size_t next_block = 0;
+};
+
+/// Marks the blocks in [`range_begin`, `range_end`) that can hold a token accepted by `walk.automaton`.
 void markBlocksAcceptedByAutomaton(
     const DictionarySparseIndex & sparse_index,
-    const TextIndexDictionaryDFA & automaton,
+    AutomatonBlockWalk & walk,
     size_t range_begin,
     size_t range_end,
+    size_t window_begin,
     PaddedPODArray<UInt8> & accepted_blocks)
 {
     using AutomatonResult = TextIndexDictionaryDFA::Cursor::Result;
-    TextIndexDictionaryDFA::Cursor cursor(automaton);
     String lower_bound;
 
-    size_t block_idx = range_begin;
+    size_t block_idx = std::max(range_begin, walk.next_block);
     while (block_idx < range_end)
     {
-        if (accepted_blocks[block_idx])
+        if (accepted_blocks[block_idx - window_begin])
         {
             ++block_idx;
             continue;
@@ -609,44 +620,59 @@ void markBlocksAcceptedByAutomaton(
         if (block_idx + 1 < sparse_index.size())
             next_block_token = sparse_index.getToken(block_idx + 1);
 
-        if (automaton.acceptsInRange(sparse_index.getToken(block_idx), next_block_token))
+        if (walk.automaton.acceptsInRange(sparse_index.getToken(block_idx), next_block_token))
         {
-            accepted_blocks[block_idx] = 1;
+            accepted_blocks[block_idx - window_begin] = 1;
             ++block_idx;
             continue;
         }
 
         if (!next_block_token)
+        {
+            block_idx = sparse_index.size();
             break;
+        }
 
         /// Skip the blocks which end before the next possible match.
-        auto result = cursor.next(*next_block_token, lower_bound);
+        auto result = walk.cursor.next(*next_block_token, lower_bound);
         if (result == AutomatonResult::Exhausted)
+        {
+            block_idx = sparse_index.size();
             break;
+        }
 
         ++block_idx;
         if (result == AutomatonResult::Seek)
             block_idx = std::max(block_idx, sparse_index.upperBound(lower_bound) - 1);
     }
+
+    walk.next_block = std::max(walk.next_block, block_idx);
 }
 
-/// Ascending, non-overlapping ranges of the blocks in `block_ranges` which can hold a token accepted by one of `automata`.
+/// Sorted ranges of the blocks in `block_ranges` and the window that can hold a token accepted by one of `walks`.
 DictionaryBlockRanges blocksAcceptedByAutomata(
     const DictionarySparseIndex & sparse_index,
     const DictionaryBlockRanges & block_ranges,
-    const std::vector<const TextIndexDictionaryDFA *> & automata)
+    size_t window_begin,
+    size_t window_end,
+    std::vector<AutomatonBlockWalk> & walks)
 {
-    PaddedPODArray<UInt8> accepted_blocks(sparse_index.size(), 0);
-    for (const auto * automaton : automata)
+    PaddedPODArray<UInt8> accepted_blocks(window_end - window_begin, 0);
+    for (auto & walk : walks)
     {
         for (const auto & [range_begin, range_end] : block_ranges)
-            markBlocksAcceptedByAutomaton(sparse_index, *automaton, range_begin, range_end, accepted_blocks);
+        {
+            size_t begin = std::max(range_begin, window_begin);
+            size_t end = std::min(range_end, window_end);
+            if (begin < end)
+                markBlocksAcceptedByAutomaton(sparse_index, walk, begin, end, window_begin, accepted_blocks);
+        }
     }
 
     DictionaryBlockRanges accepted_ranges;
-    for (size_t block_idx = 0; block_idx < accepted_blocks.size(); ++block_idx)
+    for (size_t block_idx = window_begin; block_idx < window_end; ++block_idx)
     {
-        if (!accepted_blocks[block_idx])
+        if (!accepted_blocks[block_idx - window_begin])
             continue;
 
         if (!accepted_ranges.empty() && accepted_ranges.back().second == block_idx)
@@ -657,6 +683,9 @@ DictionaryBlockRanges blocksAcceptedByAutomata(
 
     return accepted_ranges;
 }
+
+/// The first window of blocks; each next window is twice as large.
+constexpr size_t INITIAL_PLANNED_DICTIONARY_BLOCKS = 64;
 
 /// The block after the last one starts at the end of the file.
 size_t dictionaryBlockOffset(const DictionarySparseIndex & sparse_index, size_t block_idx, size_t file_size)
@@ -1049,17 +1078,16 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
         return;
     }
 
-    /// Select the blocks from the sparse index before reading any.
+    /// Plan the blocks a window at a time, so that a scan stopped early does not plan the rest.
+    std::vector<AutomatonBlockWalk> walks;
     if (intersect_dictionary)
-        block_ranges = blocksAcceptedByAutomata(sparse_index, block_ranges, analyzer->getPatternAutomata());
-
-    if (block_ranges.empty())
-        return;
+    {
+        walks.reserve(analyzer->getPatternAutomata().size());
+        for (const auto * automaton : analyzer->getPatternAutomata())
+            walks.emplace_back(*automaton);
+    }
 
     const size_t min_bytes_for_seek = state.reader_settings.read_settings.remote_fs_settings.min_bytes_for_seek;
-    const auto dictionary_reads = groupDictionaryReads(sparse_index, block_ranges, dictionary_stream.getFileSize(), min_bytes_for_seek);
-    size_t next_read = 0;
-    announceDictionaryReads(sparse_index, block_ranges, dictionary_stream);
 
     using AutomatonResult = TextIndexDictionaryDFA::Cursor::Result;
     String next_token;
@@ -1068,109 +1096,143 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     size_t postings_to_read = 0;
     std::vector<size_t> matched_indices;
     PaddedPODArray<UInt8> candidate_marks;
-    for (size_t range_idx = 0; range_idx < block_ranges.size(); ++range_idx)
+
+    const size_t blocks_end = block_ranges.empty() ? 0 : block_ranges.back().second;
+    size_t window_begin = block_ranges.empty() ? 0 : block_ranges.front().first;
+    size_t window_size = INITIAL_PLANNED_DICTIONARY_BLOCKS;
+    while (window_begin < blocks_end)
     {
-        if (next_read < dictionary_reads.size() && dictionary_reads[next_read].first == range_idx)
+        size_t window_end = blocks_end;
+        DictionaryBlockRanges accepted_ranges;
+        if (intersect_dictionary)
         {
-            const auto [first_range, end_range] = dictionary_reads[next_read++];
-            startDictionaryRead(sparse_index, block_ranges[first_range].first, block_ranges[end_range - 1].second, dictionary_stream);
+            window_end = std::min(blocks_end, window_begin + window_size);
+            window_size *= 2;
+            accepted_ranges = blocksAcceptedByAutomata(sparse_index, block_ranges, window_begin, window_end, walks);
+        }
+        const auto & planned_ranges = intersect_dictionary ? accepted_ranges : block_ranges;
+
+        /// Skip the blocks that every automaton has walked past.
+        window_begin = window_end;
+        if (!walks.empty())
+        {
+            size_t next_walked_block = walks.front().next_block;
+            for (const auto & walk : walks)
+                next_walked_block = std::min(next_walked_block, walk.next_block);
+            window_begin = std::max(window_end, next_walked_block);
         }
 
-        const auto [range_begin, range_end] = block_ranges[range_idx];
-        for (size_t block_idx = range_begin; block_idx < range_end; ++block_idx)
+        if (planned_ranges.empty())
+            continue;
+
+        const auto dictionary_reads = groupDictionaryReads(sparse_index, planned_ranges, dictionary_stream.getFileSize(), min_bytes_for_seek);
+        size_t next_read = 0;
+        announceDictionaryReads(sparse_index, planned_ranges, dictionary_stream);
+
+        for (size_t range_idx = 0; range_idx < planned_ranges.size(); ++range_idx)
         {
-            /// TODO(ahmadov): Include the byte size of token infos into dictionary block to avoid multi-seek.
-            UInt64 offset_in_file = sparse_index.getOffsetInFile(block_idx);
-            dictionary_stream.seekToMark({offset_in_file, 0});
-            auto * data_buffer = dictionary_stream.getDataBuffer();
-
-            ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
-            auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer).first;
-            const auto & block_tokens = assert_cast<const ColumnString &>(*tokens_column);
-            size_t num_tokens = block_tokens.size();
-
-            matched_indices.clear();
-
-            if (intersect_dictionary)
+            if (next_read < dictionary_reads.size() && dictionary_reads[next_read].first == range_idx)
             {
-                auto lower_bound = [&](size_t begin, std::string_view key)
+                const auto [first_range, end_range] = dictionary_reads[next_read++];
+                startDictionaryRead(sparse_index, planned_ranges[first_range].first, planned_ranges[end_range - 1].second, dictionary_stream);
+            }
+
+            const auto [range_begin, range_end] = planned_ranges[range_idx];
+            for (size_t block_idx = range_begin; block_idx < range_end; ++block_idx)
+            {
+                /// TODO(ahmadov): Include the byte size of token infos into dictionary block to avoid multi-seek.
+                UInt64 offset_in_file = sparse_index.getOffsetInFile(block_idx);
+                dictionary_stream.seekToMark({offset_in_file, 0});
+                auto * data_buffer = dictionary_stream.getDataBuffer();
+
+                ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
+                auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer).first;
+                const auto & block_tokens = assert_cast<const ColumnString &>(*tokens_column);
+                size_t num_tokens = block_tokens.size();
+
+                matched_indices.clear();
+
+                if (intersect_dictionary)
                 {
-                    size_t end = num_tokens;
-                    while (begin < end)
+                    auto lower_bound = [&](size_t begin, std::string_view key)
                     {
-                        size_t middle = begin + (end - begin) / 2;
-                        if (std::string_view(block_tokens.getDataAt(middle)) < key)
-                            begin = middle + 1;
+                        size_t end = num_tokens;
+                        while (begin < end)
+                        {
+                            size_t middle = begin + (end - begin) / 2;
+                            if (std::string_view(block_tokens.getDataAt(middle)) < key)
+                                begin = middle + 1;
+                            else
+                                end = middle;
+                        }
+                        return begin;
+                    };
+                    size_t token_idx = 0;
+                    while (token_idx < num_tokens)
+                    {
+                        auto token = block_tokens.getDataAt(token_idx);
+                        auto result = analyzer->nextPatternToken(token, next_token);
+                        if (result == AutomatonResult::Exhausted)
+                        {
+                            dictionary_exhausted = true;
+                            break;
+                        }
+                        if (result == AutomatonResult::Seek)
+                            token_idx = lower_bound(token_idx + 1, next_token);
                         else
-                            end = middle;
+                        {
+                            /// Keep the existing matcher authoritative, including its
+                            /// literal filters, and attach a token to every matching query.
+                            if (analyzer->addTokenToPatterns(token))
+                                matched_indices.push_back(token_idx);
+                            ++token_idx;
+                        }
                     }
-                    return begin;
-                };
-                size_t token_idx = 0;
-                while (token_idx < num_tokens)
+                }
+                else if (filter_tokens_by_literals)
                 {
-                    auto token = block_tokens.getDataAt(token_idx);
-                    auto result = analyzer->nextPatternToken(token, next_token);
-                    if (result == AutomatonResult::Exhausted)
+                    analyzer->matchTokensByLiterals(block_tokens, candidate_marks, matched_indices);
+                }
+                else
+                {
+                    for (size_t token_idx = 0; token_idx < num_tokens; ++token_idx)
                     {
-                        dictionary_exhausted = true;
-                        break;
-                    }
-                    if (result == AutomatonResult::Seek)
-                        token_idx = lower_bound(token_idx + 1, next_token);
-                    else
-                    {
-                        /// Keep the existing matcher authoritative, including its
-                        /// literal filters, and attach a token to every matching query.
+                        const auto & token = block_tokens.getDataAt(token_idx);
                         if (analyzer->addTokenToPatterns(token))
-                            matched_indices.push_back(token_idx);
-                        ++token_idx;
+                            matched_indices.emplace_back(token_idx);
                     }
                 }
-            }
-            else if (filter_tokens_by_literals)
-            {
-                analyzer->matchTokensByLiterals(block_tokens, candidate_marks, matched_indices);
-            }
-            else
-            {
-                for (size_t token_idx = 0; token_idx < num_tokens; ++token_idx)
-                {
-                    const auto & token = block_tokens.getDataAt(token_idx);
-                    if (analyzer->addTokenToPatterns(token))
-                        matched_indices.emplace_back(token_idx);
-                }
-            }
 
-            if (matched_indices.empty())
-            {
+                if (matched_indices.empty())
+                {
+                    if (dictionary_exhausted)
+                        return;
+                    continue;
+                }
+
+                /// Deserialize only the token infos for matched tokens.
+                auto infos = TextIndexSerialization::deserializeTokenInfos(*data_buffer, num_tokens, matched_indices);
+
+                for (size_t i = 0; i < matched_indices.size(); ++i)
+                {
+                    String token(block_tokens.getDataAt(matched_indices[i]));
+                    postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
+                    analyzer->addTokenInfo(token, infos[i]);
+                }
+
+                if (postings_to_read > max_postings_to_read)
+                {
+                    /// Too many large-posting tokens matched.
+                    /// Not all dictionary blocks were scanned, so the set of matched pattern tokens is incomplete.
+                    analyzer->bypassPatternQueries();
+                    if (use_pattern_bypass_cache)
+                        tokens_cache->setPatternBypass(cache_key);
+                    ProfileEvents::increment(ProfileEvents::TextIndexDiscardPatternScan);
+                    return;
+                }
                 if (dictionary_exhausted)
                     return;
-                continue;
             }
-
-            /// Deserialize only the token infos for matched tokens.
-            auto infos = TextIndexSerialization::deserializeTokenInfos(*data_buffer, num_tokens, matched_indices);
-
-            for (size_t i = 0; i < matched_indices.size(); ++i)
-            {
-                String token(block_tokens.getDataAt(matched_indices[i]));
-                postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
-                analyzer->addTokenInfo(token, infos[i]);
-            }
-
-            if (postings_to_read > max_postings_to_read)
-            {
-                /// Too many large-posting tokens matched.
-                /// Not all dictionary blocks were scanned, so the set of matched pattern tokens is incomplete.
-                analyzer->bypassPatternQueries();
-                if (use_pattern_bypass_cache)
-                    tokens_cache->setPatternBypass(cache_key);
-                ProfileEvents::increment(ProfileEvents::TextIndexDiscardPatternScan);
-                return;
-            }
-            if (dictionary_exhausted)
-                return;
         }
     }
 }
