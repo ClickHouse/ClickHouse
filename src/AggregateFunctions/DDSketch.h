@@ -76,7 +76,10 @@ public:
             return std::numeric_limits<Float64>::quiet_NaN(); // Return NaN if the conditions are not met
         }
 
-        Float64 rank = quantile * (count - 1);
+        /// The count can be below 1 in states written by earlier versions: their remapped bins are fractional, and
+        /// do not add up exactly or lost a part of the count. A negative rank would select the negative store,
+        /// even an empty one
+        Float64 rank = quantile * std::max(count - 1, 0.0);
         Float64 quantile_value = 0;
         if (rank < negative_store->count)
         {
@@ -268,10 +271,12 @@ private:
                 Float64 in_size = in_upper_bound - in_lower_bound;
                 // Distribute counts to new bins
                 static constexpr int max_remap_iterations = 100000;
-                /// The last kept piece gets the rest of the count, including skipped slivers, so the pieces sum exactly
-                /// to the old count, otherwise `get` can compute a negative rank
+                /// The pieces are rounded to whole counts, and the last kept piece gets the rest of the count, including
+                /// skipped slivers. So the bins stay whole and add up exactly, in any order, however many times the sketch
+                /// is remapped. Fractional pieces accumulate rounding errors: after a few remaps the count of a single
+                /// value is slightly below 1 and `get` computes a negative rank, or a sum of bins is slightly above
+                /// a whole rank and `keyAtRank` stops one value too early
                 Float64 remaining_count = old_bin_count;
-                bool has_last = false;
                 /// An old bin below the lowest new bin overlaps none, it goes where `key` puts its values
                 int last_index = new_index;
                 Float64 last_count = 0;
@@ -289,16 +294,17 @@ private:
                     Float64 proportion = intersection_size / in_size;
                     if (proportion < min_remap_proportion)
                         continue;
-                    if (has_last)
+                    /// A piece that rounds to zero is not added: it would extend the key range of the store with an empty bin
+                    if (last_count > 0)
                     {
                         target_store->add(last_index, last_count);
                         remaining_count -= last_count;
                     }
-                    has_last = true;
                     last_index = new_index;
-                    last_count = proportion * old_bin_count;
+                    last_count = std::min(std::round(proportion * old_bin_count), remaining_count);
                 }
-                target_store->add(last_index, remaining_count);
+                if (remaining_count > 0)
+                    target_store->add(last_index, remaining_count);
             }
         };
 
