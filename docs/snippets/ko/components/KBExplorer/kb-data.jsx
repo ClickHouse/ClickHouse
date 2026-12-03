@@ -87,6 +87,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "title": "APPEND 갱신 가능 구체화 뷰에서 ALTER TABLE ... MODIFY REFRESH가 실패합니다",
+      "description": "APPEND 갱신 가능 구체화 뷰의 일정을 변경할 때 SQL 문에 APPEND를 다시 명시하지 않으면 NOT_IMPLEMENTED 오류가 발생합니다. 모드를 전환하려면 CREATE OR REPLACE가 필요합니다.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "configuration-settings/alter-user-settings-exception",
       "title": "Alter user settings exception",
       "description": "Handing the an exception thrown when altering user settings",
@@ -165,6 +176,17 @@ export const kbIndex = {
       "href": "/ko/resources/support-center/knowledge-base/general-faqs/time-series",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "materialized-views/group-by-modifiers-in-materialized-views",
+      "title": "materialized view에서 CUBE, ROLLUP 또는 GROUPING SETS를 사용할 수 있습니까?",
+      "description": "GROUP BY 수정자는 증분형 materialized view에서 사용할 수 있습니다. 소계 행(rows)이 키 값이 실제로 비어 있거나 0인 행과 섞이지 않도록 target table에 GROUPING 컬럼을 저장하십시오.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Best Practices"
+      ]
     },
     {
       "id": "queries-sql/pivot",
@@ -645,6 +667,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "title": "하나의 materialized view로 데이터를 여러 시간 버킷(time bucket)으로 집계하는 방법",
+      "description": "하나의 materialized view에서 ARRAY JOIN을 사용하여 5분 단위, 시간별, 일별 집계 결과를 하나의 AggregatingMergeTree 테이블에 기록하고 원본 테이블의 데이터와 비교하여 검증하십시오.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "사용자 정의 설정으로 동적 행 정책(row policy)을 구성하는 방법",
       "description": "하나의 행 정책(row policy)으로 테이블(table)을 테넌트별로 필터링하십시오. 이 정책은 getSetting으로 사용자 정의 SQL_ 설정을 읽으며, 각 쿼리(query), 세션 또는 사용자가 해당 설정값을 제공합니다.",
@@ -1077,6 +1110,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/last-point-queries-materialized-view-vs-projection",
+      "title": "그룹별 최신 행을 유지하는 방법: materialized view와 프로젝션(projection) 비교",
+      "description": "LIMIT BY 또는 argMax로 각 키의 최신 행을 구한 다음, AggregatingMergeTree materialized view 또는 집계 프로젝션(projection)을 사용하여 이 결과를 미리 계산하십시오.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
       "title": "다른 배열의 키를 사용해 한 배열의 값을 조회하는 방법",
       "description": "mapFromArrays와 arrayMap을 사용해 키 배열 또는 중첩된 키 배열(arrays)을 두 번째 배열의 해당 값으로 변환하는 방법과 일치하는 키가 없을 때의 동작을 알아봅니다.",
@@ -1253,6 +1297,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-import-export/s3queue-rotate-credentials",
+      "title": "파일을 재처리하지 않고 S3Queue 테이블의 자격 증명을 교체하는 방법",
+      "description": "동일한 keeper_path에 새 자격 증명을 사용하는 두 번째 테이블을 생성하고, 두 테이블을 교환한 다음 기존 테이블을 삭제하여 S3Queue 테이블의 액세스 키를 교체하십시오.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Security and Authentication",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "data-import-export/kafka-table-engine-dead-letter-topic",
+      "title": "Kafka 테이블 엔진으로 형식이 잘못된 Kafka 메시지를 데드 레터 토픽으로 라우팅하는 방법",
+      "description": "kafka_handle_error_mode = stream 설정과 2개의 materialized view를 사용하여 형식이 올바른 Kafka 메시지는 테이블에 삽입하고 파싱에 실패한 메시지는 데드 레터 토픽으로 보내십시오.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
       "title": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
       "description": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
@@ -1272,6 +1340,17 @@ export const kbIndex = {
         "Performance and Optimizations",
         "Settings",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/s3queue-store-file-name-and-path",
+      "title": "S3Queue로 데이터를 수집할 때 원본 파일 이름과 경로를 저장하는 방법",
+      "description": "materialized view에서 _path 및 _file 가상 컬럼(virtual columns)을 선택하여 S3Queue 테이블을 통해 수집한 각 행에 원본 파일의 이름과 경로를 저장하십시오.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources"
       ]
     },
     {
@@ -1307,6 +1386,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-import-export/json-array-of-objects-to-rows",
+      "title": "JSON 응답의 객체 배열을 테이블 행(rows)으로 변환하는 방법",
+      "description": "REST API 응답처럼 레코드가 객체 배열 안에 중첩된 JSON 문서를 읽고, ARRAY JOIN으로 배열을 펼쳐 객체마다 하나의 테이블 행을 생성하십시오.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Data Ingestion"
       ]
     },
     {
@@ -2169,6 +2259,29 @@ export const kbIndex = {
         "Troubleshooting",
         "Performance and Optimizations",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/date-time-input-format-does-not-apply-to-date",
+      "title": "ISO 8601 날짜 및 시간 문자열을 Date 컬럼에 삽입하면 왜 실패합니까?",
+      "description": "date_time_input_format 설정은 DateTime과 DateTime64에만 적용됩니다. Date 컬럼(column)은 YYYY-MM-DD 형식을 허용하므로 2018-06-08T01:02:03.000Z와 같은 값은 삽입(insert) 시 변환해야 합니다.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Errors and Exceptions",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "materialized-views/materialized-view-join-inserts-default-values",
+      "title": "JOIN을 사용하는 materialized view가 빈 문자열, 0 또는 1970-01-01을 삽입하는 이유는 무엇입니까?",
+      "description": "materialized view는 SELECT의 컬럼(column)을 이름을 기준으로 target table의 컬럼과 연결합니다. o.order_id와 같은 이름의 JOIN 컬럼은 target table에 일치하는 컬럼이 없어 기본값이 저장됩니다.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
       ]
     },
     {

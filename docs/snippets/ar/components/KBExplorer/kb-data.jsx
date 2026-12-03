@@ -87,6 +87,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "title": "فشل ALTER TABLE ... MODIFY REFRESH عند تطبيقه على عرض مُجسَّد قابل للتحديث بوضع APPEND",
+      "description": "يفشل تغيير الجدول الزمني لعرض مُجسَّد قابل للتحديث بوضع APPEND مع ظهور الخطأ NOT_IMPLEMENTED ما لم تتضمن العبارة APPEND مجددًا. ويتطلب التبديل بين الأوضاع استخدام CREATE OR REPLACE.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "configuration-settings/alter-user-settings-exception",
       "title": "Alter user settings exception",
       "description": "Handing the an exception thrown when altering user settings",
@@ -165,6 +176,17 @@ export const kbIndex = {
       "href": "/ar/resources/support-center/knowledge-base/general-faqs/time-series",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "materialized-views/group-by-modifiers-in-materialized-views",
+      "title": "هل يمكنني استخدام CUBE أو ROLLUP أو GROUPING SETS في عرض مُجسَّد؟",
+      "description": "تعمل مُعدِّلات GROUP BY في عرض مُجسَّد تزايدي. خزّن عمود GROUPING في جدول الهدف حتى لا تختلط صفوف المجاميع الفرعية بالصفوف ذات المفاتيح الفارغة أو الصفرية الفعلية.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Best Practices"
+      ]
     },
     {
       "id": "queries-sql/pivot",
@@ -645,6 +667,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "title": "كيفية تجميع البيانات في عدة فترات زمنية باستخدام عرض مُجسَّد واحد",
+      "description": "استخدم ARRAY JOIN في عرض مُجسَّد واحد لكتابة تجميعات لكل 5 دقائق ولكل ساعة ولكل يوم في جدول AggregatingMergeTree واحد، وتحقّق منها بمقارنتها بالجدول المصدر.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "كيفية إنشاء سياسة صفوف ديناميكية باستخدام إعداد مخصص",
       "description": "صفِّ بيانات جدول حسب المستأجر باستخدام سياسة صفوف واحدة: تقرأ السياسة إعدادًا مخصصًا بالبادئة SQL_ باستخدام getSetting، وتُحدَّد قيمته لكل استعلام أو جلسة أو مستخدم.",
@@ -1077,6 +1110,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/last-point-queries-materialized-view-vs-projection",
+      "title": "كيفية الاحتفاظ بأحدث صف لكل مجموعة: مقارنة العرض المُجسَّد بالإسقاط",
+      "description": "احصل على أحدث صف لكل مفتاح باستخدام LIMIT BY أو argMax، ثم احسب النتيجة مسبقًا باستخدام عرض مُجسَّد يستند إلى AggregatingMergeTree أو إسقاط تجميعي.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
       "title": "كيفية البحث عن قيم مصفوفة باستخدام مفاتيح من مصفوفة أخرى",
       "description": "كيفية تحويل مصفوفة من المفاتيح، أو مصفوفات متداخلة من المفاتيح، إلى القيم المطابقة لها من مصفوفة ثانية باستخدام mapFromArrays وarrayMap، وما يحدث عند غياب المفاتيح.",
@@ -1253,6 +1297,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-import-export/s3queue-rotate-credentials",
+      "title": "كيفية تجديد بيانات اعتماد جدول S3Queue دون إعادة معالجة الملفات",
+      "description": "لاستبدال مفتاح الوصول لجدول S3Queue، أنشئ جدولًا ثانيًا ببيانات الاعتماد الجديدة وبقيمة keeper_path نفسها، ثم بادل بين الجدولين واحذف الجدول القديم.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Security and Authentication",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "data-import-export/kafka-table-engine-dead-letter-topic",
+      "title": "كيفية توجيه رسائل Kafka ذات التنسيق غير الصحيح إلى موضوع dead-letter باستخدام محرك جداول Kafka",
+      "description": "استخدم kafka_handle_error_mode = stream وعرضين مُجسَّدين لإدراج رسائل Kafka ذات التنسيق الصحيح في جدول وإرسال الرسائل التي يتعذر تحليلها إلى موضوع dead-letter.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
       "title": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
       "description": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
@@ -1272,6 +1340,17 @@ export const kbIndex = {
         "Performance and Optimizations",
         "Settings",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/s3queue-store-file-name-and-path",
+      "title": "كيفية تخزين اسم الملف المصدر ومساره عند استيعاب البيانات باستخدام S3Queue",
+      "description": "احتفظ باسم الملف المصدر ومساره لكل صف يُستوعَب عبر جدول S3Queue، وذلك باختيار العمودين الافتراضيين _path و_file في العرض المُجسَّد.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources"
       ]
     },
     {
@@ -1307,6 +1386,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-import-export/json-array-of-objects-to-rows",
+      "title": "كيفية تحويل مصفوفة من الكائنات في استجابة JSON إلى صفوف في جدول",
+      "description": "اقرأ مستند JSON يحتوي على سجلات ضمن مصفوفة من الكائنات، مثل استجابة واجهة REST API، ثم وسّع المصفوفة باستخدام ARRAY JOIN لتحصل على صف في الجدول لكل كائن.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Data Ingestion"
       ]
     },
     {
@@ -2169,6 +2259,29 @@ export const kbIndex = {
         "Troubleshooting",
         "Performance and Optimizations",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/date-time-input-format-does-not-apply-to-date",
+      "title": "لماذا يفشل إدراج سلسلة نصية للتاريخ والوقت بتنسيق ISO 8601 في عمود من نوع Date؟",
+      "description": "ينطبق الإعداد date_time_input_format على DateTime وDateTime64 فقط. يقبل column من النوع Date الصيغة YYYY-MM-DD، لذا يجب تحويل قيمة مثل 2018-06-08T01:02:03.000Z أثناء الإدراج.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Errors and Exceptions",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "materialized-views/materialized-view-join-inserts-default-values",
+      "title": "لماذا يؤدي استخدام JOIN في العرض المُجسَّد لديّ إلى إدراج سلاسل نصية فارغة أو أصفار أو 1970-01-01؟",
+      "description": "يطابق العرض المُجسَّد أسماء column في عبارة SELECT مع أسمائها في جدول الهدف. وإذا كان اسم column في JOIN على شاكلة o.order_id، فلن يطابق أي اسم في جدول الهدف، فتُستخدم فيه القيم الافتراضية.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
       ]
     },
     {

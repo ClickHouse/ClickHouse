@@ -63,7 +63,12 @@
             "es/resources/support-center/knowledge-base/data-import-export/mysql-to-parquet-csv-json",
             "es/resources/support-center/knowledge-base/data-import-export/parquet-to-csv-json",
             "es/resources/support-center/knowledge-base/data-import-export/postgresql-to-parquet-csv-json",
-            "es/resources/support-center/knowledge-base/data-import-export/s3-export-data-year-month-folders"
+            "es/resources/support-center/knowledge-base/data-import-export/s3-export-data-year-month-folders",
+            "es/resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
+            "es/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
+            "es/resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
+            "es/resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
+            "es/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials"
           ]
         },
         {
@@ -186,7 +191,12 @@
             "es/resources/support-center/knowledge-base/materialized-views/how-to-display-queries-using-mv",
             "es/resources/support-center/knowledge-base/materialized-views/how-to-use-parametrised-views",
             "es/resources/support-center/knowledge-base/materialized-views/projection-example",
-            "es/resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts"
+            "es/resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts",
+            "es/resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
+            "es/resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
+            "es/resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
+            "es/resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+            "es/resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view"
           ]
         },
         {

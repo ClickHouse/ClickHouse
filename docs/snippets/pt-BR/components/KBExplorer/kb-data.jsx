@@ -87,6 +87,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "title": "ALTER TABLE ... MODIFY REFRESH falha em uma view materializada atualizável com APPEND",
+      "description": "A alteração do agendamento de uma view materializada atualizável com APPEND falha com o erro NOT_IMPLEMENTED, a menos que a instrução repita APPEND. Para mudar de modo, é necessário usar CREATE OR REPLACE.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "configuration-settings/alter-user-settings-exception",
       "title": "Alter user settings exception",
       "description": "Handing the an exception thrown when altering user settings",
@@ -165,6 +176,17 @@ export const kbIndex = {
       "href": "/pt-BR/resources/support-center/knowledge-base/general-faqs/time-series",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "materialized-views/group-by-modifiers-in-materialized-views",
+      "title": "Posso usar CUBE, ROLLUP ou GROUPING SETS em uma visão materializada?",
+      "description": "Os modificadores de GROUP BY funcionam em uma view materializada incremental. Armazene uma coluna GROUPING na tabela de destino para que as linhas de subtotal não se misturem com linhas cujas chaves sejam de fato vazias ou tenham valor zero.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Best Practices"
+      ]
     },
     {
       "id": "queries-sql/pivot",
@@ -645,6 +667,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "title": "Como agregar dados em vários intervalos de tempo com uma única visão materializada",
+      "description": "Use ARRAY JOIN em uma visão materializada para gravar agregações a cada 5 minutos, por hora e por dia em uma única tabela AggregatingMergeTree e compare os resultados com os dados da tabela de origem.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "Como criar uma política de linha dinâmica com uma configuração personalizada",
       "description": "Filtre uma tabela por locatário com uma única política de linha: a política lê uma configuração personalizada SQL_ usando getSetting, e cada consulta, sessão ou usuário fornece o valor.",
@@ -1077,6 +1110,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/last-point-queries-materialized-view-vs-projection",
+      "title": "Como manter a linha mais recente por grupo: visão materializada versus projeção",
+      "description": "Obtenha a linha mais recente de cada chave com LIMIT BY ou argMax e, em seguida, pré-calcule esse resultado com uma visão materializada AggregatingMergeTree ou com uma projeção de agregação.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
       "title": "Como buscar valores de um array pelas chaves de outro array",
       "description": "Como converter um array de chaves ou arrays aninhados de chaves nos valores correspondentes de um segundo array com mapFromArrays e arrayMap, e o que acontece quando há chaves ausentes.",
@@ -1253,6 +1297,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-import-export/s3queue-rotate-credentials",
+      "title": "Como trocar as credenciais de uma tabela S3Queue sem reprocessar arquivos",
+      "description": "Substitua a chave de acesso de uma tabela S3Queue criando uma segunda tabela com as novas credenciais e o mesmo keeper_path, trocando as duas tabelas entre si e excluindo a antiga.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Security and Authentication",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "data-import-export/kafka-table-engine-dead-letter-topic",
+      "title": "Como encaminhar mensagens Kafka malformadas para um tópico dead-letter com o mecanismo de tabela Kafka",
+      "description": "Use kafka_handle_error_mode = stream e duas visões materializadas para inserir mensagens Kafka bem-formadas em uma tabela e enviar as mensagens que não puderem ser analisadas para um tópico dead-letter.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
       "title": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
       "description": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
@@ -1272,6 +1340,17 @@ export const kbIndex = {
         "Performance and Optimizations",
         "Settings",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/s3queue-store-file-name-and-path",
+      "title": "Como armazenar o nome e o caminho do arquivo de origem durante a ingestão com S3Queue",
+      "description": "Preserve o nome e o caminho do arquivo de origem de cada linha ingerida por meio de uma tabela S3Queue selecionando as colunas virtuais _path e _file na visão materializada.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources"
       ]
     },
     {
@@ -1307,6 +1386,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-import-export/json-array-of-objects-to-rows",
+      "title": "Como transformar um array de objetos em uma resposta JSON em linhas de uma tabela",
+      "description": "Leia um documento JSON cujos registros estejam aninhados em um array de objetos, como uma resposta de uma API REST, e use ARRAY JOIN para expandir o array em uma linha de tabela por objeto.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Data Ingestion"
       ]
     },
     {
@@ -2169,6 +2259,29 @@ export const kbIndex = {
         "Troubleshooting",
         "Performance and Optimizations",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/date-time-input-format-does-not-apply-to-date",
+      "title": "Por que a inserção de uma string de data e hora no formato ISO 8601 em uma coluna Date falha?",
+      "description": "A configuração date_time_input_format se aplica apenas a DateTime e DateTime64. Uma coluna Date aceita YYYY-MM-DD, portanto um valor como 2018-06-08T01:02:03.000Z deve ser convertido durante o insert.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Errors and Exceptions",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "materialized-views/materialized-view-join-inserts-default-values",
+      "title": "Por que minha visão materializada com um JOIN insere strings vazias, zeros ou 1970-01-01?",
+      "description": "Uma visão materializada associa as colunas de seu SELECT às da tabela de destino pelo nome. Uma coluna do JOIN com um nome como o.order_id não corresponde a nenhuma coluna da tabela de destino, que acaba recebendo valores default.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
       ]
     },
     {

@@ -87,6 +87,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "title": "APPEND リフレッシャブルmaterialized view で ALTER TABLE ... MODIFY REFRESH が失敗する",
+      "description": "APPEND リフレッシャブルmaterialized view のスケジュールを変更する際、ステートメントで APPEND を再指定しないと NOT_IMPLEMENTED エラーで失敗します。モードの切り替えには CREATE OR REPLACE が必要です。",
+      "href": "/resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "configuration-settings/alter-user-settings-exception",
       "title": "Alter user settings exception",
       "description": "Handing the an exception thrown when altering user settings",
@@ -165,6 +176,17 @@ export const kbIndex = {
       "href": "/ja/resources/support-center/knowledge-base/general-faqs/time-series",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "materialized-views/group-by-modifiers-in-materialized-views",
+      "title": "materialized view で CUBE、ROLLUP、GROUPING SETS は使用できますか？",
+      "description": "GROUP BY 修飾子はインクリメンタルmaterialized view で使用できます。小計行が、キーの値が実際に空またはゼロである行と混在しないように、ターゲットテーブルに GROUPING カラムを保存してください。",
+      "href": "/resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Best Practices"
+      ]
     },
     {
       "id": "queries-sql/pivot",
@@ -645,6 +667,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "title": "単一の materialized view でデータを複数の時間バケットに集約する方法",
+      "description": "単一の materialized view で ARRAY JOIN を使用して、5分ごと、毎時、毎日の集約結果を単一の AggregatingMergeTree テーブルに書き込み、ソーステーブルのデータと照合します。",
+      "href": "/resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "カスタム設定を使用して動的な行ポリシーを作成する方法",
       "description": "単一の行ポリシーでテナントごとにテーブルをフィルタリングします。ポリシーはgetSettingでカスタムのSQL_設定を読み取り、その値はクエリ、セッション、ユーザーごとに指定します。",
@@ -1077,6 +1110,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/last-point-queries-materialized-view-vs-projection",
+      "title": "グループごとに最新の行を保持する方法：materialized view とプロジェクションの比較",
+      "description": "LIMIT BY または argMax でキーごとの最新の行を取得し、AggregatingMergeTree を使用した materialized view または集約プロジェクションでその結果を事前に計算します。",
+      "href": "/resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
       "title": "別の配列のキーを使って配列の値を検索する方法",
       "description": "mapFromArrays と arrayMap を使い、キーの配列やキーを含むネストされた Array を、別の配列内の対応する値に変換する方法と、キーが存在しない場合の動作を解説します。",
@@ -1253,6 +1297,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-import-export/s3queue-rotate-credentials",
+      "title": "ファイルを再処理せずに S3Queue テーブルの認証情報をローテーションする方法",
+      "description": "同じ keeper_path を指定し、新しい認証情報を使用する別のテーブルを作成します。その後、両テーブルを入れ替えて古いテーブルを削除することで、S3Queue テーブルのアクセスキーを置き換えます。",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Security and Authentication",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "data-import-export/kafka-table-engine-dead-letter-topic",
+      "title": "Kafka テーブルエンジンで不正な形式の Kafka メッセージをデッドレタートピックに転送する方法",
+      "description": "kafka_handle_error_mode = stream と2つの materialized view を使用して、正しい形式の Kafka メッセージをテーブルに挿入し、解析に失敗したメッセージをデッドレタートピックに送信します。",
+      "href": "/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
       "title": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
       "description": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
@@ -1272,6 +1340,17 @@ export const kbIndex = {
         "Performance and Optimizations",
         "Settings",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/s3queue-store-file-name-and-path",
+      "title": "S3Queue での取り込み時にソースファイルの名前とパスを保存する方法",
+      "description": "materialized view で仮想カラム _path と _file を選択し、S3Queue テーブル経由で取り込む各行にソースファイルの名前とパスを保持します。",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources"
       ]
     },
     {
@@ -1307,6 +1386,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-import-export/json-array-of-objects-to-rows",
+      "title": "JSON レスポンス内のオブジェクトの配列をテーブルの行に変換する方法",
+      "description": "REST API レスポンスなど、オブジェクトの配列内にレコードがネストされている JSON ドキュメントを読み込み、ARRAY JOIN で配列を展開して、各オブジェクトをテーブルの個別の行に変換します。",
+      "href": "/resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Data Ingestion"
       ]
     },
     {
@@ -2169,6 +2259,29 @@ export const kbIndex = {
         "Troubleshooting",
         "Performance and Optimizations",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/date-time-input-format-does-not-apply-to-date",
+      "title": "ISO 8601 形式の日付と時刻の文字列を Date カラムに挿入すると失敗するのはなぜですか？",
+      "description": "date_time_input_format 設定は、DateTime と DateTime64 にのみ適用されます。Date カラムは YYYY-MM-DD 形式を受け付けるため、2018-06-08T01:02:03.000Z のような値は挿入時に変換する必要があります。",
+      "href": "/resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Errors and Exceptions",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "materialized-views/materialized-view-join-inserts-default-values",
+      "title": "JOIN を使用した materialized view が空文字列、ゼロ、または 1970-01-01 を挿入するのはなぜですか？",
+      "description": "materialized view は、SELECT のカラムとターゲットテーブルのカラムを名前で対応付けます。o.order_id のような名前の JOIN カラムは、ターゲットテーブルのどのカラムとも名前が一致しないため、デフォルト値が格納されます。",
+      "href": "/resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
       ]
     },
     {

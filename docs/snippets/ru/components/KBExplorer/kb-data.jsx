@@ -87,6 +87,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "title": "ALTER TABLE ... MODIFY REFRESH завершается ошибкой для refreshable materialized view в режиме APPEND",
+      "description": "Изменение расписания refreshable materialized view в режиме APPEND завершается ошибкой NOT_IMPLEMENTED, если в команде повторно не указан APPEND. Для переключения режимов требуется CREATE OR REPLACE.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "configuration-settings/alter-user-settings-exception",
       "title": "Исключение при изменении пользовательских настроек",
       "description": "Handing the an exception thrown when altering user settings",
@@ -165,6 +176,17 @@ export const kbIndex = {
       "href": "/ru/resources/support-center/knowledge-base/general-faqs/time-series",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "materialized-views/group-by-modifiers-in-materialized-views",
+      "title": "Можно ли использовать CUBE, ROLLUP или GROUPING SETS в materialized view?",
+      "description": "Модификаторы GROUP BY работают в incremental materialized view. Сохраняйте столбец GROUPING в целевой таблице, чтобы отличать строки промежуточных итогов от строк, в которых ключи действительно имеют пустые или нулевые значения.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Best Practices"
+      ]
     },
     {
       "id": "queries-sql/pivot",
@@ -645,6 +667,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "title": "Как агрегировать данные по нескольким временным интервалам с помощью одного materialized view",
+      "description": "Используйте ARRAY JOIN в одном materialized view, чтобы записывать агрегаты за 5-минутные, часовые и суточные интервалы в одну таблицу AggregatingMergeTree и сверять их с данными исходной таблицы.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "Как создать динамическую политику доступа к строкам с помощью пользовательской настройки",
       "description": "Фильтруйте данные таблицы для каждого арендатора с помощью одной политики доступа к строкам: политика считывает пользовательскую настройку SQL_ с помощью getSetting, а её значение задаётся на уровне запроса, сеанса или пользователя.",
@@ -1077,6 +1110,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/last-point-queries-materialized-view-vs-projection",
+      "title": "Как сохранять последнюю строку для каждой группы: materialized view или проекция",
+      "description": "Получите последнюю строку для каждого ключа с помощью LIMIT BY или argMax, а затем организуйте предварительное вычисление результата с помощью materialized view на базе AggregatingMergeTree или агрегирующей проекции.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
       "title": "Как найти значения в одном массиве по ключам из другого",
       "description": "Как преобразовать массив ключей или вложенные массивы ключей в соответствующие значения из второго массива с помощью mapFromArrays и arrayMap и что происходит, если ключ не найден.",
@@ -1253,6 +1297,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-import-export/s3queue-rotate-credentials",
+      "title": "Как сменить учётные данные таблицы S3Queue без повторной обработки файлов",
+      "description": "Чтобы заменить ключ доступа таблицы S3Queue, создайте вторую таблицу с новыми учётными данными и тем же keeper_path, поменяйте таблицы местами и удалите старую.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Security and Authentication",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "data-import-export/kafka-table-engine-dead-letter-topic",
+      "title": "Как направлять некорректные сообщения Kafka в топик dead-letter с помощью движка таблиц Kafka",
+      "description": "Используйте kafka_handle_error_mode = stream и два materialized view, чтобы вставлять корректные сообщения Kafka в таблицу, а сообщения, которые не удалось разобрать, отправлять в топик dead-letter.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
       "title": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
       "description": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
@@ -1272,6 +1340,17 @@ export const kbIndex = {
         "Performance and Optimizations",
         "Settings",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/s3queue-store-file-name-and-path",
+      "title": "Как сохранять имя и путь исходного файла при загрузке данных с помощью S3Queue",
+      "description": "Сохраняйте имя и путь исходного файла для каждой строки, загруженной через таблицу S3Queue, выбирая виртуальные столбцы _path и _file в materialized view.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources"
       ]
     },
     {
@@ -1307,6 +1386,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-import-export/json-array-of-objects-to-rows",
+      "title": "Как преобразовать массив объектов из JSON-ответа в строки таблицы",
+      "description": "Прочитайте JSON-документ, в котором записи хранятся в массиве объектов, например ответ REST API, и разверните массив с помощью ARRAY JOIN так, чтобы каждому объекту соответствовала одна строка таблицы.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Data Ingestion"
       ]
     },
     {
@@ -2169,6 +2259,29 @@ export const kbIndex = {
         "Troubleshooting",
         "Performance and Optimizations",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/date-time-input-format-does-not-apply-to-date",
+      "title": "Почему вставка строки с датой и временем в формате ISO 8601 в столбец Date завершается ошибкой?",
+      "description": "Настройка date_time_input_format применяется только к типам DateTime и DateTime64. Столбец типа Date принимает значения в формате YYYY-MM-DD, поэтому значение вида 2018-06-08T01:02:03.000Z необходимо преобразовать при вставке.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Errors and Exceptions",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "materialized-views/materialized-view-join-inserts-default-values",
+      "title": "Почему при вставке через materialized view с JOIN появляются пустые строки, нули или 1970-01-01?",
+      "description": "В materialized view столбцы из SELECT сопоставляются со столбцами целевой таблицы по имени. Для столбца JOIN с именем вида o.order_id соответствующий столбец не находится, поэтому в целевую таблицу вставляются значения по умолчанию.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
       ]
     },
     {

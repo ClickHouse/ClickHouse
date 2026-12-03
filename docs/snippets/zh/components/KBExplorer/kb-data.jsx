@@ -87,6 +87,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "title": "对 APPEND 模式的可刷新materialized view 执行 ALTER TABLE ... MODIFY REFRESH 失败",
+      "description": "更改 APPEND 模式的可刷新materialized view 的调度计划时，除非在语句中再次指定 APPEND，否则会报 NOT_IMPLEMENTED 错误。切换模式需要使用 CREATE OR REPLACE。",
+      "href": "/resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "configuration-settings/alter-user-settings-exception",
       "title": "Alter user settings exception",
       "description": "Handing the an exception thrown when altering user settings",
@@ -165,6 +176,17 @@ export const kbIndex = {
       "href": "/zh/resources/support-center/knowledge-base/general-faqs/time-series",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "materialized-views/group-by-modifiers-in-materialized-views",
+      "title": "可以在 materialized view 中使用 CUBE、ROLLUP 或 GROUPING SETS 吗？",
+      "description": "GROUP BY 修饰符可用于增量materialized view。在 target table 中存储 GROUPING 列，以免小计行与键值本身为空或为零的行混淆。",
+      "href": "/resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Best Practices"
+      ]
     },
     {
       "id": "queries-sql/pivot",
@@ -645,6 +667,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "title": "如何使用单个 materialized view 将数据聚合到多个时间桶中",
+      "description": "在一个 materialized view 中使用 ARRAY JOIN，将按 5 分钟、小时和天聚合的结果写入同一个 AggregatingMergeTree 表，并与源表核对。",
+      "href": "/resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "如何使用自定义设置构建动态行策略",
       "description": "使用单个行策略按租户过滤表中的数据：该策略通过 getSetting 读取自定义 SQL_ 设置，其值由各个查询、会话或用户提供。",
@@ -1077,6 +1110,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/last-point-queries-materialized-view-vs-projection",
+      "title": "如何保留每组的最新行：materialized view 与投影对比",
+      "description": "使用 LIMIT BY 或 argMax 获取每个键对应的最新行，再通过基于 AggregatingMergeTree 的 materialized view 或聚合投影预先计算结果。",
+      "href": "/resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations"
+      ]
+    },
+    {
       "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
       "title": "如何根据一个 array 中的键查找另一个 array 中的值",
       "description": "如何使用 mapFromArrays 和 arrayMap，将键组成的 array 或嵌套数组映射为另一个 array 中的对应值，以及找不到键时如何处理。",
@@ -1253,6 +1297,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-import-export/s3queue-rotate-credentials",
+      "title": "如何在不重新处理文件的情况下轮换 S3Queue 表的凭证",
+      "description": "使用新凭证和相同的 keeper_path 创建第二张表，交换两张表，再删除旧表，即可替换 S3Queue 表的访问密钥。",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Security and Authentication",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "data-import-export/kafka-table-engine-dead-letter-topic",
+      "title": "如何使用 Kafka 表引擎将格式错误的 Kafka 消息路由到 dead-letter topic",
+      "description": "使用 kafka_handle_error_mode = stream 和两个物化视图，将格式正确的 Kafka 消息插入表中，并将解析失败的消息发送到 dead-letter topic。",
+      "href": "/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
       "title": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
       "description": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
@@ -1272,6 +1340,17 @@ export const kbIndex = {
         "Performance and Optimizations",
         "Settings",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/s3queue-store-file-name-and-path",
+      "title": "如何在使用 S3Queue 摄取数据时存储源文件名和路径",
+      "description": "在 materialized view 中选择 _path 和 _file 虚拟列，为通过 S3Queue 表摄取的每一行保留源文件名和路径。",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources"
       ]
     },
     {
@@ -1307,6 +1386,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-import-export/json-array-of-objects-to-rows",
+      "title": "如何将 JSON 响应中的对象 array 转换为表中的行",
+      "description": "读取记录嵌套在对象 array 中的 JSON 文档（例如 REST API 响应），再使用 ARRAY JOIN 展开该 array，使每个对象对应表中的一行。",
+      "href": "/resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Data Ingestion"
       ]
     },
     {
@@ -2169,6 +2259,29 @@ export const kbIndex = {
         "Troubleshooting",
         "Performance and Optimizations",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/date-time-input-format-does-not-apply-to-date",
+      "title": "为什么将 ISO 8601 日期和时间字符串插入 Date 列会失败？",
+      "description": "date_time_input_format 设置仅适用于 DateTime 和 DateTime64。Date 列接受 YYYY-MM-DD 格式，因此插入 2018-06-08T01:02:03.000Z 这样的值时必须进行转换。",
+      "href": "/resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Errors and Exceptions",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "materialized-views/materialized-view-join-inserts-default-values",
+      "title": "为什么包含 JOIN 的 materialized view 会插入空字符串、零或 1970-01-01？",
+      "description": "materialized view 按列名将其 SELECT 中的列与 target table 中的列进行匹配。o.order_id 这样的 JOIN 列名匹配不到任何列，因此 target table 会使用默认值。",
+      "href": "/resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
       ]
     },
     {
