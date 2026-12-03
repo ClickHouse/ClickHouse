@@ -21,7 +21,7 @@ INSERT INTO t_lazy_final_gate_small SELECT number, 1, if(number >= 6400 AND numb
 INSERT INTO t_lazy_final_gate_small SELECT number, 2, if(number >= 6400 AND number < 12800, 5, 0), 'b' FROM numbers(64000);
 INSERT INTO t_lazy_final_gate_small SELECT number, 3, if(number >= 6400 AND number < 12800, 5, 0), 'c' FROM numbers(64000);
 
--- Only the first part has `tag = 5`, so the expansion adds the granules of the two other parts: 3 times more granules.
+-- Only the first part has `tag = 5`, so the expansion adds the granules of the five other parts: 6 times more granules.
 CREATE TABLE t_lazy_final_gate_large (key UInt64, ver UInt64, tag UInt8, payload String, INDEX idx_tag tag TYPE minmax GRANULARITY 1)
 ENGINE = ReplacingMergeTree(ver) ORDER BY key SETTINGS index_granularity = 64;
 SYSTEM STOP MERGES t_lazy_final_gate_large;
@@ -29,6 +29,9 @@ INSERT INTO t_lazy_final_gate_large SELECT number, 1, if(number >= 6400 AND numb
 -- The keys from 6400 to 6499 have no newer row, so they are in the result.
 INSERT INTO t_lazy_final_gate_large SELECT number, 2, 0, 'b' FROM numbers(64000) WHERE number < 6400 OR number >= 6500;
 INSERT INTO t_lazy_final_gate_large SELECT number, 3, 0, 'c' FROM numbers(64000) WHERE number < 6400 OR number >= 6500;
+INSERT INTO t_lazy_final_gate_large SELECT number, 4, 0, 'd' FROM numbers(64000) WHERE number < 6400 OR number >= 6500;
+INSERT INTO t_lazy_final_gate_large SELECT number, 5, 0, 'e' FROM numbers(64000) WHERE number < 6400 OR number >= 6500;
+INSERT INTO t_lazy_final_gate_large SELECT number, 6, 0, 'f' FROM numbers(64000) WHERE number < 6400 OR number >= 6500;
 
 SELECT 'small expansion, lazy FINAL in plan';
 SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_gate_small FINAL WHERE tag = 5) WHERE explain LIKE '%LazyReadReplacingFinal%';
@@ -40,7 +43,7 @@ SELECT 'large expansion, lazy FINAL in plan';
 SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_gate_large FINAL WHERE tag = 5) WHERE explain LIKE '%LazyReadReplacingFinal%';
 
 SELECT 'large expansion, higher minimum, lazy FINAL in plan';
-SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_gate_large FINAL WHERE tag = 5 SETTINGS min_skip_index_expansion_ratio_for_lazy_final = 4) WHERE explain LIKE '%LazyReadReplacingFinal%';
+SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_gate_large FINAL WHERE tag = 5 SETTINGS min_skip_index_expansion_ratio_for_lazy_final = 10) WHERE explain LIKE '%LazyReadReplacingFinal%';
 
 SELECT 'results';
 SELECT count(), sum(key), sum(ver) FROM t_lazy_final_gate_small FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 0;
