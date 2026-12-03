@@ -205,6 +205,22 @@ DataTypePtr makeHistogramsArrayType(const DataTypePtr & timestamp_type)
     return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(std::move(element_types), std::move(element_names)));
 }
 
+const DataTypePtr & getPayloadTupleType()
+{
+    static const DataTypePtr type = []
+    {
+        DataTypes element_types;
+        Strings element_names;
+        for (const auto column : getAll())
+        {
+            element_types.push_back(getDataType(column));
+            element_names.emplace_back(getName(column));
+        }
+        return std::make_shared<DataTypeTuple>(std::move(element_types), std::move(element_names));
+    }();
+    return type;
+}
+
 DataTypePtr tryGetTimestampType(const DataTypePtr & type)
 {
     /// A type wrapped in `SimpleAggregateFunction` is the nested type with a custom name, so no unwrapping is needed.
