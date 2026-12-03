@@ -63,6 +63,9 @@ public:
         std::shared_ptr<TaskIterator> task_iterator = nullptr;
         std::shared_ptr<ParallelReplicasReadingCoordinator> parallel_reading_coordinator = nullptr;
         std::optional<IConnections::ReplicaInfo> replica_info = {};
+        /// Exclude a parallel replica that does not have a table of the query, if it fails on it before it is given ranges,
+        /// instead of failing the query. For a read of plan-based parallel replicas, whose connection checks no table.
+        bool skip_replica_without_table = false;
     };
 
     /// Identifies the shard this executor reads for, for introspection (OpenTelemetry span

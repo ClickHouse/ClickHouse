@@ -1634,7 +1634,7 @@ bool RemoteQueryExecutor::shouldIgnoreShardException(int exception_code) const
 
 bool RemoteQueryExecutor::skipParallelReplicaWithoutTable(const Exception & exception)
 {
-    if (!extension || !extension->parallel_reading_coordinator)
+    if (!extension || !extension->parallel_reading_coordinator || !extension->skip_replica_without_table)
         return false;
 
     if (exception.code() != ErrorCodes::UNKNOWN_TABLE && exception.code() != ErrorCodes::UNKNOWN_DATABASE)
