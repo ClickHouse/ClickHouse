@@ -1,7 +1,7 @@
 
 #include <Common/CurrentThread.h>
 #include <Common/MemoryTracker.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/logger_useful.h>
 #include <base/arithmeticOverflow.h>
 #include <Common/Allocator.h>
@@ -41,7 +41,8 @@
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/TopKThresholdTracker.h>
 #include <IO/CompressionMethod.h>
-#include <IO/Libdeflate.h>
+#include <IO/Deflate/Checksums.h>
+#include <IO/DeflateOneShot.h>
 #include <IO/ZstdContext.h>
 #include <Processors/Formats/Impl/Parquet/Decoding.h>
 #include <Processors/Formats/Impl/Parquet/GeoFilter.h>
@@ -63,7 +64,6 @@
 #include <numeric>
 #include <fmt/ranges.h>
 #include <lz4.h>
-#include <zlib.h>
 #include <zstd.h>
 
 #if USE_SNAPPY
@@ -310,15 +310,10 @@ static void decompress(const char * data, size_t compressed_size, size_t uncompr
             throw Exception(ErrorCodes::FEATURE_IS_NOT_ENABLED_AT_BUILD_TIME, "Cannot decompress Snappy: ClickHouse was compiled without Snappy support");
 #endif
         case parq::CompressionCodec::GZIP:
-#if USE_LIBDEFLATE
-            /// One-shot libdeflate: the whole page is in memory and the uncompressed size is known,
-            /// which is faster than the streaming zlib path.
-            Libdeflate::decompress(CompressionMethod::Gzip, data, compressed_size, out, uncompressed_size);
+            /// The whole page is in memory and the uncompressed size is known, so it is decompressed at once,
+            /// which is faster than through a buffer.
+            DeflateOneShot::decompress(CompressionMethod::Gzip, data, compressed_size, out, uncompressed_size);
             return;
-#else
-            method = CompressionMethod::Gzip;
-            break;
-#endif
         case parq::CompressionCodec::LZO:
             /// Arrow also doesn't support it.
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "LZO decompression is not supported");
@@ -3473,7 +3468,7 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     /// A row group that is read from the columns cache or written to it is read in its chunks: a row
     /// subgroup that is a whole chunk is served the cached column itself, or written to the cache as
     /// decoded, without a copy. The chunk is read whole even if the block size settings ask for less,
-    /// since the cache holds those rows anyway, and never together with another chunk.
+    /// since the cache holds those rows anyway (but see below), and never together with another chunk.
     const bool aligned_with_columns_cache = !row_group.cached_columns.empty() || !row_group.columns_cache_writes.empty();
     if (aligned_with_columns_cache)
     {
@@ -3487,7 +3482,9 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
         /// When the size of the decoded strings of a column is not known, a whole chunk is not risked: the dictionary
         /// of such a column is decoded in advance (see `ColumnChunk::decode_dictionary_early`), unless it does not
         /// fit the memory budget of the reader either.
-        double bytes_per_row = 0;
+        /// The columns that the caller adds to every chunk after the reader (e.g. the `initial-default` of a field
+        /// that the file does not have, materialized by the schema transform of the source) are counted too.
+        double bytes_per_row = static_cast<double>(options.bytes_per_row_added_after_reading);
         bool size_unknown = false;
         for (size_t i = 0; i < primitive_columns.size(); ++i)
         {
@@ -3513,9 +3510,15 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
         const size_t memory_limit = memoryLimitOfCurrentThread();
         const bool chunk_too_large = memory_limit != 0 && rows_per_subgroup < COLUMNS_CACHE_CHUNK_ROWS
             && (size_unknown || bytes_per_row * static_cast<double>(COLUMNS_CACHE_CHUNK_ROWS) > static_cast<double>(memory_limit) / 4);
+        /// A row group that is only served from the cache, and not written to it, is also read in the blocks the settings
+        /// ask for, when a whole chunk is more than twice as many rows: the rows are cut out of the cached chunk, which
+        /// costs a copy, but a chunk served whole is a single block, processed by a single thread. E.g. a file of wide
+        /// rows that fits in one chunk was processed by one thread from the cache, but by all of them when decoded.
+        const size_t chunk_rows = std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(std::max<Int64>(0, row_group.meta->num_rows)));
+        const bool serve_requested_blocks = row_group.columns_cache_writes.empty() && 2 * rows_per_subgroup < chunk_rows;
         if (chunk_too_large)
             row_group.columns_cache_writes.clear();
-        else
+        else if (!serve_requested_blocks)
             rows_per_subgroup = COLUMNS_CACHE_CHUNK_ROWS;
     }
     chassert(rows_per_subgroup > 0);
@@ -4334,7 +4337,7 @@ std::tuple<parq::PageHeader, std::span<const char>> Reader::decodeAndCheckPageHe
 
     if (header.__isset.crc && options.format.parquet.verify_checksums)
     {
-        uint32_t crc = static_cast<uint32_t>(crc32_z(0, reinterpret_cast<const Bytef *>(page_data.data()), page_data.size()));
+        uint32_t crc = Deflate::crc32(0, page_data.data(), page_data.size());
         if (crc != uint32_t(header.crc))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Page CRC checksum verification failed");
     }
@@ -5597,7 +5600,7 @@ void Reader::addToColumnsCacheWrite(
     auto entry = makeColumnsCacheEntry();
     {
         /// The rest of the entry is the server's from the start, see `makeColumnsCacheEntry`.
-        MemoryTrackerBlockerInThread not_charged_to_query_or_user;
+        ServerOwnedMemoryScope not_charged_to_query_or_user;
         entry->part_name = cache_options.file_path;
         entry->column_name = extended_sample_block.getByPosition(idx_in_output_block).name;
     }
