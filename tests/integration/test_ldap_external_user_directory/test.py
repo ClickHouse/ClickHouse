@@ -1,4 +1,5 @@
 import logging
+import uuid
 
 import pytest
 
@@ -12,7 +13,12 @@ cluster = ClickHouseCluster(__file__)
 
 instance1 = cluster.add_instance(
     "instance1",
-    main_configs=["configs/ldap_with_role_mapping.xml", "configs/remote_servers.xml"],
+    main_configs=[
+        "configs/ldap_with_role_mapping.xml",
+        "configs/memory_user_directory.xml",
+        "configs/http_handler_with_user.xml",
+        "configs/remote_servers.xml",
+    ],
     user_configs=["configs/users.xml"],
     macros={"shard": 1, "replica": "instance1"},
     stay_alive=True,
@@ -159,6 +165,9 @@ def test_push_role_to_other_nodes(ldap_cluster):
     instance2.query("CREATE USER remote_user IDENTIFIED WITH plaintext_password BY 'qwerty'", user="common_user", password="qwerty")
 
     instance1.query("DROP TABLE IF EXISTS distributed_table SYNC", user="common_user", password="qwerty")
+    instance1.query("DROP TABLE IF EXISTS distributed_table_view SYNC", user="common_user", password="qwerty")
+    instance1.query("DROP VIEW IF EXISTS local_table_view SYNC", user="common_user", password="qwerty")
+    instance2.query("DROP VIEW IF EXISTS local_table_view SYNC", user="common_user", password="qwerty")
     instance1.query("DROP TABLE IF EXISTS local_table SYNC", user="common_user", password="qwerty")
     instance2.query("DROP TABLE IF EXISTS local_table SYNC", user="common_user", password="qwerty")
 
@@ -201,7 +210,26 @@ def test_push_role_to_other_nodes(ldap_cluster):
     )
     assert result.strip() == "6"
 
+    # A view without DEFINER or SQL SECURITY carries no security context of its own, so the pushed
+    # role must authorize a read through it too. Every shard of the cluster needs the view.
+    instance1.query(
+        "CREATE VIEW IF NOT EXISTS local_table_view AS SELECT * FROM local_table", user="common_user", password="qwerty"
+    )
+    instance2.query(
+        "CREATE VIEW IF NOT EXISTS local_table_view AS SELECT * FROM local_table", user="common_user", password="qwerty"
+    )
+    instance1.query(
+        "CREATE TABLE IF NOT EXISTS distributed_table_view AS local_table ENGINE = Distributed(test_ldap_cluster, default, local_table_view)", user="common_user", password="qwerty"
+    )
+    result = instance1.query(
+        "SELECT sum(id) FROM distributed_table_view", user="johndoe", password="qwertz"
+    )
+    assert result.strip() == "6"
+
     instance1.query("DROP TABLE IF EXISTS distributed_table SYNC", user="common_user", password="qwerty")
+    instance1.query("DROP TABLE IF EXISTS distributed_table_view SYNC", user="common_user", password="qwerty")
+    instance1.query("DROP VIEW IF EXISTS local_table_view SYNC", user="common_user", password="qwerty")
+    instance2.query("DROP VIEW IF EXISTS local_table_view SYNC", user="common_user", password="qwerty")
     instance1.query("DROP TABLE IF EXISTS local_table SYNC", user="common_user", password="qwerty")
     instance2.query("DROP TABLE IF EXISTS local_table SYNC", user="common_user", password="qwerty")
     instance1.query("DROP ROLE IF EXISTS role_read", user="common_user", password="qwerty")
@@ -229,3 +257,154 @@ def test_remote_query_user_does_not_exist_locally(ldap_cluster):
 
     instance2.query("DROP USER IF EXISTS non_local", user="common_user", password="qwerty")
     instance2.query("DROP TABLE IF EXISTS test_table SYNC", user="common_user", password="qwerty")
+
+
+def add_ldap_user(ldap_cluster, user_cn, password):
+    code, (stdout, stderr) = ldap_cluster.ldap_container.exec_run(
+        [
+            "sh",
+            "-c",
+            """echo "dn: cn={user_cn},ou=users,dc=example,dc=org
+objectClass: inetOrgPerson
+cn: {user_cn}
+sn: {user_cn}
+userPassword: {password}" | \
+ldapadd -H ldap://{host}:{port} -D "{admin_bind_dn}" -x -w {admin_password}
+    """.format(
+                host=ldap_cluster.ldap_host,
+                port=ldap_cluster.ldap_port,
+                admin_bind_dn=LDAP_ADMIN_BIND_DN,
+                admin_password=LDAP_ADMIN_PASSWORD,
+                user_cn=user_cn,
+                password=password,
+            ),
+        ],
+        demux=True,
+    )
+    logging.debug(
+        f"test_ldap_external_user_directory code:{code} stdout:{stdout}, stderr:{stderr}"
+    )
+    assert code == 0
+
+
+def delete_ldap_user(ldap_cluster, user_cn):
+    code, (stdout, stderr) = ldap_cluster.ldap_container.exec_run(
+        [
+            "sh",
+            "-c",
+            """ldapdelete 'cn={user_cn},ou=users,dc=example,dc=org' \
+-H ldap://{host}:{port} -D "{admin_bind_dn}" -x -w {admin_password}
+            """.format(
+                host=ldap_cluster.ldap_host,
+                port=ldap_cluster.ldap_port,
+                admin_bind_dn=LDAP_ADMIN_BIND_DN,
+                admin_password=LDAP_ADMIN_PASSWORD,
+                user_cn=user_cn,
+            ),
+        ],
+        demux=True,
+    )
+    logging.debug(
+        f"test_ldap_external_user_directory code:{code} stdout:{stdout}, stderr:{stderr}"
+    )
+    assert code == 0
+
+
+def user_storages(name):
+    return instance1.query(
+        f"SELECT storage FROM system.users WHERE name = '{name}' ORDER BY storage",
+        user="common_user",
+        password="qwerty",
+    ).split()
+
+
+def test_same_name_user_in_other_directory(ldap_cluster):
+    """
+    A user authenticated by LDAP must not share its name with a user from another user directory.
+    The `memory` directory follows the LDAP one, so a login by LDAP credentials would reach LDAP first
+    if the user were not looked up in all directories before.
+    """
+    # A unique name, so that the LDAP user is not yet known to the server even if the test is retried.
+    name = f"same_name_{uuid.uuid4().hex[:8]}"
+    add_ldap_user(ldap_cluster, name, "ldap_password")
+
+    try:
+        instance1.query(
+            f"CREATE USER {name} IDENTIFIED WITH plaintext_password BY 'local_password' IN memory",
+            user="common_user",
+            password="qwerty",
+        )
+
+        # The LDAP user is not known yet, so there is no conflict.
+        assert instance1.query(
+            "SELECT currentUser()", user=name, password="local_password"
+        ) == TSV([[name]])
+        assert user_storages(name) == ["memory"]
+
+        # The LDAP directory would recognize the user, but the name is already used in the `memory` directory,
+        # so only that directory authenticates the user, and LDAP does not introduce a second user with this name.
+        assert f"{name}: Authentication failed" in instance1.query_and_get_error(
+            "SELECT currentUser()", user=name, password="ldap_password"
+        )
+        assert user_storages(name) == ["memory"]
+
+        # The local user can still log in.
+        assert instance1.query(
+            "SELECT currentUser()", user=name, password="local_password"
+        ) == TSV([[name]])
+
+        instance1.query(
+            f"DROP USER {name} FROM memory",
+            user="common_user",
+            password="qwerty",
+        )
+
+        # Now the LDAP user can log in.
+        assert instance1.query(
+            "SELECT currentUser()", user=name, password="ldap_password"
+        ) == TSV([[name]])
+        assert user_storages(name) == ["ldap"]
+
+        # A new user with the same name cannot be created in another directory, whether it is specified or not.
+        for query in [
+            f"CREATE USER {name}",
+            f"CREATE USER {name} IN memory",
+            f"CREATE USER OR REPLACE {name} IN memory",
+        ]:
+            assert "ACCESS_ENTITY_ALREADY_EXISTS" in instance1.query_and_get_error(
+                query, user="common_user", password="qwerty"
+            )
+    finally:
+        for storage in ["memory", "local_directory"]:
+            instance1.query(
+                f"DROP USER IF EXISTS {name} FROM {storage}",
+                user="common_user",
+                password="qwerty",
+            )
+        delete_ldap_user(ldap_cluster, name)
+
+
+def test_same_name_user_in_other_directory_always_allow_credentials(ldap_cluster):
+    """
+    An HTTP handler with a configured user authenticates it with `AlwaysAllowCredentials`, which the LDAP directory
+    accepts without contacting the LDAP server. If the user exists in another directory, LDAP must not introduce
+    a second user with the same name.
+    """
+    name = "http_handler_user"
+    try:
+        instance1.query(
+            f"CREATE USER {name} IN memory",
+            user="common_user",
+            password="qwerty",
+        )
+        for _ in range(2):
+            response = instance1.http_request("handler_with_user")
+            assert response.status_code == 200, response.text
+            assert response.text.strip() == name
+            assert user_storages(name) == ["memory"]
+    finally:
+        instance1.query(
+            f"DROP USER IF EXISTS {name} FROM memory",
+            user="common_user",
+            password="qwerty",
+        )
