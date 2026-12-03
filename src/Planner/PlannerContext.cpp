@@ -8,6 +8,7 @@
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/convertFieldToType.h>
 #include <IO/WriteHelpers.h>
 
 namespace DB
@@ -246,6 +247,10 @@ PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_ope
          */
         return "__set_" + left_operand_type->getName() + '_' + toString(set_source_hash);
     }
+
+    /// A subquery is parsed according to a `FixedString(N, 'representation')` on the left (see `prepareSubquerySetSource`), so the set depends on the type.
+    if (hasFixedStringWithTextRepresentation(*left_operand_type))
+        return "__set_" + left_operand_type->getName() + '_' + toString(set_source_hash);
 
     /// For other cases we will cast left operand to the type of the set source, so no difference in types.
     return "__set_" + toString(set_source_hash);

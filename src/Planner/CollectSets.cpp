@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeString.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/ColumnNode.h>
@@ -48,9 +49,11 @@ namespace ErrorCodes
 namespace
 {
 
-/// A `String` of a subquery that faces a `FixedString(N, 'representation')` on the left of `IN` is parsed as the text representation, like
-/// a literal is. Otherwise the set would hold the texts, and the left side would be converted to its canonical text, which does not match
-/// the other spellings of the same bytes (`'ABCD'` and `'abcd'` in Hex). So parse the column in the subquery: the set holds the bytes.
+/// A `String` of a subquery that faces a `FixedString(N, 'representation')` on the left of `IN`, also nested in an `Array`, a `Tuple` or a
+/// `Map`, is parsed as the text representation, like a literal is. Otherwise the set would hold the texts, and the left side would be
+/// converted to its canonical text, which does not match the other spellings of the same bytes (`'ABCD'` and `'abcd'` in Hex).
+/// So parse the column in the subquery: the set holds the bytes. The conversion throws on a text that is not valid, and keeps the NULLs
+/// of the column: a plain `CAST` to `Nullable` would turn an invalid text into a NULL that the column does not hold.
 QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
     const DataTypePtr & lhs_type, const QueryTreeNodePtr & subquery, const ContextPtr & query_context)
 {
@@ -80,13 +83,11 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
         QueryTreeNodePtr node = std::make_shared<ColumnNode>(columns[i], table_expression);
         NameAndTypePair projection_column = columns[i];
 
-        const DataTypePtr lhs_nested = removeLowCardinalityAndNullable(lhs_types[i]);
-        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(lhs_nested.get());
-        if (fixed_string && fixed_string->hasCustomTextRepresentation()
-            && WhichDataType(removeLowCardinalityAndNullable(columns[i].type)).isString())
+        const DataTypePtr target = adaptStringTypeToRepresentedFixedString(removeLowCardinality(columns[i].type), removeLowCardinality(lhs_types[i]));
+        if (!target->equals(*removeLowCardinality(columns[i].type)))
         {
-            const DataTypePtr target = isNullableOrLowCardinalityNullable(columns[i].type) ? makeNullable(lhs_nested) : lhs_nested;
-            node = createCastFunction(std::move(node), target, query_context);
+            auto type_name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
+            node = createResolvedFunction(query_context, "accurateCast", {std::move(node), std::move(type_name_node)});
             projection_column.type = target;
             changed = true;
         }
@@ -105,7 +106,6 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
     wrapper->setIsSubquery(true);
     return wrapper;
 }
-
 
 class CollectSetsVisitor : public InDepthQueryTreeVisitorWithContext<CollectSetsVisitor>
 {
@@ -213,7 +213,9 @@ public:
             in_second_argument_node_type == QueryTreeNodeType::UNION ||
             in_second_argument_node_type == QueryTreeNodeType::TABLE)
         {
-            auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
+            /// The set holds the values converted to the type of the left side, so the key tells the conversion from the other uses of the subquery.
+            auto source = prepareSubquerySetSource(in_first_argument->getResultType(), in_second_argument, planner_context.getQueryContext());
+            auto set_key = source.key;
             const bool external_table_expected = isNameOfGlobalInFunction(function_node->getFunctionName());
 
             if (auto subquery_set = sets.findSubquery(set_key))
@@ -223,13 +225,8 @@ public:
                 return;
             }
 
-            auto subquery_to_execute = in_second_argument;
-            if (in_second_argument->as<TableNode>())
-                subquery_to_execute = buildSubqueryToReadColumnsFromTableExpression(static_pointer_cast<TableNode>(subquery_to_execute), planner_context.getQueryContext());
-
             auto ast = in_second_argument->toAST({ .set_subquery_cte_name = false });
-            subquery_to_execute = parseStringsOfSubqueryAsRepresentedFixedString(
-                in_first_argument->getResultType(), subquery_to_execute, planner_context.getQueryContext());
+            auto subquery_to_execute = std::move(source.query);
             auto subquery_set = sets.addFromSubquery(set_key, std::move(ast), std::move(subquery_to_execute), settings);
             if (external_table_expected)
                 subquery_set->markExternalTableExpected();
@@ -253,6 +250,21 @@ private:
     std::vector<QueryTreeNodePtr> & pending_source_expressions;
 };
 
+}
+
+SubquerySetSource prepareSubquerySetSource(
+    const DataTypePtr & lhs_type, const QueryTreeNodePtr & in_second_argument, const ContextPtr & query_context)
+{
+    QueryTreeNodePtr query = in_second_argument;
+    if (const auto table_node = std::dynamic_pointer_cast<TableNode>(in_second_argument))
+        query = buildSubqueryToReadColumnsFromTableExpression(table_node, query_context);
+
+    QueryTreeNodePtr converted = parseStringsOfSubqueryAsRepresentedFixedString(lhs_type, query, query_context);
+    const bool is_converted = converted != query;
+    /// Computed before the node is moved.
+    const IQueryTreeNode::Hash key
+        = is_converted ? converted->getTreeHash({.ignore_cte = true}) : in_second_argument->getTreeHash({.ignore_cte = true});
+    return {std::move(converted), key};
 }
 
 void collectSets(const QueryTreeNodePtr & node, PlannerContext & planner_context)

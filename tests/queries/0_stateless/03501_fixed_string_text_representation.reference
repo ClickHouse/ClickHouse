@@ -307,3 +307,13 @@ hit
 miss
 hit
 6364
+-- the set of a subquery depends on the type of the left side
+1	0
+0	1
+-- IN with a subquery of Array, Map and Tuple values
+1	1	1
+-- invalid text is an error and is not a NULL
+1
+1
+0
+1

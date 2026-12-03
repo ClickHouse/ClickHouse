@@ -757,9 +757,10 @@ private:
         DataTypePtr common_type = getLeastSupertype(DataTypes{element_type, value_type});
         DataTypePtr common_array_type = std::make_shared<DataTypeArray>(common_type);
 
-        arguments[0].column = castColumn(arguments[0], common_array_type);
+        /// An accurate cast: a text that is not valid is an error, and not a NULL that matches the NULL of the array.
+        arguments[0].column = castColumnAccurate(arguments[0], common_array_type);
         arguments[0].type = common_array_type;
-        arguments[1].column = castColumn(arguments[1], common_type);
+        arguments[1].column = castColumnAccurate(arguments[1], common_type);
         arguments[1].type = common_type;
     }
 

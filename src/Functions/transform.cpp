@@ -198,7 +198,7 @@ namespace
             ColumnPtr parsed_x;
             if (cache->parsed_x_type)
             {
-                parsed_x = castColumn(arguments[0], cache->parsed_x_type);
+                parsed_x = castColumnAccurate(arguments[0], cache->parsed_x_type);
                 in = parsed_x.get();
             }
 

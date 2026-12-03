@@ -389,3 +389,18 @@ SELECT transform(s, [CAST('abcd' AS FixedString(2, 'Hex'))], ['hit'], 'miss') FR
 SELECT transform(s, [CAST('abcd' AS FixedString(2, 'Hex'))], ['hit'], 'miss') FROM (SELECT arrayJoin(['ABCD', NULL, '6364'])::Nullable(String) AS s);
 SELECT transform(toLowCardinality(s), [CAST('abcd' AS FixedString(2, 'Hex'))], ['hit'], 'miss') FROM (SELECT arrayJoin(['ABCD', '6364']) AS s);
 SELECT transform(s, [CAST('abcd' AS FixedString(2, 'Hex'))], ['hit']) FROM (SELECT arrayJoin(['ABCD', '6364']) AS s);
+
+SELECT '-- the set of a subquery depends on the type of the left side';
+SELECT CAST('abcd' AS FixedString(2, 'Hex')) IN (SELECT 'ABCD') AS h, 'abcd' IN (SELECT 'ABCD') AS s;
+SELECT 'abcd' IN (SELECT 'ABCD') AS s, CAST('abcd' AS FixedString(2, 'Hex')) IN (SELECT 'ABCD') AS h;
+
+SELECT '-- IN with a subquery of Array, Map and Tuple values';
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT [x] IN (SELECT ['ABCD']), map(x, 1) IN (SELECT map('ABCD', 1)), tuple(x) IN (SELECT tuple('ABCD'));
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT [x] IN (SELECT ['zz']); -- { serverError INCORRECT_DATA }
+
+SELECT '-- invalid text is an error and is not a NULL';
+SELECT has([CAST('0000' AS FixedString(2, 'Hex')), NULL], s) FROM (SELECT arrayJoin(['zz', '0000'])::Nullable(String) AS s); -- { serverError INCORRECT_DATA }
+SELECT has([CAST('0000' AS FixedString(2, 'Hex')), NULL], s) FROM (SELECT arrayJoin(['0000', NULL, '6364'])::Nullable(String) AS s);
+SELECT CAST(NULL AS Nullable(FixedString(2, 'Hex'))) IN (SELECT toNullable('zz')) SETTINGS transform_null_in = 1; -- { serverError INCORRECT_DATA }
+SELECT CAST(NULL AS Nullable(FixedString(2, 'Hex'))) IN (SELECT CAST(NULL AS Nullable(String))) SETTINGS transform_null_in = 1;
+SELECT transform(s, [CAST('abcd' AS FixedString(2, 'Hex'))], ['hit'], 'miss') FROM (SELECT arrayJoin(['ABCD', 'zz'])::Nullable(String) AS s); -- { serverError INCORRECT_DATA }

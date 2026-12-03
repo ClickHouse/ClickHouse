@@ -9,6 +9,7 @@
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SetUtils.h>
+#include <Planner/CollectSets.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
@@ -1110,7 +1111,10 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
     }
     else
     {
-        set = planner_context->getPreparedSets().findSubquery(set_key);
+        /// The set of a subquery has the key of its conversion to the type of the left side, see `prepareSubquerySetSource`.
+        const auto subquery_key
+            = prepareSubquerySetSource(in_first_argument->getResultType(), in_second_argument, planner_context->getQueryContext()).key;
+        set = planner_context->getPreparedSets().findSubquery(subquery_key);
         if (!set)
             set = planner_context->getPreparedSets().findStorage(set_key);
     }
