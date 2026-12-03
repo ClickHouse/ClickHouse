@@ -120,6 +120,7 @@ namespace FailPoints
     extern const char merge_checkpoint_pause_after_column[];
     extern const char merge_checkpoint_pause_before_column_commit[];
     extern const char merge_task_projection_stage_pause[];
+    extern const char merge_task_text_index_stage_pause[];
     extern const char merge_task_pause_after_reserving_tmp_dir[];
     extern const char merge_mutate_task_pause_after_part_handoff[];
     extern const char merge_task_throw_while_preparing_next_column[];
@@ -2965,6 +2966,8 @@ bool MergeTask::MergeTextIndexStage::prepare() const
 
     if (global_ctx->text_indexes_to_merge.empty())
         return false;
+
+    FailPointInjection::pauseFailPoint(FailPoints::merge_task_text_index_stage_pause);
 
     if (!global_ctx->rebuild_text_indexes)
     {

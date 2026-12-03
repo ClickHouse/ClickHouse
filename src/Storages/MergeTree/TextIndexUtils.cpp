@@ -547,6 +547,8 @@ MergeTextIndexesTask::MergeTextIndexesTask(
 
     for (size_t i = 0; i < segments.size(); ++i)
     {
+        CurrentThread::checkIfNotCancelled();
+
         for (const auto & substream : substreams)
         {
             /// The merge reads the dictionary and the postings of a source part sequentially,
@@ -568,6 +570,8 @@ MergeTextIndexesTask::MergeTextIndexesTask(
 
     for (size_t i = 0; i < segments.size(); ++i)
     {
+        CurrentThread::checkIfNotCancelled();
+
         auto * stream = input_streams[i].at(MergeTreeIndexSubstream::Type::Regular);
         stream->seekToStart();
         /// Only the version and codecs are needed here, so skip deserializing the sparse index.
@@ -601,6 +605,8 @@ void MergeTextIndexesTask::initializeTokensQueue()
 
 void MergeTextIndexesTask::readDictionaryBlock(size_t source_num)
 {
+    CurrentThread::checkIfNotCancelled();
+
     auto * stream = input_streams[source_num].at(MergeTreeIndexSubstream::Type::TextIndexDictionary);
     auto * data_buffer = stream->getDataBuffer();
 
