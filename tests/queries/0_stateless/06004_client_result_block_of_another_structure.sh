@@ -17,6 +17,7 @@ HISTORY_FILE="${CLICKHOUSE_TMP}/06004_history_${CLICKHOUSE_DATABASE}"
 rm -f "$PEER_PORT_FILE"
 
 cat > "$PEER_SCRIPT" <<'EOF'
+import itertools
 import os
 import re
 import socket
@@ -70,6 +71,7 @@ ANSWERS = {
     "extremes_string": [(SERVER_DATA, block(x=strings(b"b", b"a", b"c"))), (SERVER_EXTREMES, block(x=strings(b"a", b"c")))],
     "extremes_uint64": [(SERVER_DATA, block(x=strings(b"b", b"a", b"c"))), (SERVER_EXTREMES, block(x=uint64s(1, 2)))],
     "data_uint64": [(SERVER_DATA, block(x=strings(b"b", b"a", b"c"))), (SERVER_DATA, block(x=uint64s(1, 2)))],
+    "header_uint64": [(SERVER_DATA, block(x=strings())), (SERVER_DATA, block(x=uint64s(1, 2)))],
     "totals_string": [(SERVER_DATA, block(x=strings(b"b", b"a", b"c"))), (SERVER_TOTALS, block(x=strings(b"z")))],
     "totals_uint64": [(SERVER_DATA, block(x=strings(b"b", b"a", b"c"))), (SERVER_TOTALS, block(x=uint64s(1)))],
     "totals_two_rows": [(SERVER_DATA, block(x=strings(b"b", b"a", b"c"))), (SERVER_TOTALS, block(x=strings(b"y", b"z")))],
@@ -151,12 +153,20 @@ def skip_block(reader):
     reader.varuint()
 
 
-# The `help` command: the header, a block of the result and a block of another type.
+# The `help` command: the first run gets a block of another type right after the header,
+# the next ones after a block of the result.
 DOCUMENTATION = [
-    (SERVER_DATA, block(name=strings(), type=strings(), description=strings())),
-    (SERVER_DATA, block(name=strings(b"zzz"), type=strings(b"Function"), description=strings(b"d"))),
-    (SERVER_DATA, block(name=uint64s(1), type=strings(b"Function"), description=strings(b"d"))),
+    [
+        (SERVER_DATA, block(name=strings(), type=strings(), description=strings())),
+        (SERVER_DATA, block(name=uint64s(1), type=strings(b"Function"), description=strings(b"d"))),
+    ],
+    [
+        (SERVER_DATA, block(name=strings(), type=strings(), description=strings())),
+        (SERVER_DATA, block(name=strings(b"zzz"), type=strings(b"Function"), description=strings(b"d"))),
+        (SERVER_DATA, block(name=uint64s(1), type=strings(b"Function"), description=strings(b"d"))),
+    ],
 ]
+documentation_queries = itertools.count()
 
 # The questions about `readonly` and `dialect` of the session, which may precede the queries of the `help` command.
 # The client sends no query parameters at this revision, so both get the same answer.
@@ -165,7 +175,7 @@ SETTINGS = [(SERVER_DATA, block(value=strings())), (SERVER_DATA, block(value=str
 
 def answer(query):
     if "system.documentation" in query:
-        packets = DOCUMENTATION
+        packets = DOCUMENTATION[min(next(documentation_queries), 1)]
     elif "system.settings" in query:
         packets = SETTINGS
     else:
@@ -252,6 +262,7 @@ query_client extremes_string Template
 query_client extremes_uint64 Template
 query_client extremes_uint64 JSONCompact
 query_client data_uint64 TabSeparated
+query_client header_uint64 TabSeparated
 query_client totals_string TabSeparated
 query_client totals_uint64 TabSeparated
 query_client totals_two_rows TabSeparated
@@ -263,24 +274,27 @@ query_client data_other_name TabSeparated
 cat > "$HELP_EXPECT" <<'EOF'
 log_user 0
 set timeout 60
+set label [lindex $argv 1]
 
 spawn bash -c [lindex $argv 0]
 expect {
     ":) " {}
-    timeout { puts "help: no prompt"; exit 0 }
-    eof { puts "help: no prompt"; exit 0 }
+    timeout { puts "${label}: no prompt"; exit 0 }
+    eof { puts "${label}: no prompt"; exit 0 }
 }
 send -- "help zzz\r"
 expect {
-    "Unexpected structure of a block of data from the server" { puts "help: UNEXPECTED_PACKET_FROM_SERVER" }
-    "Received signal" { puts "help: crash" }
-    -re {The help command failed:[^\n]*\n} { puts "help: another error" }
-    ":) " { puts "help: no error" }
-    eof { puts "help: crash" }
-    timeout { puts "help: timeout" }
+    "Unexpected structure of a block of data from the server" { puts "${label}: UNEXPECTED_PACKET_FROM_SERVER" }
+    "Received signal" { puts "${label}: crash" }
+    -re {The help command failed:[^\n]*\n} { puts "${label}: another error" }
+    ":) " { puts "${label}: no error" }
+    eof { puts "${label}: crash" }
+    timeout { puts "${label}: timeout" }
 }
 send -- "\4"
 expect eof
 EOF
 
-expect -f "$HELP_EXPECT" "${CLICKHOUSE_CLIENT_BINARY} --host 127.0.0.1 --port ${PEER_PORT} --compression 0 --disable_suggestion --no-warnings --progress no --highlight 0 --history_file=${HISTORY_FILE}"
+HELP_CLIENT="${CLICKHOUSE_CLIENT_BINARY} --host 127.0.0.1 --port ${PEER_PORT} --compression 0 --disable_suggestion --no-warnings --progress no --highlight 0 --history_file=${HISTORY_FILE}"
+expect -f "$HELP_EXPECT" "$HELP_CLIENT" help_header_uint64
+expect -f "$HELP_EXPECT" "$HELP_CLIENT" help
