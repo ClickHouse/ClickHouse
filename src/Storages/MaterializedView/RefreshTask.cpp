@@ -154,6 +154,9 @@ namespace FailPoints
     extern const char refresh_mv_skip_execution[];
     /// Fails every read of the coordination znodes, to check that `wait` reports it instead of hanging.
     extern const char refresh_mv_fail_znodes_read[];
+    /// Pauses the scheduling thread after Keeper recorded that this replica runs a refresh and before
+    /// `mutex` is locked again, so a test can stop or cancel the view while the refresh is being started.
+    extern const char refresh_mv_pause_after_running_written[];
 }
 
 /// The scheduler only publishes an outcome and wakes the refresh scheduling task. It never runs
@@ -1607,6 +1610,15 @@ void RefreshTask::doScheduling(bool is_shutdown)
             return;
         }
 
+        /// A refresh may be started below, and `mutex` is released on the way: to collect the states of the
+        /// dependencies and to write to Keeper. `stop`, `cancel` and `shutdown` which come in between interrupt
+        /// the refresh that is being started. So forget the interruption of the previous refresh here, in the
+        /// same critical section as the check above, and not when the refresh is dispatched: that would lose
+        /// them, and the refresh would run to the end in a view that has been stopped.
+        /// Not while a refresh is in flight: an interrupted one stays interrupted until it finishes.
+        if (execution.state == ExecutionState::State::None)
+            execution.interrupt_execution.store(false);
+
         AllDependenciesInfo dependencies;
         bool dependencies_ok = collectDependencyStates(dependencies, lock);
         chassert(lock.owns_lock());
@@ -1702,7 +1714,6 @@ void RefreshTask::doScheduling(bool is_shutdown)
         chassert(lock.owns_lock());
 
         chassert(execution.state == ExecutionState::State::None);
-        execution.interrupt_execution.store(false);
         execution.znode = coordination.root_znode;
         execution.start_time = start_time;
         execution.dependencies = std::move(dependencies);
@@ -1885,9 +1896,20 @@ void RefreshTask::executeRefresh()
 std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_version, std::vector<StorageID> deps, const String & log_comment, String & out_error_message,
     CursorTreeNodePtr & out_cursor, std::unique_ptr<AsyncQuerySlot> query_slot, std::exception_ptr admission_exception)
 {
+    execution.progress.reset();
+
+    /// The refresh can be interrupted after the scheduling pass decided to start it and before it got here.
+    /// Nothing has been created yet, so do not create the target table only to drop it.
+    if (execution.interrupt_execution.load())
+    {
+        LOG_DEBUG(getLogger(), "The refresh was cancelled before it started");
+        ProfileEvents::increment(ProfileEvents::RefreshableViewRefreshFailed);
+        out_error_message = "cancelled";
+        return std::nullopt;
+    }
+
     StorageID view_storage_id = view->getStorageID();
     LOG_DEBUG(getLogger(), "Refreshing view");
-    execution.progress.reset();
 
     static constexpr bool internal = true;
 
@@ -2483,6 +2505,8 @@ bool RefreshTask::updateCoordinationState(CoordinationZnode root, bool running, 
 
         lock.unlock();
         auto code = zookeeper->tryMulti(ops, responses);
+        if (running && !only_running_znode)
+            FailPointInjection::pauseFailPoint(FailPoints::refresh_mv_pause_after_running_written);
         lock.lock();
 
         if (running && responses[0]->error == Coordination::Error::ZBADVERSION)
