@@ -9,6 +9,15 @@ SELECT * FROM values('v QBit(Float32, 16, 8)', [1, -2, 3, -4, 5, -6, 7, -8, 9, -
 SELECT * FROM values('v QBit(Float64, 3)', [18446744073709551615, -9223372036854775808, 0]);
 SELECT * FROM values('v QBit(Int8, 4)', [1, -2, 3, 128]);
 SELECT * FROM values('v QBit(Float32, 2)', ['a', 'b']); -- { serverError TYPE_MISMATCH }
+SELECT * FROM values('v QBit(Float32, 2)', [toUInt128(7), toUInt128(16777217)]);
+SELECT * FROM values('v QBit(BFloat16, 2)', [toInt128(-7), toInt128(3)]);
+SELECT * FROM values('v QBit(Float64, 2)', [toUInt256(7), toUInt256(9)]);
+SELECT * FROM values('v QBit(Int8, 2)', [toInt256(-7), toInt256(300)]);
+
+SELECT (0, v) IN ((0, [16777217]), (1, [0])) FROM (SELECT materialize(CAST([16777216] AS QBit(Float32, 1))) AS v);
+SELECT (0, v) IN ((0, [16777216]), (1, [0])) FROM (SELECT materialize(CAST([16777216] AS QBit(Float32, 1))) AS v);
+SELECT (0, v) IN ((0, [257]), (1, [0])) FROM (SELECT materialize(CAST([256] AS QBit(BFloat16, 1))) AS v);
+SELECT (0, v) IN ((0, [256]), (1, [0])) FROM (SELECT materialize(CAST([256] AS QBit(BFloat16, 1))) AS v);
 
 SET input_format_values_deduce_templates_of_expressions = 0;
 
