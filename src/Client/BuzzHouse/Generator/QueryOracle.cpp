@@ -1690,6 +1690,8 @@ void QueryOracle::generateConcurrentWriteQueries(
               /// Done as an `ALTER UPDATE`, which `alter_update_mode` can make a lightweight one again
               atomic_write_settings.emplace_back("lightweight_delete_mode", "'alter_update'");
               atomic_write_settings.emplace_back("alter_update_mode", "'heavy'");
+              /// Only the read applies a mutation on the fly, but the documentation asks for the setting on the mutation too
+              atomic_write_settings.emplace_back("apply_mutations_on_fly", "1");
           }},
          {30,
           [&]()
@@ -1714,6 +1716,7 @@ void QueryOracle::generateConcurrentWriteQueries(
                   gen.generateNextDelete(rg, t, del);
                   maybe_simple_where(del->mutable_where()->mutable_expr()->mutable_expr());
               }
+              atomic_write_settings.emplace_back("apply_mutations_on_fly", "1");
               write_settings = at->mutable_setting_values();
           }},
          {10,
