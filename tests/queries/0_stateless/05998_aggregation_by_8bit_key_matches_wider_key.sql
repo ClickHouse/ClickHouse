@@ -49,10 +49,12 @@ SELECT k8, k16,
      entropy(x % 10), boundingRatio(x, g), simpleLinearRegression(g, f), anyHeavy(x % 3)) AS r
 FROM key8_data GROUP BY GROUPING SETS ((k8), (k16));
 
+-- `topK` returns all values, sorted: in a debug build, the elements with equal counts are ordered randomly
+-- (`partial_sort` and `nth_element` shuffle the range first), so the top values of two calculations are different.
 CREATE VIEW key8_arena_states AS
 SELECT k8, k16,
     (groupArray(x), groupArray(3)(s), groupArrayLast(3)(x), groupArraySorted(3)(x), groupUniqArray(x % 7), groupArrayMovingSum(x),
-     any(s), anyLast(s), min(s), max(s), argMax(s, x), argMin(x, s), topK(3)(x % 10), topK(3)(s), groupConcat(s),
+     any(s), anyLast(s), min(s), max(s), argMax(s, x), argMin(x, s), arraySort(topK(100)(x % 10)), arraySort(topK(100)(s)), groupConcat(s),
      sumMap(map(x % 3, x)), windowFunnel(10)(t, cond, x > 500), retention(cond, x > 500), sequenceMatch('(?1)(?2)')(t, cond, x > 500)) AS r
 FROM key8_data GROUP BY GROUPING SETS ((k8), (k16));
 
