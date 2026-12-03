@@ -2,6 +2,7 @@
 
 #include <Core/MySQL/MySQLBinaryDecimal.h>
 #include <Core/MySQL/MySQLBinlogEvents.h>
+#include <Core/MySQL/MySQLTemporal.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <Common/Hex.h>
@@ -169,13 +170,25 @@ void writeTemporal(ColumnType type, std::string_view data, WriteBuffer & out)
     const UInt64 microseconds = value % (1ULL << 24);
     const UInt64 integer_part = value >> 24;
 
-    out.write('"');
+    /// The packed form has more bits than the ranges of the parts need. The servers write only the values
+    /// of the ranges: what is out of them is not shown as if it were a value.
+    auto check = [](const char * what_is_invalid)
+    {
+        if (what_is_invalid)
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                "Invalid value of the JSON type of MySQL in the binary form: a temporal value is not one which a server writes: {}",
+                what_is_invalid);
+    };
+
     if (type == ColumnType::Time)
     {
-        const UInt64 hour = (integer_part >> 12) % (1 << 10);
+        /// All the bits above the minutes are the hours: the servers write up to 838 of them.
+        const UInt64 hour = integer_part >> 12;
         const UInt64 minute = (integer_part >> 6) % (1 << 6);
         const UInt64 second = integer_part % (1 << 6);
+        check(findInvalidPartOfTime(hour, minute, second, microseconds));
 
+        out.write('"');
         if (negative)
             out.write('-');
         writePadded(hour, 2, out);
@@ -192,20 +205,35 @@ void writeTemporal(ColumnType type, std::string_view data, WriteBuffer & out)
         const UInt64 year_month = year_month_day >> 5;
         const UInt64 time = integer_part % (1 << 17);
 
-        writePadded(year_month / 13, 4, out);
+        const UInt64 year = year_month / 13;
+        const UInt64 month = year_month % 13;
+        const UInt64 day = year_month_day % (1 << 5);
+        const UInt64 hour = time >> 12;
+        const UInt64 minute = (time >> 6) % (1 << 6);
+        const UInt64 second = time % (1 << 6);
+
+        if (negative)
+            check("a date is negative");
+        check(findInvalidPartOfDateTime(year, month, day, hour, minute, second, microseconds));
+        /// A date is written in the form of a date with a time, whose time is zero.
+        if (type == ColumnType::Date && (time || microseconds))
+            check("a date has a time");
+
+        out.write('"');
+        writePadded(year, 4, out);
         out.write('-');
-        writePadded(year_month % 13, 2, out);
+        writePadded(month, 2, out);
         out.write('-');
-        writePadded(year_month_day % (1 << 5), 2, out);
+        writePadded(day, 2, out);
 
         if (type != ColumnType::Date)
         {
             out.write(' ');
-            writePadded(time >> 12, 2, out);
+            writePadded(hour, 2, out);
             out.write(':');
-            writePadded((time >> 6) % (1 << 6), 2, out);
+            writePadded(minute, 2, out);
             out.write(':');
-            writePadded(time % (1 << 6), 2, out);
+            writePadded(second, 2, out);
             out.write('.');
             writePadded(microseconds, 6, out);
         }

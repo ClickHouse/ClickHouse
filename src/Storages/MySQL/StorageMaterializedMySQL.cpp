@@ -23,6 +23,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
+    extern const int TABLE_IS_DROPPED;
     extern const int TABLE_IS_READ_ONLY;
 }
 
@@ -156,6 +157,15 @@ void StorageMaterializedMySQL::checkAlterIsPossible(const AlterCommands & comman
                     getStorageID().getNameForLogs());
         }
     }
+
+    /// The engine reads a table from MySQL again into another table and puts it in the place of this one, with what
+    /// the queries have changed in this one; a table can be renamed too, as it is renamed in MySQL. This query holds
+    /// the lock of the name under which it has found the table, and the engine takes the same lock for the exchange.
+    /// If the table has another name now, the exchange was first: a change of this table would be lost with it.
+    if (nested->getStorageID().table_name != getStorageID().table_name)
+        throw Exception(ErrorCodes::TABLE_IS_DROPPED,
+            "The table {} was replaced by the table which the engine has read from MySQL, or was renamed, "
+            "while the query was waiting for it: repeat the query", getStorageID().getNameForLogs());
 
     nested->checkAlterIsPossible(commands, context);
 }

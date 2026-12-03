@@ -367,8 +367,8 @@ MapWithMemoryTracking<String, FetchedTableSchema> Connection::getTableSchemas(co
         table.schema.columns.push_back(std::move(column));
     }
 
-    /// The keys: the primary key, or else the first (by the name) unique key whose columns are not nullable
-    /// and which has no expressions in it.
+    /// The keys: the primary key and the unique keys (in the order of their names) whose columns are not nullable
+    /// and which have no expressions in them.
     struct Key
     {
         Strings columns;
@@ -403,23 +403,16 @@ MapWithMemoryTracking<String, FetchedTableSchema> Connection::getTableSchemas(co
             continue;
 
         auto & table_keys = it->second;
+        VectorWithMemoryTracking<KeyCandidate> candidates;
         auto primary = table_keys.find("PRIMARY");
         if (primary != table_keys.end() && primary->second.usable)
-        {
-            table.schema.key_name = "PRIMARY";
-            table.schema.key_columns = primary->second.columns;
-            continue;
-        }
+            candidates.push_back(KeyCandidate{.name = "PRIMARY", .columns = primary->second.columns});
 
         for (auto & [key_name, key] : table_keys)
-        {
-            if (key.usable && !key.columns.empty())
-            {
-                table.schema.key_name = key_name;
-                table.schema.key_columns = key.columns;
-                break;
-            }
-        }
+            if (key_name != "PRIMARY" && key.usable && !key.columns.empty())
+                candidates.push_back(KeyCandidate{.name = key_name, .columns = key.columns});
+
+        table.schema.chooseKey(candidates);
     }
 
     for (auto & [table_name, table] : res)

@@ -48,6 +48,7 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTRenameQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTableOverrides.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
@@ -480,6 +481,11 @@ ContextMutablePtr MySQLReplicationHandler::createQueryContext() const
     query_context->setSetting("alter_sync", UInt64(2));
     query_context->setSetting("mutations_sync", UInt64(2));
     query_context->setSetting("insert_deduplicate", false);
+    /// What a table has got from a query of a user (see `copyLocalChanges`) was allowed by the settings of that query:
+    /// it is made again in the table which replaces it whatever the default profile allows.
+    query_context->setSetting("allow_statistics", true);
+    query_context->setSetting("enable_full_text_index", true);
+    query_context->setSetting("allow_suspicious_ttl_expressions", true);
     return query_context;
 }
 
@@ -488,9 +494,10 @@ StoragePtr MySQLReplicationHandler::tryGetNestedTable(const String & table) cons
     return database.tryGetTable(table, createQueryContext());
 }
 
-void MySQLReplicationHandler::executeInternalQuery(const String & query) const
+void MySQLReplicationHandler::executeInternalQuery(const String & query, bool log_query) const
 {
-    LOG_DEBUG(log, "Executing: {}", query);
+    if (log_query)
+        LOG_DEBUG(log, "Executing: {}", query);
     auto query_context = createQueryContext();
     auto io = executeQuery(query, query_context, QueryFlags{.internal = true}).second;
     io.executeWithCallbacks([&]
@@ -666,6 +673,150 @@ void MySQLReplicationHandler::createNestedTable(const String & nested_name, cons
     interpreter.execute();
 }
 
+namespace
+{
+
+/// The commands of `ALTER TABLE` which make the parts of the definition of a table that a query of ClickHouse can change
+/// such as they are in `changed`, in a table which has them as they are in `original`.
+Strings getCommandsOfLocalChanges(const StorageInMemoryMetadata & changed, const StorageInMemoryMetadata & original)
+{
+    Strings commands;
+    auto format = [](const ASTPtr & ast) { return ast ? ast->formatWithSecretsOneLine() : String(); };
+
+    /// The settings are the first: the other parts can need them (a projection of a table of this engine does).
+    auto get_settings = [](const StorageInMemoryMetadata & metadata)
+    {
+        MapWithMemoryTracking<String, Field> res;
+        if (const ASTPtr settings = metadata.getSettingsChanges())
+            for (const auto & change : settings->as<const ASTSetQuery &>().changes)
+                res[change.name] = change.value;
+        return res;
+    };
+    const auto changed_settings = get_settings(changed);
+    const auto original_settings = get_settings(original);
+    for (const auto & [name, value] : changed_settings)
+    {
+        auto it = original_settings.find(name);
+        if (it == original_settings.end() || it->second != value)
+            commands.push_back(fmt::format("MODIFY SETTING {} = {}", backQuoteIfNeed(name), applyVisitor(FieldVisitorToString(), value)));
+    }
+    for (const auto & [name, _] : original_settings)
+        if (!changed_settings.contains(name))
+            commands.push_back("RESET SETTING " + backQuoteIfNeed(name));
+
+    /// The indexes and the projections: a name and a definition which begins with the name.
+    using Definitions = VectorWithMemoryTracking<std::pair<String, String>>;
+    auto add_commands = [&](const Definitions & changed_definitions, const Definitions & original_definitions, const char * kind)
+    {
+        auto find = [](const Definitions & definitions, const String & name) -> const String *
+        {
+            for (const auto & [definition_name, definition] : definitions)
+                if (definition_name == name)
+                    return &definition;
+            return nullptr;
+        };
+
+        for (const auto & [name, definition] : original_definitions)
+        {
+            const String * changed_definition = find(changed_definitions, name);
+            if (!changed_definition || *changed_definition != definition)
+                commands.push_back(fmt::format("DROP {} IF EXISTS {}", kind, backQuote(name)));
+        }
+        for (const auto & [name, definition] : changed_definitions)
+        {
+            const String * original_definition = find(original_definitions, name);
+            if (!original_definition || *original_definition != definition)
+                commands.push_back(fmt::format("ADD {} IF NOT EXISTS {}", kind, definition));
+        }
+    };
+
+    /// The indexes which the engine of the table makes by itself are not a part of the definition.
+    auto get_indexes = [&](const StorageInMemoryMetadata & metadata)
+    {
+        Definitions res;
+        for (const auto & index : metadata.secondary_indices)
+            if (!index.isImplicitlyCreated())
+                res.emplace_back(index.name, format(index.definition_ast));
+        return res;
+    };
+    add_commands(get_indexes(changed), get_indexes(original), "INDEX");
+
+    auto get_projections = [&](const StorageInMemoryMetadata & metadata)
+    {
+        Definitions res;
+        for (const auto & projection : metadata.projections)
+            res.emplace_back(projection.name, format(projection.definition_ast));
+        return res;
+    };
+    add_commands(get_projections(changed), get_projections(original), "PROJECTION");
+
+    if (const String ttl = format(changed.table_ttl.definition_ast); ttl != format(original.table_ttl.definition_ast))
+        commands.push_back(ttl.empty() ? "REMOVE TTL" : "MODIFY TTL " + ttl);
+
+    if (changed.comment != original.comment)
+        commands.push_back("MODIFY COMMENT " + quoteString(changed.comment));
+
+    /// The comments and the statistics of the columns which both tables have.
+    auto get_statistics = [&](const ColumnDescription & column)
+    {
+        Strings types;
+        for (const auto & [_, description] : column.statistics.types_to_desc)
+            if (!description.is_implicit)
+                types.push_back(description.ast ? format(description.ast) : description.getTypeName());
+        return types;
+    };
+    for (const auto & column : original.columns)
+    {
+        if (!changed.columns.has(column.name))
+            continue;
+        const auto & changed_column = changed.columns.get(column.name);
+
+        if (changed_column.comment != column.comment)
+            commands.push_back(fmt::format("COMMENT COLUMN IF EXISTS {} {}", backQuote(column.name), quoteString(changed_column.comment)));
+
+        const Strings changed_statistics = get_statistics(changed_column);
+        const Strings original_statistics = get_statistics(column);
+        if (changed_statistics != original_statistics)
+        {
+            if (!original_statistics.empty())
+                commands.push_back(fmt::format("DROP STATISTICS IF EXISTS {}", backQuote(column.name)));
+            if (!changed_statistics.empty())
+                commands.push_back(fmt::format("ADD STATISTICS IF NOT EXISTS {} TYPE {}",
+                    backQuote(column.name), fmt::join(changed_statistics, ", ")));
+        }
+    }
+
+    return commands;
+}
+
+/// The definition of a table as it is now: the object is replaced by every `ALTER`.
+StorageMetadataPtr getCurrentMetadata(const StoragePtr & table)
+{
+    if (!table)
+        return nullptr;
+    const auto handle = table->getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ false);
+    StorageMetadataPtr res = handle;
+    return res;
+}
+
+}
+
+void MySQLReplicationHandler::copyLocalChanges(
+    const StorageInMemoryMetadata & changed, const StorageInMemoryMetadata & original, const String & target) const
+{
+    const Strings alter_commands = getCommandsOfLocalChanges(changed, original);
+    if (alter_commands.empty())
+        return;
+
+    /// The definitions are of the queries of the users and can have what must not be in the log as it is written
+    /// (a key in an expression of a projection, for one): the queries are logged as all the queries are, without it.
+    LOG_DEBUG(log, "Making {} changes in the definition of the table {}, as they were made by `ALTER TABLE` "
+        "in the table which it replaces", alter_commands.size(), target);
+    for (const auto & command : alter_commands)
+        executeInternalQuery(
+            fmt::format("ALTER TABLE {}.{} {}", backQuote(getDatabaseName()), backQuote(target), command), /*log_query=*/ false);
+}
+
 void MySQLReplicationHandler::dropNestedTable(const String & nested_name)
 {
     if (!tryGetNestedTable(nested_name))
@@ -675,16 +826,21 @@ void MySQLReplicationHandler::dropNestedTable(const String & nested_name)
 
 void MySQLReplicationHandler::dropRemovedTable(const String & table) const
 {
+    /// The lock of the name of the table is held by the query which calls this method.
+    LOG_DEBUG(log, "Dropping the table {} which is not replicated anymore", table);
+    dropTableUnderLockOfName(table);
+}
+
+void MySQLReplicationHandler::dropTableUnderLockOfName(const String & nested_name) const
+{
     auto drop_query = make_intrusive<ASTDropQuery>();
     drop_query->setDatabase(getDatabaseName());
-    drop_query->setTable(table);
+    drop_query->setTable(nested_name);
     drop_query->kind = ASTDropQuery::Kind::Drop;
     drop_query->if_exists = true;
     drop_query->sync = true;
-    /// The lock of the name of the table is held by the query which calls this method.
     drop_query->no_ddl_lock = true;
 
-    LOG_DEBUG(log, "Dropping the table {} which is not replicated anymore", table);
     /// The interpreter does not own the context.
     auto query_context = createQueryContext();
     InterpreterDropQuery(drop_query, query_context).execute();
@@ -889,22 +1045,8 @@ String MySQLReplicationHandler::getUnsupportedReason(const String & table, const
             return fmt::format(
                 "the table has the column {}: a column with this name is added to every table by the engine", column.name);
 
-    /// The values of an `ENUM` and of a `SET` are strings here. With an empty string among the values of the type
-    /// two different values of MySQL are the same string: the empty value and the value which is not of the list
-    /// (the number zero) for an `ENUM`, the empty set and the set of the empty value for a `SET`. In a column
-    /// of the key they would be one row.
-    for (const auto & name : schema.key_columns)
-    {
-        const auto * column = schema.tryGetColumn(name);
-        if (!column || (column->type.kind != ColumnDataType::Kind::Enum && column->type.kind != ColumnDataType::Kind::Set))
-            continue;
-        if (std::ranges::find(column->type.values, String()) != column->type.values.end())
-            return fmt::format(
-                "the column {} of the key of the table has the type {} with an empty string among its values: "
-                "different values of such a column are the same string, so the rows cannot be told apart", column->name, column->type.toString());
-    }
-
-    return {};
+    /// The key is the best one which the table has: if its values cannot identify the rows here, no key of the table can.
+    return schema.getReasonKeyCannotIdentifyRows(schema.key_columns);
 }
 
 void MySQLReplicationHandler::markTableBroken(const String & table, const String & message)
@@ -1190,6 +1332,10 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
 
         dropNestedTable(temporary_name);
 
+        /// The table which is replaced, if the table is read again, and its definition as it is now.
+        const StoragePtr replaced_table = tryGetNestedTable(table);
+        const StorageMetadataPtr replaced_metadata = getCurrentMetadata(replaced_table);
+
         try
         {
             createNestedTable(temporary_name, table, schema);
@@ -1201,6 +1347,28 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
             dropNestedTable(table);
             markTableSkipped(table, fmt::format("the table cannot be created in ClickHouse: {}", e.message()));
             continue;
+        }
+
+        if (replaced_metadata && state.tables.contains(table))
+        {
+            /// What `ALTER TABLE` of ClickHouse has changed in the table is kept. It is done before the rows are read,
+            /// so that the parts of the new table have the indexes and the projections.
+            try
+            {
+                const StorageMetadataPtr new_metadata = getCurrentMetadata(tryGetNestedTable(temporary_name));
+                copyLocalChanges(*replaced_metadata, *new_metadata, temporary_name);
+            }
+            catch (const Exception & e)
+            {
+                /// An index of a column which the table of MySQL does not have anymore, for one. The table stays
+                /// as it is, with its indexes: they are not dropped without a word.
+                dropNestedTable(temporary_name);
+                markTableBroken(table, fmt::format(
+                    "the table cannot be read from MySQL again with the indexes, the projections, the statistics, the TTL, "
+                    "the settings and the comments which it has got in ClickHouse: {}. Change them with `ALTER TABLE`, "
+                    "so that they fit the table as it is in MySQL now, and read the table again", e.message()));
+                continue;
+            }
         }
 
         try
@@ -1235,10 +1403,10 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
         /// detach the table permanently while it was being read. The query and the rename hold the lock of the name
         /// of the table, and the database refuses the rename if the query was first: the table must not appear
         /// again after the query has returned.
+        bool is_replaced = false;
         try
         {
-            if (publishNestedTable(temporary_name, table))
-                dropNestedTable(temporary_name);
+            is_replaced = publishNestedTable(temporary_name, table);
         }
         catch (...)
         {
@@ -1252,6 +1420,35 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
             continue;
         }
 
+        /// A query could change the replaced table (`ALTER TABLE ... ADD INDEX`, for one) while the table was read.
+        /// The replaced table has the temporary name now. A query which had found it before the exchange and comes
+        /// to it after is refused by `StorageMaterializedMySQL::checkAlterIsPossible`: the query holds the lock
+        /// of the name under which it has found the table, and the exchange has held it too. A query which waits
+        /// for a mutation of the table does it without that lock, and then takes the lock of the name which the table
+        /// has at that moment. So the last look at the replaced table and its drop are under the lock of the temporary
+        /// name: such a query has changed the table before it, or it fails because the table is dropped.
+        StorageMetadataPtr final_metadata;
+        if (is_replaced)
+        {
+            auto lock_of_name = DatabaseCatalog::instance().getDDLGuard(getDatabaseName(), temporary_name, nullptr);
+            final_metadata = getCurrentMetadata(replaced_table);
+            dropTableUnderLockOfName(temporary_name);
+        }
+
+        /// What was changed in the replaced table since its definition was copied is made in the new one.
+        String error_of_local_changes;
+        if (final_metadata && replaced_metadata && final_metadata != replaced_metadata)
+        {
+            try
+            {
+                copyLocalChanges(*final_metadata, *replaced_metadata, table);
+            }
+            catch (const Exception & e)
+            {
+                error_of_local_changes = e.message();
+            }
+        }
+
         auto & table_state = state.tables[table];
         table_state.status = TableState::Status::Replicating;
         table_state.message.clear();
@@ -1259,6 +1456,11 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
         table_state.snapshot_begin = begin;
         table_state.snapshot_end = end;
         resetBuffer(table);
+
+        if (!error_of_local_changes.empty())
+            markTableBroken(table, fmt::format(
+                "the table was changed with `ALTER TABLE` in ClickHouse while it was read from MySQL again, and the change "
+                "cannot be made in the table which was read: {}", error_of_local_changes));
 
         saveState();
         updateInfo();
@@ -1355,7 +1557,7 @@ void MySQLReplicationHandler::dumpTable(Connection & connection, const String & 
         }
     });
 
-    if (columns[0]->size())
+    if (!columns[0]->empty())
         write_block();
 
     LOG_DEBUG(log, "Read {} rows of the table {} from MySQL", total_rows, table);

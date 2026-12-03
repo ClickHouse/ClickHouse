@@ -426,11 +426,65 @@ TEST(MySQLPayloadReader, WidthOfInteger)
 
 TEST(MySQLBinaryJSON, DamagedTemporal)
 {
-    /// An opaque value of the `TIME` type whose packed form is the smallest signed number: it cannot be negated.
-    const char data[] = {0x0f, 0x0b, 0x08, 0, 0, 0, 0, 0, 0, 0, static_cast<char>(0x80)};
-    WriteBufferFromOwnString out;
-    convertBinaryJSONToText(std::string_view(data, sizeof(data)), out, true);
-    EXPECT_EQ(out.str(), "\"-00:00:00.000000\"");
+    /// An opaque value: the type of the column, the length, and the packed form of a temporal value in eight bytes.
+    auto convert = [](ColumnType type, UInt64 packed)
+    {
+        String data;
+        data += static_cast<char>(0x0f);
+        data += static_cast<char>(type);
+        data += static_cast<char>(0x08);
+        for (size_t i = 0; i < 8; ++i)
+            data += static_cast<char>(packed >> (8 * i));
+
+        WriteBufferFromOwnString out;
+        convertBinaryJSONToText(data, out, true);
+        return out.str();
+    };
+    auto pack_time = [](UInt64 hour, UInt64 minute, UInt64 second, UInt64 microsecond)
+    {
+        return (((hour << 12) | (minute << 6) | second) << 24) | microsecond;
+    };
+    auto pack_date_time = [](UInt64 year, UInt64 month, UInt64 day, UInt64 hour, UInt64 minute, UInt64 second, UInt64 microsecond)
+    {
+        return ((((((year * 13 + month) << 5) | day) << 17) | (hour << 12) | (minute << 6) | second) << 24) | microsecond;
+    };
+
+    /// The edges of the ranges of the servers. A negative value is the negated number.
+    EXPECT_EQ(convert(ColumnType::Time, pack_time(838, 59, 59, 0)), "\"838:59:59.000000\"");
+    EXPECT_EQ(convert(ColumnType::Time, 0 - pack_time(838, 59, 59, 0)), "\"-838:59:59.000000\"");
+    EXPECT_EQ(convert(ColumnType::Time, pack_time(23, 59, 59, 999999)), "\"23:59:59.999999\"");
+    EXPECT_EQ(convert(ColumnType::Time, 0 - pack_time(0, 0, 0, 1)), "\"-00:00:00.000001\"");
+    EXPECT_EQ(convert(ColumnType::DateTime, pack_date_time(9999, 12, 31, 23, 59, 59, 999999)), "\"9999-12-31 23:59:59.999999\"");
+    EXPECT_EQ(convert(ColumnType::DateTime, 0), "\"0000-00-00 00:00:00.000000\"");
+    EXPECT_EQ(convert(ColumnType::Timestamp, pack_date_time(2038, 1, 19, 3, 14, 7, 999999)), "\"2038-01-19 03:14:07.999999\"");
+    /// The dates which the servers store: without a month and a day, and with a day which the month does not have.
+    EXPECT_EQ(convert(ColumnType::Date, pack_date_time(2024, 0, 0, 0, 0, 0, 0)), "\"2024-00-00\"");
+    EXPECT_EQ(convert(ColumnType::Date, pack_date_time(2024, 2, 31, 0, 0, 0, 0)), "\"2024-02-31\"");
+
+    /// The packed form has more bits than the ranges need: 63 minutes and 63 seconds.
+    EXPECT_THROW(convert(ColumnType::Time, pack_time(1, 63, 63, 0)), Exception);
+    EXPECT_THROW(convert(ColumnType::Time, pack_time(0, 60, 0, 0)), Exception);
+    EXPECT_THROW(convert(ColumnType::Time, pack_time(0, 0, 60, 0)), Exception);
+    EXPECT_THROW(convert(ColumnType::Time, pack_time(0, 0, 0, 1000000)), Exception);
+    EXPECT_THROW(convert(ColumnType::Time, pack_time(839, 0, 0, 0)), Exception);
+    /// The bits above the ten bits of the hours.
+    EXPECT_THROW(convert(ColumnType::Time, pack_time(1024, 0, 0, 0)), Exception);
+    EXPECT_THROW(convert(ColumnType::Time, pack_time(1ULL << 20, 0, 0, 0)), Exception);
+    /// The smallest signed number: it cannot be negated.
+    EXPECT_THROW(convert(ColumnType::Time, 1ULL << 63), Exception);
+
+    EXPECT_THROW(convert(ColumnType::DateTime, pack_date_time(10000, 1, 1, 0, 0, 0, 0)), Exception);
+    EXPECT_THROW(convert(ColumnType::DateTime, pack_date_time(2024, 1, 1, 24, 0, 0, 0)), Exception);
+    EXPECT_THROW(convert(ColumnType::DateTime, pack_date_time(2024, 1, 1, 0, 60, 0, 0)), Exception);
+    EXPECT_THROW(convert(ColumnType::DateTime, pack_date_time(2024, 1, 1, 0, 0, 60, 0)), Exception);
+    EXPECT_THROW(convert(ColumnType::DateTime, pack_date_time(2024, 1, 1, 0, 0, 0, 1000000)), Exception);
+    EXPECT_THROW(convert(ColumnType::Timestamp, pack_date_time(2024, 1, 1, 0, 0, 63, 0)), Exception);
+    /// Only `TIME` is negative.
+    EXPECT_THROW(convert(ColumnType::DateTime, 0 - pack_date_time(2024, 1, 1, 0, 0, 0, 0)), Exception);
+    EXPECT_THROW(convert(ColumnType::Date, 0 - pack_date_time(2024, 1, 1, 0, 0, 0, 0)), Exception);
+    /// A date is a date with a zero time.
+    EXPECT_THROW(convert(ColumnType::Date, pack_date_time(2024, 1, 1, 1, 0, 0, 0)), Exception);
+    EXPECT_THROW(convert(ColumnType::Date, pack_date_time(2024, 1, 1, 0, 0, 0, 1)), Exception);
 }
 
 TEST(MySQLBinaryJSON, EmptyAndNotFinite)

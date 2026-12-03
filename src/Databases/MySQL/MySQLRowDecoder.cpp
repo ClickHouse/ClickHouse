@@ -15,6 +15,7 @@
 #include <Core/MySQL/MySQLBinaryDecimal.h>
 #include <Core/MySQL/MySQLBinaryJSON.h>
 #include <Core/MySQL/MySQLReplicationReader.h>
+#include <Core/MySQL/MySQLTemporal.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -58,6 +59,26 @@ struct Temporal
     UInt32 second = 0;
     UInt32 microsecond = 0;
 };
+
+/// The binary forms have more bits than the ranges of the parts need, and the servers write only the values
+/// of the ranges: a value which is out of them is damaged, or is of a form which is not known here.
+void checkDateTime(const Temporal & value)
+{
+    if (const char * what = findInvalidPartOfDateTime(
+            value.year, value.month, value.day, value.hour, value.minute, value.second, value.microsecond))
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "A value of a date or of a date with a time of MySQL is not one which a server writes ({}): "
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:06}",
+            what, value.year, value.month, value.day, value.hour, value.minute, value.second, value.microsecond);
+}
+
+void checkTime(const Temporal & value)
+{
+    if (const char * what = findInvalidPartOfTime(value.hour, value.minute, value.second, value.microsecond))
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "A value of the TIME type of MySQL is not one which a server writes ({}): {}{:02}:{:02}:{:02}.{:06}",
+            what, value.negative ? "-" : "", value.hour, value.minute, value.second, value.microsecond);
+}
 
 /// The number of days since 1970-01-01 in the proleptic Gregorian calendar.
 Int64 getDayNumber(Int64 year, UInt32 month, UInt32 day)
@@ -263,22 +284,33 @@ ColumnType getRealStringType(UInt16 metadata)
 /// The fraction of a second of the types with a precision: one byte for every two digits, in big endian.
 UInt32 readFractionAsMicroseconds(PayloadReader & in, UInt32 scale)
 {
+    UInt32 microseconds = 0;
     switch (scale)
     {
         case 0:
-            return 0;
+            break;
         case 1:
         case 2:
-            return static_cast<UInt32>(in.readUIntBigEndian(1)) * 10000;
+            microseconds = static_cast<UInt32>(in.readUIntBigEndian(1)) * 10000;
+            break;
         case 3:
         case 4:
-            return static_cast<UInt32>(in.readUIntBigEndian(2)) * 100;
+            microseconds = static_cast<UInt32>(in.readUIntBigEndian(2)) * 100;
+            break;
         case 5:
         case 6:
-            return static_cast<UInt32>(in.readUIntBigEndian(3));
+            microseconds = static_cast<UInt32>(in.readUIntBigEndian(3));
+            break;
         default:
             throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Invalid precision {} of a temporal type in the binary log", scale);
     }
+
+    /// The bytes can hold more than a second.
+    if (microseconds > 999999)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The fraction of a second of a temporal value in the binary log is {} microseconds: it is not a value "
+            "which a server writes", microseconds);
+    return microseconds;
 }
 
 Temporal readTime2(PayloadReader & in, UInt32 scale)
@@ -333,7 +365,8 @@ Temporal readTime2(PayloadReader & in, UInt32 scale)
     const UInt64 value = res.negative ? static_cast<UInt64>(-packed) : static_cast<UInt64>(packed);
     const UInt64 time = value >> 24;
     res.microsecond = static_cast<UInt32>(value % (1ULL << 24));
-    res.hour = static_cast<UInt32>((time >> 12) % (1 << 10));
+    /// All the bits above the minutes are the hours (the value has up to 24 bits before the fraction).
+    res.hour = static_cast<UInt32>(time >> 12);
     res.minute = static_cast<UInt32>((time >> 6) % (1 << 6));
     res.second = static_cast<UInt32>(time % (1 << 6));
     return res;
@@ -500,6 +533,7 @@ void ValueConverter::insertTemporalFromText(IColumn & column, std::string_view t
         case Kind::Date:
             if (!parseDateText(pos, end, value) || pos != end)
                 throwCannotParse(definition, text);
+            checkDateTime(value);
             checkKeyValueIsExact(value.year, value.month, value.day);
             insertDate(column, value);
             return;
@@ -508,6 +542,7 @@ void ValueConverter::insertTemporalFromText(IColumn & column, std::string_view t
         case Kind::Timestamp:
             if (!parseDateText(pos, end, value) || !skipChar(pos, end, ' ') || !parseTimeText(pos, end, value) || pos != end)
                 throwCannotParse(definition, text);
+            checkDateTime(value);
 
             if (definition.type.kind == Kind::DateTime)
             {
@@ -528,6 +563,7 @@ void ValueConverter::insertTemporalFromText(IColumn & column, std::string_view t
             value.negative = skipChar(pos, end, '-');
             if (!parseTimeText(pos, end, value) || pos != end)
                 throwCannotParse(definition, text);
+            checkTime(value);
             insertTime(column, value, definition.type.scale);
             return;
 
@@ -829,6 +865,7 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
             date.day = value & 31;
             date.month = (value >> 5) & 15;
             date.year = value >> 9;
+            checkDateTime(date);
             checkKeyValueIsExact(date.year, date.month, date.day);
             insertDate(*nested, date);
             return;
@@ -856,6 +893,7 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
                 number /= 100;
                 value.year = static_cast<UInt32>(number);
             }
+            checkDateTime(value);
             checkKeyValueIsExact(value.year, value.month, value.day);
             insertDateTime(*nested, value, data_type.scale);
             return;
@@ -894,6 +932,7 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
                 value.minute = (number / 100) % 100;
                 value.hour = number / 10000;
             }
+            checkTime(value);
             insertTime(*nested, value, data_type.scale);
             return;
         }

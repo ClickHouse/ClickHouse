@@ -84,6 +84,14 @@ struct ColumnDefinition
     bool operator==(const ColumnDefinition &) const = default;
 };
 
+/// A key of a table of MySQL whose values identify the rows: the primary key (its name is `PRIMARY`) or a unique key
+/// whose columns are not nullable.
+struct KeyCandidate
+{
+    String name;
+    Strings columns;
+};
+
 /** What is known about a table of MySQL at a position of the binary log: enough to decode the events with its rows
   * and to keep the table in ClickHouse in the same shape.
   *
@@ -111,6 +119,15 @@ struct TableSchema
     [[nodiscard]] const ColumnDefinition * tryGetColumn(std::string_view name) const;
     [[nodiscard]] std::optional<size_t> tryGetColumnPosition(std::string_view name) const;
     [[nodiscard]] bool isKeyColumn(std::string_view name) const;
+
+    /// Why the values of these columns of the table cannot identify the rows in ClickHouse, while they do it in MySQL;
+    /// an empty string if they can.
+    [[nodiscard]] String getReasonKeyCannotIdentifyRows(const Strings & columns_of_key) const;
+
+    /// Sets the key which identifies the rows. Any of the candidates does it in MySQL: the first one which does it
+    /// in ClickHouse too is taken (the primary key is the first of them, then the unique keys). If there is no such one,
+    /// it is the first candidate, and `getReasonKeyCannotIdentifyRows` tells why the table cannot be replicated.
+    void chooseKey(const VectorWithMemoryTracking<KeyCandidate> & candidates);
 
     [[nodiscard]] String toJSON() const;
     static TableSchema fromJSON(const String & json);

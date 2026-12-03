@@ -37,6 +37,89 @@ TEST(MySQLRowDecoder, DateTimeWhichIsNotNegative)
     }
 }
 
+TEST(MySQLRowDecoder, TemporalPartsOutOfTheirRanges)
+{
+    auto insert = [](const char * type, ColumnType binlog_type, const String & bytes)
+    {
+        ColumnDefinition definition;
+        definition.name = "t";
+        definition.type = parseColumnDataType(type);
+
+        ValueConverter converter(definition);
+        auto column = converter.getType()->createColumn();
+        PayloadReader in(bytes);
+        converter.insertFromBinary(*column, in, binlog_type, 0);
+        EXPECT_TRUE(in.eof());
+    };
+    auto big_endian = [](UInt64 value, size_t bytes)
+    {
+        String res;
+        for (size_t i = bytes; i > 0; --i)
+            res += static_cast<char>(value >> (8 * (i - 1)));
+        return res;
+    };
+    auto little_endian = [](UInt64 value, size_t bytes)
+    {
+        String res;
+        for (size_t i = 0; i < bytes; ++i)
+            res += static_cast<char>(value >> (8 * i));
+        return res;
+    };
+    /// The forms of the binary log: the numbers with an offset in big endian, and the old form of `DATE`.
+    auto date_time = [&](UInt64 year, UInt64 month, UInt64 day, UInt64 hour, UInt64 minute, UInt64 second)
+    {
+        return big_endian(0x8000000000ULL + (((((year * 13 + month) << 5) | day) << 17) | (hour << 12) | (minute << 6) | second), 5);
+    };
+    auto time = [&](UInt64 hour, UInt64 minute, UInt64 second)
+    {
+        return big_endian(0x800000ULL + ((hour << 12) | (minute << 6) | second), 3);
+    };
+    auto date = [&](UInt64 year, UInt64 month, UInt64 day)
+    {
+        return little_endian(day | (month << 5) | (year << 9), 3);
+    };
+
+    /// The edges of the ranges of the servers, and the dates which they store (`ALLOW_INVALID_DATES`, zero parts).
+    EXPECT_NO_THROW(insert("datetime", ColumnType::DateTime2, date_time(9999, 12, 31, 23, 59, 59)));
+    EXPECT_NO_THROW(insert("datetime", ColumnType::DateTime2, date_time(2024, 2, 31, 0, 0, 0)));
+    EXPECT_NO_THROW(insert("datetime", ColumnType::DateTime2, date_time(2024, 0, 0, 0, 0, 0)));
+    EXPECT_NO_THROW(insert("datetime(6)", ColumnType::DateTime2, date_time(2024, 1, 1, 0, 0, 0) + big_endian(999999, 3)));
+    EXPECT_NO_THROW(insert("datetime(2)", ColumnType::DateTime2, date_time(2024, 1, 1, 0, 0, 0) + big_endian(99, 1)));
+    EXPECT_NO_THROW(insert("datetime(3)", ColumnType::DateTime2, date_time(2024, 1, 1, 0, 0, 0) + big_endian(9990, 2)));
+    EXPECT_NO_THROW(insert("time", ColumnType::Time2, time(838, 59, 59)));
+    EXPECT_NO_THROW(insert("time", ColumnType::Time2, big_endian(0x800000ULL - ((838ULL << 12) | (59 << 6) | 59), 3)));
+    EXPECT_NO_THROW(insert("time(6)", ColumnType::Time2, big_endian(0x800000000000ULL + 999999, 6)));
+    EXPECT_NO_THROW(insert("time(6)", ColumnType::Time2, big_endian(0x800000000000ULL - 1, 6)));
+    EXPECT_NO_THROW(insert("date", ColumnType::Date, date(9999, 12, 31)));
+    EXPECT_NO_THROW(insert("date", ColumnType::Date, date(0, 0, 0)));
+    EXPECT_NO_THROW(insert("timestamp(6)", ColumnType::Timestamp2, big_endian(1, 4) + big_endian(999999, 3)));
+
+    /// The forms have more bits than the ranges need.
+    EXPECT_THROW(insert("datetime", ColumnType::DateTime2, date_time(10000, 1, 1, 0, 0, 0)), Exception);
+    EXPECT_THROW(insert("datetime", ColumnType::DateTime2, date_time(2024, 1, 1, 24, 0, 0)), Exception);
+    EXPECT_THROW(insert("datetime", ColumnType::DateTime2, date_time(2024, 1, 1, 0, 60, 0)), Exception);
+    EXPECT_THROW(insert("datetime", ColumnType::DateTime2, date_time(2024, 1, 1, 0, 0, 63)), Exception);
+    EXPECT_THROW(insert("datetime(6)", ColumnType::DateTime2, date_time(2024, 1, 1, 0, 0, 0) + big_endian(1000000, 3)), Exception);
+    EXPECT_THROW(insert("datetime(2)", ColumnType::DateTime2, date_time(2024, 1, 1, 0, 0, 0) + big_endian(100, 1)), Exception);
+    EXPECT_THROW(insert("datetime(3)", ColumnType::DateTime2, date_time(2024, 1, 1, 0, 0, 0) + big_endian(10000, 2)), Exception);
+    EXPECT_THROW(insert("time", ColumnType::Time2, time(839, 0, 0)), Exception);
+    /// The bit above the ten bits of the hours.
+    EXPECT_THROW(insert("time", ColumnType::Time2, time(1024, 0, 0)), Exception);
+    EXPECT_THROW(insert("time", ColumnType::Time2, time(0, 63, 0)), Exception);
+    EXPECT_THROW(insert("time", ColumnType::Time2, time(0, 0, 60)), Exception);
+    EXPECT_THROW(insert("time(6)", ColumnType::Time2, big_endian(0x800000000000ULL + 1000000, 6)), Exception);
+    EXPECT_THROW(insert("time(2)", ColumnType::Time2, time(1, 0, 0) + big_endian(100, 1)), Exception);
+    EXPECT_THROW(insert("date", ColumnType::Date, date(2024, 13, 1)), Exception);
+    EXPECT_THROW(insert("date", ColumnType::Date, date(10000, 1, 1)), Exception);
+    EXPECT_THROW(insert("timestamp(6)", ColumnType::Timestamp2, big_endian(1, 4) + big_endian(1000000, 3)), Exception);
+    /// The old forms: the decimal numbers hhmmss and YYYYMMDDhhmmss.
+    EXPECT_NO_THROW(insert("time", ColumnType::Time, little_endian(8385959, 3)));
+    EXPECT_THROW(insert("time", ColumnType::Time, little_endian(8386000, 3)), Exception);
+    EXPECT_NO_THROW(insert("datetime", ColumnType::DateTime, little_endian(99991231235959ULL, 8)));
+    EXPECT_THROW(insert("datetime", ColumnType::DateTime, little_endian(20241301000000ULL, 8)), Exception);
+    EXPECT_THROW(insert("datetime", ColumnType::DateTime, little_endian(20240101246000ULL, 8)), Exception);
+}
+
 TEST(MySQLRowDecoder, SizeOfVector)
 {
     ColumnDefinition definition;

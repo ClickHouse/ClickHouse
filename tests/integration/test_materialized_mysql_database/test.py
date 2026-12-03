@@ -333,11 +333,16 @@ def test_restarts_and_commands(started_cluster, mysql):
     sync(db)
     assert node.query(f"SELECT * FROM {db}.t ORDER BY id") == "1\t10\n2\t2\n3\t3\n"
 
-    # A table is read from MySQL again on request.
+    # A table is read from MySQL again on request. What was changed in it in ClickHouse is kept.
+    node.query(f"ALTER TABLE {db}.t ADD INDEX idx_v v TYPE minmax GRANULARITY 1")
+    node.query(f"ALTER TABLE {db}.t MODIFY COMMENT 'a replica'")
     node.query(f"SYSTEM RESTART REPLICA {db}.t")
     mysql.query(f"DELETE FROM {db}.t WHERE id = 2")
     sync(db)
     assert node.query(f"SELECT * FROM {db}.t ORDER BY id") == "1\t10\n3\t3\n"
+    definition = node.query(f"SHOW CREATE TABLE {db}.t")
+    assert "INDEX idx_v v TYPE minmax GRANULARITY 1" in definition
+    assert "COMMENT \\'a replica\\'" in definition
     assert (
         node.query(f"SELECT rows_read > 0 FROM system.materialized_mysql_tables WHERE database = '{db}' AND table = 't'")
         == "1\n"

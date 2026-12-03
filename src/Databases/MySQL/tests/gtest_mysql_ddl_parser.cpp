@@ -424,6 +424,34 @@ TEST(MySQLDDLParser, CreateTable)
         EXPECT_TRUE(schema.key_columns.empty());
     }
 
+    /// A key whose values cannot identify the rows in ClickHouse (an `ENUM` or a `SET` with an empty string among
+    /// its values) is passed over if the table has a key which can: any of them identifies the rows in MySQL.
+    {
+        const auto schema = create(
+            "CREATE TABLE t (id INT NOT NULL, e ENUM('', 'x') NOT NULL, v INT, UNIQUE KEY bad (e), UNIQUE KEY good (id))");
+        EXPECT_EQ(schema.key_name, "good");
+        EXPECT_EQ(schema.key_columns, Strings{"id"});
+        EXPECT_TRUE(schema.getReasonKeyCannotIdentifyRows(schema.key_columns).empty());
+    }
+    {
+        const auto schema = create(
+            "CREATE TABLE t (id INT NOT NULL, s SET('a', '') NOT NULL, v INT, w INT NOT NULL, PRIMARY KEY (s), "
+            "UNIQUE KEY nullable_key (id, v), UNIQUE KEY good (w, id))");
+        EXPECT_EQ(schema.key_name, "good");
+        EXPECT_EQ(schema.key_columns, (Strings{"w", "id"}));
+    }
+    /// The values of an `ENUM` are without the spaces at their ends: a value of spaces is the empty string.
+    {
+        const auto schema = create("CREATE TABLE t (id INT NOT NULL UNIQUE, e ENUM('x', '  ') PRIMARY KEY)");
+        EXPECT_EQ(schema.key_name, "id");
+    }
+    /// If no key can, it is the first one, and the reason is told about it.
+    {
+        const auto schema = create("CREATE TABLE t (id INT, e ENUM('', 'x') NOT NULL, UNIQUE KEY bad (e), UNIQUE KEY nullable_key (id))");
+        EXPECT_EQ(schema.key_name, "bad");
+        EXPECT_FALSE(schema.getReasonKeyCannotIdentifyRows(schema.key_columns).empty());
+    }
+
     /// The binary character set of the table or of the database makes the columns binary, as the one of a column does.
     {
         const auto schema = create("CREATE TABLE t (a CHAR(4), b VARCHAR(10), c TEXT, d CHAR(4) CHARACTER SET latin1, e ENUM('x'))", "binary");

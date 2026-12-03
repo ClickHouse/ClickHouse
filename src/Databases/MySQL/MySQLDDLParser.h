@@ -169,7 +169,10 @@ struct Statement
 
     /// `CreateTable`: the definition, if the statement has the list of the columns.
     VectorWithMemoryTracking<ColumnDefinition> columns;
-    /// The primary key, or the first unique key over non-nullable columns if there is no primary key.
+    /// The keys whose values identify the rows: the primary key, if there is one, and then the unique keys over
+    /// non-nullable columns, in the order of the statement.
+    VectorWithMemoryTracking<KeyCandidate> keys;
+    /// The first of them.
     Strings key_columns;
     String key_name;
     /// The character set of the table, if it is specified.

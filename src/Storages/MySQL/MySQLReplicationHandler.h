@@ -34,6 +34,7 @@ namespace DB
 class IDatabase;
 class ASTTableOverride;
 struct MaterializedMySQLSettings;
+struct StorageInMemoryMetadata;
 
 /// What the system tables show about a table of a database with the `MaterializedMySQL` engine.
 struct MaterializedMySQLTableInfo
@@ -237,11 +238,19 @@ private:
     String getDatabaseName() const;
     ContextMutablePtr createQueryContext() const;
     StoragePtr tryGetNestedTable(const String & table) const;
-    void executeInternalQuery(const String & query) const;
+    void executeInternalQuery(const String & query, bool log_query = true) const;
     const ASTTableOverride * tryGetTableOverride(const String & table) const;
     DataTypePtr getColumnType(const String & table, const MySQLReplication::ColumnDefinition & column) const;
     void createNestedTable(const String & nested_name, const String & table, const TableSchema & schema);
+    /// The indexes, the projections, the statistics, the TTL, the settings and the comments of a table can be changed
+    /// with `ALTER TABLE` in ClickHouse (see `StorageMaterializedMySQL`). A table which is read from MySQL again is
+    /// another table, which is made from the structure of the table of MySQL: it gets these parts of the definition
+    /// from the table which it replaces. This method makes them in the table `target` such as they are in `changed`,
+    /// where they differ from `original`.
+    void copyLocalChanges(const StorageInMemoryMetadata & changed, const StorageInMemoryMetadata & original, const String & target) const;
     void dropNestedTable(const String & nested_name);
+    /// Drops a table when the lock of its name is held by the caller.
+    void dropTableUnderLockOfName(const String & nested_name) const;
     void renameNestedTable(const String & from, const String & to);
     /// Puts a table which is read from MySQL in its place. Returns whether there was a table in that place:
     /// then it is under the name `from` now.

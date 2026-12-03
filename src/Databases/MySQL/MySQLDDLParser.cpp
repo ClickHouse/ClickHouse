@@ -1267,9 +1267,7 @@ void parseCreateDefinitions(TokenStream & tokens, Statement & statement)
             column->nullable = false;
             name = column->name;
         }
-        statement.key_columns = std::move(primary_key);
-        statement.key_name = "PRIMARY";
-        return;
+        statement.keys.push_back(KeyCandidate{.name = "PRIMARY", .columns = std::move(primary_key)});
     }
 
     for (auto & key : unique_keys)
@@ -1287,11 +1285,13 @@ void parseCreateDefinitions(TokenStream & tokens, Statement & statement)
         }
 
         if (usable)
-        {
-            statement.key_columns = std::move(key.columns);
-            statement.key_name = std::move(key.name);
-            return;
-        }
+            statement.keys.push_back(KeyCandidate{.name = std::move(key.name), .columns = std::move(key.columns)});
+    }
+
+    if (!statement.keys.empty())
+    {
+        statement.key_columns = statement.keys.front().columns;
+        statement.key_name = statement.keys.front().name;
     }
 }
 
@@ -2306,8 +2306,8 @@ TableSchema createTableSchema(const Statement & statement, const String & databa
         schema.columns.push_back(std::move(definition));
     }
 
-    schema.key_columns = statement.key_columns;
-    schema.key_name = statement.key_name;
+    /// The key is chosen when the columns are what they are in the table: the values of an `ENUM` matter for it.
+    schema.chooseKey(statement.keys);
     return schema;
 }
 

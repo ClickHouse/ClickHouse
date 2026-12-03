@@ -128,6 +128,48 @@ bool TableSchema::isKeyColumn(std::string_view name) const
     return std::ranges::any_of(key_columns, [&](const String & key_column) { return equalsCaseInsensitive(key_column, name); });
 }
 
+String TableSchema::getReasonKeyCannotIdentifyRows(const Strings & columns_of_key) const
+{
+    /// The values of an `ENUM` and of a `SET` are strings in ClickHouse. With an empty string among the values of the type
+    /// two different values of MySQL are the same string: the empty value and the value which is not of the list
+    /// (the number zero) for an `ENUM`, the empty set and the set of the empty value for a `SET`. In a column
+    /// of the key they would be one row.
+    for (const auto & name : columns_of_key)
+    {
+        const auto * column = tryGetColumn(name);
+        if (!column || (column->type.kind != ColumnDataType::Kind::Enum && column->type.kind != ColumnDataType::Kind::Set))
+            continue;
+        if (std::ranges::find(column->type.values, String()) != column->type.values.end())
+            return fmt::format(
+                "the column {} of the key of the table has the type {} with an empty string among its values: "
+                "different values of such a column are the same string, so the rows cannot be told apart", column->name, column->type.toString());
+    }
+
+    return {};
+}
+
+void TableSchema::chooseKey(const VectorWithMemoryTracking<KeyCandidate> & candidates)
+{
+    const KeyCandidate * chosen = nullptr;
+    for (const auto & candidate : candidates)
+    {
+        if (candidate.columns.empty())
+            continue;
+
+        if (!chosen)
+            chosen = &candidate;
+
+        if (getReasonKeyCannotIdentifyRows(candidate.columns).empty())
+        {
+            chosen = &candidate;
+            break;
+        }
+    }
+
+    key_columns = chosen ? chosen->columns : Strings{};
+    key_name = chosen ? chosen->name : String{};
+}
+
 String TableSchema::toJSON() const
 {
     Poco::JSON::Object object;

@@ -1520,6 +1520,17 @@ void MySQLReplicationHandler::applyRenameTable(const String & from, bool from_is
             return;
         }
 
+        /// A table override is for a name of a table. The table in ClickHouse was made with the override of its
+        /// old name (or without one), so with the new name it is made anew, from what MySQL has under this name.
+        if (tryGetTableOverride(from) != tryGetTableOverride(to))
+        {
+            dropNestedTable(from);
+            dropNestedTable(to);
+            forgetTable(from);
+            scheduleSnapshot(to, "the table is renamed in MySQL, and the table override of its new name differs from the one of its old name");
+            return;
+        }
+
         TableState moved = from_state;
 
         /// The table with the new name can be there if the statement is applied again after a failure
