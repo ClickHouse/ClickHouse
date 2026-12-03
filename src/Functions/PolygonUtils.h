@@ -18,6 +18,7 @@
 #include <Common/Geometry/Types.h>
 
 #include <array>
+#include <bit>
 #include <vector>
 #include <iterator>
 #include <cmath>
@@ -309,11 +310,34 @@ private:
         size_t edge = 0;
     };
 
+    /// A ring clipped to a box. Its cuts are rounded, so a point is compared with the polygon edge of an edge with a cut end,
+    /// and a cut on a side x = const gets the least y not below its polygon edge there: it is above a row exactly when the
+    /// edge is. The x of a cut on a side y = const is not used.
+    struct ClippedRing
+    {
+        static constexpr size_t on_side = std::numeric_limits<size_t>::max();
+        /// A whole polygon edge between two points that are not cut.
+        static constexpr size_t whole = on_side - 1;
+
+        /// The polygon ring: 0 for the outer one, i + 1 for the hole i.
+        size_t ring = 0;
+        /// The last point is not repeated.
+        Ring points;
+        /// The polygon edge ring[edge] -> ring[edge + 1] of the edge from each point to the next one, `whole` or `on_side`.
+        VectorWithMemoryTracking<size_t> edges;
+    };
+
+    struct ClippedPolygon
+    {
+        ClippedRing outer;
+        VectorWithMemoryTracking<ClippedRing> inners;
+    };
+
     const UInt16 grid_size;
 
     Polygon polygon;
     VectorWithMemoryTracking<Cell> cells;
-    VectorWithMemoryTracking<Polygon> polygons;
+    VectorWithMemoryTracking<ClippedPolygon> polygons;
 
     CoordinateType cell_width;
     CoordinateType cell_height;
@@ -347,10 +371,14 @@ private:
 
     /// Crossing number test, as for non-constant polygons: inside the outer ring and not inside any hole.
     static bool isInside(const Polygon & polygon, CoordinateType x, CoordinateType y);
+    bool isInside(const ClippedPolygon & clipped, CoordinateType x, CoordinateType y) const;
 
-    /// Sutherland-Hodgman clip of a closed ring by a box (closed or empty result). The winding number
+    /// Sutherland-Hodgman clip of a closed ring by a box (empty if less than 3 vertices remain). The winding number
     /// of every point inside the box is unchanged.
-    static Ring clipRing(const Ring & ring, const Box & box);
+    static ClippedRing clipRing(const Ring & ring, size_t ring_index, const Box & box);
+
+    /// The least value not below the height of the edge from -> to at x.
+    static CoordinateType heightOfEdge(const Point & from, const Point & to, CoordinateType x);
 };
 
 
@@ -360,11 +388,19 @@ UInt64 PointInPolygonWithGrid<CoordinateType>::getAllocatedBytes() const
     UInt64 size = sizeof(*this);
 
     size += cells.capacity() * sizeof(Cell);
-    size += polygons.capacity() * sizeof(Polygon);
+    size += polygons.capacity() * sizeof(ClippedPolygon);
     size += getPolygonAllocatedBytes(polygon);
 
     for (const auto & elem : polygons)
-        size += getPolygonAllocatedBytes(elem);
+    {
+        auto size_of_ring = [](const ClippedRing & ring)
+        {
+            return ring.points.capacity() * sizeof(Point) + ring.edges.capacity() * sizeof(size_t);
+        };
+        size += size_of_ring(elem.outer) + elem.inners.capacity() * sizeof(ClippedRing);
+        for (const auto & inner : elem.inners)
+            size += size_of_ring(inner);
+    }
 
     return size;
 }
@@ -632,42 +668,135 @@ bool PointInPolygonWithGrid<CoordinateType>::isInside(const Polygon & poly, Coor
 }
 
 template <typename CoordinateType>
-typename PointInPolygonWithGrid<CoordinateType>::Ring
-PointInPolygonWithGrid<CoordinateType>::clipRing(const Ring & ring, const Box & box)
+bool PointInPolygonWithGrid<CoordinateType>::isInside(const ClippedPolygon & clipped, CoordinateType x, CoordinateType y) const
+{
+    auto inside_ring = [this, x, y](const ClippedRing & clipped_ring)
+    {
+        const Point * ring_points = (clipped_ring.ring == 0 ? polygon.outer : polygon.inners[clipped_ring.ring - 1]).data();
+        const Point * points = clipped_ring.points.data();
+        const size_t * edges = clipped_ring.edges.data();
+        size_t size = clipped_ring.points.size();
+
+        /// Whether the edge from the previous point to the point i crosses the row y to the right of x.
+        auto is_left_of_edge = [ring_points, points, edges, size, x, y](size_t i)
+        {
+            size_t previous = i == 0 ? size - 1 : i - 1;
+            size_t edge = edges[previous];
+            if (edge == ClippedRing::on_side)
+                return x < points[i].x;
+            const Point & from = edge == ClippedRing::whole ? points[previous] : ring_points[edge];
+            const Point & to = edge == ClippedRing::whole ? points[i] : ring_points[edge + 1];
+            return isLeftOfUpwardEdge(from.x, from.y, to.x, to.y, x, y);
+        };
+
+        bool inside = false;
+        bool previous_is_above = size != 0 && points[size - 1].y > y;
+        for (size_t i = 0; i < size; ++i)
+        {
+            bool is_above = points[i].y > y;
+            if (is_above != previous_is_above && is_left_of_edge(i))
+                inside = !inside;
+            previous_is_above = is_above;
+        }
+        return inside;
+    };
+
+    if (!inside_ring(clipped.outer))
+        return false;
+
+    for (const auto & inner : clipped.inners)
+        if (inside_ring(inner))
+            return false;
+
+    return true;
+}
+
+template <typename CoordinateType>
+CoordinateType PointInPolygonWithGrid<CoordinateType>::heightOfEdge(const Point & from, const Point & to, CoordinateType x)
+{
+    auto is_below = [&](CoordinateType y)
+    {
+        int side = orientationSign(from.x, from.y, to.x, to.y, x, y);
+        return to.x > from.x ? side < 0 : side > 0;
+    };
+
+    /// Binary search over the values between the heights of the ends, ordered as unsigned integers.
+    auto to_key = [](CoordinateType value)
+    {
+        auto bits = std::bit_cast<UInt64>(value);
+        return bits >> 63 ? ~bits : bits | (1ULL << 63);
+    };
+    auto from_key = [](UInt64 key) { return std::bit_cast<CoordinateType>(key >> 63 ? key & ~(1ULL << 63) : ~key); };
+
+    UInt64 low = to_key(std::min(from.y, to.y));
+    UInt64 high = to_key(std::max(from.y, to.y));
+    while (low < high)
+    {
+        UInt64 middle = low + (high - low) / 2;
+        if (is_below(from_key(middle)))
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    return from_key(low);
+}
+
+template <typename CoordinateType>
+typename PointInPolygonWithGrid<CoordinateType>::ClippedRing
+PointInPolygonWithGrid<CoordinateType>::clipRing(const Ring & ring, size_t ring_index, const Box & box)
 {
     if (ring.empty())
         return {};
 
-    Ring points(ring.begin(), ring.end() - 1);
-    Ring clipped;
+    /// The polygon edge that the edge to the next point lies on, or `on_side`.
+    struct Vertex
+    {
+        Point point;
+        size_t next_edge = ClippedRing::on_side;
+        bool is_cut = false;
+    };
+    VectorWithMemoryTracking<Vertex> vertices;
+    for (size_t i = 0; i + 1 < ring.size(); ++i)
+        vertices.push_back({.point = ring[i], .next_edge = i});
+    VectorWithMemoryTracking<Vertex> clipped;
 
     auto clip = [&](size_t axis, CoordinateType bound, bool keep_greater)
     {
         auto coordinate = [axis](const Point & point) { return axis == 0 ? point.x : point.y; };
-        auto inside = [&](const Point & point) { return keep_greater ? coordinate(point) >= bound : coordinate(point) <= bound; };
+        auto inside = [&](const Vertex & vertex)
+        {
+            return keep_greater ? coordinate(vertex.point) >= bound : coordinate(vertex.point) <= bound;
+        };
 
         clipped.clear();
-        for (size_t i = 0; i < points.size(); ++i)
+        for (size_t i = 0; i < vertices.size(); ++i)
         {
-            const Point & from = points[i];
-            const Point & to = points[(i + 1) % points.size()];
+            const Vertex & from = vertices[i];
+            const Vertex & to = vertices[(i + 1) % vertices.size()];
 
             if (inside(from))
                 clipped.push_back(from);
 
             if (inside(from) != inside(to))
             {
-                CoordinateType t = (bound - coordinate(from)) / (coordinate(to) - coordinate(from));
-                Point crossing(from.x + t * (to.x - from.x), from.y + t * (to.y - from.y));
+                Point crossing;
                 if (axis == 0)
-                    crossing.x = bound;
+                {
+                    chassert(from.next_edge != ClippedRing::on_side);
+                    crossing = Point(bound, heightOfEdge(ring[from.next_edge], ring[from.next_edge + 1], bound));
+                }
                 else
-                    crossing.y = bound;
-                clipped.push_back(crossing);
+                {
+                    CoordinateType t = (bound - from.point.y) / (to.point.y - from.point.y);
+                    crossing = Point(from.point.x + t * (to.point.x - from.point.x), bound);
+                }
+
+                /// The edge from -> to continues after the cut if it enters the box, else the ring goes along the side.
+                clipped.push_back({.point = crossing, .next_edge = inside(from) ? ClippedRing::on_side : from.next_edge, .is_cut = true});
             }
         }
 
-        points.swap(clipped);
+        vertices.swap(clipped);
     };
 
     clip(0, box.min_corner.x, true);
@@ -675,13 +804,20 @@ PointInPolygonWithGrid<CoordinateType>::clipRing(const Ring & ring, const Box & 
     clip(1, box.min_corner.y, true);
     clip(1, box.max_corner.y, false);
 
-    if (points.size() < 3)
+    if (vertices.size() < 3)
         return {};
 
-    points.push_back(points.front());
-    /// The result is retained by the grid, and the swapped buffer may have the capacity of the whole ring.
-    points.shrink_to_fit();
-    return points;
+    ClippedRing result;
+    result.ring = ring_index;
+    result.points.reserve(vertices.size());
+    result.edges.reserve(vertices.size());
+    for (size_t i = 0; i < vertices.size(); ++i)
+    {
+        bool is_whole = !vertices[i].is_cut && !vertices[(i + 1) % vertices.size()].is_cut;
+        result.points.push_back(vertices[i].point);
+        result.edges.push_back(is_whole && vertices[i].next_edge != ClippedRing::on_side ? ClippedRing::whole : vertices[i].next_edge);
+    }
+    return result;
 }
 
 template <typename CoordinateType>
@@ -700,12 +836,12 @@ void PointInPolygonWithGrid<CoordinateType>::addComplexPolygonCell(
     Point max_corner(box.max_corner.x + x_eps, box.max_corner.y + y_eps);
     Box box_with_eps_bound(min_corner, max_corner);
 
-    Polygon clipped;
-    clipped.outer = clipRing(polygon.outer, box_with_eps_bound);
-    for (const auto & inner : polygon.inners)
+    ClippedPolygon clipped;
+    clipped.outer = clipRing(polygon.outer, 0, box_with_eps_bound);
+    for (size_t i = 0; i < polygon.inners.size(); ++i)
     {
-        Ring clipped_inner = clipRing(inner, box_with_eps_bound);
-        if (!clipped_inner.empty())
+        ClippedRing clipped_inner = clipRing(polygon.inners[i], i + 1, box_with_eps_bound);
+        if (!clipped_inner.points.empty())
             clipped.inners.push_back(std::move(clipped_inner));
     }
 

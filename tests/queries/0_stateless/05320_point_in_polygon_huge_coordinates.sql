@@ -83,6 +83,16 @@ SELECT pointInPolygon((nan, 0.5), materialize([(0., 0.), (1., 0.), (0., 1.)])), 
 SELECT
     pointInPolygon((1e-170, 2e-170), materialize([(1e150, 1e150), (0., 1e-170), (0., 0.)])),
     pointInPolygon((1e-170, 2e-170), materialize([(0., 0.), (0., 1e-170), (1e150, 1e150)]));
+-- Complex grid cells clip the polygon with rounded cuts, but points next to an edge are classified as for non-constant polygons.
+SELECT
+    pointInPolygon((0.005000000000000001, 1e98), [(0., 0.), (0.5, 1e100), (0.9, 0.)]),
+    pointInPolygon((0.005000000000000001, 1e98), materialize([(0., 0.), (0.5, 1e100), (0.9, 0.)]));
+SELECT countIf(pointInPolygon((x, y), [(0., 0.), (0.5, 1e100), (0.9, 0.)]) != pointInPolygon((x, y), materialize([(0., 0.), (0.5, 1e100), (0.9, 0.)])))
+FROM (SELECT number * 1e96 AS y, 0.5e-100 * y * (1 + (toFloat64(number % 7) - 3) * 1e-16) AS x FROM numbers(1, 999));
+-- An edge with a slope of a few ulps, cut by the sides of the cells.
+SELECT countIf(pointInPolygon((x, y), [(1e-100, 0.), (4., 0.), (4., 3.), (3.9, 3.), (3.9, 1.000000000000002), (0.1, 1.), (0.1, 3.), (0., 3.)])
+    != pointInPolygon((x, y), materialize([(1e-100, 0.), (4., 0.), (4., 3.), (3.9, 3.), (3.9, 1.000000000000002), (0.1, 1.), (0.1, 3.), (0., 3.)])))
+FROM (SELECT 0.1 + (number % 97) * 0.04 AS x, 1. + intDiv(number, 97) * 2.220446049250313e-16 AS y FROM numbers(970));
 
 DROP TABLE pip_pk;
 DROP TABLE pip_nopk;
