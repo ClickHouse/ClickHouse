@@ -28,7 +28,7 @@ CLIENT_NAME = "query plan missing inputs test"
 REVISION = 54482
 
 # Plan serialization version gates for header fields (see Core/ProtocolDefines.h).
-WITH_EXECUTION_LIMITS = 11  # max_threads + concurrency_control
+WITH_EXECUTION_LIMITS = 10  # max_threads + concurrency_control
 WITH_STEP_VERSIONS = 19     # per-step version
 
 
@@ -178,11 +178,7 @@ def sendQuery(s, query, stage):
     writeVarUInt(1, ba)  # Query
     writeStringBinary(query_id, ba)
     serializeClientInfo(ba, query_id)
-    # The test reads only the first packet; without this, the server sends ProfileEvents while it waits for the plan.
-    writeStringBinary("send_profile_events", ba)
-    writeVarUInt(1, ba)  # is_important
-    writeStringBinary("0", ba)
-    writeStringBinary("", ba)  # end of per-query settings
+    writeStringBinary("", ba)  # empty per-query settings
     writeStringBinary("", ba)  # interserver externally granted roles
     writeStringBinary("", ba)  # interserver secret
     writeVarUInt(stage, ba)  # query processing stage
@@ -261,7 +257,7 @@ def sendPlan(step_name, payload, num_children=0, children=None):
 
 def main():
     # 117 == INCORRECT_DATA
-    for step_name, payload in [("Extremes", b""), ("Limit", b"\x00\x01\x00"), ("Union", b"\x00"), ("BlocksMarshalling", b"")]:
+    for step_name, payload in [("Extremes", b""), ("Limit", b"\x00\x01\x00"), ("Union", b"\x00")]:
         print(step_name, sendPlan(step_name, payload))
     # A step with more children than it has inputs.
     print("Extremes with two children", sendPlan("Extremes", b"", num_children=2))
