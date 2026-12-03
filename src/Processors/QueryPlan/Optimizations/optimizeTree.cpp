@@ -403,6 +403,7 @@ void optimizeTreeSecondPass(
             optimizeJoinLogical(frame_node, nodes, optimization_settings);
             optimizeJoinLegacy(frame_node, nodes, optimization_settings);
             useMemoryBufferForCommonSubplanResult(frame_node, optimization_settings);
+            markJoinInputsSortedByKey(frame_node);
         },
         [&](auto & frame_node)
         {
@@ -1066,6 +1067,9 @@ void optimizeTreeSecondPass(
     if (optimization_settings.query_plan_join_shard_by_pk_ranges)
         optimizeJoinByShards(root);
 
+    /// After `optimizeJoinByShards`, which claims its reads first.
+    if (optimization_settings.query_plan_join_shard_by_partitions)
+        optimizeJoinByPartitions(root);
     /// Runs after the filters were pushed down into the reading steps: the mark is detected
     /// from the `__applyFilter` conjunct of the reading step's own filter.
     if (optimization_settings.join_seal_gated_reading)
