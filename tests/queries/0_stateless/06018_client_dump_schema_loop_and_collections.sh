@@ -9,34 +9,37 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/04836_client_dump_schema.lib
 exec < /dev/null
 
-# The object `aaa` of database ${D}_$1, created by $2, reads `zzz_src` when it is created, so the dump must create
-# `zzz_src` before it although `aaa` is before `zzz_src` by name.
+# The objects `aa*` of database ${D}_$1, created by $2, read `zzz_src` when they are created, so the dump must create
+# `zzz_src` before them although they are before `zzz_src` by name.
 check() {
     local db="${D}_$1"
     run "
+CREATE NAMED COLLECTION ${db}_nc AS host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, database = '$db', table = 'zzz_src';
 CREATE DATABASE $db;
 CREATE TABLE $db.base (id UInt64, v UInt64) ENGINE = Memory;
 CREATE VIEW $db.zzz_src AS SELECT id, v FROM $db.base;
 $2"
-    $CLICKHOUSE_CLIENT --dump-schema="$db" > "$WORK/$1.sql"
+    $CLICKHOUSE_CLIENT --dump-schema="$db" > "$WORK/$1.sql" 2>/dev/null
     heads "$WORK/$1.sql"
     round_trip "$db"
+    echo "cyclic dependencies: $(grep -c 'cyclic dependencies' "$WORK/dump.err")"
     drop "$db"
+    run "DROP NAMED COLLECTION ${db}_nc"
 }
-
-run "
-CREATE NAMED COLLECTION ${D}_rnc AS host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, database = '${D}_r', table = 'zzz_src';
-CREATE NAMED COLLECTION ${D}_dnc AS host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, db = '${D}_n', table = 'zzz_src';
-"
 
 check m "CREATE MATERIALIZED VIEW ${D}_m.aaa ENGINE = Memory AS
 SELECT b.id AS id FROM ${D}_m.base AS b INNER JOIN loop(merge('${D}_m', '^zzz_src\$')) AS l ON b.id = l.id"
 check c "CREATE MATERIALIZED VIEW ${D}_c.aaa ENGINE = Memory AS
 SELECT b.id AS id FROM ${D}_c.base AS b INNER JOIN loop(concat('${D}_c', ''), concat('zzz_src', '')) AS l ON b.id = l.id"
 check r "CREATE MATERIALIZED VIEW ${D}_r.aaa ENGINE = Memory AS
-SELECT b.id AS id FROM ${D}_r.base AS b INNER JOIN remote(${D}_rnc) AS l ON b.id = l.id"
-check n "CREATE DICTIONARY ${D}_n.aaa (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(NAME ${D}_dnc))
+SELECT b.id AS id FROM ${D}_r.base AS b INNER JOIN remote(${D}_r_nc) AS l ON b.id = l.id"
+check n "CREATE DICTIONARY ${D}_n.aaa (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(NAME ${D}_n_nc))
 LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0)"
+# Two readers of a named collection and a view of one of them are ordered without a cycle.
+check w "CREATE MATERIALIZED VIEW ${D}_w.aaa ENGINE = Memory AS
+SELECT b.id AS id FROM ${D}_w.base AS b INNER JOIN remote(${D}_w_nc) AS l ON b.id = l.id;
+CREATE DICTIONARY ${D}_w.aab (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(NAME ${D}_w_nc))
+LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0);
+CREATE VIEW ${D}_w.aac AS SELECT id FROM ${D}_w.aaa"
 
-run "DROP NAMED COLLECTION ${D}_rnc; DROP NAMED COLLECTION ${D}_dnc"
 rm -rf "$WORK"

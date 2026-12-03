@@ -528,6 +528,8 @@ struct NamedObjects
     std::set<String> sharding_keys;
     /// The identifier arguments of the table functions and engines it calls, which can name a named collection.
     std::set<String> call_identifiers;
+    /// Whether it reads the table of a named collection, whose values this client may not see, so any table.
+    bool reads_collection = false;
 };
 
 /// Collects what the stored CREATE of an object in `database` names, where `overlay_sources` gives the dumped sources of
@@ -739,11 +741,10 @@ private:
             added->insert(splitName(function.name, binding));
         if (!readsClickHouseTables(function.name))
             return;
-        /// The table of a named collection, whose values this client may not see, can be any one.
         if (const auto * identifier = arguments.empty() ? nullptr : arguments[0]->as<ASTIdentifier>();
             identifier && isCollection(identifier->name()))
         {
-            addMatches(any_name, any_name);
+            result.reads_collection = true;
             return;
         }
         /// `loop` reads a table function, or the table of a database and a table name, which it can compute.
@@ -892,7 +893,7 @@ NamedObjects NameCollector::collect(const ASTCreateQuery & create)
             if (!text)
                 continue;
             if (pair->first == "name" && isCollection(*text))
-                addMatches(any_name, any_name);
+                result.reads_collection = true;
             else if (pair->first == "db")
                 source_database = text;
             else if (pair->first == "table")
@@ -1533,6 +1534,7 @@ void dumpDatabaseSchema(
     std::map<QualifiedName, std::set<String>> outside_merge_databases;
     std::map<QualifiedName, std::set<String>> function_calls;
     std::map<QualifiedName, std::set<String>> call_identifiers;
+    std::set<QualifiedName> collection_readers;
     for (const auto & object : objects)
     {
         NamedObjects named = NameCollector(object.database, emitted, overlay_sources, inner_owner, collections).collect(object.create());
@@ -1567,6 +1569,8 @@ void dumpDatabaseSchema(
         call_identifiers[object.key()] = std::move(named.call_identifiers);
 
         const QualifiedName self = owner_of(object.key());
+        if (named.reads_collection)
+            collection_readers.insert(self);
         for (const auto & matches : named.merge_databases)
             for (const auto & [db, _] : database_info)
                 if (!dumped.contains(db) && !DatabaseCatalog::isPredefinedDatabase(db) && matches(db))
@@ -1646,6 +1650,31 @@ void dumpDatabaseSchema(
                 }
         }
         object.edges = std::move(kept);
+    }
+
+    /// A reader of a named collection can read any table, so it goes after every emitted object that does not depend on
+    /// it. This orders the readers among themselves too, without a cycle.
+    for (const auto & reader : collection_readers)
+    {
+        std::map<QualifiedName, std::vector<QualifiedName>> dependents;
+        for (const auto & object : objects)
+            if (object.emit)
+                for (const auto & edge : object.edges)
+                    dependents[edge].push_back(object.key());
+        std::set<QualifiedName> after{reader};
+        VectorWithMemoryTracking<QualifiedName> pending;
+        pending.push_back(reader);
+        while (!pending.empty())
+        {
+            const QualifiedName name = pending.back();
+            pending.pop_back();
+            for (const auto & dependent : dependents[name])
+                if (after.insert(dependent).second)
+                    pending.push_back(dependent);
+        }
+        for (const auto & object : objects)
+            if (object.emit && !after.contains(object.key()))
+                objects[index.at(reader)].edges.insert(object.key());
     }
 
     for (auto & object : objects)
