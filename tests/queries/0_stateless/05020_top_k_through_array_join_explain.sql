@@ -21,6 +21,9 @@ SET query_plan_max_limit_for_top_k_optimization = 0;
 SET use_skip_indexes_for_top_k = 0;
 SET use_top_k_dynamic_filtering = 0;
 SET query_plan_merge_filters = 1;
+-- the plan reads the sizes of an array that ARRAY JOIN does not output
+SET optimize_functions_to_subcolumns = 1;
+SET query_plan_remove_unused_columns = 1;
 
 SELECT '-- disabled: Sorting remains above ArrayJoin';
 EXPLAIN PLAN description = 0
