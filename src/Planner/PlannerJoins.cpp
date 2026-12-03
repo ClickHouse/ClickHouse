@@ -1226,10 +1226,14 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     if (!shouldPackStringJoinKeys(params, table_join->getRightHashKeyAvgBytes()))
         table_join->setPackedStringKeysInHashJoinEnabled(false);
 
-    const auto build_layout
-        = table_join->preferParallelHashLayout(params.hash_join_layout, params.rhs_size_estimation, params.parallel_hash_join_threshold)
-        ? HashJoinBuildLayout::twoLevel(params.max_threads)
-        : HashJoinBuildLayout::oneBucket(1);
+    const bool parallel_layout
+        = table_join->preferParallelHashLayout(params.hash_join_layout, params.rhs_size_estimation, params.parallel_hash_join_threshold);
+    auto build_layout = parallel_layout ? HashJoinBuildLayout::twoLevel(params.max_threads) : HashJoinBuildLayout::oneBucket(1);
+
+    /// `PARALLEL` tells the kinds that can have a parallel layout from the ones that always build one part.
+    if (!parallel_layout && params.hash_join_layout == HashJoinLayout::AUTO && !params.keep_probe_width
+        && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, params.rhs_size_estimation, params.parallel_hash_join_threshold))
+        build_layout = build_layout.withWideProbe();
 
     if (table_join->kind() == JoinKind::Paste)
         return std::make_shared<PasteJoin>(table_join, right_table_expression_header);
