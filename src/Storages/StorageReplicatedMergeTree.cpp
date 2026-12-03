@@ -7601,6 +7601,11 @@ void StorageReplicatedMergeTree::alter(
                 queue.getEntries(queue_entries);
                 for (const auto & entry : queue_entries)
                 {
+                    /// Only the entries that bring a patch part to this replica: a patch part that is applied
+                    /// is removed by an entry of the queue as well, and patch parts are merged with each other.
+                    if (entry.type != LogEntry::GET_PART && entry.type != LogEntry::ATTACH_PART)
+                        continue;
+
                     if (entry.new_part_name.starts_with(MergeTreePartInfo::PATCH_PART_PREFIX))
                         throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
                             "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because this replica has not got "
@@ -9817,6 +9822,26 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
     update_holder.lock = getLockForLightweightUpdateInKeeper(commands, query_context, zookeeper, zookeeper_path);
     update_holder.partition_block_numbers = allocateBlockNumbersInAffectedPartitions(commands, CommittingBlock::Op::Update, query_context, zookeeper);
 
+    /// The query was checked against the keys that the table has on this replica (see `supportsLightweightUpdate`)
+    /// before the update has got its block numbers. If the keys have been changed, by another replica or by this one,
+    /// and this replica has not applied the change yet, the update is refused, like a mutation in `mutate`.
+    /// A change that this replica has applied is found by `updateLightweightImpl`.
+    auto check_sorting_key_version_of_shared_metadata = [&]()
+    {
+        const auto shared_metadata = ReplicatedMergeTreeTableMetadata::parseRaw(zookeeper->get(fs::path(zookeeper_path) / "metadata"));
+        const auto current_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
+        if (shared_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion())
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                "Cannot execute a lightweight update: the sorting key of the table has been changed "
+                "(it has the version {} in the shared metadata), and this replica has not applied the change yet (it has the version {}). "
+                "Try again later",
+                shared_metadata.getSortingKeyVersion(), current_metadata->getSortingKeyVersion());
+    };
+
+    /// Right away, before the update waits for anything: a replica that does not apply the changes
+    /// would wait for its replication queue in vain.
+    check_sorting_key_version_of_shared_metadata();
+
     fiu_do_on(FailPoints::rmt_lightweight_update_sleep_after_block_allocation,
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(3000));
@@ -9855,22 +9880,10 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
         queue.updateMutations(zookeeper);
     }
 
-    /// The query was checked against the keys that the table has on this replica (see `supportsLightweightUpdate`)
-    /// before the update has got its block numbers. `ALTER` that changes the keys does not start while an update that has
-    /// lower block numbers is in progress, and the update has waited for `ALTER` that was changing them (see `alter`).
-    /// So if the keys have been changed, by another replica or by this one, and this one has not applied the change yet,
-    /// the update is refused, like a mutation in `mutate`. A change that this replica has applied is found
-    /// by `updateLightweightImpl`.
-    {
-        const auto shared_metadata = ReplicatedMergeTreeTableMetadata::parseRaw(zookeeper->get(fs::path(zookeeper_path) / "metadata"));
-        const auto current_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
-        if (shared_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion())
-            throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
-                "Cannot execute a lightweight update: the sorting key of the table has been changed "
-                "(it has the version {} in the shared metadata), and this replica has not applied the change yet (it has the version {}). "
-                "Try again later",
-                shared_metadata.getSortingKeyVersion(), current_metadata->getSortingKeyVersion());
-    }
+    /// And once more after the wait. `ALTER` that changes the keys does not start while an update that has lower block
+    /// numbers is in progress, and the update has waited for `ALTER` that was changing them when the update started
+    /// (see the barrier in `alter`): the first comparison was made before that `ALTER` has written the new keys.
+    check_sorting_key_version_of_shared_metadata();
 
     /// The patch of the update would store the values of `_block_number` and `_block_offset` of the parts the mutation has
     /// not rewritten yet, and it would be applied to the rewritten parts, which have other values: to other rows or to none.
