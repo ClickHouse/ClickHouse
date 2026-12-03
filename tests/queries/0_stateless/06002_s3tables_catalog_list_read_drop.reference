@@ -18,6 +18,8 @@ ENGINE = Iceberg('https://s3.us-east-1.amazonaws.com/t-iam--table-s3/')
 -- read
 0
 0
+storage request: /t-iam--table-s3/metadata/v1.metadata.json, access key catalog_key, session token none
+storage request: /t-vended--table-s3/metadata/v1.metadata.json, access key vended_key, session token vended_token
 -- a drop that keeps the data is refused
 SUPPORT_IS_DISABLED
 -- a drop with the data; a table that is gone at that moment counts as dropped; other refusals are errors
@@ -27,9 +29,6 @@ t_locked: Failed to drop table
 ns1.t_iam
 ns1.t_vended
 ns2.t_locked
--- what the mock received
-drop: ns2.t_drop?purgeRequested=true -> 204
-drop: ns2.t_gone?purgeRequested=true -> 404
-drop: ns2.t_locked?purgeRequested=true -> 403
-storage request: /t-iam--table-s3/metadata/v1.metadata.json, access key catalog_key, session token none
-storage request: /t-vended--table-s3/metadata/v1.metadata.json, access key vended_key, session token vended_token
+drop request: ns2.t_drop?purgeRequested=true -> 204
+drop request: ns2.t_gone?purgeRequested=true -> 404
+drop request: ns2.t_locked?purgeRequested=true -> 403

@@ -14,6 +14,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# With parallel replicas a table of the catalog is a cluster storage, and that storage reads the table from
+# Azure when it is built. The test has no storage behind the catalog, so it keeps the plain storage.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --parallel_replicas_for_cluster_engines=0"
+
 DB="${CLICKHOUSE_DATABASE}_onelake"
 PORT_FIFO="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.port"
 rm -f "$PORT_FIFO"

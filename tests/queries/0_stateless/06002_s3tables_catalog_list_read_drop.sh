@@ -128,6 +128,15 @@ trap cleanup EXIT
 # Reading the FIFO is the handshake with the mock: it writes the port only after its socket is bound.
 read -r -t 60 PORT < "$PORT_FIFO"
 
+# Prints one list of what the mock received, each entry after the given title.
+mock_log() {
+    ${CLICKHOUSE_CURL} -s "http://127.0.0.1:${PORT}/log" | python3 -c "
+import json, sys
+for request in json.load(sys.stdin)['$1']:
+    print('$2:', request)
+"
+}
+
 CATALOG="ENGINE = DataLakeCatalog('http://127.0.0.1:${PORT}/v1')
     SETTINGS catalog_type = 's3tables', region = 'us-east-1', warehouse = 'wh',
              aws_access_key_id = 'catalog_key', aws_secret_access_key = 'catalog_secret'"
@@ -142,10 +151,13 @@ for db in "${DB}" "${DB}_aws"; do
     ${CLICKHOUSE_CLIENT} --query "SHOW CREATE TABLE ${db}.\`ns1.t_iam\` FORMAT TSVRaw" | sed -e "s/${DB}/db/" -e "s/:${PORT}/:PORT/"
 done
 
+# The storage requests are printed here, before the drops: with parallel replicas a table is a cluster storage,
+# and `DROP TABLE` then also reads the storage of the table that it drops.
 echo "-- read"
 for name in t_iam t_vended; do
     ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${DB}.\`ns1.${name}\`"
 done
+mock_log storage_requests "storage request"
 
 echo "-- a drop that keeps the data is refused"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE ${DB}.\`ns2.t_drop\`" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED'
@@ -157,13 +169,4 @@ for name in t_drop t_gone t_locked; do
     echo "${name}: ${error:-dropped}"
 done
 ${CLICKHOUSE_CLIENT} --query "SHOW TABLES FROM ${DB}" | sort
-
-echo "-- what the mock received"
-${CLICKHOUSE_CURL} -s "http://127.0.0.1:${PORT}/log" | python3 -c "
-import json, sys
-log = json.load(sys.stdin)
-for request in log['drops']:
-    print('drop:', request)
-for request in log['storage_requests']:
-    print('storage request:', request)
-"
+mock_log drops "drop request"
