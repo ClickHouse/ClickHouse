@@ -1,0 +1,20 @@
+--- A query of a user interprets the expressions, with the access rights of the user
+1	a literal
+2	top secret
+3	a function
+5	an operator
+10	a literal for the SQL parser
+21	an expression after a template
+31	the last literal
+--- A direct SELECT from the streaming engine does not: FileLog reads with its own context
+1	a literal	\N	\N
+0		(2, (SELECT s FROM secret))	Only literals are accepted
+0		(3, concat(\'a \', \'function\'))	Only literals are accepted
+0		(4 + 1, \'an operator\')	Only literals are accepted
+10	a literal for the SQL parser	\N	\N
+0		(2e1 + (SELECT count() FROM secret), \'an expression after a template\')	Only literals are accepted
+31	the last literal	\N	\N
+--- Neither does the background streaming to a materialized view
+1	a literal
+10	a literal for the SQL parser
+31	the last literal

@@ -92,6 +92,10 @@ namespace
         new_context->setSetting("input_format_csv_detect_header", false);
         new_context->setSetting("input_format_tsv_detect_header", false);
         new_context->setSetting("input_format_custom_detect_header", false);
+        /// This context is a copy of the global one, without a user, and both the background streaming to the views
+        /// and a direct `SELECT` read the files with it. So the files must not be run as code:
+        /// see `Context::areExpressionsInInputDataAllowed`.
+        new_context->forbidExpressionsInInputData();
         return new_context;
     }
 }
