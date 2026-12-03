@@ -396,8 +396,8 @@ private:
 
 BackupsWorker::BackupsWorker(ContextMutablePtr global_context, size_t num_backup_threads, size_t num_restore_threads)
     : thread_pools(std::make_unique<ThreadPools>(num_backup_threads, num_restore_threads))
-    , allow_concurrent_backups(global_context->getConfigRef().getBool("backups.allow_concurrent_backups", true))
-    , allow_concurrent_restores(global_context->getConfigRef().getBool("backups.allow_concurrent_restores", true))
+    , allow_concurrent_backups(global_context->getConfigRef().getBool("backups.allow_concurrent_backups", false))
+    , allow_concurrent_restores(global_context->getConfigRef().getBool("backups.allow_concurrent_restores", false))
     , shutdown_wait_backups_and_restores(global_context->getServerSettings()[ServerSetting::shutdown_wait_backups_and_restores])
     , remove_backup_files_after_failure(global_context->getConfigRef().getBool("backups.remove_backup_files_after_failure", true))
     , test_randomize_order(global_context->getConfigRef().getBool("backups.test_randomize_order", false))
@@ -600,7 +600,7 @@ struct BackupsWorker::BackupStarter
         if (!on_cluster)
         {
             backup_query->setCurrentDatabase(backup_context->getCurrentDatabase());
-            auto required_access = BackupUtils::getRequiredAccessToBackup(backup_query->elements, backup_settings.backup_named_collections);
+            auto required_access = BackupUtils::getRequiredAccessToBackup(backup_query->elements, backup_settings.backup_named_collections, backup_settings.backup_create_database_for_tables);
             query_context->checkAccess(required_access);
         }
 
@@ -850,7 +850,7 @@ void BackupsWorker::doBackup(
         {
             auto elements = backup_query->elements;
             ASTBackupQuery::setCurrentDatabase(elements, effective_database);
-            insertAtEnd(required_access, BackupUtils::getRequiredAccessToBackup(elements, backup_settings.backup_named_collections));
+            insertAtEnd(required_access, BackupUtils::getRequiredAccessToBackup(elements, backup_settings.backup_named_collections, backup_settings.backup_create_database_for_tables));
         }
 
         /// Send the BACKUP query to other hosts.
@@ -1043,7 +1043,7 @@ void BackupsWorker::writeBackupEntries(
         /// An entry with nothing to write - the base backup has it, it is empty, or it is a reference - only updates
         /// the counters, so it runs inline: the runner keeps every task until the end, and an incremental backup is
         /// mostly such entries.
-        if (always_single_threaded || file_info.data_file_name.empty() || entry->isReference())
+        if (always_single_threaded || !file_info.hasDataToWrite())
         {
             job();
             continue;

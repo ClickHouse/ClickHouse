@@ -1510,7 +1510,7 @@ public:
     void ALWAYS_INLINE prefetchByHash(size_t hash_key) const
     {
         const auto place = grower.place(hash_key);
-        __builtin_prefetch(&buf[place]);
+        DB::prefetchAddress(&buf[place]);
     }
 
     [[nodiscard]] bool ALWAYS_INLINE isEmptyCell(size_t hash_key) const

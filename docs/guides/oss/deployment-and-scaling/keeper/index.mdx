@@ -1455,6 +1455,9 @@ A request is declined if it lists the same server in both `joining` and `leaving
 Servers in `joining` don't count as current, because they may never join.
 To replace the last participant with a non-zero priority, add the new server in one request and remove the old one in the next.
 
+A request that sets the priority of the current leader to 0 is declined too, because NuRaft does not let the leader lower its own priority to 0.
+Make another server the leader first, for example with [`ydld`](#four-letter-word-commands).
+
 There are some caveats in Keeper reconfiguration implementation:
 
 - Only incremental reconfiguration is supported. Requests with non-empty `new_members` are declined.

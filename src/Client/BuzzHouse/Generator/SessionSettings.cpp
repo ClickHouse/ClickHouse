@@ -323,9 +323,9 @@ String generateNextCodecStringForType(RandomGenerator & rg, const SQLType * tp, 
             pool.emplace_back("PCO");
             if (static_cast<const FloatType *>(leaf)->size >= 32)
             {
-                /// Gorilla, FPC, ALP support Float32 and Float64 but not BFloat16.
+                /// Gorilla, FPC, ALP, Wallaby support Float32 and Float64 but not BFloat16.
                 /// SZ3 is lossy and Float32/Float64-only (rejected on Map keys and untyped codec settings).
-                pool.insert(pool.end(), {"Gorilla", "FPC", "ALP"});
+                pool.insert(pool.end(), {"Gorilla", "FPC", "ALP", "Wallaby"});
                 if (lossy)
                     pool.emplace_back("SZ3");
             }
@@ -709,6 +709,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"query_plan_optimize_prewhere", trueOrFalseSetting},
        {"query_plan_propagate_predicate_across_join", trueOrFalseSetting},
        {"query_plan_push_down_limit", trueOrFalseSetting},
+       {"query_plan_push_down_limit_below_limit_by", trueOrFalseSetting},
        {"query_plan_push_down_volume_reducing_functions", trueOrFalseSetting},
        {"query_plan_push_limit_by_into_sort", trueOrFalseSetting},
        {"query_plan_remove_redundant_distinct", trueOrFalseSetting},
@@ -1130,6 +1131,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"enable_unaligned_array_join", trueOrFalseSetting},
     {"enable_url_encoding", trueOrFalseSettingNoOracle},
     {"enable_vertical_final", trueOrFalseSettingNoOracle},
+    {"enable_wallaby_codec", trueOrFalseSettingNoOracle},
     {"enable_writes_to_columns_cache", trueOrFalseSetting},
     {"enable_writes_to_query_cache", trueOrFalseSetting},
     {"enable_writes_to_query_cache_on_disk", trueOrFalseSetting},

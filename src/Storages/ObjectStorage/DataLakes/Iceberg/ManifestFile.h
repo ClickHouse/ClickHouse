@@ -197,6 +197,13 @@ struct ProcessedManifestFileEntry
     /// that compares, groups or shows partition values has to use this one.
     DB::Row normalized_partition_key_value;
 
+    /// The file is read with the legacy `schema` of the table metadata, as its manifest has no schema, and no name mapping
+    /// tells that the fields have the names of that schema in the file (see `IcebergSchemaProcessor::LegacySchemaScope`).
+    /// A file without field ids is matched by those names, while the statistics and the partition values of the entry
+    /// are kept by field ids, so they may describe other columns than the ones that are read. The file is not skipped
+    /// by them, nor taken for sorted.
+    bool matched_by_unconfirmed_names = false;
+
     [[nodiscard]] String dumpDeletesMatchingInfo() const;
 };
 

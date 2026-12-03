@@ -1026,6 +1026,45 @@ def test_insert(started_cluster):
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}` ORDER BY ALL") == "\\N\tAAPL\t193.24\t193.31\t('bot')\n\\N\tPavel Ivanov (pudge1000-7) pereezhai v amsterdam\t193.24\t193.31\t('bot')\n"
 
 
+def test_insert_snapshot_interval(started_cluster):
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_insert_snapshot_interval_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+    write_settings = {
+        "allow_insert_into_iceberg": 1,
+        "write_full_path_in_iceberg_metadata": 1,
+        "max_insert_threads": 1,
+        "max_threads": 1,
+        "max_block_size": 100,
+        "min_insert_block_size_rows": 100,
+        "min_insert_block_size_bytes": 0,
+    }
+
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_iceberg_table(started_cluster, node, root_namespace, table_name, "(x Int64)")
+
+    node.query(f"INSERT INTO {table_ref} SELECT number FROM numbers(1000)", settings=write_settings)
+    node.query(
+        f"INSERT INTO {table_ref} SELECT number + 1000 FROM numbers(1000)",
+        settings={**write_settings, "iceberg_insert_snapshot_interval_minutes": 0.0000002},
+    )
+
+    catalog = load_catalog_impl(started_cluster)
+    table = catalog.load_table(f"{root_namespace}.{table_name}")
+    snapshots = table.metadata.snapshots
+    assert len(snapshots) == 11
+    for parent, child in zip(snapshots, snapshots[1:]):
+        assert child.parent_snapshot_id == parent.snapshot_id
+    assert [int(s.summary["added-records"]) for s in snapshots] == [1000] + [100] * 10
+    assert table.metadata.current_snapshot_id == snapshots[-1].snapshot_id
+    assert len(table.scan().to_arrow()) == 2000
+
+    assert node.query(f"SELECT count(), sum(x) FROM {table_ref}") == f"2000\t{sum(range(2000))}\n"
+
+
 def test_plain_optimize_rejected_with_catalog(started_cluster):
     node = started_cluster.instances["node1"]
 
@@ -2166,6 +2205,45 @@ def test_cluster_mutations(started_cluster):
             )
             == "d\nz\n"
         )
+
+
+def test_cluster_truncate(started_cluster):
+    node1 = started_cluster.instances["node1"]
+    node2 = started_cluster.instances["node2"]
+
+    test_ref = f"test_cluster_truncate_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+
+    create_clickhouse_iceberg_database(started_cluster, node1, CATALOG_NAME)
+    create_clickhouse_iceberg_database(started_cluster, node2, CATALOG_NAME)
+    create_clickhouse_iceberg_table(
+        started_cluster, node1, root_namespace, table_name, "(x String)"
+    )
+
+    parallel_replicas_settings = {
+        "parallel_replicas_for_cluster_engines": 1,
+        "enable_parallel_replicas": 2,
+        "cluster_for_parallel_replicas": "cluster_simple",
+    }
+    settings = {
+        "allow_insert_into_iceberg": 1,
+        **parallel_replicas_settings,
+    }
+
+    node1.query(f"INSERT INTO {table_ref} VALUES ('a'), ('b')", settings=settings)
+    node1.query(f"TRUNCATE TABLE {table_ref}", settings=settings)
+
+    for replica in [node1, node2]:
+        for read_settings in [None, parallel_replicas_settings]:
+            assert (
+                replica.query(f"SELECT count() FROM {table_ref}", settings=read_settings)
+                == "0\n"
+            )
+
+    node1.query(f"INSERT INTO {table_ref} VALUES ('c')", settings=settings)
+    assert node2.query(f"SELECT x FROM {table_ref}") == "c\n"
 
 
 def test_used_storages_in_query_log(started_cluster):
@@ -4123,7 +4201,8 @@ def test_alter_database_settings_not_supported(started_cluster):
         f"""
         ATTACH DATABASE {glue_db_name} ENGINE = DataLakeCatalog('http://fake-glue:1')
         SETTINGS catalog_type = 'glue', region = 'us-east-1', storage_endpoint = 'http://fake-glue:1/x'
-        """
+        """,
+        settings={"allow_database_glue_catalog": 1},
     )
     error = node.query_and_get_error(
         f"ALTER DATABASE {glue_db_name} MODIFY SETTING region = 'eu-west-1'"
@@ -4143,7 +4222,8 @@ def test_alter_database_settings_rest_auth_header(started_cluster):
         f"""
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-rest:1/api')
         SETTINGS catalog_type = 'rest', warehouse = 'wh', auth_header = '{old_header}'
-        """
+        """,
+        settings={"allow_database_iceberg": 1},
     )
 
     node.query(
@@ -4182,7 +4262,8 @@ def test_alter_database_settings_onelake_persistence(started_cluster):
         f"""
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-onelake:1/api')
         SETTINGS catalog_type = 'onelake', warehouse = 'wh', onelake_tenant_id = 'tenant-0', onelake_tenant_id = 'tenant-1', onelake_bearer_token = '{old_token}'
-        """
+        """,
+        settings={"allow_database_iceberg": 1},
     )
 
     node.query(
@@ -4287,7 +4368,8 @@ def test_alter_database_settings_onelake_refresh_token(started_cluster):
         f"""
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-onelake:1/api')
         SETTINGS catalog_type = 'onelake', warehouse = 'wh', onelake_tenant_id = 'tenant-1', onelake_client_id = 'client-1', onelake_refresh_token = '{old_token}'
-        """
+        """,
+        settings={"allow_database_iceberg": 1},
     )
 
     node.query(
@@ -4513,21 +4595,34 @@ def test_catalog_commit_conflict_reaches_caller_at_once(started_cluster):
         started_cluster, node, root_namespace, table_name, "(x Int64)"
     )
 
-    # Every sink reads the branch tip in its constructor, and all `max_insert_threads` sinks are
-    # constructed before the pipeline starts, so all but one of them commit against a stale parent
-    # and are refused with `409`. That makes the conflict a property of the plan rather than a race.
-    num_writers = 4
+    # The failpoint holds the first insert right before its commit, so the second insert commits first
+    # and the first one commits against a stale parent and is refused with `409`.
+    failpoint = "iceberg_writes_pause_before_commit"
+    insert_settings = {
+        "allow_insert_into_iceberg": 1,
+        "write_full_path_in_iceberg_metadata": 1,
+    }
     query_id = uuid.uuid4().hex
-    node.query(
-        f"INSERT INTO {table_ref} SELECT number FROM numbers_mt(4000000)",
-        query_id=query_id,
-        settings={
-            "allow_insert_into_iceberg": 1,
-            "write_full_path_in_iceberg_metadata": 1,
-            "max_insert_threads": num_writers,
-            "max_threads": num_writers,
-        },
-    )
+    node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        paused_insert = executor.submit(
+            node.query,
+            f"INSERT INTO {table_ref} SELECT number FROM numbers(3000000)",
+            query_id=query_id,
+            settings=insert_settings,
+            timeout=120,
+        )
+        node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+        node.query(
+            f"INSERT INTO {table_ref} SELECT number FROM numbers(1000000)",
+            settings=insert_settings,
+        )
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        paused_insert.result(timeout=120)
+    finally:
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        executor.shutdown(wait=True)
 
     node.query("SYSTEM FLUSH LOGS system.text_log")
 
