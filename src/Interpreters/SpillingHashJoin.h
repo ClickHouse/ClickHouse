@@ -68,6 +68,8 @@ public:
     /// run at the same time, so `max_bytes_before_external_join` is divided equally between them: together
     /// they keep in memory no more than this join would. A shard with more data than the others can
     /// therefore spill while the join as a whole is under the threshold.
+    /// A share has a lower bound, so that a small threshold is not divided into shares which a hash
+    /// table with a few rows is already above (see `min_shard_threshold_for_stream`).
     ///
     /// The join itself has no `clone`: the plan optimizations which replace a join with its clone were
     /// not made for a join which can change its algorithm (see `JoinStep::clone`).
