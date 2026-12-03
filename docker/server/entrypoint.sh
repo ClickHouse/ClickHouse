@@ -115,78 +115,19 @@ function write_default_user_xml() {
     fi
 }
 
-# Whether the user with the given name can be used without a password. The answer is in `CLICKHOUSE_USER_HAS_NO_PASSWORD`.
-# The user is read as the server reads it (`UsersConfigParser`): its authentication is a field of the user itself,
-# or a field of every element of `auth_methods`, and any of these methods lets the user in. The user is protected
-# only if every method is seen to require credentials: a method with `no_password`, with an empty `password` (as in
-# the configuration shipped in the image), with the hash of an empty password, or without a known authentication
-# field is not.
+# Whether the server lets the user with the given name in with an empty password. The answer is in
+# `CLICKHOUSE_USER_HAS_NO_PASSWORD`, and it is the one of the server itself: `clickhouse extract-from-config` reads the
+# authentication methods of the user with the parser of the server (the fields of the user, or the elements of
+# `auth_methods`, any of which lets the user in) and asks its check of the credentials. So `no_password`, an empty
+# `password` (as in the configuration shipped in the image) and the hash of an empty password are no password, and
+# a user that also needs a one-time password is protected.
 # A user that does not exist has nothing to protect.
-# Do not call this function in a condition: there, a failure to read the configuration would not stop the script
-# (`set -e` is ignored), and would look like a user that does not exist.
 function check_user_password() {
-    CLICKHOUSE_USER_HAS_NO_PASSWORD=0
-
-    # A dot in the name of an element is escaped in the key.
-    local USER_KEY="users.${1//./\\.}"
-    local USER_FIELDS AUTH_METHODS AUTH_METHOD AUTH_FIELDS AUTH_FIELD PASSWORD HAS_CREDENTIALS
-    USER_FIELDS=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key="$USER_KEY" --subkeys)
-    # Without `--try`, a missing key is an error. The configuration has just been read, so it is the only reason to fail here.
-    if [ -z "$USER_FIELDS" ] \
-        && ! clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key="$USER_KEY" > /dev/null 2>&1
-    then
-        return
+    if ! CLICKHOUSE_USER_HAS_NO_PASSWORD=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --user-accepts-empty-password "$1"); then
+        echo >&2 "$0: error: cannot read the user '$1' from the configuration;" \
+            "set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself"
+        exit 1
     fi
-
-    CLICKHOUSE_USER_HAS_NO_PASSWORD=1
-    if grep -qx 'auth_methods' <<< "$USER_FIELDS"; then
-        AUTH_METHODS=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key="$USER_KEY.auth_methods" --subkeys)
-        if [ -z "$AUTH_METHODS" ]; then
-            return
-        fi
-        readarray -t AUTH_METHODS <<< "$AUTH_METHODS"
-        AUTH_METHODS=("${AUTH_METHODS[@]/#/$USER_KEY.auth_methods.}")
-    else
-        AUTH_METHODS=("$USER_KEY")
-    fi
-    for AUTH_METHOD in "${AUTH_METHODS[@]}"; do
-        HAS_CREDENTIALS=0
-        AUTH_FIELDS=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key="$AUTH_METHOD" --subkeys)
-        readarray -t AUTH_FIELDS <<< "$AUTH_FIELDS"
-        for AUTH_FIELD in "${AUTH_FIELDS[@]}"; do
-            case "$AUTH_FIELD" in
-                password )
-                    # With `--try`, an empty value is an empty output.
-                    PASSWORD=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key="$AUTH_METHOD.password" --try)
-                    if [ -n "$PASSWORD" ]; then
-                        HAS_CREDENTIALS=1
-                    fi
-                    ;;
-                password_sha256_hex | password_double_sha1_hex | password_scram_sha256_hex )
-                    # These hashes have no salt, so the hash of an empty password is known: it is not a password either.
-                    PASSWORD=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --users --key="$AUTH_METHOD.$AUTH_FIELD" --try)
-                    case "${PASSWORD,,}" in
-                        '' \
-                            | e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 \
-                            | be1bdec0aa74b4dcb079943e70528096cca985f8 \
-                            | 4e4b58e3faa93cc79fc84c4d0c2d8d9cecb4a3c4601ceecb1517a5269287211f )
-                            ;;
-                        * )
-                            HAS_CREDENTIALS=1
-                            ;;
-                    esac
-                    ;;
-                # A hash with a salt cannot be compared this way, and the others are credentials that are not a password.
-                password_bcrypt_hash | ldap | kerberos | ssl_certificates | ssh_keys | http_authentication )
-                    HAS_CREDENTIALS=1
-                    ;;
-            esac
-        done
-        if [ "$HAS_CREDENTIALS" == "0" ]; then
-            return
-        fi
-    done
-    CLICKHOUSE_USER_HAS_NO_PASSWORD=0
 }
 
 function manage_clickhouse_user() {

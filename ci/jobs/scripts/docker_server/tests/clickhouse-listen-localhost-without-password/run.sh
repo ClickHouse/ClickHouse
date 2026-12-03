@@ -10,7 +10,8 @@
 # password: any of the methods lets the user in, and a `default` whose password is given as the hash of an empty
 # password. A restarted container stays the same:
 # the file that the entrypoint wrote at the first start must not look like a user that somebody took care of.
-# A server with a password is the control: its ports are open.
+# A server with a password is the control: its ports are open. So are the ports of a server whose `default` has no
+# password but needs a one-time password: the server does not let a client in without the code.
 # The last two cases are servers whose users are not the ones that `CLICKHOUSE_PASSWORD` protects: the server
 # arguments select another configuration file with another users file, or the configuration has a second users file,
 # both with the `default` user of the image, without a password and open to any address. `entrypoint.sh` cannot check
@@ -69,6 +70,7 @@ cids[user_overridden]="$(docker run -d -e CLICKHOUSE_USER=listen_test_user -e CL
 cids[methods]="$(docker run -d -v "$dir/auth-methods.xml":/etc/clickhouse-server/users.d/auth-methods.xml:ro --name "$(cname)" "$image")"
 cids[hash]="$(docker run -d -v "$dir/empty-password-hash.xml":/etc/clickhouse-server/users.d/empty-password-hash.xml:ro --name "$(cname)" "$image")"
 cids[password]="$(docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password --name "$(cname)" "$image")"
+cids[otp]="$(docker run -d -v "$dir/one-time-password.xml":/etc/clickhouse-server/users.d/one-time-password.xml:ro --name "$(cname)" "$image")"
 cids[alternate]="$(
   docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password \
     -v "$config/alternate.xml":/etc/clickhouse-server/alternate.xml:ro \
@@ -125,7 +127,7 @@ checkPorts() {
       exit 1
     fi
     if [ "$expected" = open ] && ! portOpen "$name" "$port"; then
-      echo "$name: port $port does not accept connections from another container with a password" >&2
+      echo "$name: port $port does not accept connections from another container, although the user is protected" >&2
       exit 1
     fi
   done
@@ -176,6 +178,27 @@ for name in alternate several; do
     fi
   fi
 done
+
+# The server answers a local client, even if it does not let the client in.
+serverAnswers() {
+  local out
+  out="$(docker exec "${cids[$1]}" clickhouse-client --password '' --query 'SELECT 1' 2>&1 || true)"
+  grep -F 'Received from' > /dev/null <<< "$out"
+}
+
+# The one-time password protects the user: the ports are open, and a client without the code is not let in.
+for _ in $(seq 1 "$((CLICKHOUSE_TEST_TRIES * CLICKHOUSE_TEST_SLEEP))"); do
+  if ! running otp || serverAnswers otp; then
+    break
+  fi
+  sleep 1
+done
+serverAnswers otp
+checkPorts otp open
+if remoteQueryWithoutPassword otp; then
+  echo "otp: the server lets a client in without the one-time password" >&2
+  exit 1
+fi
 
 for name in none password; do
   docker restart "${cids[$name]}" > /dev/null
