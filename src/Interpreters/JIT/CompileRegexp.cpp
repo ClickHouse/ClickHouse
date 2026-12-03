@@ -452,6 +452,14 @@ private:
             module, arr_type, /* isConstant */ true, llvm::GlobalValue::PrivateLinkage, init, "regexp_set");
     }
 
+    /// Whether the byte at `p` is in the set of `set_table` (see `bakeSetTable`).
+    llvm::Value * emitIsInSet(llvm::Value * p, llvm::GlobalVariable * set_table)
+    {
+        auto * table_elem = b.CreateInBoundsGEP(
+            set_table->getValueType(), set_table, {b.getInt64(0), b.CreateZExt(loadByte(p), b.getInt64Ty())});
+        return b.CreateICmpNE(loadByte(table_elem), b.getInt8(0));
+    }
+
     static std::vector<uint8_t> listMembers(const CharSet & set, bool complement)
     {
         std::vector<uint8_t> members;
@@ -566,10 +574,7 @@ private:
         b.CreateCondBr(at_end, done, scalar_test);
 
         b.SetInsertPoint(scalar_test);
-        auto * byte = loadByte(p);
-        auto * table_elem = b.CreateInBoundsGEP(
-            llvm::ArrayType::get(b.getInt8Ty(), 256), set_table, {b.getInt64(0), b.CreateZExt(byte, b.getInt64Ty())});
-        auto * in_set = b.CreateICmpNE(loadByte(table_elem), b.getInt8(0));
+        auto * in_set = emitIsInSet(p, set_table);
         run_end->addIncoming(p, scalar_test);
         b.CreateCondBr(in_set, advance1, done);
 
@@ -585,13 +590,18 @@ private:
     /// The end of the run of `set` from `cursor` up to `scan_limit`, reusing what this code location scanned before.
     ///
     /// The unanchored search runs the program from every start position, so a quantifier that it enters inside a
-    /// run already scanned from an earlier start would scan it again: `[0-9]+a|x` or `\d\d+x` on a long run of
-    /// digits would be quadratic. But every code location runs at most once per attempt (no quantifier gives
+    /// run already scanned from an earlier start would scan it again: `(?:ab)?[0-9]+x` or `\d\d+x` on a long run
+    /// of digits would be quadratic. But every code location runs at most once per attempt (no quantifier gives
     /// back, see `MAX_NONDET_QUANTIFIERS`), and the cursor it runs at does not decrease from one attempt to the
     /// next. So the location keeps the range `[run_lo, run_hi)` of bytes of `set` that it scanned last and
-    /// whether the run stops at `run_hi`, and scans only bytes past `run_hi`: it scans each byte at most once.
+    /// whether the run stops at `run_hi`, and scans only bytes past `run_hi`: besides the first byte of an attempt,
+    /// it reads each byte at most once.
     llvm::Value * emitKnownRunEnd(llvm::Value * cursor, const CharSet & set, llvm::Value * scan_limit, bool bounded)
     {
+        /// The run of an empty or a full set (`.` with `dot_all`) is found without a scan: nothing to reuse.
+        if (size_t in_count = set.count(); in_count == 0 || in_count == 256)
+            return emitConsumeRun(cursor, set, scan_limit);
+
         auto & entry = function->getEntryBlock();
         llvm::IRBuilder<> entry_builder(&entry, entry.begin());
         auto * null_ptr = llvm::ConstantPointerNull::get(bytePtrTy());
@@ -607,15 +617,28 @@ private:
             entry_builder.CreateStore(b.getFalse(), stops_slot);
         }
 
-        auto * known_hi = b.CreateLoad(bytePtrTy(), hi_slot);
-        auto * inside = b.CreateAnd(
-            b.CreateICmpUGE(cursor, b.CreateLoad(bytePtrTy(), lo_slot)), b.CreateICmpULE(cursor, known_hi));
-        auto * check_block = b.GetInsertBlock();
+        auto * first_block = b.GetInsertBlock();
+        auto * first_test = newBB("run_first");
+        auto * check_block = newBB("run_check");
         auto * done = newBB("run_done");
         auto * fresh = newBB("run_scan");
         b.SetInsertPoint(done);
-        auto * run_end = b.CreatePHI(bytePtrTy(), 3);
+        auto * run_end = b.CreatePHI(bytePtrTy(), 5);
+        b.SetInsertPoint(first_block);
+
+        /// An empty run needs no known range, so test the first byte before it: a search for `[-+]?[0-9]+ms` gets
+        /// here from every start position, mostly at a byte that is not a digit, and must not pay for the range.
+        run_end->addIncoming(cursor, first_block);
+        b.CreateCondBr(b.CreateICmpEQ(cursor, scan_limit), done, first_test);
+
+        b.SetInsertPoint(first_test);
+        run_end->addIncoming(cursor, first_test);
+        b.CreateCondBr(emitIsInSet(cursor, bakeSetTable(set)), check_block, done);
+
         b.SetInsertPoint(check_block);
+        auto * known_hi = b.CreateLoad(bytePtrTy(), hi_slot);
+        auto * inside = b.CreateAnd(
+            b.CreateICmpUGE(cursor, b.CreateLoad(bytePtrTy(), lo_slot)), b.CreateICmpULE(cursor, known_hi));
 
         auto scan_and_store = [&](llvm::Value * from, bool new_run)
         {
@@ -652,8 +675,9 @@ private:
             scan_and_store(known_hi, /* new_run */ false);
         }
 
+        /// The byte at `cursor` is in `set`, see above.
         b.SetInsertPoint(fresh);
-        scan_and_store(cursor, /* new_run */ true);
+        scan_and_store(gepByte(cursor, 1), /* new_run */ true);
 
         b.SetInsertPoint(done);
         return run_end;
