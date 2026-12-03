@@ -477,6 +477,34 @@ NamesAndTypesList getColumnsOfAvroSchema(const String & schema, const String & t
     return columns;
 }
 
+/// As Hudi does, the partition columns that `hoodie.datasource.write.drop.partition.columns` leaves out are added as strings.
+void addDroppedPartitionColumns(
+    NamesAndTypesList & columns, const std::unordered_map<String, String> & properties, const String & table_path)
+{
+    auto drop_partition_columns = properties.find("hoodie.datasource.write.drop.partition.columns");
+    if (drop_partition_columns == properties.end() || Poco::toLower(drop_partition_columns->second) != "true")
+        return;
+    auto partition_fields = properties.find("hoodie.table.partition.fields");
+    if (partition_fields == properties.end())
+        return;
+
+    Strings fields;
+    splitInto<','>(fields, partition_fields->second);
+    Names partition_columns;
+    for (const auto & field : fields)
+        if (!field.empty())
+            partition_columns.push_back(field.substr(0, field.find(':')));
+
+    auto missing = std::ranges::count_if(partition_columns, [&](const String & name) { return !columns.contains(name); });
+    if (missing == 0)
+        return;
+    if (missing != std::ssize(partition_columns))
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "Only some of the partition columns of Hudi table {} are in the schema of its commit", table_path);
+    for (const auto & name : partition_columns)
+        columns.emplace_back(name, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+}
+
 #endif
 
 /// The files of the latest snapshot of the timeline history: the manifest named by `_version_`, else the newest one, as
@@ -949,7 +977,9 @@ NamesAndTypesList HudiMetadata::getTableSchema(ContextPtr local_context) const
     if (populate_meta_fields == properties->end() || Poco::toLower(populate_meta_fields->second) == "true")
         for (const auto & field : meta_fields)
             columns.emplace_back(String(field), std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
-    for (auto & column : getColumnsOfAvroSchema(schema, table_path))
+    auto data_columns = getColumnsOfAvroSchema(schema, table_path);
+    addDroppedPartitionColumns(data_columns, *properties, table_path);
+    for (auto & column : data_columns)
         if (!std::ranges::contains(meta_fields, column.name))
             columns.push_back(std::move(column));
     return columns;

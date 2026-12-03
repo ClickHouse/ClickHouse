@@ -11,6 +11,10 @@ The engine is created on a table without a base file only with a structure
 CANNOT_EXTRACT_TABLE_STRUCTURE
 0
 7	Int64
+A table is created from the function on a table without a base file as with the engine
+CANNOT_EXTRACT_TABLE_STRUCTURE
+0
+2020-01-02 03:04:05.123456	DateTime64(6, \'UTC\')
 A table that was never written has the columns of hoodie.table.create.schema
 id	Nullable(Int64)
 name	Nullable(String)
@@ -35,3 +39,11 @@ A table is not read as empty with another format than the one of its base files
 CANNOT_EXTRACT_TABLE_STRUCTURE
 CANNOT_EXTRACT_TABLE_STRUCTURE
 CANNOT_EXTRACT_TABLE_STRUCTURE
+The partition columns that a commit leaves out are added as strings
+id	Nullable(Int64)
+region	Nullable(String)
+day	Nullable(String)
+0
+id	Nullable(Int64)
+id	Nullable(Int64)
+INCORRECT_DATA

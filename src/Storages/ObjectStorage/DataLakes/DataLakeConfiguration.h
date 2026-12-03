@@ -680,5 +680,13 @@ using StorageLocalDeltaLakeConfiguration = DataLakeConfiguration<StorageLocalCon
 
 #if USE_AWS_S3
 using StorageS3HudiConfiguration = DataLakeConfiguration<StorageS3Configuration, HudiMetadata>;
+
+class StorageS3HudiTableConfiguration : public StorageS3HudiConfiguration
+{
+public:
+    using StorageS3HudiConfiguration::StorageS3HudiConfiguration;
+
+    std::optional<ColumnsDescription> tryGetTableStructureFromMetadata(ContextPtr /*local_context*/) const override { return std::nullopt; }
+};
 #endif
 }

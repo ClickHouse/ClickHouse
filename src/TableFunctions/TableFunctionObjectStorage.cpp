@@ -163,6 +163,10 @@ StorageObjectStorageConfigurationPtr TableFunctionObjectStorage<Definition, Conf
                 if (!configuration)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "No configuration over disk {} was created for table function {}", disk_name, function_name);
             }
+#if USE_AWS_S3
+            else if (std::is_same_v<Configuration, StorageS3HudiConfiguration> && creates_table)
+                configuration = std::make_shared<StorageS3HudiTableConfiguration>(settings);
+#endif
             else
                 configuration = std::make_shared<Configuration>(settings);
         }

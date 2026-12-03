@@ -2,7 +2,8 @@
 # Tags: no-fasttest
 
 # The structure of a Hudi table. `hudi` takes it from the newest base file, and from the latest completed commit that has
-# a schema when the table has no base file. The `Hudi` engine takes it from the query or from a base file.
+# a schema when the table has no base file. A table, created with the `Hudi` engine or with `CREATE TABLE ... AS hudi(...)`,
+# takes it from the query or from a base file.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -13,6 +14,7 @@ TABLE_PATH="05832_hudi_table_schema/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 ID='{"name":"id","type":["null","long"],"default":null}'
 NAME='{"name":"name","type":["null","string"],"default":null}'
 POINT='{"name":"point","type":["null",{"type":"record","name":"point","fields":[{"name":"x","type":"int"}]}],"default":null}'
+TS='{"name":"ts","type":["null",{"type":"long","logicalType":"local-timestamp-micros"}],"default":null}'
 
 function schema()
 {
@@ -88,6 +90,21 @@ ${CLICKHOUSE_CLIENT} -q "
     SELECT *, toTypeName(id) FROM hudi_empty;
     DROP TABLE hudi_empty"
 
+echo "A table is created from the function on a table without a base file as with the engine"
+# A commit gives `local-timestamp-micros` as Int64 and a base file as DateTime64, so a table that kept the type of the commit
+# would lose the fractional seconds.
+printf 'hoodie.timeline.layout.version=1\nhoodie.populate.meta.fields=false\n' | put timestamp/.hoodie/hoodie.properties
+put_commit timestamp/.hoodie/20260101000000000.commit JSONEachRow "$(schema "$TS")"
+${CLICKHOUSE_CLIENT} -q "CREATE TABLE hudi_function AS hudi(s3_conn, filename='${TABLE_PATH}/timestamp/')" 2>&1 \
+    | grep -o "CANNOT_EXTRACT_TABLE_STRUCTURE" | head -1
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM hudi(s3_conn, filename='${TABLE_PATH}/timestamp/')"
+put_commit timestamp/.hoodie/20260102000000000.commit JSONEachRow "$(schema "$TS")"
+put_base_file timestamp/a_0-0-0_20260102000000000.parquet "SELECT toDateTime64('2020-01-02 03:04:05.123456', 6, 'UTC') AS ts"
+${CLICKHOUSE_CLIENT} -q "
+    CREATE TABLE hudi_function AS hudi(s3_conn, filename='${TABLE_PATH}/timestamp/');
+    SELECT ts, toTypeName(ts) FROM hudi_function;
+    DROP TABLE hudi_function"
+
 echo "A table that was never written has the columns of hoodie.table.create.schema"
 printf 'hoodie.timeline.layout.version=1\nhoodie.populate.meta.fields=false\nhoodie.table.create.schema=%s\n' "$(schema "$ID" "$NAME")" \
     | put created/.hoodie/hoodie.properties
@@ -128,3 +145,24 @@ do
 done
 ${CLICKHOUSE_CLIENT} -q "DESCRIBE hudi(s3_conn, filename='${TABLE_PATH}/newest_is_last/', format='CSV')" 2>&1 \
     | grep -o "CANNOT_EXTRACT_TABLE_STRUCTURE" | head -1
+
+# Writes a table without a base file that has the properties `$2` and a commit with the column `id`.
+function partitioned()
+{
+    printf 'hoodie.timeline.layout.version=1\nhoodie.populate.meta.fields=false\n%b' "$2" | put "$1/.hoodie/hoodie.properties"
+    put_commit "$1/.hoodie/20260101000000000.commit" JSONEachRow "$(schema "$ID")"
+}
+
+echo "The partition columns that a commit leaves out are added as strings"
+# Hudi adds them with `hoodie.datasource.write.drop.partition.columns`, in the order of `hoodie.table.partition.fields`, and
+# without the partition type that a custom key generator writes after a name.
+partitioned dropped 'hoodie.datasource.write.drop.partition.columns=true\nhoodie.table.partition.fields=region:SIMPLE,day\n'
+describe dropped
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM hudi(s3_conn, filename='${TABLE_PATH}/dropped/') WHERE region = 'eu' AND day = '1'"
+partitioned not_dropped 'hoodie.table.partition.fields=region\n'
+describe not_dropped
+# Hudi keeps the partition columns that a commit has, and throws when it has only some of them.
+partitioned kept 'hoodie.datasource.write.drop.partition.columns=true\nhoodie.table.partition.fields=id\n'
+describe kept
+partitioned partial 'hoodie.datasource.write.drop.partition.columns=true\nhoodie.table.partition.fields=id,region\n'
+describe partial 2>&1 | grep -o "INCORRECT_DATA" | head -1
