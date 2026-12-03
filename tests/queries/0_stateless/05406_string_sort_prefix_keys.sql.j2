@@ -27,6 +27,8 @@ SELECT (SELECT groupArray(s) FROM (SELECT s FROM strings ORDER BY s DESC)) = (SE
 SELECT (SELECT groupArray(s) FROM (SELECT s FROM strings ORDER BY s LIMIT 1000)) = (SELECT groupArray(s) FROM (SELECT s FROM strings ORDER BY bytes LIMIT 1000));
 SELECT (SELECT groupArray((i % 7, s)) FROM (SELECT i, s FROM strings ORDER BY i % 7, s)) = (SELECT groupArray((i % 7, s)) FROM (SELECT i, s FROM strings ORDER BY i % 7, bytes));
 SELECT (SELECT groupArray(fs) FROM (SELECT fs FROM strings ORDER BY fs)) = (SELECT groupArray(fs) FROM (SELECT fs FROM strings ORDER BY bytes));
+-- Most strings are equal, so most keys would tie, and ranges of at least 1024 strings are sorted without them.
+SELECT (SELECT groupArray(s) FROM (SELECT if(i % 4 = 0, s, '{{ prefix }}') AS s FROM strings ORDER BY s DESC)) = (SELECT groupArray(s) FROM (SELECT if(i % 4 = 0, s, '{{ prefix }}') AS s, if(i % 4 = 0, bytes, arrayMap(k -> reinterpretAsUInt8(substring(s, k, 1)), range(1, length(s) + 1))) AS b FROM strings ORDER BY b DESC));
 
 -- `arraySort` family and `arrayTopK` on `String`, `FixedString` and `LowCardinality` strings.
 SELECT DISTINCT

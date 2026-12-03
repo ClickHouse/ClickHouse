@@ -176,6 +176,8 @@ private:
     /// A partial sort of a few elements does O(n) comparisons, about as many as filling the buffer takes,
     /// so the keys are used only if at least 1/16 of the range is sorted.
     static constexpr size_t min_partial_sort_fraction_to_use_keys = 16;
+    /// Sampling a range costs about as much as filling the buffer for a few dozen elements.
+    static constexpr size_t min_size_to_check_one_value = 1024;
 
     struct KeyWithIndex
     {
@@ -185,6 +187,40 @@ private:
 
     GetString get_string;
     PaddedPODArray<KeyWithIndex> buffer;
+
+    /// Whether one key, after the first `offset` bytes, makes up at least a half of an evenly spaced sample of
+    /// `[begin, end)`. The keys would then mostly tie, and the sort would compare the strings anyway. A direct sort is
+    /// cheap on such ranges: it handles the runs of equal elements in linear time, and comparing equal values reads little
+    /// memory, while filling the buffer and reading it back would take two more passes over the range.
+    template <typename RandomIt>
+    bool isMostlyOneKey(RandomIt begin, RandomIt end, size_t offset) const
+    {
+        static constexpr size_t sample_size = 64;
+        const size_t size = end - begin;
+        auto sampled_key = [&](size_t i) { return get_string.key(begin[i * size / sample_size], offset); };
+
+        /// The majority vote of Boyer and Moore: if a key makes up more than a half of the sample, it is the candidate.
+        UInt64 candidate = sampled_key(0);
+        size_t votes = 1;
+        for (size_t i = 1; i < sample_size; ++i)
+        {
+            const UInt64 key = sampled_key(i);
+            if (votes == 0)
+            {
+                candidate = key;
+                votes = 1;
+            }
+            else if (key == candidate)
+                ++votes;
+            else
+                --votes;
+        }
+
+        size_t count = 0;
+        for (size_t i = 0; i < sample_size; ++i)
+            count += sampled_key(i) == candidate;
+        return count * 2 >= sample_size;
+    }
 
     /// Sorts `[begin, end)` if it is sorted or strictly reverse sorted, which are common inputs. Checking for them takes
     /// fewer comparisons than filling the buffer, and on other inputs the checks usually stop at the first few elements.
@@ -220,8 +256,9 @@ private:
 
         const CommonPrefix common_prefix = commonPrefixOfRows(begin, end, get_string);
 
-        /// All keys would be equal.
-        if (common_prefix.all_equal)
+        /// All keys would be equal, or most of them.
+        if (common_prefix.all_equal
+            || (size >= min_size_to_check_one_value && isMostlyOneKey(begin, end, common_prefix.length)))
         {
             DefaultSort()(begin, middle, end, compare);
             return;
