@@ -3929,6 +3929,7 @@ class TestCase:
             r"FROM\s*file\(",
             r"FROM\s*fileCluster\(",
             r"FROM\s*mysql\(",
+            r"TABLE\s+OVERRIDE\s+mysql\(",
             r"FROM\s*s3\(",
             r" file\(",
             # cloud tests connect to remote nodes
