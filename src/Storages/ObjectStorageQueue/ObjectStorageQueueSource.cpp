@@ -1119,6 +1119,10 @@ String ObjectStorageQueueSource::getName() const
 Chunk ObjectStorageQueueSource::generate()
 {
     auto component_guard = Coordination::setCurrentComponent("ObjectStorageQueueSource::generate");
+    /// The walk must see this reader as busy (inside `generate()`, possibly on slow object-storage I/O) for the
+    /// whole call, so an in-flight block is never mistaken for a gated pipeline holder.
+    if (committing_select_reading)
+        committing_select_reading->setGenerating(true);
     /// The queue lock of a committing SELECT is deferred to execution time if it could not be taken while the
     /// pipeline was built. Take it now, before the first chunk: `lock` keeps the wait safe (no unit of any queue
     /// is held while waiting, or the query fails with a clear error). If it still cannot be taken (a timeout with
@@ -1138,6 +1142,8 @@ Chunk ObjectStorageQueueSource::generate()
     }
     catch (...)
     {
+        if (committing_select_reading)
+            committing_select_reading->setGenerating(false);
         if (commit_once_processed)
             commit(false, getCurrentExceptionMessage(true), getCurrentExceptionCode());
 
@@ -1152,6 +1158,8 @@ Chunk ObjectStorageQueueSource::generate()
         }
         catch (...)
         {
+            if (committing_select_reading)
+                committing_select_reading->setGenerating(false);
             LOG_ERROR(log, "Failed to commit data: {}", getCurrentExceptionMessage(false));
             throw;
         }
@@ -1161,6 +1169,8 @@ Chunk ObjectStorageQueueSource::generate()
             committing_select_reading->finishEarly();
     }
 
+    if (committing_select_reading)
+        committing_select_reading->setGenerating(false);
     return chunk;
 }
 

@@ -3585,3 +3585,118 @@ def test_committing_select_opposite_order_loopback_compounds(started_cluster):
     node.query(f"DROP VIEW {view_ba}")
     node.query(f"DROP TABLE {table_a} SYNC")
     node.query(f"DROP TABLE {table_b} SYNC")
+
+
+def test_committing_select_nested_loopback_join_over_empty_queues(started_cluster):
+    """
+    A single nested loopback join over empty committing queues at the initial query level:
+    the outer query joins a local committing queue with a `remote` scan of a view that
+    itself joins both queues, with the forced remote build side
+    (`query_plan_join_swap_table = 'false'`). The outer query's local scan takes the
+    queue's unit at pipeline construction and its pipeline is gated on the loopback
+    child; the child's deferred acquisition then waits for the same unit, and its
+    all-at-once batch wait can be blocked on a queue the child's own reader does not
+    even read. The same-family wait cycle is detected in the wait graph (the edge
+    points at the queue that actually blocks the batch), so the query fails with a
+    clear error well before the user's timeout, instead of hanging.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    table_a = f"test_nested_a_{generate_random_string()}"
+    table_b = f"test_nested_b_{generate_random_string()}"
+    view_ab = f"test_nested_vab_{generate_random_string()}"
+
+    for queue in (table_a, table_b):
+        create_table(
+            started_cluster,
+            node,
+            queue,
+            "ordered",
+            f"{queue}_data",
+            format="x UInt32",
+            additional_settings={
+                "s3queue_processing_threads_num": 1,
+                "commit_on_select": 1,
+                "enable_hash_ring_filtering": 0,
+                "s3queue_polling_min_timeout_ms": 3600000,
+                "s3queue_polling_max_timeout_ms": 3600000,
+                "s3queue_polling_backoff_ms": 3600000,
+            },
+        )
+
+    node.query(
+        f"CREATE VIEW {view_ab} AS SELECT a.x FROM {table_a} AS a ALL INNER JOIN "
+        f"{table_b} AS b ON a.x = b.x"
+    )
+
+    t0 = time.monotonic()
+    try:
+        node.query(
+            f"SELECT count() FROM {table_a} AS a ALL INNER JOIN "
+            f"remote('127.0.0.1', 'default', '{view_ab}') AS b ON a.x = b.x "
+            "SETTINGS stream_like_engine_allow_direct_select = 1, prefer_localhost_replica = 0, "
+            "join_algorithm = 'hash', query_plan_join_swap_table = 'false', max_execution_time = 5",
+            timeout=30,
+        )
+        pytest.fail("expected the nested loopback join to be rejected, it succeeded")
+    except Exception as e:
+        elapsed = time.monotonic() - t0
+        msg = str(e)
+        assert "separate queries" in msg, f"no clear rejection message: {msg[:400]}"
+        assert "TIMEOUT" not in msg.upper(), f"timed out (a hang, not a detected cycle): {msg[:400]}"
+        assert elapsed < 4.5, f"rejected only after {elapsed:.1f}s (the raw timeout, not the ~2s walk grace)"
+
+    assert 0 == int(node.query(f"SELECT count() FROM {table_a}"))
+    assert 0 == int(node.query(f"SELECT count() FROM {table_b}"))
+    node.query(f"DROP VIEW {view_ab}")
+    node.query(f"DROP TABLE {table_a} SYNC")
+    node.query(f"DROP TABLE {table_b} SYNC")
+
+
+def test_committing_select_slow_read_not_mistaken_for_deadlock(started_cluster):
+    """
+    A local + loopback `remote` read of one populated committing queue while the local
+    reader parks 5s inside `generate` (the `object_storage_queue_sleep_in_generate`
+    failpoint standing in for slow object-storage I/O). The parked reader's unit is
+    idle for longer than the wait graph's grace period, but the reader is busy (inside
+    `generate`), not gated by its pipeline: its edge must not be counted, so the
+    loopback waiter simply waits and the query returns the full answer (the master
+    equivalent: every row once), instead of a false-positive deadlock rejection.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    table_name = f"test_slowread_{generate_random_string()}"
+    files_path = f"{table_name}_data"
+    put_s3_file_content(started_cluster, f"{files_path}/a.csv", b"x\n1\n2\n3\n")
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        format="x UInt32",
+        additional_settings={
+            "s3queue_processing_threads_num": 1,
+            "commit_on_select": 1,
+            "enable_hash_ring_filtering": 0,
+            "s3queue_polling_min_timeout_ms": 3600000,
+            "s3queue_polling_max_timeout_ms": 3600000,
+            "s3queue_polling_backoff_ms": 3600000,
+        },
+    )
+    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_sleep_in_generate")
+    try:
+        t0 = time.monotonic()
+        ans = int(
+            node.query(
+                f"SELECT count() FROM (SELECT * FROM {table_name} UNION ALL "
+                f"SELECT * FROM remote('127.0.0.1', 'default', '{table_name}')) "
+                "SETTINGS stream_like_engine_allow_direct_select = 1, prefer_localhost_replica = 0, "
+                "max_execution_time = 20",
+                timeout=60,
+            )
+        )
+        elapsed = time.monotonic() - t0
+        assert 3 == ans, f"wrong answer {ans} (want 3: every row once)"
+        assert elapsed < 18, f"took {elapsed:.1f}s (the slow read is ~5s, then the released wait)"
+    finally:
+        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_sleep_in_generate")
+        node.query(f"DROP TABLE {table_name} SYNC")

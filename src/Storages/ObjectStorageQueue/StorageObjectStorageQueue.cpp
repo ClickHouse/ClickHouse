@@ -812,20 +812,28 @@ private:
     /// top-level query, identified by the initiator's initial query id, address and start time; a loopback `remote`
     /// and everything nested under it share all three): a lock edge goes from a family to the family of a set holding the count of
     /// a queue one of the family's readers waits for in `lock`, counted only while the holder is "gated" (its unit
-    /// has made no progress for the grace period: an idle reader is typically the local scan of a view body whose
-    /// pipeline is gated on its loopback child — the build side of a hash join — and keeps the unit until that
-    /// child is done). A holder still producing blocks will finish and release the unit, so its edge is transient
-    /// and not counted. Must be called under `mutex` (the analysis does not see the wait's `std::unique_lock`, so
-    /// the function is excluded from the thread-safety analysis, like the other members of this class).
+    /// idle for the grace period while its reader is not inside `generate()`: an idle reader is typically the local
+    /// scan of a view body whose pipeline is gated on its loopback child — the build side of a hash join — and keeps
+    /// the unit until that child is done). A holder still producing blocks, or one inside `generate()` on slow
+    /// object-storage I/O, will finish and release the unit, so its edge is transient and not counted. Must be called
+    /// under `mutex` (the analysis does not see the wait's `std::unique_lock`, so the function is excluded from the
+    /// thread-safety analysis, like the other members of this class).
     [[nodiscard]] bool deadlockCycleThrough() const TSA_NO_THREAD_SAFETY_ANALYSIS;
     /// One step of the depth-first walk behind `deadlockCycleThrough`: true on a back edge (a cycle among families).
-    /// Must be called under `mutex` (excluded from the thread-safety analysis for the same reason).
+    /// Must be called under `mutex` (excluded from the thread-safety analysis for the same reason). No strong
+    /// reference to a set may outlive the recursion (else a set dying mid-walk would be destroyed on the walking
+    /// thread, which holds the mutex the destructor needs).
     [[nodiscard]] bool walkFamily(const String & fam, std::unordered_set<String> & on_path, std::unordered_set<String> & done) const TSA_NO_THREAD_SAFETY_ANALYSIS;
+    /// The queue that actually blocks this reader's `tryAcquire` (see its definition); the target of the
+    /// wait-graph edge `lock` registers for the reader. Must be called under `mutex`; the reader must be one of
+    /// this set's (it is, at the call site in `lock`).
+    [[nodiscard]] const ObjectStorageQueueMetadata * blockingMetadata(const Reading & reader) const TSA_NO_THREAD_SAFETY_ANALYSIS;
     /// The family of the set `holder_key`, or empty if it is gone (looked up in `queries`; the analysis does not
     /// see the wait's `std::unique_lock`, so the helper is excluded from the thread-safety analysis like the walk).
     static String familyOf(const String & holder_key) TSA_NO_THREAD_SAFETY_ANALYSIS;
-    /// True while the set `holder_key` holds the unit of `metadata` and that unit has made no progress (see
-    /// `deadlockCycleThrough`); excluded from the thread-safety analysis for the same reason as `familyOf`.
+    /// True while the set `holder_key` holds the unit of `metadata` and that unit is idle for the grace period
+    /// while its reader is not inside `generate()` (see `deadlockCycleThrough`); excluded from the thread-safety
+    /// analysis for the same reason as `familyOf`.
     static bool unitGated(const String & holder_key, const ObjectStorageQueueMetadata * metadata, int64_t now_ns) TSA_NO_THREAD_SAFETY_ANALYSIS;
     /// Grace period for the "gated holder" test: an idle unit older than this counts as held indefinitely.
     static constexpr int64_t kGateGraceNs = 2'000'000'000;
@@ -2475,6 +2483,13 @@ public:
             std::memory_order_relaxed);
     }
 
+    /// Track whether the source is inside `generate()` for this reader (set at entry, cleared at exit): the walk
+    /// reads it relaxed while holding the set's mutex; a busy reader is not a "gated pipeline" holder.
+    void setGenerating(bool value) override
+    {
+        in_generate.store(value, std::memory_order_relaxed);
+    }
+
     /// Set once `queue` is registered in the readers of its queue in `startReading`.
     bool registered = false;
     /// Set in `startReading`: the position of `queue` in `locks->queues`.
@@ -2483,13 +2498,17 @@ public:
     bool holds_unit = false;
     /// Set once `release` ran, so that `finishEarly` and the destructor release the locks exactly once.
     bool released = false;
-    /// The queue whose unit this reader waits for in `lock` (set while the reader waits, cleared when the wait
-    /// ends); an edge of the wait graph that `deadlockCycleThrough` walks. Touched only while holding the set
-    /// mutex, so the walk (which holds it) never reads a torn state.
+    /// The queue that is actually blocking this reader in `lock` (for a batch acquisition, the first not-free queue
+    /// of the pending batch, which may be other than the reader's own queue; for a locked batch, the reader's own
+    /// queue, whose unit belongs to a sibling reader), set while the reader waits and cleared when the wait ends;
+    /// an edge of the wait graph that `deadlockCycleThrough` walks. Touched only while holding the set mutex, so
+    /// the walk (which holds it) never reads a torn state.
     const ObjectStorageQueueMetadata * waiting_on = nullptr;
     /// When this reader last produced a block for its queue (steady_clock ns); the "gated holder" test in
     /// `walkFamily` reads it relaxed while holding the set's mutex.
     std::atomic<int64_t> last_progress_ns{0};
+    /// True while the source is inside `generate()` for this reader; read relaxed by the walk (see `setGenerating`).
+    std::atomic<bool> in_generate{false};
 
     /// The metadata of the queue this reading step reads.
     [[nodiscard]] const ObjectStorageQueueMetadata * queueMetadata() const
@@ -2720,15 +2739,28 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::tryLock(Reading & reader)
     return tryAcquire(reader);
 }
 
+/// The queue that actually blocks this reader's `tryAcquire`: for a pending batch, the first queue of the batch
+/// whose count someone else holds (that is what the all-at-once batch wait is on, and it may be other than the
+/// reader's own queue), and the reader's own queue when the batch is locked (its unit belongs to a sibling reader
+/// of this query). Must be called under `mutex`.
+const ObjectStorageQueueMetadata * StorageObjectStorageQueue::CommittingSelectLocks::blockingMetadata(const Reading & reader) const TSA_NO_THREAD_SAFETY_ANALYSIS
+{
+    for (size_t i = num_locked; i < queues.size(); ++i)
+        if (!isFree(queues[i].metadata.get()))
+            return queues[i].metadata.get();
+    return reader.queueMetadata();
+}
+
 bool StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & context, Reading & reader)
 {
     auto process_list_element = context->getProcessListElement();
     const auto wait_start = std::chrono::steady_clock::now();
     std::unique_lock guard(mutex);
-    /// Register the wait-graph edge under the same mutex the walk reads it with.
-    reader.waiting_on = reader.queueMetadata();
     while (!tryAcquire(reader))
     {
+        /// Register the wait-graph edge under the same mutex the walk reads it with; for a batch wait it points at
+        /// the queue that actually blocks the batch (re-evaluated each iteration, holders may release meanwhile).
+        reader.waiting_on = blockingMetadata(reader);
         for (const auto & queue : queues)
             if (queue.storage->shutdown_called)
             {
@@ -2800,6 +2832,11 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::unitGated(const String & 
     for (const auto & queue : holder.queues)
         if (queue.metadata.get() == metadata && queue.unit_live)
         {
+            /// A reader inside `generate()` is actively working (possibly on slow object-storage I/O): its unit is
+            /// not a deadlock edge even without a produced block for the grace period, it will be released when the
+            /// work finishes. Only a not-pulled (gated pipeline) idle holder counts.
+            if (queue.unit_reader && queue.unit_reader->in_generate.load(std::memory_order_relaxed))
+                return false;
             /// Idle since the later of the unit's (re)acquisition and the holder's last produced block.
             const int64_t baseline
                 = std::max(queue.unit_held_since_ns,
@@ -2832,49 +2869,56 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::walkFamily(const String &
     bool found = false;
     const int64_t now_ns
         = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    /// The family's live sets, collected in the function body: the thread-safety analysis does not propagate to
-    /// lambdas, so the guarded map is touched here only.
-    std::vector<std::shared_ptr<CommittingSelectLocks>> family_sets;
-    for (const auto & [_, set_weak] : queries)
+    /// The family's sets by key: the walk must hold no strong reference across the recursion, else a set whose
+    /// last external reference is dropped mid-walk would be destroyed on the walking thread, which holds the mutex
+    /// the destructor needs, deadlocking every committing queue. A transient strong reference (dropped before any
+    /// recursive call) is safe: the set cannot be destroyed while the walk holds the mutex.
+    std::vector<String> family_keys;
+    for (const auto & [set_key, set_weak] : queries)
         if (auto set_ptr = set_weak.lock(); set_ptr && set_ptr->family == fam)
-            family_sets.push_back(std::move(set_ptr));
-    /// A lock edge out of a family: for each of its waiting readers follow the holders of the queue they wait for,
-    /// counting a holder only while it is "gated" (its unit idle for the grace period: the holder's pipeline is
-    /// stuck on its loopback child, so it will not release the unit until that child is done).
-    auto follow_waiters_of = [&](const CommittingSelectLocks & set)
+            family_keys.push_back(set_key);
+    for (const String & set_key : family_keys)
     {
-        auto follow_readers = [&](const std::vector<Queue> & qs)
+        if (found)
+            break;
+        auto it = queries.find(set_key);
+        if (it == queries.end())
+            continue;
+        auto set_ptr = it->second.lock();
+        if (!set_ptr)
+            continue;
+        /// A lock edge out of this set: for each of its waiting readers follow the holders of the queue they wait
+        /// for, counting a holder only while it is "gated" (its unit idle for the grace period while its reader is
+        /// not inside `generate()`: the holder's pipeline is stuck on its loopback child, so it will not release
+        /// the unit until that child is done). Collected before the reference is dropped.
+        std::vector<String> edges;
+        auto record = [&](const std::vector<Queue> & qs)
         {
             for (const auto & queue : qs)
                 for (const auto * r : queue.readers)
                 {
-                    if (found || !r->waiting_on)
+                    if (!r->waiting_on)
                         continue;
                     auto holders = holders_of.find(r->waiting_on);
                     if (holders == holders_of.end())
                         continue;
                     for (const String & holder_key : holders->second)
                     {
-                        if (found)
-                            break;
-                        const String holder_family = familyOf(holder_key);
-                        if (holder_family.empty())
-                            continue;
-                        if (unitGated(holder_key, r->waiting_on, now_ns)
-                            && walkFamily(holder_family, on_path, done))
-                            found = true;
+                        String holder_family = familyOf(holder_key);
+                        if (!holder_family.empty() && unitGated(holder_key, r->waiting_on, now_ns))
+                            edges.push_back(std::move(holder_family));
                     }
                 }
         };
-        follow_readers(set.queues);
-        if (!found)
-            follow_readers(set.rejected);
-    };
-    for (const auto & set_ptr : family_sets)
-    {
-        if (found)
-            break;
-        follow_waiters_of(*set_ptr);
+        record(set_ptr->queues);
+        record(set_ptr->rejected);
+        set_ptr.reset();
+        for (const String & edge : edges)
+            if (walkFamily(edge, on_path, done))
+            {
+                found = true;
+                break;
+            }
     }
     on_path.erase(fam);
     done.insert(fam);

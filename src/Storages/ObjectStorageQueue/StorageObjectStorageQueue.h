@@ -42,9 +42,13 @@ public:
     /// here holds no unit of its own, so it cannot be part of a wait cycle. Returns false if the step must read
     /// nothing instead (a timeout with `timeout_overflow_mode = 'break'`, or a killed query).
     virtual bool acquireUnit(const ContextPtr & context) = 0;
-    /// Tell the wait-graph walk that the unit of this queue is still making progress (the source produced a block);
+    /// Tell the wait-graph walk that the unit of this reading step's queue is still making progress (the source produced a block);
     /// a unit that makes no progress for long is treated as held by a gated pipeline (see the walk in the storage).
     virtual void touchUnitProgress() {}
+    /// Tell the wait-graph walk that this reader is inside `generate()`: a busy reader is actively working (possibly
+    /// on slow object-storage I/O), so its idle unit is not a deadlock edge, while a not-pulled (gated) pipeline
+    /// holder's is.
+    virtual void setGenerating(bool) {}
 };
 
 class StorageObjectStorageQueue : public IStreamingStorage, WithContext
