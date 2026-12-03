@@ -37,6 +37,9 @@ SELECT 'old analyzer, MergeTree';
 SELECT DISTINCT v FROM t ORDER BY v
 SETTINGS enable_analyzer = 0, additional_table_filters = {'t': 'v < 9'}, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'v';
 
+SELECT count(), sum(v) FROM t
+SETTINGS enable_analyzer = 0, additional_table_filters = {'t': 'v < 9'}, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'v';
+
 SELECT DISTINCT v FROM t ORDER BY v
 SETTINGS enable_analyzer = 0, additional_table_filters = {'t': 'v < 9'}, enable_parallel_replicas = 2,
     parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'v'; -- { serverError SUPPORT_IS_DISABLED }
@@ -47,6 +50,9 @@ INSERT INTO tr SELECT number, number % 12 FROM numbers(60);
 
 SELECT 'old analyzer, ReplicatedMergeTree';
 SELECT DISTINCT v FROM tr ORDER BY v
+SETTINGS enable_analyzer = 0, additional_table_filters = {'tr': 'v < 9'}, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'v';
+
+SELECT count(), sum(v) FROM tr
 SETTINGS enable_analyzer = 0, additional_table_filters = {'tr': 'v < 9'}, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'v';
 
 SELECT DISTINCT v FROM tr ORDER BY v

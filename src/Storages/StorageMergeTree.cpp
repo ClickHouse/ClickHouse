@@ -101,8 +101,6 @@ namespace FailPoints
 namespace Setting
 {
     extern const SettingsBool allow_experimental_analyzer;
-    extern const SettingsMap additional_table_filters;
-    extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool allow_replace_partition_from_empty_source;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsUInt64 alter_sync;
@@ -372,41 +370,25 @@ void StorageMergeTree::read(
         auto cluster = local_context->getClusterForParallelReplicas();
         if (local_context->canUseParallelReplicasCustomKeyForCluster(*cluster))
         {
-            /// The replicas match `additional_table_filters` against their own current database, so they can miss
-            /// a filter that matched here and return the rows it excludes. Keep the local read, as the analyzer does.
-            if (!settings[Setting::additional_table_filters].value.empty())
-            {
-                if (settings[Setting::allow_experimental_parallel_reading_from_replicas] >= 2)
-                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                        "additional_table_filters is not supported with parallel replicas with a custom key");
-
-                LOG_DEBUG(log, "Disabling parallel replicas with a custom key to execute a query with additional_table_filters");
-            }
-            else
-            {
-                auto modified_query_info = query_info;
-                modified_query_info.cluster = std::move(cluster);
-                auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
-                ClusterProxy::executeQueryWithParallelReplicasCustomKey(
-                    query_plan,
-                    getStorageID(),
-                    std::move(modified_query_info),
-                    metadata_snapshot->getColumns(),
-                    storage_snapshot,
-                    processed_stage,
-                    query_info.query,
-                    local_context);
-                return;
-            }
+            auto modified_query_info = query_info;
+            modified_query_info.cluster = std::move(cluster);
+            auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+            ClusterProxy::executeQueryWithParallelReplicasCustomKey(
+                query_plan,
+                getStorageID(),
+                std::move(modified_query_info),
+                metadata_snapshot->getColumns(),
+                storage_snapshot,
+                processed_stage,
+                query_info.query,
+                local_context);
+            return;
         }
-        else
-        {
-            LOG_WARNING(
-                log,
-                "Parallel replicas with custom key will not be used because cluster defined by 'cluster_for_parallel_replicas' ('{}') has "
-                "multiple shards",
-                cluster->getName());
-        }
+        LOG_WARNING(
+            log,
+            "Parallel replicas with custom key will not be used because cluster defined by 'cluster_for_parallel_replicas' ('{}') has "
+            "multiple shards",
+            cluster->getName());
     }
 
     const bool enable_parallel_reading = local_context->canUseParallelReplicasOnFollower()
