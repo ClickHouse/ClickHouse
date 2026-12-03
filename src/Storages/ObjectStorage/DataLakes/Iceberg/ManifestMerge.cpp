@@ -35,6 +35,9 @@ namespace DB::ErrorCodes
 namespace DB::Iceberg
 {
 
+namespace
+{
+
 DataFileColumnStatistics getColumnStatisticsForRewrite(const ParsedManifestFileEntry & entry)
 {
     DataFileColumnStatistics stats;
@@ -61,7 +64,6 @@ DataFileColumnStatistics getColumnStatisticsForRewrite(const ParsedManifestFileE
     return stats;
 }
 
-/// Lineage of an existing manifest entry with the values inherited from its manifest resolved, since an EXISTING entry requires them non-null.
 DataFileEntryLineage getEntryLineageForRewrite(const ParsedManifestFileEntry & entry, const ManifestFileCacheKey & manifest)
 {
     DataFileEntryLineage lineage;
@@ -70,6 +72,22 @@ DataFileEntryLineage getEntryLineageForRewrite(const ParsedManifestFileEntry & e
     /// It can differ from the data sequence number, and when null it inherits the manifest's sequence number too.
     lineage.file_sequence_number = entry.parsed_file_sequence_number.value_or(manifest.added_sequence_number);
     return lineage;
+}
+
+}
+
+ManifestEntry makeExistingManifestEntry(const ProcessedManifestFileEntry & file, const ManifestFileCacheKey & manifest)
+{
+    const auto & entry = *file.parsed_entry;
+    return ManifestEntry{
+        .path = entry.file_path_key,
+        .record_count = static_cast<UInt64>(entry.record_count),
+        .file_size_in_bytes = static_cast<UInt64>(entry.file_size_in_bytes),
+        .partition_value = file.normalized_partition_key_value,
+        .file_format = entry.file_format,
+        .sort_order_id = entry.sort_order_id,
+        .statistics = getColumnStatisticsForRewrite(entry),
+        .existing_lineage = getEntryLineageForRewrite(entry, manifest)};
 }
 
 bool manifestHasKeyMetadata(const AvroForIcebergDeserializer & deserializer)
@@ -219,17 +237,7 @@ ManifestFileCacheKeys mergeManifests(
             continue;
 
         for (const auto & file : files)
-        {
-            const auto & entry = *file->parsed_entry;
-            target.addEntry(ManifestEntry{
-                .path = entry.file_path_key,
-                .record_count = static_cast<UInt64>(entry.record_count),
-                .file_size_in_bytes = static_cast<UInt64>(entry.file_size_in_bytes),
-                .partition_value = partition,
-                .sort_order_id = entry.sort_order_id,
-                .statistics = getColumnStatisticsForRewrite(entry),
-                .existing_lineage = getEntryLineageForRewrite(entry, manifest)});
-        }
+            target.addEntry(makeExistingManifestEntry(*file, manifest));
         merged.push_back(manifest);
         LOG_DEBUG(log, "Merged manifest file {} with {} data files into {}", manifest.manifest_file_path.serialize(), files.size(), target.getPath().serialize());
     }

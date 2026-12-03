@@ -19,9 +19,7 @@ namespace DB::Iceberg
 
 class AvroForIcebergDeserializer;
 
-DataFileColumnStatistics getColumnStatisticsForRewrite(const ParsedManifestFileEntry & entry);
-
-DataFileEntryLineage getEntryLineageForRewrite(const ParsedManifestFileEntry & entry, const ManifestFileCacheKey & manifest);
+ManifestEntry makeExistingManifestEntry(const ProcessedManifestFileEntry & file, const ManifestFileCacheKey & manifest);
 
 bool manifestHasKeyMetadata(const AvroForIcebergDeserializer & deserializer);
 

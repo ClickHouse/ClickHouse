@@ -694,15 +694,7 @@ static bool writeConsolidatedManifestFile(
             if (!group.seen_file_paths.insert(parsed_entry.file_path_key.serialize()).second)
                 continue;
 
-            group.entries.push_back(Iceberg::ManifestEntry{
-                .path = parsed_entry.file_path_key,
-                .record_count = static_cast<UInt64>(parsed_entry.record_count),
-                .file_size_in_bytes = static_cast<UInt64>(parsed_entry.file_size_in_bytes),
-                .partition_value = data_file->normalized_partition_key_value,
-                .file_format = parsed_entry.file_format,
-                .sort_order_id = parsed_entry.sort_order_id,
-                .statistics = getColumnStatisticsForRewrite(parsed_entry),
-                .existing_lineage = getEntryLineageForRewrite(parsed_entry, manifest_file)});
+            group.entries.push_back(makeExistingManifestEntry(*data_file, manifest_file));
             ++total_data_files;
         }
     }
