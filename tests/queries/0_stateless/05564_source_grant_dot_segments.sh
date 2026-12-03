@@ -117,7 +117,8 @@ echo "url raw comma against an escaped filter: $(check 'READ ON URL' "SELECT * F
 # a path predicate or `LIMIT` would otherwise finish before reaching it.
 for analyzer in 0 1; do
     echo "expanded URLs, enable_analyzer = $analyzer"
-    ${CLICKHOUSE_CLIENT} --user "$user" --enable_analyzer "$analyzer" --parallel_replicas_for_cluster_engines 0 --multiquery <<SQL || exit 1
+    ${CLICKHOUSE_CLIENT} --user "$user" --parallel_replicas_for_cluster_engines 0 --multiquery <<SQL || exit 1
+SET enable_analyzer = $analyzer;
 SELECT line FROM url('$http/ping|unused', 'TSV', 'line String'); -- { serverError ACCESS_DENIED }
 DESCRIBE TABLE url('$http/ping|unused', 'TSV'); -- { serverError ACCESS_DENIED }
 SELECT line FROM url('$http/p/{/,/}tail', 'TSV', 'line String') WHERE _file = 'absent'; -- { serverError ACCESS_DENIED }
