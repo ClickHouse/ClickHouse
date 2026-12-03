@@ -15,6 +15,7 @@
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
 #include <Core/Defines.h>
+#include <Core/ServerUUID.h>
 #include <IO/CompressionMethod.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
@@ -555,11 +556,12 @@ TEST(IcebergCommitPropagation, VersionHintAppearingMidCommitKeepsThePublishedMet
 
 TEST(IcebergCommitPropagation, FailedHintExistenceCheckAfterPublicationKeepsThePublishedFiles)
 {
-    /// The hint is absent before the commit, the metadata file is published, and then the existence
-    /// check of the hint fails as any request can. The snapshot is visible to listing-based readers, so
-    /// the failure must not look like a failed commit: the callers remove the data files and the
-    /// manifests of the commit on every exception except `ICEBERG_COMMIT_STATE_UNKNOWN`.
-    CommitOverExistingVersionHint commit("\"abc\"", CommitOverExistingVersionHint::Race::Absent);
+    /// The hint is absent before the commit, the metadata file is published, the exclusive create of
+    /// the hint loses to another writer, and then the existence check of the hint by the retry fails as
+    /// any request can. The snapshot is visible to listing-based readers, so the failure must not look
+    /// like a failed commit: the callers remove the data files and the manifests of the commit on every
+    /// exception except `ICEBERG_COMMIT_STATE_UNKNOWN`.
+    CommitOverExistingVersionHint commit("\"abc\"", CommitOverExistingVersionHint::Race::CreatedBeforeTheExclusiveCreate);
     commit.object_storage->exists_fails_after_publication = true;
 
     try
@@ -572,9 +574,12 @@ TEST(IcebergCommitPropagation, FailedHintExistenceCheckAfterPublicationKeepsTheP
         EXPECT_EQ(e.code(), ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN) << e.message();
     }
 
+    /// The metadata file, then the exclusive create of the hint that lost the race.
     const auto & writes = commit.writes();
-    ASSERT_EQ(writes.size(), 1u);
+    ASSERT_EQ(writes.size(), 2u);
     EXPECT_TRUE(writes[0].path.ends_with("v2.metadata.json")) << writes[0].path;
+    EXPECT_TRUE(writes[1].path.ends_with("version-hint.text")) << writes[1].path;
+    EXPECT_EQ(writes[1].write_if_none_match, "*");
     EXPECT_TRUE(commit.object_storage->metadataPresent());
     EXPECT_FALSE(commit.object_storage->metadataRemovalAttempted());
     EXPECT_TRUE(commit.removed().empty());
@@ -582,14 +587,14 @@ TEST(IcebergCommitPropagation, FailedHintExistenceCheckAfterPublicationKeepsTheP
 
 TEST(IcebergCommitPropagation, FailedHintReadAfterPublicationKeepsThePublishedFiles)
 {
-    /// The same for the read of a hint that another writer created while the metadata file was being
-    /// written: the existence check sees it, and reading it fails.
-    CommitOverExistingVersionHint commit("\"abc\"", CommitOverExistingVersionHint::Race::AppearsAfterTheMetadataFileIsWritten);
+    /// The same for the read of the hint that another writer created first: the existence check of the
+    /// retry sees it, and reading it fails.
+    CommitOverExistingVersionHint commit("\"abc\"", CommitOverExistingVersionHint::Race::CreatedBeforeTheExclusiveCreate);
     commit.object_storage->read_fails_after_publication = true;
 
     try
     {
-        bool committed = commit.run(/*try_write_version_hint=*/ false);
+        bool committed = commit.run();
         FAIL() << "Expected the commit to report an unknown status, got " << committed;
     }
     catch (const Exception & e)
@@ -597,38 +602,38 @@ TEST(IcebergCommitPropagation, FailedHintReadAfterPublicationKeepsThePublishedFi
         EXPECT_EQ(e.code(), ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN) << e.message();
     }
 
+    /// The metadata file, then the exclusive create of the hint that lost the race.
     const auto & writes = commit.writes();
-    ASSERT_EQ(writes.size(), 1u);
+    ASSERT_EQ(writes.size(), 2u);
     EXPECT_TRUE(writes[0].path.ends_with("v2.metadata.json")) << writes[0].path;
+    EXPECT_TRUE(writes[1].path.ends_with("version-hint.text")) << writes[1].path;
+    EXPECT_EQ(writes[1].write_if_none_match, "*");
     EXPECT_TRUE(commit.object_storage->metadataPresent());
     EXPECT_FALSE(commit.object_storage->metadataRemovalAttempted());
     EXPECT_TRUE(commit.removed().empty());
 }
 
-TEST(IcebergCommitPropagation, HintCreatedAfterThePreCheckIsStillAdvancedByAWriterThatDoesNotCreateHints)
+TEST(IcebergCommitPropagation, HintCreatedAfterThePreCheckIsLeftToTheNextCommitByAWriterThatDoesNotCreateHints)
 {
-    /// `try_write_version_hint = false`: this writer does not create the hint, but once any writer
-    /// has, every commit must keep it in sync. Here the hint is absent when the commit checks it
-    /// before publishing the metadata file, and another writer creates it - pointing at the previous
-    /// version - while the file is being written. The pre-check saw nothing, so its result must not
-    /// stand in for the read after the publish: the commit has to look again and advance the hint
-    /// under the tag it reads, exactly as it did before the pre-check existed. Otherwise it returns
-    /// success while readers with `iceberg_use_version_hint = 1` stay on the previous snapshot.
+    /// `try_write_version_hint = false`: this writer does not create the hint. Here the hint is absent
+    /// when the commit checks it before publishing the metadata file, and another writer creates it -
+    /// pointing at the previous version - while the file is being written. The commit trusts the state
+    /// it has read and does not look again: that would cost a request for every commit of every table
+    /// without a hint, and would not close the race anyway, because the other writer can just as well
+    /// create its hint right after such a second look. The hint keeps pointing at the previous snapshot
+    /// until the next commit advances it, and nothing but the metadata file is written.
     CommitOverExistingVersionHint commit("\"abc\"", CommitOverExistingVersionHint::Race::AppearsAfterTheMetadataFileIsWritten);
     EXPECT_TRUE(commit.run(/*try_write_version_hint=*/ false));
 
     const auto & writes = commit.writes();
-    ASSERT_EQ(writes.size(), 2u);
+    ASSERT_EQ(writes.size(), 1u);
     EXPECT_TRUE(writes[0].path.ends_with("v2.metadata.json")) << writes[0].path;
-    EXPECT_TRUE(writes[1].path.ends_with("version-hint.text")) << writes[1].path;
-    EXPECT_EQ(writes[1].write_if_match, "\"abc\"");
-    EXPECT_TRUE(writes[1].write_if_none_match.empty());
     EXPECT_TRUE(commit.removed().empty());
 }
 
 TEST(IcebergCommitPropagation, WriterThatDoesNotCreateHintsLeavesAnAbsentHintAlone)
 {
-    /// The control for the test above: when no hint appears, a writer with
+    /// When no hint appears, a writer with
     /// `try_write_version_hint = false` publishes the metadata file and nothing else. Without this
     /// the test above would also pass against a commit that creates the hint regardless of the flag.
     CommitOverExistingVersionHint commit("\"abc\"", CommitOverExistingVersionHint::Race::Absent);
@@ -687,6 +692,10 @@ TEST(IcebergCommitPropagation, CreatedVersionHintWithoutETagIsTakenBackThroughTh
     /// tagless hint has to be removed from the storage under the cache: if it stayed, every later commit
     /// would refuse to advance it.
     CommitOverExistingVersionHint commit("", CommitOverExistingVersionHint::Race::CreatedByThisCommit);
+
+    /// `FileCache` names the origin of a write after the server, so the test must not depend on
+    /// another test having set it.
+    ServerUUID::setRandomForUnitTests();
 
     FileCacheSettings cache_settings;
     cache_settings[FileCacheSetting::path] = "./iceberg_version_hint_through_cache/";

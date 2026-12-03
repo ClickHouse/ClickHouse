@@ -415,6 +415,8 @@ namespace
 /// metadata version it points at.
 struct VersionHintState
 {
+    /// Whether the state was actually read from the object storage; a default-constructed one says nothing.
+    bool read = false;
     bool exists = false;
     std::string etag;
     std::string value;
@@ -424,6 +426,7 @@ struct VersionHintState
 VersionHintState readVersionHint(const DB::ObjectStoragePtr & object_storage, const std::string & path, const DB::ContextPtr & context)
 {
     VersionHintState state;
+    state.read = true;
 
     StoredObject object_info(path);
     if (!object_storage->exists(object_info))
@@ -705,11 +708,15 @@ bool writeMetadataFile(
     return true;
 }
 
-/// `initial_hint` is an existing hint the caller has already read; the first attempt uses it instead
-/// of reading the hint again. That is safe because the rewrite is a compare-and-swap on the tag that
-/// was read, so a hint changed in between makes the attempt fail, and the next one reads it again.
-/// An absent hint is never passed: a writer that does not create hints would trust it and skip a
-/// hint another writer has created in the meantime.
+/// `initial_hint` is the state of the hint the caller has already read; the first attempt uses it
+/// instead of reading the hint again. For an existing hint that is safe because the rewrite is a
+/// compare-and-swap on the tag that was read, so a hint changed in between makes the attempt fail, and
+/// the next one reads it again. For an absent one, a creating writer creates it with
+/// `If-None-Match: *`, which fails the same way if another writer has created it in between. A writer
+/// that does not create hints leaves it absent and so may miss a hint another writer has just created;
+/// that hint then points at an older snapshot until the next commit advances it. A check made after
+/// the publication has the same race with a hint created right after the check, so reading the hint
+/// once more would only narrow the window at the cost of a request for every commit.
 static bool tryWriteVersionHintFileImpl(
     const IcebergPathResolver & resolver,
     const GeneratedMetadataFileWithInfo & metadata_file_info,
@@ -868,9 +875,9 @@ static VersionHintState checkVersionHintCanBeAdvanced(
 /// fail like any other request: every exception leaves as `ICEBERG_COMMIT_STATE_UNKNOWN`, the one the
 /// callers keep the referenced files on (see `isUnknownCommitStatus`).
 ///
-/// An existing hint read before the publication (`hint_before_publication`) is reused, so that a commit
-/// does not pay for reading it twice. An absent one (or one that was not read) is read again: another
-/// writer may have created it while the metadata file was being written.
+/// The state of the hint read before the publication (`hint_before_publication`), existing or absent,
+/// is reused, so that a commit does not pay for reading it twice (see `tryWriteVersionHintFileImpl`).
+/// A hint that was not read (a storage that always reports a tag skips the check) is read here.
 static bool advanceVersionHintAfterPublication(
     const IcebergPathResolver & resolver,
     const GeneratedMetadataFileWithInfo & metadata_file_info,
@@ -895,7 +902,7 @@ static bool advanceVersionHintAfterPublication(
             context,
             create,
             /* assert_version_exactly */ false,
-            hint_before_publication.exists ? std::optional<VersionHintState>(hint_before_publication) : std::nullopt);
+            hint_before_publication.read ? std::optional<VersionHintState>(hint_before_publication) : std::nullopt);
     }
     catch (...)
     {
