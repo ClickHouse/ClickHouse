@@ -18,6 +18,7 @@ class Cluster;
 using ClusterPtr = std::shared_ptr<Cluster>;
 
 class LimitStep;
+struct QueryPlanOptimizationSettings;
 
 class ReadFromRemotePlanStep : public ISourceStep
 {
@@ -37,6 +38,7 @@ public:
         ASTPtr table_func_ptr_,
         ASTPtr query_for_logging_,
         std::shared_ptr<const StorageLimitsList> storage_limits_,
+        std::shared_ptr<const QueryPlanOptimizationSettings> pushdown_settings_,
         LoggerPtr log_);
 
     [[nodiscard]] String getName() const override { return "ReadFromRemotePlan"; }
@@ -70,6 +72,11 @@ public:
     [[nodiscard]] std::shared_ptr<const StorageLimitsList> getStorageLimits() const { return storage_limits; }
     [[nodiscard]] LoggerPtr getLog() const { return log; }
 
+    /// Settings of the query that reads the `Distributed` table. The pushdown into the shard plan uses them
+    /// instead of the settings of the plan being optimized, which differ when only a subquery sets
+    /// `serialize_query_plan` or the related settings.
+    [[nodiscard]] const QueryPlanOptimizationSettings & getPushdownSettings() const { return *pushdown_settings; }
+
 private:
     QueryPlanPtr inner_plan;
 
@@ -82,6 +89,7 @@ private:
     ASTPtr query_for_logging;
 
     std::shared_ptr<const StorageLimitsList> storage_limits;
+    std::shared_ptr<const QueryPlanOptimizationSettings> pushdown_settings;
     LoggerPtr log;
 
     bool limit_copied = false;

@@ -29,6 +29,7 @@ ReadFromRemotePlanStep::ReadFromRemotePlanStep(
     ASTPtr table_func_ptr_,
     ASTPtr query_for_logging_,
     std::shared_ptr<const StorageLimitsList> storage_limits_,
+    std::shared_ptr<const QueryPlanOptimizationSettings> pushdown_settings_,
     LoggerPtr log_)
     : ISourceStep(inner_plan_->getCurrentHeader())
     , inner_plan(std::move(inner_plan_))
@@ -39,6 +40,7 @@ ReadFromRemotePlanStep::ReadFromRemotePlanStep(
     , table_func_ptr(std::move(table_func_ptr_))
     , query_for_logging(std::move(query_for_logging_))
     , storage_limits(std::move(storage_limits_))
+    , pushdown_settings(std::move(pushdown_settings_))
     , log(log_)
 {
     setStepDescription(

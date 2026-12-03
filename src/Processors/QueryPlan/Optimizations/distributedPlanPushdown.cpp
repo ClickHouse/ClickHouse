@@ -311,7 +311,7 @@ static bool dagReferencesOnlyInlineSets(const ActionsDAG & dag)
     return true;
 }
 
-void tryPushDownToRemotePlan(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings & optimization_settings)
+void tryPushDownToRemotePlan(QueryPlan::Node & node, QueryPlan::Nodes &)
 {
     auto * step = node.step.get();
 
@@ -327,6 +327,7 @@ void tryPushDownToRemotePlan(QueryPlan::Node & node, QueryPlan::Nodes &, const Q
         {
             if (auto * placeholder = typeid_cast<ReadFromRemotePlanStep *>(child_node->children.front()->step.get()))
             {
+                const auto & optimization_settings = placeholder->getPushdownSettings();
 #if defined(OS_LINUX) || defined(OS_DARWIN)
                 tryEnableDistributedLazyMaterialization(*limit, *sorting, *placeholder, optimization_settings);
 #endif
@@ -343,7 +344,7 @@ void tryPushDownToRemotePlan(QueryPlan::Node & node, QueryPlan::Nodes &, const Q
 
     if (auto * limit = typeid_cast<LimitStep *>(step))
     {
-        tryCopyLimitToRemotePlan(*limit, *placeholder, optimization_settings);
+        tryCopyLimitToRemotePlan(*limit, *placeholder, placeholder->getPushdownSettings());
         return;
     }
 

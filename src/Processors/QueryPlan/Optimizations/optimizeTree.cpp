@@ -580,8 +580,8 @@ void optimizeTreeSecondPass(
                 tryMakeDistributedRead(frame_node, nodes, optimization_settings);
             }
 
-            if (optimization_settings.serialize_query_plan)
-                tryPushDownToRemotePlan(frame_node, nodes, optimization_settings);
+            /// Unconditionally because a subquery may have created a placeholder with different settings.
+            tryPushDownToRemotePlan(frame_node, nodes);
         });
 
     /// Distributed joins now live inside fragments and are converted by each fragment's own

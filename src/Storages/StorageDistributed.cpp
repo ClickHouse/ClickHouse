@@ -1456,6 +1456,7 @@ void StorageDistributed::readWithDistributedPlan(
         remote_table_function_ptr,
         /* query_for_logging_= */ query_info.query,
         query_info.storage_limits,
+        std::make_shared<const QueryPlanOptimizationSettings>(local_context),
         log));
     query_plan.addInterpreterContext(remote_context);
 }

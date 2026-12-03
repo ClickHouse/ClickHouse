@@ -522,7 +522,8 @@ void enableMemoryBoundMerging(QueryPlan::Node & node);
 
 bool planReadsFromRemote(QueryPlan::Node & root);
 
-void tryPushDownToRemotePlan(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
+/// Uses the settings of the query that created the placeholder (`ReadFromRemotePlanStep::getPushdownSettings`).
+void tryPushDownToRemotePlan(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 
 void finalizeReadFromRemotePlan(QueryPlan::Node & root, bool walk_child_plans);
 
