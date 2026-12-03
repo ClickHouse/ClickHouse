@@ -229,7 +229,7 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     const bool check_remote_hosts = !attach && !stored_definition;
 
     /// Checked for a reused disk too: its creator, which looks the collection up, does not run again.
-    if (const auto cache_name = config->getString(".cache_name", ""); !cache_name.empty())
+    if (const auto cache_name = getCacheNameOfDisk(*config, ""); !cache_name.empty())
         NamedCollectionFactory::checkAccess(cache_name, context);
 
     auto disk = context->getOrCreateDisk(disk_name, [&](const DisksMap & disks_map) -> DiskPtr {

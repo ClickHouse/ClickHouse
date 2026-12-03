@@ -37,6 +37,7 @@
 #include <Interpreters/ReplicatedDatabaseQueryStatusSource.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTDeleteQuery.h>
@@ -1674,6 +1675,13 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
 
     if (!flags.internal && query_context->isDDLOrOnClusterInternal())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "It's not initial query. ON CLUSTER is not allowed for Replicated database.");
+
+    /// The replicas may read only these collections, see `DDLTaskBase::makeQueryContext`.
+    if (!flags.internal)
+    {
+        for (const auto & collection_name : getNamedCollectionsOfQuery(query))
+            query_context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
+    }
 
     checkQueryValid(query, query_context);
     LOG_DEBUG(log, "Proposing query: {}", query->formatForLogging());

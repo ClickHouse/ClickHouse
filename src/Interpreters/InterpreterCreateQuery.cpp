@@ -15,8 +15,7 @@
 #include <Parsers/ASTPartition.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTViewTargets.h>
-#include <Parsers/FieldFromAST.h>
-#include <Parsers/isDiskFunction.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/stripQuerySettings.h>
@@ -333,6 +332,7 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         create.attach = true;
         create.attach_short_syntax = true;
         create.setDatabase(database_name);
+        getContext()->addNamedCollectionsAuthorizedByInitiator(getNamedCollectionsOfDefinition(create));
     }
     else if (!create.storage || !create.storage->engine)
     {
@@ -1116,80 +1116,6 @@ void throwIfEngineIsUnknownAndNotGranted(
                     engine_name, StorageFactory::instance().getHintsMessage(engine_name));
 }
 
-}
-
-namespace
-{
-
-/// Collects `cache_name` of every `disk(...)` in `ast`, the definitions nested in it included.
-void collectCacheNamesOfDiskFunctions(const ASTPtr & ast, NameSet & names)
-{
-    if (!ast)
-        return;
-    if (isDiskFunction(ast))
-    {
-        for (const auto & argument : ast->as<ASTFunction &>().arguments->children)
-        {
-            const auto * equals = argument->as<ASTFunction>();
-            if (!equals || equals->name != "equals" || !equals->arguments || equals->arguments->children.size() != 2)
-                continue;
-            const auto * key = equals->arguments->children[0]->as<ASTIdentifier>();
-            const auto * value = equals->arguments->children[1]->as<ASTLiteral>();
-            if (key && key->name() == "cache_name" && value && value->value.getType() == Field::Types::String)
-                names.insert(value->value.safeGet<String>());
-        }
-    }
-    for (const auto & child : ast->children)
-        collectCacheNamesOfDiskFunctions(child, names);
-}
-
-void collectNamedCollectionsOfStorage(const ASTStorage & storage, bool is_database, NameSet & names)
-{
-    if (const auto * engine = storage.engine; engine && engine->arguments && !engine->arguments->children.empty())
-    {
-        bool named_collection_argument = false;
-        if (is_database)
-        {
-            const auto * features = DatabaseFactory::instance().tryGetDatabaseEngineFeatures(engine->name);
-            named_collection_argument = features && features->named_collection_argument;
-        }
-        else if (const auto & storages = StorageFactory::instance().getAllStorages(); storages.contains(engine->name))
-        {
-            named_collection_argument = storages.at(engine->name).features.named_collection_argument;
-        }
-        if (const auto * identifier = engine->arguments->children[0]->as<ASTIdentifier>(); identifier && named_collection_argument)
-            names.insert(identifier->name());
-    }
-
-    if (!storage.settings)
-        return;
-    for (const auto & change : storage.settings->changes)
-    {
-        CustomType custom;
-        if (change.value.tryGet<CustomType>(custom) && 0 == strcmp(custom.getTypeName(), "AST"))
-            collectCacheNamesOfDiskFunctions(dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast, names);
-        /// The credentials of the cluster of a `Replicated` database.
-        if (is_database && storage.engine && storage.engine->name == "Replicated" && change.name == "collection_name"
-            && change.value.getType() == Field::Types::String)
-            names.insert(change.value.safeGet<String>());
-    }
-}
-
-}
-
-NameSet InterpreterCreateQuery::getNamedCollectionsOfDefinition(const ASTCreateQuery & create)
-{
-    NameSet names;
-    if (create.storage)
-        collectNamedCollectionsOfStorage(*create.storage, /*is_database=*/ !create.table, names);
-    if (create.targets)
-    {
-        for (const ASTStorage * inner_engine : create.targets->getInnerEngines())
-            collectNamedCollectionsOfStorage(*inner_engine, /*is_database=*/ false, names);
-    }
-    if (auto collection_name = getNamedCollectionOfDictionarySource(create))
-        names.insert(std::move(*collection_name));
-    return names;
 }
 
 std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySource(const ASTCreateQuery & create)
@@ -2600,6 +2526,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         create.attach = true;
         create.attach_short_syntax = true;
         create.if_not_exists = if_not_exists;
+        getContext()->addNamedCollectionsAuthorizedByInitiator(getNamedCollectionsOfDefinition(create));
 
         /// Compatibility setting which should be enabled by default on attach
         /// Otherwise server will be unable to start for some old-format of IPv6/IPv4 types
@@ -2856,12 +2783,6 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         auto guard = DatabaseCatalog::instance().getDDLGuard(create.getDatabase(), create.getTable(), database.get());
         assertOrSetUUID(create, database);
         guard->releaseTableLock();
-        /// The replicas run without the user, and the engine of `AS table` is known only now.
-        if (!internal)
-        {
-            for (const auto & collection_name : getNamedCollectionsOfDefinition(create))
-                getContext()->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
-        }
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), QueryFlags{ .internal = internal, .distributed_backup_restore = is_restore_from_backup }, std::move(guard));
     }
 
@@ -4518,24 +4439,6 @@ BlockIO InterpreterCreateQuery::execute()
     }
 
     getContext()->checkAccess(getRequiredAccess());
-
-    /// A replay runs without the user, so it may use only the collections that its initiator required the grant on. A short
-    /// `ATTACH` and a recovery use the definition the server stored.
-    if (getContext()->isDDLOrOnClusterInternal() && !internal && !create.attach_short_syntax
-        && !getContext()->isRecoveryFromStoredMetadata())
-    {
-        auto names = getNamedCollectionsOfDefinition(create);
-        /// `getRequiredAccessOfTableFunction` checked the collection that the table function reads.
-        if (create.as_table_function)
-        {
-            const auto & function = create.as_table_function->as<ASTFunction &>();
-            const auto * identifier = function.arguments && !function.arguments->children.empty()
-                ? function.arguments->children[0]->as<ASTIdentifier>() : nullptr;
-            if (identifier)
-                names.insert(identifier->name());
-        }
-        getContext()->setNamedCollectionsAuthorizedByInitiator(std::move(names));
-    }
 
     ASTQueryWithOutput::resetOutputASTIfExist(create);
 

@@ -14,6 +14,7 @@
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTQueryWithOutput.h>
@@ -151,6 +152,9 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     /// The current database in a distributed query need to be replaced with either
     /// the local current database or a shard's default database.
     AccessRightsElements access_to_check = params.access_to_check;
+    /// The hosts may read only these collections, see `DDLTaskBase::makeQueryContext`.
+    for (const auto & collection_name : getNamedCollectionsOfQuery(query_ptr))
+        access_to_check.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
     bool need_replace_current_database = std::any_of(
         access_to_check.begin(),
         access_to_check.end(),

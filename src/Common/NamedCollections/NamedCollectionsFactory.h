@@ -75,7 +75,7 @@ public:
 
     /// The check of `get` and `tryGet`, for an object which uses a collection without reading it now (a reused disk).
     /// A query replayed from its initiator may use only the collections the initiator authorized
-    /// (see `Context::getNamedCollectionsAuthorizedByInitiator`).
+    /// (see `Context::getNamedCollectionsAuthorizedByInitiator`). An empty name is refused.
     static void checkAccess(const std::string & collection_name, const ContextPtr & context);
 
     /// The collections that `context` may see with `SHOW NAMED COLLECTIONS`.

@@ -4,8 +4,10 @@
 #include <Poco/DOM/AutoPtr.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Parsers/IAST_fwd.h>
+#include <base/types.h>
 #include <Interpreters/Context_fwd.h>
 
+#include <optional>
 #include <unordered_map>
 
 namespace DB
@@ -26,6 +28,14 @@ using DiskConfigurationPtr = Poco::AutoPtr<Poco::Util::AbstractConfiguration>;
  * a disk object on-the-fly without any configuration file.
  */
 DiskConfigurationPtr getDiskConfigurationFromAST(const ASTs & disk_args, ContextPtr context);
+
+/// The value of an argument `key = value` of a disk function, as the disk configuration stores it: a literal, or an
+/// identifier whose name is the value. `tryGet...` returns `nullopt` for another expression, `get...` throws `BAD_ARGUMENTS`.
+std::optional<String> tryGetDiskFunctionArgumentValue(const ASTPtr & value);
+String getDiskFunctionArgumentValue(const ASTPtr & value);
+
+/// The named collection that a cache disk takes its settings from (`cache_name`), or an empty string if none.
+String getCacheNameOfDisk(const Poco::Util::AbstractConfiguration & config, const String & config_prefix);
 
 /// What the pre-resolution (AST-level) credential check found, to finish the check once `include` is resolved.
 struct DynamicS3DiskCredentialInfo

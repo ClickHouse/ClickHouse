@@ -28,6 +28,7 @@ namespace ErrorCodes
     extern const int TOO_MANY_NAMED_COLLECTIONS;
     extern const int DATA_ENCRYPTION_ERROR;
     extern const int ACCESS_DENIED;
+    extern const int BAD_ARGUMENTS;
 }
 
 namespace FailPoints
@@ -101,6 +102,9 @@ NamedCollectionsMap NamedCollectionFactory::getAll() const
 
 void NamedCollectionFactory::checkAccess(const std::string & collection_name, const ContextPtr & context)
 {
+    /// The grant on an empty name is the grant on every collection.
+    if (collection_name.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection is empty");
     context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
     if (const auto & authorized = context->getNamedCollectionsAuthorizedByInitiator(); authorized && !authorized->contains(collection_name))
         throw Exception(

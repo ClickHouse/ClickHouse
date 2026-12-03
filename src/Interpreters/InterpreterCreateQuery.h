@@ -105,11 +105,6 @@ public:
     /// The constant expressions of the source must be already evaluated.
     static std::optional<String> getNamedCollectionOfDictionarySource(const ASTCreateQuery & create);
 
-    /// The named collections that a definition names: the first argument of an engine with `named_collection_argument`,
-    /// `cache_name` of a `disk(...)` in the settings, `collection_name` of a `Replicated` database and the source of a
-    /// dictionary. The table function of `AS table_function(...)` is checked by `getRequiredAccessOfTableFunction`.
-    static NameSet getNamedCollectionsOfDefinition(const ASTCreateQuery & create);
-
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
         const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
 
