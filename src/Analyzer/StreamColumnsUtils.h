@@ -5,19 +5,15 @@
 #include <Core/NamesAndTypes.h>
 #include <Core/Streaming/StreamColumns.h>
 
-#include <Common/MapWithMemoryTracking.h>
-
 #include <optional>
 
 namespace DB
 {
 
-using StreamColumnSources = MapWithMemoryTracking<StreamColumn, NameAndTypePair>;
-
 /// Returns the stream column that a function node reads, or nothing if the node is not a call of an accessor.
 std::optional<StreamColumn> tryGetStreamColumnOfFunctionNode(const QueryTreeNodePtr & node);
 
-/// Returns, by stream column, the columns of table_expression from which the stream columns of its rows are taken.
-StreamColumnSources getStreamColumnSources(const TableExpressionNodePtr & table_expression);
+/// Returns the column of table_expression from which the stream column of its rows is taken, or nothing if the rows have no such column.
+std::optional<NameAndTypePair> tryGetStreamColumnSource(const TableExpressionNodePtr & table_expression, StreamColumn stream_column);
 
 }

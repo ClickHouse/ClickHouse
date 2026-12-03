@@ -895,10 +895,9 @@ FunctionOverloadResolverPtr createStreamColumnAccessor(StreamColumn stream_colum
 {
     const auto * query_scope = scope.getNearestQueryScope();
     const auto * query_node = query_scope ? query_scope->scope_node->as<QueryNode>() : nullptr;
-    const auto sources = query_node && query_node->getJoinTreeNode() ? getStreamColumnSources(query_node->getJoinTreeNodeTyped()) : StreamColumnSources{};
-    const auto source = sources.find(stream_column);
+    const auto source = query_node && query_node->getJoinTreeNode() ? tryGetStreamColumnSource(query_node->getJoinTreeNodeTyped(), stream_column) : std::nullopt;
 
-    if (source == sources.end())
+    if (!source)
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
             "Function {} needs an input whose rows have the column {}: a table has to be read as a stream with WATERMARK, "
             "and a subquery has to select a call of the function. In scope {}",
@@ -906,7 +905,7 @@ FunctionOverloadResolverPtr createStreamColumnAccessor(StreamColumn stream_colum
             getStreamColumnName(stream_column),
             scope.scope_node->formatASTForErrorMessage());
 
-    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, source->second.type));
+    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, source->type));
 }
 }
 

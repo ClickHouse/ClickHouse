@@ -29,56 +29,51 @@ namespace ErrorCodes
 namespace
 {
 
-StreamColumnSources getStreamColumnSourcesOfTable(const TableExpressionNodePtr & table_expression)
+std::optional<NameAndTypePair> tryGetStreamColumnSourceOfTable(const TableExpressionNodePtr & table_expression, StreamColumn stream_column)
 {
     const auto * table_node = table_expression->as<TableNode>();
     const auto * table_function_node = table_expression->as<TableFunctionNode>();
     const auto & modifiers = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
 
-    StreamColumnSources sources;
-
-    if (modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->watermark)
+    if (stream_column == StreamColumn::TimeAttribute && modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->watermark)
     {
         const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
         const auto & watermark = *modifiers->getStreamSettings()->watermark;
 
-        if (const auto time_attribute = storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column))
-            sources.emplace(StreamColumn::TimeAttribute, *time_attribute);
+        return storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column);
     }
 
-    return sources;
+    return std::nullopt;
 }
 
-StreamColumnSources getStreamColumnSourcesOfTableFunction(const TableExpressionNodePtr & table_expression)
+std::optional<NameAndTypePair> tryGetStreamColumnSourceOfTableFunction(const TableExpressionNodePtr & table_expression, StreamColumn stream_column)
 {
     if (!table_expression->as<TableFunctionNode>()->isResolved())
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
             "A stream column cannot be read in the arguments of a table function: table function {} is not resolved yet",
             table_expression->as<TableFunctionNode>()->getTableFunctionName());
 
-    return getStreamColumnSourcesOfTable(table_expression);
+    return tryGetStreamColumnSourceOfTable(table_expression, stream_column);
 }
 
-StreamColumnSources getStreamColumnSourcesOfQuery(const QueryNode & query_node)
+std::optional<NameAndTypePair> tryGetStreamColumnSourceOfQuery(const QueryNode & query_node, StreamColumn stream_column)
 {
     const auto & projection = query_node.getProjection().getNodes();
-    StreamColumnSources sources;
 
     for (size_t i = 0; i < projection.size(); ++i)
-        if (const auto stream_column = tryGetStreamColumnOfFunctionNode(projection[i]))
-            sources.emplace(*stream_column, query_node.getProjectionColumns().at(i));
+        if (tryGetStreamColumnOfFunctionNode(projection[i]) == stream_column)
+            return query_node.getProjectionColumns().at(i);
 
-    return sources;
+    return std::nullopt;
 }
 
-StreamColumnSources getStreamColumnSourcesOfFirst(const QueryTreeNodes & table_expressions)
+std::optional<NameAndTypePair> tryGetStreamColumnSourceOfFirst(const QueryTreeNodes & table_expressions, StreamColumn stream_column)
 {
-    StreamColumnSources sources;
-
     for (const auto & table_expression : table_expressions)
-        sources.merge(getStreamColumnSources(std::static_pointer_cast<ITableExpressionNode>(table_expression)));
+        if (auto source = tryGetStreamColumnSource(std::static_pointer_cast<ITableExpressionNode>(table_expression), stream_column))
+            return source;
 
-    return sources;
+    return std::nullopt;
 }
 
 }
@@ -94,26 +89,26 @@ std::optional<StreamColumn> tryGetStreamColumnOfFunctionNode(const QueryTreeNode
     return std::nullopt;
 }
 
-StreamColumnSources getStreamColumnSources(const TableExpressionNodePtr & table_expression)
+std::optional<NameAndTypePair> tryGetStreamColumnSource(const TableExpressionNodePtr & table_expression, StreamColumn stream_column)
 {
     if (table_expression->as<TableNode>())
-        return getStreamColumnSourcesOfTable(table_expression);
+        return tryGetStreamColumnSourceOfTable(table_expression, stream_column);
     else if (table_expression->as<TableFunctionNode>())
-        return getStreamColumnSourcesOfTableFunction(table_expression);
+        return tryGetStreamColumnSourceOfTableFunction(table_expression, stream_column);
     else if (const auto * query_node = table_expression->as<QueryNode>())
-        return getStreamColumnSourcesOfQuery(*query_node);
+        return tryGetStreamColumnSourceOfQuery(*query_node, stream_column);
     else if (const auto * union_node = table_expression->as<UnionNode>())
-        return getStreamColumnSourcesOfFirst(union_node->getQueries().getNodes());
+        return tryGetStreamColumnSourceOfFirst(union_node->getQueries().getNodes(), stream_column);
     else if (const auto * array_join_node = table_expression->as<ArrayJoinNode>())
-        return getStreamColumnSources(array_join_node->getTableExpressionNodeTyped());
+        return tryGetStreamColumnSource(array_join_node->getTableExpressionNodeTyped(), stream_column);
     else if (const auto * join_node = table_expression->as<JoinNode>())
-        return getStreamColumnSourcesOfFirst({join_node->getLeftTableExpressionNode(), join_node->getRightTableExpressionNode()});
+        return tryGetStreamColumnSourceOfFirst({join_node->getLeftTableExpressionNode(), join_node->getRightTableExpressionNode()}, stream_column);
     else if (const auto * cross_join_node = table_expression->as<CrossJoinNode>())
-        return getStreamColumnSourcesOfFirst(cross_join_node->getTableExpressions());
+        return tryGetStreamColumnSourceOfFirst(cross_join_node->getTableExpressions(), stream_column);
     else if (table_expression->as<LambdaArgumentsNode>())
-        return {};
+        return std::nullopt;
     else if (table_expression->as<InterpolateNode>())
-        return {};
+        return std::nullopt;
     else
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Unexpected table expression node {} for a stream column",
