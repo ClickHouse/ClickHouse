@@ -10315,7 +10315,7 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
     if (adopted_source_partition)
     {
         /// The caller has taken and checked the parts.
-        chassert(!replace);
+        chassert(!requested_replace);
         src_all_parts = adopted_source_partition->parts;
         adopted_partition = &adopted_source_partition->partition;
         partition_id = adopted_partition->getID(metadata_snapshot->getPartitionKey().sample_block);
@@ -10330,7 +10330,7 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
             src_patch_parts = src_data.getPatchPartsVectorForPartition(src_partition_id, parts_lock);
         }
 
-        auto command_name = fmt::format("{} PARTITION {} FROM", replace ? "REPLACE" : "ATTACH", src_partition_id);
+        auto command_name = fmt::format("{} PARTITION {} FROM", requested_replace ? "REPLACE" : "ATTACH", src_partition_id);
         assertNoPatchesForParts(src_all_parts, src_patch_parts, command_name);
         src_data.assertNoUnappliedMetadataMutationsForParts(src_all_parts, source_metadata_snapshot, command_name);
     }
