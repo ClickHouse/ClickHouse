@@ -7321,6 +7321,13 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         {
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ALTER MODIFY PRIMARY KEY is not supported by {}", getName());
         }
+        /// The command is experimental as a whole, also when it repeats the primary key of the table: it changes
+        /// the stored definition of the table then (the primary key becomes explicitly defined).
+        if (command.type == AlterCommand::MODIFY_PRIMARY_KEY && is_initial_alter && !can_modify_sorting_key)
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "ALTER MODIFY PRIMARY KEY is experimental, set `allow_experimental_modify_sorting_key` to allow it");
+        }
         if (command.type == AlterCommand::MODIFY_TTL && !is_custom_partitioned)
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,

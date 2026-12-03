@@ -1014,12 +1014,18 @@ bool IMergeTreeDataPart::hasUnknownSortingKeyVersion() const
     return sorting_key_version > metadata_snapshot->getSortingKeyVersion();
 }
 
+size_t IMergeTreeDataPart::getSortedPrefixSizeOfSortingKeyOf(const StorageMetadataPtr & table_metadata) const
+{
+    const auto & sorting_key = table_metadata->getSortingKey();
+    if (parent_part || info.isPatch() || sorting_key_version == table_metadata->getSortingKeyVersion())
+        return sorting_key.column_names.size();
+
+    return KeyDescription::getCommonPrefixSize(getMetadataSnapshotWithKeysOfPart(table_metadata)->getSortingKey(), sorting_key);
+}
+
 bool IMergeTreeDataPart::isSortedBySortingKeyOf(const StorageMetadataPtr & table_metadata) const
 {
-    if (parent_part || info.isPatch() || sorting_key_version == table_metadata->getSortingKeyVersion())
-        return true;
-
-    return KeyDescription::isSortedBy(getMetadataSnapshotWithKeysOfPart(table_metadata)->getSortingKey(), table_metadata->getSortingKey());
+    return getSortedPrefixSizeOfSortingKeyOf(table_metadata) == table_metadata->getSortingKey().column_names.size();
 }
 
 NameAndTypePair IMergeTreeDataPart::getColumn(const String & column_name) const

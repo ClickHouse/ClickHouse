@@ -249,6 +249,10 @@ public:
     /// a part that keeps this order (a mutation), has to use this metadata instead of the metadata of the table.
     StorageMetadataPtr getMetadataSnapshotWithKeysOfPart(const StorageMetadataPtr & table_metadata) const;
 
+    /// The number of leading columns of the sorting key of `table_metadata` that the rows of the part are sorted by.
+    /// A part with a previous sorting key is sorted by the leading columns that the two keys have in common.
+    size_t getSortedPrefixSizeOfSortingKeyOf(const StorageMetadataPtr & table_metadata) const;
+
     /// True if the rows of the part are sorted by the sorting key of `table_metadata`.
     bool isSortedBySortingKeyOf(const StorageMetadataPtr & table_metadata) const;
 

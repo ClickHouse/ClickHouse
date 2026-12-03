@@ -1163,7 +1163,7 @@ static std::optional<Block> tightenFinalMergeVirtualRow(
 }
 
 static ExpressionActionsPtr getSortingKeyPrefixExpression(const StorageMetadataPtr & metadata, size_t prefix_size);
-static bool hasPartsNotSortedBySortingKeyOf(const RangesInDataParts & parts, const StorageMetadataPtr & metadata);
+static size_t getSortedPrefixSizeOfSortingKeyOf(const RangesInDataParts & parts, const StorageMetadataPtr & metadata);
 
 /// Sorts every stream of the pipe, in memory or with temporary files on disk, according to the settings of the query.
 /// With a non-zero `limit`, only the first `limit` rows of every stream are needed.
@@ -1462,7 +1462,8 @@ Pipe ReadFromMergeTree::readInOrder(
             });
         }
 
-        if (sorting_key_prefix_expr && !part_with_ranges.data_part->isSortedBySortingKeyOf(storage_snapshot->metadata))
+        if (sorting_key_prefix_expr
+            && part_with_ranges.data_part->getSortedPrefixSizeOfSortingKeyOf(storage_snapshot->metadata) < sort_description_for_parts_with_previous_sorting_key.size())
         {
             const Block header_before_sorting = pipe.getHeader();
 
@@ -2440,11 +2441,13 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
 
     LOG_TRACE(log, "Spreading ranges among streams with order");
 
-    /// A read in the order of the sorting key is not requested when some parts are not sorted by it, unless the read
-    /// is coordinated with other replicas (see `requestReadingInOrder`) or the order was set without that request
-    /// (the old analyzer, the `Merge` table engine). The rows of such parts are sorted in `readInOrder`.
-    const bool some_parts_are_not_sorted = hasPartsNotSortedBySortingKeyOf(parts_with_ranges, storage_snapshot->metadata);
-    const InputOrderInfoPtr order_for_parts_with_previous_sorting_key = some_parts_are_not_sorted ? input_order_info : nullptr;
+    /// A read in the order of the sorting key is not requested when some parts are not sorted by the columns of the key
+    /// that the read uses, unless the read is coordinated with other replicas (see `requestReadingInOrder`) or the order
+    /// was set without that request (the old analyzer, the `Merge` table engine). The rows of such parts are sorted in `readInOrder`.
+    const size_t sorted_prefix_size = getSortedPrefixSizeOfSortingKeyOf(parts_with_ranges, storage_snapshot->metadata);
+    const bool some_parts_are_not_sorted = sorted_prefix_size < storage_snapshot->metadata->getSortingKey().column_names.size();
+    const bool some_parts_need_sorting = sorted_prefix_size < input_order_info->used_prefix_of_sorting_key_size;
+    const InputOrderInfoPtr order_for_parts_with_previous_sorting_key = some_parts_need_sorting ? input_order_info : nullptr;
 
     PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
 
@@ -4059,9 +4062,12 @@ static bool hasPartsWithAnotherSortingKeyVersion(const RangesInDataParts & parts
     return std::ranges::any_of(parts, [&](const auto & part) { return part.data_part->getSortingKeyVersion() != sorting_key_version; });
 }
 
-static bool hasPartsNotSortedBySortingKeyOf(const RangesInDataParts & parts, const StorageMetadataPtr & metadata)
+/// The number of leading columns of the sorting key of the metadata that the rows of every part are sorted by,
+/// see `ReadFromMergeTree::getSortedPrefixSizeOfSortingKey`.
+static size_t getSortedPrefixSizeOfSortingKeyOf(const RangesInDataParts & parts, const StorageMetadataPtr & metadata)
 {
     const UInt32 sorting_key_version = metadata->getSortingKeyVersion();
+    size_t res = std::numeric_limits<size_t>::max();
 
     /// The answer is the same for all the parts of one version, and there are few versions.
     std::optional<UInt32> checked_version;
@@ -4071,25 +4077,25 @@ static bool hasPartsNotSortedBySortingKeyOf(const RangesInDataParts & parts, con
         if (part_version == sorting_key_version || part_version == checked_version)
             continue;
 
-        if (!part.data_part->isSortedBySortingKeyOf(metadata))
-            return true;
-
+        res = std::min(res, part.data_part->getSortedPrefixSizeOfSortingKeyOf(metadata));
         checked_version = part_version;
     }
 
-    return false;
+    return res;
 }
 
-bool ReadFromMergeTree::hasPartsNotSortedBySortingKey() const
+size_t ReadFromMergeTree::getSortedPrefixSizeOfSortingKey() const
 {
     /// The same sources of the answer as in `hasPartsWithPreviousSortingKey`.
     if (analyzed_result_ptr)
-        return analyzed_result_ptr->has_parts_not_sorted_by_sorting_key;
+        return analyzed_result_ptr->sorted_prefix_size_of_sorting_key;
 
-    if (!has_parts_not_sorted_by_sorting_key)
-        has_parts_not_sorted_by_sorting_key = prepared_parts && hasPartsNotSortedBySortingKeyOf(*prepared_parts, storage_snapshot->metadata);
+    if (!sorted_prefix_size_of_sorting_key)
+        sorted_prefix_size_of_sorting_key = prepared_parts
+            ? getSortedPrefixSizeOfSortingKeyOf(*prepared_parts, storage_snapshot->metadata)
+            : std::numeric_limits<size_t>::max();
 
-    return *has_parts_not_sorted_by_sorting_key;
+    return *sorted_prefix_size_of_sorting_key;
 }
 
 bool ReadFromMergeTree::hasPartsWithPreviousSortingKey() const
@@ -5066,8 +5072,8 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             metadata_snapshot->getColumns().getAllPhysical(), data.getColumnSizes()).name};
 
     result.has_parts_with_previous_sorting_key = hasPartsWithAnotherSortingKeyVersion(result.parts_with_ranges, *metadata_snapshot);
-    result.has_parts_not_sorted_by_sorting_key = result.has_parts_with_previous_sorting_key
-        && hasPartsNotSortedBySortingKeyOf(result.parts_with_ranges, metadata_snapshot);
+    if (result.has_parts_with_previous_sorting_key)
+        result.sorted_prefix_size_of_sorting_key = getSortedPrefixSizeOfSortingKeyOf(result.parts_with_ranges, metadata_snapshot);
 
     return std::make_shared<AnalysisResult>(std::move(result));
 }
@@ -5151,12 +5157,14 @@ bool ReadFromMergeTree::requestReadingInOrder(size_t prefix_size, int direction,
         return false;
 
     /// The parts written before the sorting key was changed by ALTER can be sorted by a previous sorting key only.
-    /// Reading them in order means sorting their rows (see `readInOrder`), which is not worth it by itself.
+    /// Such a part is still sorted by the leading columns that its key and the key of the table have in common,
+    /// which is enough if the read needs no more columns of the key than that. Otherwise,
+    /// reading them in order means sorting their rows (see `readInOrder`), which is not worth it by itself.
     /// But a read that is coordinated with other replicas has to make the same decision as they do, whatever parts
     /// every one of them has: the coordination mode of parallel replicas is derived from it, and a distributed plan
     /// passes the order that the coordinator has chosen.
     const bool is_coordinated_with_other_replicas = is_parallel_reading_from_replicas || distributed_read_bucket_count > 0;
-    if (!is_coordinated_with_other_replicas && hasPartsNotSortedBySortingKey())
+    if (!is_coordinated_with_other_replicas && prefix_size > getSortedPrefixSizeOfSortingKey())
         return false;
 
     /// FINAL reads the parts with a previous version of the keys in its own way (see `spreadMarkRangesAmongStreamsFinal`):
