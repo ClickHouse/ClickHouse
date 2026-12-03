@@ -786,6 +786,11 @@ private:
     void attachRestoredParts(MutableDataPartsVector && parts, const ContextPtr & query_context, const std::optional<ZooKeeperRetriesInfo> & zookeeper_retries_info) override;
     void startBackgroundMovesIfNeeded() override;
     std::unique_ptr<MergeTreeSettings> getDefaultSettings() const override;
+
+    /// Throws if a setting that the engine does not support is turned on. A table with such a setting is not loaded,
+    /// so it is checked both when the table is created or attached and when its settings are changed.
+    void checkSettingsAreSupported(const MergeTreeSettings & settings) const;
+
     MutationsSnapshotPtr getMutationsSnapshot(const IMutationsSnapshot::Params & params) const override;
 
     struct MutationsSnapshot final : public MutationsSnapshotBase

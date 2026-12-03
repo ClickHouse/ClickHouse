@@ -186,15 +186,7 @@ StorageSimpleReplicatedMergeTree::StorageSimpleReplicatedMergeTree(
     , changes_in_keeper(std::make_shared<ChangesInKeeper>())
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::StorageSimpleReplicatedMergeTree");
-    if ((*getSettings())[MergeTreeSetting::allow_remote_fs_zero_copy_replication])
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Zero-copy replication is not supported for {}", getName());
-
-    if ((*getSettings())[MergeTreeSetting::table_readonly])
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `table_readonly` setting is not supported for {}", getName());
-
-    /// The set of parts of a replica follows the common set of parts in Keeper instead of the list of directories on disk.
-    if ((*getSettings())[MergeTreeSetting::refresh_parts_interval].totalSeconds() != 0)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `refresh_parts_interval` setting is not supported for {}", getName());
+    checkSettingsAreSupported(*getSettings());
 
     initializeDirectoriesAndFormatVersion(relative_data_path_, LoadingStrictnessLevel::ATTACH <= mode, date_column_name);
 
@@ -2772,6 +2764,19 @@ bool StorageSimpleReplicatedMergeTree::tryUseExistingLocalPart(
 
     LOG_INFO(log, "Loaded the part {} from disk {}: it was written by another replica to the same storage", part_name, part_disk->getName());
     return true;
+}
+
+void StorageSimpleReplicatedMergeTree::checkSettingsAreSupported(const MergeTreeSettings & settings) const
+{
+    if (settings[MergeTreeSetting::allow_remote_fs_zero_copy_replication])
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Zero-copy replication is not supported for {}", getName());
+
+    if (settings[MergeTreeSetting::table_readonly])
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `table_readonly` setting is not supported for {}", getName());
+
+    /// The set of parts of a replica follows the common set of parts in Keeper instead of the list of directories on disk.
+    if (settings[MergeTreeSetting::refresh_parts_interval].totalSeconds() != 0)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `refresh_parts_interval` setting is not supported for {}", getName());
 }
 
 void StorageSimpleReplicatedMergeTree::prewarmCachesForObtainedPart(const DataPartPtr & part) const

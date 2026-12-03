@@ -14,6 +14,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MutationsInterpreter.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/MergeTree/MergeList.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -54,7 +55,6 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool always_fetch_mutated_part;
     extern const MergeTreeSettingsUInt64 finished_mutations_to_keep;
     extern const MergeTreeSettingsBool share_nested_offsets;
-    extern const MergeTreeSettingsBool table_readonly;
 }
 
 namespace ErrorCodes
@@ -62,7 +62,6 @@ namespace ErrorCodes
     extern const int ABORTED;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_ASSIGN_ALTER;
-    extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNFINISHED;
@@ -891,21 +890,18 @@ void StorageSimpleReplicatedMergeTree::alter(
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(future_metadata, *old_settings);
     addImplicitStatistics(future_metadata.columns, auto_statistics_types);
 
-    for (const auto & command : commands)
+    /// The settings that the table would have after the query: the defaults with the settings of the table over them,
+    /// see `MergeTreeData::changeSettings`. A table with a setting that the engine does not support is not loaded,
+    /// so a query that turns such a setting on is rejected (it can be `MODIFY SETTING`, and also `RESET SETTING`
+    /// if the setting is turned on in the configuration of the server): otherwise the table could not be attached again.
     {
-        bool turns_readonly_on = false;
-        if (command.type == AlterCommand::MODIFY_SETTING)
+        auto future_settings = getDefaultSettings();
+        if (future_metadata.hasSettingsChanges())
         {
-            const Field * readonly_setting = command.settings_changes.tryGet("table_readonly");
-            turns_readonly_on = readonly_setting && SettingFieldBool{*readonly_setting}.value;
+            const auto settings_changes_ast = future_metadata.getSettingsChanges();
+            future_settings->applyChangesLeavingDiskUnresolved(settings_changes_ast->as<const ASTSetQuery &>().changes);
         }
-        else if (command.type == AlterCommand::RESET_SETTING && command.settings_resets.contains("table_readonly"))
-        {
-            turns_readonly_on = (*settings_defaults)[MergeTreeSetting::table_readonly];
-        }
-
-        if (turns_readonly_on)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `table_readonly` setting is not supported for {}", getName());
+        checkSettingsAreSupported(*future_settings);
     }
 
     checkMetadataDoesNotExceedMaxQuerySize(table_id, future_metadata, query_context);
