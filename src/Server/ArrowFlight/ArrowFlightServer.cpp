@@ -388,7 +388,7 @@ namespace
                 return arrow::Status::ExecutionError("Invalid format (", insert->format, "), only 'Arrow' format is supported");
 
             /// DoPut transports Arrow IPC batches, never ClickHouse's ReadBuffer/CompressionMethod
-            /// machinery, so a COMPRESSION clause has nothing to attach to; reject it rather than ignore.
+            /// machinery, so a `COMPRESSION` clause has nothing to attach to; reject it rather than ignore.
             if (insert->isCompressionEffective())
                 return arrow::Status::ExecutionError("COMPRESSION clause is not supported for Arrow Flight queries");
         }

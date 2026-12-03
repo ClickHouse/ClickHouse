@@ -3,7 +3,6 @@
 #include <Interpreters/StorageID.h>
 #include <Parsers/IAST.h>
 #include <IO/ReadBuffer.h>
-#include <IO/CompressionMethod.h>
 
 class SipHash;
 
@@ -14,9 +13,14 @@ namespace DB
 
 class ReadBuffer;
 
-/// Whether `select` (the SELECT part of an INSERT ... SELECT) reads inline insert data through
-/// the `input` table function. Shared by the parser (to decide whether a clause like COMPRESSION
-/// has a real data stream to apply to) and by ASTInsertQuery's own JSON (de)serialization.
+enum class CompressionMethod : uint8_t;
+
+/// Whether `select` (the `SELECT` part of an `INSERT ... SELECT`) reads inline insert data through
+/// the `input` table function. Shared by the parser (to decide whether a clause like `COMPRESSION`
+/// has a real data stream to apply to) and by `ASTInsertQuery`'s own JSON (de)serialization.
+/// It must not throw: a parse-only caller (`clickhouse-format`, `formatQuery`) has to accept every
+/// query the grammar accepts. The rule that `input` can be used only once is checked at execution
+/// time by `ASTInsertQuery::tryFindInputFunction`.
 bool selectReadsInlineDataViaInputFunction(const ASTPtr & select);
 
 /// INSERT query

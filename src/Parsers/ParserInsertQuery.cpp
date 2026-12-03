@@ -186,9 +186,9 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
                         "COMPRESSION for FROM INFILE must be written directly after the file name, "
                         "before SETTINGS: INSERT INTO t FROM INFILE 'file' COMPRESSION 'type' SETTINGS ... FORMAT ...");
 
-    /// Optional `COMPRESSION` for inline data (bare FORMAT or input()); FROM INFILE consumed its own
+    /// Optional `COMPRESSION` for inline data (bare `FORMAT` or `input`); `FROM INFILE` consumed its own
     /// above. Parsed after SETTINGS but before the data zone opens, so it is never confused with data.
-    /// The SETTINGS-then-COMPRESSION order matches formatImpl's printing order (stays reparseable).
+    /// The SETTINGS-then-COMPRESSION order matches `formatImpl`'s printing order (stays reparseable).
     if (!infile && s_compression.ignore(pos, expected))
     {
         ParserStringLiteral compression_p;
@@ -284,9 +284,9 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         return false;
     }
 
-    /// COMPRESSION needs a real data stream: a bare FORMAT, FROM INFILE, or input(). input() carries
-    /// a stream regardless of whether the format comes from a trailing FORMAT or `SETTINGS input_format`,
-    /// so do not require the FORMAT token there. Reject it next to VALUES or a plain SELECT.
+    /// `COMPRESSION` needs a real data stream: a bare `FORMAT`, `FROM INFILE`, or `input`. `input` carries
+    /// a stream regardless of whether the format comes from a trailing `FORMAT` or `SETTINGS input_format`,
+    /// so do not require the `FORMAT` token there. Reject it next to `VALUES` or a plain `SELECT`.
     bool has_data_stream = (select && selectReadsInlineDataViaInputFunction(select))
         || (!select && has_format_clause);
     if (compression && !infile && !has_data_stream)
@@ -690,17 +690,17 @@ INSERT INTO infile_globs FROM INFILE 'input_?.csv' FORMAT CSV;
 **Syntax**
 
 ```sql
-INSERT INTO [TABLE] [db.]table [(c1, c2, c3)] [SETTINGS ...] COMPRESSION type FORMAT format_name
+INSERT INTO [TABLE] [db.]table [(c1, c2, c3)] [SETTINGS ...] COMPRESSION 'type' FORMAT format_name
 ```
 
-A `COMPRESSION` clause can also be used before a bare `FORMAT` clause, i.e. without `FROM INFILE`, to insert compressed data supplied via stdin. This is supported in the [command-line client](/interfaces/cli) and [clickhouse-local](/operations/utilities/clickhouse-local); the client decompresses the data locally before sending it to the server. `type` is a string literal; supported types are: `'none'`, `'auto'`, `'gzip'`, `'deflate'`, `'br'`, `'xz'`, `'zstd'`, `'lz4'`, `'bz2'`, `'snappy'`. `'auto'` keeps the same filename-based autodetection that is used by default when `COMPRESSION` is omitted and stdin is redirected from a file.
+A `COMPRESSION` clause can also be used before a bare `FORMAT` clause, i.e. without `FROM INFILE`, to insert compressed data supplied via stdin. This is supported in the [command-line client](/interfaces/cli) and [clickhouse-local](/operations/utilities/clickhouse-local); the client decompresses the data locally before sending it to the server. `type` is a string literal; supported types are: `'none'`, `'auto'`, `'gzip'`, `'deflate'`, `'br'`, `'xz'`, `'zstd'`, `'lz4'`, `'bz2'`, `'snappy'`. `'auto'` keeps the same filename-based autodetection that is used by default when `COMPRESSION` is omitted and stdin is redirected from a file. An empty string, `COMPRESSION ''`, has the same meaning as `'auto'`.
 
 <Note>
-Unlike `FROM INFILE`, where `COMPRESSION` precedes `SETTINGS`, here `SETTINGS` must be written before `COMPRESSION`: `INSERT INTO table SETTINGS ... COMPRESSION type FORMAT format_name`.
+Unlike `FROM INFILE`, where `COMPRESSION` precedes `SETTINGS`, here `SETTINGS` must be written before `COMPRESSION`: `INSERT INTO table SETTINGS ... COMPRESSION 'type' FORMAT format_name`.
 </Note>
 
 <Note>
-`COMPRESSION` before a bare `FORMAT` also applies to `INSERT ... SELECT ... FROM input(structure) FORMAT format_name`, since [`input()`](/reference/functions/table-functions/input) reads the same client-side-decompressed stdin data as a bare `FORMAT`. Write `COMPRESSION` before the `SELECT`, the same position it takes before a bare `FORMAT`: `INSERT INTO table COMPRESSION type SELECT * FROM input(structure) FORMAT format_name`.
+`COMPRESSION` before a bare `FORMAT` also applies to `INSERT ... SELECT ... FROM input(structure) FORMAT format_name`, since [`input()`](/reference/functions/table-functions/input) reads the same client-side-decompressed stdin data as a bare `FORMAT`. Write `COMPRESSION` before the `SELECT`, the same position it takes before a bare `FORMAT`: `INSERT INTO table COMPRESSION 'type' SELECT * FROM input(structure) FORMAT format_name`.
 </Note>
 
 <Note>
@@ -708,11 +708,11 @@ Unlike `FROM INFILE`, where `COMPRESSION` precedes `SETTINGS`, here `SETTINGS` m
 </Note>
 
 <Note>
-`COMPRESSION` before a bare `FORMAT` is decompressed by the client, not the server, so it only takes effect for the [command-line client](/interfaces/cli) and `clickhouse-local`. Sent directly to the server (e.g. over the [HTTP interface](/interfaces/http)), it is rejected outright with an error, since the server has no way to decompress it — use the `Content-Encoding` HTTP header instead for HTTP inserts.
+`COMPRESSION` before a bare `FORMAT` is decompressed by the client, not the server, so it only takes effect for the [command-line client](/interfaces/cli) and `clickhouse-local`. If a query with the clause reaches the server directly (for example over the [HTTP interface](/interfaces/http)), the server returns an error for every method except `'none'` and `'auto'`, because it has no step that decompresses the data. For HTTP inserts, use the `Content-Encoding` HTTP header instead.
 </Note>
 
 <Note>
-Each `INSERT ... COMPRESSION type FORMAT format_name` piped via stdin reads from stdin until it is exhausted. In a `--multiquery` script with more than one such statement, only the first one reads any data; subsequent ones see an already-exhausted stdin and insert zero rows without an error. This is the existing behavior of bare `FORMAT` with stdin in general, not specific to `COMPRESSION`. Run each stdin-fed `INSERT` as a separate client invocation instead.
+An `INSERT` with `COMPRESSION` reads all of stdin, so a `--multiquery` script can contain only one stdin-fed `INSERT`. With a bare `FORMAT`, the rest of the script after the `FORMAT` clause is read as inline data. This `INSERT` must therefore be the last statement, and it must not end with `;`. With `input`, other statements can follow the `INSERT`, but a second stdin-fed `INSERT` fails with the `NO_DATA_TO_INSERT` error because stdin is already empty. Run each stdin-fed `INSERT` as a separate client invocation instead.
 </Note>
 
 <Note>

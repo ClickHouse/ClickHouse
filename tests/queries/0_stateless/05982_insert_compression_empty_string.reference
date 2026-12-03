@@ -1,0 +1,23 @@
+client, stdin from a .gz file
+1	A
+2	B
+client, stdin from a plain file
+1	A
+2	B
+client, stdin is a pipe
+1	A
+2	B
+client, input, stdin from a .gz file
+1	A
+2	B
+client, stdin from a plain file with an unknown extension
+1	A
+2	B
+http, plain inline data
+3	C
+local, input, stdin from a .gz file
+1,"A"
+2,"B"
+local, input, --file with a .gz name
+1,"A"
+2,"B"

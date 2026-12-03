@@ -6,26 +6,28 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 set -e
 
+TMP_PREFIX="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+
 if ! command -v gzip &> /dev/null; then echo "gzip not found" 1>&2; exit 1; fi
 if ! command -v zstd &> /dev/null; then echo "zstd not found" 1>&2; exit 1; fi
 
-[ -e "${CLICKHOUSE_TMP}"/04506_data.csv ] && rm "${CLICKHOUSE_TMP}"/04506_data.csv
-[ -e "${CLICKHOUSE_TMP}"/04506_data.csv.gz ] && rm "${CLICKHOUSE_TMP}"/04506_data.csv.gz
+[ -e "${TMP_PREFIX}"_data.csv ] && rm "${TMP_PREFIX}"_data.csv
+[ -e "${TMP_PREFIX}"_data.csv.gz ] && rm "${TMP_PREFIX}"_data.csv.gz
 
-printf '1,A\n2,B\n' > "${CLICKHOUSE_TMP}"/04506_data.csv
-gzip -k "${CLICKHOUSE_TMP}"/04506_data.csv
+printf '1,A\n2,B\n' > "${TMP_PREFIX}"_data.csv
+gzip -k "${TMP_PREFIX}"_data.csv
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS test_insert_format_compression"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = Memory"
 
 # Compressed data via stdin, next to a bare FORMAT clause (no FROM INFILE).
-${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'gzip' FORMAT CSV" < "${CLICKHOUSE_TMP}"/04506_data.csv.gz
+${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'gzip' FORMAT CSV" < "${TMP_PREFIX}"_data.csv.gz
 
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM test_insert_format_compression ORDER BY id"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_insert_format_compression"
 
-rm -f "${CLICKHOUSE_TMP}"/04506_data.csv "${CLICKHOUSE_TMP}"/04506_data.csv.gz
+rm -f "${TMP_PREFIX}"_data.csv "${TMP_PREFIX}"_data.csv.gz
 
 # Parser-only check: COMPRESSION next to a bare FORMAT (no FROM INFILE) is accepted and round-trips through formatting.
 ${CLICKHOUSE_CLIENT} --query "SELECT formatQuerySingleLine('INSERT INTO test_insert_format_compression COMPRESSION ''gzip'' FORMAT CSV')"
@@ -53,109 +55,92 @@ ${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRES
 # it is rejected with a clear error.
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression FROM INFILE '04506_nonexistent.csv' SETTINGS max_threads = 1 COMPRESSION 'gzip' FORMAT CSV" 2>&1 | grep -c -o "COMPRESSION for FROM INFILE must be written directly after the file name"
 
-# Restricted-keyword check: this feature adds COMPRESSION to ParserAlias::restricted_keywords, alongside
-# FORMAT/SETTINGS/etc., so it can still be used as a column/table alias with an explicit AS or as a
-# quoted identifier, but no longer as a bare, unquoted, AS-less implicit alias.
-${CLICKHOUSE_CLIENT} --query "SELECT 1 AS COMPRESSION"
-${CLICKHOUSE_CLIENT} --query "SELECT 1 COMPRESSION" 2>&1 | grep -c -o "Syntax error"
-${CLICKHOUSE_CLIENT} --query "SELECT 1 \`COMPRESSION\`"
-${CLICKHOUSE_CLIENT} --query "SELECT * FROM system.one COMPRESSION" 2>&1 | grep -c -o "Syntax error"
-
-# Functional check: COMPRESSION works together with an explicit column list. (The column-list parser
-# never parses aliases at all -- ParserColumnsMatcher/ParserCompoundIdentifier/etc., not ParserAlias --
-# so this is a plain functional regression check, independent of the restricted-keyword change above.)
-printf '30,AA\n31,BB\n' > "${CLICKHOUSE_TMP}"/04506_data13.csv
-gzip -k -f "${CLICKHOUSE_TMP}"/04506_data13.csv
+# Functional check: COMPRESSION works together with an explicit column list.
+printf '30,AA\n31,BB\n' > "${TMP_PREFIX}"_data13.csv
+gzip -k -f "${TMP_PREFIX}"_data13.csv
 
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = Memory"
-${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression (id, text) COMPRESSION 'gzip' FORMAT CSV" < "${CLICKHOUSE_TMP}"/04506_data13.csv.gz
+${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression (id, text) COMPRESSION 'gzip' FORMAT CSV" < "${TMP_PREFIX}"_data13.csv.gz
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM test_insert_format_compression ORDER BY id"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_insert_format_compression"
 
-rm -f "${CLICKHOUSE_TMP}"/04506_data13.csv "${CLICKHOUSE_TMP}"/04506_data13.csv.gz
+rm -f "${TMP_PREFIX}"_data13.csv "${TMP_PREFIX}"_data13.csv.gz
 
 # Functional check: COMPRESSION works the same way through the input() table function as through a bare FORMAT clause.
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = Memory"
 
-printf '3,C\n4,D\n' > "${CLICKHOUSE_TMP}"/04506_data2.csv
-gzip -k "${CLICKHOUSE_TMP}"/04506_data2.csv
+printf '3,C\n4,D\n' > "${TMP_PREFIX}"_data2.csv
+gzip -k "${TMP_PREFIX}"_data2.csv
 
-${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'gzip' SELECT * FROM input('id UInt32, text String') FORMAT CSV" < "${CLICKHOUSE_TMP}"/04506_data2.csv.gz
+${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'gzip' SELECT * FROM input('id UInt32, text String') FORMAT CSV" < "${TMP_PREFIX}"_data2.csv.gz
 
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM test_insert_format_compression ORDER BY id"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_insert_format_compression"
 
-rm -f "${CLICKHOUSE_TMP}"/04506_data2.csv "${CLICKHOUSE_TMP}"/04506_data2.csv.gz
+rm -f "${TMP_PREFIX}"_data2.csv "${TMP_PREFIX}"_data2.csv.gz
 
 # Non-gzip compression method: COMPRESSION works with 'zstd' too, not just 'gzip'.
-printf '7,G\n8,H\n' > "${CLICKHOUSE_TMP}"/04506_data3.csv
-zstd -q -k -f "${CLICKHOUSE_TMP}"/04506_data3.csv -o "${CLICKHOUSE_TMP}"/04506_data3.csv.zst
+printf '7,G\n8,H\n' > "${TMP_PREFIX}"_data3.csv
+zstd -q -k -f "${TMP_PREFIX}"_data3.csv -o "${TMP_PREFIX}"_data3.csv.zst
 
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = Memory"
-${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'zstd' FORMAT CSV" < "${CLICKHOUSE_TMP}"/04506_data3.csv.zst
+${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'zstd' FORMAT CSV" < "${TMP_PREFIX}"_data3.csv.zst
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM test_insert_format_compression ORDER BY id"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_insert_format_compression"
 
-rm -f "${CLICKHOUSE_TMP}"/04506_data3.csv "${CLICKHOUSE_TMP}"/04506_data3.csv.zst
+rm -f "${TMP_PREFIX}"_data3.csv "${TMP_PREFIX}"_data3.csv.zst
 
 # COMPRESSION 'auto' on the bare-FORMAT stdin path must reuse the compression already
 # auto-detected from the redirected stdin file descriptor's name, not silently become a no-op.
-printf '15,O\n16,P\n' > "${CLICKHOUSE_TMP}"/04506_data6.csv
-gzip -k -f "${CLICKHOUSE_TMP}"/04506_data6.csv
+printf '15,O\n16,P\n' > "${TMP_PREFIX}"_data6.csv
+gzip -k -f "${TMP_PREFIX}"_data6.csv
 
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = Memory"
-${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'auto' FORMAT CSV" < "${CLICKHOUSE_TMP}"/04506_data6.csv.gz
+${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'auto' FORMAT CSV" < "${TMP_PREFIX}"_data6.csv.gz
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM test_insert_format_compression ORDER BY id"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_insert_format_compression"
 
-rm -f "${CLICKHOUSE_TMP}"/04506_data6.csv "${CLICKHOUSE_TMP}"/04506_data6.csv.gz
+rm -f "${TMP_PREFIX}"_data6.csv "${TMP_PREFIX}"_data6.csv.gz
 
 # Case-insensitivity: the compression method is matched case-insensitively, including 'auto'. An
 # uppercase COMPRESSION 'AUTO' must resolve to the stdin-detected method like lowercase 'auto', not
 # silently become a no-op (which would try to parse still-gzipped bytes as CSV and fail).
-printf '27,AA\n28,BB\n' > "${CLICKHOUSE_TMP}"/04506_data14.csv
-gzip -k -f "${CLICKHOUSE_TMP}"/04506_data14.csv
+printf '27,AA\n28,BB\n' > "${TMP_PREFIX}"_data14.csv
+gzip -k -f "${TMP_PREFIX}"_data14.csv
 
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = Memory"
-${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'AUTO' FORMAT CSV" < "${CLICKHOUSE_TMP}"/04506_data14.csv.gz
+${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'AUTO' FORMAT CSV" < "${TMP_PREFIX}"_data14.csv.gz
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM test_insert_format_compression ORDER BY id"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_insert_format_compression"
 
-rm -f "${CLICKHOUSE_TMP}"/04506_data14.csv "${CLICKHOUSE_TMP}"/04506_data14.csv.gz
+rm -f "${TMP_PREFIX}"_data14.csv "${TMP_PREFIX}"_data14.csv.gz
 
 # Documented fallback: COMPRESSION 'auto' has no filename to detect a method from when stdin is a
 # pipe with no backing file (as opposed to a redirected file descriptor, tested above), so it must
 # silently resolve to no decompression rather than error out. Fed via process substitution so stdin
 # is a pipe, not a named file, and the piped data is plain (uncompressed) CSV, so a correct
 # fallback-to-none inserts it as-is.
-printf '20,T\n21,U\n' > "${CLICKHOUSE_TMP}"/04506_data12.csv
+printf '20,T\n21,U\n' > "${TMP_PREFIX}"_data12.csv
 
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = Memory"
-${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'auto' FORMAT CSV" < <(cat "${CLICKHOUSE_TMP}"/04506_data12.csv)
+${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'auto' FORMAT CSV" < <(cat "${TMP_PREFIX}"_data12.csv)
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM test_insert_format_compression ORDER BY id"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_insert_format_compression"
 
-rm -f "${CLICKHOUSE_TMP}"/04506_data12.csv
+rm -f "${TMP_PREFIX}"_data12.csv
 
-# Method-name plumbing: COMPRESSION works with 'bz2' too, not just 'gzip'/'zstd' -- exercises a
-# third distinct entry of the method-name whitelist, backed by a different external tool.
-# `bzip2` here is only the CLI tool used to prepare the fixture file; the server also needs the
-# `bz2` codec compiled in (USE_BZIP2), which e.g. the Fast test build lacks -- check both.
-if command -v bzip2 &> /dev/null && [ "$( ${CLICKHOUSE_LOCAL} -q "SELECT value FROM system.build_options WHERE name = 'USE_BZIP2' LIMIT 1")" == "1" ]; then
-    printf '25,Y\n26,Z\n' > "${CLICKHOUSE_TMP}"/04506_data10.csv
-    bzip2 -k -f "${CLICKHOUSE_TMP}"/04506_data10.csv
+# Method-name plumbing: COMPRESSION works with 'lz4' too, not just 'gzip'/'zstd'. The fixture is written
+# by clickhouse-local itself, so no external compression tool is needed.
+rm -f "${TMP_PREFIX}"_data10.csv.lz4
+${CLICKHOUSE_LOCAL} --query "SELECT number + 25 AS id, char(89 + number) AS text FROM numbers(2) INTO OUTFILE '${TMP_PREFIX}_data10.csv.lz4' COMPRESSION 'lz4' FORMAT CSV"
 
-    ${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = Memory"
-    ${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'bz2' FORMAT CSV" < "${CLICKHOUSE_TMP}"/04506_data10.csv.bz2
-    ${CLICKHOUSE_CLIENT} --query "SELECT * FROM test_insert_format_compression ORDER BY id"
-    ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_insert_format_compression"
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = Memory"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO test_insert_format_compression COMPRESSION 'lz4' FORMAT CSV" < "${TMP_PREFIX}"_data10.csv.lz4
+${CLICKHOUSE_CLIENT} --query "SELECT * FROM test_insert_format_compression ORDER BY id"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE test_insert_format_compression"
 
-    rm -f "${CLICKHOUSE_TMP}"/04506_data10.csv "${CLICKHOUSE_TMP}"/04506_data10.csv.bz2
-else
-    echo "25	Y"
-    echo "26	Z"
-fi
+rm -f "${TMP_PREFIX}"_data10.csv.lz4
 
 # clickhouse-local regression: bare FORMAT + COMPRESSION via stdin works the same way in clickhouse-local
 # as in clickhouse-client (both share ClientBase::sendDataFrom for this path). A bare-FORMAT INSERT fed
@@ -164,21 +149,21 @@ fi
 # INSERT run in one invocation with a persistent --path, and SELECT runs in a second invocation.
 # Uses MergeTree, not Memory, since Memory-engine data does not survive across clickhouse-local
 # process restarts even with the same --path.
-printf '9,I\n10,J\n' > "${CLICKHOUSE_TMP}"/04506_data4.csv
-gzip -k -f "${CLICKHOUSE_TMP}"/04506_data4.csv
+printf '9,I\n10,J\n' > "${TMP_PREFIX}"_data4.csv
+gzip -k -f "${TMP_PREFIX}"_data4.csv
 
-rm -rf "${CLICKHOUSE_TMP}"/04506_local_path
-mkdir -p "${CLICKHOUSE_TMP}"/04506_local_path
+rm -rf "${TMP_PREFIX}"_local_path
+mkdir -p "${TMP_PREFIX}"_local_path
 
-${CLICKHOUSE_LOCAL} --path "${CLICKHOUSE_TMP}"/04506_local_path --query "
+${CLICKHOUSE_LOCAL} --path "${TMP_PREFIX}"_local_path --query "
 CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO test_insert_format_compression COMPRESSION 'gzip' FORMAT CSV
-" < "${CLICKHOUSE_TMP}"/04506_data4.csv.gz
+" < "${TMP_PREFIX}"_data4.csv.gz
 
-${CLICKHOUSE_LOCAL} --path "${CLICKHOUSE_TMP}"/04506_local_path --query "SELECT * FROM test_insert_format_compression ORDER BY id"
+${CLICKHOUSE_LOCAL} --path "${TMP_PREFIX}"_local_path --query "SELECT * FROM test_insert_format_compression ORDER BY id"
 
-rm -f "${CLICKHOUSE_TMP}"/04506_data4.csv "${CLICKHOUSE_TMP}"/04506_data4.csv.gz
-rm -rf "${CLICKHOUSE_TMP}"/04506_local_path
+rm -f "${TMP_PREFIX}"_data4.csv "${TMP_PREFIX}"_data4.csv.gz
+rm -rf "${TMP_PREFIX}"_local_path
 
 # clickhouse-local regression: COMPRESSION works through the input() table function in clickhouse-local
 # too, not just through a bare FORMAT clause. clickhouse-local's input() reads via a separate
@@ -188,41 +173,41 @@ rm -rf "${CLICKHOUSE_TMP}"/04506_local_path
 # invocation with a persistent --path, and SELECT runs in a second invocation. Uses MergeTree, not
 # Memory, since Memory-engine data does not survive across clickhouse-local process restarts even with
 # the same --path.
-printf '13,M\n14,N\n' > "${CLICKHOUSE_TMP}"/04506_data5.csv
-gzip -k -f "${CLICKHOUSE_TMP}"/04506_data5.csv
+printf '13,M\n14,N\n' > "${TMP_PREFIX}"_data5.csv
+gzip -k -f "${TMP_PREFIX}"_data5.csv
 
-rm -rf "${CLICKHOUSE_TMP}"/04506_local_path2
-mkdir -p "${CLICKHOUSE_TMP}"/04506_local_path2
+rm -rf "${TMP_PREFIX}"_local_path2
+mkdir -p "${TMP_PREFIX}"_local_path2
 
-${CLICKHOUSE_LOCAL} --path "${CLICKHOUSE_TMP}"/04506_local_path2 --query "
+${CLICKHOUSE_LOCAL} --path "${TMP_PREFIX}"_local_path2 --query "
 CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO test_insert_format_compression COMPRESSION 'gzip' SELECT * FROM input('id UInt32, text String') FORMAT CSV
-" < "${CLICKHOUSE_TMP}"/04506_data5.csv.gz
+" < "${TMP_PREFIX}"_data5.csv.gz
 
-${CLICKHOUSE_LOCAL} --path "${CLICKHOUSE_TMP}"/04506_local_path2 --query "SELECT * FROM test_insert_format_compression ORDER BY id"
+${CLICKHOUSE_LOCAL} --path "${TMP_PREFIX}"_local_path2 --query "SELECT * FROM test_insert_format_compression ORDER BY id"
 
-rm -f "${CLICKHOUSE_TMP}"/04506_data5.csv "${CLICKHOUSE_TMP}"/04506_data5.csv.gz
-rm -rf "${CLICKHOUSE_TMP}"/04506_local_path2
+rm -f "${TMP_PREFIX}"_data5.csv "${TMP_PREFIX}"_data5.csv.gz
+rm -rf "${TMP_PREFIX}"_local_path2
 
 # clickhouse-local regression: COMPRESSION 'auto' through the input() table function must resolve to
 # the compression already detected from the real stdin descriptor (threaded from LocalServer into
 # LocalConnection via setDefaultInputCompressionMethod), not silently become a no-op the way it would
 # if resolved with an empty path hint.
-printf '17,Q\n18,R\n' > "${CLICKHOUSE_TMP}"/04506_data11.csv
-gzip -k -f "${CLICKHOUSE_TMP}"/04506_data11.csv
+printf '17,Q\n18,R\n' > "${TMP_PREFIX}"_data11.csv
+gzip -k -f "${TMP_PREFIX}"_data11.csv
 
-rm -rf "${CLICKHOUSE_TMP}"/04506_local_path3
-mkdir -p "${CLICKHOUSE_TMP}"/04506_local_path3
+rm -rf "${TMP_PREFIX}"_local_path3
+mkdir -p "${TMP_PREFIX}"_local_path3
 
-${CLICKHOUSE_LOCAL} --path "${CLICKHOUSE_TMP}"/04506_local_path3 --query "
+${CLICKHOUSE_LOCAL} --path "${TMP_PREFIX}"_local_path3 --query "
 CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO test_insert_format_compression COMPRESSION 'auto' SELECT * FROM input('id UInt32, text String') FORMAT CSV
-" < "${CLICKHOUSE_TMP}"/04506_data11.csv.gz
+" < "${TMP_PREFIX}"_data11.csv.gz
 
-${CLICKHOUSE_LOCAL} --path "${CLICKHOUSE_TMP}"/04506_local_path3 --query "SELECT * FROM test_insert_format_compression ORDER BY id"
+${CLICKHOUSE_LOCAL} --path "${TMP_PREFIX}"_local_path3 --query "SELECT * FROM test_insert_format_compression ORDER BY id"
 
-rm -f "${CLICKHOUSE_TMP}"/04506_data11.csv "${CLICKHOUSE_TMP}"/04506_data11.csv.gz
-rm -rf "${CLICKHOUSE_TMP}"/04506_local_path3
+rm -f "${TMP_PREFIX}"_data11.csv "${TMP_PREFIX}"_data11.csv.gz
+rm -rf "${TMP_PREFIX}"_local_path3
 
 # Negative check: COMPRESSION is client-side-only. Sent directly to the server over HTTP (which never
 # decompresses this clause), it must be rejected with a clear error instead of falling through to the
@@ -281,7 +266,7 @@ INSERT INTO test_insert_format_compression COMPRESSION 'gzip' FORMAT CSV
 6,F
 ;
 SELECT 'still alive';
-" 2>&1 | grep -c -x "still alive" || true
+" 2>&1 | grep -c -x "still alive" || [ $? -eq 1 ]
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM test_insert_format_compression"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_insert_format_compression"
 
@@ -312,17 +297,17 @@ ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_insert_format_compression"
 # external data" guard in ClientBase rejects it outright whenever inline-insert-data mode is
 # active (send_table_structure_on_insert_with_inline_data = 0), regardless of whether the
 # inline chunk or the stdin chunk is compressed.
-printf '24,X\n' > "${CLICKHOUSE_TMP}"/04506_data9.csv
-gzip -k -f "${CLICKHOUSE_TMP}"/04506_data9.csv
+printf '24,X\n' > "${TMP_PREFIX}"_data9.csv
+gzip -k -f "${TMP_PREFIX}"_data9.csv
 
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_insert_format_compression (id UInt32, text String) ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} --send_table_structure_on_insert_with_inline_data 0 --query "INSERT INTO test_insert_format_compression COMPRESSION 'auto' FORMAT CSV
 22,V
 23,W
-" < "${CLICKHOUSE_TMP}"/04506_data9.csv.gz 2>&1 | grep -c -o "Processing inline insert data with both inlined and external data"
+" < "${TMP_PREFIX}"_data9.csv.gz 2>&1 | grep -c -o "Processing inline insert data with both inlined and external data"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_insert_format_compression"
 
-rm -f "${CLICKHOUSE_TMP}"/04506_data9.csv "${CLICKHOUSE_TMP}"/04506_data9.csv.gz
+rm -f "${TMP_PREFIX}"_data9.csv "${TMP_PREFIX}"_data9.csv.gz
 
 # Positive check: since COMPRESSION is now parsed before VALUES/FORMAT/SELECT are recognized (not
 # after FORMAT, next to the data), a LineAsString data row that is literally the word `COMPRESSION`,

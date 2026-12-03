@@ -53,7 +53,7 @@ InputFormatPtr getInputFormatFromASTInsertQuery(
     if (ast_insert_query->infile && context->getApplicationType() == Context::ApplicationType::SERVER)
         throw Exception(ErrorCodes::UNKNOWN_TYPE_OF_QUERY, "Query has infile and was send directly to server");
 
-    /// isCompressionEffective() excludes 'none'/'auto'-with-nothing-to-detect: the server cannot decompress.
+    /// `isCompressionEffective` excludes `'none'` and `'auto'` with nothing to detect: the server cannot decompress.
     if (context->getApplicationType() == Context::ApplicationType::SERVER && ast_insert_query->isCompressionEffective())
         throw Exception(ErrorCodes::UNKNOWN_TYPE_OF_QUERY, "Query has COMPRESSION next to FORMAT and was send directly to server");
 

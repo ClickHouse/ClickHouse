@@ -550,8 +550,9 @@ void LocalConnection::sendQuery(
         else if (insert && insert->infile)
             current_format = FormatFactory::instance().getFormatFromFileName(insert->infile->as<ASTLiteral &>().value.safeGet<String>());
 
-        /// `input_format` / `format` settings override the query FORMAT, mirroring
-        /// `getSourceFromASTInsertQuery` on the server.
+        /// `input_format` / `format` settings override the FORMAT for input (mirrors
+        /// `getSourceFromASTInsertQuery` on the server), so `--input-format` / an in-query
+        /// `SETTINGS input_format = ...` take effect on the `clickhouse-local` `input()` path.
         if (!settings[Setting::input_format].value.empty())
             current_format = settings[Setting::input_format];
         else if (!settings[Setting::format].value.empty())
@@ -568,17 +569,24 @@ void LocalConnection::sendQuery(
 
         chassert(in, "ReadBuffer should be initialized");
 
-        /// `COMPRESSION` next to a bare `FORMAT` means the `input()` data is compressed, mirroring
-        /// ClientBase::sendDataFrom on the networked-client path.
+        /// `COMPRESSION` next to a bare `FORMAT` means the `input` data is compressed, mirroring
+        /// `ClientBase::sendDataFrom` on the networked-client path.
         ReadBuffer * in_to_read = in;
         if (insert && !insert->infile && insert->compression)
         {
-            /// 'auto' falls back to the client's already-detected stdin method (see resolveCompressionMethod).
+            /// 'auto' falls back to the client's already-detected stdin method (see `resolveCompressionMethod`).
             CompressionMethod compression_method = insert->resolveCompressionMethod(default_input_compression_method);
-            compressed_in = wrapReadBufferWithCompressionMethod(
-                wrapReadBufferReference(*in), compression_method,
-                /*zstd_window_log_max=*/ 0, settings[Setting::snappy_mode]);
-            in_to_read = compressed_in.get();
+
+            /// Without decompression, read `in` directly. The reference wrapper copies the read position back
+            /// only when it refills, so a reader that stops early (for example `Values` at `;`)
+            /// would leave `in` at consumed data and the next statement would read it again.
+            if (compression_method != CompressionMethod::None)
+            {
+                compressed_in = wrapReadBufferWithCompressionMethod(
+                    wrapReadBufferReference(*in), compression_method,
+                    /*zstd_window_log_max=*/ 0, settings[Setting::snappy_mode]);
+                in_to_read = compressed_in.get();
+            }
         }
 
         auto source = context->getInputFormat(

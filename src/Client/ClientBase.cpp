@@ -2882,10 +2882,17 @@ void ClientBase::sendDataFrom(ReadBuffer & buf, Block & sample, const ColumnsDes
             /// for query-embedded inline data there is nothing to detect from, so stay uncompressed.
             CompressionMethod compression_method = insert->resolveCompressionMethod(
                 buf_is_stdin ? default_input_compression_method : CompressionMethod::None);
-            compressed_buf = wrapReadBufferWithCompressionMethod(
-                wrapReadBufferReference(buf), compression_method,
-                /*zstd_window_log_max=*/ 0, client_context->getSettingsRef()[Setting::snappy_mode]);
-            buf_to_read = compressed_buf.get();
+
+            /// Without decompression, read `buf` directly. The reference wrapper copies the read position back
+            /// only when it refills, so a reader that stops early (for example `Values` at `;`)
+            /// would leave `buf` at consumed data and the next statement would read it again.
+            if (compression_method != CompressionMethod::None)
+            {
+                compressed_buf = wrapReadBufferWithCompressionMethod(
+                    wrapReadBufferReference(buf), compression_method,
+                    /*zstd_window_log_max=*/ 0, client_context->getSettingsRef()[Setting::snappy_mode]);
+                buf_to_read = compressed_buf.get();
+            }
         }
     }
 
@@ -2992,7 +2999,7 @@ void ClientBase::sendDataFromStdin(Block & sample, const ColumnsDescription & co
     /// Send data read from stdin.
     try
     {
-        /// An explicit `COMPRESSION` clause wins over stdin-name detection; sendDataFrom applies it
+        /// An explicit `COMPRESSION` clause wins over stdin-name detection; `sendDataFrom` applies it
         /// below. Decompressing here too would double-decompress and corrupt the stream.
         const auto * insert = parsed_query->as<ASTInsertQuery>();
         bool has_explicit_compression = insert && insert->compression && !insert->infile;
@@ -3268,7 +3275,7 @@ void ClientBase::processParsedSingleQuery(
 
         /// Inline compressed data shares one buffer with the rest of a --multiquery script and has no
         /// unambiguous end marker, so reject it before the async_insert/inline dispatch decision (fails
-        /// the same way regardless of settings). isCompressionEffective() lets 'none'/'auto' through.
+        /// the same way regardless of settings). `isCompressionEffective` lets `'none'` and `'auto'` through.
         if (insert && insert->data && !insert->infile && insert->isCompressionEffective())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "COMPRESSION next to FORMAT is only supported for data supplied via stdin, "
@@ -3276,8 +3283,10 @@ void ClientBase::processParsedSingleQuery(
                 "Note that in a multiquery script this INSERT must be the last statement, since its true "
                 "data boundary cannot be determined without decompressing it.");
 
-        /// Explicit inline-insert-data mode (`--inline-insert-data` or
-        /// `send_table_structure_on_insert_with_inline_data = 0`) takes precedence over `async_insert`.
+        /// When the user explicitly requested inline insert data mode (via `--inline-insert-data` or
+        /// `send_table_structure_on_insert_with_inline_data = 0`), it takes precedence over `async_insert`
+        /// on the client side: both paths send the data inline with the query, and the explicit user choice
+        /// determines which client-side flow (and rejection message) applies.
         bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data])
             && insert && insert->hasInlinedData() && !insert->select;
 

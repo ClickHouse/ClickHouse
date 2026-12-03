@@ -7,10 +7,6 @@ INSERT INTO test_insert_format_compression SETTINGS max_threads = 1 COMPRESSION 
 INSERT INTO test_insert_format_compression SETTINGS input_format = \'CSV\' COMPRESSION \'gzip\' SELECT * FROM input(\'id UInt32, text String\') SETTINGS input_format = \'CSV\'
 1
 1
-1
-1
-1
-1
 30	AA
 31	BB
 3	C

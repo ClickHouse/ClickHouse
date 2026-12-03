@@ -137,8 +137,8 @@ public:
 
     void setDefaultDatabase(const String & database) override;
 
-    /// The client's already-detected stdin compression (see ClientBase::default_input_compression_method),
-    /// used to resolve `COMPRESSION 'auto'` on `input()`-based inserts that read `in` directly.
+    /// The client's already-detected stdin compression (see `ClientBase::default_input_compression_method`),
+    /// used to resolve `COMPRESSION 'auto'` on `input`-based inserts that read `in` directly.
     void setDefaultInputCompressionMethod(CompressionMethod method) { default_input_compression_method = method; }
 
     void setCancelCallback(std::function<bool()> callback) override { is_cancelled_callback = std::move(callback); }
@@ -248,9 +248,9 @@ private:
     ProfileEvents::ThreadIdToCountersSnapshot last_sent_snapshots;
 
     ReadBuffer * in;
-    /// Owns the decompression buffer for a `COMPRESSION` clause on the `input()` path (see in_to_read).
+    /// Owns the decompression buffer for a `COMPRESSION` clause on the `input` path (see `in_to_read`).
     std::unique_ptr<ReadBuffer> compressed_in;
-    /// See setDefaultInputCompressionMethod. Defaulted in the constructor (CompressionMethod is
+    /// See `setDefaultInputCompressionMethod`. Defaulted in the constructor (`CompressionMethod` is
     /// only forward-declared here).
     CompressionMethod default_input_compression_method;
 };

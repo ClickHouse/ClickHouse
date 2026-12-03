@@ -177,7 +177,7 @@ void ASTInsertQuery::readJSON(const Poco::JSON::Object & json)
     }
 
     /// `FROM INFILE`/`COMPRESSION` are both string `ASTLiteral`s in the SQL grammar, and
-    /// `COMPRESSION` is only valid when `INFILE` is present. `formatImpl`, `ClientBase`,
+    /// `COMPRESSION` is only valid when `INFILE`, a bare `FORMAT` or `input` is present. `formatImpl`, `ClientBase`,
     /// `AsynchronousInsertQueue` and `getReadBufferFromASTInsertQuery` later downcast these
     /// with `as<ASTLiteral &>()` and read them as strings, so a wrong node type or a
     /// non-string literal from malformed `clickhouse_json` must be rejected at the boundary.
@@ -193,9 +193,9 @@ void ASTInsertQuery::readJSON(const Poco::JSON::Object & json)
     child = r.readChildOfType<ASTLiteral>("compression");
     if (child)
     {
-        /// Mirrors ParserInsertQuery: 'compression' needs a data stream ('infile', a bare 'format', or
-        /// input()). input() carries a stream even when its format comes from 'settings' rather than a
-        /// 'format' field, so do not require 'format' there.
+        /// Mirrors `ParserInsertQuery`: `compression` needs a data stream (`infile`, a bare `format`, or
+        /// `input`). `input` carries a stream even when its format comes from `settings` rather than a
+        /// `format` field, so do not require `format` there.
         bool has_data_stream = infile
             || (select && selectReadsInlineDataViaInputFunction(select))
             || (!select && !format.empty());
@@ -322,8 +322,8 @@ void ASTInsertQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
     ///
     char delim = settings_ast ? settings.nl_or_ws : ' ';
 
-    /// Inline-data COMPRESSION is parsed before the VALUES/FORMAT/SELECT clause, so print it before
-    /// that too (FROM INFILE prints its own COMPRESSION right after the file name, above).
+    /// Inline-data `COMPRESSION` is parsed before the `VALUES`/`FORMAT`/`SELECT` clause, so print it before
+    /// that too (`FROM INFILE` prints its own `COMPRESSION` right after the file name, above).
     if (!infile && compression)
     {
         ostr << delim
@@ -344,8 +344,10 @@ void ASTInsertQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         /// For INSERT ... SELECT ... FROM input('...') FORMAT Values,
         /// the FORMAT clause must be preserved in the formatted output.
         if (!format.empty())
+        {
             ostr << delim
                 << "FORMAT" << " " << format;
+        }
     }
     else
     {
@@ -405,8 +407,9 @@ CompressionMethod ASTInsertQuery::resolveCompressionMethod(CompressionMethod aut
     String compression_method_string = compression_method_node.value.safeGet<std::string>();
     /// `chooseCompressionMethod` matches every hint case-insensitively; do the same for 'auto' so
     /// `COMPRESSION 'AUTO'` uses `auto_fallback` instead of silently resolving to `None`.
+    /// An empty method means "detect it", as for `FROM INFILE`, so it is the same as 'auto'.
     toLowerASCII(compression_method_string);
-    if (compression_method_string == "auto")
+    if (compression_method_string == "auto" || compression_method_string.empty())
         return auto_fallback;
     return chooseCompressionMethod("", compression_method_string);
 }
@@ -418,9 +421,14 @@ bool ASTInsertQuery::isCompressionEffective() const
 
 bool selectReadsInlineDataViaInputFunction(const ASTPtr & select)
 {
-    ASTPtr input_function;
-    tryFindInputFunctionImpl(select, input_function);
-    return input_function != nullptr;
+    if (!select)
+        return false;
+    if (const auto * function = select->as<ASTFunction>(); function && function->name == "input")
+        return true;
+    for (const auto & child : select->children)
+        if (selectReadsInlineDataViaInputFunction(child))
+            return true;
+    return false;
 }
 
 }
