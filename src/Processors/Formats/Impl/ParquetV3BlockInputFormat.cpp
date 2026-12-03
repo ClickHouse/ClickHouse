@@ -524,8 +524,6 @@ std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetV3Bloc
 
 std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetV3BlockInputFormat::getTopKMatchedBuckets() const
 {
-    /// Sound only while `Reader::topKShouldSkipRowGroup` skips a row group whose range of the sort column, which bounds the
-    /// rows the filter keeps, sorts strictly beyond the threshold, or in which no value passes the filter.
     return getMatchedBucketsImpl(/*skipped_by_top_k_matches=*/ false);
 }
 

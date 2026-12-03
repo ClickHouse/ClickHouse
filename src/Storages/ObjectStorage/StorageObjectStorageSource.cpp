@@ -1730,7 +1730,6 @@ Chunk StorageObjectStorageSource::generate()
         {
             const auto * input_format = reader.getInputFormat();
             const auto query_condition_cache_key = makeQueryConditionCacheKey(*reader.getObjectInfo(), configuration->isDataLakeConfiguration());
-            /// Unlike the entry of the predicate above, without the row groups a statistics-only threshold skipped.
             auto buckets_opt = input_format->getTopKMatchedBuckets();
             if (query_condition_cache_key && buckets_opt.has_value())
                 pending_top_k_query_condition_cache_entries.push_back(PendingTopKQueryConditionCacheEntry{

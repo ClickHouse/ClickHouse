@@ -567,7 +567,6 @@ std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageSt
 
     const auto & settings = getContext()->getSettingsRef();
     const bool is_data_lake = configuration->isDataLakeConfiguration();
-    /// The snapshot of a data lake identifies its files (see `canUseTopKQueryConditionCache`).
     const auto & datalake_table_state = iterator_metadata->datalake_table_state;
     if (is_data_lake && !datalake_table_state)
         return {};

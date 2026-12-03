@@ -3252,7 +3252,6 @@ Chunk StorageFileSource::generate()
                 const String cache_file_key = QueryConditionCache::makeFilePartName(current_path, *current_file_cache_version);
                 if (buckets_opt.has_value() && getTopKConditionHashForCurrentFile())
                 {
-                    /// Unlike `buckets_opt`, without the row groups a statistics-only threshold skipped.
                     if (auto top_k_buckets_opt = input_format->getTopKMatchedBuckets())
                         pending_top_k_query_condition_cache_entries.push_back(PendingTopKQueryConditionCacheEntry{
                             .cache_file_key = cache_file_key,
@@ -3261,8 +3260,7 @@ Chunk StorageFileSource::generate()
                             .best_values = input_format->getTopKBestValuesOfBuckets()});
                 }
 
-                /// A read that filters rows by the threshold writes no entry of the predicate, nor does a statistics-only
-                /// TopN read that the TopK entries made skip row groups that the predicate alone would not.
+                /// An entry of the predicate must not record row groups excluded only by the threshold or by TopK entries.
                 if (buckets_opt.has_value() && format_filter_info->condition_hash
                     && !(format_filter_info->top_k_filter && format_filter_info->top_k_filter->filter_rows)
                     && !current_file_skipped_by_top_k_entry)

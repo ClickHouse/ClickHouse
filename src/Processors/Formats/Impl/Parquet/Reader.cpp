@@ -1032,8 +1032,7 @@ static std::optional<size_t> findTopKBestRowOfNumbers(const IColumn & column, in
     return best_row;
 }
 
-/// `findTopKBestRowOfStrings` for a `LowCardinality(String)` column: a row is compared only if its position in the
-/// dictionary differs from the one of the best row so far.
+/// `findTopKBestRowOfStrings` for a `LowCardinality(String)` column.
 template <typename IndexType>
 static std::optional<size_t> findTopKBestRowOfDictionaryStrings(
     const PaddedPODArray<IndexType> & indexes, const ColumnString & dictionary, std::optional<UInt64> null_index, int direction,
@@ -1151,8 +1150,7 @@ void Reader::updateTopKBestValue(RowGroup & row_group, const IColumn & column) c
     if (column.empty() || row_group.top_k_best_value_is_final)
         return;
 
-    /// A statistics-only threshold tracks only the row groups whose statistics bound the sort column (the bound may stop the
-    /// scan below). The TopK entry keeps a row group without a best value matched if it returns rows.
+    /// With a statistics-only threshold, a row group whose statistics do not bound the sort column stays matched if it returns rows.
     const std::optional<Range> & range = row_group.top_k_sort_column_range;
     if (!format_filter_info->top_k_filter->filter_rows && !range)
         return;
