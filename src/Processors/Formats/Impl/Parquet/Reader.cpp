@@ -1,5 +1,6 @@
 
 #include <Common/CurrentThread.h>
+#include <Columns/ColumnConst.h>
 #include <IO/SeekableReadBuffer.h>
 
 

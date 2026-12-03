@@ -1,6 +1,7 @@
 
 
 #include <Common/CurrentMemoryTracker.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
 
 
 #include <Core/Types.h>

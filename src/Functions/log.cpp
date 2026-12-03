@@ -1,5 +1,10 @@
 #include <Functions/FunctionMathUnary.h>
+
+#include "config.h"
+
+#if USE_FASTOPS
 #    include <fastops/fastops.h>
+#endif
 
 #include <Functions/FunctionFactory.h>
 

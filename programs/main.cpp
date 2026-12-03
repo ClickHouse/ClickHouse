@@ -1,5 +1,7 @@
 #include <base/phdr_cache.h>
 #include <fcntl.h>
+#include <sched.h>
+#include <sys/resource.h>
 #include <base/scope_guard.h>
 #include <Common/EnvironmentChecks.h>
 

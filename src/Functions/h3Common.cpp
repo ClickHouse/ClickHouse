@@ -1,11 +1,11 @@
 #include <Functions/h3Common.h>
-#include <h3api.h>
 
 #include <Common/Exception.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
 #if USE_H3
+#include <h3api.h>
 
 namespace DB
 {

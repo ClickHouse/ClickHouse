@@ -1,8 +1,8 @@
 #include "config.h"
-#include <s2/s2cap.h>
-#include <s2/s2cell_id.h>
 
 #if USE_S2_GEOMETRY
+#include <s2/s2cap.h>
+#include <s2/s2cell_id.h>
 
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>

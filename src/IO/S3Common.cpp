@@ -5,6 +5,7 @@
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Settings.h>
+#include <IO/S3/Client.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -13,7 +14,6 @@
 #if USE_AWS_S3
 
 #include <IO/HTTPHeaderEntries.h>
-#include <IO/S3/Client.h>
 
 
 namespace DB

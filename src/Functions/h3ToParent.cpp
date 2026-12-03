@@ -1,8 +1,8 @@
 #include <Functions/h3Common.h>
-#include <h3api.h>
-#include <constants.h>
 
 #if USE_H3
+#include <h3api.h>
+#include <constants.h>
 
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>

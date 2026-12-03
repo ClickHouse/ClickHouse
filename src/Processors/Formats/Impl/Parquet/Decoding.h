@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/ColumnsNumber.h>
+#include <Common/Exception.h>
 #include <Common/PODArray.h>
 #include <Processors/Formats/Impl/ArrowGeoTypes.h>
 #include <Formats/FormatSettings.h>

@@ -5,7 +5,7 @@
 #include <base/defines.h>
 
 
-#   include <Client/ReplxxLineReader.h>
+#include <Client/ReplxxLineReader.h>
 #include <Common/ShellCommand.h>
 #include "config.h"
 

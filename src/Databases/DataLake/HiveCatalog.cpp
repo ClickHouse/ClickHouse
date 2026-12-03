@@ -1,11 +1,11 @@
 #include <Databases/DataLake/HiveCatalog.h>
-#    include <thrift/transport/TTransportUtils.h>
-#    include <thrift/transport/TSocket.h>
 
 
 #include <algorithm>
 #include <cctype>
 #if USE_AVRO && USE_HIVE
+#include <thrift/transport/TTransportUtils.h>
+#include <thrift/transport/TSocket.h>
 #include <optional>
 #include <Common/Exception.h>
 #include <Core/Names.h>

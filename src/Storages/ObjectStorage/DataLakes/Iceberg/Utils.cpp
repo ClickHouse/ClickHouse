@@ -1,6 +1,5 @@
 
 #include <charconv>
-#include <Generic.hh>
 #include <Poco/JSON/Parser.h>
 #include <Common/logger_useful.h>
 
@@ -52,6 +51,7 @@
 #include <Poco/String.h>
 
 #if USE_AVRO
+#include <Generic.hh>
 
 #include <Processors/Formats/Impl/AvroRowInputFormat.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>

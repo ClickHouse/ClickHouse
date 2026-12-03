@@ -1,6 +1,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Columns/ColumnNullable.h>
+#include <DataTypes/IDataType.h>
 
 #if USE_EMBEDDED_COMPILER
 #include <llvm/IR/IRBuilder.h>

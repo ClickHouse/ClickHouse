@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <Disks/IDisk.h> // IWYU pragma: keep
 
 #include <Disks/DiskFromAST.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLakeMetadataDeltaKernel.h>

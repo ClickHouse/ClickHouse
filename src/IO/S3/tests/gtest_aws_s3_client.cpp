@@ -1,5 +1,4 @@
 #include <gtest/gtest.h>
-#include <aws/core/client/DefaultRetryStrategy.h>
 
 
 #include <IO/ConnectionTimeouts.h>
@@ -9,6 +8,7 @@
 
 
 #if USE_AWS_S3
+#include <aws/core/client/DefaultRetryStrategy.h>
 
 #include <algorithm>
 #include <array>

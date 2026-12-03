@@ -1,7 +1,7 @@
 #pragma once
 
 #include "config.h"
-#    include <IO/Archives/ArchiveUtils.h>
+#include <IO/Archives/ArchiveUtils.h>
 
 #if USE_LIBARCHIVE
 #    include <IO/Archives/IArchiveWriter.h>

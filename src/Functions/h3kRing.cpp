@@ -1,7 +1,7 @@
 #include <Functions/h3Common.h>
-#include <h3api.h>
 
 #if USE_H3
+#include <h3api.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnsNumber.h>

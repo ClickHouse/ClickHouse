@@ -1,5 +1,4 @@
 #include <Analyzer/FunctionNode.h>
-#include <Generic.hh>
 
 
 #include <Columns/IColumn.h>
@@ -62,6 +61,7 @@
 #include <sstream>
 
 #if USE_AVRO
+#include <Generic.hh>
 
 #include <Compiler.hh>
 #include <DataFile.hh>

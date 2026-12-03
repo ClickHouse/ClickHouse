@@ -1,7 +1,7 @@
 #include "config.h"
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#    include <Interpreters/JIT/callJITFunction.h>
+#include <Interpreters/JIT/callJITFunction.h>
 
 
 #if USE_EMBEDDED_COMPILER
