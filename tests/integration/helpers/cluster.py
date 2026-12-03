@@ -3611,6 +3611,24 @@ class ClickHouseCluster:
             )
             if result.returncode == 0:
                 break
+            # Nothing starts the container again, so a broker that has exited will not become available:
+            # report why it exited instead of polling a stopped container until the retries run out.
+            state = subprocess.run(
+                ["docker", "inspect", "--format", "{{.State.Status}}", self.pulsar_docker_id],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                check=False,
+            ).stdout.strip()
+            if state == "exited":
+                log_tail = subprocess.run(
+                    ["docker", "logs", "--tail", "20", self.pulsar_docker_id],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    check=False,
+                ).stdout
+                raise Exception(f"Pulsar has exited, the end of its log:\n{log_tail}")
             retries += 1
             if retries > max_retries:
                 raise Exception("Pulsar is not available")
