@@ -361,8 +361,6 @@ LRUFileCachePriority::iterateImpl(
     const size_t max_elements_to_iterate = queue.size();
     auto it = start_pos;
 
-    /// One locked key can own millions of entries in a row: skipping them all
-    /// would hold the priority lock for the whole walk.
     constexpr size_t max_locked_key_entries_to_skip = 1000;
     size_t skipped_locked_key_entries = 0;
 
@@ -438,6 +436,8 @@ LRUFileCachePriority::iterateImpl(
         LockedKeyPtr locked_key;
         if (key_metadata)
         {
+            /// Waiting would keep the priority lock held for as long as the key is locked,
+            /// e.g. while another thread removes files of this key.
             locked_key = locked_key_policy == LockedKeyPolicy::Skip
                 ? key_metadata->tryLockNoWait(key_mutex_is_taken)
                 : key_metadata->tryLock();
@@ -445,12 +445,9 @@ LRUFileCachePriority::iterateImpl(
 
         if (key_mutex_is_taken)
         {
-            /// Waiting would keep the priority lock held for as long as the key is locked,
-            /// e.g. while another thread removes files of this key.
             ProfileEvents::increment(ProfileEvents::FilesystemCacheEvictionSkippedLockedKeyFileSegments);
             stat.update(entry.size, FileSegmentKind::Regular, FileCacheReserveStat::State::NonReleasable);
 
-            /// The next walk resumes from here, so that repeated walks get past a key which stays locked.
             if (++skipped_locked_key_entries > max_locked_key_entries_to_skip)
                 return it;
 
