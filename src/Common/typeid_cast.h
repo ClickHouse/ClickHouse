@@ -10,9 +10,11 @@
 [[noreturn]] void throwBadTypeidCast(const std::type_info & from, const std::type_info & to);
 
 
-/// Whether `a` and `b` describe the same type. `clickhouse` is a single statically linked image, where each type has one
-/// `std::type_info` object, so their addresses are compared (`std::type_info::operator==` of libc++ compares the addresses
-/// of the names instead, except for RTTI that can come from several images on Apple arm64).
+/// Whether `a` and `b` describe the same type. All C++ code, libc++ included, is linked into the `clickhouse` executable,
+/// also in glibc builds, where only the C library is a shared library (and the FIPS provider of OpenSSL, a C library too).
+/// So each type has one `std::type_info` object and their addresses are compared. `std::type_info::operator==` of libc++
+/// relies on the same uniqueness when it compares the addresses of the names (except on Apple arm64, where RTTI can come
+/// from several images).
 [[nodiscard]] inline bool typeidEquals(const std::type_info & a, const std::type_info & b) noexcept
 {
     chassert((&a == &b) == (a == b), "Two `std::type_info` objects of the same type");
