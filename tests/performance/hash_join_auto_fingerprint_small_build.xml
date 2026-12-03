@@ -19,7 +19,7 @@
     <create_query>CREATE TABLE fp_build_16k (k UInt64, v UInt64) ENGINE = Memory</create_query>
     <create_query>CREATE TABLE fp_small_probe (repeated UInt64, dispersed UInt64) ENGINE = Memory</create_query>
     <create_query>CREATE TABLE fp_after_prefix (k UInt64) ENGINE = Memory</create_query>
-    <create_query>CREATE TABLE fp_after_prefix_prime (k UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE fp_after_prefix_prime (k UInt64, adjacent UInt64) ENGINE = Memory</create_query>
     <create_query>CREATE TABLE fp_null_suffix (k Nullable(UInt64)) ENGINE = Memory</create_query>
     <fill_query>INSERT INTO fp_build_4k SELECT intHash64(number), number FROM numbers(4096)</fill_query>
     <fill_query>INSERT INTO fp_build_16k SELECT intHash64(number), number FROM numbers(16384)</fill_query>
@@ -29,8 +29,11 @@
     </fill_query>
     <fill_query>INSERT INTO fp_after_prefix SELECT intHash64(16384 + number) FROM numbers(65536)</fill_query>
     <fill_query>INSERT INTO fp_after_prefix SELECT intHash64(16384 + number % 8192) FROM numbers(16777216)</fill_query>
-    <fill_query>INSERT INTO fp_after_prefix_prime SELECT intHash64(16384 + number) FROM numbers(65536)</fill_query>
-    <fill_query>INSERT INTO fp_after_prefix_prime SELECT intHash64(16384 + number % 8191) FROM numbers(16777216)</fill_query>
+    <fill_query>INSERT INTO fp_after_prefix_prime SELECT intHash64(16384 + number) AS k, k FROM numbers(65536)</fill_query>
+    <fill_query>
+        INSERT INTO fp_after_prefix_prime
+        SELECT intHash64(16384 + number % 8191), intHash64(16384 + intDiv(number % 8190, 2)) FROM numbers(16777216)
+    </fill_query>
     <fill_query>INSERT INTO fp_null_suffix SELECT intHash64(16384 + number) FROM numbers(65536)</fill_query>
     <fill_query>INSERT INTO fp_null_suffix SELECT NULL FROM numbers(16777216)</fill_query>
     <drop_query>DROP TABLE IF EXISTS fp_null_suffix</drop_query>
@@ -46,4 +49,5 @@
     <query>SELECT count(), sum(b.v) FROM fp_after_prefix ALL INNER JOIN fp_build_16k AS b USING (k)</query>
     <query>SELECT count(), sum(b.v) FROM fp_null_suffix ALL INNER JOIN fp_build_16k AS b USING (k)</query>
     <query>SELECT count(), sum(b.v) FROM fp_after_prefix_prime ALL INNER JOIN fp_build_16k AS b USING (k)</query>
+    <query>SELECT count(), sum(b.v) FROM fp_after_prefix_prime AS p ALL INNER JOIN fp_build_16k AS b ON p.adjacent = b.k</query>
 </test>

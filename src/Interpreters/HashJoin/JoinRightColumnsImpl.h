@@ -855,39 +855,89 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     return left_rows;
 }
 
-/// Once a batch misses, a recurrence of its block's first key can identify a repeating prefix.
+/// Reuse earlier misses when a sequence of probe keys repeats. A candidate distance only nominates
+/// rows to compare. Every skipped key must equal a strictly earlier key known to have missed.
 struct ProbePeriodCandidate
 {
     const char * first = nullptr;
     size_t width = 0;
+    size_t anchor = 0;
+    size_t next_candidate = 0;
+
+    static constexpr size_t sample_rows = 128;
 
     template <typename Key>
-    bool checkBatch(size_t begin, size_t processed, size_t total_rows)
+    static size_t chooseAnchor(const Key * keys, size_t count)
     {
-        const auto * keys = reinterpret_cast<const Key *>(first);
-        /// A period of exactly `processed` is safe: every key strictly before it has already missed.
-        const auto * finish = keys + std::min(processed, total_rows / 2) + 1;
-        const auto * candidate = std::find(keys + begin + 1, finish, keys[0]);
-        if (candidate == finish)
-        {
-            if (processed >= total_rows / 2)
-                first = nullptr;
-            return false;
-        }
-
-        const size_t period = static_cast<size_t>(candidate - keys);
-        /// A failed candidate ends this block's search so a frequent first key cannot cause repeated suffix scans.
-        first = nullptr;
-        return std::memcmp(keys, candidate, (total_rows - period) * sizeof(Key)) == 0;
+        /// Adjacent duplicate keys often make the first key a poor anchor. Pick the less frequent
+        /// of the first two distinct keys in the sample. Either one occurs again at a true period.
+        const auto * end = keys + count;
+        const auto * second = std::find_if(keys + 1, end, [&](Key key) { return key != keys[0]; });
+        if (second != end && std::count(second, end, *second) <= std::count(keys, end, keys[0]))
+            return static_cast<size_t>(second - keys);
+        return 0;
     }
 
-    bool isRepeatedAfterMisses(size_t begin, size_t processed, size_t total_rows)
+    template <typename Key>
+    static size_t equalPrefix(const Key * left, const Key * right, size_t rows)
     {
-        if (!first)
-            return false;
+        if (*left != *right)
+            return 0;
+        constexpr size_t chunk = 32;
+        size_t matched = 0;
+        while (rows - matched >= chunk && std::memcmp(left + matched, right + matched, chunk * sizeof(Key)) == 0)
+            matched += chunk;
+        const auto * end = left + matched + std::min(chunk, rows - matched);
+        return static_cast<size_t>(std::mismatch(left + matched, end, right + matched).first - left);
+    }
+
+    template <typename Key>
+    size_t extendMisses(size_t processed, size_t total_rows)
+    {
+        const auto * keys = reinterpret_cast<const Key *>(first);
+        if (!next_candidate)
+        {
+            anchor = chooseAnchor(keys, std::min(processed, sample_rows));
+            next_candidate = anchor + 1;
+        }
+        while (total_rows - processed >= sample_rows)
+        {
+            /// The anchor may nominate a distance by reading ahead. Only the source of the first
+            /// skipped row must be in the already-probed prefix, so distance may equal processed.
+            const size_t limit = std::min({processed, total_rows / 2, total_rows - 1 - anchor});
+            const auto * end = keys + anchor + limit + 1;
+            if (next_candidate >= static_cast<size_t>(end - keys))
+                break;
+            const auto * other = std::find(keys + next_candidate, end, keys[anchor]);
+            next_candidate = static_cast<size_t>(other - keys);
+            if (other == end)
+                break;
+            ++next_candidate;
+            if (anchor && other[-1] != keys[anchor - 1])
+                continue;
+            const size_t distance = static_cast<size_t>(other - (keys + anchor));
+            /// Overlap is valid: each equal key extends the prefix of known misses by one row.
+            const size_t matched = equalPrefix(keys + processed, keys + processed - distance, total_rows - processed);
+            processed += matched;
+            if (matched >= std::max(distance, sample_rows) && total_rows - processed >= sample_rows)
+            {
+                /// A long match ended here. Probe this key and use it to find the next repetition.
+                /// Since matched >= distance, the candidate cursor only moves forward.
+                anchor = processed;
+                next_candidate = anchor + 1;
+                break;
+            }
+        }
+        return processed;
+    }
+
+    size_t extendMisses(size_t processed, size_t total_rows)
+    {
+        if (!first || total_rows - processed < sample_rows)
+            return processed;
         if (width == sizeof(UInt64))
-            return checkBatch<UInt64>(begin, processed, total_rows);
-        return checkBatch<UInt32>(begin, processed, total_rows);
+            return extendMisses<UInt64>(processed, total_rows);
+        return extendMisses<UInt32>(processed, total_rows);
     }
 };
 
@@ -930,7 +980,7 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
     if constexpr (check_period)
         period = nominateProbePeriod(data);
     bool found [[maybe_unused]] = false;
-    for (size_t begin = 0; begin < data.batch_rows; begin += data.search_batch_rows)
+    for (size_t begin = 0; begin < data.batch_rows;)
     {
         const size_t size = std::min(data.search_batch_rows, data.batch_rows - begin);
         const size_t first = data.batch_first_row + begin;
@@ -950,13 +1000,14 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
                     key_offset = result.getOffset();
                 adder.addFound(begin + i, key_offset, [&] ALWAYS_INLINE { return matchWordOf<Maps>(result); });
             });
+        begin += size;
         if constexpr (check_period)
         {
-            if (!found && period.isRepeatedAfterMisses(begin, begin + size, data.batch_rows))
+            if (!found)
             {
-                for (size_t i = begin + size; i < data.batch_rows; ++i)
-                    adder.addMiss(i);
-                break;
+                const size_t end = period.extendMisses(begin, data.batch_rows);
+                for (; begin < end; ++begin)
+                    adder.addMiss(begin);
             }
         }
     }
