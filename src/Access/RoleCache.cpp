@@ -5,6 +5,7 @@
 #include <Access/AccessControl.h>
 #include <boost/container/flat_set.hpp>
 #include <base/FnTraits.h>
+#include <Common/Exception.h>
 #include <Common/Logger.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
@@ -84,7 +85,16 @@ void RoleCache::ensureSubscribed()
             EnabledRoles::Notifications notifications;
             SCOPE_EXIT({
                 for (const auto & notification : notifications)
-                    notification();
+                {
+                    try
+                    {
+                        notification();
+                    }
+                    catch (...)
+                    {
+                        tryLogCurrentException(getLogger("RoleCache"));
+                    }
+                }
             });
 
             std::lock_guard lock{mutex};
