@@ -69,6 +69,7 @@ BlockIO & BlockIO::operator= (BlockIO && rhs) /// NOLINT(hicpp-noexcept-move,per
     null_format             = rhs.null_format;
     dispatched              = rhs.dispatched;
     query_scope             = std::move(rhs.query_scope);
+    result_progress_reported = rhs.result_progress_reported;
 
     return *this;
 }
@@ -97,7 +98,8 @@ void BlockIO::onFinish(std::chrono::system_clock::time_point finish_time)
 
     if (finalize_query_pipeline)
     {
-        const QueryPipelineFinalizedInfo query_pipeline_finalized_info = finalize_query_pipeline(std::move(pipeline));
+        QueryPipelineFinalizedInfo query_pipeline_finalized_info = finalize_query_pipeline(std::move(pipeline));
+        query_pipeline_finalized_info.result_progress_reported = result_progress_reported;
         for (const auto & callback : finish_callbacks)
             callback(query_pipeline_finalized_info, finish_time);
     }
