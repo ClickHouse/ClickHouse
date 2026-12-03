@@ -21,6 +21,7 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/SetUtils.h>
+#include <Analyzer/StreamColumnsUtils.h>
 
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
@@ -54,6 +55,7 @@
 #include <Interpreters/misc.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionStreamColumnAccessor.h>
 #include <Functions/grouping.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageProxy.h>
@@ -75,6 +77,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int INVALID_IDENTIFIER;
     extern const int SYNTAX_ERROR;
+    extern const int ILLEGAL_STREAM;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
     extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
@@ -886,6 +889,24 @@ bool hasScopeDependentNodesForEarlyShortCircuit(
             return true;
 
     return false;
+}
+
+FunctionOverloadResolverPtr createStreamColumnAccessor(StreamColumn stream_column, const IdentifierResolveScope & scope)
+{
+    const auto * query_scope = scope.getNearestQueryScope();
+    const auto * query_node = query_scope ? query_scope->scope_node->as<QueryNode>() : nullptr;
+    const auto sources = query_node && query_node->getJoinTreeNode() ? getStreamColumnSources(query_node->getJoinTreeNodeTyped()) : StreamColumnSources{};
+    const auto source = sources.find(stream_column);
+
+    if (source == sources.end())
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "Function {} needs an input whose rows have the column {}: a table has to be read as a stream with WATERMARK, "
+            "and a subquery has to select a call of the function. In scope {}",
+            getStreamColumnAccessorName(stream_column),
+            getStreamColumnName(stream_column),
+            scope.scope_node->formatASTForErrorMessage());
+
+    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, source->second.type));
 }
 }
 
@@ -3559,6 +3580,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     if (function)
     {
         checkFunctionNodeHasEmptyNullsAction(function_node);
+
+        const auto * resolver_adaptor = typeid_cast<const FunctionToOverloadResolverAdaptor *>(function.get());
+        const auto * accessor = resolver_adaptor ? typeid_cast<const FunctionStreamColumnAccessor *>(resolver_adaptor->getFunction()) : nullptr;
+        if (accessor)
+            function = createStreamColumnAccessor(accessor->getStreamColumn(), scope);
     }
     else
     {
