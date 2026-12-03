@@ -1,3 +1,6 @@
+#include <Common/VectorWithMemoryTracking.h>
+#include <Formats/FormatSettings.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include "config.h"
 
 #if USE_MYSQL
@@ -23,6 +26,7 @@
 #include <Functions/geometryConverters.h>
 #include <base/range.h>
 #include <Common/logger_useful.h>
+#include <Common/ThreadStatus.h>
 #include <Processors/Sources/MySQLSource.h>
 #include <boost/algorithm/string.hpp>
 
@@ -190,6 +194,8 @@ void MySQLWithFailoverSource::onCancel() noexcept
 
         try
         {
+            /// May run on a thread of the cancelled query, which would otherwise refuse to acquire a connection.
+            ThreadStatus::QueryCancellationBlocker cancellation_blocker;
             auto cancel_connection = std::make_unique<Connection>(pool->get(), kill_query);
             cancel_connection->query.execute();
             LOG_DEBUG(log, "Successfully cancelled MySQL query with connection ID {}", connection_id);
@@ -261,44 +267,44 @@ namespace
         std::visit([&](const auto & geometry)
         {
             using T = std::decay_t<decltype(geometry)>;
-            if constexpr (std::is_same_v<T, CartesianPoint>)
+            if constexpr (std::is_same_v<T, Geo::Point>)
             {
-                PointSerializer<CartesianPoint> serializer;
+                PointSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "Point";
             }
-            else if constexpr (std::is_same_v<T, LineString<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::LineString>)
             {
-                LineStringSerializer<CartesianPoint> serializer;
+                LineStringSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "LineString";
             }
-            else if constexpr (std::is_same_v<T, MultiLineString<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::MultiLineString>)
             {
-                MultiLineStringSerializer<CartesianPoint> serializer;
+                MultiLineStringSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiLineString";
             }
-            else if constexpr (std::is_same_v<T, Polygon<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::Polygon>)
             {
-                PolygonSerializer<CartesianPoint> serializer;
+                PolygonSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "Polygon";
             }
-            else if constexpr (std::is_same_v<T, MultiPolygon<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::MultiPolygon>)
             {
-                MultiPolygonSerializer<CartesianPoint> serializer;
+                MultiPolygonSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiPolygon";
             }
-            else if constexpr (std::is_same_v<T, MultiPoint<CartesianPoint>>)
+            else if constexpr (std::is_same_v<T, Geo::MultiPoint>)
             {
-                MultiPointSerializer<CartesianPoint> serializer;
+                MultiPointSerializer serializer;
                 serializer.add(geometry);
                 concrete = serializer.finalize();
                 concrete_type_name = "MultiPoint";
@@ -376,7 +382,7 @@ namespace
                     String time_str(value.data(), value.size());
                     bool negative = time_str.starts_with("-");
                     if (negative) time_str = time_str.substr(1);
-                    std::vector<String> hhmmss;
+                    VectorWithMemoryTracking<String> hhmmss;
                     boost::split(hhmmss, time_str, [](char c) { return c == ':'; });
                     Int64 v = 0;
 
@@ -445,7 +451,7 @@ namespace
             case ValueType::vtDecimal256:
             {
                 ReadBuffer buffer(const_cast<char *>(value.data()), value.size(), 0);
-                data_type.getDefaultSerialization()->deserializeWholeText(column, buffer, FormatSettings{});
+                data_type.getDefaultSerialization()->deserializeWholeText(column, buffer, getDefaultFormatSettings());
                 read_bytes_size += column.sizeOfValueIfFixed();
                 break;
             }
@@ -586,7 +592,7 @@ void MySQLSource::initPositionMappingFromQueryResultStructure()
     else
     {
         const auto & sample_names = description.sample_block.getNames();
-        std::unordered_set<std::string> missing_names(sample_names.begin(), sample_names.end());
+        UnorderedSetWithMemoryTracking<std::string> missing_names(sample_names.begin(), sample_names.end());
 
         size_t fields_size = connection->result.getNumFields();
 

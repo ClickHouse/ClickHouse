@@ -25,8 +25,9 @@ MergeTreeReaderBloomSlicedIndex::MergeTreeReaderBloomSlicedIndex(
           {},
           main_reader_->storage_snapshot,
           main_reader_->storage_settings,
-          nullptr,
-          nullptr,
+          /*uncompressed_cache=*/ nullptr,
+          /*columns_cache=*/ nullptr,
+          /*mark_cache=*/ nullptr,
           main_reader_->all_mark_ranges,
           main_reader_->settings)
     , index(std::move(index_))
@@ -47,9 +48,11 @@ MergeTreeReaderBloomSlicedIndex::MergeTreeReaderBloomSlicedIndex(
 
 size_t MergeTreeReaderBloomSlicedIndex::readRows(
     size_t from_mark,
+    size_t /*current_range_last_mark*/,
     bool continue_reading,
     size_t max_rows_to_read,
-    MutableColumns & res_columns)
+    MutableColumns & res_columns,
+    Columns & /*shared_columns*/)
 {
     const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
 

@@ -40,6 +40,9 @@ namespace Net
         SecureStreamSocketImpl(StreamSocketImpl * pStreamSocket, Context::Ptr pContext);
         /// Creates the SecureStreamSocketImpl.
 
+        SecureStreamSocketImpl(Poco::AutoPtr<StreamSocketImpl> pStreamSocket, Context::Ptr pContext);
+        /// Creates the SecureStreamSocketImpl.
+
         void setSendTimeout(const Poco::Timespan & timeout);
         void setReceiveTimeout(const Poco::Timespan & timeout);
 
@@ -114,6 +117,12 @@ namespace Net
         ///
         /// Returns the number of bytes received.
 
+        int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
+        int sendNow(const void * buffer, int length);
+        int receiveNow(void * buffer, int length);
+        void throwHeldSendError();
+        /// The non-blocking calls of `SocketImpl` for the TLS stream.
+
         int sendTo(const void * buffer, int length, const SocketAddress & address, int flags = 0);
         /// Not supported by a SecureStreamSocket.
         ///
@@ -169,6 +178,10 @@ namespace Net
         bool havePeerCertificate() const;
         /// Returns true iff the peer has presented a
         /// certificate.
+
+        bool needHandshake() const;
+        /// Returns true while the handshake is still owed, so that a caller
+        /// can tell that any I/O it starts would run the handshake first.
 
         X509 * peerCertificate() const;
         /// Returns the peer's X509 certificate.

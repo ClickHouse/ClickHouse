@@ -2,6 +2,8 @@
 #include <Storages/MergeTree/MergeTreeIndexBloomSliced.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/MergeTreeReaderStream.h>
+#include <Storages/MergeTree/TextIndexUtils.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 
 #include <algorithm>
@@ -1355,7 +1357,49 @@ void MergeTreeIndexGranuleBloomSliced::deserializeBinaryWithMultipleStreams(
         return;
 
     auto positions = condition->getNeededBitmapPositions(&params);
-    auto * bitmaps_stream = streams.at(MergeTreeIndexSubstream::Type::BloomSlicedIndexBitmaps);
+
+    /// `MergeTreeIndexReader` opens only the regular substream, so the bitmaps substream is opened here.
+    /// The stream opens its file on the first read, so nothing is read when no bitmap is needed.
+    /// Bitmaps are read from random places of the substream, so a large read buffer does not help.
+    std::unique_ptr<MergeTreeReaderStream> bitmaps_stream_holder;
+    MergeTreeReaderStream * bitmaps_stream = nullptr;
+    if (auto it = streams.find(MergeTreeIndexSubstream::Type::BloomSlicedIndexBitmaps); it != streams.end())
+    {
+        bitmaps_stream = it->second;
+    }
+    else
+    {
+        MergeTreeIndexSubstream bitmaps_substream;
+        bool found = false;
+        for (const auto & substream : state.index.getSubstreams())
+        {
+            if (substream.type == MergeTreeIndexSubstream::Type::BloomSlicedIndexBitmaps)
+            {
+                bitmaps_substream = substream;
+                found = true;
+                break;
+            }
+        }
+
+        if (!found)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Index {} has no bloom_sliced bitmaps substream", state.index.index.name);
+
+        constexpr size_t bitmaps_buffer_size = 16 * 1024;
+        auto reader_settings = state.reader_settings;
+        reader_settings.read_settings.local_fs_settings.buffer_size
+            = std::min(reader_settings.read_settings.local_fs_settings.buffer_size, bitmaps_buffer_size);
+        reader_settings.read_settings.remote_fs_settings.buffer_size
+            = std::min(reader_settings.read_settings.remote_fs_settings.buffer_size, bitmaps_buffer_size);
+
+        bitmaps_stream_holder = makeTextIndexInputStream(
+            state.part_info,
+            state.index.getFileName(),
+            bitmaps_substream,
+            reader_settings,
+            /*expected_buffer_size=*/ std::nullopt,
+            /*use_page_cache_lookahead=*/ false);
+        bitmaps_stream = bitmaps_stream_holder.get();
+    }
 
     std::vector<bool> chunks_to_load(chunks.size(), state.readable_ranges == nullptr);
     if (state.readable_ranges)
@@ -2204,7 +2248,7 @@ MergeTreeIndexConditionBloomSliced::predicateFromFunctionNode(const RPNBuilderFu
 
         const auto & pattern = const_value.safeGet<String>();
         /// Compile the pattern as `match` execution does, so an invalid regexp raises an exception.
-        Regexps::createRegexp</*like=*/ false, /*no_capture=*/ true, /*case_insensitive=*/ false>(pattern);
+        Regexps::createRegexp</*like=*/ false, /*similar_to=*/ false, /*no_capture=*/ true, /*case_insensitive=*/ false>(pattern);
 
         auto regexp_tokens = regexpToTokens(pattern, /*preprocess=*/!lossy_preprocessor);
         if (!regexp_tokens)

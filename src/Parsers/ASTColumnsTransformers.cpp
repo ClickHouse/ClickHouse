@@ -5,6 +5,8 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/FunctionSecretArgumentsFinderAST.h>
+#include <Common/HiddenSecret.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
@@ -27,6 +29,24 @@ void ASTColumnsTransformerList::formatImpl(WriteBuffer & ostr, const FormatSetti
     }
 }
 
+bool ASTColumnsApplyTransformer::hasSecretParameters() const
+{
+    if (lambda || !parameters || parameters->children.empty())
+        return false;
+
+    /// `APPLY(f(p))` is the call `f(p)(column)`, and the rule of the function `f` tells if its parameters are hidden.
+    const auto function = makeASTFunction(func_name, make_intrusive<ASTIdentifier>("column"));
+    return findSecretArguments(*function).hide_parameters;
+}
+
+bool ASTColumnsApplyTransformer::hasSecretParts() const
+{
+    return hasSecretParameters()
+        || (parameters && parameters->hasSecretParts())
+        || (lambda && lambda->hasSecretParts())
+        || childrenHaveSecretParts();
+}
+
 void ASTColumnsApplyTransformer::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
     ostr << "APPLY" << " ";
@@ -44,10 +64,19 @@ void ASTColumnsApplyTransformer::formatImpl(WriteBuffer & ostr, const FormatSett
 
         if (parameters)
         {
-            auto nested_frame = frame;
-            nested_frame.expression_list_prepend_whitespace = false;
             ostr << "(";
-            parameters->format(ostr, settings, state, nested_frame);
+            if (!settings.show_secrets && hasSecretParameters())
+            {
+                /// As in the function call `f(p)(column)`: every parameter is hidden.
+                for (size_t i = 0; i < parameters->children.size(); ++i)
+                    ostr << (i == 0 ? "" : ", ") << HIDDEN_SECRET_LITERAL;
+            }
+            else
+            {
+                auto nested_frame = frame;
+                nested_frame.expression_list_prepend_whitespace = false;
+                parameters->format(ostr, settings, state, nested_frame);
+            }
             ostr << ")";
         }
     }
@@ -306,8 +335,8 @@ void ASTColumnsApplyTransformer::readJSON(const Poco::JSON::Object & json)
     /// `lambda->as<const ASTFunction &>()`). Restoring them through the generic child path
     /// would let a wrong node type reach those downcasts as an internal cast error instead of
     /// a user-facing `BAD_ARGUMENTS`.
-    parameters = r.readChildOfType<ASTExpressionList>("parameters");
-    lambda = r.readChildOfType<ASTFunction>("lambda");
+    parameters = r.readScreenedChildOfType<ASTExpressionList>("parameters");
+    lambda = r.readFunctionChildWithExpressionArguments("lambda");
     lambda_arg = r.getString("lambda_arg");
     column_name_prefix = r.getString("column_name_prefix");
 

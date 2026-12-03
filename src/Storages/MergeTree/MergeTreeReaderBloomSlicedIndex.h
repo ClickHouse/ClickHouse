@@ -23,11 +23,16 @@ public:
 
     bool canReadIncompleteGranules() const override { return false; }
 
+    /// The bitmaps are read by the index analysis, the reader does not load any compressed blocks.
+    void registerReadRanges() override {}
+
     size_t readRows(
         size_t from_mark,
+        size_t current_range_last_mark,
         bool continue_reading,
         size_t max_rows_to_read,
-        MutableColumns & res_columns) override;
+        MutableColumns & res_columns,
+        Columns & shared_columns) override;
 
 private:
     enum class CachedBitmapKind : UInt8
