@@ -108,7 +108,10 @@ URI::URI(
     else
         uri_str = uri_;
 
+    /// S3 does not authenticate with the userinfo, so it is dropped: the endpoint, the bucket and the
+    /// messages built from `uri` must not show it. Stripped, not rejected, so stored tables still attach.
     uri = parseURI(String(uri_str));
+    uri.setUserInfo("");
     /// Keep a copy of how Poco parsed the original string before any mapping
     Poco::URI original_uri{String(uri_str)};
     bool looks_like_presigned = false;
@@ -151,6 +154,7 @@ URI::URI(
         String uri_with_question_mark_encode;
         Poco::URI::encode(uri_, "?", uri_with_question_mark_encode);
         uri = parseURI(uri_with_question_mark_encode);
+        uri.setUserInfo("");
         if (!mapper.empty())
             URIConverter::modifyURI(uri, mapper);
     }
