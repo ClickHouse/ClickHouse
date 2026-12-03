@@ -76,12 +76,20 @@ public:
     void registerNullsActionTransformation(const String & source_ignores_nulls, const String & target_respect_nulls);
 
     /// Throws an exception if not found.
+    ///
+    /// If `implicit_merge_of_states` is true, a function called with a single argument that is a state of the same function
+    /// (`AggregateFunction(...)`) merges the states, as with the -Merge combinator: `sum(state)` is created as `sumMerge(state)`,
+    /// and `sumIf(state, cond)` as `sumMergeIf(state, cond)`. The created function has the name with the explicit combinator,
+    /// so it is created the same way from its name without this flag, for example, from the name of the type of its intermediate states.
+    /// The flag is for the functions written in a query. It must not be set for the functions in the names of data types:
+    /// `AggregateFunction(any, AggregateFunction(any, String))` is the function `any` of states, with the states as the values.
     AggregateFunctionPtr
     get(const String & name,
         NullsAction action,
         const DataTypes & argument_types,
         const Array & parameters,
-        AggregateFunctionProperties & out_properties) const;
+        AggregateFunctionProperties & out_properties,
+        bool implicit_merge_of_states = false) const;
 
     /// Get properties if the aggregate function exists.
     [[nodiscard]] std::optional<AggregateFunctionProperties> tryGetProperties(String name, NullsAction action) const;
@@ -106,7 +114,23 @@ private:
         const DataTypes & argument_types,
         const Array & parameters,
         AggregateFunctionProperties & out_properties,
-        bool has_null_arguments) const;
+        bool has_null_arguments,
+        bool implicit_merge_of_states) const;
+
+    /// If the function `name` is called with a single argument that is a state of the same function, returns the function
+    /// that merges the states, the same as the function with the -Merge combinator. Otherwise, returns nullptr.
+    /// See `implicit_merge_of_states` in `get`.
+    AggregateFunctionPtr tryGetMergeOfStates(
+        const String & name,
+        NullsAction action,
+        const DataTypes & argument_types,
+        const Array & parameters,
+        AggregateFunctionProperties & out_properties) const;
+
+    /// The name under which the function `name` with `action` is registered, with the aliases resolved and the case normalized,
+    /// also under the combinator suffixes. It is the name that the created function returns from `IAggregateFunction::getName`,
+    /// if the function follows this convention. Returns the name as is if the function is unknown.
+    [[nodiscard]] String getCanonicalName(const String & name, NullsAction action) const;
 
     using AggregateFunctions = std::unordered_map<String, Value>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
     using ActionMap = NameToNameMap;

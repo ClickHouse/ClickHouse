@@ -1,0 +1,117 @@
+-- An aggregate function called with a single argument that is a state of the same aggregate function merges the states:
+-- `sum(state)` is the same as `sumMerge(state)`.
+
+DROP TABLE IF EXISTS rollup_mv;
+DROP TABLE IF EXISTS states;
+DROP TABLE IF EXISTS states_of_states;
+DROP TABLE IF EXISTS rollup;
+
+CREATE TABLE states
+(
+    k UInt8,
+    s AggregateFunction(sum, UInt64),
+    c AggregateFunction(count),
+    u AggregateFunction(uniq, UInt8),
+    q AggregateFunction(quantileExact(0.5), UInt64),
+    qs AggregateFunction(quantilesExact(0.5, 0.9), UInt64),
+    m AggregateFunction(max, UInt64),
+    am AggregateFunction(argMax, String, UInt64),
+    x AggregateFunction(any, String),
+    uc AggregateFunction(uniqCombined(12), UInt8)
+)
+ENGINE = MergeTree ORDER BY k;
+
+-- The states are aggregated further by a materialized view: `sumState(state)` is the same as `sumMergeState(state)`.
+CREATE TABLE rollup (parity UInt8, s AggregateFunction(sum, UInt64), u AggregateFunction(uniq, UInt8)) ENGINE = AggregatingMergeTree ORDER BY parity;
+CREATE MATERIALIZED VIEW rollup_mv TO rollup AS SELECT k % 2 AS parity, sumState(s) AS s, uniqState(u) AS u FROM states GROUP BY parity;
+
+INSERT INTO states
+SELECT
+    number % 4,
+    sumState(number),
+    countState(),
+    uniqState(number % 7),
+    quantileExactState(0.5)(number),
+    quantilesExactState(0.5, 0.9)(number),
+    maxState(number),
+    argMaxState(toString(number), number),
+    anyState('hello'),
+    uniqCombinedState(12)(number % 7)
+FROM numbers(100)
+GROUP BY ALL;
+
+INSERT INTO states
+SELECT
+    number % 4,
+    sumState(number),
+    countState(),
+    uniqState(number % 7),
+    quantileExactState(0.5)(number),
+    quantilesExactState(0.5, 0.9)(number),
+    maxState(number),
+    argMaxState(toString(number), number),
+    anyState('hello'),
+    uniqCombinedState(12)(number % 7)
+FROM numbers(100, 100)
+GROUP BY ALL;
+
+SELECT 'The same as the -Merge combinator';
+SELECT sum(s), count(c), uniq(u), quantileExact(q), quantilesExact(0.5, 0.9)(qs), max(m), argMax(am), any(x), uniqCombined(12)(uc) FROM states;
+SELECT sumMerge(s), countMerge(c), uniqMerge(u), quantileExactMerge(q), quantilesExactMerge(0.5, 0.9)(qs), maxMerge(m), argMaxMerge(am), anyMerge(x), uniqCombinedMerge(12)(uc) FROM states;
+SELECT toTypeName(sum(s)), toTypeName(count(c)), toTypeName(uniq(u)), toTypeName(quantileExact(q)), toTypeName(quantilesExact(0.5, 0.9)(qs)), toTypeName(argMax(am)), toTypeName(any(x)) FROM states;
+SELECT k, sum(s), count(c), uniq(u), max(m), argMax(am) FROM states GROUP BY k ORDER BY k;
+
+SELECT 'The names of the columns are as written in the query';
+SELECT sum(s), count(c), quantileExact(0.9)(q), sumIf(s, k = 1) FROM states FORMAT TSVWithNames;
+
+SELECT 'The functions are resolved with the explicit combinator';
+SELECT arraySort(groupUniqArray(extract(explain, 'function_name: (\\w+)'))) FROM (EXPLAIN QUERY TREE SELECT sum(s), sumIf(s, k = 1), sumState(s), quantileExact(0.9)(q), SUM(s) FROM states) WHERE explain LIKE '%function_name%';
+
+SELECT 'Other parameters, aliases and names in another case';
+SELECT quantileExact(0.9)(q), quantileExactMerge(0.9)(q), medianExact(q), SUM(s), Count(c), MAX(m) FROM states;
+-- The functions `quantileExact` and `quantilesExact` have the same states.
+SELECT quantilesExact(0.5, 0.9)(q), quantilesExactMerge(0.5, 0.9)(q), quantileExact(0.9)(qs), quantileExactMerge(0.9)(qs) FROM states;
+-- The parameters of `uniqCombined` change the state.
+SELECT uniqCombined(17)(uc) FROM states; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT uniqCombined(uc) FROM states; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+SELECT 'Combinators';
+SELECT sumIf(s, k = 1), uniqIf(u, k > 100), sumArray([s, s]), sumForEach([s, s]) FROM states;
+SELECT sumOrNull(s), sumOrDefault(s), toTypeName(sumOrNull(s)) FROM states WHERE k > 100;
+SELECT toTypeName(sumState(s)), finalizeAggregation(sumState(s)), toTypeName(quantileExactState(0.9)(q)), finalizeAggregation(quantileExactState(0.9)(q)) FROM states;
+SELECT sum(s), toTypeName(sum(s)) FROM states WHERE k > 100 SETTINGS aggregate_functions_null_for_empty = 1;
+-- The combinators that transform the arguments pass the states to the nested function.
+SELECT uniqMap(map(k, u)), uniqDistinct(u), sumArrayIf([s, s], k = 1), toTypeName(uniqStateMap(map(k, u))) FROM states;
+
+SELECT 'Window';
+SELECT k, sum(s) OVER (ORDER BY k) FROM (SELECT k, sumState(s) AS s FROM states GROUP BY k) ORDER BY k;
+SELECT k, arrayMap(x -> finalizeAggregation(x), uniqStateForEach([u, u]) OVER (PARTITION BY k)) FROM (SELECT k, uniqState(u) AS u FROM states GROUP BY k) ORDER BY k;
+
+SELECT 'Materialized view';
+SELECT parity, sum(s), uniq(u) FROM rollup GROUP BY parity ORDER BY parity;
+
+SELECT 'Distributed';
+SELECT sum(s), count(c), uniq(u), quantileExact(0.9)(q), max(m), argMax(am) FROM remote('127.0.0.{1,2}', currentDatabase(), states);
+SELECT k, sum(s), sumIf(s, k = 1), count(c) FROM remote('127.0.0.{1,2}', currentDatabase(), states) GROUP BY k ORDER BY k;
+
+SELECT 'States of other functions are ordinary values';
+SELECT count(s), count(u), toTypeName(any(s)), length(groupArray(u)), toTypeName(argMax(q, k)) FROM states;
+SELECT sum(u) FROM states; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT avg(s) FROM states; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+SELECT 'States as ordinary values of the same function';
+-- The type keeps its meaning: the states of `any` over the states of `any`.
+CREATE TABLE states_of_states (xx AggregateFunction(any, AggregateFunction(any, String))) ENGINE = Memory;
+INSERT INTO states_of_states SELECT anyState(x) FROM states SETTINGS implicit_merge_of_aggregate_function_states = 0;
+SELECT toTypeName(any(xx)), finalizeAggregation(any(xx)), toTypeName(anyMerge(xx)), finalizeAggregation(anyMerge(xx)) FROM states_of_states;
+
+SELECT 'The setting is disabled';
+SET implicit_merge_of_aggregate_function_states = 0;
+SELECT count(c), toTypeName(any(x)), sumMerge(s), merge(s) FROM states;
+SELECT sum(s) FROM states; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT sumIf(s, k = 1) FROM states; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+DROP TABLE rollup_mv;
+DROP TABLE states;
+DROP TABLE states_of_states;
+DROP TABLE rollup;

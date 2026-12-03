@@ -1,0 +1,76 @@
+-- The aggregate function `merge` merges the states of any aggregate function:
+-- it takes the function and its parameters from the type of the argument.
+
+DROP TABLE IF EXISTS states;
+
+CREATE TABLE states
+(
+    k UInt8,
+    s AggregateFunction(sum, UInt64),
+    u AggregateFunction(uniq, UInt8),
+    q AggregateFunction(quantilesExact(0.5, 0.9), UInt64),
+    a AggregateFunction(avg, UInt64),
+    am AggregateFunction(argMax, String, UInt64),
+    g AggregateFunction(groupArray(3), UInt64)
+)
+ENGINE = MergeTree ORDER BY k;
+
+INSERT INTO states
+SELECT
+    number % 4,
+    sumState(number),
+    uniqState(number % 7),
+    quantilesExactState(0.5, 0.9)(number),
+    avgState(number),
+    argMaxState(toString(number), number),
+    groupArrayState(3)(number)
+FROM numbers(100)
+GROUP BY ALL;
+
+INSERT INTO states
+SELECT
+    number % 4,
+    sumState(number),
+    uniqState(number % 7),
+    quantilesExactState(0.5, 0.9)(number),
+    avgState(number),
+    argMaxState(toString(number), number),
+    groupArrayState(3)(number)
+FROM numbers(100, 100)
+GROUP BY ALL;
+
+SELECT 'The same as the -Merge combinator';
+SELECT merge(s), merge(u), merge(q), merge(a), merge(am), length(merge(g)) FROM states;
+SELECT sumMerge(s), uniqMerge(u), quantilesExactMerge(0.5, 0.9)(q), avgMerge(a), argMaxMerge(am), length(groupArrayMerge(3)(g)) FROM states;
+SELECT toTypeName(merge(s)), toTypeName(merge(u)), toTypeName(merge(q)), toTypeName(merge(a)), toTypeName(merge(am)), toTypeName(merge(g)) FROM states;
+SELECT k, merge(s), merge(u), merge(q), merge(a), merge(am) FROM states GROUP BY k ORDER BY k;
+
+SELECT 'Empty set';
+SELECT merge(s), merge(u), merge(q), merge(a), merge(am), merge(g) FROM states WHERE k > 100;
+SELECT merge(NULL);
+
+SELECT 'Combinators';
+SELECT mergeIf(s, k = 1), mergeIf(u, k > 100) FROM states;
+SELECT toTypeName(mergeState(s)), finalizeAggregation(mergeState(s)), toTypeName(mergeState(q)), finalizeAggregation(mergeState(q)) FROM states;
+SELECT mergeOrNull(s), mergeOrDefault(s), toTypeName(mergeOrNull(s)) FROM states WHERE k > 100;
+SELECT mergeArray([s, s]), mergeForEach([s, s]) FROM states;
+
+SELECT 'Window';
+SELECT k, merge(s) OVER (ORDER BY k) FROM (SELECT k, mergeState(s) AS s FROM states GROUP BY k) ORDER BY k;
+
+SELECT 'Functions that take the name of an aggregate function';
+SELECT arrayReduce('merge', groupArray(s)) FROM states;
+SELECT k, initializeAggregation('merge', s) FROM (SELECT k, mergeState(s) AS s FROM states GROUP BY k) ORDER BY k;
+
+SELECT 'Distributed';
+SELECT merge(s), merge(u), merge(q), merge(a), merge(am) FROM remote('127.0.0.{1,2}', currentDatabase(), states);
+SELECT k, merge(s), merge(u), mergeIf(s, k = 1) FROM remote('127.0.0.{1,2}', currentDatabase(), states) GROUP BY k ORDER BY k;
+
+SELECT 'Errors';
+SELECT merge(1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT merge(k) FROM states; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT merge() FROM states; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+SELECT merge(s, u) FROM states; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+SELECT merge(0.5)(q) FROM states; -- { serverError AGGREGATE_FUNCTION_DOESNT_ALLOW_PARAMETERS }
+
+DROP TABLE states;
