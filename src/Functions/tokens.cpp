@@ -4,6 +4,7 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
 #include <Common/Exception.h>
+#include <Common/memcpySmall.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -12,7 +13,6 @@
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/TokenizerFactory.h>
-#include <base/MemorySanitizer.h>
 #include <ranges>
 
 namespace DB
@@ -190,10 +190,7 @@ private:
                         const size_t new_size = chars.size() + token_len;
                         chars.resize(new_size);
                         if (token_len)
-                        {
-                            __msan_unpoison_overflow_15(token_start, token_len);
-                            __builtin_memcpy(chars.data() + new_size - token_len, token_start, 16);
-                        }
+                            memcpySmallAllowReadWriteOverflow15(chars.data() + new_size - token_len, token_start, token_len);
                         column_result.getOffsets().push_back(new_size);
                     }
                     else
