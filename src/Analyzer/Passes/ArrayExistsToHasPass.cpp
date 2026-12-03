@@ -62,6 +62,11 @@ bool stringFamilyPairIsNotEqualityEquivalent(const DataTypePtr & element_type, c
         return stringFamilyPairIsNotEqualityEquivalent(element_map->getKeyType(), needle_map->getKeyType())
             || stringFamilyPairIsNotEqualityEquivalent(element_map->getValueType(), needle_map->getValueType());
 
+    /// `equals` compares an `Enum` with a `FixedString` as its name with the trailing zero bytes of the
+    /// `FixedString` removed, while `has` converts to the supertype `String`, which keeps them.
+    if ((isFixedString(element) && isEnum(needle)) || (isEnum(element) && isFixedString(needle)))
+        return true;
+
     return isStringOrFixedString(element) && isStringOrFixedString(needle) && !element->equals(*needle);
 }
 

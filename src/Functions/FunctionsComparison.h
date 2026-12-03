@@ -1203,8 +1203,23 @@ private:
 
         /// An `Enum` is compared with a `FixedString` as its name, with the trailing zero bytes of the `FixedString` removed
         /// (see `executeGeneric`). Converting the constant to an exact `Enum` value would keep them.
-        if (isFixedString(*type_string) && isEnum(removeNullable(removeLowCardinality(type_to_compare))))
-            return nullptr;
+        if (isFixedString(*type_string))
+        {
+            const DataTypePtr enum_type = removeNullable(removeLowCardinality(type_to_compare));
+            if (isEnum(enum_type))
+            {
+                /// Still reject a name that is not an element of the `Enum`, as the conversion of the constant would.
+                const Field fixed_string_value = left_const ? left_const->getField() : right_const->getField();
+                if (params.validate_enum_literals_in_operators && fixed_string_value.getType() == Field::Types::String)
+                {
+                    std::string_view enum_name = fixed_string_value.safeGet<String>();
+                    while (!enum_name.empty() && enum_name.back() == '\0')
+                        enum_name.remove_suffix(1);
+                    (void)dynamic_cast<const IDataTypeEnum &>(*enum_type).castToValue(Field(String(enum_name)));
+                }
+                return nullptr;
+            }
+        }
 
         Field string_value = left_const ? left_const->getField() : right_const->getField();
 
