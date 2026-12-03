@@ -19,6 +19,7 @@
 #include <Interpreters/Set.h>
 #include <Processors/Chunk.h>
 #include <Processors/Formats/IInputFormat.h>
+#include <Processors/Streaming/Markers.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Processors/Merges/Algorithms/ReplacingSortedAlgorithm.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
@@ -643,6 +644,12 @@ void markRangesInfoPartiallyFiltered(Chunk & chunk)
 
 void FilterTransform::doTransform(Chunk & chunk)
 {
+    if (isMarker(chunk))
+    {
+        chunk.setColumns(getOutputPort().getHeader().cloneEmptyColumns(), 0);
+        return;
+    }
+
     size_t num_rows_before_filtration = chunk.getNumRows();
     auto columns = chunk.detachColumns();
     DataTypes types;
