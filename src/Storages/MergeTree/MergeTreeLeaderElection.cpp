@@ -240,6 +240,9 @@ void MergeTreeLeaderElection::run()
     /// failpoint is enabled, so a lease can expire, be taken over and be dropped again unnoticed.
     FailPointInjection::pauseFailPoint(FailPoints::merge_tree_leader_election_pause_heartbeat);
 
+    /// This run has acquired the lease and has finished the takeover sync, see the scheduling of the next run below.
+    bool synced_after_takeover = false;
+
     try
     {
         bool became_leader = false;
@@ -470,6 +473,7 @@ void MergeTreeLeaderElection::run()
                 on_leadership_change(true);
             }
             leadership_state.store(LeadershipState::LeaderWritable, std::memory_order_release);
+            synced_after_takeover = true;
 
             /// The leader holds its parts by itself: its queries are seen by its own cleanup. The reader file is
             /// written again by the first heartbeat after leadership is lost.
@@ -551,7 +555,20 @@ void MergeTreeLeaderElection::run()
     }
 
     if (!stopped.load(std::memory_order_acquire))
-        task->scheduleAfter(heartbeat_interval_ms);
+    {
+        UInt64 delay_ms = heartbeat_interval_ms;
+        if (synced_after_takeover)
+        {
+            /// The lease was renewed last before the takeover sync, which may take longer than the heartbeat interval,
+            /// and `isLeader` is false when the renewal is older than two intervals. So the next heartbeat is counted
+            /// from that renewal, not from now: otherwise the writes that were just allowed would be refused again
+            /// until the heartbeat that follows a long sync.
+            const auto since_renewal = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - last_renewal_time.load(std::memory_order_acquire)).count();
+            delay_ms = since_renewal >= static_cast<Int64>(heartbeat_interval_ms) ? 0 : heartbeat_interval_ms - static_cast<UInt64>(since_renewal);
+        }
+        task->scheduleAfter(delay_ms);
+    }
 }
 
 void MergeTreeLeaderElection::demoteBeforeTakeover()
