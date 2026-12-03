@@ -553,7 +553,8 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     ++(*token_iterator);
 
     /** The data may be read with a context that has no user, so that nothing in it is checked against access rights:
-      * this is how a streaming table engine consumes on its own (see `Context::areExpressionsInInputDataAllowed`).
+      * this is how a streaming table engine consumes on its own and how a dictionary is loaded
+      * (see `Context::areExpressionsInInputDataAllowed`).
       * An expression from such data, e.g. a subquery or `dictGet`, would run with unrestricted access on behalf of
       * whoever wrote the data, so only literals are accepted there. A literal is not an expression: it is converted
       * to the type of the column without running anything. The check stands before both ways an expression gets
@@ -566,8 +567,8 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
             "Cannot parse the value of column {} of type {} here: {}. Only literals are accepted: SQL expressions "
-            "are not interpreted in the data read without a user (e.g. consumed by a streaming table engine), "
-            "because no access rights would apply to them",
+            "are not interpreted in the data read without a user (consumed by a streaming table engine "
+            "or loaded by a dictionary), because no access rights would apply to them",
             backQuote(header.getByPosition(column_idx).name),
             type.getName(),
             text_here());
@@ -1002,8 +1003,10 @@ A streaming table engine ([Kafka](/reference/engines/table-engines/integrations/
 [S3Queue](/reference/engines/table-engines/integrations/s3queue),
 [FileLog](/reference/engines/table-engines/special/filelog) and the like) consumes the
 data on its own when it feeds materialized views, and there is no user whose access rights
-could apply. Expressions are never interpreted in such data, regardless of the
-settings: only literals are accepted, and a value that is not a literal is a parsing error.
+could apply. The same is true for the source of a [dictionary](/reference/statements/create/dictionary)
+(a file, a response of an HTTP server, the output of a command). Expressions are never
+interpreted in such data, regardless of the settings: only literals are accepted, and a
+value that is not a literal is a parsing error.
 
 ### Selecting data {#selecting-data}
 
