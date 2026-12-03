@@ -123,13 +123,13 @@ public:
     ~CacheDictionaryUpdateQueue();
 
     /// Get configuration that was passed to constructor
-    const CacheDictionaryUpdateQueueConfiguration & getConfiguration() const { return configuration; }
+    [[nodiscard]] const CacheDictionaryUpdateQueueConfiguration & getConfiguration() const { return configuration; }
 
     /// Get the thread pool that was passed to constructor
-    ThreadPool & getThreadPool() const { return update_pool; }
+    [[nodiscard]] ThreadPool & getThreadPool() const { return update_pool; }
 
     /// Is queue finished
-    bool isFinished() const { return update_queue.isFinished(); }
+    [[nodiscard]] bool isFinished() const { return update_queue.isFinished(); }
 
     /// Synchronous wait for update queue to stop. Can be called more than once.
     void stopAndWait();
