@@ -53,6 +53,9 @@ SELECT count() FROM d2 SETTINGS additional_table_filters = {'d2': 'dec / 3 > 0.3
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(x -> bitNot(n) > x, [65533])'};
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(n -> bitNot(n) = 254, [toUInt8(k)])'};
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': '(n AS x) > 0 AND bitNot(x) > 65533'};
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'formatRowNoNewline(\'TSKV\', n, bitNot(n)) = \'n=1\\tbitNot(n)=65534\''};
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'bitNot(tupleElement(tuple(n), \'n\')) = 65533'}, enable_named_columns_in_function_tuple = 1;
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'n'};
 
 SELECT 'argument names';
 SELECT k, formatRowNoNewline('TSKV', n, bitNot(n)), tupleElement(tuple(n), 'n') FROM d1 ORDER BY k SETTINGS enable_named_columns_in_function_tuple = 1;
@@ -117,6 +120,7 @@ SELECT max(x) FROM d_arr2 ARRAY JOIN a AS x;
 SELECT k, n.null FROM d_arr WHERE n.null = 1 OR k = 2 ORDER BY k;
 SELECT n.null, count() FROM d_arr GROUP BY ROLLUP(n.null) ORDER BY n.null SETTINGS group_by_use_nulls = 1;
 SELECT k FROM d_arr ORDER BY k SETTINGS additional_table_filters = {'d_arr': 'n.null = 1 OR k = 2'};
+SELECT k FROM d_arr ORDER BY k SETTINGS additional_table_filters = {'d_arr': 'formatRowNoNewline(\'TSKV\', n, n.null) = \'n=1\\tn.null=0\''};
 SELECT t_r.k, d_arr.n.null FROM d_arr RIGHT JOIN t_r ON d_arr.k = t_r.k ORDER BY t_r.k SETTINGS join_use_nulls = 1;
 SELECT k, formatRowNoNewline('TSKV', n.null), t.n FROM d_arr ARRAY JOIN [tuple(n)] AS t ORDER BY k SETTINGS enable_named_columns_in_function_tuple = 1;
 -- A column named like the subcolumn is read as stored; a dotted column is cast like any other.
@@ -125,6 +129,7 @@ INSERT INTO t_s VALUES (1, 1, 7, 1), (2, 2, 8, 2);
 CREATE TABLE d_s (k UInt32, n Nullable(UInt16), `n.null` UInt8, `p.q` UInt16) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_s);
 SELECT k, n.null, bitNot(n), bitNot(p.q) FROM d_s WHERE n.null = 8 ORDER BY k;
 SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'n.null = 8'};
+SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'formatRowNoNewline(\'TSKV\', n) = \'n=1\' AND n.null = 7'};
 SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'bitNot(p.q) > 65533'};
 SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'bitNot(`p.q`) > 65533'};
 

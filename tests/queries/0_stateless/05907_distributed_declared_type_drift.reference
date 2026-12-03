@@ -28,6 +28,10 @@ additional_table_filters
 1
 1
 1
+1
+2
+1
+2
 argument names
 1	n=1\tbitNot(n)=65534	1
 2	n=2\tbitNot(n)=65533	2
@@ -106,6 +110,7 @@ ARRAY JOIN and a subcolumn of the declared type
 0	2
 \N	2
 2
+1
 1	0
 2	0
 3	\N
@@ -113,6 +118,7 @@ ARRAY JOIN and a subcolumn of the declared type
 2	n.null=0	2
 2	8	65533	65533
 2
+1
 1
 1
 after ALTER of the Distributed table

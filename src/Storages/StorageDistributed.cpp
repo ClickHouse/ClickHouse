@@ -1075,10 +1075,27 @@ bool rewriteJoinToGlobalJoinIfNeeded(QueryTreeNodePtr join_tree)
     return rewrite;
 }
 
+/// Adds the aliases and the first parts of the compound identifiers in `ast`; subqueries are other scopes.
+void collectBoundNames(const ASTPtr & ast, NameSet & names)
+{
+    if (ast->as<ASTSelectWithUnionQuery>())
+        return;
+    if (auto alias = ast->tryGetAlias(); !alias.empty())
+        names.insert(std::move(alias));
+    if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && identifier->name_parts.size() > 1)
+        names.insert(identifier->name_parts.front());
+    for (const auto & child : ast->children)
+        collectBoundNames(child, names);
+}
+
 /// Casts each identifier of a drifted column, and derives each subcolumn only its declared type has, unless an enclosing lambda
-/// declares the name; subqueries are other scopes.
+/// declares the name; subqueries are other scopes. Adds each result without an alias to `unnamed` with the name of its identifier.
 void castDriftedIdentifiers(
-    ASTPtr & ast, const DriftedColumnTypes & types, const ColumnsDescription & declared_columns, const NameSet & lambda_parameters = {})
+    ASTPtr & ast,
+    const DriftedColumnTypes & types,
+    const ColumnsDescription & declared_columns,
+    std::vector<std::pair<ASTPtr, String>> & unnamed,
+    const NameSet & lambda_parameters = {})
 {
     if (auto * identifier = ast->as<ASTIdentifier>())
     {
@@ -1086,12 +1103,13 @@ void castDriftedIdentifiers(
             return;
         /// The alias of the identifier names the cast value.
         const String alias = identifier->tryGetAlias();
-        if (auto it = types.find(identifier->name()); it != types.end())
+        String name = identifier->name();
+        if (auto it = types.find(name); it != types.end())
         {
             identifier->setAlias({});
             ast = makeASTFunction("_CAST", ast, make_intrusive<ASTLiteral>(it->second.second->getName()));
         }
-        else if (auto subcolumn = findSubcolumnOfDeclaredType(identifier->name(), types, declared_columns))
+        else if (auto subcolumn = findSubcolumnOfDeclaredType(name, types, declared_columns))
         {
             const auto & [drifted, subcolumn_name] = *subcolumn;
             ast = makeASTFunction(
@@ -1100,9 +1118,19 @@ void castDriftedIdentifiers(
                 make_intrusive<ASTLiteral>(subcolumn_name));
         }
         else
+        {
+            /// A dotted column name stays one part, which the alias of a drifted column named like its first part cannot capture.
+            if (identifier->name_parts.size() > 1 && types.contains(identifier->name_parts.front()) && declared_columns.has(name))
+            {
+                ast = make_intrusive<ASTIdentifier>(name);
+                ast->setAlias(alias);
+            }
             return;
+        }
         if (!alias.empty())
             ast->setAlias(alias);
+        else
+            unnamed.emplace_back(ast, std::move(name));
         return;
     }
     if (ast->as<ASTSelectWithUnionQuery>())
@@ -1115,11 +1143,11 @@ void castDriftedIdentifiers(
             for (const auto & parameter : tuple->arguments->children)
                 if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
                     parameters.insert(parameter_identifier->name());
-        castDriftedIdentifiers(function->arguments->children[1], types, declared_columns, parameters);
+        castDriftedIdentifiers(function->arguments->children[1], types, declared_columns, unnamed, parameters);
         return;
     }
     for (auto & child : ast->children)
-        castDriftedIdentifiers(child, types, declared_columns, lambda_parameters);
+        castDriftedIdentifiers(child, types, declared_columns, unnamed, lambda_parameters);
 }
 
 /// `shard_table_expression` receives the node of the result that reads the shard's table; null for a table function.
@@ -1319,7 +1347,16 @@ void StorageDistributed::read(
         {
             modified_query_info.additional_filter_ast = modified_query_info.additional_filter_ast->clone();
             UserDefinedSQLFunctionVisitor::visit(modified_query_info.additional_filter_ast, local_context);
-            castDriftedIdentifiers(modified_query_info.additional_filter_ast, drifted_columns, storage_snapshot->metadata->getColumns());
+            std::vector<std::pair<ASTPtr, String>> unnamed;
+            castDriftedIdentifiers(
+                modified_query_info.additional_filter_ast, drifted_columns, storage_snapshot->metadata->getColumns(), unnamed);
+            /// A shard names function arguments (`formatRow`, a named `tuple`) by their text, so a cast gets the name of its column,
+            /// unless that alias would capture another name of the filter. The condition itself cannot have an alias.
+            NameSet bound_names;
+            collectBoundNames(modified_query_info.additional_filter_ast, bound_names);
+            for (auto & [cast, name] : unnamed)
+                if (cast != modified_query_info.additional_filter_ast && !bound_names.contains(name))
+                    cast->setAlias(name);
         }
 
         /// Convert grouping function specializations (e.g. __groupingForGroupingSets -> grouping)

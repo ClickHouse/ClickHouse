@@ -313,11 +313,13 @@ void castColumnsToTypes(
             /// `group_by_use_nulls` wraps the rewritten reference again, unlike `join_use_nulls`.
             if (removeNullableOrLowCardinalityNullable(type)->equals(*removeNullableOrLowCardinalityNullable(subcolumn_type)))
             {
+                /// Replacing `node` can destroy `column`.
+                auto column_name = column->getColumnName();
                 node = buildSubcolumnOfCast(
                     subcolumn->first, subcolumn->second, table_expression, context, keep_nullable && !type->equals(*subcolumn_type));
                 casts.insert(node.get());
                 if (named_casts)
-                    named_casts->emplace_back(column->getColumnName(), node);
+                    named_casts->emplace_back(std::move(column_name), node);
             }
         }
         else if (auto key_column = std::ranges::find_if(
