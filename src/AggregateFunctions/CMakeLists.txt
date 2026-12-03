@@ -23,8 +23,16 @@ extract_into_parent_list(clickhouse_aggregate_functions_headers dbms_headers
 # to BMI2 `bzhi`/`shlxq`/`shrxq`, which is slightly slower than the legacy `shl %cl + not + test`
 # sequence on Sapphire Rapids (regresses `uniq_stored #1` by ~9%). Disabling BMI1/BMI2 on this TU
 # keeps the rest of v3 (AVX2/FMA/etc.) while restoring the legacy shift codegen.
+# The `uniq` factories are split across several translation units; all of them keep the same flags.
 if (ARCH_AMD64 AND X86_ARCH_LEVEL VERSION_GREATER_EQUAL 3)
-    set_source_files_properties(AggregateFunctionUniq.cpp PROPERTIES COMPILE_FLAGS "-mno-bmi -mno-bmi2")
+    set_source_files_properties(
+        AggregateFunctionUniq.cpp
+        AggregateFunctionUniqUniquesHashSet.cpp
+        AggregateFunctionUniqHLL12.cpp
+        AggregateFunctionUniqExact.cpp
+        AggregateFunctionUniqExactParallelMerge.cpp
+        AggregateFunctionUniqTheta.cpp
+        PROPERTIES COMPILE_FLAGS "-mno-bmi -mno-bmi2")
 endif()
 
 add_library(clickhouse_aggregate_functions ${clickhouse_aggregate_functions_headers} ${clickhouse_aggregate_functions_sources})

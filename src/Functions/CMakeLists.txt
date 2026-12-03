@@ -20,6 +20,12 @@ set(DBMS_FUNCTIONS
     checkHyperscanRegexp.cpp # checkHyperscanRegexp (Used by MultiMatchAnyImpl.h, multiMatchAny.cpp)
     CastOverloadResolver.cpp # createInternalCast (Used by WindowTransform.cpp, KeyCondition.cpp...)
     FunctionsConversion.cpp # createFunctionBaseCast (Used by CastOverloadResolver.cpp)
+    FunctionsConversion_wrapUnsigned.cpp
+    FunctionsConversion_wrapSigned.cpp
+    FunctionsConversion_wrapFloat.cpp
+    FunctionsConversion_wrapDate.cpp
+    FunctionsConversion_wrapDecimal.cpp
+    FunctionsConversion_wrapDateTime64.cpp
     FunctionsConversion_impl00.cpp
     FunctionsConversion_impl01.cpp
     FunctionsConversion_impl02.cpp
