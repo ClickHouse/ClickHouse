@@ -78,5 +78,18 @@ WHERE current_database = currentDatabase() AND event_date >= yesterday() AND typ
     AND log_comment IN ('05999_join_by_partitions_spilling_off', '05999_join_by_partitions_spilling_on')
 ORDER BY log_comment;
 
+SELECT 'the analysis of a join executed by partitions';
+-- The report of the join is made of the reports of the joins of the groups: of the groups which spilled,
+-- which report what they spilled, and of the groups which did not. The rows of the two sides are of the
+-- four months which both tables have. The sides are printed sorted, as their order depends on randomized settings.
+-- A runtime filter would take an unknown part of the rows of the left side away before the join.
+SELECT arraySort(groupArrayIf(extract(explain, '(?:Left|Right): (?:rows estimated [^·]+ · )?rows ([^·]+) ·'), explain NOT LIKE '%Spill: %')), countIf(explain LIKE '%Spill: %')
+FROM (EXPLAIN ANALYZE SELECT count() FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.d = r.d AND l.k = r.k SETTINGS query_plan_join_shard_by_partitions = 1, enable_join_runtime_filters = 0, max_bytes_before_external_join = '1G')
+WHERE explain LIKE '%Left: %' OR explain LIKE '%Right: %' OR explain LIKE '%Spill: %';
+
+SELECT arraySort(groupArrayIf(extract(explain, '(?:Left|Right): (?:rows estimated [^·]+ · )?rows ([^·]+) ·'), explain NOT LIKE '%Spill: %')), countIf(explain LIKE '%Spill: %')
+FROM (EXPLAIN ANALYZE SELECT count() FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.d = r.d AND l.k = r.k SETTINGS query_plan_join_shard_by_partitions = 1, enable_join_runtime_filters = 0)
+WHERE explain LIKE '%Left: %' OR explain LIKE '%Right: %' OR explain LIKE '%Spill: %';
+
 DROP TABLE jbp_l;
 DROP TABLE jbp_r;

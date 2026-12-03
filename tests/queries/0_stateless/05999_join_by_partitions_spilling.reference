@@ -25,3 +25,6 @@ results when the groups spill
 the groups spill on their own
 05999_join_by_partitions_spilling_off	1	0
 05999_join_by_partitions_spilling_on	0	1
+the analysis of a join executed by partitions
+['13.30 thousand','13.45 thousand']	0
+['13.30 thousand','13.45 thousand']	1
