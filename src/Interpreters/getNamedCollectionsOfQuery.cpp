@@ -223,6 +223,13 @@ void collectQuery(const ASTPtr & ast, NamedCollectionsOfQuery & result, bool tab
         collectTableFunction(*function, result);
         return;
     }
+    else if (table_function_argument && function && function->name == "equals" && function->arguments)
+    {
+        /// A named argument, `Remote(collection, database = fuzzJSON(other_collection))`.
+        for (const auto & argument : function->arguments->children)
+            collectQuery(argument, result, /*table_function_argument=*/ true);
+        return;
+    }
 
     for (const auto & child : ast->children)
         collectQuery(child, result);

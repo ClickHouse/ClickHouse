@@ -1,6 +1,10 @@
 without NAMED COLLECTION
-local: the grant NAMED COLLECTION ON nc
-on cluster: the grant NAMED COLLECTION ON nc
+argument, local: the grant NAMED COLLECTION ON nc
+argument, on cluster: the grant NAMED COLLECTION ON nc
+named argument, local: the grant NAMED COLLECTION ON nc
+named argument, on cluster: the grant NAMED COLLECTION ON nc
 with all the grants
-local: 1
-on cluster: 1
+argument, local: 1
+argument, on cluster: 1
+named argument, local: 1
+named argument, on cluster: 1
