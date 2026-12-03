@@ -99,7 +99,7 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
                     using ColumnDataType = typename Types::LeftType;
                     using ColumnType = typename ColumnDataType::ColumnType;
 
-                    initializeQueues<SpecializedSingleColumnSortCursor<ColumnType>>();
+                    initializeQueues<SingleColumnSortCursor<ColumnType>>();
                     return true;
                 });
         }
