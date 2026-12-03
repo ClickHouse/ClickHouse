@@ -160,8 +160,6 @@ template <typename Data>
 class AggregateFunctionDistinct final : public IAggregateFunctionHelper<AggregateFunctionDistinct<Data>>
 {
 private:
-    /// Not `IAggregateFunctionDataHelper`, because its `addBatchLookupTable8` is final, and it adds the rows one by one
-    /// for the functions that allocate memory in the arena, see `addBatchToNested`.
     static Data & data(AggregateDataPtr __restrict place) { return *reinterpret_cast<Data *>(place); }  /// NOLINT(readability-non-const-parameter)
     static const Data & data(ConstAggregateDataPtr __restrict place) { return *reinterpret_cast<const Data *>(place); }
 
@@ -419,23 +417,6 @@ public:
     {
         addBatchToNested(
             row_begin, row_end, columns, arena, if_argument_pos, [&](size_t row) { return places[row] + place_offset; }, places, place_offset);
-    }
-
-    void addBatchLookupTable8(
-        size_t row_begin, size_t row_end,
-        AggregateDataPtr * map, size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init,
-        const UInt8 * key,
-        const IColumn ** columns,
-        Arena * arena) const override
-    {
-        addBatchToNested(row_begin, row_end, columns, arena, -1, [&](size_t row)
-        {
-            AggregateDataPtr & place = map[key[row]];
-            if (unlikely(!place))
-                init(place);
-            return place + place_offset;
-        });
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
