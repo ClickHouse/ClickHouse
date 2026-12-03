@@ -47,6 +47,15 @@ struct TopicPartitionOffset
     [[nodiscard]] TopicPartition topicPartition() const { return {topic, partition}; }
 };
 
+/// What to do when there is no committed offset for a partition, or it is out of range.
+enum class OffsetResetPolicy : UInt8
+{
+    Earliest,
+    Latest,
+    /// Report an error and do not consume the partition.
+    Error,
+};
+
 struct RecordHeader
 {
     String key;

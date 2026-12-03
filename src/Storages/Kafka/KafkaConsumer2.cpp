@@ -77,13 +77,26 @@ KafkaConsumer2::KafkaConsumer2(
 /// a plain synchronous teardown.
 KafkaConsumer2::~KafkaConsumer2() = default;
 
-void KafkaConsumer2::createConsumer(Kafka::ClientConfig consumer_config)
+void KafkaConsumer2::createConsumer(Configuration configuration)
 {
     if (client)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "KafkaConsumer2::createConsumer called when consumer already exists");
 
-    client_id = consumer_config.client_id;
-    client = std::make_unique<Kafka::Client>(std::move(consumer_config));
+    client_id = configuration.client.client_id;
+    fetch_max_bytes = configuration.fetch_max_bytes;
+    fetch_min_bytes = configuration.fetch_min_bytes;
+    offset_reset_policy = configuration.offset_reset_policy;
+    client = std::make_unique<Kafka::Client>(std::move(configuration.client));
+}
+
+Kafka::PartitionReader & KafkaConsumer2::createReader(const TopicPartition & topic_partition, Int64 offset)
+{
+    auto & reader = readers
+        .try_emplace(topic_partition, *client, Kafka::TopicPartition{topic_partition.topic, topic_partition.partition_id}, offset)
+        .first->second;
+    reader.setFetchMaxBytes(fetch_max_bytes);
+    reader.setFetchMinBytes(fetch_min_bytes);
+    return reader;
 }
 
 void KafkaConsumer2::updateOffsets(TopicPartitionOffsets && topic_partition_offsets)
@@ -106,7 +119,7 @@ void KafkaConsumer2::updateOffsets(TopicPartitionOffsets && topic_partition_offs
         else if (const auto it = readers.find(tp); it != readers.end())
             it->second.seek(offset);
         else
-            readers.try_emplace(tp, *client, Kafka::TopicPartition{tp.topic, tp.partition_id}, offset);
+            createReader(tp, offset);
     }
 
     messages.clear();
@@ -134,28 +147,74 @@ Kafka::PartitionReader & KafkaConsumer2::readerFor(const TopicPartition & topic_
     }
 
     /// The partition has no offset in Keeper. It starts at the offset that the consumer group has
-    /// in the brokers, and at the earliest offset when the group has none either.
+    /// in the brokers, and where `auto.offset.reset` says when the group has none either.
     const Kafka::TopicPartition tp{topic_partition.topic, topic_partition.partition_id};
     Int64 offset = -1;
     for (const auto & committed : client->fetchCommittedOffsets(group, {tp}, OFFSET_RESOLUTION_TIMEOUT))
         offset = committed.offset;
     if (offset < 0)
     {
-        offset = client->listOffset(tp, Kafka::OffsetSpec::earliest(), OFFSET_RESOLUTION_TIMEOUT);
+        offset = resetOffset(tp);
         LOG_TRACE(
             log,
-            "Topic-partition [{}:{}] has no committed offset in Keeper or Kafka, starting from the earliest offset {}",
+            "Topic-partition [{}:{}] has no committed offset in Keeper or Kafka, starting from the offset {}",
             tp.topic,
             tp.partition,
             offset);
     }
 
-    auto & reader = readers.try_emplace(topic_partition, *client, tp, offset).first->second;
+    auto & reader = createReader(topic_partition, offset);
     {
         std::lock_guard lock(offsets_snapshot_mutex);
         offsets_snapshot[topic_partition] = offset;
     }
     return reader;
+}
+
+Int64 KafkaConsumer2::resetOffset(const Kafka::TopicPartition & tp)
+{
+    switch (offset_reset_policy)
+    {
+        case Kafka::OffsetResetPolicy::Earliest:
+            return client->listOffset(tp, Kafka::OffsetSpec::earliest(), OFFSET_RESOLUTION_TIMEOUT);
+        case Kafka::OffsetResetPolicy::Latest:
+            return client->listOffset(tp, Kafka::OffsetSpec::latest(), OFFSET_RESOLUTION_TIMEOUT);
+        case Kafka::OffsetResetPolicy::Error:
+            throw Kafka::Exception(
+                Kafka::BrokerCode{Kafka::BrokerError::OFFSET_OUT_OF_RANGE},
+                "There is no valid offset for {}[{}] and `auto.offset.reset` is to fail",
+                tp.topic,
+                tp.partition);
+    }
+}
+
+KafkaConsumer2::Messages KafkaConsumer2::pollReader(Kafka::PartitionReader & reader, size_t max_messages)
+{
+    const std::chrono::milliseconds timeout{poll_timeout};
+    try
+    {
+        return reader.poll(timeout, max_messages);
+    }
+    catch (const Kafka::Exception & e)
+    {
+        if (e.getKind() != Kafka::ErrorKind::Broker || e.getBrokerCode() != Kafka::BrokerError::OFFSET_OUT_OF_RANGE)
+            throw;
+    }
+
+    /// The records at the offset do not exist: they were deleted by the retention of the topic while
+    /// nobody read it, or the topic was created again. It was the same with librdkafka: the partition
+    /// continues from where `auto.offset.reset` says, and the messages in between, if any, are lost.
+    const auto & tp = reader.topicPartition();
+    const auto offset = resetOffset(tp);
+    LOG_WARNING(
+        log,
+        "The offset {} of topic-partition [{}:{}] is out of range, continuing from the offset {}",
+        reader.position(),
+        tp.topic,
+        tp.partition,
+        offset);
+    reader.seek(offset);
+    return reader.poll(timeout, max_messages);
 }
 
 // it does the poll when needed
@@ -189,7 +248,7 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
     try
     {
         reader = &readerFor(topic_partition);
-        new_messages = reader->poll(std::chrono::milliseconds(poll_timeout), messages_to_pull);
+        new_messages = pollReader(*reader, messages_to_pull);
     }
     catch (const Kafka::Exception & e)
     {

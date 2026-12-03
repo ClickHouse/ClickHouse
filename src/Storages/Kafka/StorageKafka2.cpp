@@ -699,7 +699,7 @@ KafkaConsumer2Ptr StorageKafka2::createKafkaConsumer(size_t consumer_number)
         log, getPollMaxBatchSize(), getPollTimeoutMillisecond(), stream_cancelled, topics, group, getSchemaRegistrySkipBytes());
 }
 
-Kafka::ClientConfig StorageKafka2::getConsumerClientConfig(size_t consumer_number)
+KafkaConsumer2::Configuration StorageKafka2::getConsumerConfiguration(size_t consumer_number)
 {
     KafkaConfigLoader::ConsumerConfigParams params{
         {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
@@ -709,7 +709,15 @@ Kafka::ClientConfig StorageKafka2::getConsumerClientConfig(size_t consumer_numbe
         consumer_number,
         client_id,
         getMaxBlockSize()};
-    return KafkaConfigLoader::getConsumerConfiguration(*this, params).client;
+    auto configuration = KafkaConfigLoader::getConsumerConfiguration(*this, params);
+    /// There is no consumer group here, so the rest of its configuration (the session, the heartbeats,
+    /// the assignment strategy) has nothing to apply to.
+    return {
+        .client = std::move(configuration.client),
+        .fetch_max_bytes = configuration.group.max_partition_fetch_bytes,
+        .fetch_min_bytes = configuration.group.fetch_min_bytes,
+        .offset_reset_policy = configuration.group.auto_offset_reset,
+    };
 }
 
 size_t StorageKafka2::getMaxBlockSize() const
@@ -1482,7 +1490,7 @@ StorageKafka2::KeeperHandlingConsumerPtr StorageKafka2::acquireConsumer(size_t i
             idx);
 
     auto consumer = consumers[idx];
-    const auto created_consumer = consumer->startUsing([&] { return getConsumerClientConfig(idx); });
+    const auto created_consumer = consumer->startUsing([&] { return getConsumerConfiguration(idx); });
 
     if (created_consumer)
         LOG_TRACE(log, "Created #{} consumer", idx);

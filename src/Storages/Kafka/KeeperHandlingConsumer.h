@@ -129,7 +129,7 @@ public:
     /// Returns an OffsetGuard that rollbacks the offsets unless it is committed or deactivated.
     std::optional<OffsetGuard> poll(MessageSinkFunction & message_sink);
 
-    using ConfigCreator = std::function<Kafka::ClientConfig()>;
+    using ConfigCreator = std::function<KafkaConsumer2::Configuration()>;
     /// Returns true if a new consumer was created
     bool startUsing(const ConfigCreator & config_creator);
     void stopUsing();

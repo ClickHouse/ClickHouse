@@ -205,9 +205,9 @@ private:
 
     void assertActive() const;
     KafkaConsumer2Ptr createKafkaConsumer(size_t consumer_number);
-    /// Full client configuration for one consumer slot (table settings merged
+    /// The configuration for one consumer slot (table settings merged
     /// with the global kafka properties of the server configuration).
-    Kafka::ClientConfig getConsumerClientConfig(size_t consumer_number);
+    KafkaConsumer2::Configuration getConsumerConfiguration(size_t consumer_number);
 
     void threadFunc(size_t idx);
 

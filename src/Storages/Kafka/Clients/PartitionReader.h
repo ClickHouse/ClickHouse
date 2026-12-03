@@ -36,6 +36,8 @@ public:
     [[nodiscard]] Int64 highWatermark() const { return high_watermark; }
     /// Per-fetch partition byte budget (default 1 MiB).
     void setFetchMaxBytes(Int32 max_bytes) { fetch_max_bytes = max_bytes; }
+    /// The broker holds a fetch, up to the `max_wait` of the poll, while it has less than that (default 1 byte).
+    void setFetchMinBytes(Int32 min_bytes) { fetch_min_bytes = min_bytes; }
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -54,6 +56,7 @@ private:
     Int64 pos = 0;
     Int64 high_watermark = -1;
     Int32 fetch_max_bytes = 1 << 20;
+    Int32 fetch_min_bytes = 1;
     /// Fetched-but-not-yet-served records plus where the last fetch ended
     /// (which can be past the last record: trailing control batches).
     std::vector<Record> buffer;

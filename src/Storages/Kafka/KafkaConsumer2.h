@@ -41,9 +41,8 @@ class KafkaConsumer2 : public IKafkaExceptionInfoSink, public std::enable_shared
 {
 public:
     /// Sentinel for "no offset stored in Keeper". At the first poll of such a partition the
-    /// consumer resolves it to the broker-committed offset of the consumer group, falling back
-    /// to the earliest offset (the `auto.offset.reset=earliest` behavior of the
-    /// librdkafka-based implementation).
+    /// consumer resolves it to the broker-committed offset of the consumer group, and when the
+    /// group has none, to what `auto.offset.reset` says (the earliest offset by default).
     static inline constexpr int64_t INVALID_OFFSET = -1001;
 
     struct TopicPartition
@@ -98,9 +97,22 @@ public:
 
     ~KafkaConsumer2() override;
 
+    /// What the consumer takes from the configuration of the table and of the server.
+    struct Configuration
+    {
+        Kafka::ClientConfig client;
+        /// `fetch.message.max.bytes`: how many bytes of a partition one fetch asks for.
+        Int32 fetch_max_bytes = 1 << 20;
+        /// `fetch.min.bytes`: the broker holds a fetch, up to the poll timeout, while it has less than that.
+        Int32 fetch_min_bytes = 1;
+        /// `auto.offset.reset`: where to read a partition from when there is no offset for it,
+        /// or when its offset is out of range (the records were deleted, the topic was created again).
+        Kafka::OffsetResetPolicy offset_reset_policy = Kafka::OffsetResetPolicy::Earliest;
+    };
+
     /// Creating the client is cheap (it owns no threads and connects lazily),
     /// but it is still done on first use only, like before.
-    void createConsumer(Kafka::ClientConfig consumer_config);
+    void createConsumer(Configuration configuration);
     bool hasConsumer() const { return client != nullptr; }
 
     auto pollTimeout() const { return poll_timeout; }
@@ -170,6 +182,9 @@ private:
     std::atomic<UInt64> num_messages_read = 0;
 
     std::unique_ptr<Kafka::Client> client;
+    Int32 fetch_max_bytes = 1 << 20;
+    Int32 fetch_min_bytes = 1;
+    Kafka::OffsetResetPolicy offset_reset_policy = Kafka::OffsetResetPolicy::Earliest;
     /// Reported as the consumer id of system.kafka_consumers (there is no
     /// group member id: the client never joins a consumer group).
     String client_id;
@@ -207,6 +222,11 @@ private:
     /// The reader of an assigned topic-partition. It asks the brokers for the start offset of
     /// a partition that has none in Keeper, so it throws `Kafka::Exception`.
     Kafka::PartitionReader & readerFor(const TopicPartition & topic_partition);
+    Kafka::PartitionReader & createReader(const TopicPartition & topic_partition, Int64 offset);
+    /// The offset to read a partition from according to `auto.offset.reset`.
+    Int64 resetOffset(const Kafka::TopicPartition & tp);
+    /// A poll of the reader. An offset that is out of range is reset once according to `auto.offset.reset`.
+    Messages pollReader(Kafka::PartitionReader & reader, size_t max_messages);
 };
 
 }

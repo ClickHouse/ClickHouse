@@ -67,6 +67,7 @@ std::vector<Record> PartitionReader::poll(std::chrono::milliseconds max_wait, si
     spec.offset = pos;
     spec.max_wait_ms = static_cast<Int32>(max_wait.count());
     spec.max_bytes = fetch_max_bytes;
+    spec.min_bytes = fetch_min_bytes;
 
     /// The leader that names a replica to read from sends no records, so the fetch is repeated
     /// once, to that replica: a poll does not come back empty only because of the redirection.
