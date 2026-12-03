@@ -33,6 +33,13 @@ struct PostgreSQLTableStructure
         bool atthasdef;
         char attgenerated;
         std::string attr_def;
+        /// Raw remote nullability (`pg_attribute.attnotnull`) and whether the column's collation is
+        /// deterministic. Used by the mutation (DELETE) equivalence check, which needs the untranslated
+        /// catalog facts rather than the ClickHouse type they are mapped into. A column with no collation,
+        /// and every collation on PostgreSQL < 12 (which has no non-deterministic collations), is
+        /// deterministic.
+        bool attnotnull = false;
+        bool collation_is_deterministic = true;
     };
     using Attributes = std::unordered_map<std::string, PGAttribute>;
 

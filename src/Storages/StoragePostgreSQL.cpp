@@ -121,47 +121,15 @@ constexpr int PG_TYPE_OID_TEXT = 25;
 constexpr int PG_TYPE_OID_VARCHAR = 1043;
 constexpr int PG_TYPE_OID_UUID = 2950;
 
+/// The per-column catalog facts the delete-pushdown equivalence check needs, adapted from the shared
+/// `fetchPostgreSQLTableStructure` (see `mutate`): the raw remote type OID, whether the column's collation
+/// is deterministic, and whether it is nullable in PostgreSQL.
 struct RemoteColumnForMutation
 {
     int type_oid = 0;
     bool collation_is_deterministic = true;
     bool is_nullable = true;
 };
-
-/// Read, in the caller's transaction (so it is the same snapshot the delete runs against), the type OID
-/// and collation determinism of every column of the target table. The relation is resolved with the
-/// already-quoted identifier cast to `regclass`, exactly as the delete statement resolves it (honouring
-/// the search path), so a table that does not exist raises PostgreSQL's own `42P01` here rather than a
-/// misleading per-column error. `pg_collation.collisdeterministic` exists only in PostgreSQL 12+, but
-/// non-deterministic collations were introduced in 12 too, so on older servers every collation is
-/// deterministic and the column is simply not referenced.
-std::unordered_map<String, RemoteColumnForMutation>
-fetchRemoteColumnsForMutation(pqxx::work & tx, const String & quoted_table)
-{
-    const bool has_collation_determinism
-        = tx.exec("SELECT current_setting('server_version_num')::int >= 120000")[0][0].as<bool>();
-    const String determinism = has_collation_determinism ? "COALESCE(c.collisdeterministic, true)" : "true";
-
-    const String query = fmt::format(
-        "SELECT a.attname, a.atttypid, {}, a.attnotnull "
-        "FROM pg_attribute a "
-        "LEFT JOIN pg_collation c ON c.oid = a.attcollation "
-        "WHERE a.attrelid = {}::regclass AND NOT a.attisdropped AND a.attnum > 0",
-        determinism, tx.quote(quoted_table));
-
-    std::unordered_map<String, RemoteColumnForMutation> columns;
-    const pqxx::result rows = tx.exec(query);
-    /// The row iterator yields a lightweight `row_ref` by value, so bind it by value (a reference
-    /// would bind to a temporary, which `-Wrange-loop-bind-reference` rejects).
-    for (const auto row : rows)
-        columns.emplace(
-            row[0].as<std::string>(),
-            RemoteColumnForMutation{
-                .type_oid = row[1].as<int>(),
-                .collation_is_deterministic = row[2].as<bool>(),
-                .is_nullable = !row[3].as<bool>()});
-    return columns;
-}
 
 /// Throw unless the remote column's comparison semantics are provably identical to the ClickHouse
 /// column's for this usage, so a pushed-down DELETE removes exactly the rows the query selected. This is
@@ -928,7 +896,22 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
         /// translated in full or the query fails (see `transformMutationPredicateForExternalDatabase`),
         /// and each predicate column must be provably equivalent between the two engines, because a
         /// mutation commits whatever the remote matched and cannot re-filter it locally.
-        const auto remote_columns = fetchRemoteColumnsForMutation(tx, quoted_table);
+        /// Read the target's structure through the shared catalog fetch, in THIS transaction. It resolves
+        /// the same relation the delete targets (from the same table name and schema `quoted_table` above
+        /// is built from, honouring the search path), and returns each column's raw type OID, nullability
+        /// and collation determinism — the untranslated facts the equivalence check needs.
+        const auto remote_structure = fetchPostgreSQLTableStructure(
+            tx, remote_table_or_query.getTableName(), remote_table_schema,
+            /*use_nulls=*/true, /*with_primary_key=*/false, /*with_replica_identity_index=*/false, /*columns=*/{});
+
+        std::unordered_map<String, RemoteColumnForMutation> remote_columns;
+        if (remote_structure.physical_columns)
+            for (const auto & [name, attr] : remote_structure.physical_columns->attributes)
+                remote_columns.emplace(name, RemoteColumnForMutation{
+                    .type_oid = attr.atttypid,
+                    .collation_is_deterministic = attr.collation_is_deterministic,
+                    .is_nullable = !attr.attnotnull});
+
         const String where = transformMutationPredicateForExternalDatabase(
             *alter_command->predicate,
             clickhouse_columns,

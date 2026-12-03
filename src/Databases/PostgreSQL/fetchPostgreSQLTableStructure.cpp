@@ -288,7 +288,7 @@ PostgreSQLTableStructure::ColumnsInfoPtr readNamesAndTypesList(
             }
             else
             {
-                std::tuple<std::string, std::string, std::string, uint16_t, std::string, std::string, std::string, std::string, std::string> row;
+                std::tuple<std::string, std::string, std::string, uint16_t, std::string, std::string, std::string, std::string, std::string, std::string> row;
                 while (stream >> row)
                 {
                     const auto column_name = std::get<0>(row);
@@ -307,7 +307,9 @@ PostgreSQLTableStructure::ColumnsInfoPtr readNamesAndTypesList(
                             .attnum = parse<int>(std::get<6>(row)),
                             .atthasdef = false,
                             .attgenerated = attgenerated.empty() ? char{} : char(attgenerated[0]),
-                            .attr_def = {}
+                            .attr_def = {},
+                            .attnotnull = std::get<2>(row) == /* not null */"t",
+                            .collation_is_deterministic = std::get<9>(row) != /* non-deterministic */"f",
                     });
 
                     ++i;
@@ -417,7 +419,7 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
         /// Quote each column name individually so a name containing a quote cannot break out of the
         /// literal (a plain join with `','` left the interpolated names unescaped).
         WriteBufferFromOwnString buffer;
-        buffer << " AND attname IN (";
+        buffer << " AND a.attname IN (";
         for (size_t i = 0; i < columns.size(); ++i)
         {
             if (i != 0)
@@ -444,20 +446,31 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
         "then 'attelemnotnull' else '''t''' end as element_not_null")};
     std::string element_not_null = elem_result[0][0].as<std::string>();
 
+    /// `pg_collation.collisdeterministic` exists only on PostgreSQL 12+, where non-deterministic collations
+    /// were introduced; on older servers every collation is deterministic. Select the determinism flag of
+    /// the column's collation when it exists (a column with no collation left-joins to NULL and is
+    /// deterministic), else the PostgreSQL-native constant. Mirrors the version trick used above.
+    pqxx::result coll_result{tx.exec(
+        "select case when current_setting('server_version_num')::int >= 120000 "
+        "then 'coalesce(c.collisdeterministic, true)' else 'true' end as collation_deterministic")};
+    std::string collation_deterministic = coll_result[0][0].as<std::string>();
+
     std::string query = fmt::format(
-           "SELECT attname AS name, " /// column name
-           "format_type(atttypid, atttypmod) AS type, " /// data type
-           "attnotnull AS not_null, " /// is nullable
-           "attndims AS dims, " /// array dimensions
-           "atttypid as type_id, "
-           "atttypmod as type_modifier, "
-           "attnum as att_num, "
+           "SELECT a.attname AS name, " /// column name
+           "format_type(a.atttypid, a.atttypmod) AS type, " /// data type
+           "a.attnotnull AS not_null, " /// is nullable
+           "a.attndims AS dims, " /// array dimensions
+           "a.atttypid as type_id, "
+           "a.atttypmod as type_modifier, "
+           "a.attnum as att_num, "
            "{} as generated, " /// if column has GENERATED
-           "{} as element_not_null " /// ClickHouse emulation only: nullability of the array elements
-           "FROM pg_attribute "
-           "WHERE attrelid = (SELECT oid FROM pg_class WHERE {}){}"
-           " AND NOT attisdropped AND attnum > 0 "
-           "ORDER BY attnum ASC", generated, element_not_null, where, columns_part); /// Now we use variable `generated` to form query string. End of trick.
+           "{} as element_not_null, " /// ClickHouse emulation only: nullability of the array elements
+           "{} as collation_deterministic " /// whether the column's collation is deterministic
+           "FROM pg_attribute a "
+           "LEFT JOIN pg_collation c ON c.oid = a.attcollation "
+           "WHERE a.attrelid = (SELECT oid FROM pg_class WHERE {}){}"
+           " AND NOT a.attisdropped AND a.attnum > 0 "
+           "ORDER BY a.attnum ASC", generated, element_not_null, collation_deterministic, where, columns_part); /// Now we use variable `generated` to form query string. End of trick.
 
     auto postgres_table_with_schema = postgres_schema.empty()
         ? doubleQuoteStringPostgreSQL(postgres_table)
@@ -600,6 +613,13 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
 template
 PostgreSQLTableStructure fetchPostgreSQLTableStructure(
         pqxx::nontransaction & tx, const String & postgres_table, const String & postrges_schema,
+        bool use_nulls, bool with_primary_key, bool with_replica_identity_index, const Strings & columns);
+
+/// The mutation (DELETE) path reads the target table's structure inside its own read-write transaction
+/// (a `pqxx::work`), so that the schema it validates is the snapshot the delete runs against.
+template
+PostgreSQLTableStructure fetchPostgreSQLTableStructure(
+        pqxx::work & tx, const String & postgres_table, const String & postgres_schema,
         bool use_nulls, bool with_primary_key, bool with_replica_identity_index, const Strings & columns);
 
 std::set<String> fetchPostgreSQLTablesList(pqxx::work & tx, const String & postgres_schema);
