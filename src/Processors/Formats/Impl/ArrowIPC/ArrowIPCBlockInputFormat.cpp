@@ -1952,7 +1952,20 @@ Chunk ArrowIPC::buildChunk(
                 /// such field), and it has the nulls it has there. Its values are converted in the column that
                 /// tells the hidden rows, which has the same subcolumns.
                 bool resolved_without_visibility_only_nulls = false;
-                if (const auto visibility_only_it = visibility_only_structs.find(src.field); visibility_only_it != visibility_only_structs.end())
+
+                /// Whether the name has a `null` part that the null map of a struct could take, when the struct is
+                /// `Nullable` only because a requested column asks for its null map (see below).
+                const std::string_view requested_subcolumn = std::string_view(header_column.name).substr(nested_table_name.size() + 1);
+                bool names_struct_null = false;
+                if (!format_settings.schema_inference_allow_nullable_tuple_type)
+                    for (const auto part : std::views::split(requested_subcolumn, '.'))
+                        names_struct_null |= boost::iequals(std::string_view(part.begin(), part.end()), "null");
+
+                /// Such a name is resolved below without the null maps of all the structs: the ones kept only for
+                /// the conversion are dropped here, but a struct above them can keep its null map for another
+                /// requested column (`T Tuple(u String)`), and its `null` subcolumn would be taken then.
+                const auto visibility_only_it = names_struct_null ? visibility_only_structs.end() : visibility_only_structs.find(src.field);
+                if (visibility_only_it != visibility_only_structs.end())
                 {
                     auto extractors_it = own_nulls_extractors.find(*nested_index);
                     if (extractors_it == own_nulls_extractors.end())
@@ -2020,13 +2033,9 @@ Chunk ArrowIPC::buildChunk(
                 /// and the null map of a leaf below it (`t.s.null`) would have the rows the struct hides. So a name
                 /// with a `null` part is resolved against the decoded column without the null maps of its structs
                 /// (see `dropUnrequestedStructNulls`), as it is when no other column asks for them.
-                if (!resolved_without_visibility_only_nulls && !format_settings.schema_inference_allow_nullable_tuple_type)
+                if (!resolved_without_visibility_only_nulls && names_struct_null)
                 {
-                    const std::string_view subcolumn = std::string_view(header_column.name).substr(nested_table_name.size() + 1);
-                    bool names_null = false;
-                    for (const auto part : std::views::split(subcolumn, '.'))
-                        names_null |= boost::iequals(std::string_view(part.begin(), part.end()), "null");
-                    if (names_null)
+                    const std::string_view subcolumn = requested_subcolumn;
                     {
                         auto extractor_it = struct_nulls_dropped_extractors.find(*nested_index);
                         if (extractor_it == struct_nulls_dropped_extractors.end())
