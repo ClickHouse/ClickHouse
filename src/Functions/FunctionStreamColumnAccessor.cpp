@@ -102,6 +102,7 @@ SELECT x, timeAttribute() FROM t STREAM WATERMARK FOR ts AS ts - INTERVAL 5 SECO
         getStreamColumnAccessorName(StreamColumn::TimeAttribute),
         [](ContextPtr) -> FunctionPtr { return std::make_shared<FunctionStreamColumnAccessor>(StreamColumn::TimeAttribute, nullptr); },
         documentation);
+    factory.registerAlias("rowTime", getStreamColumnAccessorName(StreamColumn::TimeAttribute));
 }
 
 }

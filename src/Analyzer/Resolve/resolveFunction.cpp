@@ -891,8 +891,14 @@ bool hasScopeDependentNodesForEarlyShortCircuit(
     return false;
 }
 
-FunctionOverloadResolverPtr createStreamColumnAccessor(StreamColumn stream_column, const IdentifierResolveScope & scope)
+FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResolverPtr & function, const IdentifierResolveScope & scope)
 {
+    const auto * resolver_adaptor = typeid_cast<const FunctionToOverloadResolverAdaptor *>(function.get());
+    const auto * accessor = resolver_adaptor ? typeid_cast<const FunctionStreamColumnAccessor *>(resolver_adaptor->getFunction()) : nullptr;
+    if (!accessor)
+        return function;
+
+    const auto stream_column = accessor->getStreamColumn();
     const auto * query_scope = scope.getNearestQueryScope();
     const auto * query_node = query_scope ? query_scope->scope_node->as<QueryNode>() : nullptr;
     const auto source = query_node && query_node->getJoinTreeNode() ? tryGetStreamColumnSource(query_node->getJoinTreeNodeTyped(), stream_column) : std::nullopt;
@@ -3578,11 +3584,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     if (function)
     {
         checkFunctionNodeHasEmptyNullsAction(function_node);
-
-        const auto * resolver_adaptor = typeid_cast<const FunctionToOverloadResolverAdaptor *>(function.get());
-        const auto * accessor = resolver_adaptor ? typeid_cast<const FunctionStreamColumnAccessor *>(resolver_adaptor->getFunction()) : nullptr;
-        if (accessor)
-            function = createStreamColumnAccessor(accessor->getStreamColumn(), scope);
+        function = bindStreamColumnAccessor(function, scope);
     }
     else
     {

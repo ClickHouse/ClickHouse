@@ -5,7 +5,7 @@
 namespace DB
 {
 
-/// A column that the step which makes the rows of a stream writes into them.
+/// A column produced during query execution and not read from tables.
 enum class StreamColumn : uint8_t
 {
     TimeAttribute,

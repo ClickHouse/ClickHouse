@@ -30,6 +30,9 @@ SELECT timeAttribute(), count() FROM t_streaming_time_attribute_function STREAM 
 SELECT d, max(timeAttribute()) FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts WHERE timeAttribute() > '2020-01-01 00:00:15.000' GROUP BY d ORDER BY d;
 SELECT x, timeAttribute() AS event_time FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts WHERE event_time > '2020-01-01 00:00:15.000' ORDER BY x;
 
+-- rowTime is another name of the function.
+SELECT x, rowTime() FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts ORDER BY x;
+
 -- A stream without WATERMARK has no time attribute.
 SELECT timeAttribute() FROM t_streaming_time_attribute_function STREAM BOUNDED; -- { serverError ILLEGAL_STREAM }
 
