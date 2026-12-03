@@ -6,7 +6,7 @@
 # A probe that connects to a port from that range while nothing listens on it yet can be assigned the very
 # same port as its source port and connect to itself (TCP simultaneous open). Such a probe hangs, and it
 # also keeps the port busy, so the server fails to listen on it with `Address already in use`.
-CLICKHOUSE_PORT_TCP=19222
+CLICKHOUSE_PORT_TCP=17222
 CLICKHOUSE_DATABASE=default
 
 # The test starts short-lived servers on the same port, one after another. Disable the watchdog so
@@ -98,7 +98,7 @@ function stop_server()
 # - A space-separated value that is an abbreviation of a built-in option (`--co` of `--config-file`) is kept
 #   verbatim: it is not expanded into the full name of that option (`--default_replica_path --co`).
 srv_dir1="${CLICKHOUSE_TMP}/srv1"
-SRV1_HTTP_PORT=19223
+SRV1_HTTP_PORT=17223
 mkdir -p "$srv_dir1"
 $CLICKHOUSE_BINARY server \
     --max_thread_pool_size 999888 \
@@ -180,7 +180,7 @@ fi
 # `prometheus.keeper_metrics_only`) must not look like a change of the mode on every reload, which would
 # needlessly restart the Prometheus listener.
 srv_dir2="${CLICKHOUSE_TMP}/srv2"
-SRV2_PROMETHEUS_PORT=19224
+SRV2_PROMETHEUS_PORT=17224
 mkdir -p "$srv_dir2"
 cfg2="$srv_dir2/custom_config.xml"
 cat > "$cfg2" <<XML
