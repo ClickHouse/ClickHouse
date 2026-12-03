@@ -16,6 +16,9 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/thread_local_rng.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinUtils.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnNullable.h>
 #include <Core/Settings.h>
 
 #include <numeric>
@@ -369,6 +372,14 @@ GraceHashJoin::GraceHashJoin(
 {
     if (!GraceHashJoin::isSupported(table_join))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GraceHashJoin is not supported for this join type");
+
+    /// A right row goes to the hash table unless a key part is NULL or the `ON` filter of the right side rejects it.
+    all_right_rows_have_keys = table_join->getOnlyClause().condColumnNames().second.empty()
+        && std::ranges::all_of(right_key_names, [&](const String & name)
+        {
+            const auto * column = right_sample_block->findByName(name);
+            return column && !isNullableOrLowCardinalityNullable(column->type);
+        });
 
     /// In legacy mode the size limits still drive spilling, so there is nothing to require here.
     if (external_join_threshold == 0 && !table_join->legacyJoinSizeLimitsTriggerSpilling())
@@ -873,6 +884,7 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
             && table_join->hashJoinLayout() == HashJoinLayout::PARALLEL
             && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, {}, 0);
         hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_idx), prev_keys_num, parallel ? load_threads : 0);
+        hash_join_has_rows_without_keys = false;
         /// The bucket splits at half of the threshold: an empty two-level table that took more than half of that would split it on every block.
         if (parallel && external_join_threshold > 0 && hash_join->getTotalByteCount() * 4 > external_join_threshold)
         {
@@ -964,6 +976,39 @@ Block GraceHashJoin::prepareRightBlock(const Block & block)
     return HashJoin::prepareRightBlock(block, hash_join_sample_block);
 }
 
+bool GraceHashJoin::hasRightRowsWithoutKeys(const Block & block) const
+{
+    if (all_right_rows_have_keys || block.rows() == 0)
+        return false;
+
+    for (const auto & name : right_key_names)
+    {
+        const ColumnPtr column = block.getByName(name).column->convertToFullColumnIfConst();
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(column.get()))
+        {
+            if (std::ranges::any_of(nullable->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
+                return true;
+        }
+        else if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(column.get()))
+        {
+            if (low_cardinality->containsNull())
+                return true;
+        }
+    }
+
+    const auto & right_filter_names = table_join->getOnlyClause().condColumnNames().second;
+    if (right_filter_names.empty())
+        return false;
+
+    const JoinCommon::JoinMask mask = JoinCommon::getColumnAsMask(block, right_filter_names);
+    if (mask.getKind() == JoinCommon::JoinMask::Kind::AllTrue)
+        return false;
+    for (size_t row = 0, rows = block.rows(); row < rows; ++row)
+        if (mask.isRowFiltered(row))
+            return true;
+    return false;
+}
+
 bool GraceHashJoin::canForceRepartition() const
 {
     /// A forced split must not fail the query, so skip it once the bucket count is at the limit. Nor
@@ -1008,6 +1053,9 @@ void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftove
 
         leftover = concatenateBlocks(leftovers);
     }
+
+    /// The rows without a key may have moved to the other half.
+    hash_join_has_rows_without_keys = hasRightRowsWithoutKeys(leftover);
 
     /// `rehashBuckets` doubles the bucket count from N to 2N. Of the `prev_keys_num` rows that
     /// were in this bucket, about half map to bucket `i` and half to bucket `i + N` under the
@@ -1075,6 +1123,10 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
         if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets()
             && !(external_join_threshold > 0 && hash_join->getTotalByteCount() * 2 >= external_join_threshold))
         {
+            /// Record the rows without a key that are added here as well: a later block that takes the path below
+            /// must not mistake a bucket that holds such rows for a bucket of one key.
+            if (!hash_join_has_rows_without_keys && hasRightRowsWithoutKeys(current_block))
+                hash_join_has_rows_without_keys = true;
             hash_join->addBlockToJoin(current_block, current_block.rows(), context.callerChecksLimits());
             if (!hasMemoryOverflow(hash_join->getTotalRowCount(), hash_join->getTotalByteCount()))
                 return;
@@ -1089,7 +1141,10 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
             load_lock.lock();
         std::lock_guard lock(hash_join_mutex);
         if (!hash_join)
+        {
             hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index));
+            hash_join_has_rows_without_keys = false;
+        }
 
         // buckets size has been changed in other threads. Need to scatter current_block again.
         // rehash could only happen under hash_join_mutex's scope.
@@ -1120,7 +1175,18 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
         /// the actual hash-table cost (cell overhead, load-factor padding, resize peaks),
         /// so a tiny block could leave a near-full bucket bypassing the pre-check and OOM
         /// during the resize. Mirrors `SpillingHashJoin::addBlockToJoin`.
-        const bool pre_threshold_overflow = external_join_threshold > 0 && pre_total_bytes * 2 >= external_join_threshold;
+        ///
+        /// Skip it for a bucket of one key, as `hasMemoryOverflow` does: one key can't be split, every split would move
+        /// the whole bucket and double the bucket count again. Only when every right row the bucket keeps is in the hash
+        /// table, though: rows with a NULL key part or rejected by the `ON` filter are kept too (by `ALL` joins and outer
+        /// joins) without a key of their own, and they can still be split. This looks at the rows the bucket actually
+        /// holds, not at the key types: a `Nullable` key whose values in this bucket are not NULL can't be split either.
+        /// The block joins the bucket either way: it is added below, or carried over by `repartitionCurrentBucket`.
+        if (!hash_join_has_rows_without_keys)
+            hash_join_has_rows_without_keys = hasRightRowsWithoutKeys(current_block);
+        const bool one_key_bucket = prev_keys_num == 1 && !hash_join_has_rows_without_keys;
+        const bool pre_threshold_overflow
+            = !one_key_bucket && external_join_threshold > 0 && pre_total_bytes * 2 >= external_join_threshold;
 
         if (!block_added && !pre_threshold_overflow)
         {

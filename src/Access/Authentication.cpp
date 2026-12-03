@@ -9,7 +9,7 @@
 #include <Common/Exception.h>
 #include <Common/SSHWrapper.h>
 #include <Common/typeid_cast.h>
-#include <Poco/SHA1Engine.h>
+#include <Common/OpenSSLHelpers.h>
 #include <Access/Common/OneTimePassword.h>
 #include <Access/OneTimePasswordUsageTracker.h>
 
@@ -20,9 +20,7 @@
 #include <string_view>
 #include <Common/StringUtils.h>
 
-#if USE_SSL
-#    include <Common/OpenSSLHelpers.h>
-#endif
+#include <openssl/sha.h>
 
 namespace DB
 {
@@ -42,17 +40,18 @@ namespace
         /// scrambled_password = SHA1(password) XOR SHA1(scramble <concat> SHA1(SHA1(password)))
 
         constexpr size_t scramble_length = 20;
-        constexpr size_t sha1_size = Poco::SHA1Engine::DIGEST_SIZE;
+        constexpr size_t sha1_size = SHA_DIGEST_LENGTH;
 
         if ((scramble.size() < scramble_length) || (scramble.size() > scramble_length + 1)
             || ((scramble.size() == scramble_length + 1) && (scramble[scramble_length] != 0))
             || (scrambled_password.size() != sha1_size) || (password_double_sha1.size() != sha1_size))
             return false;
 
-        Poco::SHA1Engine engine;
+        MessageDigest engine(EVP_sha1());
         engine.update(scramble.data(), scramble_length);
         engine.update(password_double_sha1.data(), sha1_size);
-        const Poco::SHA1Engine::Digest & digest = engine.digest();
+        unsigned char digest[sha1_size];
+        engine.finalize(digest);
 
         Digest calculated_password_sha1(sha1_size);
         for (size_t i = 0; i < sha1_size; ++i)
