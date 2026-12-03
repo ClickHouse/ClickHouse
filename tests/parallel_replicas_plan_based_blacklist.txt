@@ -17,6 +17,7 @@
 05340_text_index_preprocessor_cast_drop_nullable
 
     A replica throws `NOT_IMPLEMENTED` (`createColumn` for a `Function` type) for a lambda in the shipped fragment
+    https://github.com/ClickHouse/ClickHouse/issues/137182
 05033_lazy_materialization_column_function_structure_equals
 05034_lazy_materialization_column_function_set_capture
 
