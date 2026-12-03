@@ -1,12 +1,11 @@
 -- The `parallel_full_sorting_merge` join algorithm shards a full sorting merge join by the hash of the
--- join keys. Two cases must NOT be sharded, and must keep returning correct results:
---   1. `ASOF` joins - the trailing key is an inequality key, so hashing by the whole key list would scatter
---      candidate rows with the same equality key but different `ASOF` values into different shards, and the
---      per-shard merge join could miss the closest match.
+-- join keys. Two cases must keep returning correct results:
+--   1. `ASOF` joins - they are sharded by the hash of their equality keys only, not by the trailing `ASOF`
+--      key, so the per-shard merge joins still see every candidate row.
 --   2. Pre-sorted inputs, e.g. where read-in-order (with `read_in_order_use_virtual_row = 1`) has turned
 --      the pre-join sort into a partial `FinishSorting` - an order-preserving scatter of such a side into
 --      the per-shard merges can deadlock the pipeline, so it is never scattered.
--- In both cases the optimizer must fall back to a single merge join and still match the `hash` algorithm.
+-- In case 2 the optimizer must fall back to a single merge join. Both cases must still match the `hash` algorithm.
 
 DROP TABLE IF EXISTS pfsmj_asof_left;
 DROP TABLE IF EXISTS pfsmj_asof_right;

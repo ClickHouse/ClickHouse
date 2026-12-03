@@ -42,8 +42,9 @@ every kind and strictness
 full sorting merge
 1	['FULL_SORTING_MERGE']	['INNER']	['ALL']	[]
 parallel full sorting merge
-1	['FULL_SORTING_MERGE']	['LEFT']	['ASOF']	[]
+1	['PARALLEL_FULL_SORTING_MERGE']	['LEFT']	['ASOF']	[]
 1	['PARALLEL_FULL_SORTING_MERGE']	['INNER']	['ALL']	[]
+1	['FULL_SORTING_MERGE']	['LEFT']	['ASOF']	[]
 ie join
 1	['INEQUALITY']	['INNER']	['ALL']	[]
 1	['INEQUALITY']	['LEFT']	['ANTI']	[]
