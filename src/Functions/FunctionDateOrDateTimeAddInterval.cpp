@@ -62,7 +62,7 @@ const Int64 * checkIntervalDeltasOfUInt64(const IColumn & column, size_t offset,
         bits_of_all_values |= data[i];
 
     if (bits_of_all_values > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-        throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow");
+        throwIntervalDoesNotFitIntoInt64();
 
     return reinterpret_cast<const Int64 *>(data);
 }
@@ -72,6 +72,11 @@ const Int64 * checkIntervalDeltasOfUInt64(const IColumn & column, size_t offset,
     throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of the interval argument, it must be a number", column.getName());
 }
 
+}
+
+void throwIntervalDoesNotFitIntoInt64()
+{
+    throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow");
 }
 
 Int64 getConstantIntervalDelta(const IColumn & column)
@@ -86,21 +91,6 @@ Int64 getConstantIntervalDelta(const IColumn & column)
     if (!is_native_number)
         throwIllegalIntervalColumn(column);
     return delta;
-}
-
-bool isIntervalRepresentableAsInt32(const IColumn & column)
-{
-    switch (column.getDataType())
-    {
-        case TypeIndex::UInt8:
-        case TypeIndex::UInt16:
-        case TypeIndex::Int8:
-        case TypeIndex::Int16:
-        case TypeIndex::Int32:
-            return true;
-        default:
-            return false;
-    }
 }
 
 template <typename Delta>
@@ -121,10 +111,11 @@ IntervalDeltas<Delta>::IntervalDeltas(const IColumn & column_)
 
     if constexpr (std::is_same_v<Delta, Int32>)
     {
-        if (castTypeToEither<ColumnUInt8, ColumnUInt16, ColumnInt8, ColumnInt16>(&column, widen))
+        /// The unsigned types that are narrower than `Int32` have `IntervalDeltas` of their own, see `withIntervalDeltas`.
+        if (castTypeToEither<ColumnInt8, ColumnInt16>(&column, widen))
             return;
     }
-    else
+    else if constexpr (std::is_same_v<Delta, Int64>)
     {
         if (typeid_cast<const ColumnUInt64 *>(&column))
         {
@@ -149,15 +140,19 @@ IntervalDeltas<Delta>::IntervalDeltas(const IColumn & column_)
 }
 
 template <typename Delta>
-const Delta * IntervalDeltas<Delta>::get(size_t offset, size_t & count)
+typename IntervalDeltas<Delta>::Chunk IntervalDeltas<Delta>::get(size_t offset, size_t max_count)
 {
     if (column_data)
-        return column_data + offset;
+        return {column_data + offset, max_count};
 
-    count = std::min(count, chunk_size);
-    return get_chunk(column, offset, count, buffer);
+    const size_t count = std::min(max_count, chunk_size);
+    return {get_chunk(column, offset, count, buffer), count};
 }
 
+template class IntervalDeltas<UInt8>;
+template class IntervalDeltas<UInt16>;
+template class IntervalDeltas<UInt32>;
+template class IntervalDeltas<UInt64>;
 template class IntervalDeltas<Int32>;
 template class IntervalDeltas<Int64>;
 

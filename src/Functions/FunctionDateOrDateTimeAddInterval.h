@@ -780,19 +780,44 @@ struct SubtractYearsImpl : SubtractIntervalImpl<AddYearsImpl> { static constexpr
 /// The interval argument of `addDays` and the like has any of the ten native numeric types, and the transforms take `Int64`.
 /// The loops over the rows are not compiled for every type of the interval: every loop with an interval
 /// that is not constant would have ten copies, for every function and every type of the first argument.
-/// Instead, the interval is brought to one of two types by code that is compiled once for all of these functions:
-/// - to `Int32`, if the type of the interval is `Int32` or narrower;
-/// - to `Int64` otherwise. A value that is NaN or does not fit into `Int64` is an exception.
+/// Instead, the interval is brought to one of a few types by code that is compiled once for all of these functions.
+/// Which types these are, depends on whether the type of the interval matters for the loop:
 ///
-/// There are two types and not only `Int64`, because the width of the interval matters for the simplest transforms,
-/// like the addition of days to `Date` or of seconds to `DateTime`: their loops are vectorized, and with intervals
-/// of 64 bits they process half as many rows per instruction.
+/// - It matters for the short loops. These are the transforms that are plain arithmetic on the value: the addition
+///   of days to `Date`, of seconds to `DateTime` (this is also what `date + number` does), of days to `DateTime64`
+///   in a time zone with a fixed offset from UTC. They are often vectorized, so a separate pass over the interval,
+///   or an interval that is wider than needed, takes a large part of their time. And this is the addition of days
+///   and weeks to `DateTime` in any time zone: with an unsigned interval of 8 or 16 bits, the compiler removes
+///   the checks of the range from the lookup in the calendar, which is a fifth of the loop.
+///   For them, the columns of `UInt8`, `UInt16`, `UInt32`, `Int32` and `Int64` are read as they are,
+///   and `Int8` and `Int16` are converted to `Int32`.
+/// - It does not matter for the rest: the addition of months, quarters and years, the addition of days and weeks
+///   to `DateTime64` in a time zone with transitions, and everything with a string to parse in the first argument.
+///   For them, the interval is always `Int64`.
+///
+/// In both cases the floating point types are converted to `Int64`, and `UInt64`, the type of `number`, is checked
+/// and read as `Int64`: the values that fit have the same representation. The check is a pass over a chunk before
+/// the loop, which lets the loops on `Date` and `DateTime` be vectorized. The short loops on `DateTime64` and `Time64`
+/// multiply with a check for an overflow and are not vectorized anyway, so for them the pass is only an additional
+/// read of the chunk, and they have a loop that reads `UInt64` and checks every value instead.
+/// A value that is NaN or does not fit into `Int64` is an exception.
 
 /// For a constant interval: the value of the data column of the constant.
 Int64 getConstantIntervalDelta(const IColumn & column);
 
-/// Whether the interval column has a type that `IntervalDeltas<Int32>` takes.
-bool isIntervalRepresentableAsInt32(const IColumn & column);
+[[noreturn]] void throwIntervalDoesNotFitIntoInt64();
+
+/// The interval of a row as `Int64`, in the loop of a transform. Only `UInt64` has values that have to be checked.
+template <typename Delta>
+[[nodiscard]] ALWAYS_INLINE Int64 intervalDeltaOfRow(Delta delta)
+{
+    if constexpr (std::is_same_v<Delta, UInt64>)
+    {
+        if (delta > static_cast<UInt64>(std::numeric_limits<Int64>::max())) [[unlikely]]
+            throwIntervalDoesNotFitIntoInt64();
+    }
+    return static_cast<Int64>(delta);
+}
 
 /// The values of an interval column that is not constant, as `Delta`: one chunk of consecutive rows after another.
 /// The chunks are small: the converted values are in the L1 cache when the loop of the transform reads them,
@@ -804,26 +829,36 @@ public:
     explicit IntervalDeltas(const IColumn & column_);
 
     /// Calls `function(offset, deltas, count)` for the chunks: `deltas[i]` is the interval of the row `offset + i`.
+    /// The function is the loop over the rows of a chunk, and it has to be compiled into the caller to be as fast
+    /// as a loop over the whole column: pass a lambda with `ALWAYS_INLINE` that captures local variables.
+    /// (A lambda that is not inlined reads everything it captured by reference again for every row,
+    /// because the values it writes may alias them: this was 40% more instructions for `DateTime64`.)
     template <typename Function>
     ALWAYS_INLINE void forEachChunk(size_t rows, Function && function)
     {
         for (size_t offset = 0; offset < rows;)
         {
-            size_t count = rows - offset;
-            const Delta * chunk = get(offset, count);
-            function(offset, chunk, count);
-            offset += count;
+            const Chunk chunk = get(offset, rows - offset);
+            function(offset, chunk.data, chunk.count);
+            offset += chunk.count;
         }
     }
 
 private:
     static constexpr size_t chunk_size = 1024;
 
+    /// It is returned in registers, so the loops do not keep the number of rows in memory.
+    struct Chunk
+    {
+        const Delta * data;
+        size_t count;
+    };
+
     /// Gives the values of `count` rows starting from `offset`: in `buffer`, or in the column itself if nothing has to be converted.
     using GetChunk = const Delta * (*)(const IColumn & column, size_t offset, size_t count, Delta * buffer);
 
-    /// `count` is the number of rows that the caller needs, and it is set to the number of rows that are returned.
-    const Delta * get(size_t offset, size_t & count);
+    /// The values of the rows starting from `offset`: of `max_count` rows or fewer, but at least of one.
+    Chunk get(size_t offset, size_t max_count);
 
     const IColumn & column;
     /// If the column has the type `Delta`: all its rows are returned at once.
@@ -832,23 +867,89 @@ private:
     Delta buffer[chunk_size];
 };
 
+extern template class IntervalDeltas<UInt8>;
+extern template class IntervalDeltas<UInt16>;
+extern template class IntervalDeltas<UInt32>;
+extern template class IntervalDeltas<UInt64>;
 extern template class IntervalDeltas<Int32>;
 extern template class IntervalDeltas<Int64>;
 
+/// Whether the type of the interval matters for the loop of the transform on a value of this type, see above.
+/// `fixed_offset`: whether this is the variant of the addition of days and weeks for the time zones with a fixed offset from UTC.
+template <typename Transform, typename FromDataType, bool fixed_offset>
+inline constexpr bool interval_type_matters
+    = !std::is_same_v<FromDataType, DataTypeString>
+    && (fixed_offset
+        || std::is_base_of_v<AddNanosecondsImpl, Transform>
+        || std::is_base_of_v<AddMicrosecondsImpl, Transform>
+        || std::is_base_of_v<AddMillisecondsImpl, Transform>
+        || std::is_base_of_v<AddSecondsImpl, Transform>
+        || std::is_base_of_v<AddMinutesImpl, Transform>
+        || std::is_base_of_v<AddHoursImpl, Transform>
+        || ((std::is_base_of_v<AddDaysImpl, Transform> || std::is_base_of_v<AddWeeksImpl, Transform>)
+            && (std::is_same_v<FromDataType, DataTypeDate>
+                || std::is_same_v<FromDataType, DataTypeDate32>
+                || std::is_same_v<FromDataType, DataTypeDateTime>)));
+
+/// Whether the loop reads an interval of `UInt64` and checks every value, instead of a pass over a chunk before the loop, see above.
+template <typename Transform, typename FromDataType, bool fixed_offset>
+inline constexpr bool interval_of_uint64_is_checked_in_loop
+    = interval_type_matters<Transform, FromDataType, fixed_offset>
+    && (std::is_same_v<FromDataType, DataTypeDateTime64> || std::is_same_v<FromDataType, DataTypeTime64>);
+
 /// Calls `function` with the `IntervalDeltas` for the type of the interval column.
-template <typename Function>
+/// `with_narrow_types`: whether the loop is also compiled for the types that are narrower than `Int64`.
+/// `with_uint64`: whether the loop is also compiled for `UInt64`.
+template <bool with_narrow_types, bool with_uint64, typename Function>
 ALWAYS_INLINE void withIntervalDeltas(const IColumn & column, Function && function)
 {
-    if (isIntervalRepresentableAsInt32(column))
+    if constexpr (with_uint64)
     {
-        IntervalDeltas<Int32> deltas(column);
-        function(deltas);
+        if (column.getDataType() == TypeIndex::UInt64)
+        {
+            IntervalDeltas<UInt64> deltas(column);
+            function(deltas);
+            return;
+        }
     }
-    else
+
+    if constexpr (with_narrow_types)
     {
-        IntervalDeltas<Int64> deltas(column);
-        function(deltas);
+        switch (column.getDataType())
+        {
+            case TypeIndex::UInt8:
+            {
+                IntervalDeltas<UInt8> deltas(column);
+                function(deltas);
+                return;
+            }
+            case TypeIndex::UInt16:
+            {
+                IntervalDeltas<UInt16> deltas(column);
+                function(deltas);
+                return;
+            }
+            case TypeIndex::UInt32:
+            {
+                IntervalDeltas<UInt32> deltas(column);
+                function(deltas);
+                return;
+            }
+            case TypeIndex::Int8:
+            case TypeIndex::Int16:
+            case TypeIndex::Int32:
+            {
+                IntervalDeltas<Int32> deltas(column);
+                function(deltas);
+                return;
+            }
+            default:
+                break;
+        }
     }
+
+    IntervalDeltas<Int64> deltas(column);
+    function(deltas);
 }
 
 
@@ -925,38 +1026,45 @@ struct Processor
 
             vec_to.resize(input_rows_count);
 
-            deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count)
+            auto * to = vec_to.data();
+
+            deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count) ALWAYS_INLINE
             {
                 for (size_t i = 0; i < count; ++i)
                 {
                     std::string_view from = col_from.getDataAt(offset + i);
-                    vec_to[offset + i] = executeTransform<FromDataType>(from, chunk[i], time_zone, utc_time_zone, scale);
+                    to[offset + i] = executeTransform<FromDataType>(from, intervalDeltaOfRow(chunk[i]), time_zone, utc_time_zone, scale);
                 }
             });
         }
         else
         {
+            using ToType = typename ToColumnType::Container::value_type;
+
             const auto & vec_from = col_from.getData();
             auto & vec_to = col_to.getData();
 
             vec_to.resize(input_rows_count);
 
+            const auto * from = vec_from.data();
+            auto * to = vec_to.data();
+
             if constexpr (std::is_same_v<FromDataType, DataTypeTime>)
             {
-                deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count)
+                deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count) ALWAYS_INLINE
                 {
                     for (size_t i = 0; i < count; ++i)
-                        vec_to[offset + i] = static_cast<typename ToColumnType::Container::value_type>(
-                            transform.executeForTime(vec_from[offset + i], chunk[i], time_zone, utc_time_zone, scale));
+                        to[offset + i] = static_cast<ToType>(
+                            transform.executeForTime(from[offset + i], intervalDeltaOfRow(chunk[i]), time_zone, utc_time_zone, scale));
                 });
             }
             else
             {
-                deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count)
+                deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count) ALWAYS_INLINE
                 {
                     for (size_t i = 0; i < count; ++i)
-                        vec_to[offset + i] = static_cast<typename ToColumnType::Container::value_type>(
-                            executeTransform<FromDataType>(vec_from[offset + i], chunk[i], time_zone, utc_time_zone, scale));
+                        to[offset + i] = static_cast<ToType>(
+                            executeTransform<FromDataType>(from[offset + i], intervalDeltaOfRow(chunk[i]), time_zone, utc_time_zone, scale));
                 });
             }
         }
@@ -971,26 +1079,30 @@ struct Processor
     {
         const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
 
+        using ToType = typename ToColumnType::Container::value_type;
+
         auto & vec_to = col_to.getData();
 
         vec_to.resize(input_rows_count);
 
+        auto * to = vec_to.data();
+
         if constexpr (std::is_same_v<FromDataType, DataTypeTime>)
         {
-            deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count)
+            deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count) ALWAYS_INLINE
             {
                 for (size_t i = 0; i < count; ++i)
-                    vec_to[offset + i] = static_cast<typename ToColumnType::Container::value_type>(
-                        transform.executeForTime(from, chunk[i], time_zone, utc_time_zone, scale));
+                    to[offset + i] = static_cast<ToType>(
+                        transform.executeForTime(from, intervalDeltaOfRow(chunk[i]), time_zone, utc_time_zone, scale));
             });
         }
         else
         {
-            deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count)
+            deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count) ALWAYS_INLINE
             {
                 for (size_t i = 0; i < count; ++i)
-                    vec_to[offset + i] = static_cast<typename ToColumnType::Container::value_type>(
-                        executeTransform<FromDataType>(from, chunk[i], time_zone, utc_time_zone, scale));
+                    to[offset + i] = static_cast<ToType>(
+                        executeTransform<FromDataType>(from, intervalDeltaOfRow(chunk[i]), time_zone, utc_time_zone, scale));
             });
         }
     }
@@ -1053,6 +1165,9 @@ private:
 
         auto processor = Processor<Transform, fixed_offset>{std::move(transform)};
 
+        static constexpr bool with_narrow_types = interval_type_matters<Transform, FromDataType, fixed_offset>;
+        static constexpr bool with_uint64 = interval_of_uint64_is_checked_in_loop<Transform, FromDataType, fixed_offset>;
+
         if (const auto * sources = checkAndGetColumn<FromColumnType>(&source_column))
         {
             if (const auto * delta_const_column = typeid_cast<const ColumnConst *>(&delta_column))
@@ -1062,7 +1177,7 @@ private:
             }
             else
             {
-                withIntervalDeltas(delta_column, [&](auto & deltas)
+                withIntervalDeltas<with_narrow_types, with_uint64>(delta_column, [&](auto & deltas)
                 {
                     processor.template vectorVector<FromDataType>(*sources, *col_to, deltas, time_zone, scale, input_rows_count);
                 });
@@ -1070,7 +1185,7 @@ private:
         }
         else if (const auto * sources_const = checkAndGetColumnConst<FromColumnType>(&source_column))
         {
-            withIntervalDeltas(delta_column, [&](auto & deltas)
+            withIntervalDeltas<with_narrow_types, with_uint64>(delta_column, [&](auto & deltas)
             {
                 processor.template constantVector<FromDataType>(
                     sources_const->template getValue<FromValueType>(), *col_to, deltas, time_zone, scale, input_rows_count);

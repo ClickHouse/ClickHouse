@@ -1,6 +1,7 @@
 -- The interval argument of `addDays` and the like can have any native numeric type, and it can be not constant.
--- It is converted to `Int32` or `Int64` outside of the loop over the rows, in chunks of 1024 rows,
--- so the result must not depend on its type, and the table has more rows than a chunk.
+-- The loop over the rows is compiled for a few types of the interval, and the other types are converted to them
+-- outside of the loop, in chunks of 1024 rows. So the result must not depend on the type of the interval,
+-- and the table has more rows than a chunk.
 -- Every query prints the number of rows, the number of rows where the results for all types of the interval are equal,
 -- and a hash of the results.
 
@@ -30,6 +31,9 @@ SELECT 'subtractMonths, Date32, signed', count(), countIf(arrayUniq([subtractMon
 SELECT 'addSeconds, DateTime, unsigned', count(), countIf(arrayUniq([addSeconds(dt, u8), addSeconds(dt, u16), addSeconds(dt, u32), addSeconds(dt, u64), addSeconds(dt, toInt64(u8)), addSeconds(dt, toFloat64(u8))]) = 1), sum(cityHash64(addSeconds(dt, u8))) FROM add_interval_types;
 SELECT 'addSeconds, DateTime, signed', count(), countIf(arrayUniq([addSeconds(dt, i8), addSeconds(dt, i16), addSeconds(dt, i32), addSeconds(dt, i64), addSeconds(dt, f32), addSeconds(dt, f64)]) = 1), sum(cityHash64(addSeconds(dt, i8))) FROM add_interval_types;
 SELECT 'addWeeks, DateTime with a time zone, signed', count(), countIf(arrayUniq([addWeeks(dt, i8, 'Europe/Berlin'), addWeeks(dt, i16, 'Europe/Berlin'), addWeeks(dt, i32, 'Europe/Berlin'), addWeeks(dt, i64, 'Europe/Berlin'), addWeeks(dt, f32, 'Europe/Berlin'), addWeeks(dt, f64, 'Europe/Berlin')]) = 1), sum(cityHash64(addWeeks(dt, i8, 'Europe/Berlin'))) FROM add_interval_types;
+SELECT 'addDays, DateTime in UTC, unsigned', count(), countIf(arrayUniq([addDays(dt, u8), addDays(dt, u16), addDays(dt, u32), addDays(dt, u64), addDays(dt, toInt64(u8)), addDays(dt, toFloat64(u8))]) = 1), sum(cityHash64(addDays(dt, u8))) FROM add_interval_types;
+SELECT 'subtractWeeks, DateTime64 in UTC, signed', count(), countIf(arrayUniq([subtractWeeks(dt64, i8), subtractWeeks(dt64, i16), subtractWeeks(dt64, i32), subtractWeeks(dt64, i64), subtractWeeks(dt64, f32), subtractWeeks(dt64, f64)]) = 1), sum(cityHash64(subtractWeeks(dt64, i8))) FROM add_interval_types;
+SELECT 'addDays, constant DateTime in UTC', count(), countIf(arrayUniq([addDays(toDateTime('2020-02-28 12:34:56'), i8), addDays(toDateTime('2020-02-28 12:34:56'), i16), addDays(toDateTime('2020-02-28 12:34:56'), i32), addDays(toDateTime('2020-02-28 12:34:56'), i64), addDays(toDateTime('2020-02-28 12:34:56'), f32), addDays(toDateTime('2020-02-28 12:34:56'), f64)]) = 1), sum(cityHash64(addDays(toDateTime('2020-02-28 12:34:56'), i8))) FROM add_interval_types;
 SELECT 'addMilliseconds, DateTime64, unsigned', count(), countIf(arrayUniq([addMilliseconds(dt64, u8), addMilliseconds(dt64, u16), addMilliseconds(dt64, u32), addMilliseconds(dt64, u64), addMilliseconds(dt64, toInt64(u8)), addMilliseconds(dt64, toFloat64(u8))]) = 1), sum(cityHash64(addMilliseconds(dt64, u8))) FROM add_interval_types;
 SELECT 'subtractYears, DateTime64, signed', count(), countIf(arrayUniq([subtractYears(dt64, i8), subtractYears(dt64, i16), subtractYears(dt64, i32), subtractYears(dt64, i64), subtractYears(dt64, f32), subtractYears(dt64, f64)]) = 1), sum(cityHash64(subtractYears(dt64, i8))) FROM add_interval_types;
 SELECT 'addHours, String, unsigned', count(), countIf(arrayUniq([addHours(s, u8), addHours(s, u16), addHours(s, u32), addHours(s, u64), addHours(s, toInt64(u8)), addHours(s, toFloat64(u8))]) = 1), sum(cityHash64(addHours(s, u8))) FROM add_interval_types;
@@ -59,5 +63,11 @@ SELECT count() FROM add_interval_types WHERE NOT ignore(addDays(d, if(dt = toDat
 SELECT count() FROM add_interval_types WHERE NOT ignore(addSeconds(toDateTime('2020-01-01 00:00:00'), u64 * 9223372036854775807)); -- { serverError DECIMAL_OVERFLOW }
 SELECT count() FROM add_interval_types WHERE NOT ignore(subtractMonths(s, if(u8 = 50, nan, f64))); -- { serverError DECIMAL_OVERFLOW }
 SELECT count() FROM add_interval_types WHERE NOT ignore(addHours(toTime('12:34:56'), if(u8 = 50, -inf, f64))); -- { serverError DECIMAL_OVERFLOW }
+
+-- The loops on `DateTime64` and `Time64` read an interval of `UInt64` as it is and check its values themselves.
+SELECT count() FROM add_interval_types WHERE NOT ignore(addSeconds(dt64, u64 + 18446744073709551000)); -- { serverError DECIMAL_OVERFLOW }
+SELECT count() FROM add_interval_types WHERE NOT ignore(subtractHours(t64, if(u8 = 99, 9223372036854775808, u64))); -- { serverError DECIMAL_OVERFLOW }
+SELECT count() FROM add_interval_types WHERE NOT ignore(addMilliseconds(toDateTime64('2020-01-01 00:00:00', 3), if(u8 = 99, 18446744073709551615, u64))); -- { serverError DECIMAL_OVERFLOW }
+SELECT count() FROM add_interval_types WHERE NOT ignore(subtractMilliseconds(toDateTime64('2020-01-01 00:00:00', 3), if(u8 = 99, 9223372036854775807, u64)));
 
 DROP TABLE add_interval_types;
