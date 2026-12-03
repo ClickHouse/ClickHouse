@@ -128,6 +128,7 @@ class ColumnsCache;
 using ColumnsCachePtr = std::shared_ptr<ColumnsCache>;
 struct ColumnsCacheWriteBudget;
 using ColumnsCacheWriteBudgetPtr = std::shared_ptr<ColumnsCacheWriteBudget>;
+struct AdmittedInsertTables;
 class QueryMaxThreadsSnapshot;
 using QueryMaxThreadsSnapshotPtr = std::shared_ptr<QueryMaxThreadsSnapshot>;
 class IcebergMetadataFilesCache;
@@ -763,6 +764,8 @@ protected:
     ColumnsCacheWriteBudgetPtr columns_cache_write_budget;
 
     QueryMaxThreadsSnapshotPtr query_max_threads_snapshot;
+
+    std::shared_ptr<AdmittedInsertTables> admitted_insert_tables;
 
 public:
     /// Some counters for current query execution.
@@ -2345,6 +2348,10 @@ public:
     const QueryMaxThreadsSnapshotPtr & getQueryMaxThreadsSnapshot() const;
     /// For a query context made for a part of the query of `from`.
     void shareQueryMaxThreadsSnapshot(const Context & from);
+
+    void enableInsertTableAdmission();
+    bool isInsertTableAdmitted(const StorageID & table_id) const;
+    void recordAdmittedInsertTable(const StorageID & table_id) const;
 
     void setPartitionIdToMaxBlock(const UUID & table_uuid, PartitionIdToMaxBlockPtr partitions);
     PartitionIdToMaxBlockPtr getPartitionIdToMaxBlock(const UUID & table_uuid) const;

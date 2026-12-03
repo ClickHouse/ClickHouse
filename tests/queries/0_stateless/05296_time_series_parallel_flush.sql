@@ -7,7 +7,7 @@ SET allow_experimental_time_series_table = 1;
 SET session_timezone = 'UTC';
 
 DROP VIEW IF EXISTS ext_samples_mv, ts_outer_mv, fail_mv, view_recent_mv SYNC;
-DROP TABLE IF EXISTS ts, ts_ext, ts_ext_tags, ts_ext_samples, ts_ext_recent, ts_after, ts_outer, ts_outer_dest, ext_samples_dest, ts_fail, fail_mv_dest, ts_part, ts_def, ts_view_barrier, view_dest, ts_strict, ts_strict_recent, ts_parts SYNC;
+DROP TABLE IF EXISTS ts, ts_ext, ts_ext_tags, ts_ext_samples, ts_ext_recent, ts_after, ts_outer, ts_outer_dest, ext_samples_dest, ts_fail, fail_mv_dest, ts_part, ts_def, ts_view_barrier, view_dest, ts_mem, ts_mem_tags, ts_mem_samples, ts_mem_recent, ts_strict, ts_strict_recent, ts_parts, ts_total SYNC;
 
 SELECT '--- an insert writes the same rows to the tags, samples and recent samples tables ---';
 -- TTL 10 days. The samples stay inside the current hour, so the background TTL cannot drop them during the test.
@@ -150,6 +150,21 @@ SELECT count() FROM view_dest;
 DROP VIEW view_recent_mv SYNC;
 DROP TABLE ts_view_barrier, ts_ext_tags, ts_ext_samples, ts_ext_recent, view_dest SYNC;
 
+SELECT '--- an external Memory tags target rejects a bad metric name ---';
+CREATE TABLE ts_mem_tags (id UUID, metric_name LowCardinality(String), tags Map(LowCardinality(String), String), CONSTRAINT c CHECK metric_name != 'bad') ENGINE = Memory;
+CREATE TABLE ts_mem_samples (id UUID, timestamp DateTime64(3), value Float64) ENGINE = MergeTree ORDER BY (id, timestamp);
+CREATE TABLE ts_mem_recent (id UUID, timestamp DateTime64(3), value Float64) ENGINE = MergeTree ORDER BY (id, timestamp);
+CREATE TABLE ts_mem ENGINE = TimeSeries SETTINGS version = 9, recent_samples_ttl_seconds = 864000 SAMPLES ts_mem_samples RECENT SAMPLES ts_mem_recent TAGS ts_mem_tags;
+INSERT INTO ts_mem (metric_name, tags, samples) VALUES ('m', map('env', 'prod'), [(toDateTime64(toStartOfHour(now64(3)), 3) + INTERVAL 1 MINUTE, 1.)]);
+SELECT count() FROM ts_mem_tags;
+SELECT count() FROM ts_mem_samples;
+SELECT count() FROM ts_mem_recent;
+INSERT INTO ts_mem (metric_name, tags, samples) VALUES ('bad', map('env', 'prod'), [(toDateTime64(toStartOfHour(now64(3)), 3) + INTERVAL 1 MINUTE, 2.)]); -- { serverError VIOLATED_CONSTRAINT }
+SELECT count() FROM ts_mem_tags WHERE metric_name = 'bad';
+SELECT count() FROM ts_mem_samples WHERE value = 2;
+SELECT count() FROM ts_mem_recent WHERE value = 2;
+DROP TABLE ts_mem, ts_mem_tags, ts_mem_samples, ts_mem_recent SYNC;
+
 -- Strict insert block limits are disabled for async inserts, so this section runs with synchronous inserts.
 -- The samples table is partitioned by day, so a block with four days violates max_partitions_per_insert_block = 2
 -- unless the inner insert splits it at max_insert_block_size = 2.
@@ -188,3 +203,12 @@ SELECT 'm', map('k', toString(number)), [(toDateTime64('2027-01-01 00:00:00', 3)
 SELECT arraySort(groupArray(samples[1].2)) FROM merge(currentDatabase(), '^\\.inner_id\\.samples\\.');
 INSERT INTO ts_parts (metric_name, tags, samples) VALUES ('m', map('k', '3'), [(toDateTime64('2027-01-01 00:00:00', 3), 3.)]); -- { serverError TOO_MANY_PARTS }
 DROP TABLE ts_parts SYNC;
+
+CREATE TABLE ts_total ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0
+SAMPLES INNER ENGINE = AggregatingMergeTree SETTINGS max_parts_in_total = 2, parts_to_delay_insert = 0, max_bytes_to_merge_at_max_space_in_pool = 1;
+INSERT INTO ts_total (metric_name, tags, samples)
+SETTINGS max_threads = 1, max_block_size = 1, max_insert_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0
+SELECT 'm', map('k', toString(number)), [(toDateTime64('2027-01-01 00:00:00', 3), toFloat64(number))] FROM numbers(3);
+SELECT arraySort(groupArray(samples[1].2)) FROM merge(currentDatabase(), '^\\.inner_id\\.samples\\.');
+INSERT INTO ts_total (metric_name, tags, samples) VALUES ('m', map('k', '3'), [(toDateTime64('2027-01-01 00:00:00', 3), 3.)]); -- { serverError TOO_MANY_PARTS }
+DROP TABLE ts_total SYNC;

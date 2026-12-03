@@ -71,7 +71,6 @@ private:
     void initPipelines();
     void initTagsAndSamplesPipelines();
     void initMetricFamiliesPipeline();
-    bool targetUsesPerBlockPipeline(ViewTarget::Kind kind) const;
     bool blockFitsInsertLimits(const Block & block) const;
     bool targetCanDelayCommit(ViewTarget::Kind kind, const Block & block) const;
     /// `delay_commit` keeps pushed blocks uncommitted until `finish`.
@@ -145,22 +144,22 @@ private:
     DataTypePtr histograms_array_type;
     UInt64 native_histogram_bucket_limit = 0;
 
-    std::unique_ptr<TargetPipeline> persistent_tags_pipeline;
-    std::unique_ptr<TargetPipeline> persistent_time_ranges_pipeline;
-    std::unique_ptr<TargetPipeline> persistent_samples_pipeline;
-    std::unique_ptr<TargetPipeline> persistent_recent_samples_pipeline;
+    std::unique_ptr<TargetPipeline> tags_pipeline;
+    std::unique_ptr<TargetPipeline> time_ranges_pipeline;
+    std::unique_ptr<TargetPipeline> samples_pipeline;
+    std::unique_ptr<TargetPipeline> recent_samples_pipeline;
     std::unique_ptr<TargetPipeline> metric_families_pipeline;
 
+    ContextMutablePtr insert_context;
     size_t target_pipeline_sequence = 0;
     size_t input_block_index = 0;
-    UInt32 admitted_targets_mask = 0;
 
     /// Skip the rows already written to the "tags" and "metric families" tables, null if the corresponding cache is disabled.
     TimeSeriesDeduplicationCachePtr tags_deduplication_cache;
     TimeSeriesDeduplicationCachePtr metric_families_deduplication_cache;
 
-    /// Rows of persistent "tags" and "metric families" pipelines marked as written when the insert finishes.
-    TimeSeriesDeduplicationCache::PendingRows pending_persistent_tags;
+    /// Rows of the "tags" and "metric families" tables which this insert is going to write, they are marked as written when the insert is finished.
+    TimeSeriesDeduplicationCache::PendingRows pending_tags;
     TimeSeriesDeduplicationCache::PendingRows pending_metric_families;
 };
 

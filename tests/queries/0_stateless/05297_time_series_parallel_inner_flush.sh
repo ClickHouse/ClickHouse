@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-random-settings, no-async-insert
+# Tags: no-parallel, no-random-settings, no-async-insert, no-sanitizers, no-flaky-check
 # The tags and time ranges tables commit first. The samples and recent samples tables are written in parallel after them.
 # The CHECK constraints sleep: 0.4 s on tags and time ranges, 1.2 s on samples and recent samples.
 # A serial insert takes about 3.2 s. A parallel insert takes about 1.6 s, so the test stays within Fast test limits.
