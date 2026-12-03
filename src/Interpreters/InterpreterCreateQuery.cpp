@@ -3026,28 +3026,32 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         /// NOLINT(storage-cast): a freshly built storage, not a catalog pointer.
         if (const auto * merge_tree_data = dynamic_cast<const MergeTreeData *>(new_storage.get()))
         {
-            if (auto source_table = DatabaseCatalog::instance().tryGetTable({as_database_name, as_table_name}, getContext()))
-            {
-                /// The clone fill of a non-replicated target is `StorageMergeTree::replacePartitionFrom`,
-                /// which rejects a `UNIQUE KEY` source before the structure check. Mirror that veto with the
-                /// same helper. A replicated target fill does not veto `UNIQUE KEY` sources, so it stays legal.
-                /// NOLINT(storage-cast): `new_storage` is the storage this statement has just built, never a proxy.
-                if (dynamic_cast<const StorageMergeTree *>(new_storage.get()) != nullptr)
-                    StorageMergeTree::throwIfSourceHasUniqueKey(source_table, getContext());
+            /// The statement has already copied the source's definition, so the source existed when it started.
+            /// Its disappearance here means a concurrent `DROP TABLE`: fail before publication, as the fill
+            /// would, instead of treating a missing source as "nothing to validate" and letting the fill throw
+            /// `UNKNOWN_TABLE` after the destination table is already published, which leaves an orphan empty
+            /// table behind.
+            StoragePtr source_table = DatabaseCatalog::instance().getTable({as_database_name, as_table_name}, getContext());
 
-                TableLockHolder source_lock = source_table->lockForShare(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
-                auto my_snapshot = new_storage->getInMemoryMetadataPtr(getContext(), false);
-                auto src_snapshot = source_table->getInMemoryMetadataPtr(getContext(), false);
-                MergeTreeData & source_merge_tree = merge_tree_data->checkStructureAndGetMergeTreeData(source_table, src_snapshot, my_snapshot);
+            /// The clone fill of a non-replicated target is `StorageMergeTree::replacePartitionFrom`,
+            /// which rejects a `UNIQUE KEY` source before the structure check. Mirror that veto with the
+            /// same helper. A replicated target fill does not veto `UNIQUE KEY` sources, so it stays legal.
+            /// NOLINT(storage-cast): `new_storage` is the storage this statement has just built, never a proxy.
+            if (dynamic_cast<const StorageMergeTree *>(new_storage.get()) != nullptr)
+                StorageMergeTree::throwIfSourceHasUniqueKey(source_table, getContext());
 
-                /// The fill adopts the source parts with `ATTACH PARTITION ALL FROM`, which carries the base
-                /// parts only and not the metadata mutations that are applied on read, so a source with
-                /// unapplied patch parts or metadata mutations rejects it -- after the destination table is
-                /// already published. Mirror that rejection here, like the other checks above. Unlike the
-                /// `UNIQUE KEY` veto, this one applies to the replicated fill as well.
-                source_merge_tree.assertNoUnappliedPatchesOrMetadataMutationsInAllPartitions(
-                    src_snapshot, "ATTACH", getContext());
-            }
+            TableLockHolder source_lock = source_table->lockForShare(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
+            auto my_snapshot = new_storage->getInMemoryMetadataPtr(getContext(), false);
+            auto src_snapshot = source_table->getInMemoryMetadataPtr(getContext(), false);
+            MergeTreeData & source_merge_tree = merge_tree_data->checkStructureAndGetMergeTreeData(source_table, src_snapshot, my_snapshot);
+
+            /// The fill adopts the source parts with `ATTACH PARTITION ALL FROM`, which carries the base
+            /// parts only and not the metadata mutations that are applied on read, so a source with
+            /// unapplied patch parts or metadata mutations rejects it -- after the destination table is
+            /// already published. Mirror that rejection here, like the other checks above. Unlike the
+            /// `UNIQUE KEY` veto, this one applies to the replicated fill as well.
+            source_merge_tree.assertNoUnappliedPatchesOrMetadataMutationsInAllPartitions(
+                src_snapshot, "ATTACH", getContext());
         }
     };
 
