@@ -1,0 +1,8 @@
+CREATE DATABASE d_a
+CREATE DATABASE d_c
+CREATE DATABASE d_z
+CREATE TABLE d_z.t
+CREATE MATERIALIZED VIEW d_a.mv
+dump rc=0
+replay rc=0
+re-dump equal
