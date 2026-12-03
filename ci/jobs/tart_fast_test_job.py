@@ -52,15 +52,13 @@ detail() {
     ifconfig -a | grep -E '^[a-z]|inet ' | head -20; netstat -rn -f inet | head -8; scutil --dns | grep -E 'nameserver|reach'
     log show --last 90s --predicate 'process == "mDNSResponder"' --style compact 2>/dev/null | tail -40
 }
-detail "at start"
-slow=0; end=$((SECONDS + 600))
-while [ $SECONDS -lt $end ]; do
-    f=$(ms 'socket.getfqdn("127.0.0.1")'); b=$(ms 'h.HTTPServer(("127.0.0.1", 0), h.BaseHTTPRequestHandler)')
-    echo "$(date +%T) uptime_s=$(( $(date +%s) - $(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+).*/\1/') )) getfqdn=$f bind=$b"
-    if [ $slow = 0 ] && python3 -c "import sys; sys.exit(float('$f') < 1)"; then slow=1; detail "first slow sample"; fi
-    sleep 2
-done
-detail "at end"
+sample() { echo "$(date +%T) uptime_s=$(( $(date +%s) - $(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+).*/\1/') )) $1 getfqdn=$(ms 'socket.getfqdn("127.0.0.1")')"; }
+sample "before"; sleep 60; sample "after 60 s"; sample "again"
+sudo killall -HUP mDNSResponder; sleep 2; sample "after killall -HUP mDNSResponder"; sample "again"
+sudo defaults write /Library/Preferences/com.apple.mDNSResponder.plist NoMulticastAdvertisements -bool YES
+sudo killall mDNSResponder; sleep 5; sample "after NoMulticastAdvertisements and a restart"; sample "again"
+svc=$(networksetup -listallnetworkservices | sed -n 2p); echo "service: $svc, search domains: $(networksetup -getsearchdomains "$svc")"
+sudo networksetup -setsearchdomains "$svc" Empty; sleep 3; sample "after clearing the search domain"; sample "again"
 """
 
 
