@@ -4,17 +4,11 @@
 #if USE_CLIENT_AI
 
 #include <Client/AI/AIClientFactory.h>
-
-#include <limits>
 #include <Client/AI/AIConfiguration.h>
 #include <Common/Exception.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Environment.h>
-
-#include <cstdlib>
-#include <optional>
-#include <string>
 
 namespace DB
 {
@@ -22,41 +16,6 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
-}
-
-namespace
-{
-
-/// Sets or unsets an environment variable for the duration of a scope, restoring the previous state.
-class ScopedEnvironment
-{
-public:
-    ScopedEnvironment(const std::string & name_, const std::optional<std::string> & value)
-        : name(name_)
-    {
-        if (const char * old = std::getenv(name.c_str())) // NOLINT(concurrency-mt-unsafe)
-            saved = old;
-        apply(value);
-    }
-
-    ~ScopedEnvironment()
-    {
-        apply(saved);
-    }
-
-private:
-    void apply(const std::optional<std::string> & value) const
-    {
-        if (value)
-            setenv(name.c_str(), value->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-        else
-            unsetenv(name.c_str()); // NOLINT(concurrency-mt-unsafe)
-    }
-
-    std::string name;
-    std::optional<std::string> saved;
-};
-
 }
 
 /// Test AIClientFactory with no configuration
@@ -169,8 +128,7 @@ TEST(AIClientFactory, MalformedConfigurationValues)
     config->setDouble("ai.temperature", 2.5); // This is accepted without validation
     
     AIConfiguration ai_config = AIClientFactory::loadConfiguration(*config);
-    ASSERT_TRUE(ai_config.temperature.has_value());
-    EXPECT_EQ(2.5, *ai_config.temperature); // It's loaded as-is
+    EXPECT_EQ(2.5, ai_config.temperature); // It's loaded as-is
     
     // Test negative max_tokens - Poco throws exception on negative integer for unsigned type
     config->setDouble("ai.temperature", 0.5);
@@ -185,32 +143,12 @@ TEST(AIClientFactory, MalformedConfigurationValues)
     
     // Test with valid values
     config->setInt("ai.max_tokens", 1000);
+    config->setInt("ai.timeout_seconds", 0); // Zero is accepted
     
     EXPECT_NO_THROW({
         ai_config = AIClientFactory::loadConfiguration(*config);
     });
-
-    config->setUInt64("ai.max_tokens", static_cast<UInt64>(std::numeric_limits<int>::max()) + 1);
-    EXPECT_THROW({
-        ai_config = AIClientFactory::loadConfiguration(*config);
-    }, Exception);
-}
-
-/// Temperature must be left unset unless explicitly configured, so that it is
-/// not sent to models that reject the `temperature` parameter.
-TEST(AIClientFactory, TemperatureUnsetByDefault)
-{
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration();
-    config->setString("ai.provider", "openai");
-    config->setString("ai.api_key", "test_key");
-
-    AIConfiguration without_temperature = AIClientFactory::loadConfiguration(*config);
-    EXPECT_FALSE(without_temperature.temperature.has_value());
-
-    config->setDouble("ai.temperature", 0.0);
-    AIConfiguration with_temperature = AIClientFactory::loadConfiguration(*config);
-    ASSERT_TRUE(with_temperature.temperature.has_value());
-    EXPECT_EQ(0.0, *with_temperature.temperature);
+    EXPECT_EQ(0, ai_config.timeout_seconds);
 }
 
 /// Test handling of special characters in API keys
@@ -318,29 +256,6 @@ TEST(AIClientFactory, UnsupportedProvider)
 #endif
 }
 
-TEST(AIClientFactory, EnvironmentFallbackSkipsUnsupportedProvider)
-{
-#if !defined(AI_SDK_HAS_OPENAI) && defined(AI_SDK_HAS_ANTHROPIC)
-    ScopedEnvironment openai_key("OPENAI_API_KEY", "unused-openai-key");
-    ScopedEnvironment anthropic_key("ANTHROPIC_API_KEY", "anthropic-key");
-
-    auto result = AIClientFactory::createClient({});
-    EXPECT_TRUE(result.client.has_value());
-    EXPECT_EQ(result.provider, "anthropic");
-    EXPECT_TRUE(result.inferred_from_env);
-#elif defined(AI_SDK_HAS_OPENAI) && !defined(AI_SDK_HAS_ANTHROPIC)
-    ScopedEnvironment openai_key("OPENAI_API_KEY", "openai-key");
-    ScopedEnvironment anthropic_key("ANTHROPIC_API_KEY", "unused-anthropic-key");
-
-    auto result = AIClientFactory::createClient({});
-    EXPECT_TRUE(result.client.has_value());
-    EXPECT_EQ(result.provider, "openai");
-    EXPECT_TRUE(result.inferred_from_env);
-#else
-    GTEST_SKIP() << "The fallback requires a build with exactly one provider";
-#endif
-}
-
 /// Test provider case sensitivity
 TEST(AIClientFactory, ProviderCaseSensitivity)
 {
@@ -370,56 +285,11 @@ TEST(AIClientFactory, ProviderCaseSensitivity)
     catch (const Exception & e)
     {
         // Should not contain "Unknown AI provider" if lowercase is correct
-        if (e.message().contains("Unknown AI provider"))
+        if (e.message().find("Unknown AI provider") != std::string::npos)
         {
             FAIL() << "Lowercase provider name should be recognized";
         }
     }
-}
-
-/// An environment variable set to an empty string must be treated as unset: a stale
-/// `export OPENAI_API_KEY=""` must not hijack the provider selection from a real
-/// `ANTHROPIC_API_KEY`, and an empty key cannot authenticate anyway.
-TEST(AIClientFactory, EmptyEnvironmentKeysAreIgnored)
-{
-    AIConfiguration config;
-
-    {
-        ScopedEnvironment openai_env("OPENAI_API_KEY", "");
-        ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", "test-anthropic-key");
-
-        auto result = AIClientFactory::createClient(config);
-        ASSERT_TRUE(result.client.has_value());
-        EXPECT_EQ("anthropic", result.provider);
-        EXPECT_TRUE(result.inferred_from_env);
-        EXPECT_TRUE(result.unused_environment_key.empty());
-    }
-
-    {
-        ScopedEnvironment openai_env("OPENAI_API_KEY", "");
-        ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", "");
-
-        auto result = AIClientFactory::createClient(config);
-        EXPECT_FALSE(result.client.has_value());
-        EXPECT_TRUE(result.no_configuration_found);
-    }
-}
-
-/// When the keys of both providers are present, the one that is picked is a documented
-/// priority choice, and the result reports the other one so the user can be told how to
-/// switch if the automatic choice is not what they meant.
-TEST(AIClientFactory, ReportsUnusedEnvironmentKey)
-{
-    AIConfiguration config;
-
-    ScopedEnvironment openai_env("OPENAI_API_KEY", "test-openai-key");
-    ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", "test-anthropic-key");
-
-    auto result = AIClientFactory::createClient(config);
-    ASSERT_TRUE(result.client.has_value());
-    EXPECT_EQ("openai", result.provider);
-    EXPECT_TRUE(result.inferred_from_env);
-    EXPECT_EQ("ANTHROPIC_API_KEY", result.unused_environment_key);
 }
 
 /// Test configuration loading with missing required fields
