@@ -2,15 +2,9 @@
 
 #include <exception>
 #include <functional>
-#include <memory>
 #include <utility>
 #include <Common/Exception.h>
 
-/// `may_throw` makes the destructor `noexcept(false)`, so that on a normal scope exit an exception from the function
-/// propagates to the caller instead of calling `std::terminate`. Guards made by `make_scope_guard` (`SCOPE_EXIT`) have it.
-/// The `scope_guard` type does not: it is kept as a class member, and a potentially throwing member destructor
-/// makes the owner's destructor potentially throwing too, which is not allowed to override a virtual `noexcept` one.
-/// Nothing is lost, because an owner's destructor is `noexcept` and would terminate on a throw anyway.
 template <class F, bool may_throw = false>
 class [[nodiscard]] BasicScopeGuard
 {
@@ -54,8 +48,6 @@ public:
     requires std::is_convertible_v<G, F>
     constexpr BasicScopeGuard(G && function_) : function{std::move(function_)} {} // NOLINT(google-explicit-constructor, bugprone-forwarding-reference-overload, bugprone-move-forwarding-reference, cppcoreguidelines-missing-std-forward)
 
-    /// While another exception is in flight, an exception from the function is logged and swallowed,
-    /// because a throw there would call `std::terminate`.
     ~BasicScopeGuard() noexcept(!may_throw)
     {
         if (exceptions == std::uncaught_exceptions())
@@ -68,7 +60,7 @@ public:
             {
                 invoke();
             }
-            catch (...)
+            catch (...) // NOLINT(bugprone-empty-catch)
             {
                 DB::tryLogCurrentException(__PRETTY_FUNCTION__);
             }
@@ -96,26 +88,6 @@ public:
         return std::exchange(function, {});
     }
 
-    template <typename G, bool other_may_throw>
-    requires std::is_convertible_v<G, F>
-    BasicScopeGuard & join(BasicScopeGuard<G, other_may_throw> && other) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
-    {
-        if (other)
-        {
-            if (function)
-            {
-                function = [x = std::make_shared<std::pair<F, G>>(std::move(function), other.release())]()
-                {
-                    std::move(x->first)();
-                    std::move(x->second)();
-                };
-            }
-            else
-                function = other.release();
-        }
-        return *this;
-    }
-
 private:
     void invoke()
     {
@@ -129,7 +101,7 @@ private:
     }
 
     F function = F{};
-    int exceptions{std::uncaught_exceptions()};
+    const int exceptions{std::uncaught_exceptions()};
 };
 
 using scope_guard = BasicScopeGuard<std::function<void()>>;
