@@ -64,10 +64,14 @@ const char * brokerErrorName(Int16 code) noexcept
         case INVALID_CONFIG: return "INVALID_CONFIG";
         case NOT_CONTROLLER: return "NOT_CONTROLLER";
         case SASL_AUTHENTICATION_FAILED: return "SASL_AUTHENTICATION_FAILED";
+        case GROUP_ID_NOT_FOUND: return "GROUP_ID_NOT_FOUND";
         case FENCED_LEADER_EPOCH: return "FENCED_LEADER_EPOCH";
         case UNKNOWN_LEADER_EPOCH: return "UNKNOWN_LEADER_EPOCH";
         case UNSUPPORTED_COMPRESSION_TYPE: return "UNSUPPORTED_COMPRESSION_TYPE";
+        case MEMBER_ID_REQUIRED: return "MEMBER_ID_REQUIRED";
+        case GROUP_MAX_SIZE_REACHED: return "GROUP_MAX_SIZE_REACHED";
         case FENCED_INSTANCE_ID: return "FENCED_INSTANCE_ID";
+        case UNSTABLE_OFFSET_COMMIT: return "UNSTABLE_OFFSET_COMMIT";
         case UNKNOWN_TOPIC_ID: return "UNKNOWN_TOPIC_ID";
         default: return "UNKNOWN";
     }
@@ -118,7 +122,7 @@ const char * errorKindName(ErrorKind kind) noexcept
     return "Unknown";
 }
 
-int toClickHouseErrorCode(ErrorKind kind) noexcept
+int toErrorCode(ErrorKind kind) noexcept
 {
     switch (kind)
     {

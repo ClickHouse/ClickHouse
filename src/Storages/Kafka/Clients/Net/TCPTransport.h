@@ -31,6 +31,7 @@ public:
     bool readable() override;
     void close() override;
     bool isOpen() const override { return socket.impl()->initialized(); }
+    int getPollFD() const override { return isOpen() ? sockFd() : -1; }
 
 protected:
     /// Wait until the socket is ready for `events` (POLLIN/POLLOUT), the

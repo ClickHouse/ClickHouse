@@ -50,6 +50,7 @@ public:
     ~Cluster();
 
     void wakeup() { wakeup_source->wakeup(); }
+    const Net::WakeupSource & getWakeupSource() const { return *wakeup_source; }
     const ClientConfig & getConfig() const { return config; }
 
     /// RAII connection checkout. Returns the connection to the pool on

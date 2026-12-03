@@ -1,10 +1,12 @@
 #pragma once
 
-/// Produce (api_key 0), supported range: v7-v9.
+/// Produce (api_key 0), supported range: v3-v9.
 ///
-/// v9 is the first flexible version (Kafka 4.0 baseline). v7-v8 are the
-/// non-flexible forms that redpanda 26.x (max v7) and Kafka 2.4 (max v8)
-/// speak; the response gains record_errors/error_message at v8.
+/// v3 (Kafka 0.11) is the first version with the record batch format v2
+/// (magic 2) and `transactional_id`. v9 is the first flexible version. The
+/// request layout is the same for v3-v8; the response gains `log_start_offset`
+/// at v5 and `record_errors`/`error_message` at v8. Kafka 2.2 speaks up to v7,
+/// Kafka 2.4 up to v8.
 
 #include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
@@ -15,6 +17,10 @@
 
 namespace DB::Kafka::Protocol
 {
+
+/// Brokers accept zstd-compressed batches only in Produce v7+ (KIP-110, Kafka 2.1);
+/// an older version gets UNSUPPORTED_COMPRESSION_TYPE.
+inline constexpr Int16 produce_zstd_min_version = 7;
 
 struct ProducePartitionData
 {
@@ -48,9 +54,9 @@ struct ProducePartitionResponse
     Int16 error_code = 0;
     Int64 base_offset = -1;
     Int64 log_append_time_ms = -1;
-    Int64 log_start_offset = -1;
-    std::vector<RecordError> record_errors;
-    std::optional<String> error_message;
+    Int64 log_start_offset = -1; /// v5+
+    std::vector<RecordError> record_errors; /// v8+
+    std::optional<String> error_message; /// v8+
 
     bool operator==(const ProducePartitionResponse &) const = default;
 };
@@ -78,7 +84,7 @@ struct ProduceRequest
 {
     using Response = ProduceResponse;
     static constexpr APIKey api_key = APIKey::Produce;
-    static constexpr Int16 min_version = 7;
+    static constexpr Int16 min_version = 3;
     static constexpr Int16 max_version = 9;
     static constexpr bool flexible(Int16 version) { return version >= 9; }
     static constexpr bool responseHeaderFlexible(Int16 version) { return version >= 9; }

@@ -20,16 +20,25 @@ TopicID topicIDFromLowByte(UInt8 low)
     return id;
 }
 
+String bytes(std::initializer_list<UInt8> list)
+{
+    String out;
+    for (UInt8 b : list)
+        out.push_back(static_cast<char>(b));
+    return out;
+}
+
 }
 
 TEST(KafkaClientMetadata, MetadataRequestRoundTripsAtEverySupportedVersion)
 {
-    for (Int16 version : {Int16{9}, Int16{10}, Int16{11}, Int16{12}})
+    for (Int16 version = MetadataRequest::min_version; version <= MetadataRequest::max_version; ++version)
     {
         MetadataRequest req;
         req.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"topic-a"}}};
         req.allow_auto_topic_creation = true;
-        req.include_topic_authorized_operations = false;
+        /// On the wire from v8 only.
+        req.include_topic_authorized_operations = version >= 8;
 
         Writer w;
         req.encode(w, version);
@@ -45,18 +54,167 @@ TEST(KafkaClientMetadata, MetadataRequestWithNullTopicsMeansAllTopics)
     MetadataRequest req;
     req.topics = std::nullopt;
 
-    Writer w;
-    req.encode(w, 12);
-    Reader r(w.view());
-    const auto got = MetadataRequest::decode(r, 12);
-    EXPECT_EQ(got.topics, std::nullopt);
-    EXPECT_TRUE(r.empty());
+    for (Int16 version = MetadataRequest::min_version; version <= MetadataRequest::max_version; ++version)
+    {
+        Writer w;
+        req.encode(w, version);
+        Reader r(w.view());
+        const auto got = MetadataRequest::decode(r, version);
+        EXPECT_EQ(got.topics, std::nullopt);
+        EXPECT_TRUE(r.empty());
+    }
 }
 
-TEST(KafkaClientMetadata, MetadataResponseRoundTripsAtV9ThroughV12)
+TEST(KafkaClientMetadata, MetadataRequestEncodesByteExactAtV4)
 {
-    /// The original Catch2 test used GENERATE; run the whole body per version.
-    for (Int16 version : {Int16{9}, Int16{10}, Int16{11}, Int16{12}})
+    /// The oldest supported version (Kafka 0.11): classic array and string,
+    /// no authorized operations flags, no tagged fields.
+    MetadataRequest req;
+    req.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t1"}}};
+    req.allow_auto_topic_creation = true;
+
+    Writer w;
+    req.encode(w, 4);
+    EXPECT_EQ(
+        w.view(),
+        bytes({
+            0x00, 0x00, 0x00, 0x01,  // topics: 1 element
+            0x00, 0x02, 't', '1',    // name
+            0x01,                    // allow_auto_topic_creation
+        }));
+
+    /// A null topic list (= all topics) is the -1 array length.
+    MetadataRequest all;
+    Writer w_all;
+    all.encode(w_all, 4);
+    EXPECT_EQ(w_all.view(), bytes({0xFF, 0xFF, 0xFF, 0xFF, 0x00}));
+}
+
+TEST(KafkaClientMetadata, MetadataRequestEncodesByteExactAtV8)
+{
+    /// The last non-flexible version: both authorized operations flags.
+    MetadataRequest req;
+    req.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t1"}}};
+    req.include_topic_authorized_operations = true;
+
+    Writer w;
+    req.encode(w, 8);
+    EXPECT_EQ(
+        w.view(),
+        bytes({
+            0x00, 0x00, 0x00, 0x01,  // topics: 1 element
+            0x00, 0x02, 't', '1',    // name
+            0x00,                    // allow_auto_topic_creation
+            0x00,                    // include_cluster_authorized_operations
+            0x01,                    // include_topic_authorized_operations
+        }));
+}
+
+TEST(KafkaClientMetadata, MetadataResponseDecodesByteExactAtV4)
+{
+    /// What a Kafka 0.11 broker sends: no offline replicas, no leader epoch.
+    const String wire = bytes({
+        0x00, 0x00, 0x00, 0x07,                    // throttle_time_ms
+        0x00, 0x00, 0x00, 0x01,                    // brokers: 1 element
+        0x00, 0x00, 0x00, 0x02,                    //   node_id 2
+        0x00, 0x02, 'b', '2',                      //   host
+        0x00, 0x00, 0x23, 0x84,                    //   port 9092
+        0xFF, 0xFF,                                //   rack: null
+        0x00, 0x03, 'c', 'i', 'd',                 // cluster_id
+        0x00, 0x00, 0x00, 0x02,                    // controller_id
+        0x00, 0x00, 0x00, 0x01,                    // topics: 1 element
+        0x00, 0x00,                                //   error_code
+        0x00, 0x02, 't', '1',                      //   name
+        0x00,                                      //   is_internal
+        0x00, 0x00, 0x00, 0x01,                    //   partitions: 1 element
+        0x00, 0x00,                                //     error_code
+        0x00, 0x00, 0x00, 0x03,                    //     partition_index
+        0x00, 0x00, 0x00, 0x02,                    //     leader_id
+        0x00, 0x00, 0x00, 0x02,                    //     replica_nodes: 2 elements
+        0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x05,
+        0x00, 0x00, 0x00, 0x01,                    //     isr_nodes: 1 element
+        0x00, 0x00, 0x00, 0x02,
+    });
+
+    Reader r(wire);
+    const auto got = MetadataResponse::decode(r, 4);
+    EXPECT_TRUE(r.empty());
+
+    EXPECT_EQ(got.throttle_time_ms, 7);
+    ASSERT_EQ(got.brokers.size(), 1);
+    EXPECT_EQ(got.brokers[0], (MetadataBroker{2, "b2", 9092, std::nullopt}));
+    EXPECT_EQ(got.cluster_id, std::optional<String>{"cid"});
+    EXPECT_EQ(got.controller_id, 2);
+    ASSERT_EQ(got.topics.size(), 1);
+    EXPECT_EQ(got.topics[0].name, std::optional<String>{"t1"});
+    EXPECT_TRUE(got.topics[0].topic_id.isZero());
+    ASSERT_EQ(got.topics[0].partitions.size(), 1);
+    const auto & partition = got.topics[0].partitions[0];
+    EXPECT_EQ(partition.partition_index, 3);
+    EXPECT_EQ(partition.leader_id, 2);
+    EXPECT_EQ(partition.leader_epoch, -1);
+    EXPECT_EQ(partition.replica_nodes, (std::vector<Int32>{2, 5}));
+    EXPECT_EQ(partition.isr_nodes, (std::vector<Int32>{2}));
+    EXPECT_TRUE(partition.offline_replicas.empty());
+
+    /// And the encoder produces the same bytes.
+    Writer w;
+    got.encode(w, 4);
+    EXPECT_EQ(w.view(), wire);
+}
+
+TEST(KafkaClientMetadata, MetadataResponseDecodesByteExactAtV7)
+{
+    /// What a Kafka 2.2 broker sends: leader epoch and offline replicas, but
+    /// no authorized operations yet.
+    const String wire = bytes({
+        0x00, 0x00, 0x00, 0x00,                    // throttle_time_ms
+        0x00, 0x00, 0x00, 0x01,                    // brokers: 1 element
+        0x00, 0x00, 0x00, 0x01,                    //   node_id 1
+        0x00, 0x02, 'b', '1',                      //   host
+        0x00, 0x00, 0x23, 0x84,                    //   port 9092
+        0x00, 0x01, 'r',                           //   rack
+        0xFF, 0xFF,                                // cluster_id: null
+        0x00, 0x00, 0x00, 0x01,                    // controller_id
+        0x00, 0x00, 0x00, 0x01,                    // topics: 1 element
+        0x00, 0x05,                                //   error_code: LEADER_NOT_AVAILABLE
+        0x00, 0x01, 't',                           //   name
+        0x01,                                      //   is_internal
+        0x00, 0x00, 0x00, 0x01,                    //   partitions: 1 element
+        0x00, 0x00,                                //     error_code
+        0x00, 0x00, 0x00, 0x00,                    //     partition_index
+        0x00, 0x00, 0x00, 0x01,                    //     leader_id
+        0x00, 0x00, 0x00, 0x09,                    //     leader_epoch
+        0x00, 0x00, 0x00, 0x01,                    //     replica_nodes: 1 element
+        0x00, 0x00, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x01,                    //     isr_nodes: 1 element
+        0x00, 0x00, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x01,                    //     offline_replicas: 1 element
+        0x00, 0x00, 0x00, 0x04,
+    });
+
+    Reader r(wire);
+    const auto got = MetadataResponse::decode(r, 7);
+    EXPECT_TRUE(r.empty());
+
+    ASSERT_EQ(got.brokers.size(), 1);
+    EXPECT_EQ(got.brokers[0].rack, std::optional<String>{"r"});
+    EXPECT_EQ(got.cluster_id, std::nullopt);
+    ASSERT_EQ(got.topics.size(), 1);
+    EXPECT_EQ(got.topics[0].error_code, 5);
+    EXPECT_TRUE(got.topics[0].is_internal);
+    ASSERT_EQ(got.topics[0].partitions.size(), 1);
+    EXPECT_EQ(got.topics[0].partitions[0].leader_epoch, 9);
+    EXPECT_EQ(got.topics[0].partitions[0].offline_replicas, (std::vector<Int32>{4}));
+
+    Writer w;
+    got.encode(w, 7);
+    EXPECT_EQ(w.view(), wire);
+}
+
+TEST(KafkaClientMetadata, MetadataResponseRoundTripsAtEverySupportedVersion)
+{
+    for (Int16 version = MetadataRequest::min_version; version <= MetadataRequest::max_version; ++version)
     {
         MetadataResponse resp;
         resp.throttle_time_ms = 0;
@@ -71,7 +229,7 @@ TEST(KafkaClientMetadata, MetadataResponseRoundTripsAtV9ThroughV12)
         partition.leader_epoch = 5;
         partition.replica_nodes = {1};
         partition.isr_nodes = {1};
-        partition.offline_replicas = {};
+        partition.offline_replicas = {7};
 
         MetadataTopic topic;
         topic.error_code = 0;
@@ -88,15 +246,24 @@ TEST(KafkaClientMetadata, MetadataResponseRoundTripsAtV9ThroughV12)
             resp.encode(w, version);
         });
 
-        /// Below v10 the topic UUID is not on the wire, so it decodes as zero.
+        /// Fields that are not on the wire in this version decode as "unknown":
+        /// the topic UUID (v10+) as zero, the leader epoch (v7+) as -1, the
+        /// offline replicas (v5+) as empty, the authorized operations (v8+)
+        /// as the default of the struct.
         MetadataResponse expected = resp;
         if (version < 10)
             expected.topics[0].topic_id = TopicID{};
+        if (version < 8)
+            expected.topics[0].topic_authorized_operations = MetadataTopic{}.topic_authorized_operations;
+        if (version < 7)
+            expected.topics[0].partitions[0].leader_epoch = -1;
+        if (version < 5)
+            expected.topics[0].partitions[0].offline_replicas.clear();
 
         Reader r(frame);
         const auto size = r.readInt32();
         EXPECT_EQ(static_cast<size_t>(size), r.remaining());
-        const auto header = ResponseHeader::decode(r, true);
+        const auto header = ResponseHeader::decode(r, MetadataRequest::responseHeaderFlexible(version));
         EXPECT_EQ(header.correlation_id, 11);
         const auto got = MetadataResponse::decode(r, version);
         EXPECT_EQ(got, expected);
@@ -108,6 +275,12 @@ TEST(KafkaClientMetadata, MetadataCodecRejectsUnsupportedVersions)
 {
     MetadataRequest req;
     Writer w;
-    EXPECT_THROW(req.encode(w, 8), DB::Kafka::Exception);
+    EXPECT_THROW(req.encode(w, 3), DB::Kafka::Exception);
     EXPECT_THROW(req.encode(w, 13), DB::Kafka::Exception);
+
+    /// The header flavour follows the flexible boundary (v9).
+    EXPECT_FALSE(MetadataRequest::flexible(8));
+    EXPECT_FALSE(MetadataRequest::responseHeaderFlexible(8));
+    EXPECT_TRUE(MetadataRequest::flexible(9));
+    EXPECT_TRUE(MetadataRequest::responseHeaderFlexible(9));
 }

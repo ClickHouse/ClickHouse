@@ -1,11 +1,17 @@
 #pragma once
 
-/// OffsetFetch (api_key 9), supported range: v6-v8.
+/// OffsetFetch (api_key 9), supported range: v1-v8.
 ///
-/// v8 is the batched-groups form; v6-v7 (first flexible versions, Kafka
-/// 2.4-2.8) carry a single group at the top level — the codec maps them onto
-/// groups[0] (require_stable exists from v7). v9 added MemberID/MemberEpoch
-/// (KIP-848); v8 omits them, which is exactly right for group-less usage.
+/// v8 is the batched-groups form; v1-v7 carry a single group at the top level —
+/// the codec maps them onto groups[0], so callers see the same structures for
+/// every version. v1 (Kafka 0.8.2) is the first version that reads the offsets
+/// stored in Kafka. Later versions add: a nullable topic array ("all topics")
+/// and the group-level error code (v2), the response `throttle_time_ms` (v3),
+/// `committed_leader_epoch` (v5), the flexible encoding (v6), `require_stable`
+/// (v7). v9 added MemberID/MemberEpoch (KIP-848); v8 omits them, which is
+/// exactly right for group-less usage. A field that a version does not have is
+/// not written, and keeps its default when decoding (in particular, the
+/// group-level error code of a v1 response is always NONE).
 
 #include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
@@ -27,7 +33,7 @@ struct OffsetFetchTopic
 struct OffsetFetchGroup
 {
     String group_id;
-    /// nullopt means "all topics this group has committed offsets for".
+    /// nullopt means "all topics this group has committed offsets for" (v2+).
     std::optional<std::vector<OffsetFetchTopic>> topics;
 
     bool operator==(const OffsetFetchGroup &) const = default;
@@ -37,7 +43,7 @@ struct OffsetFetchPartitionResponse
 {
     Int32 partition_index = 0;
     Int64 committed_offset = -1;
-    Int32 committed_leader_epoch = -1;
+    Int32 committed_leader_epoch = -1; /// v5+
     std::optional<String> metadata;
     Int16 error_code = 0;
 
@@ -54,16 +60,16 @@ struct OffsetFetchTopicResponse
 
 struct OffsetFetchGroupResponse
 {
-    String group_id;
+    String group_id; /// v8+ (not echoed back by older versions)
     std::vector<OffsetFetchTopicResponse> topics;
-    Int16 error_code = 0;
+    Int16 error_code = 0; /// v2+
 
     bool operator==(const OffsetFetchGroupResponse &) const = default;
 };
 
 struct OffsetFetchResponse
 {
-    Int32 throttle_time_ms = 0;
+    Int32 throttle_time_ms = 0; /// v3+
     std::vector<OffsetFetchGroupResponse> groups;
 
     bool operator==(const OffsetFetchResponse &) const = default;
@@ -76,13 +82,13 @@ struct OffsetFetchRequest
 {
     using Response = OffsetFetchResponse;
     static constexpr APIKey api_key = APIKey::OffsetFetch;
-    static constexpr Int16 min_version = 6;
+    static constexpr Int16 min_version = 1;
     static constexpr Int16 max_version = 8;
-    static constexpr bool flexible(Int16) { return true; }
-    static constexpr bool responseHeaderFlexible(Int16) { return true; }
+    static constexpr bool flexible(Int16 version) { return version >= 6; }
+    static constexpr bool responseHeaderFlexible(Int16 version) { return version >= 6; }
 
     std::vector<OffsetFetchGroup> groups;
-    bool require_stable = false;
+    bool require_stable = false; /// v7+
 
     bool operator==(const OffsetFetchRequest &) const = default;
 

@@ -64,7 +64,8 @@ void ProduceResponse::encode(Writer & w, Int16 version) const
             wp.writeInt16(partition.error_code);
             wp.writeInt64(partition.base_offset);
             wp.writeInt64(partition.log_append_time_ms);
-            wp.writeInt64(partition.log_start_offset);
+            if (version >= 5)
+                wp.writeInt64(partition.log_start_offset);
             if (version >= 8)
             {
                 wp.writeArr(partition.record_errors, flex, [flex](Writer & we, const RecordError & error)
@@ -99,7 +100,8 @@ ProduceResponse ProduceResponse::decode(Reader & r, Int16 version)
             partition.error_code = rp.readInt16();
             partition.base_offset = rp.readInt64();
             partition.log_append_time_ms = rp.readInt64();
-            partition.log_start_offset = rp.readInt64();
+            if (version >= 5)
+                partition.log_start_offset = rp.readInt64();
             if (version >= 8)
             {
                 partition.record_errors = rp.readArr<RecordError>(flex, [flex](Reader & re)

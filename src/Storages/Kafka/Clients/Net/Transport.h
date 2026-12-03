@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace DB::Kafka::Net
 {
@@ -28,6 +29,9 @@ public:
 
     /// Remaining time clamped to [0, cap]; `cap` bounds each poll slice so
     /// wakeups are observed promptly even if the eventfd race is lost.
+    /// Rounded up to milliseconds: it is zero only when the deadline has expired, and a wait
+    /// of this length does not end before the deadline. Rounded down, the last fraction of a
+    /// millisecond would be a wait of zero, repeated in a loop until the deadline comes.
     std::chrono::milliseconds remainingClamped(std::chrono::milliseconds cap) const
     {
         if (!at)
@@ -35,7 +39,7 @@ public:
         const auto now = std::chrono::steady_clock::now();
         if (now >= *at)
             return std::chrono::milliseconds::zero();
-        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(*at - now);
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(*at - now);
         return left < cap ? left : cap;
     }
 
@@ -91,6 +95,16 @@ public:
     virtual bool readable() = 0;
     virtual void close() = 0;
     virtual bool isOpen() const = 0;
+    /// A file descriptor that becomes readable when the peer sends something, for waiting on
+    /// several transports at once (see `waitAnyReadable`); -1 when there is none (in-memory
+    /// transports of the tests, closed transports).
+    virtual int getPollFD() const { return -1; }
 };
+
+/// Blocks until `readable` is true for at least one of the transports (returns true), or the
+/// deadline expires (returns false). Throws `Exception` of the kind `Wakeup` when interrupted
+/// through `wakeup` (which may be null). A consumer that fetches from several brokers waits
+/// for whichever answers first this way.
+bool waitAnyReadable(const std::vector<Transport *> & transports, const Deadline & deadline, const WakeupSource * wakeup);
 
 }

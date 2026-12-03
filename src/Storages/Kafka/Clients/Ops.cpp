@@ -60,8 +60,10 @@ FetchResult fetch(Cluster & cluster, const FetchSpec & spec, const Deadline & de
     return withLeaderRetries(cluster, tp, deadline, [&](const LeaderRef & leader)
     {
         auto lease = cluster.acquire(leader.node_id, leader.address, deadline);
-        /// v13+ routes by topic UUID, v11-v12 by name. Decide once per call so
-        /// the response matcher agrees with the request shape.
+        /// v13+ routes by topic UUID, v4-v12 by name. Decide once per call so
+        /// the response matcher agrees with the request shape. Fields that the
+        /// negotiated version lacks (the leader epoch below v9, the session
+        /// below v7, ...) are skipped by the codec.
         const Int16 fetch_version = lease->negotiateVersion(
             Protocol::APIKey::Fetch, Protocol::FetchRequest::min_version, Protocol::FetchRequest::max_version);
         const bool by_id = Protocol::FetchRequest::usesTopicIds(fetch_version);
@@ -380,6 +382,12 @@ Client::ProduceResult produce(Cluster & cluster, const Client::ProduceSpec & spe
     return withLeaderRetries(cluster, tp, deadline, [&](const LeaderRef & leader)
     {
         auto lease = cluster.acquire(leader.node_id, leader.address, deadline);
+        if (spec.compression == Compression::Zstd
+            && lease->negotiateVersion(
+                   Protocol::APIKey::Produce, Protocol::ProduceRequest::min_version, Protocol::ProduceRequest::max_version)
+                < Protocol::produce_zstd_min_version)
+            throw Exception(
+                ErrorKind::NotSupported, "The broker is too old for the zstd compression (it requires Produce v7, Kafka 2.1)");
         request.timeout_ms = static_cast<Int32>(
             std::max<Int64>(1'000, deadline.remainingClamped(std::chrono::milliseconds{30'000}).count()));
 

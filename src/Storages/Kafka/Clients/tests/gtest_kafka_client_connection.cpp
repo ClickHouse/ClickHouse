@@ -54,6 +54,36 @@ String apiVersionsFrame(const APIVersionsResponse & response = defaultAPIVersion
     return frameResponse(1, false, [&](Writer & w) { response.encode(w, 3); });
 }
 
+/// What Apache Kafka 2.2 (`cp-kafka:5.2.0`) advertises for the APIs the client uses.
+APIVersionsResponse kafka22APIVersions()
+{
+    APIVersionsResponse response;
+    response.error_code = 0;
+    response.api_keys = {
+        {toWire(APIKey::Produce), 0, 7},
+        {toWire(APIKey::Fetch), 0, 10},
+        {toWire(APIKey::ListOffsets), 0, 5},
+        {toWire(APIKey::Metadata), 0, 7},
+        {toWire(APIKey::OffsetCommit), 0, 6},
+        {toWire(APIKey::OffsetFetch), 0, 5},
+        {toWire(APIKey::FindCoordinator), 0, 2},
+        {toWire(APIKey::SASLHandshake), 0, 1},
+        {toWire(APIKey::APIVersions), 0, 2},
+        {toWire(APIKey::SASLAuthenticate), 0, 1},
+    };
+    return response;
+}
+
+/// The answer of a broker to an APIVersions request of a version it does not
+/// know: UNSUPPORTED_VERSION in the v0 layout, whatever version was asked.
+String unsupportedAPIVersionsFrame(Int32 correlation_id, std::vector<APIVersionRange> listed)
+{
+    APIVersionsResponse response;
+    response.error_code = BrokerError::UNSUPPORTED_VERSION;
+    response.api_keys = std::move(listed);
+    return frameResponse(correlation_id, false, [&](Writer & w) { response.encode(w, 0); });
+}
+
 /// The connection logs through options.log unconditionally; the default
 /// ConnectionOptions carries no logger, so the test rig supplies one.
 ConnectionOptions withTestLogger(ConnectionOptions options)
@@ -222,12 +252,81 @@ TEST(KafkaClientConnection, GarbageSizePrefixPointsAtANonPlaintextListener)
     }
 }
 
-TEST(KafkaClientConnection, BrokerRejectingAPIVersionsV3YieldsAClearNotSupported)
+TEST(KafkaClientConnection, OldBrokerFallsBackFromAPIVersionsV3ToV0)
+{
+    /// Kafka 0.10 - 2.3 do not know APIVersions v3: they answer in the v0
+    /// layout with UNSUPPORTED_VERSION and an empty list, and keep the
+    /// connection open. The client retries with v0 on the same connection.
+    Rig rig;
+    rig.transport->script(unsupportedAPIVersionsFrame(1, {}));
+    const auto kafka_2_2 = kafka22APIVersions();
+    rig.transport->script(frameResponse(2, false, [&](Writer & w) { kafka_2_2.encode(w, 0); }));
+    rig.connection.open("broker", 9092, forever);
+
+    EXPECT_TRUE(rig.connection.isOpen());
+    EXPECT_EQ(rig.connection.negotiateVersion(APIKey::Metadata, MetadataRequest::min_version, MetadataRequest::max_version), 7);
+    EXPECT_EQ(
+        rig.connection.negotiateVersion(
+            APIKey::SASLAuthenticate, SASLAuthenticateRequest::min_version, SASLAuthenticateRequest::max_version),
+        1);
+
+    const auto frames = rig.transport->writtenFrames();
+    ASSERT_EQ(frames.size(), 2);
+    /// The first attempt is the flexible v3 request.
+    {
+        Reader r(frames[0]);
+        const auto header = RequestHeader::decode(r, true);
+        EXPECT_EQ(header.api_version, 3);
+        EXPECT_EQ(header.correlation_id, 1);
+    }
+    /// The fallback is a v0 request: request header v1 and an empty body.
+    {
+        Reader r(frames[1]);
+        const auto header = RequestHeader::decode(r, false);
+        EXPECT_EQ(header.api_key, toWire(APIKey::APIVersions));
+        EXPECT_EQ(header.api_version, 0);
+        EXPECT_EQ(header.correlation_id, 2);
+        EXPECT_EQ(header.client_id, std::optional<String>{"ClickHouse"});
+        EXPECT_TRUE(r.empty());
+    }
+}
+
+TEST(KafkaClientConnection, BrokerListingItsAPIVersionsRangeGetsTheHighestCommonVersion)
+{
+    /// KIP-511: the rejection lists the range the broker supports for the
+    /// APIVersions key; the retry uses the highest version both sides have.
+    Rig rig;
+    rig.transport->script(unsupportedAPIVersionsFrame(1, {{toWire(APIKey::APIVersions), 0, 2}}));
+    auto response = kafka22APIVersions();
+    response.throttle_time_ms = 3;
+    rig.transport->script(frameResponse(2, false, [&](Writer & w) { response.encode(w, 2); }));
+    rig.connection.open("broker", 9092, forever);
+
+    EXPECT_EQ(rig.connection.negotiateVersion(APIKey::Metadata, MetadataRequest::min_version, MetadataRequest::max_version), 7);
+
+    const auto frames = rig.transport->writtenFrames();
+    ASSERT_EQ(frames.size(), 2);
+    Reader r(frames[1]);
+    const auto header = RequestHeader::decode(r, false);
+    EXPECT_EQ(header.api_version, 2);
+    EXPECT_TRUE(r.empty());
+}
+
+TEST(KafkaClientConnection, FallbackAnswerFragmentedIntoSingleBytesStillParses)
 {
     Rig rig;
-    APIVersionsResponse response;
-    response.error_code = BrokerError::UNSUPPORTED_VERSION;
-    rig.transport->script(apiVersionsFrame(response));
+    rig.transport->script(unsupportedAPIVersionsFrame(1, {}), 1);
+    const auto kafka_2_2 = kafka22APIVersions();
+    rig.transport->script(frameResponse(2, false, [&](Writer & w) { kafka_2_2.encode(w, 0); }), 1);
+    rig.connection.open("broker", 9092, forever);
+    EXPECT_EQ(rig.connection.negotiateVersion(APIKey::FindCoordinator, 1, 4), 2);
+}
+
+TEST(KafkaClientConnection, BrokerRejectingTheFallbackTooYieldsAClearNotSupported)
+{
+    Rig rig;
+    rig.transport->script(unsupportedAPIVersionsFrame(1, {}));
+    rig.transport->script(unsupportedAPIVersionsFrame(2, {}));
     try
     {
         rig.connection.open("broker", 9092, forever);
@@ -236,8 +335,89 @@ TEST(KafkaClientConnection, BrokerRejectingAPIVersionsV3YieldsAClearNotSupported
     catch (const Exception & e)
     {
         EXPECT_EQ(e.getKind(), ErrorKind::NotSupported);
-        EXPECT_TRUE(String(e.message()).contains("older"));
+        EXPECT_TRUE(String(e.message()).contains("rejected both"));
+        EXPECT_TRUE(String(e.message()).contains("broker:9092"));
     }
+}
+
+TEST(KafkaClientConnection, BrokerWithADisjointAPIVersionsRangeYieldsAClearNotSupported)
+{
+    /// A (hypothetical) broker that dropped every APIVersions version we speak.
+    Rig rig;
+    rig.transport->script(unsupportedAPIVersionsFrame(1, {{toWire(APIKey::APIVersions), 4, 5}}));
+    try
+    {
+        rig.connection.open("broker", 9092, forever);
+        FAIL() << "expected throw";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::NotSupported);
+        EXPECT_TRUE(String(e.message()).contains("[v4, v5]"));
+    }
+    /// Nothing was sent after the rejected v3 request.
+    EXPECT_EQ(rig.transport->writtenFrames().size(), 1);
+}
+
+TEST(KafkaClientConnection, OtherAPIVersionsErrorsSurfaceAsBrokerErrors)
+{
+    Rig rig;
+    APIVersionsResponse response;
+    response.error_code = 42; /// INVALID_REQUEST, in the v3 layout: the broker knows v3.
+    rig.transport->script(apiVersionsFrame(response));
+    try
+    {
+        rig.connection.open("broker", 9092, forever);
+        FAIL() << "expected throw";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Broker);
+        EXPECT_EQ(e.getBrokerCode(), 42);
+    }
+}
+
+TEST(KafkaClientConnection, CallAgainstAnOldBrokerUsesNonFlexibleHeaders)
+{
+    Rig rig;
+    rig.transport->script(unsupportedAPIVersionsFrame(1, {}));
+    const auto kafka_2_2 = kafka22APIVersions();
+    rig.transport->script(frameResponse(2, false, [&](Writer & w) { kafka_2_2.encode(w, 0); }));
+    rig.connection.open("broker", 9092, forever);
+
+    MetadataPartition partition;
+    partition.partition_index = 0;
+    partition.leader_id = 1;
+    partition.leader_epoch = 4;
+    partition.replica_nodes = {1};
+    partition.isr_nodes = {1};
+    MetadataTopic topic;
+    topic.name = "t";
+    topic.partitions = {partition};
+    MetadataResponse scripted;
+    scripted.brokers = {{1, "broker", 9092, std::nullopt}};
+    scripted.cluster_id = "cid";
+    scripted.controller_id = 1;
+    scripted.topics = {topic};
+    /// Metadata v7 is non-flexible: response header v0.
+    rig.transport->script(frameResponse(3, false, [&](Writer & w) { scripted.encode(w, 7); }));
+
+    MetadataRequest request;
+    request.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t"}}};
+    const auto response = rig.connection.call(request, forever);
+    EXPECT_EQ(response, scripted);
+
+    const auto frames = rig.transport->writtenFrames();
+    ASSERT_EQ(frames.size(), 3);
+    Reader r(frames[2]);
+    /// Request header v1: no tagged fields after the client id.
+    const auto header = RequestHeader::decode(r, false);
+    EXPECT_EQ(header.api_key, toWire(APIKey::Metadata));
+    EXPECT_EQ(header.api_version, 7); // clamped: we [4,12], broker [0,7]
+    EXPECT_EQ(header.correlation_id, 3);
+    const auto got = MetadataRequest::decode(r, 7);
+    EXPECT_EQ(got, request);
+    EXPECT_TRUE(r.empty());
 }
 
 TEST(KafkaClientConnection, SASLPlainAuthenticatesAfterTheHandshake)
@@ -302,6 +482,78 @@ TEST(KafkaClientConnection, SASLMechanismRejectionNamesTheBrokersOffer)
         EXPECT_EQ(e.getBrokerCode(), BrokerError::UNSUPPORTED_SASL_MECHANISM);
         EXPECT_TRUE(String(e.message()).contains("SCRAM-SHA-256"));
     }
+}
+
+TEST(KafkaClientConnection, SASLPlainAuthenticatesWithTheOldSASLAuthenticateVersions)
+{
+    /// Kafka 1.0 - 2.1 have SASLAuthenticate v0 only (no session lifetime),
+    /// Kafka 2.2 - 2.4 have v1; both are non-flexible.
+    for (Int16 authenticate_version : {Int16{0}, Int16{1}})
+    {
+        ConnectionOptions options;
+        options.sasl = SASLPlainConfig{.username = "user", .password = "secret", .authorization_id = ""};
+        Rig rig(std::move(options));
+
+        rig.transport->script(unsupportedAPIVersionsFrame(1, {}));
+        auto versions = kafka22APIVersions();
+        for (auto & range : versions.api_keys)
+            if (range.api_key == toWire(APIKey::SASLAuthenticate))
+                range.max_version = authenticate_version;
+        rig.transport->script(frameResponse(2, false, [&](Writer & w) { versions.encode(w, 0); }));
+
+        SASLHandshakeResponse handshake;
+        handshake.mechanisms = {"PLAIN"};
+        rig.transport->script(frameResponse(3, false, [&](Writer & w) { handshake.encode(w, 1); }));
+        SASLAuthenticateResponse authenticate;
+        authenticate.session_lifetime_ms = authenticate_version >= 1 ? 3'600'000 : 0;
+        rig.transport->script(frameResponse(4, false, [&](Writer & w) { authenticate.encode(w, authenticate_version); }));
+
+        rig.connection.open("broker", 9092, forever);
+        EXPECT_TRUE(rig.connection.isOpen());
+        EXPECT_FALSE(rig.connection.isAuthSessionExpiring());
+
+        const auto frames = rig.transport->writtenFrames();
+        ASSERT_EQ(frames.size(), 4);
+        Reader r(frames[3]);
+        const auto header = RequestHeader::decode(r, false);
+        EXPECT_EQ(header.api_key, toWire(APIKey::SASLAuthenticate));
+        EXPECT_EQ(header.api_version, authenticate_version);
+        const auto request = SASLAuthenticateRequest::decode(r, authenticate_version);
+        EXPECT_EQ(request.auth_bytes, String("\0user\0secret", 12));
+        EXPECT_TRUE(r.empty());
+    }
+}
+
+TEST(KafkaClientConnection, SASLAgainstABrokerOlderThanKafka10IsAClearNotSupported)
+{
+    /// Kafka 0.10 - 0.11: SASLHandshake v0 only (raw SASL tokens afterwards)
+    /// and no SASLAuthenticate API.
+    ConnectionOptions options;
+    options.sasl = SASLPlainConfig{.username = "u", .password = "p", .authorization_id = ""};
+    Rig rig(std::move(options));
+
+    rig.transport->script(unsupportedAPIVersionsFrame(1, {}));
+    APIVersionsResponse versions;
+    versions.api_keys = {
+        {toWire(APIKey::Metadata), 0, 4},
+        {toWire(APIKey::SASLHandshake), 0, 0},
+        {toWire(APIKey::APIVersions), 0, 1},
+    };
+    rig.transport->script(frameResponse(2, false, [&](Writer & w) { versions.encode(w, 0); }));
+
+    try
+    {
+        rig.connection.open("broker", 9092, forever);
+        FAIL() << "expected throw";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::NotSupported);
+        EXPECT_TRUE(String(e.message()).contains("Kafka 1.0"));
+        EXPECT_TRUE(String(e.message()).contains("SASLHandshake"));
+    }
+    /// Nothing SASL-related went to the wire.
+    EXPECT_EQ(rig.transport->writtenFrames().size(), 2);
 }
 
 TEST(KafkaClientConnection, WakeupSourceBasics)

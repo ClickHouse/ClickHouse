@@ -17,6 +17,10 @@ enum class APIKey : Int16 // NOLINT(performance-enum-size)
     OffsetCommit = 8,
     OffsetFetch = 9,
     FindCoordinator = 10,
+    JoinGroup = 11,
+    Heartbeat = 12,
+    LeaveGroup = 13,
+    SyncGroup = 14,
     SASLHandshake = 17,
     APIVersions = 18,
     SASLAuthenticate = 36,
@@ -38,6 +42,10 @@ constexpr const char * apiKeyName(APIKey key)
         case APIKey::OffsetCommit: return "OffsetCommit";
         case APIKey::OffsetFetch: return "OffsetFetch";
         case APIKey::FindCoordinator: return "FindCoordinator";
+        case APIKey::JoinGroup: return "JoinGroup";
+        case APIKey::Heartbeat: return "Heartbeat";
+        case APIKey::LeaveGroup: return "LeaveGroup";
+        case APIKey::SyncGroup: return "SyncGroup";
         case APIKey::SASLHandshake: return "SASLHandshake";
         case APIKey::APIVersions: return "APIVersions";
         case APIKey::SASLAuthenticate: return "SASLAuthenticate";

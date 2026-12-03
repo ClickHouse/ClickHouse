@@ -4,6 +4,7 @@
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Fetch.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/FindCoordinator.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/ListOffsets.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
@@ -456,4 +457,100 @@ TEST(KafkaClientCluster, ConnectionsArePooledAndReusedPerBroker)
     EXPECT_EQ(second.records[0].offset, 1);
     /// Only two connections were ever created (bootstrap + leader).
     EXPECT_TRUE(rig.pending->empty());
+}
+
+TEST(KafkaClientCluster, MetadataLeaderAndCoordinatorResolveAgainstAKafka22Broker)
+{
+    /// Apache Kafka 2.2 (`cp-kafka:5.2.0`): APIVersions v3 is rejected in the
+    /// v0 layout and retried as v0; Metadata v7 and FindCoordinator v2 are
+    /// non-flexible (request header v1, response header v0), there are no
+    /// topic ids, and the coordinator response does not echo the group.
+    APIVersionsResponse rejection;
+    rejection.error_code = BrokerError::UNSUPPORTED_VERSION;
+    APIVersionsResponse kafka_2_2;
+    kafka_2_2.api_keys = {
+        {toWire(APIKey::Metadata), 0, 7},
+        {toWire(APIKey::FindCoordinator), 0, 2},
+        {toWire(APIKey::APIVersions), 0, 2},
+    };
+    const String rejection_frame = frameResponse(1, false, [&](Writer & w) { rejection.encode(w, 0); });
+    const String versions_frame = frameResponse(2, false, [&](Writer & w) { kafka_2_2.encode(w, 0); });
+
+    auto md = metadataResponse(2);
+    md.topics[0].topic_id = TopicID{}; // not on the wire below v10
+
+    FindCoordinatorResponse coordinator_response;
+    Coordinator coordinator;
+    coordinator.node_id = 1;
+    coordinator.host = "host-one";
+    coordinator.port = 11111;
+    coordinator_response.coordinators = {coordinator};
+
+    Rig rig({
+        /// Bootstrap connection: handshake (two round trips), then Metadata.
+        {rejection_frame, versions_frame, frameResponse(3, false, [&](Writer & w) { md.encode(w, 7); })},
+        /// Control connection to a real broker (round-robin lands on node 2): FindCoordinator.
+        {rejection_frame, versions_frame, frameResponse(3, false, [&](Writer & w) { coordinator_response.encode(w, 2); })},
+        /// Connection to the coordinator (node 1).
+        {rejection_frame, versions_frame},
+    });
+
+    const auto metadata = Ops::getMetadata(rig.cluster, {"t"}, forever);
+    ASSERT_EQ(metadata.topics.size(), 1);
+    EXPECT_EQ(metadata.brokers.size(), 2);
+    EXPECT_TRUE(metadata.topics[0].topic_id.isZero());
+    ASSERT_EQ(metadata.topics[0].partitions.size(), 1);
+    EXPECT_EQ(metadata.topics[0].partitions[0].leader_id, 2);
+    EXPECT_EQ(metadata.topics[0].partitions[0].leader_epoch, 5);
+
+    /// The Metadata request went out as v7 with the non-flexible header.
+    {
+        const auto frames = rig.transports[0]->writtenFrames();
+        ASSERT_EQ(frames.size(), 3);
+        Reader r(frames[2]);
+        const auto header = RequestHeader::decode(r, false);
+        EXPECT_EQ(header.api_key, toWire(APIKey::Metadata));
+        EXPECT_EQ(header.api_version, 7);
+        const auto request = MetadataRequest::decode(r, 7);
+        ASSERT_TRUE(request.topics.has_value());
+        ASSERT_EQ(request.topics->size(), 1);
+        EXPECT_EQ((*request.topics)[0].name, std::optional<String>{"t"});
+        EXPECT_FALSE(request.allow_auto_topic_creation);
+        EXPECT_TRUE(r.empty());
+    }
+
+    /// Leader routing works without topic ids.
+    const auto leader = rig.cluster.leaderFor({"t", 0}, forever);
+    EXPECT_EQ(leader.node_id, 2);
+    EXPECT_EQ(leader.leader_epoch, 5);
+    EXPECT_TRUE(leader.topic_id.isZero());
+    EXPECT_EQ(leader.address.host, "host-two");
+    EXPECT_EQ(leader.address.port, 22222);
+
+    {
+        auto lease = rig.cluster.acquireCoordinator("g", forever);
+        EXPECT_EQ(lease->getHost(), "host-one");
+        EXPECT_EQ(lease->getPort(), 11111);
+    }
+    EXPECT_TRUE(rig.pending->empty());
+
+    /// The FindCoordinator request went out as v2: a classic string key and the key type.
+    {
+        const auto frames = rig.transports[1]->writtenFrames();
+        ASSERT_EQ(frames.size(), 3);
+        Reader r(frames[2]);
+        const auto header = RequestHeader::decode(r, false);
+        EXPECT_EQ(header.api_key, toWire(APIKey::FindCoordinator));
+        EXPECT_EQ(header.api_version, 2);
+        const auto request = FindCoordinatorRequest::decode(r, 2);
+        EXPECT_EQ(request.coordinator_keys, (std::vector<String>{"g"}));
+        EXPECT_EQ(request.key_type, coordinator_type_group);
+        EXPECT_TRUE(r.empty());
+    }
+
+    /// The coordinator is cached: the second acquisition reuses the pooled connection.
+    {
+        auto lease = rig.cluster.acquireCoordinator("g", forever);
+        EXPECT_EQ(lease->getHost(), "host-one");
+    }
 }

@@ -173,6 +173,9 @@ public:
         return response;
     }
 
+    /// For waiting on several connections at once, see `Net::waitAnyReadable`.
+    Net::Transport & getTransport() { return *transport; }
+
     const String & getHost() const { return host; }
     UInt16 getPort() const { return port; }
 

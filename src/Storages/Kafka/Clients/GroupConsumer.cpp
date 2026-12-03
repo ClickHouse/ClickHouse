@@ -1,0 +1,1386 @@
+#include <Storages/Kafka/Clients/GroupConsumer.h>
+
+#include <Storages/Kafka/Clients/GroupAssignor.h>
+#include <Storages/Kafka/Clients/Ops.h>
+#include <Storages/Kafka/Clients/Protocol/BrokerError.h>
+#include <Storages/Kafka/Clients/Protocol/ConsumerProtocol.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/Fetch.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/GroupMembership.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/OffsetCommit.h>
+#include <Storages/Kafka/Clients/Protocol/Records.h>
+
+#include <Common/logger_useful.h>
+
+#include <algorithm>
+#include <set>
+
+namespace DB::Kafka
+{
+
+using Net::Deadline;
+
+namespace
+{
+
+/// The pause before retrying after an error of a broker or of the network.
+constexpr std::chrono::milliseconds retry_backoff{500};
+/// How often the group leader looks whether a subscribed topic that does not exist was created.
+constexpr std::chrono::milliseconds missing_topics_check_interval{5'000};
+constexpr std::chrono::milliseconds close_timeout{5'000};
+constexpr int max_commit_attempts = 3;
+
+/// Errors of joining the group that are not going to go away by themselves.
+bool isFatalForMembership(Int16 code)
+{
+    using namespace BrokerError;
+    return code == INCONSISTENT_GROUP_PROTOCOL || code == INVALID_GROUP_ID || code == INVALID_SESSION_TIMEOUT
+        || code == GROUP_AUTHORIZATION_FAILED || code == GROUP_MAX_SIZE_REACHED || code == FENCED_INSTANCE_ID
+        || code == TOPIC_AUTHORIZATION_FAILED || code == CLUSTER_AUTHORIZATION_FAILED || code == SASL_AUTHENTICATION_FAILED
+        || code == UNSUPPORTED_VERSION;
+}
+
+/// Errors of a fetch after which the leader of the partition has to be looked up again.
+bool isLeaderStale(Int16 code)
+{
+    constexpr Int16 kafka_storage_error = 56;
+    constexpr Int16 offset_not_available = 78;
+    return BrokerError::isMetadataStale(code) || code == BrokerError::REPLICA_NOT_AVAILABLE || code == kafka_storage_error
+        || code == offset_not_available;
+}
+
+String formatPartitions(const std::vector<TopicPartition> & list)
+{
+    String res;
+    for (const auto & tp : list)
+    {
+        if (!res.empty())
+            res += ", ";
+        res += fmt::format("{}[{}]", tp.topic, tp.partition);
+    }
+    return res;
+}
+
+}
+
+const char * GroupConsumer::stateName(State value)
+{
+    switch (value)
+    {
+        case State::Unjoined: return "unjoined";
+        case State::Joining: return "joining";
+        case State::Syncing: return "syncing";
+        case State::Stable: return "stable";
+    }
+    return "unknown";
+}
+
+GroupConsumer::GroupConsumer(ClientConfig client_config, GroupConsumerConfig config_, Callbacks callbacks_, TransportFactory factory)
+    : config(std::move(config_))
+    , callbacks(std::move(callbacks_))
+    , cluster(std::move(client_config), std::move(factory))
+    , log(cluster.getLogger())
+{
+    if (config.topics.empty())
+        throw Exception(ErrorKind::Config, "A consumer needs at least one topic to subscribe to");
+    if (config.assignment_strategies.empty())
+        throw Exception(ErrorKind::Config, "A consumer needs at least one partition assignment strategy");
+    for (const auto & strategy : config.assignment_strategies)
+        if (!isAssignmentStrategySupported(strategy))
+            throw Exception(
+                ErrorKind::NotSupported,
+                "The partition assignment strategy '{}' is not supported; the supported ones are 'range' and 'roundrobin'",
+                strategy);
+    if (config.heartbeat_interval >= config.session_timeout)
+        throw Exception(
+            ErrorKind::Config,
+            "The heartbeat interval ({} ms) must be less than the session timeout ({} ms)",
+            config.heartbeat_interval.count(),
+            config.session_timeout.count());
+
+    snapshot.state = stateName(State::Unjoined);
+    last_poll = Clock::now();
+}
+
+GroupConsumer::~GroupConsumer()
+{
+    try
+    {
+        close(close_timeout);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "While closing a Kafka consumer");
+    }
+}
+
+Deadline GroupConsumer::connectDeadline() const
+{
+    return Deadline::after(cluster.getConfig().connect_timeout);
+}
+
+Deadline GroupConsumer::requestDeadline() const
+{
+    return Deadline::after(cluster.getConfig().request_timeout);
+}
+
+void GroupConsumer::wakeup()
+{
+    cluster.wakeup();
+}
+
+void GroupConsumer::reportError(const Exception & e) const
+{
+    LOG_WARNING(log, "Group '{}': {}", config.group_id, e.message());
+    if (callbacks.on_error)
+        callbacks.on_error(e);
+}
+
+void GroupConsumer::waitUntil(const Deadline & deadline)
+{
+    const auto remaining = deadline.remainingClamped(std::chrono::hours{24});
+    if (remaining > std::chrono::milliseconds::zero())
+        cluster.backoff(remaining, Deadline::never());
+}
+
+bool GroupConsumer::waitReadable(const std::vector<BrokerConnection *> & connections, const Deadline & deadline)
+{
+    std::vector<Net::Transport *> transports;
+    transports.reserve(connections.size());
+    for (auto * connection : connections)
+        transports.push_back(&connection->getTransport());
+    return Net::waitAnyReadable(transports, deadline, &cluster.getWakeupSource());
+}
+
+// -- Polling ---------------------------------------------------------------------
+
+std::vector<ConsumedRecord> GroupConsumer::poll(std::chrono::milliseconds timeout, size_t max_records)
+{
+    std::vector<ConsumedRecord> out;
+    if (max_records == 0)
+        return out;
+
+    const auto deadline = Deadline::after(timeout);
+    try
+    {
+        for (;;)
+        {
+            bool revoke = false;
+            {
+                std::lock_guard lock(coordinator_mutex);
+                last_poll = Clock::now();
+                revoke = rejoin_needed;
+            }
+            if (revoke)
+            {
+                /// Before the generation is left: when the group merely started a rebalance, the
+                /// consumer is still a member of it, and `Callbacks::on_revoked` can commit the
+                /// offsets of what was processed.
+                revokeAssignment();
+                std::lock_guard lock(coordinator_mutex);
+                rejoin_needed = false;
+                if (state == State::Stable)
+                    state = State::Unjoined;
+            }
+
+            if (state != State::Stable)
+            {
+                std::optional<std::map<String, std::vector<Int32>>> assigned;
+                {
+                    std::unique_lock lock(coordinator_mutex);
+                    driveJoin(deadline);
+                    if (state != State::Stable)
+                        break;
+                    assigned = std::move(new_assignment);
+                    new_assignment.reset();
+                }
+                if (assigned)
+                    applyAssignment(*assigned);
+            }
+
+            checkSubscribedTopicsChanged();
+
+            serveBuffered(out, max_records);
+            if (!out.empty())
+                break;
+
+            /// One reading of the clock for the whole pass: what is not sent because its retry
+            /// time has not come is exactly what `receiveFetches` waits for. With a reading in
+            /// each of them, a retry time between the two would be neither sent nor waited for,
+            /// and the call would do nothing until its timeout.
+            const auto now = Clock::now();
+            resolveFetchOffsets(now);
+            sendFetches(now);
+            if (!receiveFetches(deadline, now) || deadline.expired())
+            {
+                /// What arrived right at the deadline is returned by this call, not by the next one.
+                serveBuffered(out, max_records);
+                break;
+            }
+        }
+    }
+    catch (...)
+    {
+        publishSnapshot();
+        throw;
+    }
+    publishSnapshot();
+    return out;
+}
+
+// -- Membership ------------------------------------------------------------------
+
+void GroupConsumer::driveJoin(const Deadline & deadline)
+{
+    while (state != State::Stable)
+    {
+        try
+        {
+            switch (state.load())
+            {
+                case State::Unjoined:
+                {
+                    const auto now = Clock::now();
+                    if (now < next_join_attempt)
+                    {
+                        const auto pause = std::chrono::duration_cast<std::chrono::milliseconds>(next_join_attempt - now)
+                            + std::chrono::milliseconds{1};
+                        cluster.backoff(deadline.remainingClamped(pause), Deadline::never());
+                        if (Clock::now() < next_join_attempt)
+                            return;
+                    }
+                    sendJoinGroup();
+                    break;
+                }
+                case State::Joining:
+                {
+                    /// The response comes when all members have joined, which can take as long as the rebalance timeout.
+                    if (Clock::now() - join_sent_at > config.max_poll_interval + cluster.getConfig().request_timeout)
+                        throw Exception(ErrorKind::Connection, "The coordinator did not answer the request to join the group in time");
+                    if (!waitReadable({&**join_connection}, deadline))
+                        return;
+                    const auto pending = *join_pending;
+                    const auto response = (*join_connection)->receiveResponse<Protocol::JoinGroupRequest>(pending, requestDeadline());
+                    join_pending.reset();
+                    onJoinGroupResponse(response);
+                    break;
+                }
+                case State::Syncing:
+                {
+                    if (!waitReadable({&**join_connection}, deadline))
+                        return;
+                    const auto pending = *join_pending;
+                    const auto response = (*join_connection)->receiveResponse<Protocol::SyncGroupRequest>(pending, requestDeadline());
+                    join_pending.reset();
+                    /// Back to the pool: heartbeats and commits take it from there.
+                    join_connection.reset();
+                    onSyncGroupResponse(response);
+                    break;
+                }
+                case State::Stable:
+                    break;
+            }
+        }
+        catch (const Exception & e)
+        {
+            if (failJoin(e))
+                throw;
+        }
+        catch (...)
+        {
+            /// Not an error of the client (the memory limit, for example). The join cannot be
+            /// continued from the middle, so the next call starts it over.
+            abandonJoin();
+            throw;
+        }
+    }
+}
+
+void GroupConsumer::sendJoinGroup()
+{
+    if (config.group_id.empty())
+        throw Exception(ErrorKind::Config, "Cannot subscribe to topics: the name of the consumer group is empty");
+
+    if (!join_connection)
+        join_connection.emplace(cluster.acquireCoordinator(config.group_id, connectDeadline()));
+
+    Protocol::JoinGroupRequest request;
+    request.group_id = config.group_id;
+    request.session_timeout_ms = static_cast<Int32>(config.session_timeout.count());
+    request.rebalance_timeout_ms = static_cast<Int32>(config.max_poll_interval.count());
+    request.member_id = member_id;
+    request.group_instance_id = config.group_instance_id;
+    const Bytes metadata = Protocol::ConsumerSubscription{config.topics}.encode();
+    for (const auto & strategy : config.assignment_strategies)
+        request.protocols.push_back({strategy, metadata});
+
+    join_pending = (*join_connection)->sendRequest(request, requestDeadline());
+    join_sent_at = Clock::now();
+    state = State::Joining;
+    LOG_DEBUG(log, "Group '{}': joining{}", config.group_id, member_id.empty() ? String{} : " as " + member_id);
+}
+
+void GroupConsumer::onJoinGroupResponse(const Protocol::JoinGroupResponse & response)
+{
+    if (response.error_code == BrokerError::MEMBER_ID_REQUIRED && !response.member_id.empty())
+    {
+        /// KIP-394: the coordinator hands out the member id first and wants the request repeated with it.
+        member_id = response.member_id;
+        sendJoinGroup();
+        return;
+    }
+    if (response.error_code != BrokerError::NONE)
+        throw Exception(BrokerCode{response.error_code}, "Cannot join the group '{}'", config.group_id);
+
+    member_id = response.member_id;
+    generation_id = response.generation_id;
+    assignment_strategy = response.protocol_name.value_or("");
+    is_leader = response.leader == member_id;
+
+    Protocol::SyncGroupRequest request;
+    request.group_id = config.group_id;
+    request.generation_id = generation_id;
+    request.member_id = member_id;
+    request.group_instance_id = config.group_instance_id;
+    request.protocol_type = "consumer";
+    request.protocol_name = assignment_strategy;
+    if (is_leader && !response.skip_assignment)
+        request.assignments = assignAsLeader(response);
+
+    join_pending = (*join_connection)->sendRequest(request, requestDeadline());
+    state = State::Syncing;
+    LOG_DEBUG(
+        log,
+        "Group '{}': joined generation {} as {}{}, strategy '{}'",
+        config.group_id,
+        generation_id,
+        member_id,
+        is_leader ? " (the leader)" : "",
+        assignment_strategy);
+}
+
+void GroupConsumer::onSyncGroupResponse(const Protocol::SyncGroupResponse & response)
+{
+    if (response.error_code != BrokerError::NONE)
+        throw Exception(BrokerCode{response.error_code}, "Cannot get an assignment in the group '{}'", config.group_id);
+
+    new_assignment = Protocol::ConsumerAssignment::decode(response.assignment).partitions;
+    const auto now = Clock::now();
+    last_heartbeat = now;
+    last_rebalance = now;
+    ++rebalances;
+    state = State::Stable;
+}
+
+void GroupConsumer::abandonJoin()
+{
+    join_pending.reset();
+    join_connection.reset();
+    new_assignment.reset();
+    generation_id = -1;
+    is_leader = false;
+    state = State::Unjoined;
+    next_join_attempt = Clock::now() + retry_backoff;
+}
+
+bool GroupConsumer::failJoin(const Exception & e)
+{
+    /// Interrupted before a single byte of the response arrived: the request is still in
+    /// flight and its response can be received later.
+    if (e.getKind() == ErrorKind::Wakeup && join_pending && join_connection && !(*join_connection)->isPoisoned())
+        return true;
+
+    const Int16 code = e.getKind() == ErrorKind::Broker ? e.getBrokerCode() : BrokerError::NONE;
+
+    abandonJoin();
+
+    if (code == BrokerError::UNKNOWN_MEMBER_ID)
+        member_id.clear();
+    if (code == BrokerError::UNKNOWN_MEMBER_ID || code == BrokerError::ILLEGAL_GENERATION || code == BrokerError::REBALANCE_IN_PROGRESS)
+        next_join_attempt = Clock::now();
+    if (BrokerError::isCoordinatorStale(code) || e.getKind() == ErrorKind::Connection || e.getKind() == ErrorKind::Timeout)
+        cluster.invalidateCoordinator(config.group_id);
+
+    const bool fatal = e.getKind() == ErrorKind::Wakeup || e.getKind() == ErrorKind::Config || e.getKind() == ErrorKind::NotSupported
+        || e.getKind() == ErrorKind::Protocol || isFatalForMembership(code);
+    if (fatal)
+        return true;
+
+    reportError(e);
+    return false;
+}
+
+std::map<String, Int32> GroupConsumer::loadPartitionCounts(const std::vector<String> & topics_)
+{
+    cluster.refreshMetadata(topics_, config.allow_auto_create_topics, /* tolerate_topic_errors = */ true, requestDeadline());
+    std::map<String, Int32> counts;
+    for (const auto & topic : topics_)
+    {
+        const auto metadata = cluster.cachedTopic(topic);
+        if (metadata && !metadata->partitions.empty())
+            counts[topic] = static_cast<Int32>(metadata->partitions.size());
+    }
+    return counts;
+}
+
+std::vector<Protocol::SyncGroupAssignment> GroupConsumer::assignAsLeader(const Protocol::JoinGroupResponse & response)
+{
+    std::vector<GroupMemberSubscription> members;
+    std::set<String> all_topics;
+    members.reserve(response.members.size());
+    for (const auto & member : response.members)
+    {
+        auto subscription = Protocol::ConsumerSubscription::decode(member.metadata);
+        all_topics.insert(subscription.topics.begin(), subscription.topics.end());
+        members.push_back({member.member_id, member.group_instance_id, std::move(subscription.topics)});
+    }
+
+    group_topics.assign(all_topics.begin(), all_topics.end());
+    assigned_partition_counts = loadPartitionCounts(group_topics);
+    partition_counts_checked_at = Clock::now();
+
+    const auto assignment = assignPartitions(assignment_strategy, members, assigned_partition_counts);
+
+    std::vector<Protocol::SyncGroupAssignment> res;
+    res.reserve(assignment.size());
+    for (const auto & [member, member_partitions] : assignment)
+        res.push_back({member, Protocol::ConsumerAssignment{member_partitions}.encode()});
+    LOG_DEBUG(
+        log,
+        "Group '{}': assigned the partitions of {} topics to {} members with the strategy '{}'",
+        config.group_id,
+        assigned_partition_counts.size(),
+        members.size(),
+        assignment_strategy);
+    return res;
+}
+
+void GroupConsumer::checkSubscribedTopicsChanged()
+{
+    {
+        std::lock_guard lock(coordinator_mutex);
+        if (!is_leader)
+            return;
+    }
+
+    const auto now = Clock::now();
+    const bool has_missing_topics = assigned_partition_counts.size() < group_topics.size();
+    const auto interval = has_missing_topics ? missing_topics_check_interval : cluster.getConfig().metadata_max_age;
+    if (now - partition_counts_checked_at < interval)
+        return;
+    partition_counts_checked_at = now;
+
+    try
+    {
+        if (loadPartitionCounts(group_topics) == assigned_partition_counts)
+            return;
+    }
+    catch (const Exception & e)
+    {
+        if (e.getKind() == ErrorKind::Wakeup)
+            throw;
+        reportError(e);
+        return;
+    }
+
+    LOG_INFO(log, "Group '{}': the partitions of the subscribed topics changed, starting a rebalance", config.group_id);
+    std::lock_guard lock(coordinator_mutex);
+    if (state == State::Stable)
+        rejoin_needed = true;
+}
+
+void GroupConsumer::onMembershipError(Int16 code, Int32 for_generation)
+{
+    /// The answer is about a generation the consumer already left: nothing to do.
+    if (state != State::Stable || generation_id != for_generation)
+        return;
+    rejoin_needed = true;
+    if (code == BrokerError::UNKNOWN_MEMBER_ID)
+        member_id.clear();
+}
+
+void GroupConsumer::leaveGroup(const String & member_id_, const Deadline & deadline)
+{
+    Protocol::LeaveGroupRequest request;
+    request.group_id = config.group_id;
+    request.member_id = member_id_;
+    request.group_instance_id = config.group_instance_id;
+    request.reason = "the consumer is closed";
+
+    auto lease = cluster.acquireCoordinator(config.group_id, deadline);
+    const auto response = lease->call(request, deadline);
+    Int16 code = response.error_code;
+    for (const auto & member : response.members)
+        if (code == BrokerError::NONE)
+            code = member.error_code;
+    if (code == BrokerError::NONE)
+        LOG_DEBUG(log, "Group '{}': {} left the group", config.group_id, member_id_);
+    else
+        LOG_DEBUG(log, "Group '{}': {} could not leave the group: {} ({})", config.group_id, member_id_, brokerErrorName(code), code);
+}
+
+void GroupConsumer::close(std::chrono::milliseconds timeout)
+{
+    /// First, while the consumer is still a member of the group: `Callbacks::on_revoked` can commit offsets.
+    revokeAssignment();
+
+    String leaving;
+    {
+        std::lock_guard lock(coordinator_mutex);
+        leaving = member_id;
+        join_pending.reset();
+        join_connection.reset();
+        new_assignment.reset();
+        state = State::Unjoined;
+        generation_id = -1;
+        is_leader = false;
+        rejoin_needed = false;
+        next_join_attempt = {};
+        /// A static member keeps its identity and does not leave: this is the point of static membership.
+        if (!config.group_instance_id)
+            member_id.clear();
+    }
+
+    if (!leaving.empty() && !config.group_instance_id)
+    {
+        try
+        {
+            leaveGroup(leaving, Deadline::after(timeout));
+        }
+        catch (const Exception & e)
+        {
+            /// The coordinator removes the member by itself when its session times out.
+            LOG_DEBUG(log, "Group '{}': {} could not leave the group: {}", config.group_id, leaving, e.message());
+        }
+    }
+    publishSnapshot();
+}
+
+void GroupConsumer::rejoin(std::chrono::milliseconds timeout)
+{
+    close(timeout);
+}
+
+std::chrono::milliseconds GroupConsumer::heartbeat()
+{
+    if (state != State::Stable)
+        return config.heartbeat_interval;
+
+    Protocol::HeartbeatRequest request;
+    String leaving;
+    bool leave = false;
+    std::chrono::milliseconds exceeded_by{0};
+    {
+        std::lock_guard lock(coordinator_mutex);
+        if (state != State::Stable)
+            return config.heartbeat_interval;
+
+        const auto now = Clock::now();
+        if (now - last_poll > config.max_poll_interval)
+        {
+            exceeded_by = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_poll - config.max_poll_interval);
+            leave = true;
+            leaving = member_id;
+            state = State::Unjoined;
+            generation_id = -1;
+            is_leader = false;
+            /// The consuming thread revokes the assignment and joins again when it comes back to `poll`.
+            rejoin_needed = true;
+            if (!config.group_instance_id)
+                member_id.clear();
+        }
+        else
+        {
+            const auto since_last = now - last_heartbeat;
+            if (since_last < config.heartbeat_interval)
+                return std::chrono::duration_cast<std::chrono::milliseconds>(config.heartbeat_interval - since_last)
+                    + std::chrono::milliseconds{1};
+            /// Set before sending, so that a concurrent call does not send a second one.
+            last_heartbeat = now;
+            request.group_id = config.group_id;
+            request.generation_id = generation_id;
+            request.member_id = member_id;
+            request.group_instance_id = config.group_instance_id;
+        }
+    }
+
+    const auto deadline = Deadline::after(std::min(config.session_timeout, cluster.getConfig().request_timeout));
+    try
+    {
+        if (leave)
+        {
+            reportError(Exception(
+                ErrorKind::Timeout,
+                "The maximum poll interval ({} ms) is exceeded by {} ms, leaving the group",
+                config.max_poll_interval.count(),
+                exceeded_by.count()));
+            if (!config.group_instance_id)
+                leaveGroup(leaving, deadline);
+            return config.heartbeat_interval;
+        }
+
+        Int16 code = BrokerError::NONE;
+        {
+            auto lease = cluster.acquireCoordinator(config.group_id, deadline);
+            code = lease->call(request, deadline).error_code;
+        }
+
+        std::lock_guard lock(coordinator_mutex);
+        ++heartbeats;
+        if (code == BrokerError::NONE)
+            return config.heartbeat_interval;
+
+        if (BrokerError::isMembershipLost(code))
+        {
+            LOG_DEBUG(
+                log,
+                "Group '{}': the heartbeat of generation {} was answered with {}, the consumer is going to rejoin",
+                config.group_id,
+                request.generation_id,
+                brokerErrorName(code));
+            onMembershipError(code, request.generation_id);
+            return config.heartbeat_interval;
+        }
+
+        /// Send the next one without waiting for the whole interval.
+        last_heartbeat = {};
+        if (BrokerError::isCoordinatorStale(code))
+            cluster.invalidateCoordinator(config.group_id);
+        else if (code != BrokerError::COORDINATOR_LOAD_IN_PROGRESS)
+            reportError(Exception(BrokerCode{code}, "The heartbeat failed"));
+    }
+    catch (const Exception & e)
+    {
+        if (e.getKind() != ErrorKind::Wakeup)
+        {
+            cluster.invalidateCoordinator(config.group_id);
+            reportError(e);
+        }
+        std::lock_guard lock(coordinator_mutex);
+        last_heartbeat = {};
+    }
+    return std::min(config.heartbeat_interval, retry_backoff);
+}
+
+// -- Assignment ------------------------------------------------------------------
+
+void GroupConsumer::applyAssignment(const std::map<String, std::vector<Int32>> & assigned)
+{
+    partitions.clear();
+    fetchers.clear();
+    last_served.reset();
+
+    std::vector<TopicPartition> list;
+    for (const auto & [topic, topic_partitions] : assigned)
+    {
+        const auto shared_topic = std::make_shared<const String>(topic);
+        for (const Int32 index : topic_partitions)
+        {
+            TopicPartition tp{topic, index};
+            PartitionState partition;
+            partition.topic = shared_topic;
+            partition.statistics.partition = tp;
+            partitions.emplace(tp, std::move(partition));
+            list.push_back(std::move(tp));
+        }
+    }
+    has_assignment = true;
+    publishSnapshot();
+
+    Int32 generation = -1;
+    {
+        std::lock_guard lock(coordinator_mutex);
+        generation = generation_id;
+    }
+    LOG_INFO(log, "Group '{}': assigned [{}] in generation {}", config.group_id, formatPartitions(list), generation);
+    if (callbacks.on_assigned)
+        callbacks.on_assigned(list);
+}
+
+void GroupConsumer::revokeAssignment()
+{
+    /// The connections with unanswered fetch requests are closed: nobody is going to read the responses.
+    fetchers.clear();
+    last_served.reset();
+    if (!has_assignment)
+        return;
+
+    std::vector<TopicPartition> list;
+    list.reserve(partitions.size());
+    for (const auto & [tp, partition] : partitions)
+    {
+        list.push_back(tp);
+        consumed_before.first += partition.statistics.records_consumed;
+        consumed_before.second += partition.statistics.bytes_consumed;
+    }
+    partitions.clear();
+    has_assignment = false;
+    publishSnapshot();
+
+    LOG_INFO(log, "Group '{}': revoked [{}]", config.group_id, formatPartitions(list));
+    if (callbacks.on_revoked)
+        callbacks.on_revoked(list);
+}
+
+void GroupConsumer::seek(const TopicPartitionOffset & offset)
+{
+    const auto it = partitions.find(offset.topicPartition());
+    if (it == partitions.end())
+        return;
+    auto & partition = it->second;
+    partition.fetch_offset = offset.offset;
+    partition.use_committed = false;
+    partition.offset_reset_failed = false;
+    partition.buffer.clear();
+    partition.buffer_pos = 0;
+    partition.statistics.position = -1;
+    ++partition.seek_epoch;
+    publishSnapshot();
+}
+
+void GroupConsumer::seekToCommitted(const TopicPartition & tp)
+{
+    const auto it = partitions.find(tp);
+    if (it == partitions.end())
+        return;
+    auto & partition = it->second;
+    partition.fetch_offset = -1;
+    partition.use_committed = true;
+    partition.offset_reset_failed = false;
+    partition.buffer.clear();
+    partition.buffer_pos = 0;
+    partition.statistics.position = -1;
+    ++partition.seek_epoch;
+    publishSnapshot();
+}
+
+// -- Offsets ---------------------------------------------------------------------
+
+void GroupConsumer::commit(const std::vector<TopicPartitionOffset> & offsets, std::chrono::milliseconds timeout)
+{
+    if (offsets.empty())
+        return;
+    const auto deadline = Deadline::after(timeout);
+
+    Protocol::OffsetCommitRequest request;
+    request.group_id = config.group_id;
+    request.group_instance_id = config.group_instance_id;
+    {
+        std::lock_guard lock(coordinator_mutex);
+        if (state != State::Stable)
+            throw Exception(
+                BrokerCode{BrokerError::REBALANCE_IN_PROGRESS},
+                "Cannot commit offsets: the consumer is not a member of a stable generation of the group '{}'",
+                config.group_id);
+        request.generation_id_or_member_epoch = generation_id;
+        request.member_id = member_id;
+    }
+
+    std::map<String, Protocol::OffsetCommitTopic> topics;
+    for (const auto & offset : offsets)
+    {
+        Protocol::OffsetCommitPartition partition;
+        partition.partition_index = offset.partition;
+        partition.committed_offset = offset.offset;
+        partition.committed_leader_epoch = offset.leader_epoch;
+        partition.committed_metadata = offset.metadata;
+        auto & topic = topics[offset.topic];
+        topic.name = offset.topic;
+        topic.partitions.push_back(std::move(partition));
+    }
+    for (auto & [name, topic] : topics)
+        request.topics.push_back(std::move(topic));
+
+    for (int attempt = 1;; ++attempt)
+    {
+        try
+        {
+            auto lease = cluster.acquireCoordinator(config.group_id, deadline);
+            const auto response = lease->call(request, deadline);
+            for (const auto & topic : response.topics)
+                for (const auto & partition : topic.partitions)
+                    if (partition.error_code != BrokerError::NONE)
+                        throw Exception(BrokerCode{partition.error_code}, "Cannot commit the offset of {}[{}] in the group '{}'",
+                            topic.name,
+                            partition.partition_index,
+                            config.group_id);
+            break;
+        }
+        catch (const Exception & e)
+        {
+            const Int16 code = e.getKind() == ErrorKind::Broker ? e.getBrokerCode() : BrokerError::NONE;
+            if (BrokerError::isMembershipLost(code))
+            {
+                std::lock_guard lock(coordinator_mutex);
+                onMembershipError(code, request.generation_id_or_member_epoch);
+                throw;
+            }
+            const bool coordinator_moved = BrokerError::isCoordinatorStale(code) || code == BrokerError::COORDINATOR_LOAD_IN_PROGRESS
+                || e.getKind() == ErrorKind::Connection;
+            if (!coordinator_moved || attempt >= max_commit_attempts || deadline.expired())
+                throw;
+            LOG_DEBUG(log, "Group '{}': commit attempt {} failed ({}), retrying", config.group_id, attempt, e.message());
+            cluster.invalidateCoordinator(config.group_id);
+            cluster.backoff(std::chrono::milliseconds{100}, deadline);
+        }
+    }
+
+    for (const auto & offset : offsets)
+    {
+        const auto it = partitions.find(offset.topicPartition());
+        if (it != partitions.end())
+            it->second.statistics.committed_offset = offset.offset;
+    }
+    {
+        std::lock_guard lock(coordinator_mutex);
+        ++commits;
+    }
+    publishSnapshot();
+}
+
+std::vector<TopicPartitionOffset> GroupConsumer::committed(const std::vector<TopicPartition> & partitions_, std::chrono::milliseconds timeout)
+{
+    if (partitions_.empty())
+        return {};
+    return Ops::fetchCommittedOffsets(cluster, config.group_id, partitions_, Deadline::after(timeout));
+}
+
+void GroupConsumer::resolveFetchOffsets(Clock::time_point now)
+{
+    if (now < offsets_retry_at)
+        return;
+
+    std::vector<TopicPartition> need_committed;
+    bool need_any = false;
+    for (const auto & [tp, partition] : partitions)
+    {
+        if (partition.fetch_offset >= 0 || partition.offset_reset_failed)
+            continue;
+        need_any = true;
+        if (partition.use_committed)
+            need_committed.push_back(tp);
+    }
+    if (!need_any)
+        return;
+
+    try
+    {
+        if (!need_committed.empty())
+        {
+            const auto offsets = Ops::fetchCommittedOffsets(cluster, config.group_id, need_committed, requestDeadline());
+            for (const auto & offset : offsets)
+            {
+                auto & partition = partitions.at(offset.topicPartition());
+                partition.use_committed = false;
+                partition.statistics.committed_offset = offset.offset;
+                if (offset.offset >= 0)
+                    partition.fetch_offset = offset.offset;
+            }
+        }
+        for (auto & [tp, partition] : partitions)
+            if (partition.fetch_offset < 0 && !partition.offset_reset_failed)
+                resetOffset(tp, partition);
+    }
+    catch (const Exception & e)
+    {
+        if (e.getKind() == ErrorKind::Wakeup)
+            throw;
+        reportError(e);
+        offsets_retry_at = Clock::now() + retry_backoff;
+    }
+}
+
+void GroupConsumer::resetOffset(const TopicPartition & tp, PartitionState & partition)
+{
+    switch (config.auto_offset_reset)
+    {
+        case OffsetResetPolicy::Earliest:
+            partition.fetch_offset = Ops::listOffset(cluster, tp, OffsetSpec::earliest(), requestDeadline());
+            LOG_DEBUG(log, "{}[{}]: no valid offset, starting from the earliest one, {}", tp.topic, tp.partition, partition.fetch_offset);
+            break;
+        case OffsetResetPolicy::Latest:
+            partition.fetch_offset = Ops::listOffset(cluster, tp, OffsetSpec::latest(), requestDeadline());
+            LOG_DEBUG(log, "{}[{}]: no valid offset, starting from the latest one, {}", tp.topic, tp.partition, partition.fetch_offset);
+            break;
+        case OffsetResetPolicy::Error:
+            /// Reported once; the partition is not consumed until somebody seeks it.
+            partition.offset_reset_failed = true;
+            reportError(Exception(
+                BrokerCode{BrokerError::OFFSET_OUT_OF_RANGE},
+                "There is no valid offset for {}[{}] and the policy for resetting offsets is to fail",
+                tp.topic,
+                tp.partition));
+            break;
+    }
+}
+
+// -- Fetching --------------------------------------------------------------------
+
+void GroupConsumer::serveBuffered(std::vector<ConsumedRecord> & out, size_t max_records)
+{
+    if (partitions.empty())
+        return;
+
+    /// Start after the partition served last, so that one busy partition does not starve the others.
+    auto it = last_served ? partitions.upper_bound(*last_served) : partitions.begin();
+    for (size_t visited = 0; visited < partitions.size() && out.size() < max_records; ++visited, ++it)
+    {
+        if (it == partitions.end())
+            it = partitions.begin();
+        auto & [tp, partition] = *it;
+        if (partition.buffer_pos >= partition.buffer.size())
+            continue;
+
+        while (partition.buffer_pos < partition.buffer.size() && out.size() < max_records)
+        {
+            auto & record = partition.buffer[partition.buffer_pos];
+            ++partition.buffer_pos;
+            partition.statistics.position = record.offset + 1;
+            ++partition.statistics.records_consumed;
+            partition.statistics.bytes_consumed += (record.key ? record.key->size() : 0) + (record.value ? record.value->size() : 0);
+            out.push_back(ConsumedRecord{partition.topic, tp.partition, std::move(record)});
+        }
+        if (partition.buffer_pos >= partition.buffer.size())
+        {
+            partition.buffer.clear();
+            partition.buffer_pos = 0;
+        }
+        last_served = tp;
+    }
+}
+
+void GroupConsumer::sendFetches(Clock::time_point now)
+{
+    struct Draft
+    {
+        BrokerAddress address;
+        /// Topic -> the partitions of it to fetch.
+        std::map<String, Protocol::FetchTopic> topics;
+        std::vector<FetchedPartition> fetched;
+    };
+    std::map<Int32, Draft> drafts;
+
+    for (auto & [tp, partition] : partitions)
+    {
+        if (partition.fetch_in_flight || partition.fetch_offset < 0 || partition.buffer_pos < partition.buffer.size()
+            || now < partition.retry_at)
+            continue;
+
+        if (!partition.leader || now - partition.leader_resolved_at > cluster.getConfig().metadata_max_age)
+        {
+            try
+            {
+                partition.leader = cluster.leaderFor(tp, requestDeadline());
+                partition.leader_resolved_at = now;
+            }
+            catch (const Exception & e)
+            {
+                if (e.getKind() == ErrorKind::Wakeup)
+                    throw;
+                reportError(e);
+                partition.leader.reset();
+                /// From the present moment, not from the start of the pass: the lookup can take long.
+                partition.retry_at = Clock::now() + retry_backoff;
+                continue;
+            }
+        }
+        partition.statistics.leader = partition.leader->node_id;
+
+        if (partition.read_replica && now >= partition.read_replica->expires_at)
+            partition.read_replica.reset();
+        const Int32 source = partition.read_replica ? partition.read_replica->node_id : partition.leader->node_id;
+
+        const auto fetcher = fetchers.find(source);
+        if (fetcher != fetchers.end() && (fetcher->second.pending || now < fetcher->second.retry_at))
+            continue;
+
+        auto & draft = drafts[source];
+        draft.address = partition.read_replica ? partition.read_replica->address : partition.leader->address;
+        auto & topic = draft.topics[tp.topic];
+        topic.name = tp.topic;
+        topic.topic_id = partition.leader->topic_id;
+        Protocol::FetchPartition fetch_partition;
+        fetch_partition.partition = tp.partition;
+        fetch_partition.current_leader_epoch = partition.leader->leader_epoch;
+        fetch_partition.fetch_offset = partition.fetch_offset;
+        fetch_partition.partition_max_bytes = config.max_partition_fetch_bytes;
+        topic.partitions.push_back(fetch_partition);
+        draft.fetched.push_back({tp, partition.fetch_offset, partition.seek_epoch});
+    }
+
+    for (auto & [node_id, draft] : drafts)
+    {
+        auto & fetcher = fetchers[node_id];
+        try
+        {
+            if (!fetcher.lease)
+                fetcher.lease.emplace(cluster.acquire(node_id, draft.address, connectDeadline()));
+            auto & connection = **fetcher.lease;
+
+            const Int16 version = connection.negotiateVersion(
+                Protocol::APIKey::Fetch, Protocol::FetchRequest::min_version, Protocol::FetchRequest::max_version);
+
+            Protocol::FetchRequest request;
+            request.max_wait_ms = static_cast<Int32>(config.fetch_max_wait.count());
+            request.min_bytes = config.fetch_min_bytes;
+            request.max_bytes = config.fetch_max_bytes;
+            request.isolation_level = cluster.getConfig().isolation_level == IsolationLevel::ReadCommitted ? 1 : 0;
+            request.rack_id = config.client_rack;
+            for (auto & [name, topic] : draft.topics)
+            {
+                if (Protocol::FetchRequest::usesTopicIds(version) && topic.topic_id.isZero())
+                    throw Exception(ErrorKind::Protocol, "The broker wants topic ids in fetch requests, but the metadata has none for '{}'", name);
+                request.topics.push_back(std::move(topic));
+            }
+
+            fetcher.pending = connection.sendRequest(request, requestDeadline());
+            fetcher.fetched = std::move(draft.fetched);
+            for (const auto & fetched : fetcher.fetched)
+                partitions.at(fetched.partition).fetch_in_flight = true;
+            ++fetch_requests;
+        }
+        catch (const Exception & e)
+        {
+            if (e.getKind() == ErrorKind::Wakeup)
+                throw;
+            failFetcher(node_id, fetcher, e);
+        }
+    }
+}
+
+std::optional<GroupConsumer::Clock::time_point> GroupConsumer::nextRetryTime(Clock::time_point now) const
+{
+    std::optional<Clock::time_point> res;
+    auto consider = [&](Clock::time_point at)
+    {
+        if (at > now && (!res || at < *res))
+            res = at;
+    };
+    for (const auto & [tp, partition] : partitions)
+        consider(partition.retry_at);
+    for (const auto & [node_id, fetcher] : fetchers)
+        consider(fetcher.retry_at);
+    consider(offsets_retry_at);
+    return res;
+}
+
+bool GroupConsumer::receiveFetches(const Deadline & deadline, Clock::time_point now)
+{
+    std::vector<BrokerConnection *> waiting;
+    for (auto & [node_id, fetcher] : fetchers)
+        if (fetcher.pending)
+            waiting.push_back(&**fetcher.lease);
+
+    if (waiting.empty())
+    {
+        /// Nothing is in flight: no assignment, or everything waits for a retry after an error.
+        /// `now` is the time that the pass compared the retry times with, see `poll`.
+        const auto retry_at = nextRetryTime(now);
+        if (!retry_at)
+        {
+            waitUntil(deadline);
+            return false;
+        }
+        /// Rounded up, so that the retry time has come when the wait is over.
+        const auto pause = std::chrono::ceil<std::chrono::milliseconds>(*retry_at - Clock::now());
+        waitUntil(Deadline::after(deadline.remainingClamped(std::max(pause, std::chrono::milliseconds{1}))));
+        return true;
+    }
+
+    if (!waitReadable(waiting, deadline))
+        return false;
+
+    for (auto & [node_id, fetcher] : fetchers)
+    {
+        if (!fetcher.pending || !(*fetcher.lease)->responseAvailable())
+            continue;
+        try
+        {
+            const auto pending = *fetcher.pending;
+            /// The response is on its way; do not abandon it in the middle because the caller's timeout is short.
+            const auto response = (*fetcher.lease)->receiveResponse<Protocol::FetchRequest>(pending, requestDeadline());
+            fetcher.pending.reset();
+            onFetchResponse(node_id, fetcher, response, pending.api_version);
+        }
+        catch (const Exception & e)
+        {
+            if (e.getKind() == ErrorKind::Wakeup)
+                throw;
+            failFetcher(node_id, fetcher, e);
+        }
+    }
+    return true;
+}
+
+void GroupConsumer::failFetcher(Int32 node_id, Fetcher & fetcher, const Exception & e)
+{
+    reportError(e);
+    ++fetch_errors;
+
+    const auto retry_at = Clock::now() + retry_backoff;
+    std::set<String> topics_to_invalidate;
+    for (auto & [tp, partition] : partitions)
+    {
+        if (!partition.leader)
+            continue;
+        if (partition.read_replica)
+        {
+            /// Back to the leader, which is still fine.
+            if (partition.read_replica->node_id != node_id)
+                continue;
+            partition.read_replica.reset();
+        }
+        else
+        {
+            if (partition.leader->node_id != node_id)
+                continue;
+            partition.leader.reset();
+            topics_to_invalidate.insert(tp.topic);
+        }
+        partition.fetch_in_flight = false;
+        partition.retry_at = retry_at;
+    }
+    for (const auto & topic : topics_to_invalidate)
+        cluster.invalidateTopic(topic);
+
+    fetcher.pending.reset();
+    fetcher.lease.reset();
+    fetcher.fetched.clear();
+    fetcher.retry_at = retry_at;
+}
+
+void GroupConsumer::onFetchResponse(Int32 node_id, Fetcher & fetcher, const Protocol::FetchResponse & response, Int16 version)
+{
+    const bool by_id = Protocol::FetchRequest::usesTopicIds(version);
+    const bool read_committed = cluster.getConfig().isolation_level == IsolationLevel::ReadCommitted;
+    const auto retry_at = Clock::now() + retry_backoff;
+
+    const auto fetched_partitions = std::move(fetcher.fetched);
+    fetcher.fetched.clear();
+
+    if (response.error_code != BrokerError::NONE)
+    {
+        ++fetch_errors;
+        reportError(Exception(BrokerCode{response.error_code}, "A fetch request failed"));
+    }
+
+    for (const auto & fetched : fetched_partitions)
+    {
+        const auto it = partitions.find(fetched.partition);
+        if (it == partitions.end())
+            continue;
+        const auto & tp = it->first;
+        auto & partition = it->second;
+        partition.fetch_in_flight = false;
+        /// The position was changed while the request was in flight: the response is about the old one.
+        if (partition.seek_epoch != fetched.seek_epoch || !partition.leader)
+            continue;
+        if (response.error_code != BrokerError::NONE)
+        {
+            partition.read_replica.reset();
+            partition.retry_at = retry_at;
+            continue;
+        }
+
+        const Protocol::FetchPartitionResponse * found = nullptr;
+        for (const auto & topic : response.responses)
+            if (by_id ? topic.topic_id == partition.leader->topic_id : topic.name == tp.topic)
+                for (const auto & candidate : topic.partitions)
+                    if (candidate.partition_index == tp.partition)
+                        found = &candidate;
+        if (!found)
+        {
+            ++fetch_errors;
+            reportError(Exception(ErrorKind::Protocol, "The fetch response has nothing about {}[{}]", tp.topic, tp.partition));
+            partition.read_replica.reset();
+            partition.retry_at = retry_at;
+            continue;
+        }
+
+        if (found->error_code != BrokerError::NONE && partition.read_replica)
+        {
+            /// The replica cannot serve the fetch (it is behind, or not a replica anymore). The
+            /// leader knows better, also whether the offset is really out of range.
+            LOG_DEBUG(
+                log,
+                "{}[{}]: the fetch from the replica {} was answered with {}, going back to the leader",
+                tp.topic,
+                tp.partition,
+                partition.read_replica->node_id,
+                brokerErrorName(found->error_code));
+            partition.read_replica.reset();
+            partition.retry_at = retry_at;
+            continue;
+        }
+        if (found->error_code == BrokerError::OFFSET_OUT_OF_RANGE)
+        {
+            LOG_WARNING(
+                log,
+                "{}[{}]: the offset {} is out of range, resetting it according to the policy",
+                tp.topic,
+                tp.partition,
+                partition.fetch_offset);
+            partition.fetch_offset = -1;
+            partition.use_committed = false;
+            continue;
+        }
+        if (isLeaderStale(found->error_code))
+        {
+            LOG_DEBUG(
+                log,
+                "{}[{}]: the fetch was answered with {}, looking up the leader again",
+                tp.topic,
+                tp.partition,
+                brokerErrorName(found->error_code));
+            partition.leader.reset();
+            partition.retry_at = retry_at;
+            cluster.invalidateTopic(tp.topic);
+            continue;
+        }
+        if (found->error_code != BrokerError::NONE)
+        {
+            ++fetch_errors;
+            reportError(Exception(BrokerCode{found->error_code}, "Cannot fetch from {}[{}]", tp.topic, tp.partition));
+            partition.retry_at = retry_at;
+            continue;
+        }
+
+        partition.statistics.high_watermark = found->high_watermark;
+        partition.statistics.last_stable_offset = found->last_stable_offset;
+        partition.statistics.log_start_offset = found->log_start_offset;
+
+        if (found->preferred_read_replica >= 0 && found->preferred_read_replica != node_id)
+        {
+            /// KIP-392: the leader sends no data and names the replica to fetch from instead.
+            const auto known = cluster.knownBrokers();
+            std::optional<BrokerAddress> address;
+            for (const auto & broker : known.brokers)
+                if (broker.node_id == found->preferred_read_replica)
+                    address = BrokerAddress{broker.host, static_cast<UInt16>(broker.port)};
+            if (address)
+            {
+                LOG_DEBUG(
+                    log,
+                    "{}[{}]: the leader prefers the fetches to go to the replica {}",
+                    tp.topic,
+                    tp.partition,
+                    found->preferred_read_replica);
+                partition.read_replica
+                    = ReadReplica{found->preferred_read_replica, *address, Clock::now() + cluster.getConfig().metadata_max_age};
+            }
+            else
+            {
+                /// The replica is not in the metadata: refresh it and ask the leader again.
+                partition.leader.reset();
+                partition.retry_at = retry_at;
+                cluster.invalidateTopic(tp.topic);
+            }
+            continue;
+        }
+
+        if (!found->records || found->records->empty())
+            continue;
+
+        try
+        {
+            std::vector<Protocol::AbortedTransactionRange> aborted;
+            if (read_committed && found->aborted_transactions)
+                for (const auto & transaction : *found->aborted_transactions)
+                    aborted.push_back({transaction.producer_id, transaction.first_offset});
+            auto assembled = Protocol::assembleFetchedRecords(*found->records, partition.fetch_offset, read_committed, std::move(aborted));
+            partition.buffer = std::move(assembled.records);
+            partition.buffer_pos = 0;
+            partition.fetch_offset = assembled.next_offset;
+        }
+        catch (const Exception & e)
+        {
+            /// A batch that cannot be decoded. The other partitions of the response are fine.
+            ++fetch_errors;
+            reportError(e);
+            partition.retry_at = retry_at;
+        }
+    }
+}
+
+// -- Observability ---------------------------------------------------------------
+
+void GroupConsumer::publishSnapshot()
+{
+    std::scoped_lock lock(coordinator_mutex, snapshot_mutex);
+    snapshot.state = stateName(state);
+    snapshot.member_id = member_id;
+    snapshot.generation_id = generation_id;
+    snapshot.assignment_strategy = assignment_strategy;
+    snapshot.rebalances = rebalances;
+    snapshot.rebalance_age_ms = last_rebalance
+        ? std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - *last_rebalance).count()
+        : -1;
+    snapshot.fetch_requests = fetch_requests;
+    snapshot.fetch_errors = fetch_errors;
+    snapshot.commits = commits;
+    snapshot.heartbeats = heartbeats;
+
+    /// The names are copied only when the assignment changes.
+    if (snapshot.partitions.size() != partitions.size())
+        snapshot.partitions.assign(partitions.size(), {});
+    snapshot.records_consumed = consumed_before.first;
+    snapshot.bytes_consumed = consumed_before.second;
+    auto dst = snapshot.partitions.begin();
+    for (const auto & [tp, partition] : partitions)
+    {
+        if (dst->partition != tp)
+            dst->partition = tp;
+        dst->position = partition.statistics.position;
+        dst->fetch_offset = partition.fetch_offset;
+        dst->committed_offset = partition.statistics.committed_offset;
+        dst->high_watermark = partition.statistics.high_watermark;
+        dst->last_stable_offset = partition.statistics.last_stable_offset;
+        dst->log_start_offset = partition.statistics.log_start_offset;
+        dst->leader = partition.statistics.leader;
+        dst->records_consumed = partition.statistics.records_consumed;
+        dst->bytes_consumed = partition.statistics.bytes_consumed;
+        dst->records_buffered = partition.buffer.size() - partition.buffer_pos;
+        snapshot.records_consumed += partition.statistics.records_consumed;
+        snapshot.bytes_consumed += partition.statistics.bytes_consumed;
+        ++dst;
+    }
+}
+
+std::vector<TopicPartition> GroupConsumer::getAssignment() const
+{
+    std::lock_guard lock(snapshot_mutex);
+    std::vector<TopicPartition> res;
+    res.reserve(snapshot.partitions.size());
+    for (const auto & partition : snapshot.partitions)
+        res.push_back(partition.partition);
+    return res;
+}
+
+std::vector<TopicPartitionOffset> GroupConsumer::getPositions() const
+{
+    std::lock_guard lock(snapshot_mutex);
+    std::vector<TopicPartitionOffset> res;
+    res.reserve(snapshot.partitions.size());
+    for (const auto & partition : snapshot.partitions)
+    {
+        TopicPartitionOffset offset;
+        offset.topic = partition.partition.topic;
+        offset.partition = partition.partition.partition;
+        offset.offset = partition.position;
+        res.push_back(std::move(offset));
+    }
+    return res;
+}
+
+String GroupConsumer::getMemberID() const
+{
+    std::lock_guard lock(snapshot_mutex);
+    return snapshot.member_id;
+}
+
+GroupConsumer::Statistics GroupConsumer::getStatistics() const
+{
+    std::lock_guard lock(snapshot_mutex);
+    return snapshot;
+}
+
+}

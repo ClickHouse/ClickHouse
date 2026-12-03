@@ -58,7 +58,8 @@ void SASLAuthenticateResponse::encode(Writer & w, Int16 version) const
     w.writeInt16(error_code);
     w.writeNullableStr(error_message, flex);
     w.writeBytesField(auth_bytes, flex);
-    w.writeInt64(session_lifetime_ms);
+    if (version >= 1)
+        w.writeInt64(session_lifetime_ms);
     w.writeTags(flex);
 }
 
@@ -70,7 +71,8 @@ SASLAuthenticateResponse SASLAuthenticateResponse::decode(Reader & r, Int16 vers
     resp.error_code = r.readInt16();
     resp.error_message = r.readNullableStr(flex);
     resp.auth_bytes = r.readBytesField(flex);
-    resp.session_lifetime_ms = r.readInt64();
+    if (version >= 1)
+        resp.session_lifetime_ms = r.readInt64();
     r.readTags(flex);
     return resp;
 }

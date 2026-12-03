@@ -139,27 +139,85 @@ void BrokerConnection::readExact(char * data, size_t size, const Net::Deadline &
 
 void BrokerConnection::handshakeAPIVersions(const Net::Deadline & deadline)
 {
-    /// Bootstrapping problem: the negotiation map does not exist yet, so the
-    /// request is pinned (v3, supported by every 2.4+ broker).
-    constexpr Int16 version = 3;
     Protocol::APIVersionsRequest request;
     request.client_software_name = VERSION_NAME;
     request.client_software_version = VERSION_DESCRIBE;
 
-    const std::string_view payload = roundTrip(
-        Protocol::toWire(Protocol::APIKey::APIVersions),
-        version,
-        Protocol::APIVersionsRequest::flexible(version),
-        [&](Protocol::Writer & w) { request.encode(w, version); },
-        deadline);
-    Protocol::Reader r(payload);
-    Protocol::ResponseHeader::decode(r, Protocol::APIVersionsRequest::responseHeaderFlexible(version));
-    const auto response = Protocol::APIVersionsResponse::decode(r, version);
+    /// One `APIVersions` round trip at a pinned version (the negotiation map
+    /// does not exist yet). Returns the response body, a view into the
+    /// receive buffer that is valid until the next round trip.
+    auto exchange = [&](Int16 version) -> std::string_view
+    {
+        const std::string_view payload = roundTrip(
+            Protocol::toWire(Protocol::APIKey::APIVersions),
+            version,
+            Protocol::APIVersionsRequest::flexible(version),
+            [&](Protocol::Writer & w) { request.encode(w, version); },
+            deadline);
+        Protocol::Reader r(payload);
+        Protocol::ResponseHeader::decode(r, Protocol::APIVersionsRequest::responseHeaderFlexible(version));
+        return payload.substr(r.position());
+    };
 
-    if (response.error_code == BrokerError::UNSUPPORTED_VERSION)
-        throw Exception(
-            ErrorKind::NotSupported,
-            "Broker rejected APIVersions v3 — broker older than the Kafka 4.0 target of this client");
+    /// Start with the newest version we speak: every broker since Kafka 2.4 knows it.
+    Int16 version = Protocol::APIVersionsRequest::max_version;
+    std::string_view body = exchange(version);
+
+    if (Protocol::APIVersionsResponse::peekErrorCode(body) == BrokerError::UNSUPPORTED_VERSION)
+    {
+        /// An older broker. It answers a request of an unknown version in the
+        /// v0 layout and keeps the connection open; since Kafka 2.4 the answer
+        /// lists the range the broker supports for this API, before that the
+        /// list is empty (v0 is supported by everything that has the API).
+        Protocol::Reader r(body);
+        const auto rejection = Protocol::APIVersionsResponse::decodeUnsupportedVersion(r);
+
+        Int16 fallback = Protocol::APIVersionsRequest::min_version;
+        for (const auto & range : rejection.api_keys)
+        {
+            if (range.api_key != Protocol::toWire(Protocol::APIKey::APIVersions))
+                continue;
+            fallback = std::min(Protocol::APIVersionsRequest::max_version, range.max_version);
+            if (fallback < range.min_version || fallback < Protocol::APIVersionsRequest::min_version)
+                throw Exception(
+                    ErrorKind::NotSupported,
+                    "No common version for {}: we support [v{}, v{}], broker {}:{} supports [v{}, v{}]",
+                    Protocol::apiKeyName(Protocol::APIKey::APIVersions),
+                    Protocol::APIVersionsRequest::min_version,
+                    Protocol::APIVersionsRequest::max_version,
+                    host,
+                    port,
+                    range.min_version,
+                    range.max_version);
+        }
+        /// A broker that rejects a version it lists as supported: the oldest
+        /// version is the only safe guess left.
+        if (fallback >= version)
+            fallback = Protocol::APIVersionsRequest::min_version;
+
+        LOG_DEBUG(
+            options.log,
+            "Connection {}:{}: the broker does not support APIVersions v{}, falling back to v{}",
+            host,
+            port,
+            version,
+            fallback);
+
+        const Int16 rejected_version = version;
+        version = fallback;
+        body = exchange(version);
+        if (Protocol::APIVersionsResponse::peekErrorCode(body) == BrokerError::UNSUPPORTED_VERSION)
+            throw Exception(
+                ErrorKind::NotSupported,
+                "Broker {}:{} rejected both APIVersions v{} and v{}: cannot negotiate the protocol versions with it",
+                host,
+                port,
+                rejected_version,
+                version);
+    }
+
+    Protocol::Reader r(body);
+    const auto response = Protocol::APIVersionsResponse::decode(r, version);
     if (response.error_code != BrokerError::NONE)
         throw Exception(BrokerCode{response.error_code}, "APIVersions failed");
 
@@ -170,6 +228,28 @@ void BrokerConnection::handshakeAPIVersions(const Net::Deadline & deadline)
 void BrokerConnection::authenticateSASL(const SASLConfig & sasl, const Net::Deadline & deadline)
 {
     const auto mechanism = createSASLMechanism(sasl, host);
+
+    /// The SASL tokens travel in `SASLAuthenticate` requests, which a broker
+    /// accepts only after a `SASLHandshake` v1 (Kafka 1.0). After a v0
+    /// handshake (Kafka 0.10 - 0.11) it expects raw size-prefixed tokens
+    /// instead; that framing is not implemented, so say it clearly.
+    {
+        const auto handshake_range = broker_versions.find(Protocol::toWire(Protocol::APIKey::SASLHandshake));
+        const bool handshake_too_old
+            = handshake_range != broker_versions.end() && handshake_range->second.second < Protocol::SASLHandshakeRequest::min_version;
+        const bool no_authenticate = handshake_range != broker_versions.end()
+            && !broker_versions.contains(Protocol::toWire(Protocol::APIKey::SASLAuthenticate));
+        if (handshake_too_old || no_authenticate)
+            throw Exception(
+                ErrorKind::NotSupported,
+                "Broker {}:{} supports {} only up to v{}{}: it is older than Apache Kafka 1.0, "
+                "while SASL authentication requires Apache Kafka 1.0 or newer",
+                host,
+                port,
+                Protocol::apiKeyName(Protocol::APIKey::SASLHandshake),
+                handshake_range->second.second,
+                no_authenticate ? fmt::format(" and has no {}", Protocol::apiKeyName(Protocol::APIKey::SASLAuthenticate)) : String{});
+    }
 
     {
         Protocol::SASLHandshakeRequest handshake;

@@ -122,3 +122,139 @@ TEST(KafkaClientAPIVersions, APIVersionsResponseDecodeSurvivesUnknownTaggedField
     EXPECT_EQ(got.api_keys[0].max_version, 17);
     EXPECT_TRUE(r.empty());
 }
+
+TEST(KafkaClientAPIVersions, APIVersionsRequestHasAnEmptyBodyBelowV3)
+{
+    APIVersionsRequest req;
+    req.client_software_name = "libafka";
+    req.client_software_version = "0.1";
+
+    for (Int16 version : {Int16{0}, Int16{1}, Int16{2}})
+    {
+        EXPECT_FALSE(APIVersionsRequest::flexible(version));
+        EXPECT_FALSE(APIVersionsRequest::responseHeaderFlexible(version));
+
+        Writer w;
+        req.encode(w, version);
+        EXPECT_TRUE(w.view().empty());
+
+        /// The whole frame is the request header v1 (no tagged fields) and nothing else.
+        RequestHeader header;
+        header.api_key = toWire(APIVersionsRequest::api_key);
+        header.api_version = version;
+        header.correlation_id = 5;
+        header.client_id = "c";
+        header.flexible = APIVersionsRequest::flexible(version);
+        const String frame = buildFrame([&](Writer & wr)
+        {
+            header.encode(wr);
+            req.encode(wr, version);
+        });
+        EXPECT_EQ(
+            frame,
+            bytes({
+                0x00, 0x00, 0x00, 0x0B,                                   // frame size
+                0x00, 0x12,                                               // api_key 18
+                0x00, static_cast<UInt8>(version),                        // api_version
+                0x00, 0x00, 0x00, 0x05,                                   // correlation_id
+                0x00, 0x01, 'c',                                          // client_id
+            }));
+
+        Reader r(w.view());
+        const auto got = APIVersionsRequest::decode(r, version);
+        EXPECT_TRUE(got.client_software_name.empty());
+        EXPECT_TRUE(r.empty());
+    }
+    EXPECT_TRUE(APIVersionsRequest::flexible(3));
+}
+
+TEST(KafkaClientAPIVersions, APIVersionsResponseEncodesByteExactAtV0AndV1)
+{
+    APIVersionsResponse resp;
+    resp.error_code = 0;
+    resp.api_keys = {{0, 0, 7}, {18, 0, 2}};
+    resp.throttle_time_ms = 9;
+
+    /// v0: no throttle time.
+    {
+        Writer w;
+        resp.encode(w, 0);
+        const String wire = bytes({
+            0x00, 0x00,                          // error_code
+            0x00, 0x00, 0x00, 0x02,              // api_keys: 2 elements
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x07,  // Produce [0, 7]
+            0x00, 0x12, 0x00, 0x00, 0x00, 0x02,  // APIVersions [0, 2]
+        });
+        EXPECT_EQ(w.view(), wire);
+
+        Reader r(wire);
+        auto expected = resp;
+        expected.throttle_time_ms = 0;
+        EXPECT_EQ(APIVersionsResponse::decode(r, 0), expected);
+        EXPECT_TRUE(r.empty());
+    }
+
+    /// v1 and v2: the same plus the throttle time at the end.
+    for (Int16 version : {Int16{1}, Int16{2}})
+    {
+        Writer w;
+        resp.encode(w, version);
+        const String wire = bytes({
+            0x00, 0x00,                          // error_code
+            0x00, 0x00, 0x00, 0x02,              // api_keys: 2 elements
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x07,  // Produce [0, 7]
+            0x00, 0x12, 0x00, 0x00, 0x00, 0x02,  // APIVersions [0, 2]
+            0x00, 0x00, 0x00, 0x09,              // throttle_time_ms
+        });
+        EXPECT_EQ(w.view(), wire);
+
+        Reader r(wire);
+        EXPECT_EQ(APIVersionsResponse::decode(r, version), resp);
+        EXPECT_TRUE(r.empty());
+    }
+}
+
+TEST(KafkaClientAPIVersions, UnsupportedVersionAnswerIsDecodedInTheV0Layout)
+{
+    /// Kafka 0.10 - 2.3: the error code and an empty list.
+    {
+        const String wire = bytes({0x00, 0x23, 0x00, 0x00, 0x00, 0x00});
+        EXPECT_EQ(APIVersionsResponse::peekErrorCode(wire), 35);
+        Reader r(wire);
+        const auto got = APIVersionsResponse::decodeUnsupportedVersion(r);
+        EXPECT_EQ(got.error_code, 35);
+        EXPECT_TRUE(got.api_keys.empty());
+        EXPECT_TRUE(r.empty());
+    }
+
+    /// Kafka 2.4+ (KIP-511): the range of the `APIVersions` key itself.
+    {
+        const String wire = bytes({
+            0x00, 0x23,                          // error_code: UNSUPPORTED_VERSION
+            0x00, 0x00, 0x00, 0x01,              // api_keys: 1 element
+            0x00, 0x12, 0x00, 0x00, 0x00, 0x03,  // APIVersions [0, 3]
+        });
+        Reader r(wire);
+        const auto got = APIVersionsResponse::decodeUnsupportedVersion(r);
+        EXPECT_EQ(got.error_code, 35);
+        ASSERT_EQ(got.api_keys.size(), 1);
+        EXPECT_EQ(got.api_keys[0], (APIVersionRange{18, 0, 3}));
+        EXPECT_TRUE(r.empty());
+    }
+
+    /// The same bytes are not a valid v3 body: this is why the handshake has
+    /// to look at the error code before it picks the layout.
+    {
+        const String wire = bytes({0x00, 0x23, 0x00, 0x00, 0x00, 0x00});
+        Reader r(wire);
+        EXPECT_THROW(APIVersionsResponse::decode(r, 3), DB::Kafka::Exception);
+    }
+}
+
+TEST(KafkaClientAPIVersions, APIVersionsCodecRejectsUnsupportedVersions)
+{
+    APIVersionsRequest req;
+    Writer w;
+    EXPECT_THROW(req.encode(w, 4), DB::Kafka::Exception);
+    EXPECT_THROW(req.encode(w, -1), DB::Kafka::Exception);
+}

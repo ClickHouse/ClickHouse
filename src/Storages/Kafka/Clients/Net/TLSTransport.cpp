@@ -296,8 +296,8 @@ void TLSTransport::close()
         }
         catch (...) /// NOLINT(bugprone-empty-catch)
         {
-            /// A failing TLS shutdown on a dead peer must not throw from
-            /// close(); the socket is torn down below regardless.
+            /// Ok: a failing TLS shutdown on a dead peer must not throw from
+            /// `close`; the socket is torn down below regardless.
         }
         secure_socket.reset();
     }

@@ -4,6 +4,7 @@
 #include <base/errnoToString.h>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 
 namespace DB::Kafka::Net
@@ -50,6 +51,50 @@ void WakeupSource::drain() const
     char buf[64];
     while (::read(read_fd, buf, sizeof(buf)) > 0)
     {
+    }
+}
+
+bool waitAnyReadable(const std::vector<Transport *> & transports, const Deadline & deadline, const WakeupSource * wakeup)
+{
+    /// The same slicing as in `TCPTransport::waitReady`: bounds the latency of a lost wakeup race.
+    static constexpr std::chrono::milliseconds poll_slice{100};
+
+    const UInt64 start_generation = wakeup ? wakeup->getGeneration() : 0;
+    std::vector<pollfd> fds;
+    for (;;)
+    {
+        /// Covers the data that is already buffered above the socket (TLS) too.
+        for (auto * transport : transports)
+            if (transport->readable())
+                return true;
+
+        if (wakeup && wakeup->getGeneration() != start_generation)
+        {
+            wakeup->drain();
+            throw Exception(ErrorKind::Wakeup, "Waiting for a response was interrupted by wakeup()");
+        }
+        if (deadline.expired())
+            return false;
+
+        fds.clear();
+        for (auto * transport : transports)
+        {
+            const int fd = transport->getPollFD();
+            if (fd >= 0)
+                fds.push_back({fd, POLLIN, 0});
+        }
+        /// Nothing can become readable: transports without a descriptor are not going to change.
+        if (fds.empty())
+            return false;
+        if (wakeup)
+            fds.push_back({wakeup->getFd(), POLLIN, 0});
+
+        const auto slice = deadline.remainingClamped(poll_slice);
+        const int rc = ::poll(fds.data(), fds.size(), static_cast<int>(slice.count()));
+        if (rc < 0 && errno != EINTR)
+            throw Exception(ErrorKind::Connection, "poll() failed: {}", errnoToString());
+        if (rc > 0 && wakeup && (fds.back().revents & POLLIN) != 0)
+            wakeup->drain();
     }
 }
 

@@ -8,10 +8,10 @@
 
 #include "config.h"
 
-
 #include <Common/logger_useful.h>
 
 #include <algorithm>
+#include <charconv>
 
 #include <poll.h>
 
@@ -24,19 +24,12 @@ BrokerAddress parseBrokerAddress(const String & entry)
     if (colon == String::npos)
         return {entry, 9092};
     const String host = entry.substr(0, colon);
-    const String port_str = entry.substr(colon + 1);
-    int port = 0;
-    try
-    {
-        port = std::stoi(port_str);
-    }
-    catch (...)
-    {
+    const std::string_view port_str = std::string_view(entry).substr(colon + 1);
+    UInt16 port = 0;
+    const auto [parsed_end, error] = std::from_chars(port_str.data(), port_str.data() + port_str.size(), port);
+    if (error != std::errc() || parsed_end != port_str.data() + port_str.size() || host.empty() || port == 0)
         throw Exception(ErrorKind::Config, "Invalid broker address '{}'", entry);
-    }
-    if (host.empty() || port <= 0 || port > 65535)
-        throw Exception(ErrorKind::Config, "Invalid broker address '{}'", entry);
-    return {host, static_cast<UInt16>(port)};
+    return {host, port};
 }
 
 Cluster::Cluster(ClientConfig config_, TransportFactory factory_)
@@ -356,15 +349,16 @@ void Cluster::invalidateTopic(const String & topic)
 
 Cluster::Lease Cluster::acquireCoordinator(const String & group, const Net::Deadline & deadline)
 {
+    std::optional<std::pair<Int32, BrokerAddress>> cached;
     {
         std::lock_guard lock(cache_mutex);
         const auto it = coordinators.find(group);
         if (it != coordinators.end())
-        {
-            const auto [node_id, address] = it->second;
-            return acquire(node_id, address, deadline);
-        }
+            cached = it->second;
     }
+    /// Not under the lock: it can open a connection, and the other threads need the cache meanwhile.
+    if (cached)
+        return acquire(cached->first, cached->second, deadline);
 
     Protocol::FindCoordinatorRequest request;
     request.key_type = Protocol::coordinator_type_group;
@@ -378,8 +372,8 @@ Cluster::Lease Cluster::acquireCoordinator(const String & group, const Net::Dead
     for (const auto & c : response.coordinators)
         if (c.key == group)
             coordinator = &c;
-    /// FindCoordinator v3 responses carry one coordinator without echoing the
-    /// key; accept the single entry.
+    /// FindCoordinator v1-v3 responses carry one coordinator without echoing
+    /// the key; accept the single entry.
     if (!coordinator && response.coordinators.size() == 1 && response.coordinators.front().key.empty())
         coordinator = &response.coordinators.front();
     if (!coordinator)

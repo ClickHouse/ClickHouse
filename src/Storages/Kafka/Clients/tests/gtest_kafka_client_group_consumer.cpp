@@ -1,0 +1,1893 @@
+/// `GroupConsumer` against brokers that live in memory: no sockets and no threads. Every
+/// connection is a `ScriptedTransport`; the responses are not scripted in advance by their
+/// position in the stream, but queued per API and written when the matching request arrives,
+/// so that a test says what the brokers answer, not which connection carries what. A request
+/// that finds no answer stays unanswered, like a `JoinGroup` during a rebalance or a `Fetch`
+/// from an idle partition: `poll` then returns at once, because nothing can become readable.
+
+#include <gtest/gtest.h>
+
+#include <Storages/Kafka/Clients/GroupConsumer.h>
+#include <Storages/Kafka/Clients/Protocol/BrokerError.h>
+#include <Storages/Kafka/Clients/Protocol/ConsumerProtocol.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/Fetch.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/FindCoordinator.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/GroupMembership.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/ListOffsets.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/OffsetCommit.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/OffsetFetch.h>
+#include <Storages/Kafka/Clients/Protocol/Records.h>
+#include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
+
+#include "ScriptedTransport.h"
+
+#include <fmt/format.h>
+
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <thread>
+
+using namespace DB::Kafka;
+using namespace DB::Kafka::Protocol;
+using namespace std::chrono_literals;
+using DB::Kafka::Tests::ScriptedTransport;
+
+namespace
+{
+
+/// What the brokers advertise: the highest version of every API (the lowest one is 0).
+struct BrokerVersions
+{
+    std::map<APIKey, Int16> max_versions;
+    /// Brokers before Kafka 2.4 answer `APIVersions` v3 with `UNSUPPORTED_VERSION` in the v0 layout.
+    Int16 api_versions_max = 3;
+};
+
+/// Apache Kafka 3.7: some of the APIs are newer than what the client speaks.
+BrokerVersions modernBrokers()
+{
+    BrokerVersions versions;
+    versions.max_versions = {
+        {APIKey::Fetch, 16},
+        {APIKey::ListOffsets, 8},
+        {APIKey::Metadata, 12},
+        {APIKey::OffsetCommit, 9},
+        {APIKey::OffsetFetch, 9},
+        {APIKey::FindCoordinator, 4},
+        {APIKey::JoinGroup, 9},
+        {APIKey::Heartbeat, 4},
+        {APIKey::LeaveGroup, 5},
+        {APIKey::SyncGroup, 5},
+    };
+    return versions;
+}
+
+/// Apache Kafka 2.2 (`cp-kafka:5.2.0`), the oldest broker of the integration tests:
+/// nothing is flexible, there are no topic ids and no static membership.
+BrokerVersions kafka22Brokers()
+{
+    BrokerVersions versions;
+    versions.max_versions = {
+        {APIKey::Fetch, 10},
+        {APIKey::ListOffsets, 5},
+        {APIKey::Metadata, 7},
+        {APIKey::OffsetCommit, 6},
+        {APIKey::OffsetFetch, 5},
+        {APIKey::FindCoordinator, 2},
+        {APIKey::JoinGroup, 4},
+        {APIKey::Heartbeat, 2},
+        {APIKey::LeaveGroup, 2},
+        {APIKey::SyncGroup, 2},
+    };
+    versions.api_versions_max = 2;
+    return versions;
+}
+
+TopicID topicID(const String & topic)
+{
+    TopicID id;
+    for (size_t i = 0; i < id.data.size(); ++i)
+        id.data[i] = static_cast<UInt8>(topic[i % topic.size()] + i);
+    return id;
+}
+
+String recordsBlob(Int64 base_offset, const std::vector<String> & values)
+{
+    std::vector<BatchRecord> records;
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        BatchRecord record;
+        record.offset_delta = static_cast<Int32>(i);
+        record.value = values[i];
+        records.push_back(std::move(record));
+    }
+    return encodeBatches({RecordBatch::make(base_offset, std::move(records))});
+}
+
+/// What a `Fetch` response says about one partition.
+struct FetchedData
+{
+    TopicPartition partition;
+    /// An encoded sequence of batches; empty when there is no data.
+    String records;
+    Int16 error_code = 0;
+    Int64 high_watermark = -1;
+    /// KIP-392: the replica that the leader tells the consumer to fetch from.
+    Int32 preferred_read_replica = -1;
+};
+
+FetchedData fetched(const String & topic, Int32 partition, Int64 base_offset, const std::vector<String> & values)
+{
+    FetchedData data;
+    data.partition = {topic, partition};
+    data.records = recordsBlob(base_offset, values);
+    data.high_watermark = base_offset + static_cast<Int64>(values.size());
+    return data;
+}
+
+FetchedData fetchError(const String & topic, Int32 partition, Int16 error_code)
+{
+    FetchedData data;
+    data.partition = {topic, partition};
+    data.error_code = error_code;
+    return data;
+}
+
+/// Forwards to a `ScriptedTransport` that outlives the connection, and shows every written
+/// frame to the brokers.
+class ObservedTransport final : public Net::Transport
+{
+public:
+    ObservedTransport(std::shared_ptr<ScriptedTransport> impl_, std::function<void(std::string_view)> on_write_)
+        : impl(std::move(impl_))
+        , on_write(std::move(on_write_))
+    {
+    }
+
+    ~ObservedTransport() override { impl->close(); }
+
+    void connect(const String & host, UInt16 port, const Net::Deadline & deadline) override { impl->connect(host, port, deadline); }
+    size_t readSome(char * data, size_t size, const Net::Deadline & deadline) override { return impl->readSome(data, size, deadline); }
+    void writeAll(std::string_view data, const Net::Deadline & deadline) override
+    {
+        impl->writeAll(data, deadline);
+        on_write(data);
+    }
+    bool readable() override { return impl->readable(); }
+    void close() override { impl->close(); }
+    bool isOpen() const override { return impl->isOpen(); }
+
+private:
+    std::shared_ptr<ScriptedTransport> impl;
+    std::function<void(std::string_view)> on_write;
+};
+
+/// A cluster of two brokers, `broker-1` and `broker-2`, behind the bootstrap address.
+class FakeBrokers
+{
+public:
+    /// A request as the brokers saw it.
+    template <typename Request>
+    struct Sent
+    {
+        Request request;
+        Int16 version = 0;
+        /// The host of the connection it came through.
+        String host;
+    };
+
+    /// Topic -> the leader of every partition.
+    std::map<String, std::vector<Int32>> topics = {{"t", {1}}};
+    Int32 leader_epoch = 3;
+    Int32 coordinator = 1;
+    /// The committed offsets of the group; `OffsetCommit` writes here.
+    std::map<TopicPartition, Int64> committed;
+    /// What `ListOffsets` answers; zero when there is no entry.
+    std::map<TopicPartition, Int64> log_start_offsets;
+    std::map<TopicPartition, Int64> log_end_offsets;
+    /// The versions of the `APIVersions` requests of all connections, in the order of arrival.
+    std::vector<Int16> handshakes;
+
+    explicit FakeBrokers(BrokerVersions versions_)
+        : versions(std::move(versions_))
+    {
+        registerAPI<MetadataRequest>();
+        registerAPI<FindCoordinatorRequest>();
+        registerAPI<JoinGroupRequest>();
+        registerAPI<SyncGroupRequest>();
+        registerAPI<HeartbeatRequest>();
+        registerAPI<LeaveGroupRequest>();
+        registerAPI<OffsetFetchRequest>();
+        registerAPI<OffsetCommitRequest>();
+        registerAPI<ListOffsetsRequest>();
+        registerAPI<FetchRequest>();
+
+        /// What needs no script: the lookups, the offsets, and a group coordinator that is
+        /// happy with everything. `JoinGroup`, `SyncGroup` and `Fetch` are answered only
+        /// when a test says how.
+        always<MetadataRequest>([this](const MetadataRequest & request) { return metadata(request); });
+        always<FindCoordinatorRequest>([this](const FindCoordinatorRequest & request) { return findCoordinator(request); });
+        always<OffsetFetchRequest>([this](const OffsetFetchRequest & request) { return offsetFetch(request); });
+        always<OffsetCommitRequest>([this](const OffsetCommitRequest & request) { return offsetCommit(request, BrokerError::NONE); });
+        always<ListOffsetsRequest>([this](const ListOffsetsRequest & request) { return listOffsets(request); });
+        always<HeartbeatRequest>([](const HeartbeatRequest &) { return HeartbeatResponse{}; });
+        always<LeaveGroupRequest>([](const LeaveGroupRequest &) { return LeaveGroupResponse{}; });
+    }
+
+    /// The connections are numbered in the order of opening.
+    TransportFactory factory()
+    {
+        return [this]() -> std::unique_ptr<Net::Transport>
+        {
+            const size_t connection = transports.size();
+            transports.push_back(std::make_shared<ScriptedTransport>());
+            return std::make_unique<ObservedTransport>(
+                transports.back(), [this, connection](std::string_view frame) { onRequest(connection, frame); });
+        };
+    }
+
+    size_t connectionCount() const { return transports.size(); }
+
+    /// The answer to one request of the API: to the oldest one that still waits, or to the next one.
+    template <typename Request>
+    void reply(const typename Request::Response & response)
+    {
+        replyWith<Request>([response](const Request &) { return response; });
+    }
+
+    /// The same, computed from the request.
+    template <typename Request, typename Make>
+    void replyWith(Make make)
+    {
+        const Int16 api_key = toWire(Request::api_key);
+        queues[api_key].push_back(makeHandler<Request>(std::move(make)));
+        deliver(api_key);
+    }
+
+    /// The answer to every request of the API that has no queued answer.
+    template <typename Request, typename Make>
+    void always(Make make)
+    {
+        const Int16 api_key = toWire(Request::api_key);
+        defaults[api_key] = makeHandler<Request>(std::move(make));
+        deliver(api_key);
+    }
+
+    void replyFetch(std::vector<FetchedData> data, Int16 error_code = BrokerError::NONE)
+    {
+        /// The response refers to the record blobs that the closure owns.
+        replyWith<FetchRequest>([items = std::move(data), error_code](const FetchRequest &)
+        {
+            FetchResponse response;
+            response.error_code = error_code;
+            std::map<String, FetchTopicResponse> by_topic;
+            for (const auto & item : items)
+            {
+                auto & topic = by_topic[item.partition.topic];
+                topic.name = item.partition.topic;
+                topic.topic_id = topicID(item.partition.topic);
+                FetchPartitionResponse partition;
+                partition.partition_index = item.partition.partition;
+                partition.error_code = item.error_code;
+                partition.high_watermark = item.high_watermark;
+                partition.last_stable_offset = item.high_watermark;
+                partition.log_start_offset = 0;
+                partition.preferred_read_replica = item.preferred_read_replica;
+                if (!item.records.empty())
+                    partition.records = item.records;
+                topic.partitions.push_back(partition);
+            }
+            for (auto & [name, topic] : by_topic)
+                response.responses.push_back(std::move(topic));
+            return response;
+        });
+    }
+
+    /// `OffsetCommit` answered with the error for every partition.
+    void replyCommitError(Int16 error_code)
+    {
+        replyWith<OffsetCommitRequest>([this, error_code](const OffsetCommitRequest & request) { return offsetCommit(request, error_code); });
+    }
+
+    /// All requests of the API, in the order of arrival.
+    template <typename Request>
+    std::vector<Sent<Request>> sent() const
+    {
+        std::vector<Sent<Request>> res;
+        for (const auto & seen : requests)
+        {
+            if (seen.api_key != toWire(Request::api_key))
+                continue;
+            Reader r(seen.frame);
+            const auto header = RequestHeader::decode(r, Request::flexible(seen.version));
+            EXPECT_EQ(header.client_id, std::optional<String>{"ClickHouse"});
+            Sent<Request> item;
+            item.request = Request::decode(r, seen.version);
+            EXPECT_TRUE(r.empty()) << "trailing bytes in a request of the API " << seen.api_key;
+            item.version = seen.version;
+            item.host = seen.host;
+            res.push_back(std::move(item));
+        }
+        return res;
+    }
+
+    template <typename Request>
+    size_t count() const
+    {
+        size_t res = 0;
+        for (const auto & seen : requests)
+            res += seen.api_key == toWire(Request::api_key);
+        return res;
+    }
+
+    /// The number of requests of all APIs, the handshakes aside.
+    size_t requestCount() const { return requests.size(); }
+
+private:
+    struct Seen
+    {
+        size_t connection = 0;
+        String host;
+        Int16 api_key = 0;
+        Int16 version = 0;
+        Int32 correlation_id = 0;
+        /// The frame without the size prefix.
+        String frame;
+        bool answered = false;
+    };
+
+    struct API
+    {
+        bool (*flexible)(Int16) = nullptr;
+        bool (*response_header_flexible)(Int16) = nullptr;
+    };
+
+    /// Takes the body of a request and its version, returns the body of the response.
+    using Handler = std::function<String(std::string_view, Int16)>;
+
+    template <typename Request>
+    void registerAPI()
+    {
+        apis[toWire(Request::api_key)] = {&Request::flexible, &Request::responseHeaderFlexible};
+    }
+
+    template <typename Request, typename Make>
+    static Handler makeHandler(Make make)
+    {
+        return [respond = std::move(make)](std::string_view body, Int16 version)
+        {
+            Reader r(body);
+            const Request request = Request::decode(r, version);
+            const typename Request::Response response = respond(request);
+            Writer w;
+            response.encode(w, version);
+            return w.take();
+        };
+    }
+
+    void script(size_t connection, Int32 correlation_id, bool flexible_header, const String & body)
+    {
+        transports[connection]->script(buildFrame([&](Writer & w)
+        {
+            ResponseHeader{correlation_id}.encode(w, flexible_header);
+            w.writeRaw(body);
+        }));
+    }
+
+    void onRequest(size_t connection, std::string_view data)
+    {
+        /// The client writes one whole frame at a time: the size, the header, the body.
+        if (data.size() < 12)
+        {
+            ADD_FAILURE() << "a write of " << data.size() << " bytes is not a request";
+            return;
+        }
+        Seen seen;
+        seen.connection = connection;
+        seen.host = transports[connection]->connected_host;
+        seen.frame = String(data.substr(4));
+        Reader r(seen.frame);
+        seen.api_key = r.readInt16();
+        seen.version = r.readInt16();
+        seen.correlation_id = r.readInt32();
+
+        if (seen.api_key == toWire(APIKey::APIVersions))
+        {
+            answerAPIVersions(seen);
+            return;
+        }
+        if (!apis.contains(seen.api_key))
+        {
+            ADD_FAILURE() << "a request of the unexpected API " << seen.api_key;
+            return;
+        }
+        requests.push_back(std::move(seen));
+        answer(requests.back());
+    }
+
+    void answerAPIVersions(const Seen & seen)
+    {
+        handshakes.push_back(seen.version);
+        APIVersionsResponse response;
+        Int16 layout = seen.version;
+        if (seen.version > versions.api_versions_max)
+        {
+            response.error_code = BrokerError::UNSUPPORTED_VERSION;
+            layout = 0;
+        }
+        else
+        {
+            response.api_keys.push_back({toWire(APIKey::APIVersions), 0, versions.api_versions_max});
+            for (const auto & [api_key, max_version] : versions.max_versions)
+                response.api_keys.push_back({toWire(api_key), 0, max_version});
+        }
+        Writer w;
+        response.encode(w, layout);
+        script(seen.connection, seen.correlation_id, false, w.take());
+    }
+
+    /// Returns false when there is nothing to answer with: the request keeps waiting.
+    bool answer(Seen & seen)
+    {
+        Handler handler;
+        auto & queue = queues[seen.api_key];
+        if (!queue.empty())
+        {
+            handler = std::move(queue.front());
+            queue.pop_front();
+        }
+        else if (const auto it = defaults.find(seen.api_key); it != defaults.end())
+            handler = it->second;
+        else
+            return false;
+
+        const auto & api = apis.at(seen.api_key);
+        Reader r(seen.frame);
+        RequestHeader::decode(r, api.flexible(seen.version));
+        const String body = handler(std::string_view(seen.frame).substr(r.position()), seen.version);
+        script(seen.connection, seen.correlation_id, api.response_header_flexible(seen.version), body);
+        seen.answered = true;
+        return true;
+    }
+
+    void deliver(Int16 api_key)
+    {
+        for (auto & seen : requests)
+        {
+            if (seen.api_key != api_key || seen.answered)
+                continue;
+            /// The client dropped the connection: nobody waits for this answer anymore.
+            if (!transports[seen.connection]->isOpen())
+            {
+                seen.answered = true;
+                continue;
+            }
+            if (!answer(seen))
+                break;
+        }
+    }
+
+    MetadataResponse metadata(const MetadataRequest & request) const
+    {
+        MetadataResponse response;
+        for (const Int32 node_id : {1, 2})
+            response.brokers.push_back({node_id, fmt::format("broker-{}", node_id), 9092, std::nullopt});
+        response.cluster_id = "cluster";
+        response.controller_id = 1;
+        if (!request.topics)
+            return response;
+        for (const auto & requested : *request.topics)
+        {
+            MetadataTopic topic;
+            topic.name = requested.name;
+            const auto it = topics.find(requested.name.value_or(""));
+            if (it == topics.end())
+            {
+                topic.error_code = BrokerError::UNKNOWN_TOPIC_OR_PARTITION;
+            }
+            else
+            {
+                topic.topic_id = topicID(it->first);
+                for (size_t i = 0; i < it->second.size(); ++i)
+                {
+                    MetadataPartition partition;
+                    partition.partition_index = static_cast<Int32>(i);
+                    partition.leader_id = it->second[i];
+                    partition.leader_epoch = leader_epoch;
+                    partition.replica_nodes = {it->second[i]};
+                    partition.isr_nodes = {it->second[i]};
+                    topic.partitions.push_back(std::move(partition));
+                }
+            }
+            response.topics.push_back(std::move(topic));
+        }
+        return response;
+    }
+
+    FindCoordinatorResponse findCoordinator(const FindCoordinatorRequest & request) const
+    {
+        FindCoordinatorResponse response;
+        for (const auto & key : request.coordinator_keys)
+        {
+            Coordinator item;
+            item.key = key;
+            item.node_id = coordinator;
+            item.host = fmt::format("broker-{}", coordinator);
+            item.port = 9092;
+            response.coordinators.push_back(std::move(item));
+        }
+        return response;
+    }
+
+    OffsetFetchResponse offsetFetch(const OffsetFetchRequest & request) const
+    {
+        OffsetFetchResponse response;
+        for (const auto & group : request.groups)
+        {
+            OffsetFetchGroupResponse group_response;
+            group_response.group_id = group.group_id;
+            if (group.topics)
+            {
+                for (const auto & topic : *group.topics)
+                {
+                    OffsetFetchTopicResponse topic_response;
+                    topic_response.name = topic.name;
+                    for (const Int32 index : topic.partition_indexes)
+                    {
+                        OffsetFetchPartitionResponse partition;
+                        partition.partition_index = index;
+                        const auto it = committed.find({topic.name, index});
+                        partition.committed_offset = it == committed.end() ? -1 : it->second;
+                        topic_response.partitions.push_back(std::move(partition));
+                    }
+                    group_response.topics.push_back(std::move(topic_response));
+                }
+            }
+            response.groups.push_back(std::move(group_response));
+        }
+        return response;
+    }
+
+    OffsetCommitResponse offsetCommit(const OffsetCommitRequest & request, Int16 error_code)
+    {
+        OffsetCommitResponse response;
+        for (const auto & topic : request.topics)
+        {
+            OffsetCommitTopicResponse topic_response;
+            topic_response.name = topic.name;
+            for (const auto & partition : topic.partitions)
+            {
+                topic_response.partitions.push_back({partition.partition_index, error_code});
+                if (error_code == BrokerError::NONE)
+                    committed[{topic.name, partition.partition_index}] = partition.committed_offset;
+            }
+            response.topics.push_back(std::move(topic_response));
+        }
+        return response;
+    }
+
+    ListOffsetsResponse listOffsets(const ListOffsetsRequest & request) const
+    {
+        ListOffsetsResponse response;
+        for (const auto & topic : request.topics)
+        {
+            ListOffsetsTopicResponse topic_response;
+            topic_response.name = topic.name;
+            for (const auto & partition : topic.partitions)
+            {
+                const auto & offsets = partition.timestamp == list_offsets_earliest ? log_start_offsets : log_end_offsets;
+                const auto it = offsets.find({topic.name, partition.partition_index});
+                ListOffsetsPartitionResponse partition_response;
+                partition_response.partition_index = partition.partition_index;
+                partition_response.offset = it == offsets.end() ? 0 : it->second;
+                partition_response.leader_epoch = leader_epoch;
+                topic_response.partitions.push_back(std::move(partition_response));
+            }
+            response.topics.push_back(std::move(topic_response));
+        }
+        return response;
+    }
+
+    const BrokerVersions versions;
+    std::map<Int16, API> apis;
+    std::vector<std::shared_ptr<ScriptedTransport>> transports;
+    /// A deque: the references to the elements stay valid when a request arrives while another one is answered.
+    std::deque<Seen> requests;
+    std::map<Int16, std::deque<Handler>> queues;
+    std::map<Int16, Handler> defaults;
+};
+
+GroupConsumerConfig consumerConfig()
+{
+    GroupConsumerConfig config;
+    config.group_id = "g";
+    config.topics = {"t"};
+    config.auto_offset_reset = OffsetResetPolicy::Earliest;
+    return config;
+}
+
+ClientConfig clientConfig()
+{
+    ClientConfig config;
+    config.bootstrap_brokers = {"bootstrap:9092"};
+    return config;
+}
+
+String formatPartitions(const std::vector<TopicPartition> & list)
+{
+    String res;
+    for (const auto & tp : list)
+        res += fmt::format(" {}[{}]", tp.topic, tp.partition);
+    return res;
+}
+
+std::vector<String> describe(const std::vector<ConsumedRecord> & records)
+{
+    std::vector<String> res;
+    res.reserve(records.size());
+    for (const auto & item : records)
+        res.push_back(fmt::format("{}[{}]@{}={}", *item.topic, item.partition, item.record.offset, item.record.value.value_or("<null>")));
+    return res;
+}
+
+TopicPartitionOffset offsetOf(const String & topic, Int32 partition, Int64 offset)
+{
+    TopicPartitionOffset res;
+    res.topic = topic;
+    res.partition = partition;
+    res.offset = offset;
+    return res;
+}
+
+/// The positions of `getPositions` as "topic[partition]=offset".
+std::vector<String> describePositions(const GroupConsumer & consumer)
+{
+    std::vector<String> res;
+    for (const auto & position : consumer.getPositions())
+        res.push_back(fmt::format("{}[{}]={}", position.topic, position.partition, position.offset));
+    return res;
+}
+
+/// Lets an interval of one millisecond elapse.
+void letAMillisecondPass()
+{
+    std::this_thread::sleep_for(5ms);
+}
+
+using Strings = std::vector<String>;
+using Errors = std::vector<std::pair<ErrorKind, Int16>>;
+
+struct Rig
+{
+    FakeBrokers brokers;
+    /// The rebalance callbacks in the order of the calls: "assigned t[0] t[1]", "revoked t[0] t[1]".
+    Strings events;
+    /// What `Callbacks::on_error` got: the kind and the code of the broker (zero for the other kinds).
+    Errors errors;
+    /// Called from `Callbacks::on_revoked`.
+    std::function<void()> on_revoked;
+    GroupConsumer consumer;
+
+    explicit Rig(
+        GroupConsumerConfig config = consumerConfig(), BrokerVersions versions = modernBrokers(), ClientConfig client_config = clientConfig())
+        : brokers(std::move(versions))
+        , consumer(std::move(client_config), std::move(config), makeCallbacks(), brokers.factory())
+    {
+    }
+
+    GroupConsumer::Callbacks makeCallbacks()
+    {
+        GroupConsumer::Callbacks callbacks;
+        callbacks.on_assigned = [this](const std::vector<TopicPartition> & list) { events.push_back("assigned" + formatPartitions(list)); };
+        callbacks.on_revoked = [this](const std::vector<TopicPartition> & list)
+        {
+            events.push_back("revoked" + formatPartitions(list));
+            if (on_revoked)
+                on_revoked();
+        };
+        callbacks.on_error = [this](const Exception & e) { errors.emplace_back(e.getKind(), e.getBrokerCode()); };
+        return callbacks;
+    }
+
+    /// The answers that make the consumer a follower in the generation, with this assignment.
+    void expectJoin(Int32 generation, std::map<String, std::vector<Int32>> assignment, const String & member_id = "member-1")
+    {
+        JoinGroupResponse join;
+        join.generation_id = generation;
+        join.protocol_type = "consumer";
+        join.protocol_name = "range";
+        join.leader = "another-member";
+        join.member_id = member_id;
+        brokers.reply<JoinGroupRequest>(join);
+
+        SyncGroupResponse sync;
+        sync.protocol_type = "consumer";
+        sync.protocol_name = "range";
+        sync.assignment = ConsumerAssignment{std::move(assignment)}.encode();
+        brokers.reply<SyncGroupRequest>(sync);
+    }
+
+    /// Without a timeout: everything the brokers are going to say is already there.
+    Strings poll(std::chrono::milliseconds timeout = 0ms, size_t max_records = 100) { return describe(consumer.poll(timeout, max_records)); }
+};
+
+/// Runs `f` and returns the kind and the broker code of the `Exception` it throws.
+template <typename F>
+std::optional<std::pair<ErrorKind, Int16>> thrownBy(F && f)
+{
+    try
+    {
+        f();
+    }
+    catch (const Exception & e)
+    {
+        return std::pair{e.getKind(), e.getBrokerCode()};
+    }
+    return std::nullopt;
+}
+
+std::optional<std::pair<ErrorKind, Int16>> brokerError(Int16 code)
+{
+    return std::pair{ErrorKind::Broker, code};
+}
+
+}
+
+TEST(KafkaClientGroupConsumer, RejectsBadConfiguration)
+{
+    FakeBrokers brokers(modernBrokers());
+    auto make = [&](GroupConsumerConfig config) { GroupConsumer consumer(clientConfig(), std::move(config), {}, brokers.factory()); };
+
+    auto config = consumerConfig();
+    config.topics.clear();
+    EXPECT_EQ(thrownBy([&] { make(config); }), (std::optional{std::pair{ErrorKind::Config, Int16{0}}}));
+
+    config = consumerConfig();
+    config.assignment_strategies.clear();
+    EXPECT_EQ(thrownBy([&] { make(config); }), (std::optional{std::pair{ErrorKind::Config, Int16{0}}}));
+
+    config = consumerConfig();
+    config.assignment_strategies = {"range", "cooperative-sticky"};
+    EXPECT_EQ(thrownBy([&] { make(config); }), (std::optional{std::pair{ErrorKind::NotSupported, Int16{0}}}));
+
+    config = consumerConfig();
+    config.heartbeat_interval = config.session_timeout;
+    EXPECT_EQ(thrownBy([&] { make(config); }), (std::optional{std::pair{ErrorKind::Config, Int16{0}}}));
+
+    /// Nothing was sent anywhere, also not by the destructors.
+    EXPECT_EQ(brokers.connectionCount(), 0);
+}
+
+TEST(KafkaClientGroupConsumer, JoinsAsTheLeaderAssignsAndFetches)
+{
+    Rig rig;
+    rig.brokers.topics["t"] = {1, 1, 1, 1};
+    rig.brokers.log_start_offsets[{"t", 0}] = 5;
+    rig.brokers.log_start_offsets[{"t", 1}] = 7;
+
+    /// KIP-394: the coordinator hands out the member id first and wants the request repeated with it.
+    JoinGroupResponse member_id_required;
+    member_id_required.error_code = BrokerError::MEMBER_ID_REQUIRED;
+    member_id_required.member_id = "member-1";
+    rig.brokers.reply<JoinGroupRequest>(member_id_required);
+    /// Then it makes the consumer the leader of a group with one more member.
+    rig.brokers.replyWith<JoinGroupRequest>([](const JoinGroupRequest & request)
+    {
+        JoinGroupResponse response;
+        response.generation_id = 1;
+        response.protocol_type = "consumer";
+        response.protocol_name = request.protocols.at(0).name;
+        response.leader = "member-1";
+        response.member_id = "member-1";
+        JoinGroupMember self;
+        self.member_id = "member-1";
+        self.metadata = request.protocols.at(0).metadata;
+        JoinGroupMember other;
+        other.member_id = "member-2";
+        other.metadata = ConsumerSubscription{{"t"}}.encode();
+        response.members = {other, self};
+        return response;
+    });
+    /// It hands every member the assignment that the leader made for it.
+    rig.brokers.replyWith<SyncGroupRequest>([](const SyncGroupRequest & request)
+    {
+        SyncGroupResponse response;
+        response.protocol_type = "consumer";
+        response.protocol_name = "range";
+        for (const auto & assignment : request.assignments)
+            if (assignment.member_id == request.member_id)
+                response.assignment = assignment.assignment;
+        return response;
+    });
+    rig.brokers.replyFetch({fetched("t", 0, 5, {"a", "b"}), fetched("t", 1, 7, {"c"})});
+
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@5=a", "t[0]@6=b", "t[1]@7=c"}));
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0] t[1]"}));
+    EXPECT_TRUE(rig.errors.empty());
+
+    /// The bootstrap address for the lookups, the coordinator (which leads the partitions too) for the rest.
+    EXPECT_EQ(rig.brokers.connectionCount(), 2);
+    EXPECT_EQ(rig.brokers.handshakes, (std::vector<Int16>{3, 3}));
+
+    const auto coordinator_lookups = rig.brokers.sent<FindCoordinatorRequest>();
+    ASSERT_EQ(coordinator_lookups.size(), 1);
+    EXPECT_EQ(coordinator_lookups[0].host, "bootstrap");
+    EXPECT_EQ(coordinator_lookups[0].version, 4);
+    EXPECT_EQ(coordinator_lookups[0].request.coordinator_keys, (Strings{"g"}));
+
+    const auto joins = rig.brokers.sent<JoinGroupRequest>();
+    ASSERT_EQ(joins.size(), 2);
+    EXPECT_EQ(joins[0].host, "broker-1");
+    EXPECT_EQ(joins[0].version, 9);
+    EXPECT_EQ(joins[0].request.group_id, "g");
+    EXPECT_EQ(joins[0].request.session_timeout_ms, 45'000);
+    EXPECT_EQ(joins[0].request.rebalance_timeout_ms, 300'000);
+    EXPECT_EQ(joins[0].request.member_id, "");
+    EXPECT_EQ(joins[0].request.group_instance_id, std::nullopt);
+    EXPECT_EQ(joins[0].request.protocol_type, "consumer");
+    ASSERT_EQ(joins[0].request.protocols.size(), 2);
+    EXPECT_EQ(joins[0].request.protocols[0].name, "range");
+    EXPECT_EQ(joins[0].request.protocols[1].name, "roundrobin");
+    EXPECT_EQ(ConsumerSubscription::decode(joins[0].request.protocols[0].metadata).topics, (Strings{"t"}));
+    EXPECT_EQ(joins[0].request.protocols[1].metadata, joins[0].request.protocols[0].metadata);
+    /// The same request again, with the member id.
+    JoinGroupRequest expected_second = joins[0].request;
+    expected_second.member_id = "member-1";
+    EXPECT_EQ(joins[1].request, expected_second);
+    EXPECT_EQ(joins[1].host, "broker-1");
+
+    /// The leader looked up the partitions of the topics of all members...
+    const auto metadata_requests = rig.brokers.sent<MetadataRequest>();
+    ASSERT_EQ(metadata_requests.size(), 1);
+    EXPECT_EQ(metadata_requests[0].version, 12);
+    ASSERT_TRUE(metadata_requests[0].request.topics.has_value());
+    ASSERT_EQ(metadata_requests[0].request.topics->size(), 1);
+    EXPECT_EQ((*metadata_requests[0].request.topics)[0].name, std::optional<String>{"t"});
+    EXPECT_FALSE(metadata_requests[0].request.allow_auto_topic_creation);
+
+    /// ... and divided them by ranges between both members.
+    const auto syncs = rig.brokers.sent<SyncGroupRequest>();
+    ASSERT_EQ(syncs.size(), 1);
+    EXPECT_EQ(syncs[0].version, 5);
+    EXPECT_EQ(syncs[0].request.group_id, "g");
+    EXPECT_EQ(syncs[0].request.generation_id, 1);
+    EXPECT_EQ(syncs[0].request.member_id, "member-1");
+    EXPECT_EQ(syncs[0].request.protocol_type, std::optional<String>{"consumer"});
+    EXPECT_EQ(syncs[0].request.protocol_name, std::optional<String>{"range"});
+    ASSERT_EQ(syncs[0].request.assignments.size(), 2);
+    EXPECT_EQ(syncs[0].request.assignments[0].member_id, "member-1");
+    EXPECT_EQ(
+        ConsumerAssignment::decode(syncs[0].request.assignments[0].assignment).partitions,
+        (std::map<String, std::vector<Int32>>{{"t", {0, 1}}}));
+    EXPECT_EQ(syncs[0].request.assignments[1].member_id, "member-2");
+    EXPECT_EQ(
+        ConsumerAssignment::decode(syncs[0].request.assignments[1].assignment).partitions,
+        (std::map<String, std::vector<Int32>>{{"t", {2, 3}}}));
+
+    /// No committed offsets: the positions come from the start of the log, as configured.
+    const auto offset_fetches = rig.brokers.sent<OffsetFetchRequest>();
+    ASSERT_EQ(offset_fetches.size(), 1);
+    EXPECT_EQ(offset_fetches[0].version, 8);
+    ASSERT_EQ(offset_fetches[0].request.groups.size(), 1);
+    EXPECT_EQ(offset_fetches[0].request.groups[0].group_id, "g");
+    ASSERT_TRUE(offset_fetches[0].request.groups[0].topics.has_value());
+    ASSERT_EQ(offset_fetches[0].request.groups[0].topics->size(), 1);
+    EXPECT_EQ((*offset_fetches[0].request.groups[0].topics)[0].name, "t");
+    EXPECT_EQ((*offset_fetches[0].request.groups[0].topics)[0].partition_indexes, (std::vector<Int32>{0, 1}));
+
+    const auto list_offsets = rig.brokers.sent<ListOffsetsRequest>();
+    ASSERT_EQ(list_offsets.size(), 2);
+    for (size_t i = 0; i < 2; ++i)
+    {
+        EXPECT_EQ(list_offsets[i].version, 7);
+        ASSERT_EQ(list_offsets[i].request.topics.size(), 1);
+        ASSERT_EQ(list_offsets[i].request.topics[0].partitions.size(), 1);
+        EXPECT_EQ(list_offsets[i].request.topics[0].partitions[0].partition_index, static_cast<Int32>(i));
+        EXPECT_EQ(list_offsets[i].request.topics[0].partitions[0].timestamp, list_offsets_earliest);
+    }
+
+    /// One request to the broker for both partitions it leads.
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 1);
+    EXPECT_EQ(fetches[0].host, "broker-1");
+    EXPECT_EQ(fetches[0].version, 13);
+    EXPECT_EQ(fetches[0].request.replica_id, -1);
+    EXPECT_EQ(fetches[0].request.max_wait_ms, 500);
+    EXPECT_EQ(fetches[0].request.min_bytes, 1);
+    EXPECT_EQ(fetches[0].request.max_bytes, 52'428'800);
+    EXPECT_EQ(fetches[0].request.isolation_level, 1);
+    EXPECT_EQ(fetches[0].request.rack_id, "");
+    ASSERT_EQ(fetches[0].request.topics.size(), 1);
+    EXPECT_EQ(fetches[0].request.topics[0].topic_id, topicID("t"));
+    ASSERT_EQ(fetches[0].request.topics[0].partitions.size(), 2);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[0].partition, 0);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[0].fetch_offset, 5);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[0].current_leader_epoch, 3);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[0].partition_max_bytes, 1'048'576);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[1].partition, 1);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[1].fetch_offset, 7);
+
+    EXPECT_EQ(rig.consumer.getMemberID(), "member-1");
+    EXPECT_EQ(rig.consumer.getAssignment(), (std::vector<TopicPartition>{{"t", 0}, {"t", 1}}));
+    EXPECT_EQ(describePositions(rig.consumer), (Strings{"t[0]=7", "t[1]=8"}));
+
+    const auto statistics = rig.consumer.getStatistics();
+    EXPECT_EQ(statistics.state, "stable");
+    EXPECT_EQ(statistics.member_id, "member-1");
+    EXPECT_EQ(statistics.generation_id, 1);
+    EXPECT_EQ(statistics.assignment_strategy, "range");
+    EXPECT_EQ(statistics.rebalances, 1);
+    EXPECT_GE(statistics.rebalance_age_ms, 0);
+    EXPECT_EQ(statistics.fetch_requests, 1);
+    EXPECT_EQ(statistics.fetch_errors, 0);
+    EXPECT_EQ(statistics.records_consumed, 3);
+    EXPECT_EQ(statistics.bytes_consumed, 3);
+    EXPECT_EQ(statistics.commits, 0);
+    ASSERT_EQ(statistics.partitions.size(), 2);
+    EXPECT_EQ(statistics.partitions[0].partition, (TopicPartition{"t", 0}));
+    EXPECT_EQ(statistics.partitions[0].position, 7);
+    EXPECT_EQ(statistics.partitions[0].fetch_offset, 7);
+    EXPECT_EQ(statistics.partitions[0].committed_offset, -1);
+    EXPECT_EQ(statistics.partitions[0].high_watermark, 7);
+    EXPECT_EQ(statistics.partitions[0].leader, 1);
+    EXPECT_EQ(statistics.partitions[0].records_consumed, 2);
+    EXPECT_EQ(statistics.partitions[0].bytes_consumed, 2);
+    EXPECT_EQ(statistics.partitions[0].records_buffered, 0);
+    EXPECT_EQ(statistics.partitions[1].partition, (TopicPartition{"t", 1}));
+    EXPECT_EQ(statistics.partitions[1].position, 8);
+    EXPECT_EQ(statistics.partitions[1].high_watermark, 8);
+    EXPECT_EQ(statistics.partitions[1].records_consumed, 1);
+}
+
+TEST(KafkaClientGroupConsumer, JoinsAsAFollowerAndContinuesFromTheCommittedOffset)
+{
+    Rig rig;
+    rig.brokers.topics["t"] = {1, 1};
+    rig.brokers.committed[{"t", 1}] = 42;
+    rig.expectJoin(7, {{"t", {1}}});
+    rig.brokers.replyFetch({fetched("t", 1, 42, {"x", "y"})});
+
+    EXPECT_EQ(rig.poll(), (Strings{"t[1]@42=x", "t[1]@43=y"}));
+    EXPECT_EQ(rig.events, (Strings{"assigned t[1]"}));
+    EXPECT_TRUE(rig.errors.empty());
+
+    /// A coordinator that does not ask for the member id first: one request is enough.
+    const auto joins = rig.brokers.sent<JoinGroupRequest>();
+    ASSERT_EQ(joins.size(), 1);
+    EXPECT_EQ(joins[0].request.member_id, "");
+
+    /// A follower does not assign anything and does not need the metadata for the join.
+    const auto syncs = rig.brokers.sent<SyncGroupRequest>();
+    ASSERT_EQ(syncs.size(), 1);
+    EXPECT_EQ(syncs[0].request.generation_id, 7);
+    EXPECT_EQ(syncs[0].request.member_id, "member-1");
+    EXPECT_EQ(syncs[0].request.protocol_name, std::optional<String>{"range"});
+    EXPECT_TRUE(syncs[0].request.assignments.empty());
+
+    /// The committed offset is the position: nobody asks where the log starts or ends.
+    EXPECT_EQ(rig.brokers.count<OffsetFetchRequest>(), 1);
+    EXPECT_EQ(rig.brokers.count<ListOffsetsRequest>(), 0);
+    /// The metadata was needed only to find the leader of the partition.
+    EXPECT_EQ(rig.brokers.count<MetadataRequest>(), 1);
+
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 1);
+    ASSERT_EQ(fetches[0].request.topics.size(), 1);
+    ASSERT_EQ(fetches[0].request.topics[0].partitions.size(), 1);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[0].partition, 1);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[0].fetch_offset, 42);
+
+    const auto statistics = rig.consumer.getStatistics();
+    EXPECT_EQ(statistics.generation_id, 7);
+    ASSERT_EQ(statistics.partitions.size(), 1);
+    EXPECT_EQ(statistics.partitions[0].committed_offset, 42);
+    EXPECT_EQ(statistics.partitions[0].position, 44);
+    EXPECT_EQ(describePositions(rig.consumer), (Strings{"t[1]=44"}));
+}
+
+TEST(KafkaClientGroupConsumer, StartsFromTheEndOfTheLogByDefault)
+{
+    auto config = consumerConfig();
+    config.auto_offset_reset = GroupConsumerConfig{}.auto_offset_reset;
+    ASSERT_EQ(config.auto_offset_reset, OffsetResetPolicy::Latest);
+
+    Rig rig(config);
+    rig.brokers.log_end_offsets[{"t", 0}] = 30;
+    rig.expectJoin(1, {{"t", {0}}});
+
+    /// The fetch stays unanswered: there is nothing after the end of the log yet.
+    EXPECT_TRUE(rig.poll().empty());
+
+    const auto list_offsets = rig.brokers.sent<ListOffsetsRequest>();
+    ASSERT_EQ(list_offsets.size(), 1);
+    EXPECT_EQ(list_offsets[0].request.topics[0].partitions[0].timestamp, list_offsets_latest);
+    /// Under `read_committed` the end of the log is the last stable offset.
+    EXPECT_EQ(list_offsets[0].request.isolation_level, 1);
+
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 1);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[0].fetch_offset, 30);
+    /// Nothing was returned yet, so there is no position.
+    EXPECT_EQ(describePositions(rig.consumer), (Strings{"t[0]=-1"}));
+
+    /// The data arrives later, as the answer to the same request.
+    rig.brokers.replyFetch({fetched("t", 0, 30, {"late"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@30=late"}));
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 1);
+}
+
+TEST(KafkaClientGroupConsumer, WithoutAValidOffsetAndWithThePolicyToFailThePartitionIsNotConsumed)
+{
+    auto config = consumerConfig();
+    config.auto_offset_reset = OffsetResetPolicy::Error;
+    Rig rig(config);
+    rig.expectJoin(1, {{"t", {0}}});
+
+    EXPECT_TRUE(rig.poll(10ms).empty());
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Broker, BrokerError::OFFSET_OUT_OF_RANGE}}));
+    EXPECT_EQ(rig.brokers.count<ListOffsetsRequest>(), 0);
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 0);
+
+    /// Reported once, not on every call.
+    EXPECT_TRUE(rig.poll(10ms).empty());
+    EXPECT_EQ(rig.errors.size(), 1);
+    EXPECT_EQ(rig.brokers.count<OffsetFetchRequest>(), 1);
+
+    /// Until somebody says where to read from.
+    rig.consumer.seek(offsetOf("t", 0, 3));
+    rig.brokers.replyFetch({fetched("t", 0, 3, {"a"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@3=a"}));
+    EXPECT_EQ(rig.errors.size(), 1);
+}
+
+TEST(KafkaClientGroupConsumer, AnEmptyAssignmentIsAnAssignment)
+{
+    Rig rig;
+    rig.expectJoin(1, {});
+
+    EXPECT_TRUE(rig.poll(10ms).empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned"}));
+    EXPECT_TRUE(rig.consumer.getAssignment().empty());
+    EXPECT_EQ(rig.consumer.getStatistics().state, "stable");
+    EXPECT_EQ(rig.brokers.count<OffsetFetchRequest>(), 0);
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 0);
+
+    rig.consumer.close(1s);
+    EXPECT_EQ(rig.events, (Strings{"assigned", "revoked"}));
+}
+
+TEST(KafkaClientGroupConsumer, ReturnsBufferedRecordsInTurnsBetweenThePartitions)
+{
+    Rig rig;
+    rig.brokers.topics["t"] = {1, 1};
+    rig.expectJoin(1, {{"t", {0, 1}}});
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a", "b", "c"}), fetched("t", 1, 0, {"x", "y", "z"})});
+
+    /// No more than asked for, and the next call goes on with the next partition.
+    EXPECT_EQ(rig.poll(0ms, 2), (Strings{"t[0]@0=a", "t[0]@1=b"}));
+    EXPECT_EQ(rig.poll(0ms, 2), (Strings{"t[1]@0=x", "t[1]@1=y"}));
+    EXPECT_EQ(rig.consumer.getStatistics().partitions[0].records_buffered, 1);
+    EXPECT_EQ(rig.poll(0ms, 2), (Strings{"t[0]@2=c", "t[1]@2=z"}));
+    EXPECT_EQ(describePositions(rig.consumer), (Strings{"t[0]=3", "t[1]=3"}));
+    /// All of that came from one response; the next request goes out when the buffers are empty.
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 1);
+
+    EXPECT_TRUE(rig.consumer.poll(0ms, 0).empty());
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 1);
+
+    EXPECT_TRUE(rig.poll().empty());
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 2);
+    ASSERT_EQ(fetches[1].request.topics[0].partitions.size(), 2);
+    EXPECT_EQ(fetches[1].request.topics[0].partitions[0].fetch_offset, 3);
+    EXPECT_EQ(fetches[1].request.topics[0].partitions[1].fetch_offset, 3);
+}
+
+TEST(KafkaClientGroupConsumer, CommitIsSentAsAMemberOfTheGeneration)
+{
+    Rig rig;
+
+    /// Not a member yet: nothing to commit as.
+    EXPECT_EQ(thrownBy([&] { rig.consumer.commit({offsetOf("t", 0, 1)}, 1s); }), brokerError(BrokerError::REBALANCE_IN_PROGRESS));
+    EXPECT_EQ(rig.brokers.requestCount(), 0);
+
+    rig.brokers.committed[{"t", 0}] = 5;
+    rig.expectJoin(3, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+
+    auto offset = offsetOf("t", 0, 10);
+    offset.leader_epoch = 3;
+    offset.metadata = "meta";
+    rig.consumer.commit({offset}, 1s);
+    /// Nothing to do, nothing sent.
+    rig.consumer.commit({}, 1s);
+
+    const auto commits = rig.brokers.sent<OffsetCommitRequest>();
+    ASSERT_EQ(commits.size(), 1);
+    EXPECT_EQ(commits[0].host, "broker-1");
+    EXPECT_EQ(commits[0].version, 9);
+    EXPECT_EQ(commits[0].request.group_id, "g");
+    EXPECT_EQ(commits[0].request.generation_id_or_member_epoch, 3);
+    EXPECT_EQ(commits[0].request.member_id, "member-1");
+    EXPECT_EQ(commits[0].request.group_instance_id, std::nullopt);
+    ASSERT_EQ(commits[0].request.topics.size(), 1);
+    EXPECT_EQ(commits[0].request.topics[0].name, "t");
+    ASSERT_EQ(commits[0].request.topics[0].partitions.size(), 1);
+    EXPECT_EQ(commits[0].request.topics[0].partitions[0].partition_index, 0);
+    EXPECT_EQ(commits[0].request.topics[0].partitions[0].committed_offset, 10);
+    EXPECT_EQ(commits[0].request.topics[0].partitions[0].committed_leader_epoch, 3);
+    EXPECT_EQ(commits[0].request.topics[0].partitions[0].committed_metadata, std::optional<String>{"meta"});
+
+    EXPECT_EQ(rig.brokers.committed.at({"t", 0}), 10);
+    const auto statistics = rig.consumer.getStatistics();
+    EXPECT_EQ(statistics.commits, 1);
+    EXPECT_EQ(statistics.partitions[0].committed_offset, 10);
+
+    const auto committed = rig.consumer.committed({{"t", 0}}, 1s);
+    ASSERT_EQ(committed.size(), 1);
+    EXPECT_EQ(committed[0].offset, 10);
+    EXPECT_TRUE(rig.consumer.committed({}, 1s).empty());
+}
+
+TEST(KafkaClientGroupConsumer, CommitAnsweredWithALostMembershipThrowsAndTheNextPollRejoins)
+{
+    struct Case
+    {
+        Int16 code;
+        /// What the next `JoinGroup` says about who the consumer is.
+        String rejoins_as;
+    };
+    for (const auto & [code, rejoins_as] : {
+             Case{BrokerError::REBALANCE_IN_PROGRESS, "member-1"},
+             Case{BrokerError::ILLEGAL_GENERATION, "member-1"},
+             Case{BrokerError::UNKNOWN_MEMBER_ID, ""},
+         })
+    {
+        SCOPED_TRACE(code);
+        Rig rig;
+        rig.expectJoin(1, {{"t", {0}}});
+        EXPECT_TRUE(rig.poll().empty());
+
+        rig.brokers.replyCommitError(code);
+        EXPECT_EQ(thrownBy([&] { rig.consumer.commit({offsetOf("t", 0, 10)}, 1s); }), brokerError(code));
+        /// Not retried: another attempt cannot succeed.
+        EXPECT_EQ(rig.brokers.count<OffsetCommitRequest>(), 1);
+        EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+
+        rig.expectJoin(2, {{"t", {0}}}, "member-2");
+        EXPECT_TRUE(rig.poll().empty());
+        EXPECT_EQ(rig.events, (Strings{"assigned t[0]", "revoked t[0]", "assigned t[0]"}));
+
+        const auto joins = rig.brokers.sent<JoinGroupRequest>();
+        ASSERT_EQ(joins.size(), 2);
+        EXPECT_EQ(joins[1].request.member_id, rejoins_as);
+        EXPECT_EQ(rig.consumer.getMemberID(), "member-2");
+        EXPECT_EQ(rig.consumer.getStatistics().generation_id, 2);
+        EXPECT_EQ(rig.consumer.getStatistics().rebalances, 2);
+        /// The new generation starts over: the committed offset, a new fetch.
+        EXPECT_EQ(rig.brokers.count<OffsetFetchRequest>(), 2);
+        EXPECT_EQ(rig.brokers.count<FetchRequest>(), 2);
+        EXPECT_TRUE(rig.errors.empty());
+    }
+}
+
+TEST(KafkaClientGroupConsumer, CommitIsRetriedWhenTheCoordinatorMoved)
+{
+    Rig rig;
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 1);
+
+    rig.brokers.replyCommitError(BrokerError::NOT_COORDINATOR);
+    rig.consumer.commit({offsetOf("t", 0, 10)}, 10s);
+
+    /// The second attempt asked again who the coordinator is.
+    EXPECT_EQ(rig.brokers.count<OffsetCommitRequest>(), 2);
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 2);
+    EXPECT_EQ(rig.brokers.committed.at({"t", 0}), 10);
+    /// The membership is not affected.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+
+    /// An error of another kind is not retried.
+    rig.brokers.replyCommitError(BrokerError::GROUP_AUTHORIZATION_FAILED);
+    EXPECT_EQ(
+        thrownBy([&] { rig.consumer.commit({offsetOf("t", 0, 11)}, 10s); }), brokerError(BrokerError::GROUP_AUTHORIZATION_FAILED));
+    EXPECT_EQ(rig.brokers.count<OffsetCommitRequest>(), 3);
+    EXPECT_EQ(rig.consumer.getStatistics().commits, 1);
+}
+
+TEST(KafkaClientGroupConsumer, HeartbeatIsNotSentBeforeItIsDue)
+{
+    /// Long enough for the slowest machine to get from the join to the check below.
+    auto config = consumerConfig();
+    config.session_timeout = 2h;
+    config.heartbeat_interval = 1h;
+    Rig rig(config);
+
+    /// Not a member: nothing to keep alive.
+    EXPECT_EQ(rig.consumer.heartbeat(), 1h);
+    EXPECT_EQ(rig.brokers.connectionCount(), 0);
+
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.sent<JoinGroupRequest>().at(0).request.session_timeout_ms, 7'200'000);
+
+    /// The join counts as a heartbeat; the next one is due after the interval.
+    const auto next = rig.consumer.heartbeat();
+    EXPECT_GT(next, 0ms);
+    EXPECT_LE(next, 1h + 1ms);
+    EXPECT_EQ(rig.brokers.count<HeartbeatRequest>(), 0);
+}
+
+TEST(KafkaClientGroupConsumer, HeartbeatIsSentWhenItIsDue)
+{
+    auto config = consumerConfig();
+    config.heartbeat_interval = 1ms;
+    Rig rig(config);
+    rig.expectJoin(4, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+
+    letAMillisecondPass();
+    EXPECT_EQ(rig.consumer.heartbeat(), 1ms);
+
+    const auto heartbeats = rig.brokers.sent<HeartbeatRequest>();
+    ASSERT_EQ(heartbeats.size(), 1);
+    EXPECT_EQ(heartbeats[0].host, "broker-1");
+    EXPECT_EQ(heartbeats[0].version, 4);
+    EXPECT_EQ(heartbeats[0].request.group_id, "g");
+    EXPECT_EQ(heartbeats[0].request.generation_id, 4);
+    EXPECT_EQ(heartbeats[0].request.member_id, "member-1");
+    EXPECT_EQ(heartbeats[0].request.group_instance_id, std::nullopt);
+
+    /// The statistics are refreshed by the consuming thread.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.consumer.getStatistics().heartbeats, 1);
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+    EXPECT_TRUE(rig.errors.empty());
+}
+
+TEST(KafkaClientGroupConsumer, HeartbeatAnsweredWithARebalanceMakesTheNextPollRejoinAsTheSameMember)
+{
+    auto config = consumerConfig();
+    config.heartbeat_interval = 1ms;
+    Rig rig(config);
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+
+    HeartbeatResponse rebalance;
+    rebalance.error_code = BrokerError::REBALANCE_IN_PROGRESS;
+    rig.brokers.reply<HeartbeatRequest>(rebalance);
+    letAMillisecondPass();
+    EXPECT_EQ(rig.consumer.heartbeat(), 1ms);
+    /// Nothing happens on the thread of the heartbeat.
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+    EXPECT_EQ(rig.brokers.count<JoinGroupRequest>(), 1);
+
+    /// The consumer is still a member of the old generation while the partitions are revoked,
+    /// so the callback can commit what was processed.
+    rig.on_revoked = [&] { rig.consumer.commit({offsetOf("t", 0, 17)}, 1s); };
+    rig.expectJoin(2, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]", "revoked t[0]", "assigned t[0]"}));
+
+    const auto commits = rig.brokers.sent<OffsetCommitRequest>();
+    ASSERT_EQ(commits.size(), 1);
+    EXPECT_EQ(commits[0].request.generation_id_or_member_epoch, 1);
+    EXPECT_EQ(commits[0].request.member_id, "member-1");
+
+    const auto joins = rig.brokers.sent<JoinGroupRequest>();
+    ASSERT_EQ(joins.size(), 2);
+    EXPECT_EQ(joins[1].request.member_id, "member-1");
+    EXPECT_EQ(rig.consumer.getStatistics().generation_id, 2);
+
+    /// The new generation continues from what the callback committed.
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 2);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[0].fetch_offset, 0);
+    EXPECT_EQ(fetches[1].request.topics[0].partitions[0].fetch_offset, 17);
+    EXPECT_TRUE(rig.errors.empty());
+}
+
+TEST(KafkaClientGroupConsumer, HeartbeatAnsweredWithAnUnknownMemberMakesTheNextPollRejoinAsANewMember)
+{
+    auto config = consumerConfig();
+    config.heartbeat_interval = 1ms;
+    Rig rig(config);
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+
+    HeartbeatResponse unknown_member;
+    unknown_member.error_code = BrokerError::UNKNOWN_MEMBER_ID;
+    rig.brokers.reply<HeartbeatRequest>(unknown_member);
+    letAMillisecondPass();
+    EXPECT_EQ(rig.consumer.heartbeat(), 1ms);
+
+    rig.expectJoin(2, {{"t", {0}}}, "member-2");
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]", "revoked t[0]", "assigned t[0]"}));
+
+    const auto joins = rig.brokers.sent<JoinGroupRequest>();
+    ASSERT_EQ(joins.size(), 2);
+    EXPECT_EQ(joins[1].request.member_id, "");
+    EXPECT_EQ(rig.consumer.getMemberID(), "member-2");
+}
+
+TEST(KafkaClientGroupConsumer, HeartbeatToACoordinatorThatMovedLooksItUpAgain)
+{
+    auto config = consumerConfig();
+    config.heartbeat_interval = 1ms;
+    Rig rig(config);
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 1);
+
+    HeartbeatResponse moved;
+    moved.error_code = BrokerError::NOT_COORDINATOR;
+    rig.brokers.reply<HeartbeatRequest>(moved);
+    letAMillisecondPass();
+    rig.consumer.heartbeat();
+    /// Not an error to tell anybody about, and not a reason to leave the generation.
+    EXPECT_TRUE(rig.errors.empty());
+
+    /// The next one does not wait for the interval and asks who the coordinator is.
+    rig.consumer.heartbeat();
+    EXPECT_EQ(rig.brokers.count<HeartbeatRequest>(), 2);
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 2);
+
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+    EXPECT_EQ(rig.brokers.count<JoinGroupRequest>(), 1);
+
+    /// Any other error is reported.
+    HeartbeatResponse denied;
+    denied.error_code = BrokerError::GROUP_AUTHORIZATION_FAILED;
+    rig.brokers.reply<HeartbeatRequest>(denied);
+    letAMillisecondPass();
+    rig.consumer.heartbeat();
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Broker, BrokerError::GROUP_AUTHORIZATION_FAILED}}));
+}
+
+TEST(KafkaClientGroupConsumer, AConsumerThatDoesNotPollLeavesTheGroup)
+{
+    auto config = consumerConfig();
+    config.heartbeat_interval = 1ms;
+    config.max_poll_interval = 1ms;
+    Rig rig(config);
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.sent<JoinGroupRequest>().at(0).request.rebalance_timeout_ms, 1);
+
+    letAMillisecondPass();
+    rig.consumer.heartbeat();
+
+    /// No heartbeat: the consumer says goodbye instead, so that the group does not wait for it.
+    EXPECT_EQ(rig.brokers.count<HeartbeatRequest>(), 0);
+    const auto leaves = rig.brokers.sent<LeaveGroupRequest>();
+    ASSERT_EQ(leaves.size(), 1);
+    EXPECT_EQ(leaves[0].request.group_id, "g");
+    EXPECT_EQ(leaves[0].request.member_id, "member-1");
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Timeout, Int16{0}}}));
+    /// The partitions are revoked by the consuming thread, when it comes back.
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+
+    /// Not a member anymore.
+    EXPECT_EQ(rig.consumer.heartbeat(), 1ms);
+    EXPECT_EQ(rig.brokers.count<HeartbeatRequest>(), 0);
+    EXPECT_EQ(rig.brokers.count<LeaveGroupRequest>(), 1);
+    EXPECT_EQ(thrownBy([&] { rig.consumer.commit({offsetOf("t", 0, 1)}, 1s); }), brokerError(BrokerError::REBALANCE_IN_PROGRESS));
+
+    rig.expectJoin(2, {{"t", {0}}}, "member-2");
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]", "revoked t[0]", "assigned t[0]"}));
+    const auto joins = rig.brokers.sent<JoinGroupRequest>();
+    ASSERT_EQ(joins.size(), 2);
+    EXPECT_EQ(joins[1].request.member_id, "");
+    EXPECT_EQ(rig.consumer.getMemberID(), "member-2");
+}
+
+TEST(KafkaClientGroupConsumer, CloseRevokesAndLeavesTheGroup)
+{
+    Rig rig;
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+
+    rig.consumer.close(1s);
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]", "revoked t[0]"}));
+
+    const auto leaves = rig.brokers.sent<LeaveGroupRequest>();
+    ASSERT_EQ(leaves.size(), 1);
+    EXPECT_EQ(leaves[0].host, "broker-1");
+    EXPECT_EQ(leaves[0].version, 5);
+    EXPECT_EQ(leaves[0].request.group_id, "g");
+    EXPECT_EQ(leaves[0].request.member_id, "member-1");
+    EXPECT_EQ(leaves[0].request.group_instance_id, std::nullopt);
+    EXPECT_TRUE(leaves[0].request.reason.has_value());
+
+    EXPECT_EQ(rig.consumer.getMemberID(), "");
+    EXPECT_TRUE(rig.consumer.getAssignment().empty());
+    const auto statistics = rig.consumer.getStatistics();
+    EXPECT_EQ(statistics.state, "unjoined");
+    EXPECT_EQ(statistics.generation_id, -1);
+
+    /// Closing twice does nothing.
+    rig.consumer.close(1s);
+    EXPECT_EQ(rig.brokers.count<LeaveGroupRequest>(), 1);
+    EXPECT_EQ(rig.events.size(), 2);
+
+    /// `poll` joins again, as a new member.
+    rig.expectJoin(2, {{"t", {0}}}, "member-2");
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]", "revoked t[0]", "assigned t[0]"}));
+    EXPECT_EQ(rig.brokers.sent<JoinGroupRequest>().at(1).request.member_id, "");
+}
+
+TEST(KafkaClientGroupConsumer, CloseBeforeTheJoinIsAnsweredDoesNotLeave)
+{
+    Rig rig;
+    /// The group is in a rebalance: `JoinGroup` stays unanswered.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.consumer.getStatistics().state, "joining");
+    EXPECT_EQ(rig.brokers.count<JoinGroupRequest>(), 1);
+
+    /// The same request is not sent again by the next call, it is still in flight.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<JoinGroupRequest>(), 1);
+
+    rig.consumer.close(1s);
+    EXPECT_TRUE(rig.events.empty());
+    /// There is no member id to leave with.
+    EXPECT_EQ(rig.brokers.count<LeaveGroupRequest>(), 0);
+    EXPECT_EQ(rig.consumer.getStatistics().state, "unjoined");
+}
+
+TEST(KafkaClientGroupConsumer, AStaticMemberKeepsItsIdentityAndDoesNotLeave)
+{
+    auto config = consumerConfig();
+    config.group_instance_id = "instance-1";
+    config.heartbeat_interval = 1ms;
+    Rig rig(config);
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+
+    letAMillisecondPass();
+    rig.consumer.heartbeat();
+    rig.consumer.commit({offsetOf("t", 0, 1)}, 1s);
+    rig.consumer.close(1s);
+
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]", "revoked t[0]"}));
+    EXPECT_EQ(rig.brokers.count<LeaveGroupRequest>(), 0);
+    EXPECT_EQ(rig.consumer.getMemberID(), "member-1");
+
+    /// Every request of the membership names the instance.
+    const std::optional<String> instance{"instance-1"};
+    EXPECT_EQ(rig.brokers.sent<JoinGroupRequest>().at(0).request.group_instance_id, instance);
+    EXPECT_EQ(rig.brokers.sent<SyncGroupRequest>().at(0).request.group_instance_id, instance);
+    EXPECT_EQ(rig.brokers.sent<HeartbeatRequest>().at(0).request.group_instance_id, instance);
+    EXPECT_EQ(rig.brokers.sent<OffsetCommitRequest>().at(0).request.group_instance_id, instance);
+
+    /// It comes back as the same member.
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+    const auto joins = rig.brokers.sent<JoinGroupRequest>();
+    ASSERT_EQ(joins.size(), 2);
+    EXPECT_EQ(joins[1].request.member_id, "member-1");
+    EXPECT_EQ(joins[1].request.group_instance_id, instance);
+}
+
+TEST(KafkaClientGroupConsumer, SeekDropsTheBufferedRecords)
+{
+    Rig rig;
+    rig.expectJoin(1, {{"t", {0}}});
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a", "b", "c"})});
+
+    EXPECT_EQ(rig.poll(0ms, 1), (Strings{"t[0]@0=a"}));
+    EXPECT_EQ(describePositions(rig.consumer), (Strings{"t[0]=1"}));
+    EXPECT_EQ(rig.consumer.getStatistics().partitions[0].records_buffered, 2);
+
+    rig.consumer.seek(offsetOf("t", 0, 10));
+    /// Partitions that are not assigned are ignored.
+    rig.consumer.seek(offsetOf("t", 5, 10));
+    rig.consumer.seek(offsetOf("another", 0, 10));
+    EXPECT_EQ(describePositions(rig.consumer), (Strings{"t[0]=-1"}));
+    EXPECT_EQ(rig.consumer.getStatistics().partitions[0].records_buffered, 0);
+    EXPECT_EQ(rig.consumer.getStatistics().partitions[0].fetch_offset, 10);
+
+    rig.brokers.replyFetch({fetched("t", 0, 10, {"k", "l"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@10=k", "t[0]@11=l"}));
+
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 2);
+    EXPECT_EQ(fetches[1].request.topics[0].partitions[0].fetch_offset, 10);
+    /// What was consumed before the seek still counts.
+    EXPECT_EQ(rig.consumer.getStatistics().records_consumed, 3);
+}
+
+TEST(KafkaClientGroupConsumer, SeekDropsTheResponseToAFetchSentBeforeIt)
+{
+    Rig rig;
+    rig.expectJoin(1, {{"t", {0}}});
+    /// The fetch from the offset 0 is in flight.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 1);
+
+    rig.consumer.seek(offsetOf("t", 0, 50));
+
+    /// Its response arrives after the seek, then the broker answers the next request.
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"old-1", "old-2"})});
+    rig.brokers.replyFetch({fetched("t", 0, 50, {"new"})});
+    EXPECT_EQ(rig.poll(5s), (Strings{"t[0]@50=new"}));
+
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 2);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[0].fetch_offset, 0);
+    EXPECT_EQ(fetches[1].request.topics[0].partitions[0].fetch_offset, 50);
+    EXPECT_EQ(describePositions(rig.consumer), (Strings{"t[0]=51"}));
+    EXPECT_EQ(rig.consumer.getStatistics().records_consumed, 1);
+}
+
+TEST(KafkaClientGroupConsumer, SeekToCommittedAsksTheGroupAgain)
+{
+    Rig rig;
+    rig.brokers.committed[{"t", 0}] = 5;
+    rig.expectJoin(1, {{"t", {0}}});
+    rig.brokers.replyFetch({fetched("t", 0, 5, {"a", "b"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@5=a", "t[0]@6=b"}));
+
+    rig.consumer.seekToCommitted({"t", 0});
+    EXPECT_EQ(describePositions(rig.consumer), (Strings{"t[0]=-1"}));
+    rig.brokers.replyFetch({fetched("t", 0, 5, {"a", "b"})});
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@5=a", "t[0]@6=b"}));
+
+    EXPECT_EQ(rig.brokers.count<OffsetFetchRequest>(), 2);
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 2);
+    EXPECT_EQ(fetches[1].request.topics[0].partitions[0].fetch_offset, 5);
+}
+
+TEST(KafkaClientGroupConsumer, AnOffsetOutOfRangeIsResetAccordingToThePolicy)
+{
+    Rig rig;
+    rig.brokers.committed[{"t", 0}] = 100;
+    rig.brokers.log_start_offsets[{"t", 0}] = 7;
+    rig.expectJoin(1, {{"t", {0}}});
+    rig.brokers.replyFetch({fetchError("t", 0, BrokerError::OFFSET_OUT_OF_RANGE)});
+    rig.brokers.replyFetch({fetched("t", 0, 7, {"a"})});
+
+    EXPECT_EQ(rig.poll(5s), (Strings{"t[0]@7=a"}));
+
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 2);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[0].fetch_offset, 100);
+    EXPECT_EQ(fetches[1].request.topics[0].partitions[0].fetch_offset, 7);
+    /// The committed offset is the one that is out of range: it is not asked for again.
+    EXPECT_EQ(rig.brokers.count<OffsetFetchRequest>(), 1);
+    const auto list_offsets = rig.brokers.sent<ListOffsetsRequest>();
+    ASSERT_EQ(list_offsets.size(), 1);
+    EXPECT_EQ(list_offsets[0].request.topics[0].partitions[0].timestamp, list_offsets_earliest);
+    EXPECT_TRUE(rig.errors.empty());
+}
+
+TEST(KafkaClientGroupConsumer, AFetchFromABrokerThatIsNotTheLeaderAnymoreIsRepeatedWithTheNewLeader)
+{
+    Rig rig;
+    rig.expectJoin(1, {{"t", {0}}});
+    rig.brokers.replyFetch({fetchError("t", 0, BrokerError::NOT_LEADER_OR_FOLLOWER)});
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 1);
+    EXPECT_EQ(rig.brokers.count<MetadataRequest>(), 1);
+
+    /// The leadership moved. The consumer waits a little before it asks about that.
+    rig.brokers.topics["t"] = {2};
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a"})});
+    EXPECT_EQ(rig.poll(10s), (Strings{"t[0]@0=a"}));
+
+    EXPECT_EQ(rig.brokers.count<MetadataRequest>(), 2);
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 2);
+    EXPECT_EQ(fetches[0].host, "broker-1");
+    EXPECT_EQ(fetches[1].host, "broker-2");
+    EXPECT_EQ(fetches[1].request.topics[0].partitions[0].fetch_offset, 0);
+
+    /// A change of the leader is the normal life of a cluster, not an error.
+    EXPECT_TRUE(rig.errors.empty());
+    const auto statistics = rig.consumer.getStatistics();
+    EXPECT_EQ(statistics.fetch_errors, 0);
+    EXPECT_EQ(statistics.partitions[0].leader, 2);
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+}
+
+TEST(KafkaClientGroupConsumer, FetchesFromTheReplicaThatTheLeaderPrefers)
+{
+    auto config = consumerConfig();
+    config.client_rack = "rack-2";
+    Rig rig(config);
+    rig.brokers.committed[{"t", 0}] = 5;
+    rig.expectJoin(1, {{"t", {0}}});
+
+    /// KIP-392: the leader sends no data, only the replica that is in the rack of the consumer.
+    FetchedData redirect;
+    redirect.partition = {"t", 0};
+    redirect.high_watermark = 7;
+    redirect.preferred_read_replica = 2;
+    rig.brokers.replyFetch({redirect});
+    rig.brokers.replyFetch({fetched("t", 0, 5, {"a", "b"})});
+
+    EXPECT_EQ(rig.poll(5s), (Strings{"t[0]@5=a", "t[0]@6=b"}));
+
+    auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 2);
+    EXPECT_EQ(fetches[0].host, "broker-1");
+    EXPECT_EQ(fetches[0].request.rack_id, "rack-2");
+    EXPECT_EQ(fetches[1].host, "broker-2");
+    EXPECT_EQ(fetches[1].request.rack_id, "rack-2");
+    EXPECT_EQ(fetches[1].request.topics[0].partitions[0].fetch_offset, 5);
+    /// The leader is still the leader.
+    EXPECT_EQ(rig.consumer.getStatistics().partitions[0].leader, 1);
+
+    /// The next fetch goes to the replica at once.
+    EXPECT_TRUE(rig.poll().empty());
+    fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 3);
+    EXPECT_EQ(fetches[2].host, "broker-2");
+    EXPECT_EQ(fetches[2].request.topics[0].partitions[0].fetch_offset, 7);
+
+    /// A replica that is behind says that the offset is out of range. It is not: the consumer
+    /// goes back to the leader with the same offset instead of resetting it.
+    rig.brokers.replyFetch({fetchError("t", 0, BrokerError::OFFSET_OUT_OF_RANGE)});
+    rig.brokers.replyFetch({fetched("t", 0, 7, {"c"})});
+    EXPECT_EQ(rig.poll(10s), (Strings{"t[0]@7=c"}));
+
+    fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 4);
+    EXPECT_EQ(fetches[3].host, "broker-1");
+    EXPECT_EQ(fetches[3].request.topics[0].partitions[0].fetch_offset, 7);
+    EXPECT_EQ(rig.brokers.count<ListOffsetsRequest>(), 0);
+    EXPECT_TRUE(rig.errors.empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+}
+
+TEST(KafkaClientGroupConsumer, AFetchErrorOfAnotherKindIsReported)
+{
+    Rig rig;
+    rig.expectJoin(1, {{"t", {0}}});
+    rig.brokers.replyFetch({fetchError("t", 0, BrokerError::TOPIC_AUTHORIZATION_FAILED)});
+    EXPECT_TRUE(rig.poll().empty());
+
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Broker, BrokerError::TOPIC_AUTHORIZATION_FAILED}}));
+    EXPECT_EQ(rig.consumer.getStatistics().fetch_errors, 1);
+    /// Not repeated at once.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 1);
+}
+
+TEST(KafkaClientGroupConsumer, AJoinErrorThatRetryingCannotFixIsThrown)
+{
+    Rig rig;
+    JoinGroupResponse denied;
+    denied.error_code = BrokerError::GROUP_AUTHORIZATION_FAILED;
+    rig.brokers.reply<JoinGroupRequest>(denied);
+
+    EXPECT_EQ(thrownBy([&] { rig.poll(); }), brokerError(BrokerError::GROUP_AUTHORIZATION_FAILED));
+    /// It went to the caller, not to the callback.
+    EXPECT_TRUE(rig.errors.empty());
+    EXPECT_TRUE(rig.events.empty());
+    EXPECT_EQ(rig.consumer.getStatistics().state, "unjoined");
+    EXPECT_EQ(rig.consumer.getMemberID(), "");
+}
+
+TEST(KafkaClientGroupConsumer, AJoinErrorThatGoesAwayIsReportedAndTheJoinIsRepeated)
+{
+    Rig rig;
+    JoinGroupResponse not_available;
+    not_available.error_code = BrokerError::COORDINATOR_NOT_AVAILABLE;
+    rig.brokers.reply<JoinGroupRequest>(not_available);
+
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Broker, BrokerError::COORDINATOR_NOT_AVAILABLE}}));
+    EXPECT_EQ(rig.consumer.getStatistics().state, "unjoined");
+    EXPECT_EQ(rig.brokers.count<JoinGroupRequest>(), 1);
+
+    /// Not at once.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<JoinGroupRequest>(), 1);
+
+    /// After a pause, and with a new lookup of the coordinator.
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll(10s).empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+    EXPECT_EQ(rig.brokers.count<JoinGroupRequest>(), 2);
+    EXPECT_EQ(rig.brokers.count<FindCoordinatorRequest>(), 2);
+    EXPECT_EQ(rig.errors.size(), 1);
+}
+
+TEST(KafkaClientGroupConsumer, ARebalanceThatStartedDuringTheSyncIsJoinedAtOnce)
+{
+    Rig rig;
+    JoinGroupResponse join;
+    join.generation_id = 1;
+    join.protocol_name = "range";
+    join.leader = "another-member";
+    join.member_id = "member-1";
+    rig.brokers.reply<JoinGroupRequest>(join);
+    SyncGroupResponse rebalance;
+    rebalance.error_code = BrokerError::REBALANCE_IN_PROGRESS;
+    rig.brokers.reply<SyncGroupRequest>(rebalance);
+    rig.expectJoin(2, {{"t", {0}}});
+
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+    const auto joins = rig.brokers.sent<JoinGroupRequest>();
+    ASSERT_EQ(joins.size(), 2);
+    EXPECT_EQ(joins[1].request.member_id, "member-1");
+    EXPECT_EQ(rig.brokers.sent<SyncGroupRequest>().at(1).request.generation_id, 2);
+    EXPECT_EQ(rig.consumer.getStatistics().generation_id, 2);
+    EXPECT_EQ(rig.consumer.getStatistics().rebalances, 1);
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Broker, BrokerError::REBALANCE_IN_PROGRESS}}));
+}
+
+TEST(KafkaClientGroupConsumer, TheLeaderStartsARebalanceWhenThePartitionsOfTheTopicsChange)
+{
+    auto client_config = clientConfig();
+    /// The leader looks at the partitions again when its metadata is this old.
+    client_config.metadata_max_age = 1ms;
+    Rig rig(consumerConfig(), modernBrokers(), client_config);
+
+    auto join_as_leader = [&](Int32 generation)
+    {
+        rig.brokers.replyWith<JoinGroupRequest>([generation](const JoinGroupRequest & request)
+        {
+            JoinGroupResponse response;
+            response.generation_id = generation;
+            response.protocol_name = "range";
+            response.leader = "member-1";
+            response.member_id = "member-1";
+            JoinGroupMember self;
+            self.member_id = "member-1";
+            self.metadata = request.protocols.at(0).metadata;
+            response.members = {self};
+            return response;
+        });
+        rig.brokers.replyWith<SyncGroupRequest>([](const SyncGroupRequest & request)
+        {
+            SyncGroupResponse response;
+            response.assignment = request.assignments.at(0).assignment;
+            return response;
+        });
+    };
+
+    join_as_leader(1);
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+
+    /// Nothing changed: no rebalance.
+    letAMillisecondPass();
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<JoinGroupRequest>(), 1);
+
+    /// Somebody added a partition to the topic.
+    rig.brokers.topics["t"] = {1, 1};
+    join_as_leader(2);
+    letAMillisecondPass();
+    /// Noticed by one call (the fetch in flight is not abandoned for that), acted upon by the next.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]", "revoked t[0]", "assigned t[0] t[1]"}));
+    const auto joins = rig.brokers.sent<JoinGroupRequest>();
+    ASSERT_EQ(joins.size(), 2);
+    EXPECT_EQ(joins[1].request.member_id, "member-1");
+    EXPECT_TRUE(rig.errors.empty());
+}
+
+TEST(KafkaClientGroupConsumer, WorksWithKafka22)
+{
+    auto config = consumerConfig();
+    config.heartbeat_interval = 1ms;
+    /// Not on the wire for a broker this old.
+    config.client_rack = "rack-1";
+    Rig rig(config, kafka22Brokers());
+    rig.brokers.topics["t"] = {1, 1};
+    rig.brokers.log_start_offsets[{"t", 0}] = 5;
+
+    JoinGroupResponse member_id_required;
+    member_id_required.error_code = BrokerError::MEMBER_ID_REQUIRED;
+    member_id_required.member_id = "member-1";
+    rig.brokers.reply<JoinGroupRequest>(member_id_required);
+    rig.brokers.replyWith<JoinGroupRequest>([](const JoinGroupRequest & request)
+    {
+        JoinGroupResponse response;
+        response.generation_id = 1;
+        response.protocol_name = request.protocols.at(0).name;
+        response.leader = "member-1";
+        response.member_id = "member-1";
+        JoinGroupMember self;
+        self.member_id = "member-1";
+        self.metadata = request.protocols.at(0).metadata;
+        response.members = {self};
+        return response;
+    });
+    rig.brokers.replyWith<SyncGroupRequest>([](const SyncGroupRequest & request)
+    {
+        SyncGroupResponse response;
+        response.assignment = request.assignments.at(0).assignment;
+        return response;
+    });
+    rig.brokers.replyFetch({fetched("t", 0, 5, {"a"}), fetched("t", 1, 0, {"b"})});
+
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@5=a", "t[1]@0=b"}));
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0] t[1]"}));
+
+    rig.consumer.commit({offsetOf("t", 0, 6), offsetOf("t", 1, 1)}, 1s);
+    letAMillisecondPass();
+    rig.consumer.heartbeat();
+    EXPECT_TRUE(rig.errors.empty());
+
+    /// Every connection negotiates in two steps: `APIVersions` v3 is refused, v0 is answered.
+    ASSERT_FALSE(rig.brokers.handshakes.empty());
+    ASSERT_EQ(rig.brokers.handshakes.size(), rig.brokers.connectionCount() * 2);
+    for (size_t i = 0; i < rig.brokers.handshakes.size(); ++i)
+        EXPECT_EQ(rig.brokers.handshakes[i], i % 2 == 0 ? 3 : 0);
+
+    /// The versions are the highest ones the broker has; none of them is flexible.
+    EXPECT_EQ(rig.brokers.sent<FindCoordinatorRequest>().at(0).version, 2);
+    EXPECT_EQ(rig.brokers.sent<MetadataRequest>().at(0).version, 7);
+    EXPECT_EQ(rig.brokers.sent<OffsetFetchRequest>().at(0).version, 5);
+    EXPECT_EQ(rig.brokers.sent<ListOffsetsRequest>().at(0).version, 5);
+
+    const auto joins = rig.brokers.sent<JoinGroupRequest>();
+    ASSERT_EQ(joins.size(), 2);
+    EXPECT_EQ(joins[0].version, 4);
+    EXPECT_EQ(joins[1].version, 4);
+    EXPECT_EQ(joins[1].request.member_id, "member-1");
+    EXPECT_EQ(joins[1].request.rebalance_timeout_ms, 300'000);
+
+    const auto syncs = rig.brokers.sent<SyncGroupRequest>();
+    ASSERT_EQ(syncs.size(), 1);
+    EXPECT_EQ(syncs[0].version, 2);
+    EXPECT_EQ(syncs[0].request.generation_id, 1);
+    ASSERT_EQ(syncs[0].request.assignments.size(), 1);
+    EXPECT_EQ(
+        ConsumerAssignment::decode(syncs[0].request.assignments[0].assignment).partitions,
+        (std::map<String, std::vector<Int32>>{{"t", {0, 1}}}));
+
+    /// The topics are named, not identified; the rack of the client is not on the wire below v11.
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 1);
+    EXPECT_EQ(fetches[0].version, 10);
+    ASSERT_EQ(fetches[0].request.topics.size(), 1);
+    EXPECT_EQ(fetches[0].request.topics[0].name, "t");
+    EXPECT_TRUE(fetches[0].request.topics[0].topic_id.isZero());
+    ASSERT_EQ(fetches[0].request.topics[0].partitions.size(), 2);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[0].fetch_offset, 5);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[0].current_leader_epoch, 3);
+    EXPECT_EQ(fetches[0].request.topics[0].partitions[1].fetch_offset, 0);
+    EXPECT_EQ(fetches[0].request.rack_id, "");
+
+    const auto commits = rig.brokers.sent<OffsetCommitRequest>();
+    ASSERT_EQ(commits.size(), 1);
+    EXPECT_EQ(commits[0].version, 6);
+    EXPECT_EQ(commits[0].request.generation_id_or_member_epoch, 1);
+    EXPECT_EQ(commits[0].request.member_id, "member-1");
+    EXPECT_EQ(commits[0].request.group_instance_id, std::nullopt);
+    EXPECT_EQ(rig.brokers.committed.at({"t", 0}), 6);
+    EXPECT_EQ(rig.brokers.committed.at({"t", 1}), 1);
+
+    const auto heartbeats = rig.brokers.sent<HeartbeatRequest>();
+    ASSERT_EQ(heartbeats.size(), 1);
+    EXPECT_EQ(heartbeats[0].version, 2);
+    EXPECT_EQ(heartbeats[0].request.generation_id, 1);
+    EXPECT_EQ(heartbeats[0].request.member_id, "member-1");
+
+    /// It leaves with the old request, which names a single member.
+    rig.consumer.close(1s);
+    const auto leaves = rig.brokers.sent<LeaveGroupRequest>();
+    ASSERT_EQ(leaves.size(), 1);
+    EXPECT_EQ(leaves[0].version, 2);
+    EXPECT_EQ(leaves[0].request.group_id, "g");
+    EXPECT_EQ(leaves[0].request.member_id, "member-1");
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0] t[1]", "revoked t[0] t[1]"}));
+}

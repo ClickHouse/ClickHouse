@@ -177,6 +177,12 @@ struct PartitionProducer::Impl
             return;
         const auto blobs = buildBlobs(records);
         ensureLease(deadline);
+        if (options.compression == Compression::Zstd
+            && connection().negotiateVersion(
+                   Protocol::APIKey::Produce, Protocol::ProduceRequest::min_version, Protocol::ProduceRequest::max_version)
+                < Protocol::produce_zstd_min_version)
+            throw Exception(
+                ErrorKind::NotSupported, "The broker is too old for the zstd compression (it requires Produce v7, Kafka 2.1)");
         for (const auto & [blob, record_count] : blobs)
         {
             /// Collect whatever acks already arrived, then respect the window.

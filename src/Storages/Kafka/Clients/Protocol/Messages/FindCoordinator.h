@@ -1,12 +1,13 @@
 #pragma once
 
-/// FindCoordinator (api_key 10), supported range: v3-v4.
+/// FindCoordinator (api_key 10), supported range: v1-v4 (flexible since v3).
 ///
-/// v4 batches coordinator keys; v3 (first flexible version, Kafka 2.4 max)
-/// carries a single key and a flat single-coordinator response. The codec maps
-/// v3 onto the same structs: coordinator_keys[0] on the way out, a
-/// single-element coordinators vector (with the key left empty — v3 responses
-/// do not echo it) on the way in.
+/// v4 batches coordinator keys. v1-v3 carry a single key and a flat
+/// single-coordinator response (v1 is the oldest with `key_type` and the
+/// error message: Kafka 0.11; v3 is the same layout in the flexible encoding).
+/// The codec maps v1-v3 onto the same structs: `coordinator_keys[0]` on the
+/// way out, a single-element `coordinators` vector (with the key left empty —
+/// these responses do not echo it) on the way in.
 
 #include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
@@ -48,10 +49,10 @@ struct FindCoordinatorRequest
 {
     using Response = FindCoordinatorResponse;
     static constexpr APIKey api_key = APIKey::FindCoordinator;
-    static constexpr Int16 min_version = 3;
+    static constexpr Int16 min_version = 1;
     static constexpr Int16 max_version = 4;
-    static constexpr bool flexible(Int16) { return true; }
-    static constexpr bool responseHeaderFlexible(Int16) { return true; }
+    static constexpr bool flexible(Int16 version) { return version >= 3; }
+    static constexpr bool responseHeaderFlexible(Int16 version) { return version >= 3; }
 
     Int8 key_type = coordinator_type_group;
     std::vector<String> coordinator_keys;

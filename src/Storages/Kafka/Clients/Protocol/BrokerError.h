@@ -54,10 +54,14 @@ inline constexpr Int16 INVALID_REPLICA_ASSIGNMENT = 39;
 inline constexpr Int16 INVALID_CONFIG = 40;
 inline constexpr Int16 NOT_CONTROLLER = 41;
 inline constexpr Int16 SASL_AUTHENTICATION_FAILED = 58;
+inline constexpr Int16 GROUP_ID_NOT_FOUND = 69;
 inline constexpr Int16 FENCED_LEADER_EPOCH = 74;
 inline constexpr Int16 UNKNOWN_LEADER_EPOCH = 75;
 inline constexpr Int16 UNSUPPORTED_COMPRESSION_TYPE = 76;
+inline constexpr Int16 MEMBER_ID_REQUIRED = 79;
+inline constexpr Int16 GROUP_MAX_SIZE_REACHED = 81;
 inline constexpr Int16 FENCED_INSTANCE_ID = 82;
+inline constexpr Int16 UNSTABLE_OFFSET_COMMIT = 88;
 inline constexpr Int16 UNKNOWN_TOPIC_ID = 100;
 
 /// True for the two coordinator-state errors handled by invalidating the
@@ -65,6 +69,14 @@ inline constexpr Int16 UNKNOWN_TOPIC_ID = 100;
 constexpr bool isCoordinatorStale(Int16 code)
 {
     return code == COORDINATOR_NOT_AVAILABLE || code == NOT_COORDINATOR;
+}
+
+/// True when the member is no longer a part of the current generation of the group
+/// and has to join it again.
+constexpr bool isMembershipLost(Int16 code)
+{
+    return code == ILLEGAL_GENERATION || code == UNKNOWN_MEMBER_ID || code == REBALANCE_IN_PROGRESS
+        || code == FENCED_INSTANCE_ID;
 }
 
 /// True for errors handled by refreshing cached metadata (leadership moved,
