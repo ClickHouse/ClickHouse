@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-parallel, no-object-storage, no-random-settings
+# min_bytes_for_full_part_storage = 0: the test counts the cache entries of the separate files of a part,
+# and on object storage a small part is in packed storage by default.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -12,7 +14,7 @@ $CLICKHOUSE_CLIENT --query "select max_size, max_elements from system.filesystem
 
 $CLICKHOUSE_CLIENT -m --query "
 DROP TABLE IF EXISTS test;
-CREATE TABLE test (a String) engine=MergeTree() ORDER BY tuple() SETTINGS disk = '$disk_name', serialization_info_version = 'basic';
+CREATE TABLE test (a String) engine=MergeTree() ORDER BY tuple() SETTINGS disk = '$disk_name', serialization_info_version = 'basic', min_bytes_for_full_part_storage = 0;
 INSERT INTO test SELECT randomString(100);
 SYSTEM CLEAR FILESYSTEM CACHE;
 "
