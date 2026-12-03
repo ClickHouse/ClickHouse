@@ -33,3 +33,8 @@ SELECT JSONExtract('{"v":[1e100]}', 'v', 'Variant(Tuple(Float32), Tuple(Float64)
 SELECT JSONExtract('{"v":[1e100,"info"]}', 'v', 'Variant(Tuple(Float32,String),Tuple(Float64,String))') AS v, variantType(v);
 SELECT '(nan,1)'::Variant(Tuple(Float32, UInt8), Tuple(Float64, UInt8)) AS v, variantType(v), toString(v);
 SELECT JSONExtract('{"v":["nan",1]}', 'v', 'Variant(Tuple(Float32, UInt8), Tuple(Float64, UInt8))') AS v, variantType(v), toString(v);
+
+SELECT '(1e100,inf)'::Variant(Tuple(Float32, Float32), Tuple(Float64, Float32)) AS v, variantType(v), toString(v);
+SELECT '(inf,1)'::Variant(Tuple(Float32, UInt8), Tuple(Float64, UInt8)) AS v, variantType(v), toString(v);
+SELECT JSONExtract('{"v":[1e100,"inf"]}', 'v', 'Variant(Tuple(Float32, String), Tuple(Float64, String))') AS v, variantType(v), toString(v);
+SELECT JSONExtract('{"v":1e100}', 'v', 'Variant(LowCardinality(Float32), Float64)') AS v, variantType(v), toString(v);

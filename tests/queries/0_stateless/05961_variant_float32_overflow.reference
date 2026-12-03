@@ -5,7 +5,7 @@
 5	Float32	inf
 6	Float32	-inf
 7	Float32	0
-8	Float32	inf
+8	Float64	inf
 1e100	String
 1e100	String
 -1e100	String
@@ -31,3 +31,7 @@ inf	Float32
 (1e100,'info')	Tuple(Float64, String)
 (nan,1)	Tuple(Float32, UInt8)	(nan,1)
 (nan,1)	Tuple(Float32, UInt8)	(nan,1)
+(1e100,inf)	Tuple(Float64, Float32)	(1e100,inf)
+(inf,1)	Tuple(Float32, UInt8)	(inf,1)
+(1e100,'inf')	Tuple(Float64, String)	(1e100,\'inf\')
+1e100	Float64	1e100

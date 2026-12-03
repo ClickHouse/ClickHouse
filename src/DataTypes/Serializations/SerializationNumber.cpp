@@ -43,11 +43,34 @@ void deserializeNumberText(T & x, ReadBuffer & istr, const FormatSettings & sett
         readText(x, istr);
 }
 
+/// Whether the text starts with `inf` or `infinity` (any case, optional sign). When it cannot be seen, assume it does.
+bool startsWithInfinity(ReadBuffer & istr)
+{
+    if (istr.eof())
+        return false;
+
+    const char * pos = istr.position();
+    if (*pos == '-' || *pos == '+')
+    {
+        if (istr.available() < 2)
+            return true;
+        ++pos;
+    }
+    return *pos == 'i' || *pos == 'I';
+}
+
 template <typename T>
 bool tryDeserializeNumberText(T & x, ReadBuffer & istr, const FormatSettings & settings)
 {
     if constexpr (is_floating_point<T>)
-        return settings.precise_float_parsing ? tryReadFloatTextPrecise(x, istr) : tryReadFloatImpreciseForCompatibility(x, istr);
+    {
+        bool reject_overflow = false;
+        if constexpr (sizeof(T) < sizeof(Float64))
+            reject_overflow = settings.reject_narrow_float_overflow && !startsWithInfinity(istr);
+
+        const bool parsed = settings.precise_float_parsing ? tryReadFloatTextPrecise(x, istr) : tryReadFloatImpreciseForCompatibility(x, istr);
+        return parsed && !(reject_overflow && !isFinite(x) && !isNaN(x));
+    }
     else
         return tryReadText(x, istr);
 }

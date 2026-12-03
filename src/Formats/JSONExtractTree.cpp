@@ -7,6 +7,7 @@
 
 #include <Core/AccurateComparison.h>
 #include <Common/checkStackSize.h>
+#include <Common/NaNUtils.h>
 #if USE_SIMDJSON
 #include <Common/JSONParsers/SimdJSONParser.h>
 #endif
@@ -27,9 +28,6 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsDateTime.h>
-#include <Columns/ColumnsNumber.h>
-#include <Common/NaNUtils.h>
-#include <Poco/String.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/IColumn.h>
 
@@ -325,39 +323,6 @@ String jsonElementToString(const typename JSONParser::Element & element, const F
 /// A message quotes untrusted input, so producing one must not recurse deeply or grow huge.
 constexpr size_t MAX_DEPTH_IN_ERROR_MESSAGE = 64;
 
-/// Whether rows [begin, end) of the column hold an infinite value in a Float32 or BFloat16 column, also nested in Array, Tuple, Map or Nullable.
-bool hasInfiniteNarrowFloat(const IColumn & column, size_t begin, size_t end)
-{
-    if (typeid_cast<const ColumnFloat32 *>(&column) || typeid_cast<const ColumnBFloat16 *>(&column))
-    {
-        for (size_t i = begin; i < end; ++i)
-            if (std::isinf(column.getFloat64(i)))
-                return true;
-        return false;
-    }
-
-    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
-        return hasInfiniteNarrowFloat(nullable->getNestedColumn(), begin, end);
-
-    if (const auto * map = typeid_cast<const ColumnMap *>(&column))
-        return hasInfiniteNarrowFloat(map->getNestedColumn(), begin, end);
-
-    if (const auto * array = typeid_cast<const ColumnArray *>(&column))
-    {
-        const auto & offsets = array->getOffsets();
-        return begin < end && hasInfiniteNarrowFloat(array->getData(), offsets[static_cast<ssize_t>(begin) - 1], offsets[end - 1]);
-    }
-
-    if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))
-    {
-        for (size_t i = 0; i < tuple->tupleSize(); ++i)
-            if (hasInfiniteNarrowFloat(tuple->getColumn(i), begin, end))
-                return true;
-    }
-
-    return false;
-}
-
 template <typename JSONParser>
 String jsonElementToStringForError(const typename JSONParser::Element & element, const FormatSettings & format_settings)
 {
@@ -376,6 +341,31 @@ bool jsonElementToStringValue(const typename JSONParser::Element & element, Writ
 
     error = fmt::format("Maximum JSON depth ({}) exceeded. Consider raising input_format_json_max_depth setting.", format_settings.json.max_depth);
     return false;
+}
+
+/// Whether a finite JSON number became infinity in a Float32 or BFloat16 node. The node reports it through
+/// `insert_settings.narrow_float_overflow`, so a composite alternative holding the node is rejected as a whole.
+template <typename JSONParser, typename NumberType>
+bool isNarrowFloatOverflow(
+    NumberType value, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings)
+{
+    if constexpr (is_floating_point<NumberType> && sizeof(NumberType) < sizeof(Float64))
+    {
+        if (!insert_settings.narrow_float_overflow || isFinite(value) || isNaN(value))
+            return false;
+
+        Float64 wide_value{};
+        String ignored_error;
+        if (!tryGetNumericValueFromJSONElement<JSONParser, Float64>(
+                wide_value, element, /*convert_bool_to_number=*/ true, insert_settings.allow_type_conversion, insert_settings.no_int_truncation_from_double, format_settings.precise_float_parsing, ignored_error)
+            || !std::isfinite(wide_value))
+            return false;
+
+        *insert_settings.narrow_float_overflow = true;
+        return true;
+    }
+    else
+        return false;
 }
 
 template <typename JSONParser, typename NumberType>
@@ -418,6 +408,9 @@ public:
                 error = fmt::format("cannot read {} value from JSON element: {}", TypeName<NumberType>, jsonElementToStringForError<JSONParser>(element, format_settings));
             return false;
         }
+
+        if (isNarrowFloatOverflow<JSONParser, NumberType>(value, element, insert_settings, format_settings))
+            return false;
 
         if (is_bool_type)
             value = static_cast<bool>(value);
@@ -475,6 +468,9 @@ public:
                 error = fmt::format("cannot read {} value from JSON element: {}", TypeName<NumberType>, jsonElementToStringForError<JSONParser>(element, format_settings));
             return false;
         }
+
+        if (isNarrowFloatOverflow<JSONParser, NumberType>(value, element, insert_settings, format_settings))
+            return false;
 
         if (this->is_bool_type)
             value = static_cast<bool>(value);
@@ -1940,31 +1936,6 @@ private:
 };
 
 template <typename JSONParser>
-bool jsonElementHasInfinity(const typename JSONParser::Element & element)
-{
-    if (element.isDouble())
-        return std::isinf(element.getDouble());
-    if (element.isString())
-    {
-        String value = Poco::toLower(String(element.getString()));
-        return value == "inf" || value == "+inf" || value == "-inf" || value == "infinity" || value == "+infinity" || value == "-infinity";
-    }
-    if (element.isArray())
-    {
-        for (auto value : element.getArray())
-            if (jsonElementHasInfinity<JSONParser>(value))
-                return true;
-    }
-    else if (element.isObject())
-    {
-        for (auto [key, value] : element.getObject())
-            if (jsonElementHasInfinity<JSONParser>(value))
-                return true;
-    }
-    return false;
-}
-
-template <typename JSONParser>
 class VariantNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
@@ -1989,21 +1960,7 @@ public:
             return true;
         }
 
-        /// A finite JSON number like 1e100 becomes infinity in Float32 or BFloat16, so skip that variant and try the next one.
-        auto is_float_overflow = [&](const IColumn & variant, const typename JSONParser::Element & json_element, const JSONExtractInsertSettings & settings)
-        {
-            if (!hasInfiniteNarrowFloat(variant, variant.size() - 1, variant.size()))
-                return false;
-
-            if (!typeid_cast<const ColumnFloat32 *>(&variant) && !typeid_cast<const ColumnBFloat16 *>(&variant))
-                return !jsonElementHasInfinity<JSONParser>(json_element);
-
-            Float64 value{};
-            String ignored_error;
-            return tryGetNumericValueFromJSONElement<JSONParser, Float64>(
-                       value, json_element, /*convert_bool_to_number=*/ true, settings.allow_type_conversion, settings.no_int_truncation_from_double, format_settings.precise_float_parsing, ignored_error)
-                && isFinite(value);
-        };
+        bool narrow_float_overflow = false;
 
         /// First pass: try variants without truncating fractional JSON numbers to integer types
         /// or converting numbers to `Bool`.
@@ -2021,13 +1978,15 @@ public:
             /// not be replaced with a default inside an `Array`, `Tuple`, `Map` or `JSON`.
             strict_settings.insert_default_on_invalid_elements_in_complex_types = false;
             strict_settings.skip_invalid_typed_paths = false;
+            strict_settings.narrow_float_overflow = &narrow_float_overflow;
             for (size_t i : order)
             {
                 auto & variant = column_variant.getVariantByGlobalDiscriminator(i);
                 size_t prev_size = variant.size();
+                narrow_float_overflow = false;
                 if (variant_nodes[i]->insertResultToColumn(variant, element, strict_settings, format_settings, error))
                 {
-                    if (is_float_overflow(variant, element, strict_settings))
+                    if (narrow_float_overflow)
                     {
                         variant.popBack(variant.size() - prev_size);
                         continue;
@@ -2043,13 +2002,16 @@ public:
         /// Fallback: legacy lenient pass. Reached when the strict pass found no match,
         /// e.g. a `Variant(IntT)` with a fractional JSON number — the integer member
         /// then accepts the value with truncation, preserving backward compatibility.
+        auto lenient_settings = insert_settings;
+        lenient_settings.narrow_float_overflow = &narrow_float_overflow;
         for (size_t i : order)
         {
             auto & variant = column_variant.getVariantByGlobalDiscriminator(i);
             size_t prev_size = variant.size();
-            if (variant_nodes[i]->insertResultToColumn(variant, element, insert_settings, format_settings, error))
+            narrow_float_overflow = false;
+            if (variant_nodes[i]->insertResultToColumn(variant, element, lenient_settings, format_settings, error))
             {
-                if (is_float_overflow(variant, element, insert_settings))
+                if (narrow_float_overflow)
                 {
                     variant.popBack(variant.size() - prev_size);
                     continue;

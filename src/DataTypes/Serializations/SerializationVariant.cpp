@@ -1,6 +1,4 @@
 #include <Common/SipHash.h>
-#include <Common/NaNUtils.h>
-#include <Poco/String.h>
 #include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationVariant.h>
 #include <DataTypes/Serializations/SerializationVariantElement.h>
@@ -17,7 +15,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/NullableUtils.h>
 #include <Columns/ColumnVariant.h>
-#include <Columns/ColumnsNumber.h>
 
 #include <IO/ReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
@@ -1121,73 +1118,13 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     auto & column_variant = assert_cast<ColumnVariant &>(column);
     FormatSettings modified_settings = settings;
     modified_settings.allow_special_bool_values = settings.allow_special_bool_values_inside_variant;
-
-    /// A finite number like 1e100 becomes infinity in Float32 or BFloat16, so skip that variant and try the next one.
-    auto is_float_overflow = [&](size_t global_discr, const IColumn & variant_column)
-    {
-        const auto & type = variant_types[global_discr];
-        WhichDataType which(removeLowCardinality(type));
-        if (which.isFloat32() || which.isBFloat16())
-        {
-            if (isFinite(variant_column.getFloat64(variant_column.size() - 1)))
-                return false;
-
-            auto float64_column = ColumnFloat64::create();
-            ReadBufferFromString float64_buf(field);
-            return try_deserialize_nested(*float64_column, SerializationNumber<Float64>::create(), float64_buf, modified_settings)
-                && float64_buf.eof() && isFinite(float64_column->getData()[0]);
-        }
-
-        /// Array, Tuple or Map with a Float32 or BFloat16 inside: the text has no explicit infinity but the value has one.
-        String type_name = type->getName();
-        if (!type_name.contains("Float32") && !type_name.contains("BFloat16"))
-            return false;
-
-        std::function<bool(const Field &)> has_infinity = [&](const Field & value)
-        {
-            switch (value.getType())
-            {
-                case Field::Types::Float64:
-                    return std::isinf(value.safeGet<Float64>());
-                case Field::Types::Array:
-                    return std::ranges::any_of(value.safeGet<Array>(), has_infinity);
-                case Field::Types::Tuple:
-                    return std::ranges::any_of(value.safeGet<Tuple>(), has_infinity);
-                case Field::Types::Map:
-                    return std::ranges::any_of(value.safeGet<Map>(), has_infinity);
-                default:
-                    return false;
-            }
-        };
-
-        /// Quoted strings are skipped, so a word like 'info' is not taken for an explicit infinity.
-        String unquoted;
-        char quote = 0;
-        for (size_t i = 0; i < field.size(); ++i)
-        {
-            if (quote)
-            {
-                if (field[i] == '\\')
-                    ++i;
-                else if (field[i] == quote)
-                    quote = 0;
-            }
-            else if (field[i] == '\'' || field[i] == '"')
-                quote = field[i];
-            else
-                unquoted += field[i];
-        }
-
-        return has_infinity(variant_column[variant_column.size() - 1]) && !Poco::toLower(unquoted).contains("inf");
-    };
-
+    modified_settings.reject_narrow_float_overflow = true;
     for (size_t global_discr : deserialize_text_order)
     {
         ReadBufferFromString variant_buf(field);
         auto & variant_column = column_variant.getVariantByGlobalDiscriminator(global_discr);
         size_t prev_size = variant_column.size();
-        if (try_deserialize_nested(variant_column, variant_serializations[global_discr], variant_buf, modified_settings)
-            && variant_buf.eof() && !is_float_overflow(global_discr, variant_column))
+        if (try_deserialize_nested(variant_column, variant_serializations[global_discr], variant_buf, modified_settings) && variant_buf.eof())
         {
             column_variant.getLocalDiscriminators().push_back(column_variant.localDiscriminatorByGlobal(static_cast<ColumnVariant::Discriminator>(global_discr)));
             column_variant.getOffsets().push_back(prev_size);
