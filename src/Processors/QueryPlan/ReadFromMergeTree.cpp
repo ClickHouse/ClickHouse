@@ -3188,8 +3188,16 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
 
             if (some_parts_have_previous_sorting_key)
             {
-                /// Reading in order is not requested when there are such parts, see `requestReadingInOrder`.
-                chassert(!read_in_reverse && !use_virtual_row);
+                /// Reading in order is not requested when there are such parts, see `requestReadingInOrder`. A read that
+                /// is coordinated with other replicas is an exception to that. A table with FINAL is not read with parallel
+                /// replicas, and a distributed plan does not read it in order, so such a read does not get here today.
+                /// The parts are read forward below, so a read in reverse order is refused, not given in a wrong order.
+                if (read_in_reverse)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Reading in reverse order with FINAL is not implemented for data parts with a previous sorting key");
+
+                /// The virtual rows are not set when there are such parts, see `setVirtualRowConversions`.
+                chassert(!use_virtual_row);
 
                 /// The parts cannot be compared by their primary index, so there is nothing to split the ranges by:
                 /// every part gives one stream sorted by the sorting key of the table, and all of them are merged.
