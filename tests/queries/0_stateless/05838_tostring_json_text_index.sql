@@ -2,7 +2,7 @@
 -- A text index over JSONAllValues(json) also serves filters that wrap the subcolumn into toString(): it renders
 -- the text the index stores, like an explicit CAST. No pruning where the predicate does not compare that text or
 -- may fail on a row: rendering format settings, typed FixedString paths, a DateTime-shaped needle on a path that
--- may hold a DateTime without a time zone, casts to another type, Nullable subcolumns, type-specific reads.
+-- may hold a DateTime without a time zone, casts to another type or an array of it, Nullable subcolumns, type-specific reads.
 SET enable_json_type = 1;
 
 DROP TABLE IF EXISTS test_tostring_json_text_index;
@@ -519,3 +519,48 @@ SELECT groupArray(line) FROM (
 SET session_timezone = '';
 
 DROP TABLE test_tostring_json_text_index_regexp_ngrams;
+
+SELECT 'a path read as JSON with a subpath keeps the index for plain predicates and for casts to an array of strings; a text conversion of it cannot prune';
+DROP TABLE IF EXISTS test_tostring_json_text_index_json_read;
+CREATE TABLE test_tostring_json_text_index_json_read
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = splitByNonAlpha)
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_json_read (id, data) VALUES (1, '{"labels": [{"id": 1, "name": "bug"}, {"id": 2, "name": "enhancement"}]}'), (2, '{"labels": [{"id": 3, "name": "documentation"}]}'), (3, '{}');
+
+SELECT 'results: plain predicate over the elements';
+SELECT groupArray(id) FROM test_tostring_json_text_index_json_read WHERE has(data.labels[].name, 'bug');
+SELECT groupArray(id) FROM test_tostring_json_text_index_json_read WHERE has(data.labels[].name, 'bug') SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: plain predicate over the elements (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_json_read WHERE has(data.labels[].name, 'bug'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'results: cast to an array of strings';
+SELECT groupArray(id) FROM test_tostring_json_text_index_json_read WHERE CAST(data.labels[].name, 'Array(String)') = ['bug', 'enhancement'];
+SELECT groupArray(id) FROM test_tostring_json_text_index_json_read WHERE CAST(data.labels[].name, 'Array(String)') = ['bug', 'enhancement'] SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: cast to an array of strings (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_json_read WHERE CAST(data.labels[].name, 'Array(String)') = ['bug', 'enhancement'])
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'results: cast to another type';
+SELECT groupArray(id) FROM test_tostring_json_text_index_json_read WHERE CAST(data.labels[].id, 'Array(Int64)') = [1, 2];
+SELECT groupArray(id) FROM test_tostring_json_text_index_json_read WHERE CAST(data.labels[].id, 'Array(Int64)') = [1, 2] SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: cast to another type (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_json_read WHERE CAST(data.labels[].id, 'Array(Int64)') = [1, 2])
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'results: text conversion of the elements';
+SELECT groupArray(id) FROM test_tostring_json_text_index_json_read WHERE toString(data.labels[].name) LIKE '%bug%';
+SELECT groupArray(id) FROM test_tostring_json_text_index_json_read WHERE toString(data.labels[].name) LIKE '%bug%' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: text conversion of the elements (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_json_read WHERE toString(data.labels[].name) LIKE '%bug%')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+DROP TABLE test_tostring_json_text_index_json_read;

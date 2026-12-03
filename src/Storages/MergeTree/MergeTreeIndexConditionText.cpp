@@ -1180,13 +1180,58 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
 }
 
 /// `path.:`Type`` reads the default of `Type` where the path is missing or has another type, so a needle equal to
-/// it cannot prune. A subcolumn of the read, such as `.size0`, is not the stored text.
+/// it cannot prune. A subcolumn of the read, such as `.size0`, is not the stored text. `path[].key` is named like
+/// one but reads the elements of the stored array.
 struct TypedRead
 {
     bool is_subcolumn_of_read = false;
+    bool is_path_in_json = false;  /// `path[].key`
     DataTypePtr read_type;  /// null if this is not a typed read
     DataTypePtr type;       /// null then, or if `Type` can hold NULL
 };
+
+/// Whether the type read is `JSON`, possibly inside `Array`, `Nullable` or `LowCardinality`.
+static bool typeReadIsJSON(std::string_view type_name)
+{
+    while (!type_name.empty() && type_name.back() == ')')
+    {
+        const auto left = type_name.find('(');
+        const auto prefix = type_name.substr(0, left);
+        if (left == std::string_view::npos || (prefix != "Array" && prefix != "Nullable" && prefix != "LowCardinality"))
+            break;
+        type_name = type_name.substr(left + 1, type_name.size() - left - 2);
+    }
+    return type_name == "JSON";
+}
+
+/// `.key.key2`: identifiers only, no `.size0`-like subcolumn of an array.
+static bool isPathInsideJSON(std::string_view text)
+{
+    auto is_subcolumn_of_array = [](std::string_view identifier)
+    {
+        for (const auto prefix : {std::string_view("size"), std::string_view("length")})
+            if (identifier.size() > prefix.size() && identifier.starts_with(prefix)
+                && std::ranges::all_of(identifier.substr(prefix.size()), [](char c) { return c >= '0' && c <= '9'; }))
+                return true;
+        return false;
+    };
+
+    if (text.empty() || text.front() != '.')
+        return false;
+    while (!text.empty())
+    {
+        if (text.front() != '.')
+            return false;
+        text.remove_prefix(1);
+        size_t identifier_size = 0;
+        while (identifier_size < text.size() && (isAlphaNumericASCII(text[identifier_size]) || text[identifier_size] == '_'))
+            ++identifier_size;
+        if (identifier_size == 0 || isNumericASCII(text[0]) || is_subcolumn_of_array(text.substr(0, identifier_size)))
+            return false;
+        text.remove_prefix(identifier_size);
+    }
+    return true;
+}
 
 static TypedRead classifyTypedRead(const RPNBuilderTreeNode & node)
 {
@@ -1199,6 +1244,9 @@ static TypedRead classifyTypedRead(const RPNBuilderTreeNode & node)
     TypedRead read;
     const auto type_end = name.find('`', type_start + 2);
     read.is_subcolumn_of_read = type_end == String::npos || type_end + 1 != name.size();
+    read.is_path_in_json = type_end != String::npos && read.is_subcolumn_of_read
+        && typeReadIsJSON(std::string_view(name).substr(type_start + 2, type_end - type_start - 2))
+        && isPathInsideJSON(std::string_view(name).substr(type_end + 1));
     const auto * dag_node = subcolumn.getDAGNode();
     if (!read.is_subcolumn_of_read && dag_node)
     {
@@ -1215,9 +1263,16 @@ static String needleText(const Field & value, const DataTypePtr & type)
     return value.getType() == Field::Types::String ? value.safeGet<String>() : serializeFieldAsText(value, type);
 }
 
-static bool typedReadIsSafeToPrune(const TypedRead & read, const String & function_name, const String & needle_text)
+/// A subcolumn of the read, except for a plain predicate over the elements of `path[].key`, which had the index.
+static bool typedReadIsSubcolumnOfRead(const TypedRead & read, bool string_conversion)
 {
-    if (read.is_subcolumn_of_read)
+    return read.is_subcolumn_of_read && !(read.is_path_in_json && !string_conversion);
+}
+
+static bool typedReadIsSafeToPrune(
+    const TypedRead & read, bool string_conversion, const String & function_name, const String & needle_text)
+{
+    if (typedReadIsSubcolumnOfRead(read, string_conversion))
         return false;
     if (!read.type)
         return true;
@@ -1241,6 +1296,20 @@ static const ActionsDAG::Node * stringConversionOfJSONPath(const RPNBuilderTreeN
         return nullptr;
     const auto * dag_node = node.getDAGNode();
     return dag_node && WhichDataType(*removeLowCardinalityAndNullable(dag_node->result_type)).isString() ? dag_node : nullptr;
+}
+
+/// Whether the cast is to `String` or to an array of `String`: it compares the text.
+static bool castComparesText(const RPNBuilderTreeNode & node)
+{
+    if (!isCastOrToString(node))
+        return false;
+    const auto * dag_node = node.getDAGNode();
+    if (!dag_node)
+        return false;
+    auto type = removeLowCardinalityAndNullable(dag_node->result_type);
+    while (const auto * array = checkAndGetDataType<DataTypeArray>(type.get()))
+        type = removeLowCardinalityAndNullable(array->getNestedType());
+    return WhichDataType(*type).isString();
 }
 
 /// Whether the type is `FixedString` or a `Variant` with a `FixedString` alternative.
@@ -1372,9 +1441,9 @@ static bool conversionOfJSONPathIsSafeToPrune(
     }
 
     /// A cast to another type compares the value, not its text; it may be wrapped.
-    if (isCastOrToString(argument) && !stringConversionOfJSONPath(argument))
+    if (isCastOrToString(argument) && !castComparesText(argument))
         return false;
-    if (isCastOrToString(node) && !stringConversionOfJSONPath(node))
+    if (isCastOrToString(node) && !castComparesText(node))
         return false;
     if (!isStringConversionOfJSONPath(argument, node))
         return true;
@@ -1548,6 +1617,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
     bool candidate_for_exact_mode = true;
     std::optional<TypedRead> json_typed_read;
+    bool json_string_conversion = false;
     if (traverseMapElementValueNode(function_node, index_column_node, value_field))
     {
         has_index_column = true;
@@ -1560,6 +1630,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     else if (auto json_info = tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types, {}, true))
     {
         const bool string_conversion = isStringConversionOfJSONPath(argument_node, index_column_node);
+        json_string_conversion = string_conversion;
         if (!conversionOfJSONPathIsSafeToPrune(argument_node, index_column_node, *json_info, json_argument_types, getContext()))
             return false;
         has_index_column = true;
@@ -1617,7 +1688,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     }
 
     /// After the padding normalization: the comparison applies it to the needle as well.
-    if (json_typed_read && !typedReadIsSafeToPrune(*json_typed_read, function_name, needleText(value_field, value_type)))
+    if (json_typed_read && !typedReadIsSafeToPrune(*json_typed_read, json_string_conversion, function_name, needleText(value_field, value_type)))
         return false;
 
     const auto & settings = getContext()->getSettingsRef();
@@ -2946,7 +3017,7 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
     if (json_node)
     {
         const auto read = classifyTypedRead(*json_node);
-        if (read.is_subcolumn_of_read)
+        if (typedReadIsSubcolumnOfRead(read, json_path_conversion))
             return false;
         if (read.type)
         {
