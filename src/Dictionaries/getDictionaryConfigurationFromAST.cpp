@@ -22,8 +22,10 @@
 #include <Dictionaries/DictionarySourceFactory.h>
 #include <Functions/FunctionFactory.h>
 #include <Common/DNSResolver.h>
+#include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NetException.h>
 #include <Common/isLocalAddress.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <Interpreters/Context.h>
 #include <DataTypes/DataTypeFactory.h>
 
@@ -938,6 +940,47 @@ bool isClickHouseDictionarySourceWithoutCredentials(const ASTCreateQuery & query
 
     /// `username` is an alias of `user` only among the keys of a named collection.
     return !has_user && !has_password && !(has_named_collection && has_username);
+}
+
+ClickHouseDictionarySourceEndpoint getClickHouseDictionarySourceEndpoint(
+    const Poco::Util::AbstractConfiguration & config,
+    const std::string & settings_config_prefix,
+    const NamedCollection * named_collection,
+    const ContextPtr & global_context)
+{
+    ClickHouseDictionarySourceEndpoint endpoint;
+    UInt16 default_port = 0;
+
+    if (named_collection)
+    {
+        endpoint.secure = named_collection->getOrDefault("secure", false);
+        default_port = endpoint.secure ? global_context->getTCPPortSecure().value_or(0) : global_context->getTCPPort();
+        endpoint.host = named_collection->getAnyOrDefault<String>({"host", "hostname"}, "localhost");
+        endpoint.port = static_cast<UInt16>(named_collection->getOrDefault<UInt64>("port", default_port));
+        endpoint.has_credentials = named_collection->hasAny({"user", "username", "password"});
+    }
+    else
+    {
+        endpoint.secure = config.getBool(settings_config_prefix + ".secure", false);
+        default_port = endpoint.secure ? global_context->getTCPPortSecure().value_or(0) : global_context->getTCPPort();
+        endpoint.host = config.getString(settings_config_prefix + ".host", "localhost");
+        endpoint.port = static_cast<UInt16>(config.getUInt(settings_config_prefix + ".port", default_port));
+        /// The same keys as in `isClickHouseDictionarySourceWithoutCredentials`.
+        endpoint.has_credentials = config.has(settings_config_prefix + ".user") || config.has(settings_config_prefix + ".password");
+    }
+
+    endpoint.is_local = isLocalAddress(DNSResolver::instance().resolveAddress(endpoint.host, endpoint.port), default_port);
+    return endpoint;
+}
+
+ClickHouseDictionarySourceEndpoint
+getClickHouseDictionarySourceEndpoint(const ASTCreateQuery & query, ContextPtr context, const std::string & database_)
+{
+    static constexpr auto settings_config_prefix = "dictionary.source.clickhouse";
+    auto config = getDictionaryConfigurationFromAST(query, context, database_);
+    /// The dictionary is not created yet, and may not be: it is not registered as a dependency of the collection.
+    auto named_collection = tryGetNamedCollectionWithOverrides(*config, settings_config_prefix, context, /*register_dependency=*/ false);
+    return getClickHouseDictionarySourceEndpoint(*config, settings_config_prefix, named_collection.get(), context->getGlobalContext());
 }
 
 }

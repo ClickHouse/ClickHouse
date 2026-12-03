@@ -14,12 +14,17 @@ mkdir -p "${dir}"
 trap 'rm -rf "${dir}"' EXIT
 
 echo "<clickhouse>
+    <backups><allowed_path>${dir}/backups/</allowed_path></backups>
+</clickhouse>" > "${dir}/disabled.xml"
+
+echo "<clickhouse>
+    <backups><allowed_path>${dir}/backups/</allowed_path></backups>
     <access_control_improvements>
         <dictionaries_without_credentials_use_sql_security>true</dictionaries_without_credentials_use_sql_security>
     </access_control_improvements>
 </clickhouse>" > "${dir}/enabled.xml"
 
-disabled=(--path "${dir}/data")
+disabled=(--config-file "${dir}/disabled.xml" --path "${dir}/data")
 enabled=(--config-file "${dir}/enabled.xml" --path "${dir}/data")
 
 definition="(k UInt64, v String) PRIMARY KEY k SOURCE(CLICKHOUSE(QUERY 'SELECT 1 AS k, ''user: '' || currentUser() AS v')) LAYOUT(DIRECT())"
@@ -54,6 +59,18 @@ echo "-- enabled: another source has no clause"
 ${CLICKHOUSE_LOCAL} "${enabled[@]}" --query "
     CREATE DICTIONARY d_null (k UInt64, v String) PRIMARY KEY k SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0);
     SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'd_null' AND create_table_query LIKE '%SQL SECURITY%';"
+
+echo "-- enabled: a source that is another server authenticates there, so it has no clause"
+${CLICKHOUSE_LOCAL} "${enabled[@]}" --query "
+    CREATE DICTIONARY d_remote (k UInt64, v String) PRIMARY KEY k
+    SOURCE(CLICKHOUSE(HOST 'localhost' PORT 1 QUERY 'SELECT 1 AS k, ''x'' AS v')) LAYOUT(DIRECT());
+    SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'd_remote' AND create_table_query LIKE '%SQL SECURITY%';"
+
+echo "-- enabled: RESTORE creates the dictionary again, so the user who restores it is the definer"
+${CLICKHOUSE_LOCAL} "${disabled[@]}" --query "BACKUP DICTIONARY d_before TO File('${dir}/backups/1') FORMAT Null"
+${CLICKHOUSE_LOCAL} "${enabled[@]}" --query "
+    RESTORE DICTIONARY d_before AS d_restored FROM File('${dir}/backups/1') FORMAT Null;
+    $(show d_restored)"
 
 echo "-- disabled again: the definitions are loaded as they were stored"
 ${CLICKHOUSE_LOCAL} "${disabled[@]}" --query "$(show d_before) $(show d_after) $(show d_none)"

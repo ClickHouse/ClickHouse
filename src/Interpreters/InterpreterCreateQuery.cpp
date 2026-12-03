@@ -1925,10 +1925,11 @@ namespace
     /// The SQL security of a dictionary says who runs the queries of its `ClickHouse` source when the source is
     /// this server and names no credentials: then there is no user to authenticate as. It is like a refreshable
     /// materialized view: the data is loaded in the background and is shared by everyone who reads the dictionary.
-    /// Refuses the clause where it would mean nothing, and writes the default one (the creator is the definer)
+    /// Refuses the clause where it cannot be applied, and writes the default one (the creator is the definer)
     /// if `access_control_improvements.dictionaries_without_credentials_use_sql_security` is enabled.
     /// A dictionary without the clause reads such a source as the `default` user with an empty password.
-    void prepareSQLSecurityOfDictionary(ASTCreateQuery & create, const ContextPtr & context, LoadingStrictnessLevel mode)
+    void prepareSQLSecurityOfDictionary(
+        ASTCreateQuery & create, const ContextPtr & context, const String & database_name, LoadingStrictnessLevel mode)
     {
         /// A replayed definition was checked where it was created, and it keeps what was written there.
         if (!isFreshDefinition(mode))
@@ -1944,13 +1945,34 @@ namespace
                 || !context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
                 return;
 
+            /// A source that is another server, or that takes credentials from its named collection,
+            /// authenticates there as before.
+            if (!getClickHouseDictionarySourceEndpoint(create, context, database_name).readsFromThisServerWithoutCredentials())
+                return;
+
             create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
         }
+        /// Not on `RESTORE`: the definition was checked where it was created, and the address of its source may not
+        /// resolve yet. The source refuses the clause that it cannot apply when it is created.
+        else if (mode != LoadingStrictnessLevel::RESTORE)
+        {
+            static constexpr auto what_it_does = "it sets the user who runs the queries of the source on this server";
 
-        if (!without_credentials)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "SQL SECURITY can be specified only for a dictionary with the ClickHouse source without `user` and `password`: "
-                "it sets the user who runs the queries of the source on this server");
+            if (!without_credentials)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "SQL SECURITY can be specified only for a dictionary with the ClickHouse source without `user` and `password`: {}",
+                    what_it_does);
+
+            const auto endpoint = getClickHouseDictionarySourceEndpoint(create, context, database_name);
+            if (endpoint.has_credentials)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "SQL SECURITY cannot be specified for a dictionary whose ClickHouse source takes `user` or `password` "
+                    "from a named collection: {}", what_it_does);
+            if (!endpoint.is_local)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "SQL SECURITY cannot be specified for a dictionary whose ClickHouse source is another server: {}",
+                    what_it_does);
+        }
 
         auto & sql_security = create.sql_security->as<ASTSQLSecurity &>();
         if (!sql_security.type)
@@ -2459,7 +2481,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
 
     if (create.is_dictionary)
-        prepareSQLSecurityOfDictionary(create, getContext(), mode);
+        prepareSQLSecurityOfDictionary(create, getContext(), database_name, mode);
 
     if (create.sql_security)
     {

@@ -1,3 +1,4 @@
+#include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Backups/BackupUtils.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
@@ -221,6 +222,17 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
     auto query2 = adjust_before_comparison(create_query_from_backup);
     if (query1->formatWithSecretsOneLine() == query2->formatWithSecretsOneLine())
         return true;
+
+    /// A dictionary that reads from this server without credentials gets the default SQL security when it is created,
+    /// and so when it is restored, if `access_control_improvements.dictionaries_without_credentials_use_sql_security`
+    /// is enabled (see `InterpreterCreateQuery`). The backup can be older than that, or made with the setting disabled.
+    if (query1->is_dictionary && query2->is_dictionary && query1->sql_security && !query2->sql_security
+        && global_context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
+    {
+        query1->reset(query1->sql_security);
+        if (query1->formatWithSecretsOneLine() == query2->formatWithSecretsOneLine())
+            return true;
+    }
 
     if (query1->is_time_series_table && query2->is_time_series_table)
     {

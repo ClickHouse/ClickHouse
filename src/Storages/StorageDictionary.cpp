@@ -182,6 +182,7 @@ StorageDictionary::StorageDictionary(
 #endif
     configuration = dictionary_configuration;
 
+    std::optional<String> definer;
     if (sql_security_)
     {
         /// The source of the dictionary takes the SQL security from the configuration. The metadata of the table
@@ -194,11 +195,10 @@ StorageDictionary::StorageDictionary(
         {
             if (!storage_metadata.definer)
                 throw Exception(ErrorCodes::INCORRECT_QUERY,
-                    "Cannot resolve DEFINER = CURRENT_USER of dictionary {} without a current user. "
-                    "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+                    "Dictionary {} has SQL SECURITY DEFINER without a definer. DEFINER = CURRENT_USER cannot be resolved "
+                    "without a current user; if the definer is a user named `CURRENT_USER`, quote it in the stored definition",
                     table_id.getNameForLogs());
-            /// The definer cannot be dropped while the dictionary reads its source as that user.
-            DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id);
+            definer = storage_metadata.definer;
         }
 
         setInMemoryMetadata(storage_metadata);
@@ -206,6 +206,11 @@ StorageDictionary::StorageDictionary(
 
     auto repository = std::make_unique<ExternalLoaderDictionaryStorageConfigRepository>(*this);
     remove_repository_callback = context_->getExternalDictionariesLoader().addConfigRepository(std::move(repository));
+
+    /// The definer cannot be dropped while the dictionary reads its source as that user.
+    /// The last step: `drop` is not called for a dictionary whose constructor failed.
+    if (definer)
+        DefinerDependencies::instance().addDependency(*definer, table_id);
 }
 
 StorageDictionary::~StorageDictionary()
@@ -453,7 +458,16 @@ void registerStorageDictionary(StorageFactory & factory)
             {
                 /// load() is called here to force loading the dictionary, wait until the loading is finished,
                 /// and throw an exception if the loading is failed.
-                external_dictionaries_loader.load(dictionary_id.getInternalDictionaryName());
+                try
+                {
+                    external_dictionaries_loader.load(dictionary_id.getInternalDictionaryName());
+                }
+                catch (...)
+                {
+                    /// The dictionary is not created, so nothing else would release its definer.
+                    result_storage->drop();
+                    throw;
+                }
             }
 
             return result_storage;

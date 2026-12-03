@@ -16,8 +16,6 @@
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Storages/NamedCollectionsHelpers.h>
-#include <Common/DNSResolver.h>
-#include <Common/isLocalAddress.h>
 #include <Common/logger_useful.h>
 #include <QueryPipeline/BlockIO.h>
 #include <Dictionaries/DictionarySourceFactory.h>
@@ -45,11 +43,6 @@ namespace ErrorCodes
 namespace
 {
     constexpr size_t MAX_CONNECTIONS = 16;
-
-    inline UInt16 getPortFromContext(ContextPtr context, bool secure)
-    {
-        return secure ? context->getTCPPortSecure().value_or(0) : context->getTCPPort();
-    }
 
     ConnectionPoolWithFailoverPtr createPool(const ClickHouseDictionarySource::Configuration & configuration)
     {
@@ -182,20 +175,25 @@ struct SourceSQLSecurity
 };
 
 /// A source that reads from this server and names no credentials has no user to authenticate as.
-/// Returns the SQL security its queries run with, or nothing if they run the old way: as the `default` user
-/// with an empty password, which has to pass the authentication.
+/// Returns the SQL security its queries run with, or nothing if they run the old way: as the user of the source
+/// (`default` with an empty password if it names none), who has to pass the authentication here or on another server.
 ///
 /// A dictionary created by a query has the SQL security written in its definition (`DEFINER` or `NONE`),
 /// by default when `access_control_improvements.dictionaries_without_credentials_use_sql_security` is enabled.
 /// One created without it keeps the old way, so enabling the setting does not change the existing dictionaries.
 /// A dictionary from a configuration file has nobody to be its definer: it is defined by whoever
 /// administers the server, so with the setting enabled it reads its source without a user, like `SQL SECURITY NONE`.
-SourceSQLSecurity getSQLSecurityOfSourceWithoutCredentials(
-    const Poco::Util::AbstractConfiguration & config, const std::string & source_config_prefix, const ContextPtr & global_context, bool created_from_ddl)
+SourceSQLSecurity getSQLSecurityOfSource(
+    const Poco::Util::AbstractConfiguration & config,
+    const std::string & source_config_prefix,
+    const ContextPtr & global_context,
+    bool created_from_ddl,
+    const ClickHouseDictionarySourceEndpoint & endpoint)
 {
     if (!created_from_ddl)
     {
-        if (global_context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
+        if (endpoint.readsFromThisServerWithoutCredentials()
+            && global_context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
             return {.type = SQLSecurityType::NONE, .definer = std::nullopt};
         return {};
     }
@@ -209,6 +207,19 @@ SourceSQLSecurity getSQLSecurityOfSourceWithoutCredentials(
     const auto type_key = dictionary_config_prefix + '.' + dictionary_sql_security_type_key;
     if (!config.has(type_key))
         return {};
+
+    /// The definition says who runs the queries of the source, so nobody else may: neither a user that the source
+    /// authenticates, nor the one that another server runs them as. `CREATE DICTIONARY` refuses such a definition,
+    /// but the source can be this server on one replica and not on another, a host can start to resolve
+    /// to another address, and the named collection of the source can get credentials later.
+    if (endpoint.has_credentials)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The dictionary has SQL SECURITY, which sets the user who runs the queries of its ClickHouse source "
+            "on this server, but the source has `user` or `password`");
+    if (!endpoint.is_local)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The dictionary has SQL SECURITY, which sets the user who runs the queries of its ClickHouse source "
+            "on this server, but the source is another server ({}:{})", endpoint.host, endpoint.port);
 
     /// Raw values: a user name is not a template for `${...}` substitutions.
     const auto type = magic_enum::enum_cast<SQLSecurityType>(config.getRawString(type_key));
@@ -347,19 +358,15 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 *named_collection, {}, ValidateKeysMultiset<ExternalDatabaseEqualKeysSet>{
                     "secure", "host", "hostname", "port", "user", "username", "password", "proto_send_chunked", "proto_recv_chunked", "quota_key", "name",
                     "db", "database", "table","query", "where", "invalidate_query", "update_field", "update_lag"});
+        }
 
-            const auto secure = named_collection->getOrDefault("secure", false);
-            const auto default_port = getPortFromContext(global_context, secure);
-            const auto host = named_collection->getAnyOrDefault<String>({"host", "hostname"}, "localhost");
-            const auto port = static_cast<UInt16>(named_collection->getOrDefault<UInt64>("port", default_port));
-            const bool is_local = isLocalAddress(DNSResolver::instance().resolveAddress(host, port), default_port);
-            const bool has_credentials = named_collection->hasAny({"user", "username", "password"});
-            const auto sql_security = is_local && !has_credentials
-                ? getSQLSecurityOfSourceWithoutCredentials(config, config_prefix, global_context, created_from_ddl)
-                : SourceSQLSecurity{};
+        const auto endpoint = getClickHouseDictionarySourceEndpoint(config, settings_config_prefix, named_collection.get(), global_context);
+        const auto sql_security = getSQLSecurityOfSource(config, config_prefix, global_context, created_from_ddl, endpoint);
 
+        if (named_collection)
+        {
             configuration.emplace(Configuration{
-                .host = host,
+                .host = endpoint.host,
                 .user = named_collection->getAnyOrDefault<String>({"user", "username"}, "default"),
                 .password = named_collection->getOrDefault<SecretString>("password"),
                 .proto_send_chunked = named_collection->getOrDefault<String>("proto_send_chunked", "notchunked"),
@@ -372,28 +379,17 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 .invalidate_query = named_collection->getOrDefault<String>("invalidate_query", ""),
                 .update_field = named_collection->getOrDefault<String>("update_field", ""),
                 .update_lag = named_collection->getOrDefault<UInt64>("update_lag", 1),
-                .port = port,
-                .is_local = is_local,
-                .secure = secure,
+                .port = endpoint.port,
+                .is_local = endpoint.is_local,
+                .secure = endpoint.secure,
                 .sql_security_type = sql_security.type,
                 .definer = sql_security.definer,
             });
         }
         else
         {
-            const auto secure = config.getBool(settings_config_prefix + ".secure", false);
-            const auto default_port = getPortFromContext(global_context, secure);
-            const auto host = config.getString(settings_config_prefix + ".host", "localhost");
-            const auto port = static_cast<UInt16>(config.getUInt(settings_config_prefix + ".port", default_port));
-            const bool is_local = isLocalAddress(DNSResolver::instance().resolveAddress(host, port), default_port);
-            /// The same condition as in `isClickHouseDictionarySourceWithoutCredentials`.
-            const bool has_credentials = config.has(settings_config_prefix + ".user") || config.has(settings_config_prefix + ".password");
-            const auto sql_security = is_local && !has_credentials
-                ? getSQLSecurityOfSourceWithoutCredentials(config, config_prefix, global_context, created_from_ddl)
-                : SourceSQLSecurity{};
-
             configuration.emplace(Configuration{
-                .host = host,
+                .host = endpoint.host,
                 .user = config.getString(settings_config_prefix + ".user", "default"),
                 .password = SecretString(config.getString(settings_config_prefix + ".password", "")),
                 .proto_send_chunked = config.getString(settings_config_prefix + ".proto_caps.send", "notchunked"),
@@ -406,9 +402,9 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 .invalidate_query = config.getString(settings_config_prefix + ".invalidate_query", ""),
                 .update_field = config.getString(settings_config_prefix + ".update_field", ""),
                 .update_lag = config.getUInt64(settings_config_prefix + ".update_lag", 1),
-                .port = port,
-                .is_local = is_local,
-                .secure = secure,
+                .port = endpoint.port,
+                .is_local = endpoint.is_local,
+                .secure = endpoint.secure,
                 .sql_security_type = sql_security.type,
                 .definer = sql_security.definer,
             });
@@ -555,9 +551,11 @@ If the clause is omitted, the result depends on the [`dictionaries_without_crede
 - Enabled: the clause `DEFINER = CURRENT_USER SQL SECURITY DEFINER` is written to the definition of the dictionary, so the dictionary reads the source with the privileges of the user who created it. A dictionary defined in a configuration file has no creator, and reads the source without a user, like `SQL SECURITY NONE`.
 - Disabled (default): the source authenticates as the `default` user with an empty password, so the dictionary can be loaded only if such a user exists.
 
-A dictionary that was created without the clause keeps reading as the `default` user after the setting is enabled, until it is created again.
+A dictionary that was created without the clause keeps reading as the `default` user after the setting is enabled, until it is created again. `RESTORE` creates a dictionary again: with the setting enabled, the user who runs it becomes the definer of a dictionary that has no clause in the backup.
 
-The clause can be specified only for the ClickHouse source without `user` and `password`. It has no effect when the source is another server: the connection is then made as the `default` user with an empty password. It also has no effect when the source takes `user` or `password` from a named collection: the server then authenticates that user.
+The clause can be specified only for a ClickHouse source that reads from the same server and has no `user` and `password`, neither in the definition nor in its named collection. Otherwise `CREATE DICTIONARY` fails with a `BAD_ARGUMENTS` error, and the setting does not add the clause: such a source authenticates as before.
+
+A dictionary with the clause never reads its source as anybody else. If its source turns out to be another server (for example, on a replica where the `host` of the definition is not a local address), or the named collection of the source gets `user` or `password` later, the dictionary fails to load.
 )DOCS_MD",
         .syntax = "SOURCE(CLICKHOUSE(host 'host' port 9000 user 'user' password 'password' db 'db' table 'table'))",
         .related = {"mysql", "postgresql"}});
