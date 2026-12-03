@@ -1105,15 +1105,19 @@ static bool statisticsKeepStrippedZeroBytes(const Reader::PrimitiveColumnInfo & 
 
 void Reader::prepareFilterPassConditions()
 {
-    const auto & row_level_filter = format_filter_info->row_level_filter;
     const auto & prewhere_info = format_filter_info->prewhere_info;
-    if (!options.format.parquet.skip_prewhere_for_matching_row_groups || !options.format.parquet.filter_push_down
-        || (!row_level_filter && !prewhere_info))
+    if (!options.format.parquet.skip_prewhere_for_matching_row_groups || !options.format.parquet.filter_push_down || !prewhere_info)
+        return;
+
+    /// Do not skip a row policy on the statistics of the file. Wrong statistics would show the rows that
+    /// the policy hides. For the same reason the storages do not count rows from the metadata under a row
+    /// policy, see `need_only_count` in `StorageFile::read`.
+    if (format_filter_info->row_level_filter)
         return;
 
     /// Without `need_filter` PREWHERE only computes columns, and a step that computes a column
     /// of the result has to run in every row group.
-    if (prewhere_info && !prewhere_info->need_filter)
+    if (!prewhere_info->need_filter)
         return;
     if (!std::ranges::all_of(sample_block_to_output_columns_idx, [](const auto & idx) { return idx.has_value(); }))
         return;
@@ -1169,9 +1173,7 @@ void Reader::prepareFilterPassConditions()
         return true;
     };
 
-    if (row_level_filter && !add_condition(row_level_filter->actions, row_level_filter->column_name))
-        return;
-    if (prewhere_info && !add_condition(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name))
+    if (!add_condition(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name))
         return;
 
     filter_pass_conditions = std::move(conditions);
@@ -1825,7 +1827,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             size_t parquet_column_idx = primitive_columns[column_idx].column_idx;
             column.meta = &getColumnChunk(candidate.row_group_idx, parquet_column_idx);
 
-            /// The columns after `sample_block` are read only as inputs of the row-level filter and PREWHERE.
+            /// With `filter_passes_all_rows` there is no row-level filter (see `prepareFilterPassConditions`),
+            /// so the columns after `sample_block` are read only as inputs of PREWHERE.
             const size_t idx_in_output_block = primitive_columns[column_idx].idx_in_output_block;
             chassert(idx_in_output_block < extended_sample_block.columns());
             column.skipped_with_filter = row_group.filter_passes_all_rows && idx_in_output_block >= sample_block->columns();
@@ -2493,12 +2496,12 @@ void Reader::preparePrewhere()
         }
     }
 
-    const size_t first_query_filter_step = steps.size();
     if (row_level_filter)
         add_step(row_level_filter->actions, row_level_filter->column_name, true);
+    const size_t first_prewhere_step = steps.size();
     if (prewhere_info)
         add_step(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, prewhere_info->need_filter);
-    for (size_t i = first_query_filter_step; i < steps.size(); ++i)
+    for (size_t i = first_prewhere_step; i < steps.size(); ++i)
     {
         steps[i].is_query_filter = true;
         /// Otherwise the step could not be left out, see `prepareFilterPassConditions`.

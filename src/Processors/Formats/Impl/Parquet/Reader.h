@@ -522,9 +522,9 @@ struct Reader
 
         bool need_to_process = false;
 
-        /// The min/max statistics of the column chunks of this row group prove that the row-level
-        /// filter and PREWHERE pass every row of it (see `filterPassesAllRows`). Their steps are not
-        /// run here, and the columns that only they read are not read (see `ColumnChunk::skipped_with_filter`).
+        /// The min/max statistics of the column chunks of this row group prove that PREWHERE passes
+        /// every row of it (see `filterPassesAllRows`). Its steps are not run here, and the columns
+        /// that only they read are not read (see `ColumnChunk::skipped_with_filter`).
         bool filter_passes_all_rows = false;
 
         /// Lazy materialization: set iff FormatFilterInfo::rows_to_read is set.
@@ -595,7 +595,7 @@ struct Reader
         std::optional<String> filter_column_name {};
         VectorWithMemoryTracking<size_t> input_idxs {}; // indices in extended_sample_block
         VectorWithMemoryTracking<std::pair<String, size_t>> idxs_in_output_block {};
-        /// A step of the row-level filter or of PREWHERE, as opposed to the TopN filter.
+        /// A step of PREWHERE, as opposed to the row-level filter and the TopN filter.
         /// Not run in a row group with `filter_passes_all_rows`.
         bool is_query_filter = false;
     };
@@ -762,13 +762,12 @@ struct Reader
     VectorWithMemoryTracking<KeptOffsetIndexes::Entry> takeReadOffsetIndexes();
     void preparePrewhere();
 
-    /// The conditions of the row-level filter and of PREWHERE, each analysed on its own, and the
-    /// primitive columns they use. Empty unless the statistics of a row group can prove that these
-    /// filters pass all its rows (see `prepareFilterPassConditions`).
+    /// The condition of PREWHERE and the primitive columns it uses. Empty unless the statistics of a
+    /// row group can prove that PREWHERE passes all its rows (see `prepareFilterPassConditions`).
     VectorWithMemoryTracking<std::shared_ptr<const KeyCondition>> filter_pass_conditions;
     VectorWithMemoryTracking<size_t> filter_pass_columns;
     void prepareFilterPassConditions();
-    /// Whether no row of the row group can fail the row-level filter or PREWHERE. `hyperrectangle` is
+    /// Whether no row of the row group can fail PREWHERE. `hyperrectangle` is
     /// the one that `getHyperrectangleForRowGroup` gave for this row group.
     bool filterPassesAllRows(size_t row_group_idx, const Hyperrectangle & hyperrectangle) const;
 
