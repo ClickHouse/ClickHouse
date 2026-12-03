@@ -478,7 +478,8 @@ TEST(DynamicLoader, DependentsAreFinalizedBeforeDependencies)
 namespace
 {
 
-DynamicLoader * reentrant_loader = nullptr;
+/// The global owns the loader, so that the initializer never reaches a loader that lives on the stack of a test.
+std::unique_ptr<DynamicLoader> reentrant_loader;
 std::string reentrant_path;
 
 /// Called from an initializer: try to open a library through the loader that is running the initializer.
@@ -524,12 +525,10 @@ TEST(DynamicLoader, NestedOpenFromInitializerIsRejected)
         GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
 
     recorded_events.clear();
-    /// The loader lives on the heap, so the global pointer used by the initializer never refers to stack memory.
-    auto loader_holder = std::make_unique<DynamicLoader>();
-    DynamicLoader & loader = *loader_holder;
-    reentrant_loader = loader_holder.get();
+    reentrant_loader = std::make_unique<DynamicLoader>();
+    SCOPE_EXIT({ reentrant_loader.reset(); });
+    DynamicLoader & loader = *reentrant_loader;
     reentrant_path = (directory / "reentrant_dependency.so").string();
-    SCOPE_EXIT({ reentrant_loader = nullptr; });
     loader.provideSymbol("host_reenter", reinterpret_cast<void *>(&hostReenter));
     loader.addSearchPath(directory.string());
 
