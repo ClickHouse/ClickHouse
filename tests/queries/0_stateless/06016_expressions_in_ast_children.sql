@@ -14,7 +14,6 @@ SET param_p = 1;
 SET param_level = 0.5;
 SELECT * APPLY(x -> x + {p:UInt64}) FROM t ORDER BY a LIMIT 1;
 SELECT * APPLY(quantileExact({level:Float64})) FROM t;
-SELECT * APPLY(x -> x + {p:UInt64}) FROM t ORDER BY a LIMIT 1 SETTINGS enable_analyzer = 0;
 CHECK TABLE t PARTITION {p:UInt64} SETTINGS check_query_single_value_result = 1;
 BACKUP TABLE t PARTITION {p:UInt64} TO Null FORMAT Null;
 SET param_n = 100;

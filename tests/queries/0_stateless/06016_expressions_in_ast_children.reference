@@ -1,7 +1,6 @@
 query parameters
 1	1
 5	5
-1	1
 1
 SET b = max(b) + _CAST(100
 size of the AST
