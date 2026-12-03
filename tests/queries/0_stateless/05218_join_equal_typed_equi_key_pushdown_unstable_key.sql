@@ -97,11 +97,11 @@ SELECT 'one array join action in the plan';
 -- renderer selected here prints them, so the assertion is vacuous without this pin. The JOIN's own
 -- evaluation is the one that survives.
 SET explain_query_plan_default = 'legacy';
-SELECT countSubstrings(arrayStringConcat(groupArray(explain), char(10)), 'ARRAY JOIN ') FROM (
+SELECT count() FROM (
     EXPLAIN actions = 1
     SELECT l.a FROM l_unstable_key AS l INNER JOIN r_unstable_key AS r ON l.a = toInt64(arrayJoin([r.x, r.x]))
     WHERE l.a BETWEEN 5 AND 6
-);
+) WHERE startsWith(trimLeft(explain), 'ARRAY JOIN ');
 SET explain_query_plan_default = 'pretty';
 
 DROP TABLE l_unstable_key;
