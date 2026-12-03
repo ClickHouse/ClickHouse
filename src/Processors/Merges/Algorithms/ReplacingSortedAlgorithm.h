@@ -122,7 +122,6 @@ private:
     /// When changing current `selected_row`, if selected_row is the last owner of an input chunk and that chunk
     /// has selected rows, we also keep it
     void saveChunkForSkippingFinalFromSelectedRow();
-    /// Emit the rows selected so far from the chunks that waited longer than a merge of their input should take.
     void emitLongWaitingSelections();
     Status popWaitingSelection();
 };

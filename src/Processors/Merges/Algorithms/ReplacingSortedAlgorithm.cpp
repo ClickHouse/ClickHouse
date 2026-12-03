@@ -397,8 +397,6 @@ void ReplacingSortedAlgorithm::emitLongWaitingSelections()
         if (!chunk || !chunk->replace_final_selection)
             continue;
 
-        /// The first wait is `max_block_size` selected rows, the size of an output block of the non-vertical merge.
-        /// The wait doubles after each emission, so a chunk leaves the merge in O(log) pieces.
         size_t & max_wait = selection_max_wait[source_num];
         if (!max_wait)
             max_wait = merged_data->maxBlockSize();

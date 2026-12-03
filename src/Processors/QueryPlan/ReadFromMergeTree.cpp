@@ -2894,7 +2894,6 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
     if (total_marks_to_read == 0)
         return {};
 
-    /// A LIMIT at or above the rows of the read cannot stop it early.
     const bool emit_long_waiting_selections = limit_can_stop_reading && limit && *limit < parts_with_ranges.getRowsCountAllParts();
 
     const auto & settings = context->getSettingsRef();
@@ -3238,7 +3237,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
                 block_size.max_block_size_rows,
                 enable_vertical_final,
                 read_in_reverse,
-                /*emit_long_waiting_selections=*/ emit_long_waiting_selections);
+                emit_long_waiting_selections);
 
             if (use_virtual_row && pipes_virtual_rows[i])
             {
