@@ -20,7 +20,6 @@
 #include <memory>
 #include <optional>
 #include <unordered_set>
-#include <mongocxx/client.hpp> // IWYU pragma: keep
 
 namespace DB
 {

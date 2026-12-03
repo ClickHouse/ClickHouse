@@ -31,6 +31,11 @@
 #include <Interpreters/Context_fwd.h>
 #include "config.h"
 
+namespace DB
+{
+struct ReadSettings;
+}
+
 #if USE_AZURE_BLOB_STORAGE
 
 #include <azure/core/credentials/credentials.hpp>
@@ -38,14 +43,6 @@
 #include <azure/identity/managed_identity_credential.hpp>
 #include <azure/identity/workload_identity_credential.hpp>
 #include <azure/identity/client_secret_credential.hpp>
-
-namespace DB
-{
-
-struct ReadSettings;
-
-}
-
 
 namespace DB::AzureBlobStorage
 {
