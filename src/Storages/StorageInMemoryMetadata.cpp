@@ -220,6 +220,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     auto changed_settings = context->getSettingsRef().changes();
     /// Invoker filters must not be injected into a DEFINER/NONE body.
     changed_settings.removeSetting("additional_table_filters");
+    /// Only the definer decides how much a view shows about the rows it hides.
+    changed_settings.removeSetting("sql_security_view_isolation");
 
     /// Internal initiator-set settings: kept for secondary queries so that followers read their slice of a body's SAMPLE,
     /// dropped for an initial query where only the invoker could supply them. The query kind is client-declared, not authenticated.
