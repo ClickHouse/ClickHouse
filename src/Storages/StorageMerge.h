@@ -248,6 +248,7 @@ public:
     void resetChildPlans();
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
+    void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
 
     QueryPlanRawPtrs getChildPlans(bool /*for_explain*/) override;
     QueryPlanRawPtrs getBuiltChildPlans() override;
@@ -306,7 +307,8 @@ private:
         Names required_column_names,
         Names & column_names_as_aliases,
         bool & is_smallest_column_requested,
-        Aliases & aliases) const;
+        Aliases & aliases,
+        bool cast_drifted_columns) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)

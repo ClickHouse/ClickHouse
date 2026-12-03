@@ -83,6 +83,7 @@ struct HashJoinBuildLayout
     bool two_level;
     size_t num_build_streams;
     size_t num_slots;
+    bool widen_probe = false;
 
     /// One-bucket maps behind one slot, whatever the number of build streams.
     static HashJoinBuildLayout oneBucket(size_t num_build_streams) { return {false, std::max<size_t>(1, num_build_streams), 1}; }
@@ -92,6 +93,13 @@ struct HashJoinBuildLayout
     {
         const size_t streams = std::max<size_t>(1, num_build_streams);
         return {true, streams, std::min<size_t>(std::bit_ceil(streams), NUM_HASH_TABLE_BUCKETS)};
+    }
+
+    [[nodiscard]] HashJoinBuildLayout withWideProbe() const
+    {
+        HashJoinBuildLayout layout = *this;
+        layout.widen_probe = true;
+        return layout;
     }
 };
 
@@ -226,12 +234,12 @@ public:
         return cloneWith(table_join_, right_sample_block_, build_layout);
     }
 
-    /// `joinPipelinesByShards` never installs `NonJoinedBlocksTransform`: a clone reporting parallel
-    /// non-joined processing would skip the unmatched right rows of a RIGHT/FULL join.
-    std::shared_ptr<IJoin> cloneNoParallel(
+    /// A shard is built by one stream, so the join of a shard has the serial layout.
+    std::shared_ptr<IJoin> cloneForShard(
         const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader,
-        SharedHeader right_sample_block_) const override
+        SharedHeader right_sample_block_,
+        size_t /*num_shards*/) const override
     {
         return cloneWith(table_join_, right_sample_block_, HashJoinBuildLayout::oneBucket(1));
     }
@@ -262,6 +270,7 @@ public:
     /// stream, so its output row order stays reproducible.
     bool supportParallelJoin() const override { return build_layout.num_slots > 1; }
     size_t getMaxBuildThreads() const override { return build_layout.num_build_streams; }
+    bool resizeProbeSideToMaxStreams() const override { return build_layout.widen_probe; }
 
     bool supportParallelNonJoinedBlocksProcessing() const override;
 
@@ -845,8 +854,6 @@ private:
     void initRightBlockStructure(Block & saved_block_sample);
 
     class ContinuationResult;
-
-    JoinResultPtr runJoinDispatch(ScatteredBlock block);
 
     bool preferUseMapsAll() const;
 
