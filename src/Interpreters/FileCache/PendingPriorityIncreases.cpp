@@ -18,10 +18,11 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-/// Cache hits add increases, many at once. Increases are popped to be applied, always under the write lock of the queue,
+/// Cache hits add increases concurrently. Increases are popped to be applied, always under the write lock of the queue,
 /// so one pop runs at a time. An add takes the next position by incrementing `add_position`, writes its increase into the
 /// slot, then sets the slot's `sequence` to mark it written. A pop takes slots in order while they are marked written, and
-/// sets `sequence` so that each slot is free for the next pass.
+/// sets `sequence` so that each slot is free for the next pass. Positions only grow, they are not reset to 0 after the last
+/// slot: position `p` uses slot `p % slots.size()`, so `add_position - pop_position` is the number of increases not yet popped.
 class PendingPriorityIncreases::Buffers
 {
 public:
@@ -54,18 +55,18 @@ public:
             if (!max_increases)
                 break;
         }
-        /// The next pop starts after the buffer where this one stopped, so that all buffers are popped in turn, not always the first ones.
+        /// Each pop starts one buffer later than the previous one stopped, so that the first buffers are not always popped first.
         first_buffer_to_pop = (first_buffer_to_pop + i + 1) % buffers.size();
     }
 
     void popBufferOfCurrentThread(PriorityIncreases & increases) { getBufferOfCurrentThread().popAll(increases); }
 
 private:
-    /// Not on its own cache line: a buffer is mostly written by one thread, which writes consecutive slots.
     struct Slot
     {
         /// For an add position `position` which maps to this slot, `sequence` equals `position` while the slot is free,
         /// `position + 1` once its increase is written, and `position + slots.size()` once popped (free for the next pass).
+        /// Needs at least 2 slots, otherwise "written" and "free for the next pass" are the same value.
         std::atomic<size_t> sequence = 0;
         PriorityIncrease increase;
     };
@@ -90,7 +91,7 @@ private:
             {
                 auto & slot = slots[position % slots.size()];
                 const size_t sequence = slot.sequence.load(std::memory_order_acquire);
-                /// The slot still holds an increase from the previous pass, not popped yet: the buffer is full.
+                /// The slot is still used by the previous pass and not popped yet: the buffer is full.
                 if (sequence < position)
                     return AddResult::Full;
 
@@ -110,8 +111,8 @@ private:
             }
         }
 
-        /// Whether adding the increase at `position` made the buffer exactly half full. Checking for exactly half returns
-        /// `AddedAndHalfFull` once per filling. A filling skips it if a pop left the buffer above half, or runs at the same time.
+        /// Whether adding the increase at `position` made the buffer exactly half full. Checks for exactly half so that a buffer
+        /// which fills up reports it once. The report is missed if a pop left the buffer above half, or runs during this add.
         bool isHalfFullWith(size_t position) const
         {
             return position + 1 - pop_position.load(std::memory_order_relaxed) == (slots.size() + 1) / 2;
@@ -134,7 +135,7 @@ private:
                 increases.push_back(std::move(slot.increase));
                 slot.sequence.store(position + slots.size(), std::memory_order_release);
             }
-            /// Only if something was popped, so that a pop of an empty buffer does not take its cache line from the adds.
+            /// Only if something was popped: the store invalidates the cache line which every add reads in `isHalfFullWith`.
             if (count)
                 pop_position.store(position, std::memory_order_relaxed);
             return count;
@@ -144,6 +145,8 @@ private:
 
         [[nodiscard]] size_t getSizeApprox() const
         {
+            /// Relaxed loads may see an older `add_position` than `pop_position`, so the check keeps the subtraction from going
+            /// below zero.
             const size_t popped = pop_position.load(std::memory_order_relaxed);
             const size_t added = add_position.load(std::memory_order_relaxed);
             return added > popped ? added - popped : 0;
@@ -151,8 +154,8 @@ private:
 
     private:
         std::vector<Slot> slots;
+        /// On separate cache lines, so that the adds' increments of `add_position` do not invalidate `pop_position`, which every add reads.
         alignas(CH_CACHE_LINE_SIZE) std::atomic<size_t> add_position = 0;
-        /// Changed only by pops. Atomic because adds read it to tell how full the buffer is.
         alignas(CH_CACHE_LINE_SIZE) std::atomic<size_t> pop_position = 0;
     };
 

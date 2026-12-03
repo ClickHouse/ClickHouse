@@ -17,8 +17,8 @@ struct PriorityIncrease
     std::list<IFileCachePriority::EntryPtr>::iterator iterator;
 };
 
-/// Increases popped from `PendingPriorityIncreases`. On the stack, so that popping does not allocate.
-/// One more than a full buffer, for the hit which found it full.
+/// Increases popped from `PendingPriorityIncreases`, in a fixed capacity so that popping does not allocate.
+/// Fits the largest `pop`, or a full buffer plus the increase of the hit which found it full.
 using PriorityIncreases = boost::container::static_vector<
     PriorityIncrease,
     std::max(FILECACHE_MAX_BATCH_PRIORITY_INCREASE_MAX_APPLIED_PER_LOCK, FILECACHE_MAX_BATCH_PRIORITY_INCREASE_BUFFER_SIZE) + 1>;
@@ -31,7 +31,7 @@ public:
     explicit PendingPriorityIncreases(size_t buffer_size);
     ~PendingPriorityIncreases();
 
-    /// Current number of pending priority increases taken lock-free, i.e. does not account concurrent changes.
+    /// Approximate: adds and pops running at the same time can change the count while it is read.
     [[nodiscard]] size_t getSizeApprox() const;
 
     enum class AddResult
@@ -49,7 +49,7 @@ public:
     /// The write lock of the queue makes the callers pop one at a time.
     void pop(PriorityIncreases & increases, size_t max_increases, const CachePriorityGuard::WriteLock &);
 
-    /// Same, for all the increases in the buffer which the calling thread adds to.
+    /// Same, for the increases in the buffer which the calling thread adds to, up to the first one still being written.
     void popBufferOfCurrentThread(PriorityIncreases & increases, const CachePriorityGuard::WriteLock &);
 
 private:
