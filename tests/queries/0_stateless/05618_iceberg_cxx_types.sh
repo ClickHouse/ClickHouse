@@ -40,8 +40,8 @@ SELECT * EXCEPT binary_col, hex(binary_col) FROM icebergLocal('streams/default_v
 
 # `DefaultValues.json` is the same metadata with `initial-default` values for all added columns, so the first
 # row must return them instead of NULL (upstream test `StreamsTest.EndToEndWithDefaultValue`).
-# Bugs: the metadata file name is rejected (https://github.com/ClickHouse/ClickHouse/issues/129988) and
-# `initial-default` is not applied (https://github.com/ClickHouse/ClickHouse/issues/129992).
+# Regression test for https://github.com/ClickHouse/ClickHouse/issues/129988 (the metadata file name was rejected)
+# and https://github.com/ClickHouse/ClickHouse/issues/129992 (`initial-default` was not applied).
 $CLICKHOUSE_LOCAL --session_timezone UTC -q "
 SELECT 'streams/default_value with initial-default';
 SELECT * EXCEPT binary_col, hex(binary_col) FROM icebergLocal('streams/default_value', SETTINGS iceberg_metadata_file_path = 'metadata/DefaultValues.json') ORDER BY id;
