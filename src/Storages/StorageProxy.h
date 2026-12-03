@@ -71,6 +71,7 @@ public:
     }
     bool supportedPrewhereColumnsIncludeSubcolumns() const override { return getNested()->supportedPrewhereColumnsIncludeSubcolumns(); }
     bool supportsReplication() const override { return getNested()->supportsReplication(); }
+    bool isSharedStorage() const override { return getNested()->isSharedStorage(); }
     bool supportsParallelInsert() const override { return getNested()->supportsParallelInsert(); }
     bool isInsertOrderSensitive() const override { return getNested()->isInsertOrderSensitive(); }
     bool supportsDeduplication() const override { return getNested()->supportsDeduplication(); }
