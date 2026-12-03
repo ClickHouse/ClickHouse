@@ -369,7 +369,7 @@ String anchorRegexpToMatchWholeString(std::string_view regexp)
             if (in_class && pos < regexp.size())
             {
                 /// A class such as `\d` or `\p{Greek}` cannot start a range, an escaped character can.
-                can_start_range = std::string_view("dDsSwWpP").find(regexp[pos]) == std::string_view::npos;
+                can_start_range = !std::string_view("dDsSwWpP").contains(regexp[pos]);
                 if ((regexp[pos] == 'p' || regexp[pos] == 'P') && pos + 1 < regexp.size())
                 {
                     if (regexp[pos + 1] == '{')
