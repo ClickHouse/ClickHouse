@@ -451,6 +451,7 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
             return stopped_new;
         };
 
+        /// Returns whether a pass moved nothing.
         auto drain_buffers = [&](const std::vector<StoragePtr> & tables)
         {
             for (size_t pass = 0; pass <= tables.size(); ++pass)
@@ -473,10 +474,11 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
                 }
 
                 if (flushed == 0)
-                    break;
+                    return true;
 
                 LOG_TRACE(log, "Flushed {} buffers of tables before shutdown (pass {})", flushed, pass + 1);
             }
+            return false;
         };
 
         drain_buffers(list_tables());
@@ -498,12 +500,15 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
         }
 
         /// Collect what was written until loading and replication stopped.
-        drain_buffers(list_tables());
+        bool drained = drain_buffers(list_tables());
 
         /// Background writers stop before all tables are prepared, and what they wrote is drained while destinations still accept it.
         /// Every call lists the tables anew, so a writer that a stop creates or a drain loads is found by the next stop.
         while (stop_background_writes(list_tables()))
-            drain_buffers(list_tables());
+            drained = drain_buffers(list_tables());
+
+        if (!drained)
+            LOG_WARNING(log, "Buffered rows still move between tables after all flush passes, the tables likely write into each other in a loop");
 
         /// List again to include the tables that finished loading meanwhile.
         for (const auto & table : list_user_tables())
