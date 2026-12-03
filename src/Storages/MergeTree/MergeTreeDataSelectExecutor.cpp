@@ -177,19 +177,18 @@ struct CPUSlotHolder : boost::noncopyable
 {
     CPUSlotHolder(AcquiredSlotPtr slot_, bool preemptible)
         : slot(std::move(slot_))
-        , previous_lease(getCurrentCPULease())
+        , previous_lease(getCurrentCPUSlot())
     {
         if (auto * lease = dynamic_cast<ISlotLease *>(slot.get()))
         {
             lease->startConsumption();
-            if (lease->isParkingEnabled())
-                setCurrentCPULease(lease);
+            setCurrentCPUSlot(lease);
             if (preemptible)
                 renewable_lease = lease;
         }
     }
 
-    ~CPUSlotHolder() { setCurrentCPULease(previous_lease); }
+    ~CPUSlotHolder() { setCurrentCPUSlot(previous_lease); }
 
     /// Reports the CPU time spent to the workload scheduler, which can preempt the thread in return.
     /// Returns false if it did: the slot is lost, and the thread has to stop.
