@@ -143,7 +143,11 @@
             "resources/support-center/knowledge-base/tables-schema/recreate-table-across-terminals",
             "resources/support-center/knowledge-base/tables-schema/runbook-json",
             "resources/support-center/knowledge-base/tables-schema/schema-migration-tools",
-            "resources/support-center/knowledge-base/tables-schema/search-across-node-for-tables-with-a-wildcard"
+            "resources/support-center/knowledge-base/tables-schema/search-across-node-for-tables-with-a-wildcard",
+            "resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
+            "resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
+            "resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
+            "resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column"
           ]
         },
         {
@@ -157,7 +161,15 @@
             "resources/support-center/knowledge-base/queries-sql/how-to-insert-all-rows-from-another-table",
             "resources/support-center/knowledge-base/queries-sql/pivot",
             "resources/support-center/knowledge-base/queries-sql/useful-queries-for-troubleshooting",
-            "resources/support-center/knowledge-base/queries-sql/using-array-join-to-extract-and-query-attributes"
+            "resources/support-center/knowledge-base/queries-sql/using-array-join-to-extract-and-query-attributes",
+            "resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
+            "resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
+            "resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
+            "resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
+            "resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+            "resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
+            "resources/support-center/knowledge-base/queries-sql/softmax-udf",
+            "resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column"
           ]
         },
         {
@@ -216,7 +228,11 @@
             "resources/support-center/knowledge-base/data-management/dictionary-using-strings",
             "resources/support-center/knowledge-base/data-management/read-consistency",
             "resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats",
-            "resources/support-center/knowledge-base/data-management/when-is-ttl-applied"
+            "resources/support-center/knowledge-base/data-management/when-is-ttl-applied",
+            "resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
+            "resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
+            "resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
+            "resources/support-center/knowledge-base/data-management/reduce-backup-size"
           ]
         },
         {
@@ -253,6 +269,8 @@
                 "resources/support-center/knowledge-base/general-faqs/mapreduce",
                 "resources/support-center/knowledge-base/general-faqs/ne-tormozit",
                 "resources/support-center/knowledge-base/general-faqs/olap",
+                "resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+                "resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
                 "resources/support-center/knowledge-base/general-faqs/sql",
                 "resources/support-center/knowledge-base/general-faqs/updates",
                 "resources/support-center/knowledge-base/general-faqs/who-is-using-clickhouse",

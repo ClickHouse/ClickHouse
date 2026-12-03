@@ -132,7 +132,10 @@ bool explicitSelectionExportsSystemNamedCollections(const ASTBackupQuery::Elemen
 }
 
 /// Returns access required to execute BACKUP query.
-AccessRightsElements getRequiredAccessToBackup(const ASTBackupQuery::Elements & elements, std::optional<bool> backup_named_collections)
+AccessRightsElements getRequiredAccessToBackup(
+    const ASTBackupQuery::Elements & elements,
+    std::optional<bool> backup_named_collections,
+    bool backup_create_database_for_tables)
 {
     AccessRightsElements required_access;
     bool exports_named_collections = false;
@@ -143,6 +146,10 @@ AccessRightsElements getRequiredAccessToBackup(const ASTBackupQuery::Elements & 
             case ASTBackupQuery::TABLE:
             {
                 required_access.emplace_back(AccessType::BACKUP, element.database_name, element.table_name);
+                /// This setting also stores the database's CREATE query, which can carry engine
+                /// credentials, so require BACKUP on the whole database, as `BACKUP DATABASE` does.
+                if (backup_create_database_for_tables)
+                    required_access.emplace_back(AccessType::BACKUP, element.database_name);
                 /// Naming the table explicitly exports the collections unless `backup_named_collections`
                 /// turns the export off (see `backupNamedCollections`) or `EXCEPT DATA FROM TABLE` keeps
                 /// only the table's definition in the backup.
