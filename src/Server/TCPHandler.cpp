@@ -176,6 +176,7 @@ namespace ProfileEvents
 namespace DB::ErrorCodes
 {
     extern const int ABORTED;
+    extern const int ACCESS_DENIED;
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
@@ -679,6 +680,13 @@ void TCPHandler::runImpl()
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                         "Reading of QueryPlan packet is disabled. "
                         "Enable process_query_plan_packet in server config or disable serialize_query_plan setting.");
+
+                /// A plan fragment of parallel replicas is accepted only from another server of the cluster, which has
+                /// proven that it knows the cluster secret. Any other plan is a client's, allowed by the setting above.
+                if (query_state->query_context->getClientInfo().collaborate_with_initiator && !is_interserver_authenticated)
+                    throw Exception(ErrorCodes::ACCESS_DENIED,
+                        "A plan fragment of parallel replicas is accepted only from a server of a cluster with a `secret`. "
+                        "Configure a `secret` for the cluster in `cluster_for_parallel_replicas`.");
 
                 query_state->query_context->setQueryPlanDeserializationCallback([&query_state]()
                 {
@@ -3067,7 +3075,8 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     /// peer's bytes - which is what `process_query_plan_packet` exists to prevent, and a query
     /// rejected for having it off fails late enough that the drain runs.
     if (state.skipping_data || state.stage != QueryProcessingStage::QueryPlan || state.plan_and_sets
-        || !state.query_context || state.read_all_data)
+        || !state.query_context || state.read_all_data
+        || (state.query_context->getClientInfo().collaborate_with_initiator && !is_interserver_authenticated))
         throwUnexpectedPacket(Protocol::Client::QueryPlan);
 
     const auto & context = state.query_context;
