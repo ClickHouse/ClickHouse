@@ -763,6 +763,9 @@ def main():
     if is_clock_offset:
         clock_offset = choose_clock_offset()
         os.environ[CLOCK_OFFSET_ENV] = str(clock_offset)
+        # SeaweedFS uses the real clock and rejects the requests signed decades ahead with `RequestTimeTooSkewed`,
+        # so it runs without authentication here (see `setup_seaweedfs.sh`).
+        os.environ["SEAWEEDFS_DISABLE_AUTH"] = "1"
         shifted_time = datetime.datetime.fromtimestamp(time.time() + clock_offset, tz=datetime.timezone.utc)
         clock_offset_note = (
             f"Ran with the clocks shifted to {shifted_time:%Y-%m-%d %H:%M:%S} UTC ({CLOCK_OFFSET_ENV}={clock_offset})."
