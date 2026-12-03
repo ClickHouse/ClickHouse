@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 
 #include <fcntl.h>
 #include <sys/auxv.h>
@@ -179,14 +180,21 @@ void LoadedLibrary::mapAndParse()
 
     /// Locate the dynamic section, the thread-local template, and the read-only-relocations region.
     const DynamicEntry * dynamic_section = nullptr;
+    size_t dynamic_entries_count = 0;
     for (const auto & segment : program_headers)
     {
         switch (segment.type)
         {
             case static_cast<uint32_t>(SegmentType::Dynamic):
                 dynamic_section = reinterpret_cast<const DynamicEntry *>(load_bias + segment.virtual_address);
+                dynamic_entries_count = segment.memory_size / sizeof(DynamicEntry);
+                checkMapped(dynamic_section, dynamic_entries_count * sizeof(DynamicEntry), false, "the dynamic section");
                 break;
             case static_cast<uint32_t>(SegmentType::ThreadLocalStorage):
+                if (segment.file_size > segment.memory_size)
+                    throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                        "Shared object '{}' has a thread-local template larger in the file than in memory", file_path);
+                checkMapped(load_bias + segment.virtual_address, segment.file_size, false, "the thread-local template");
                 tls_template = std::span<const std::byte>(
                     reinterpret_cast<const std::byte *>(load_bias + segment.virtual_address), segment.file_size);
                 tls_memory_size = segment.memory_size;
@@ -194,6 +202,7 @@ void LoadedLibrary::mapAndParse()
                 break;
             case static_cast<uint32_t>(SegmentType::GNURelocationsReadOnly):
                 relro_start = reinterpret_cast<std::byte *>(roundDownToPage(load_bias + segment.virtual_address));
+                checkMapped(load_bias + segment.virtual_address, segment.memory_size, true, "the RELRO region");
                 relro_size = roundDownToPage(load_bias + segment.virtual_address + segment.memory_size)
                     - reinterpret_cast<uint64_t>(relro_start);
                 break;
@@ -205,7 +214,7 @@ void LoadedLibrary::mapAndParse()
     if (dynamic_section == nullptr)
         throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "Shared object '{}' has no dynamic section", file_path);
 
-    parseDynamicSection(dynamic_section);
+    parseDynamicSection(dynamic_section, dynamic_entries_count);
 
     if (shared_object_name.empty())
         shared_object_name = requested_name;
@@ -296,6 +305,13 @@ void LoadedLibrary::mapSegments(
                 "Shared object '{}' has a segment that is both writable and executable, which is not supported", file_path);
 
         uint64_t segment_address = load_bias + segment.virtual_address;
+        if (segment.memory_size != 0)
+            mapped_ranges.push_back(MappedRange{
+                .begin = segment_address,
+                .end = segment_address + segment.memory_size,
+                .readable = (protection & PROT_READ) != 0,
+                .writable = (protection & PROT_WRITE) != 0});
+
         uint64_t mapping_address = roundDownToPage(segment_address);
         uint64_t page_offset = segment_address - mapping_address;
         uint64_t file_mapping_length = segment.file_size + page_offset;
@@ -352,7 +368,45 @@ void LoadedLibrary::mapSegments(
 }
 
 
-void LoadedLibrary::parseDynamicSection(const DynamicEntry * dynamic_section)
+void LoadedLibrary::checkMapped(uint64_t address, uint64_t size, bool writable, const char * what) const
+{
+    if (size == 0)
+        return;
+    for (const auto & range : mapped_ranges)
+    {
+        if (address >= range.begin && address < range.end && size <= range.end - address)
+        {
+            if (range.readable && (range.writable || !writable))
+                return;
+            break;
+        }
+    }
+    throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+        "Shared object '{}' is malformed: {} ({} bytes at offset {} from the load address) is not within a {} loadable segment",
+        file_path, what, size, address - reinterpret_cast<uint64_t>(load_address), writable ? "writable" : "readable");
+}
+
+
+const char * LoadedLibrary::stringAt(uint64_t offset) const
+{
+    /// The string table is checked to end with a zero byte, so every string within it is terminated.
+    if (offset >= string_table_size)
+        throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+            "String offset {} is out of bounds of the string table ({} bytes) in '{}'", offset, string_table_size, file_path);
+    return string_table + offset;
+}
+
+
+const Symbol & LoadedLibrary::symbolAt(uint32_t index) const
+{
+    if (index >= symbol_count)
+        throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+            "Symbol index {} is out of bounds of the symbol table ({} symbols) in '{}'", index, symbol_count, file_path);
+    return symbol_table[index];
+}
+
+
+void LoadedLibrary::parseDynamicSection(const DynamicEntry * dynamic_section, size_t dynamic_entries_count)
 {
     /// Addresses that need collecting before the string table is known.
     std::vector<uint64_t> needed_name_offsets;
@@ -372,7 +426,10 @@ void LoadedLibrary::parseDynamicSection(const DynamicEntry * dynamic_section)
 
     uint64_t plt_relocations_bytes = 0;
 
-    for (const DynamicEntry * entry = dynamic_section; entry->tag != static_cast<int64_t>(DynamicTag::Null); ++entry)
+    /// The dynamic section is bounded by its `PT_DYNAMIC` segment, and must be terminated with `DT_NULL` within it.
+    const DynamicEntry * dynamic_section_end = dynamic_section + dynamic_entries_count;
+    const DynamicEntry * entry = dynamic_section;
+    for (; entry != dynamic_section_end && entry->tag != static_cast<int64_t>(DynamicTag::Null); ++entry)
     {
         /// Table addresses are link-time addresses and need the load bias; sizes and offsets do not.
         uint64_t biased = load_bias + entry->value;
@@ -427,29 +484,48 @@ void LoadedLibrary::parseDynamicSection(const DynamicEntry * dynamic_section)
         }
     }
 
+    if (entry == dynamic_section_end)
+        throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "The dynamic section of '{}' is not terminated by DT_NULL", file_path);
+
     if (string_table == nullptr || symbol_table == nullptr)
         throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
             "Shared object '{}' has no string table or symbol table", file_path);
+
+    /// Every table named by the dynamic section must lie within the mapped segments. The string table must
+    /// end with a zero byte, so that no string within it runs past its end.
+    checkMapped(string_table, string_table_size, false, "the string table");
+    if (string_table_size == 0 || string_table[string_table_size - 1] != '\0')
+        throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "The string table of '{}' is empty or not terminated", file_path);
 
     if (text_relocations)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "Shared object '{}' needs writable-text relocations (DT_TEXTREL), which are not supported", file_path);
 
     plt_relocations_count = plt_relocations_bytes / sizeof(RelocationWithAddend);
+    if (rela_relocations_count != 0)
+        checkMapped(rela_relocations, rela_relocations_count * sizeof(RelocationWithAddend), false, "the relocation table");
+    if (plt_relocations_count != 0)
+        checkMapped(plt_relocations, plt_relocations_count * sizeof(RelocationWithAddend), false, "the PLT relocation table");
+    if (relr_relocations_count != 0)
+        checkMapped(relr_relocations, relr_relocations_count * sizeof(uint64_t), false, "the RELR relocation table");
+
     if (init_array_data)
+    {
         init_array = std::span<const Initializer>(init_array_data, init_array_size / sizeof(Initializer));
+        checkMapped(init_array.data(), init_array.size_bytes(), false, "the initializer array");
+    }
     if (fini_array_data)
+    {
         fini_array = std::span<const Finalizer>(fini_array_data, fini_array_size / sizeof(Finalizer));
+        checkMapped(fini_array.data(), fini_array.size_bytes(), false, "the finalizer array");
+    }
 
     symbol_count = countSymbols();
+    checkMapped(symbol_table, symbol_count * sizeof(Symbol), false, "the symbol table");
+    if (version_symbols != nullptr)
+        checkMapped(version_symbols, symbol_count * sizeof(uint16_t), false, "the symbol version table");
 
     /// Resolve the collected string-table offsets now that we know where the string table is.
-    auto stringAt = [this](uint64_t offset) -> std::string
-    {
-        if (offset >= string_table_size)
-            throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "String offset out of bounds in '{}'", file_path);
-        return std::string(string_table + offset);
-    };
 
     for (uint64_t offset : needed_name_offsets)
         needed_libraries.push_back(stringAt(offset));
@@ -478,16 +554,38 @@ void LoadedLibrary::parseDynamicSection(const DynamicEntry * dynamic_section)
 
 size_t LoadedLibrary::countSymbols() const
 {
+    /// The hash tables are validated here, once: their bucket and Bloom filter sizes must be nonzero and the
+    /// whole of each table must lie within the mapped segments, so that lookups can use them unchecked.
+
     /// The System-V hash table records the symbol count directly (its second word is "nchain").
     if (sysv_hash_table != nullptr)
-        return sysv_hash_table[1];
+    {
+        checkMapped(sysv_hash_table, 2 * sizeof(uint32_t), false, "the hash table");
+        uint64_t bucket_count = sysv_hash_table[0];
+        uint64_t chain_count = sysv_hash_table[1];
+        if (bucket_count == 0)
+            throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "The hash table of '{}' has no buckets", file_path);
+        checkMapped(sysv_hash_table, (2 + bucket_count + chain_count) * sizeof(uint32_t), false, "the hash table");
+        /// Lookups use the GNU hash table when both exist, so the count must be derived from it then.
+        if (gnu_hash_table == nullptr)
+            return chain_count;
+    }
 
     /// The GNU hash table does not; the highest symbol index is found by walking to the end of the longest chain.
     if (gnu_hash_table != nullptr)
     {
+        checkMapped(gnu_hash_table, 4 * sizeof(uint32_t), false, "the GNU hash table");
         uint32_t bucket_count = gnu_hash_table[0];
         uint32_t symbol_offset = gnu_hash_table[1];
         uint32_t bloom_word_count = gnu_hash_table[2];
+        uint32_t bloom_shift = gnu_hash_table[3];
+        if (bucket_count == 0 || bloom_word_count == 0 || bloom_shift >= 32)
+            throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                "The GNU hash table of '{}' has no buckets, no Bloom filter, or an invalid Bloom filter shift", file_path);
+        checkMapped(gnu_hash_table,
+            4 * sizeof(uint32_t) + uint64_t{bloom_word_count} * sizeof(uint64_t) + uint64_t{bucket_count} * sizeof(uint32_t),
+            false, "the GNU hash table");
+
         const uint32_t * buckets = gnu_hash_table + 4 + bloom_word_count * (sizeof(uint64_t) / sizeof(uint32_t));
         const uint32_t * chain = buckets + bucket_count;
 
@@ -496,9 +594,20 @@ size_t LoadedLibrary::countSymbols() const
             highest = std::max(highest, buckets[i]);
         if (highest < symbol_offset)
             return symbol_offset;
-        while (!(chain[highest - symbol_offset] & 1))
+        /// Every chain ends with an entry that has the low bit set; the last one must do so within the table's
+        /// segment. Since all chains are walked forward from a bucket not past `highest`, every walk in
+        /// `findDefinedSymbol` ends within the `symbol_count` entries found here.
+        for (;;)
+        {
+            const uint32_t * chain_entry = chain + (uint64_t{highest} - symbol_offset);
+            checkMapped(chain_entry, sizeof(uint32_t), false, "the GNU hash chain");
+            if (*chain_entry & 1)
+                break;
+            if (highest == std::numeric_limits<uint32_t>::max())
+                throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "The GNU hash chain of '{}' is not terminated", file_path);
             ++highest;
-        return highest + 1;
+        }
+        return uint64_t{highest} + 1;
     }
 
     return 0;
@@ -525,12 +634,14 @@ void LoadedLibrary::buildVersionIndex(
         const auto * definition = static_cast<const VersionDefinition *>(version_definitions);
         for (uint16_t i = 0; i < definitions_count; ++i)
         {
+            checkMapped(definition, sizeof(VersionDefinition), false, "a version definition");
             /// The first auxiliary entry holds the version's own name.
             const auto * aux = reinterpret_cast<const VersionDefinitionAux *>(
                 reinterpret_cast<const char *>(definition) + definition->vd_aux);
+            checkMapped(aux, sizeof(VersionDefinitionAux), false, "a version definition");
             uint16_t index = definition->vd_ndx & VERSION_INDEX_MASK;
             ensureSize(index);
-            version_names_by_index[index] = string_table + aux->vda_name;
+            version_names_by_index[index] = stringAt(aux->vda_name);
 
             if (definition->vd_next == 0)
                 break;
@@ -544,13 +655,16 @@ void LoadedLibrary::buildVersionIndex(
         const auto * need = static_cast<const VersionNeed *>(version_needs);
         for (uint16_t i = 0; i < needs_count; ++i)
         {
+            checkMapped(need, sizeof(VersionNeed), false, "a version requirement");
             const auto * aux = reinterpret_cast<const VersionNeedAux *>(
                 reinterpret_cast<const char *>(need) + need->vn_aux);
-            for (;;)
+            /// The auxiliary entries form a list of `vn_cnt` elements; bounding the walk by it also stops a cycle.
+            for (uint16_t j = 0; j < need->vn_cnt; ++j)
             {
+                checkMapped(aux, sizeof(VersionNeedAux), false, "a version requirement");
                 uint16_t index = aux->vna_other & VERSION_INDEX_MASK;
                 ensureSize(index);
-                version_names_by_index[index] = string_table + aux->vna_name;
+                version_names_by_index[index] = stringAt(aux->vna_name);
                 if (aux->vna_next == 0)
                     break;
                 aux = reinterpret_cast<const VersionNeedAux *>(reinterpret_cast<const char *>(aux) + aux->vna_next);
@@ -646,6 +760,9 @@ const Symbol * LoadedLibrary::findDefinedSymbol(const char * name, const Version
             return nullptr;
         for (;;)
         {
+            /// `symbol_count` was derived from this table, so a well-formed chain always ends before it.
+            if (index >= symbol_count)
+                throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "The GNU hash table of '{}' is malformed", file_path);
             uint32_t chain_hash = chain[index - symbol_offset];
             /// The chain stores hashes with the low bit reserved as an end-of-chain flag.
             if (((chain_hash ^ name_hash) >> 1) == 0 && consider(index))
@@ -661,9 +778,15 @@ const Symbol * LoadedLibrary::findDefinedSymbol(const char * name, const Version
         const uint32_t * buckets = sysv_hash_table + 2;
         const uint32_t * chain = buckets + bucket_count;
         uint32_t name_hash = computeSystemVHash(name);
+        /// Bounding the walk by the number of symbols stops a malformed chain that forms a cycle.
+        size_t steps = 0;
         for (uint32_t index = buckets[name_hash % bucket_count]; index != STN_UNDEF; index = chain[index])
+        {
+            if (index >= symbol_count || ++steps > symbol_count)
+                throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "The hash table of '{}' is malformed", file_path);
             if (consider(index))
                 return exact_match;
+        }
     }
 
     return exact_match ? exact_match : best_default;
@@ -699,15 +822,15 @@ void * ResolvedSymbol::finalAddress() const
 VersionRequirement LoadedLibrary::importedSymbolVersion(uint32_t symbol_index) const
 {
     VersionRequirement requirement;
+    requirement.weak = symbolAt(symbol_index).isWeak();
     requirement.name = versionNameOfSymbol(symbol_index);
-    requirement.weak = symbol_table[symbol_index].isWeak();
     return requirement;
 }
 
 
 ResolvedSymbol LoadedLibrary::resolveForRelocation(uint32_t symbol_index, const SymbolResolver & resolver) const
 {
-    const Symbol & symbol = symbol_table[symbol_index];
+    const Symbol & symbol = symbolAt(symbol_index);
     const char * name = symbolName(symbol);
 
     ResolvedSymbol own_definition{this, &symbol, reinterpret_cast<void *>(load_bias + symbol.value), true};
@@ -742,6 +865,10 @@ bool LoadedLibrary::applyOneRelocation(const RelocationWithAddend & relocation, 
 {
     uint32_t type = relocation.type();
     auto * target = reinterpret_cast<uint64_t *>(load_bias + relocation.offset);
+    /// Every relocation writes into the object itself, and never into its read-only segments (DT_TEXTREL is
+    /// rejected). A copy relocation writes the size of its symbol, checked below; every other one writes a word.
+    if (type != RelocationType::Copy)
+        checkMapped(target, sizeof(uint64_t), true, "the target of a relocation");
 
     if (type == RelocationType::Relative)
     {
@@ -765,12 +892,14 @@ bool LoadedLibrary::applyOneRelocation(const RelocationWithAddend & relocation, 
     else if (type == RelocationType::Copy)
     {
         ResolvedSymbol resolved = resolveForRelocation(relocation.symbolIndex(), resolver);
+        const Symbol & symbol = symbolAt(relocation.symbolIndex());
         /// An unresolved weak reference has no data to copy.
         if (resolved.address == nullptr)
             throw Exception(ErrorCodes::CANNOT_DLOPEN,
                 "Cannot apply a copy relocation against the undefined symbol '{}' in '{}'",
-                symbolName(symbol_table[relocation.symbolIndex()]), file_path);
-        std::memcpy(target, resolved.address, symbol_table[relocation.symbolIndex()].size);
+                symbolName(symbol), file_path);
+        checkMapped(target, symbol.size, true, "the target of a copy relocation");
+        std::memcpy(target, resolved.address, symbol.size);
     }
     else if (type == RelocationType::TLSModuleID)
     {
@@ -824,6 +953,7 @@ void LoadedLibrary::applyCompactRelativeRelocations()
         if ((entry & 1) == 0)
         {
             where = reinterpret_cast<uint64_t *>(load_bias + entry);
+            checkMapped(where, sizeof(uint64_t), true, "the target of a RELR relocation");
             *where += load_bias;
             ++where;
         }
@@ -835,8 +965,13 @@ void LoadedLibrary::applyCompactRelativeRelocations()
 
             uint64_t bitmap = entry >> 1;
             for (uint64_t bit = 0; bitmap != 0; bitmap >>= 1, ++bit)
+            {
                 if (bitmap & 1)
+                {
+                    checkMapped(where + bit, sizeof(uint64_t), true, "the target of a RELR relocation");
                     where[bit] += load_bias;
+                }
+            }
             where += 63;
         }
     }

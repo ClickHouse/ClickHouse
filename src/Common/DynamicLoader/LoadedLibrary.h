@@ -128,6 +128,18 @@ private:
     size_t mapped_size = 0;             /// Size of that reserved region.
     uint64_t load_bias = 0;             /// Added to every link-time address to get a run-time address.
 
+    /// The run-time address ranges of the `PT_LOAD` segments, exactly as described by the program headers.
+    /// Every table, string and relocation target named by the (untrusted) dynamic section is checked to lie
+    /// within one of them before it is accessed.
+    struct MappedRange
+    {
+        uint64_t begin = 0;
+        uint64_t end = 0;
+        bool readable = false;
+        bool writable = false;
+    };
+    std::vector<MappedRange> mapped_ranges;
+
     /// The RELRO region (page-aligned), if any.
     std::byte * relro_start = nullptr;
     size_t relro_size = 0;
@@ -182,15 +194,29 @@ private:
 
     /// Helpers used by mapAndParse().
     void mapSegments(int file_descriptor, uint64_t file_size, const ProgramHeader * program_headers, size_t program_header_count);
-    void parseDynamicSection(const DynamicEntry * dynamic_section);
+    void parseDynamicSection(const DynamicEntry * dynamic_section, size_t dynamic_entries_count);
     void buildVersionIndex(
         const void * version_definitions, uint16_t definitions_count,
         const void * version_needs, uint16_t needs_count);
     [[nodiscard]] size_t countSymbols() const;
 
+    /// Throws `CANNOT_PARSE_ELF` unless `size` bytes starting at `address` lie within a single loadable segment
+    /// that is readable (and writable, if `writable` is set). `what` names the data for the error message.
+    void checkMapped(uint64_t address, uint64_t size, bool writable, const char * what) const;
+    void checkMapped(const void * address, uint64_t size, bool writable, const char * what) const
+    {
+        checkMapped(reinterpret_cast<uint64_t>(address), size, writable, what);
+    }
+
+    /// The string at `offset` in the string table, or an exception if the offset is out of bounds.
+    [[nodiscard]] const char * stringAt(uint64_t offset) const;
+
+    /// The symbol table entry at `index`, or an exception if the index is out of bounds.
+    [[nodiscard]] const Symbol & symbolAt(uint32_t index) const;
+
     /// Helpers used by lookup(). Walks the appropriate hash chain, honoring symbol versioning.
     const Symbol * findDefinedSymbol(const char * name, const VersionRequirement & version) const;
-    [[nodiscard]] const char * symbolName(const Symbol & symbol) const { return string_table + symbol.name_offset; }
+    [[nodiscard]] const char * symbolName(const Symbol & symbol) const { return stringAt(symbol.name_offset); }
     [[nodiscard]] const char * versionNameOfSymbol(uint32_t symbol_index) const;
 
     /// Relocation helpers.

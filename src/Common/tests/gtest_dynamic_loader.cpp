@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -585,6 +586,147 @@ TEST(DynamicLoader, MalformedLoadSegmentIsRejected)
         }
         ASSERT_TRUE(patched);
     }
+
+    DynamicLoader loader;
+    EXPECT_THROW(loader.open(path.string()), DB::Exception);
+}
+
+
+namespace
+{
+
+/// Read a value of type `T` at `offset` of the file, or write it there.
+template <typename T>
+T readAt(std::fstream & stream, uint64_t offset)
+{
+    T value{};
+    stream.seekg(static_cast<std::streamoff>(offset));
+    stream.read(reinterpret_cast<char *>(&value), sizeof(value));
+    if (!stream.good())
+        throw std::runtime_error("cannot read the shared object");
+    return value;
+}
+
+template <typename T>
+void writeAt(std::fstream & stream, uint64_t offset, const T & value)
+{
+    stream.seekp(static_cast<std::streamoff>(offset));
+    stream.write(reinterpret_cast<const char *>(&value), sizeof(value));
+    if (!stream.good())
+        throw std::runtime_error("cannot write the shared object");
+}
+
+std::vector<DB::DynamicLinker::ProgramHeader> readProgramHeaders(std::fstream & stream)
+{
+    auto header = readAt<DB::DynamicLinker::ElfHeader>(stream, 0);
+    std::vector<DB::DynamicLinker::ProgramHeader> result;
+    for (size_t i = 0; i < header.program_header_count; ++i)
+        result.push_back(readAt<DB::DynamicLinker::ProgramHeader>(
+            stream, header.program_header_offset + i * sizeof(DB::DynamicLinker::ProgramHeader)));
+    return result;
+}
+
+/// The file offset of the program header of the first segment of `type`.
+uint64_t programHeaderOffset(std::fstream & stream, DB::DynamicLinker::SegmentType type)
+{
+    auto header = readAt<DB::DynamicLinker::ElfHeader>(stream, 0);
+    for (size_t i = 0; i < header.program_header_count; ++i)
+    {
+        uint64_t offset = header.program_header_offset + i * sizeof(DB::DynamicLinker::ProgramHeader);
+        if (readAt<DB::DynamicLinker::ProgramHeader>(stream, offset).type == static_cast<uint32_t>(type))
+            return offset;
+    }
+    throw std::runtime_error("no segment of the requested type");
+}
+
+/// Translate a link-time address into the file offset holding its bytes.
+uint64_t fileOffsetOfAddress(std::fstream & stream, uint64_t address)
+{
+    for (const auto & segment : readProgramHeaders(stream))
+        if (segment.type == static_cast<uint32_t>(DB::DynamicLinker::SegmentType::Load)
+            && address >= segment.virtual_address && address < segment.virtual_address + segment.file_size)
+            return segment.file_offset + (address - segment.virtual_address);
+    throw std::runtime_error("the address is not backed by the file");
+}
+
+}
+
+
+/// A dynamic section without a terminating `DT_NULL` within its segment is rejected instead of being read past.
+TEST(DynamicLoader, UnterminatedDynamicSectionIsRejected)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_unterminated_dynamic";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    if (!compileSharedObject(compiler, directory, "malformed", "int value(void) { return 1; }"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const fs::path path = directory / "malformed.so";
+    {
+        std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
+        uint64_t offset = programHeaderOffset(stream, DB::DynamicLinker::SegmentType::Dynamic);
+        auto segment = readAt<DB::DynamicLinker::ProgramHeader>(stream, offset);
+        /// Shrink the segment to its first entry, which is not `DT_NULL`.
+        segment.memory_size = sizeof(DB::DynamicLinker::DynamicEntry);
+        writeAt(stream, offset, segment);
+    }
+
+    DynamicLoader loader;
+    EXPECT_THROW(loader.open(path.string()), DB::Exception);
+}
+
+
+/// A relocation whose target lies outside of the object is rejected instead of being written through.
+TEST(DynamicLoader, RelocationOutsideOfObjectIsRejected)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_bad_relocation";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    /// A pointer initialized with an address needs a relative relocation; keep them in the `RELA` table.
+    const std::string source = R"(
+        int target = 1;
+        int * pointer = &target;
+        int value(void) { return *pointer; }
+    )";
+    if (!compileSharedObject(compiler, directory, "malformed", source, "-Wl,-z,nopack-relative-relocs")
+        && !compileSharedObject(compiler, directory, "malformed", source))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const fs::path path = directory / "malformed.so";
+    bool patched = false;
+    {
+        std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
+        auto dynamic = readAt<DB::DynamicLinker::ProgramHeader>(
+            stream, programHeaderOffset(stream, DB::DynamicLinker::SegmentType::Dynamic));
+        for (uint64_t offset = dynamic.file_offset; offset < dynamic.file_offset + dynamic.file_size;
+             offset += sizeof(DB::DynamicLinker::DynamicEntry))
+        {
+            auto entry = readAt<DB::DynamicLinker::DynamicEntry>(stream, offset);
+            if (entry.tag == static_cast<int64_t>(DB::DynamicLinker::DynamicTag::Null))
+                break;
+            if (entry.tag != static_cast<int64_t>(DB::DynamicLinker::DynamicTag::RelocationsWithAddend))
+                continue;
+            /// Point the first relocation far past the end of the object.
+            uint64_t relocation_offset = fileOffsetOfAddress(stream, entry.value);
+            auto relocation = readAt<DB::DynamicLinker::RelocationWithAddend>(stream, relocation_offset);
+            relocation.offset += 1ULL << 40;
+            writeAt(stream, relocation_offset, relocation);
+            patched = true;
+            break;
+        }
+    }
+    if (!patched)
+        GTEST_SKIP() << "the shared object has no RELA relocations";
 
     DynamicLoader loader;
     EXPECT_THROW(loader.open(path.string()), DB::Exception);
