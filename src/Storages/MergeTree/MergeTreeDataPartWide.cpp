@@ -468,7 +468,8 @@ void MergeTreeDataPartWide::loadMarksToCache(const Names & column_names, MarkCac
                 read_settings,
                 /*load_marks_threadpool=*/ nullptr,
                 /*num_columns_in_mark=*/ 1,
-                context->getSettingsRef()[Setting::use_streaming_marks_compression]));
+                context->getSettingsRef()[Setting::use_streaming_marks_compression],
+                /*decode_all_marks=*/ true));
 
             loaders.back()->startAsyncLoad();
         });

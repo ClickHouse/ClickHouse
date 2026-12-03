@@ -292,6 +292,18 @@ struct MarksInCompressedFile::CompressedFile
         cache_update.store(true, std::memory_order_release);
     }
 
+    /// Returns the bit-packed marks of the whole file. Makes them, unless they are already made.
+    std::shared_ptr<MarksInCompressedFile> getOrMakePacked()
+    {
+        /// The marks belong to the mark cache, not to the query that happens to decode them.
+        ServerOwnedMemoryScope server_owned_memory;
+        std::lock_guard lock(mutex);
+
+        if (!packed)
+            pack();
+        return packed;
+    }
+
     /// Returns nullptr if the block is not decoded and will not be, because the marks of the whole file are bit-packed now.
     const DecodedBlock * getDecodedBlock(size_t block_idx)
     {
@@ -501,6 +513,13 @@ std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::getPacked() const
     if (compressed_file && compressed_file->all_marks.load(std::memory_order_acquire))
         return compressed_file->packed;
     return nullptr;
+}
+
+std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::decodeAll() const
+{
+    if (!compressed_file)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Only marks that are decoded on demand can be decoded as a whole");
+    return compressed_file->getOrMakePacked();
 }
 
 MarkInCompressedFile MarksInCompressedFile::get(size_t idx) const

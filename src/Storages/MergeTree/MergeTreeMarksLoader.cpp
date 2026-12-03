@@ -123,7 +123,8 @@ MergeTreeMarksLoader::MergeTreeMarksLoader(
     const ReadSettings & read_settings_,
     ThreadPool * load_marks_threadpool_,
     size_t num_columns_in_mark_,
-    bool use_streaming_compression_)
+    bool use_streaming_compression_,
+    bool decode_all_marks_)
     : data_part_reader(data_part_reader_)
     , mark_cache(mark_cache_)
     , mrk_path(mrk_path_)
@@ -133,6 +134,7 @@ MergeTreeMarksLoader::MergeTreeMarksLoader(
     , read_settings(read_settings_)
     , num_columns_in_mark(num_columns_in_mark_)
     , use_streaming_compression(use_streaming_compression_)
+    , decode_all_marks(decode_all_marks_)
     , load_marks_threadpool(load_marks_threadpool_)
 {
 }
@@ -235,8 +237,10 @@ MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksImpl()
     /// for integer columns and 5 bytes per mark for string columns. A compressed file larger than that
     /// (for example, with the `NONE` or `LZ4` codecs) would be decoded as a whole by the first read,
     /// so decode and bit-pack all its marks while reading it, without keeping it in memory.
+    /// The same if the caller wants all the marks to be ready.
     static constexpr size_t max_retained_compressed_bytes_per_mark = 4;
-    bool retain_compressed_file = index_granularity_info.mark_type.compressed
+    bool retain_compressed_file = !decode_all_marks
+        && index_granularity_info.mark_type.compressed
         && file_size <= total_marks * max_retained_compressed_bytes_per_mark;
 
     auto buffer = data_part_storage->readFile(mrk_path, read_settings.adjustBufferSize(file_size), file_size);
@@ -400,6 +404,16 @@ MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksSync()
             loaded_marks = mark_cache->getWithoutMetrics(key);
             if (!loaded_marks)
                 loaded_marks = loadMarksImpl();
+        }
+
+        if (decode_all_marks && loaded_marks && loaded_marks->isDecodedOnDemand())
+        {
+            /// The marks were in the cache: a query has loaded them from a compressed file and has not read all of them.
+            auto packed_marks = loaded_marks->decodeAll();
+            /// It does nothing if the cache does not hold these marks anymore, for example, if it has evicted them
+            /// or if a reader of the marks has replaced them already.
+            mark_cache->replaceIfMatches(key, loaded_marks, packed_marks);
+            loaded_marks = std::move(packed_marks);
         }
     }
     else

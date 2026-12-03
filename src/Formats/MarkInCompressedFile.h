@@ -136,6 +136,11 @@ public:
     /// Once it is not nullptr, `get` takes the marks from it.
     [[nodiscard]] std::shared_ptr<MarksInCompressedFile> getPacked() const;
 
+    /// Decodes the blocks of a compressed file that are not decoded yet, and returns the bit-packed marks of the whole file,
+    /// the same ones as `getPacked` returns after that. It is for a caller that wants all the marks to be ready,
+    /// such as prewarming of the mark cache. Only for marks that are decoded on demand.
+    [[nodiscard]] std::shared_ptr<MarksInCompressedFile> decodeAll() const;
+
     [[nodiscard]] size_t approximateMemoryUsage() const;
 
     [[nodiscard]] size_t getNumberOfMarks() const { return num_marks; }

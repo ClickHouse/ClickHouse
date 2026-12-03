@@ -48,6 +48,8 @@ using MergeTreeMarksGetterPtr = std::unique_ptr<const MergeTreeMarksGetter>;
 class MergeTreeMarksLoader
 {
 public:
+    /// `decode_all_marks_` is for a caller that wants all the marks to be ready, such as prewarming of the mark cache:
+    /// the marks of a compressed file are decoded as a whole instead of being decoded on demand.
     MergeTreeMarksLoader(
         MergeTreeDataPartInfoForReaderPtr data_part_reader_,
         MarkCache * mark_cache_,
@@ -58,7 +60,8 @@ public:
         const ReadSettings & read_settings_,
         ThreadPool * load_marks_threadpool_,
         size_t num_columns_in_mark_,
-        bool use_streaming_compression_);
+        bool use_streaming_compression_,
+        bool decode_all_marks_ = false);
 
     ~MergeTreeMarksLoader();
 
@@ -76,6 +79,7 @@ private:
     const ReadSettings read_settings;
     const size_t num_columns_in_mark;
     const bool use_streaming_compression;
+    const bool decode_all_marks;
 
     std::mutex load_mutex;
     MarkCache::MappedPtr marks;
