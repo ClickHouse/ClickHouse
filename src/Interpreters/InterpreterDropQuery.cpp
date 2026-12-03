@@ -426,14 +426,14 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             NamedCollectionFactory::instance().removeDependencies(table_id);
             database->dropTable(context_, table_id.table_name, query.sync);
 
-            /// Drop the hidden objects owned by the IVF organization of the table (the centroids table and dictionary).
-            if (has_ivf_organization)
-                dropIvfInnerObjects(table_id, context_);
-
             /// We have to clear mmapio cache when dropping table from Ordinary database
             /// to avoid reading old data if new table with the same name is created
             if (database->getUUID() == UUIDHelpers::Nil)
                 context_->clearMMappedFileCache();
+
+            /// Drop the hidden objects owned by the IVF organization of the table (the centroids table and dictionary).
+            if (has_ivf_organization)
+                dropIvfInnerObjects(table_id, context_);
         }
 
         db = database;
