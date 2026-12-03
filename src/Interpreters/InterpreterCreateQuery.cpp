@@ -4546,7 +4546,10 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
 
     /// Required here, not where the collections are read: `ON CLUSTER`, `Replicated` databases and the loading of a dictionary
     /// read them with full access.
-    required_access.append_range(getNamedCollectionsOfDefinition(create).getUseRights());
+    /// A dictionary is loaded with the global context, so the grant on the collection of its source is required here. The
+    /// rest of the definition is built with this context, which checks its collections.
+    if (auto collection_name = getNamedCollectionOfDictionarySource(create); collection_name && !collection_name->empty())
+        required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
 
     return required_access;
 }

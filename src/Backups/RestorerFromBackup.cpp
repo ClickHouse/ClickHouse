@@ -380,11 +380,29 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 
     /// The hosts of `RESTORE ... ON CLUSTER` create the objects without the user, with only the rights on named collections
     /// derived from their definitions, which they cannot verify: so their initiator requires them. A local `RESTORE` creates
-    /// them with the user's context, which checks the overrides of the stored keys exactly.
-    auto named_collection_rights = [&](const NamedCollectionsOfQuery & collections)
+    /// them with the user's context, which checks their collections, except for the source of a dictionary, which is loaded
+    /// with the global context.
+    auto named_collection_rights = [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced)
     {
-        return mode == Mode::CHECK_ACCESS_ONLY ? collections.getRights() : collections.getUseRights();
+        if (mode == Mode::CHECK_ACCESS_ONLY)
+            return getNamedCollectionsOfDefinition(create, replaced).getRights();
+        AccessRightsElements rights;
+        if (!replaced.external_dictionary_source)
+        {
+            if (auto collection_name = InterpreterCreateQuery::getNamedCollectionOfDictionarySource(create); collection_name && !collection_name->empty())
+                rights.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
+        }
+        return rights;
     };
+
+    /// The hosts open the base backups that the metadata of the backup names, with the rights on their collections
+    /// (see `BackupImpl::getBaseBackupUnlocked`). Opening them here, with the user's context, checks those rights.
+    if (mode == Mode::CHECK_ACCESS_ONLY)
+    {
+        auto base_backup = backup->getBaseBackup();
+        while (base_backup)
+            base_backup = base_backup->getBaseBackup();
+    }
 
     /// Whether the hosts that create the objects replace them by `Null` ones. Only a value in the query reaches the hosts of
     /// `ON CLUSTER`: a host may drop a session value.
@@ -455,7 +473,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
                     if (!skipped)
                     {
-                        required_access.append_range(named_collection_rights(getNamedCollectionsOfDefinition(create)));
+                        required_access.append_range(named_collection_rights(create, {}));
                     }
                 }
             }
@@ -581,7 +599,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         = replaced_to_null(Setting::restore_replace_external_table_functions_to_null, REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING)
                         && !(properties && properties->allow_readonly);
                 }
-                required_access.append_range(named_collection_rights(getNamedCollectionsOfDefinition(create, replaced)));
+                required_access.append_range(named_collection_rights(create, replaced));
             }
 
             if (is_temporary)
