@@ -445,8 +445,12 @@ bool opaqueTagNamesType(std::string_view tag, const IDataType & type)
         return true;
     if (!tag.contains("SimpleAggregateFunction"))
         return false;
-    const DataTypePtr stored = tryGetStoredDataType(fmt::format("Nullable({})", tag));
-    return stored && removeLowCardinalityAndNullable(stored)->getName() == type.getName();
+    const auto names_type = [&](const String & spelling)
+    {
+        const DataTypePtr stored = tryGetStoredDataType(spelling);
+        return stored && removeLowCardinalityAndNullable(stored)->getName() == type.getName();
+    };
+    return names_type(String(tag)) || names_type(fmt::format("Nullable({})", tag));
 }
 
 }
