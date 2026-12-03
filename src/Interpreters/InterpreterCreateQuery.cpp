@@ -61,6 +61,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/SubcolumnCodecs.h>
+#include <Storages/Statistics/Statistics.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageReplicatedMergeTree.h>
@@ -1142,6 +1143,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         as_storage_lock = as_storage->lockForShare(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
         auto as_storage_metadata = as_storage->getInMemoryMetadataPtr(getContext(), false);
         properties.columns = as_storage_metadata->getColumns();
+        /// Implicit statistics follow from the settings of the source table: the new table derives its own.
+        removeImplicitStatistics(properties.columns);
 
         /// Copying subcolumn codecs is a new declaration of them.
         for (const auto & column : properties.columns)

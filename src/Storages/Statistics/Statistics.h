@@ -334,6 +334,7 @@ private:
 };
 
 void removeImplicitStatistics(ColumnsDescription & columns);
+/// Expects `columns` without implicit statistics, see `removeImplicitStatistics`.
 void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str, bool assume_floats_distinct);
 bool canAssumeAllDistinctByType(const DataTypePtr & type);
 bool shouldAssumeAllDistinctWithoutStatistics(const ColumnDescription & column);
