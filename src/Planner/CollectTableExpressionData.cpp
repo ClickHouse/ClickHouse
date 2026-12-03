@@ -54,6 +54,10 @@ public:
             return;
         }
 
+        if (select_added_columns)
+            if (auto read = tryGetSubcolumnReadThroughColumn(node))
+                planner_context->getOrCreateTableExpressionData(read->column_source).markColumnForAccessCheck(read->subcolumn_name);
+
         auto * column_node = node->as<ColumnNode>();
         if (!column_node)
             return;
@@ -223,6 +227,8 @@ public:
 
                 /// Register correlated columns for the query or union node.
                 visit(query_node->getCorrelatedColumnsNode());
+                if (select_added_columns)
+                    markCorrelatedColumnsForAccessCheck(node, query_node->getCorrelatedColumns());
                 return true;
             }
             case QueryTreeNodeType::UNION:
@@ -231,6 +237,8 @@ public:
                 chassert(union_node != nullptr);
 
                 visit(union_node->getCorrelatedColumnsNode());
+                if (select_added_columns)
+                    markCorrelatedColumnsForAccessCheck(node, union_node->getCorrelatedColumns());
                 return true;
             }
             default:
@@ -263,6 +271,23 @@ public:
     }
 
 private:
+    /// A correlated subquery reads columns of the outer table expressions; check what it reads of them, including subcolumns
+    /// read through `getSubcolumn`, on the outer table expression.
+    void markCorrelatedColumnsForAccessCheck(const QueryTreeNodePtr & subquery_node, const ListNode & correlated_columns)
+    {
+        std::unordered_set<const IQueryTreeNode *> processed_sources;
+        for (const auto & correlated_column : correlated_columns.getNodes())
+        {
+            const auto * column_node = correlated_column->as<ColumnNode>();
+            auto source = column_node ? column_node->getColumnSourceOrNull() : nullptr;
+            if (!source || (!source->as<TableNode>() && !source->as<TableFunctionNode>()) || !processed_sources.insert(source.get()).second)
+                continue;
+            auto & data = planner_context->getOrCreateTableExpressionData(source);
+            for (const auto & name : collectReferencedColumnNames(subquery_node, source))
+                data.markColumnForAccessCheck(name);
+        }
+    }
+
     PlannerContextPtr & planner_context;
 
     /// Replace ALIAS columns with their expressions or register them in table expression data.
