@@ -207,10 +207,10 @@ for type in "Nullable(String)" "LowCardinality(String)" "LowCardinality(Nullable
         SETTINGS ${SETTINGS}, use_query_condition_cache = 0, use_top_k_dynamic_filtering_for_variable_length_types = 0,
             log_comment = 'skip_desc_0_${type}' FORMAT Null; "
 done
-# Unlike a TopK read of a `File` table with the per-row filter, it does not use the cache without a filter condition.
+# Like a TopK read of a `File` table with the per-row filter, it uses the TopK entries of the cache without a filter condition.
 reads+="SELECT s FROM t_05339 ORDER BY s DESC LIMIT 3
     SETTINGS ${qcc_settings}, use_query_condition_cache = 1, log_comment = 'no_filter' FORMAT Null; "
-# Nor does a read of a data lake table, which uses the cache without a filter condition with the per-row filter.
+# So does a read of a data lake table, with the per-row filter or without it.
 for opt_in in 0 1; do
     reads+="SELECT s FROM t_05339_iceberg ORDER BY s DESC LIMIT 3
         SETTINGS ${SETTINGS}, use_query_condition_cache = 1, use_query_condition_cache_for_top_k = 1,
@@ -291,8 +291,8 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT 't_05339_s3: the read populates the cache without use_query_condition_cache_for_top_k:',
         max(ProfileEvents['QueryConditionCacheHits'] > 0)
     FROM log_05339 WHERE log_comment = 't_05339_s3_written';
-    SELECT 't_05339: a read without a filter does not use the cache:',
-        ProfileEvents['QueryConditionCacheHits'] + ProfileEvents['QueryConditionCacheMisses'] = 0
+    SELECT 't_05339: a read without a filter uses the cache:',
+        ProfileEvents['QueryConditionCacheHits'] + ProfileEvents['QueryConditionCacheMisses'] > 0
     FROM log_05339 WHERE log_comment = 'no_filter';
     SELECT 't_05339_iceberg: the read uses the cache, with the opt-in ' || splitByChar('_', log_comment)[-1] || ':',
         ProfileEvents['QueryConditionCacheHits'] + ProfileEvents['QueryConditionCacheMisses'] > 0
