@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: the `HMAC` function is not available in the fast test build
 
 # Some queries keep expressions in fields and not among the children of the AST: the conditions of a row policy (`USING`),
 # the expressions of a masking policy (`UPDATE`, `WHERE`), the function of `APPLY`, the assignments of `TTL ... GROUP BY ... SET`,
