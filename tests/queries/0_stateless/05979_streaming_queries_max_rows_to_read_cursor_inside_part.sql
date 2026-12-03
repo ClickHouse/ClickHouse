@@ -5,6 +5,8 @@
 SET enable_analyzer = 1; -- streaming queries require the analyzer (CI randomizes this setting)
 SET enable_streaming_queries = 1;
 SET use_skip_indexes_on_data_read = 0;
+-- Disable force_primary_key_reverse_order: `_block_offset` follows the sorting key direction, so it decides which `k` values lie after the cursor
+SET force_primary_key_reverse_order = 0;
 SET async_insert = 0, max_insert_threads = 1, max_block_size = 65505, max_insert_block_size = 1048449;
 
 DROP TABLE IF EXISTS t_stream_cursor_inside_part;
