@@ -44,6 +44,7 @@ def started_cluster():
 
 
 config = """<clickhouse>
+    <tls-sni-override>{sslHost}</tls-sni-override>
     <openSSL>
         <client>
             <verificationMode>strict</verificationMode>
@@ -62,6 +63,7 @@ def execute_query_native(node, query, user, cert_name, password=None):
         certificateFile=f"{SCRIPT_DIR}/certs/{cert_name}-cert.pem",
         privateKeyFile=f"{SCRIPT_DIR}/certs/{cert_name}-key.pem",
         caConfig=f"{SCRIPT_DIR}/certs/ca-cert.pem",
+        sslHost=SSL_HOST,
     )
 
     file = open(config_path, "w")
@@ -241,7 +243,6 @@ def test_https_cn_nul_byte_no_bypass():
 
 def test_https_non_ssl_auth():
     # Users with non-SSL authentication are allowed, in this case we can skip sending a client certificate at all (because "verificationMode" is set to "relaxed").
-    # assert execute_query_https("SELECT currentUser()", user="peter", enable_ssl_auth=False) == "peter\n"
     assert (
         execute_query_https(
             "SELECT currentUser()",

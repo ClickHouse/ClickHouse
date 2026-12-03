@@ -56,6 +56,8 @@ configure_file ("${CH}/src/Common/config.h.in" "${CMAKE_BINARY_DIR}/gen/Common/c
 file (GLOB PARSER_SOURCES CONFIGURE_DEPENDS
     "${CH}/src/Parsers/*.cpp"
     "${CH}/src/Parsers/Access/*.cpp"
+    "${CH}/src/Parsers/WhatIf/*.cpp"
+    "${CH}/src/Parsers/Prometheus/CreateQueryTimeSeriesSettings.cpp"
     "${CH}/src/Access/Common/*.cpp"
 )
 
@@ -66,6 +68,7 @@ set (SUPPORT_SOURCES
     "${CH}/src/Common/AllocatorWithMemoryTracking.cpp"
     "${CH}/src/Common/CalendarTimeInterval.cpp"
     "${CH}/src/Common/ErrorCodes.cpp"
+    "${CH}/src/Common/ErrorCodesRegistry.cpp"
     "${CH}/src/Common/FiberLocal.cpp"
     "${CH}/src/Common/FieldVisitorConvertToNumber.cpp"
     "${CH}/src/Common/FieldVisitorDump.cpp"
@@ -94,7 +97,7 @@ set (SUPPORT_SOURCES
     "${CH}/src/Core/Field.cpp"
     "${CH}/src/Core/Joins.cpp"
     "${CH}/src/Core/QualifiedTableName.cpp"
-    "${CH}/src/Core/SettingsSecrets.cpp"
+    "${CH}/src/Core/SettingsFieldsConversionHelpers.cpp"
     "${CH}/src/Core/Streaming/CursorTree.cpp"
     "${CH}/src/Core/Streaming/Settings.cpp"
     "${CH}/src/IO/DoubleConverter.cpp"
@@ -124,8 +127,6 @@ set (SUPPORT_SOURCES
     "${CH}/base/poco/Foundation/src/Configurable.cpp"
     "${CH}/base/poco/Foundation/src/DateTime.cpp"
     "${CH}/base/poco/Foundation/src/Debugger.cpp"
-    "${CH}/base/poco/Foundation/src/DigestEngine.cpp"
-    "${CH}/base/poco/Foundation/src/DigestStream.cpp"
     "${CH}/base/poco/Foundation/src/Exception.cpp"
     "${CH}/base/poco/Foundation/src/Format.cpp"
     "${CH}/base/poco/Foundation/src/Logger.cpp"
@@ -136,7 +137,6 @@ set (SUPPORT_SOURCES
     "${CH}/base/poco/Foundation/src/NumberParser.cpp"
     "${CH}/base/poco/Foundation/src/RWLock.cpp"
     "${CH}/base/poco/Foundation/src/RefCountedObject.cpp"
-    "${CH}/base/poco/Foundation/src/SHA1Engine.cpp"
     "${CH}/base/poco/Foundation/src/String.cpp"
     "${CH}/base/poco/Foundation/src/TextConverter.cpp"
     "${CH}/base/poco/Foundation/src/TextEncoding.cpp"
