@@ -441,6 +441,7 @@ bool QueryNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) 
         is_shuffle == rhs_typed.is_shuffle &&
         is_limit_after_all == rhs_typed.is_limit_after_all &&
         projection_columns == rhs_typed.projection_columns &&
+        projection_column_names_before_override == rhs_typed.projection_column_names_before_override &&
         settings_changes == rhs_typed.settings_changes &&
         default_settings == rhs_typed.default_settings &&
         query_parameters == rhs_typed.query_parameters;
@@ -476,6 +477,14 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
     {
         state.update(projection_alias.size());
         state.update(projection_alias);
+    }
+
+    /// The `INTERPOLATE` items refer to the columns by these names, so they decide which column is interpolated.
+    state.update(projection_column_names_before_override.size());
+    for (const auto & name_before_override : projection_column_names_before_override)
+    {
+        state.update(name_before_override.size());
+        state.update(name_before_override);
     }
 
     state.update(is_materialized);
@@ -555,8 +564,23 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
 namespace
 {
 
+void collectShortIdentifierNames(const ASTPtr & ast, std::unordered_set<String> & names)
+{
+    if (auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (identifier->isShort())
+            names.insert(identifier->shortName());
+        return;
+    }
+
+    for (const auto & child : ast->children)
+        collectShortIdentifierNames(child, names);
+}
+
 /// Inside the expression of an `INTERPOLATE` item, the interpolated column is the only one written as a short identifier
 /// with this name: it shadows everything else there. Subqueries have their own names and are not visited.
+/// A lambda parameter with the same name shadows the column in the lambda body, so the body is left as is there.
+/// A lambda parameter with the new name is renamed to a fresh name first, so that it does not capture the renamed column.
 void renameShortIdentifier(const ASTPtr & ast, const String & name, const String & new_name)
 {
     if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
@@ -567,6 +591,48 @@ void renameShortIdentifier(const ASTPtr & ast, const String & name, const String
         if (identifier->isShort() && identifier->shortName() == name)
             identifier->setShortName(new_name);
         return;
+    }
+
+    if (auto * function = ast->as<ASTFunction>(); function && function->isLambdaFunction() && function->arguments
+        && function->arguments->children.size() == 2)
+    {
+        const auto * parameters_function = function->arguments->children[0]->as<ASTFunction>();
+        const auto & body = function->arguments->children[1];
+        if (parameters_function && parameters_function->arguments)
+        {
+            ASTIdentifier * parameter_with_new_name = nullptr;
+            for (const auto & parameter_ast : parameters_function->arguments->children)
+            {
+                auto * parameter = parameter_ast->as<ASTIdentifier>();
+                if (!parameter)
+                    continue;
+                if (parameter->name() == name)
+                    return;
+                if (parameter->name() == new_name)
+                    parameter_with_new_name = parameter;
+            }
+
+            if (parameter_with_new_name)
+            {
+                std::unordered_set<String> used_names;
+                collectShortIdentifierNames(ast, used_names);
+                used_names.insert(name);
+
+                String fresh_name;
+                for (size_t i = 1;; ++i)
+                {
+                    fresh_name = new_name + "_" + std::to_string(i);
+                    if (!used_names.contains(fresh_name))
+                        break;
+                }
+
+                renameShortIdentifier(body, new_name, fresh_name);
+                parameter_with_new_name->setShortName(fresh_name);
+            }
+
+            renameShortIdentifier(body, name, new_name);
+            return;
+        }
     }
 
     for (const auto & child : ast->children)
