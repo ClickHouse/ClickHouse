@@ -12,7 +12,7 @@ table=t_s3_prefetch_cancellation
 id="$CLICKHOUSE_TEST_UNIQUE_NAME"
 out="$CLICKHOUSE_TMP/$id.out"
 fp=
-inject=s3_send_request_throw_expired_token
+inject=s3_prefetch_throw_expired_token
 query() { $CLICKHOUSE_CLIENT "$@"; }
 cleanup()
 {
@@ -27,7 +27,7 @@ query -q "CREATE TABLE $table (id UInt64, a UInt64, b UInt64, c UInt64, INDEX id
     INSERT INTO $table SELECT number, number+1, number+2, number+3 FROM numbers(8192)"
 
 settings=(--max_threads 1 --enable_parallel_replicas 0 --optimize_move_to_prewhere 0
-    --use_query_cache 0 --use_query_condition_cache 0
+    --use_query_cache 0 --use_query_condition_cache 0 --use_columns_cache 0
     --enable_filesystem_cache 0 --use_uncompressed_cache 0 --use_page_cache_for_disks_without_file_cache 0
     --remote_filesystem_read_method threadpool --remote_filesystem_read_prefetch 1
     --filesystem_prefetches_limit 4 --filesystem_prefetch_max_memory_usage 1073741824 --log_queries 1)

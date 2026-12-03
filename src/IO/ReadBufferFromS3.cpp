@@ -60,6 +60,7 @@ namespace FailPoints
 {
     extern const char s3_read_buffer_throw_expired_token[];
     extern const char s3_send_request_throw_expired_token[];
+    extern const char s3_prefetch_throw_expired_token[];
     extern const char s3_prefetch_before_get_object[];
     extern const char s3_prefetch_before_retry[];
     extern const char s3_prefetch_after_successful_get[];
@@ -686,12 +687,15 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
     /// therefore only fires on multi-fill streaming reads), this failpoint fires inside
     /// `sendRequest` itself, so it covers both `nextImpl`-driven reads and the
     /// `readBigAt` range-read path used by Parquet column-chunk reads.
-    fiu_do_on(FailPoints::s3_send_request_throw_expired_token,
+    /// Check the read scope before consuming the prefetch test's one-shot error.
+    if (USE_LIBFIU && FailPointInjection::hasAnyFailPointBeenRegistered()
+        && (fiu_fail(FailPoints::s3_send_request_throw_expired_token)
+            || (S3::ReadCancellationScope::isEnabled() && fiu_fail(FailPoints::s3_prefetch_throw_expired_token)))) [[unlikely]]
     {
         throw S3Exception(
             Aws::S3::S3Errors::UNKNOWN,
             "Unable to parse ExceptionName: ExpiredToken Message: The provided token has expired.");
-    });
+    }
 
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromS3InitMicroseconds);
 

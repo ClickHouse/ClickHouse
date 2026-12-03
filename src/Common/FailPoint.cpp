@@ -109,6 +109,7 @@ static struct InitFiu
     REGULAR(patch_part_index_write_empty) \
     ONCE(s3_read_buffer_throw_expired_token) \
     ONCE(s3_send_request_throw_expired_token) \
+    ONCE(s3_prefetch_throw_expired_token) \
     PAUSEABLE(s3_prefetch_before_get_object) \
     PAUSEABLE(s3_prefetch_before_retry) \
     PAUSEABLE(s3_prefetch_after_successful_get) \
