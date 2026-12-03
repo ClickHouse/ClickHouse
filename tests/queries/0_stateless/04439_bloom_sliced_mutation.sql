@@ -43,6 +43,10 @@ ALTER TABLE bloom_sliced_mutation UPDATE text = text WHERE 0 SETTINGS mutations_
 
 -- The mutation rewrites the column and rebuilds the index in the mutated part,
 -- so the hint is enabled again and reflects the updated data.
+-- With `apply_mutations_on_fly` the finished mutations stay in the mutations snapshot and the
+-- columns they change still disable the hint (as for the direct read from a text index), so check
+-- the rebuilt index without it.
+SET apply_mutations_on_fly = 0;
 SELECT '-- correct results after the mutation is applied, index rebuilt, hint enabled';
 SELECT count() FROM bloom_sliced_mutation WHERE hasToken(text, 'needle') SETTINGS query_plan_direct_read_from_bloom_sliced_index = 1;
 SELECT id FROM bloom_sliced_mutation WHERE hasToken(text, 'needle') ORDER BY id SETTINGS query_plan_direct_read_from_bloom_sliced_index = 1;
