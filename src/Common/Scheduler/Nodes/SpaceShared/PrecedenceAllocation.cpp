@@ -249,7 +249,7 @@ void PrecedenceAllocation::updateMinMaxAllocated(ResourceCost new_value)
 void PrecedenceAllocation::updateAdmissionQueueing(bool new_value)
 {
     admission_queueing = new_value;
-    for (auto & [name, child] : children)
+    for (auto & [_, child] : children)
         child->updateAdmissionQueueing(admission_queueing);
     if (selectIncrease() && parent)
         propagate(Update().setIncrease(increase));
