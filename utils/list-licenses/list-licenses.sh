@@ -294,6 +294,17 @@ then
     printf '%s\n' "${c_cpp_output}" | LC_ALL=C sort
 fi
 
+# The notices of third parties for what is in the source tree of ClickHouse itself and not in `contrib`:
+# the algorithms that the geometry kernel follows, and the EPSG Dataset that its table of coordinate reference systems
+# is derived from (the terms of use of the dataset require that everyone who receives the data receives the notice).
+GEOMETRY_NOTICES="${ROOT_PATH}/src/Common/Geometry/THIRD_PARTY_NOTICES"
+if [ ! -f "${GEOMETRY_NOTICES}" ]
+then
+    echo "Fatal error: ${GEOMETRY_NOTICES} is not found." >&2
+    exit 1
+fi
+echo -e "geometry\tThird-party notices\t$(to_relative_path "${GEOMETRY_NOTICES}")"
+
 rust_output=$(${FIND_CMD} "${LIBS_PATH}/rust_vendor/" -name 'Cargo.toml' -print0 | xargs -0 -P "${JOBS}" -n 64 bash -c 'for dependency in "$@"; do process_rust_crate "$dependency"; done' _)
 rust_status=$?
 if [ "${rust_status}" -ne 0 ]
