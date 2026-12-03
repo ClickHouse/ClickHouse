@@ -931,7 +931,8 @@ private:
     }
 
     /// The pairs of types that have their own loops: the same type on both sides, the common mixed pairs,
-    /// and `Int8` with `Float32` or `Float64` (embeddings quantized to `Int8`; these loops are not MULTITARGET).
+    /// and `Int8` or `BFloat16` with `Float32` or `Float64` (embeddings stored as `Int8` or `BFloat16` and compared
+    /// with a vector of `Float32`, or with a literal, which is `Float64`; these loops are not MULTITARGET).
     /// Arrays of other pairs of types are converted to the type of the result, see `executeWithConversion`.
     /// It keeps the code size down: there are 101 pairs of types that have a common type, and every distance
     /// has its own loops for a pair, both for arrays in columns and for a constant array.
@@ -939,7 +940,9 @@ private:
     static constexpr bool has_own_loops = std::is_same_v<LeftType, RightType>
         || is_common_mixed_pair<LeftType, RightType>
         || is_unordered_pair<LeftType, RightType, Int8, Float32>
-        || is_unordered_pair<LeftType, RightType, Int8, Float64>;
+        || is_unordered_pair<LeftType, RightType, Int8, Float64>
+        || is_unordered_pair<LeftType, RightType, BFloat16, Float32>
+        || is_unordered_pair<LeftType, RightType, BFloat16, Float64>;
 
     template <typename ResultType>
     [[nodiscard]] ColumnPtr executeWithResultType(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
