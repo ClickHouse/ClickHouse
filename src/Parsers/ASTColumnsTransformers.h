@@ -49,6 +49,9 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
+    /// `parameters` and `lambda` are not in `children`, so they are checked here.
+    bool hasSecretParts() const override;
+
     // Case 1  APPLY (quantile(0.9))
     String func_name;
     ASTPtr parameters;
@@ -61,6 +64,11 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+
+private:
+    /// Whether `parameters` are hidden as a whole: when the function `func_name` has secret arguments,
+    /// as for the parameters of a call of this function.
+    bool hasSecretParameters() const;
 };
 
 class ASTColumnsExceptTransformer : public IASTColumnsTransformer

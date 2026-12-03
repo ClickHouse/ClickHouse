@@ -1494,6 +1494,9 @@ inline bool tryReadTime64Text(Time64 & time64, UInt32 scale, ReadBuffer & buf, c
     return readTimeTextImpl<bool>(time64, scale, buf, date_lut, allowed_date_delimiters, allowed_time_delimiters);
 }
 
+/// Whether the whole `text` is a `DateTime64` value, so that a conversion to `Date` can ignore its time of day.
+bool isDateTimeText(std::string_view text);
+
 /// Reading a `DateTime`/`DateTime64` column from an unquoted number in the `JSON`, `Values` and similar text
 /// formats (see `SerializationDateTime`/`SerializationDateTime64`). The number is a Unix timestamp (seconds
 /// since the epoch, with optional sub-second precision for `DateTime64`), consistent with `CAST`,

@@ -877,6 +877,12 @@
       "/clickstack/managed-onboarding/tuning-clickstack-schema"
     ]
   ],
+  "/clickstack/managed-onboarding/using-the-mcp-server-serverless": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/managed-onboarding/using-the-mcp-server-serverless"
+    ]
+  ],
   "/clickstack/managing/config": [
     [
       "Open Source",
