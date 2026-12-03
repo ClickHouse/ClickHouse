@@ -691,19 +691,19 @@ void KafkaConsumer::updateStatistics()
     const auto wall_now = std::chrono::system_clock::now();
 
     WriteBufferFromOwnString out;
-    out << "{\"name\":";
+    out << R"({"name":)";
     writeJSONString(client_id + "#consumer", out, {});
-    out << ",\"client_id\":";
+    out << R"(,"client_id":)";
     writeJSONString(client_id, out, {});
-    out << ",\"type\":\"consumer\"";
-    out << ",\"ts\":" << timeInMicroseconds(wall_now);
-    out << ",\"time\":" << timeInSeconds(wall_now);
-    out << ",\"rxmsgs\":" << statistics.records_consumed;
-    out << ",\"rxmsg_bytes\":" << statistics.bytes_consumed;
-    out << ",\"fetch_requests\":" << statistics.fetch_requests;
-    out << ",\"fetch_errors\":" << statistics.fetch_errors;
+    out << R"(,"type":"consumer")";
+    out << R"(,"ts":)" << timeInMicroseconds(wall_now);
+    out << R"(,"time":)" << timeInSeconds(wall_now);
+    out << R"(,"rxmsgs":)" << statistics.records_consumed;
+    out << R"(,"rxmsg_bytes":)" << statistics.bytes_consumed;
+    out << R"(,"fetch_requests":)" << statistics.fetch_requests;
+    out << R"(,"fetch_errors":)" << statistics.fetch_errors;
 
-    out << ",\"topics\":{";
+    out << R"(,"topics":{)";
     std::string_view current_topic;
     bool first_topic = true;
     bool first_partition = true;
@@ -718,9 +718,9 @@ void KafkaConsumer::updateStatistics()
             first_partition = true;
             current_topic = partition.partition.topic;
             writeJSONString(partition.partition.topic, out, {});
-            out << ":{\"topic\":";
+            out << R"(:{"topic":)";
             writeJSONString(partition.partition.topic, out, {});
-            out << ",\"partitions\":{";
+            out << R"(,"partitions":{)";
         }
         if (!first_partition)
             out << ",";
@@ -730,38 +730,38 @@ void KafkaConsumer::updateStatistics()
         const Int64 consumer_lag = partition.high_watermark >= 0 && consumed_up_to >= 0
             ? std::max<Int64>(0, partition.high_watermark - consumed_up_to)
             : -1;
-        out << "\"" << partition.partition.partition << "\":{";
-        out << "\"partition\":" << partition.partition.partition;
-        out << ",\"leader\":" << partition.leader;
-        out << ",\"fetch_state\":\"" << (partition.fetch_offset >= 0 ? "active" : "offset-query") << "\"";
-        out << ",\"next_offset\":" << partition.fetch_offset;
-        out << ",\"app_offset\":" << partition.position;
-        out << ",\"committed_offset\":" << partition.committed_offset;
-        out << ",\"lo_offset\":" << partition.log_start_offset;
-        out << ",\"hi_offset\":" << partition.high_watermark;
-        out << ",\"ls_offset\":" << partition.last_stable_offset;
-        out << ",\"consumer_lag\":" << consumer_lag;
-        out << ",\"fetchq_cnt\":" << partition.records_buffered;
-        out << ",\"rxmsgs\":" << partition.records_consumed;
-        out << ",\"rxbytes\":" << partition.bytes_consumed;
+        out << R"(")" << partition.partition.partition << R"(":{)";
+        out << R"("partition":)" << partition.partition.partition;
+        out << R"(,"leader":)" << partition.leader;
+        out << R"(,"fetch_state":")" << (partition.fetch_offset >= 0 ? "active" : "offset-query") << R"(")";
+        out << R"(,"next_offset":)" << partition.fetch_offset;
+        out << R"(,"app_offset":)" << partition.position;
+        out << R"(,"committed_offset":)" << partition.committed_offset;
+        out << R"(,"lo_offset":)" << partition.log_start_offset;
+        out << R"(,"hi_offset":)" << partition.high_watermark;
+        out << R"(,"ls_offset":)" << partition.last_stable_offset;
+        out << R"(,"consumer_lag":)" << consumer_lag;
+        out << R"(,"fetchq_cnt":)" << partition.records_buffered;
+        out << R"(,"rxmsgs":)" << partition.records_consumed;
+        out << R"(,"rxbytes":)" << partition.bytes_consumed;
         out << "}";
     }
     if (!first_topic)
         out << "}}";
     out << "}";
 
-    out << ",\"cgrp\":{\"state\":";
+    out << R"(,"cgrp":{"state":)";
     writeJSONString(statistics.state, out, {});
-    out << ",\"member_id\":";
+    out << R"(,"member_id":)";
     writeJSONString(statistics.member_id, out, {});
-    out << ",\"generation_id\":" << statistics.generation_id;
-    out << ",\"assignment_strategy\":";
+    out << R"(,"generation_id":)" << statistics.generation_id;
+    out << R"(,"assignment_strategy":)";
     writeJSONString(statistics.assignment_strategy, out, {});
-    out << ",\"rebalance_age\":" << statistics.rebalance_age_ms;
-    out << ",\"rebalance_cnt\":" << statistics.rebalances;
-    out << ",\"assignment_size\":" << statistics.partitions.size();
-    out << ",\"heartbeats\":" << statistics.heartbeats;
-    out << ",\"commits\":" << statistics.commits;
+    out << R"(,"rebalance_age":)" << statistics.rebalance_age_ms;
+    out << R"(,"rebalance_cnt":)" << statistics.rebalances;
+    out << R"(,"assignment_size":)" << statistics.partitions.size();
+    out << R"(,"heartbeats":)" << statistics.heartbeats;
+    out << R"(,"commits":)" << statistics.commits;
     out << "}}";
 
     std::lock_guard lock(statistics_mutex);

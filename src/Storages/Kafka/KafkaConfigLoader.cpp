@@ -393,8 +393,9 @@ bool tryParseDecimal(std::string_view text, Int64 & res)
     if (digits.empty() || (digits.size() > 1 && digits.front() == '0'))
         return false;
 
-    const char * end = text.data() + text.size();
-    const auto [pos, error] = std::from_chars(text.data(), end, res);
+    const char * begin = text.data();
+    const char * end = begin + text.size();
+    const auto [pos, error] = std::from_chars(begin, end, res);
     return error == std::errc() && pos == end;
 }
 

@@ -126,7 +126,7 @@ struct PartitionProducer::Impl
     }
 
     /// Waits for `time`, but not longer than the deadline.
-    void waitUntil(Clock::time_point time, const Deadline & deadline)
+    void waitUntil(Clock::time_point time, const Deadline & deadline) const
     {
         const auto now = Clock::now();
         if (now >= time)
@@ -277,20 +277,23 @@ struct PartitionProducer::Impl
             return true;
         }
 
-        Exception error(
-            BrokerCode{code},
-            "Produce to {}[{}] failed for a batch of {} records{}",
-            tp.topic,
-            tp.partition,
-            batch.record_count,
-            partition_response->error_message ? ": " + partition_response->error_message.value() : String{});
+        auto error = [&]
+        {
+            return Exception(
+                BrokerCode{code},
+                "Produce to {}[{}] failed for a batch of {} records{}",
+                tp.topic,
+                tp.partition,
+                batch.record_count,
+                partition_response->error_message ? ": " + partition_response->error_message.value() : String{});
+        };
 
         /// The connection stays clean (the response was fully consumed); the later batches
         /// remain drainable.
         if (!isBrokerErrorRetriable(code))
-            throw error;
+            throw error();
 
-        last_error = error.message();
+        last_error = error().message();
         LOG_DEBUG(log, "{}; the batch is going to be sent again in {} ms", last_error, options.retry_backoff.count());
         requeue(std::move(batch));
         cluster.invalidateTopic(tp.topic);
