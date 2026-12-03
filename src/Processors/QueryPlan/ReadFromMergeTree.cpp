@@ -7786,6 +7786,69 @@ ReadFromMergeTree::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & 
     return applyColumnPruning(pruneColumns(unneeded_output_positions));
 }
 
+IQueryPlanStep::ColumnsToSubcolumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
+    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ColumnsToSubcolumns> & /*replaced*/)
+{
+    if (output_header == nullptr || (query_info.isFinal() && !data.supportsSubcolumnOptimizationWithFinal()))
+        return {};
+
+    /// a filter of the read reads the whole column
+    const auto is_input_of = [](const ActionsDAG & filter, const String & column)
+    {
+        return std::ranges::contains(filter.getInputs(), column, &ActionsDAG::Node::result_name);
+    };
+
+    const auto can_read = [&](const String & column, const NameOrderedSet & subcolumns)
+    {
+        if (query_info.prewhere_info && is_input_of(query_info.prewhere_info->prewhere_actions, column))
+            return false;
+        if (query_info.row_level_filter && is_input_of(query_info.row_level_filter->actions, column))
+            return false;
+
+        const auto & type = output_header->getByName(column).type;
+        const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
+        return std::ranges::all_of(subcolumns, [&](const auto & subcolumn)
+        {
+            /// a filter of the read may read the subcolumn already, and not return it
+            const auto subcolumn_name = Nested::concatenateName(column, subcolumn);
+            const auto subcolumn_in_storage = storage_snapshot->tryGetColumn(options, subcolumn_name);
+            return !std::ranges::contains(all_column_names, subcolumn_name)
+                && subcolumn_in_storage && subcolumn_in_storage->type->equals(*type->getSubcolumnType(subcolumn));
+        });
+    };
+
+    ColumnsToSubcolumns replaced;
+    Names column_names;
+    for (const auto & column : all_column_names)
+    {
+        const auto it = needed.find(column);
+        if (it == needed.end() || !can_read(column, it->second))
+        {
+            column_names.push_back(column);
+            continue;
+        }
+
+        for (const auto & subcolumn : it->second)
+            column_names.push_back(Nested::concatenateName(column, subcolumn));
+        replaced.insert(*it);
+    }
+
+    if (replaced.empty())
+        return {};
+
+    all_column_names = std::move(column_names);
+    output_header = std::make_shared<const Block>(MergeTreeSelectProcessor::transformHeader(
+        storage_snapshot->getSampleBlockForColumns(all_column_names),
+        query_info.row_level_filter,
+        query_info.prewhere_info));
+
+    if (analyzed_result_ptr)
+        analyzed_result_ptr->column_names_to_read = all_column_names;
+
+    required_source_columns = all_column_names;
+    return replaced;
+}
+
 ReadFromMergeTree::LazilyReadablePositions ReadFromMergeTree::getLazilyReadablePositions(const ColumnPruning & pruning) const
 {
     const auto & virtuals = getStorageMetadata()->virtuals;
