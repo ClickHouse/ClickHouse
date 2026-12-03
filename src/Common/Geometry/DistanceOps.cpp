@@ -1336,6 +1336,10 @@ public:
         if (pointDistance(p, search.second) <= distance && pointDistance(q, search.second) <= distance)
             return true;
 
+        /// The ends of the segment are the points that are known exactly: the answer for them is not left to the intervals.
+        if (!coversPoint(q))
+            return false;
+
         const Float64 wx = q.x - p.x;
         const Float64 wy = q.y - p.y;
         const Box box = segmentBox(p, q);
@@ -1371,10 +1375,10 @@ public:
             }
         }
 
-        if (isCovered())
-            return true;
         if (!has_polygons)
-            return false;
+            return isCovered(p, wx, wy, true);
+        if (isCovered(p, wx, wy, false))
+            return true;
 
         /// The pieces of the segment inside the polygons: between two crossings with the rings a piece is inside or outside
         /// as a whole, and its middle tells which.
@@ -1418,7 +1422,7 @@ public:
             if (isInsidePolygons(Point(p.x + middle * wx, p.y + middle * wy)))
                 intervals.push_back(Interval{cuts[i - 1], cuts[i]});
         }
-        return isCovered();
+        return isCovered(p, wx, wy, true);
     }
 
     /// All points of `other` are not farther than `distance` from one point of the geometry (from the one that is
@@ -1458,9 +1462,6 @@ private:
     bool has_polygons = false;
     Vector<Interval> intervals;
     Vector<Float64> cuts;
-
-    /// Two intervals that meet at one point leave no gap between them even if the point is calculated with an error.
-    static constexpr Float64 parameter_tolerance = 1e-12;
 
     [[nodiscard]] Float64 slack() const { return 32 * std::numeric_limits<Float64>::epsilon() * geometry.max_abs; }
 
@@ -1561,7 +1562,16 @@ private:
         return false;
     }
 
-    bool isCovered()
+    /// The intervals cover the segment `p + t * w`, `t` in [0, 1], together.
+    ///
+    /// The ends of the intervals are calculated with an error, so two intervals that meet at one point can come out
+    /// with a gap between them. How wide such a gap can be depends on the segment and on the distance, and what is
+    /// narrow as a part of the segment can be many times wider than the distance if the segment is long. So a gap is
+    /// not compared with a tolerance: the point in its middle is looked at. If the gap is real, nothing covers that
+    /// point; if the point is covered, what covers it has an interval there, and the gap is the error of its end.
+    /// It is so only if `is_complete`: everything that can cover a point of the segment has its interval in the list.
+    /// Otherwise a gap is a gap.
+    bool isCovered(const Point & p, Float64 wx, Float64 wy, bool is_complete)
     {
         /// By the end too: the order of the intervals with the same beginning is not left to `std::sort`
         /// (the answer does not depend on it, the order in which they are looked at does).
@@ -1570,16 +1580,24 @@ private:
             return left.begin < right.begin || (left.begin == right.begin && left.end < right.end);
         });
 
+        auto is_gap_covered = [&](Float64 begin, Float64 end)
+        {
+            if (!is_complete)
+                return false;
+            const Float64 middle = begin / 2 + end / 2;
+            return coversPoint(Point(p.x + middle * wx, p.y + middle * wy));
+        };
+
         Float64 covered = 0;
         for (const Interval & interval : intervals)
         {
-            if (interval.begin > covered + parameter_tolerance)
+            if (interval.begin > covered && !is_gap_covered(covered, interval.begin))
                 return false;
             covered = std::max(covered, interval.end);
             if (covered >= 1)
                 return true;
         }
-        return covered >= 1 - parameter_tolerance;
+        return is_gap_covered(covered, 1);
     }
 };
 
