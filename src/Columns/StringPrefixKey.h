@@ -188,7 +188,7 @@ private:
     GetString get_string;
     PaddedPODArray<KeyWithIndex> buffer;
 
-    /// Whether one key, after the first `offset` bytes, makes up at least a half of an evenly spaced sample of
+    /// Whether one key, after the first `offset` bytes, makes up more than a half of an evenly spaced sample of
     /// `[begin, end)`. The keys would then mostly tie, and the sort would compare the strings anyway. A direct sort is
     /// cheap on such ranges: it handles the runs of equal elements in linear time, and comparing equal values reads little
     /// memory, while filling the buffer and reading it back would take two more passes over the range.
@@ -219,7 +219,7 @@ private:
         size_t count = 0;
         for (size_t i = 0; i < sample_size; ++i)
             count += sampled_key(i) == candidate;
-        return count * 2 >= sample_size;
+        return count * 2 > sample_size;
     }
 
     /// Sorts `[begin, end)` if it is sorted or strictly reverse sorted, which are common inputs. Checking for them takes
