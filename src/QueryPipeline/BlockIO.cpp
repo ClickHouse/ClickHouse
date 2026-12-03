@@ -64,11 +64,9 @@ BlockIO & BlockIO::operator= (BlockIO && rhs) /// NOLINT(hicpp-noexcept-move,per
     finalize_query_pipeline = std::move(rhs.finalize_query_pipeline);
     finish_callbacks        = std::move(rhs.finish_callbacks);
     exception_callbacks     = std::move(rhs.exception_callbacks);
-    cancel_callbacks        = std::move(rhs.cancel_callbacks);
 
     null_format             = rhs.null_format;
     dispatched              = rhs.dispatched;
-    result_progress_reported = rhs.result_progress_reported;
 
     return *this;
 }
@@ -97,8 +95,7 @@ void BlockIO::onFinish(std::chrono::system_clock::time_point finish_time)
 
     if (finalize_query_pipeline)
     {
-        QueryPipelineFinalizedInfo query_pipeline_finalized_info = finalize_query_pipeline(std::move(pipeline));
-        query_pipeline_finalized_info.result_progress_reported = result_progress_reported;
+        const QueryPipelineFinalizedInfo query_pipeline_finalized_info = finalize_query_pipeline(std::move(pipeline));
         for (const auto & callback : finish_callbacks)
             callback(query_pipeline_finalized_info, finish_time);
     }
@@ -114,7 +111,7 @@ void BlockIO::onException(bool log_as_error)
     setAllDataSent();
 
     for (const auto & callback : exception_callbacks)
-        callback(log_as_error, pipeline);
+        callback(log_as_error);
 
     /// Stop the pipeline before releasing workload resources: pipeline threads hold raw
     /// pointers to `MemoryReservation` and call `syncWithMemoryTracker` between processors.
@@ -128,10 +125,6 @@ void BlockIO::onCancelOrConnectionLoss()
     /// pointers to `MemoryReservation` and call `syncWithMemoryTracker` between processors.
     resetPipeline(/*cancel=*/true);
     releaseWorkloadResources();
-
-    /// After the pipeline has been stopped, so that its threads have flushed their counters.
-    for (const auto & callback : cancel_callbacks)
-        callback();
 }
 
 void BlockIO::setAllDataSent() const
