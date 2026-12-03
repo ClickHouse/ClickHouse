@@ -80,6 +80,7 @@ SELECT count() FROM t AS l JOIN jn AS r ON l.k = r.k AND l.m > r.x SETTINGS quer
 SELECT count() FROM t AS l ASOF JOIN jn AS r ON l.k = r.k AND l.m >= r.x;
 SELECT count() FROM t AS l JOIN jn AS r ON l.m <=> r.x;
 SELECT arrayIntersect([tuple(m)], [tuple(toNullable(toUInt64(40)))]), tuple(m) <=> tuple(toNullable(toUInt64(40))), [m] = [toNullable(toUInt64(40))], if(k > 0, m, NULL) AS x, toTypeName(x) FROM t;
+SELECT sum(if(number > 0, CAST(1, 'SimpleAggregateFunction(sum, UInt64)'), NULL)) AS x, toTypeName(x), min(if(number > 0, CAST(1, 'SimpleAggregateFunction(sumWithOverflow, Bool)'), NULL)) AS y, toTypeName(y) FROM numbers(3);
 SELECT x, toTypeName(x) FROM (SELECT m AS x FROM t UNION ALL SELECT NULL) ORDER BY x;
 SELECT count(), toTypeName(any(m)) FROM t JOIN (SELECT x AS m FROM jn) AS r USING (m);
 WITH CAST(toDateTime('2024-01-01 00:00:00'), 'SimpleAggregateFunction(max, DateTime)') AS hit, CAST(toDateTime('2024-01-01 00:00:01'), 'SimpleAggregateFunction(max, DateTime)') AS miss, materialize(CAST([toDate('2024-01-01')], 'Array(LowCardinality(Date))')) AS lc, materialize([toDate('2024-01-01')]) AS plain
