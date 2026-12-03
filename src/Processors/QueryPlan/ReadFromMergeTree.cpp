@@ -6922,7 +6922,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             if (descr.readsAnyOf(pk_columns))
             {
                 /// The primary index of a part with a previous sorting key is for another primary key.
-                runtime_prune_primary_key = !hasPartsWithPreviousSortingKey();
+                /// Only the parts that the query reads count.
+                runtime_prune_primary_key = !hasPartsToReadWithPreviousSortingKey();
                 continue;
             }
             if (!collect_skip_indexes)
@@ -6963,8 +6964,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         && !query_info.isFinal()
         && !pending_mutations
         && !isParallelReadingFromReplicas()
-        && !hasPartsWithPreviousSortingKey() /// the primary index of such a part is for another primary key
-        && indexes.has_value())
+        && indexes.has_value()
+        && !hasPartsToReadWithPreviousSortingKey()) /// the primary index of such a part is for another primary key
     {
         const auto & primary_key = storage_snapshot->metadata->getPrimaryKey();
         const auto & column_type = top_k_filter_info->data_type;
@@ -8364,8 +8365,8 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
     }
 
     /// The buckets of FINAL are ranges of the primary key, and the parts with a previous sorting key
-    /// cannot be compared with the others by their primary index.
-    if (isQueryWithFinal() && hasPartsWithPreviousSortingKey())
+    /// cannot be compared with the others by their primary index. Only the parts that the query reads count.
+    if (isQueryWithFinal() && hasPartsToReadWithPreviousSortingKey())
     {
         LOG_TRACE(log, "Distributed read not bucketed: some parts have a previous sorting key");
         return 0;
@@ -8800,6 +8801,16 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
             "version >= {}; all nodes must run the same version",
             DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER);
 
+    /// A server of an older version cannot get the keys (the step is serialized with a version below 2 for it),
+    /// and it applies the plan to the keys that its own table has. An older version does not change the keys the way
+    /// that leaves previous keys, so if the table has them here, that server has other keys: the plan is not sent.
+    if (ctx.step_version < 2 && getStorageMetadata()->hasPreviousSortingKeys()
+        && (ship_input_order_info || (distributed_read_bucket_count > 0 && isQueryWithFinal())))
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "make_distributed_plan: a distributed read in the order of the sorting key, or with FINAL, of a table whose keys "
+            "were changed by ALTER requires query plan serialization version >= {}; all nodes must run the same version",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SORTING_KEY);
+
     /// The buckets of a read with FINAL are ranges of the primary key, and the receiver merges the rows of a bucket by
     /// the sorting key that its table has. The keys can be changed by ALTER, and the servers apply the change one after
     /// another, so the keys are sent with such a read: the receiver refuses the plan if its table has other keys.
@@ -9022,6 +9033,17 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
             /// has built the plan for another sorting key (it was changed by ALTER, and this server or the coordinator has
             /// not applied the change yet), the rows would be given in another order than the plan expects.
             const auto & sorting_key = read_from_merge_tree_step->getStorageMetadata()->getSortingKey();
+
+            /// A coordinator of an older version does not tell the keys that it has built the plan for (the step has
+            /// a version below 2), and it does not change the keys the way that leaves previous keys. So if the table
+            /// has them on this server, the plan is built for other keys, and nothing here can check it.
+            if (ctx.step_version < 2 && (has_input_order_info || read_from_merge_tree_step->isQueryWithFinal())
+                && read_from_merge_tree_step->getStorageMetadata()->hasPreviousSortingKeys())
+                throw Exception(ErrorCodes::METADATA_MISMATCH,
+                    "The query plan reads table {} in the order of its sorting key or with FINAL, and it comes from a server "
+                    "of an older version, which does not tell the keys that the plan is built for, while the keys of the table "
+                    "were changed by ALTER on this server. All servers have to run the same version",
+                    table_id.getNameForLogs());
 
             auto is_prefix_of_sorting_key = [&](const SortingKeyColumns & columns)
             {
