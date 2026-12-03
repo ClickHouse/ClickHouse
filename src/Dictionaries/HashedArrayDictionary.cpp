@@ -672,6 +672,9 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
 
         auto column = ColumnProvider::getColumn(dictionary_attribute, keys_size);
 
+        /// The type of the attribute is checked here and not in the loops over the keys, see the declaration of the loops.
+        const auto & attribute_containers = std::get<AttributeContainerShardsType<ValueType>>(attribute.containers);
+
         if (is_short_circuit)
         {
             IColumn::Filter & default_mask = std::get<RefFilter>(default_or_filter).get();
@@ -683,6 +686,7 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
                 if (is_attribute_nullable)
                     getItemsShortCircuitImpl<ValueType, true>(
                         attribute,
+                        attribute_containers,
                         keys_object,
                         [&](size_t row, const ColumnAttributeValue<ValueType> & value, bool is_null)
                         {
@@ -692,7 +696,11 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
                         default_mask);
                 else
                     getItemsShortCircuitImpl<ValueType, false>(
-                        attribute, keys_object, [&](const size_t, const ColumnAttributeValue<ValueType> & value, bool) { value.insertInto(*out); }, default_mask);
+                        attribute,
+                        attribute_containers,
+                        keys_object,
+                        [&](const size_t, const ColumnAttributeValue<ValueType> & value, bool) { value.insertInto(*out); },
+                        default_mask);
             }
             else if constexpr (std::is_same_v<ValueType, std::string_view>)
             {
@@ -701,6 +709,7 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
                 if (is_attribute_nullable)
                     getItemsShortCircuitImpl<ValueType, true>(
                         attribute,
+                        attribute_containers,
                         keys_object,
                         [&](size_t row, std::string_view value, bool is_null)
                         {
@@ -711,6 +720,7 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
                 else
                     getItemsShortCircuitImpl<ValueType, false>(
                         attribute,
+                        attribute_containers,
                         keys_object,
                         [&](size_t, std::string_view value, bool) { out->insertData(value.data(), value.size()); },
                         default_mask);
@@ -722,6 +732,7 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
                 if (is_attribute_nullable)
                     getItemsShortCircuitImpl<ValueType, true>(
                         attribute,
+                        attribute_containers,
                         keys_object,
                         [&](size_t row, const auto value, bool is_null)
                         {
@@ -731,7 +742,11 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
                         default_mask);
                 else
                     getItemsShortCircuitImpl<ValueType, false>(
-                        attribute, keys_object, [&](size_t row, const auto value, bool) { out[row] = value; }, default_mask);
+                        attribute,
+                        attribute_containers,
+                        keys_object,
+                        [&](size_t row, const auto value, bool) { out[row] = value; },
+                        default_mask);
             }
         }
         else
@@ -748,6 +763,7 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
                 if (is_attribute_nullable)
                     getItemsImpl<ValueType, true>(
                         attribute,
+                        attribute_containers,
                         keys_object,
                         [&](size_t row, const ColumnAttributeValue<ValueType> & value, bool is_null)
                         {
@@ -758,6 +774,7 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
                 else
                     getItemsImpl<ValueType, false>(
                         attribute,
+                        attribute_containers,
                         keys_object,
                         [&](const size_t, const ColumnAttributeValue<ValueType> & value, bool) { value.insertInto(*out); },
                         default_value_extractor);
@@ -769,6 +786,7 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
                 if (is_attribute_nullable)
                     getItemsImpl<ValueType, true>(
                         attribute,
+                        attribute_containers,
                         keys_object,
                         [&](size_t row, std::string_view value, bool is_null)
                         {
@@ -779,6 +797,7 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
                 else
                     getItemsImpl<ValueType, false>(
                         attribute,
+                        attribute_containers,
                         keys_object,
                         [&](size_t, std::string_view value, bool) { out->insertData(value.data(), value.size()); },
                         default_value_extractor);
@@ -790,6 +809,7 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
                 if (is_attribute_nullable)
                     getItemsImpl<ValueType, true>(
                         attribute,
+                        attribute_containers,
                         keys_object,
                         [&](size_t row, const auto value, bool is_null)
                         {
@@ -800,6 +820,7 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getAttributeColum
                 else
                     getItemsImpl<ValueType, false>(
                         attribute,
+                        attribute_containers,
                         keys_object,
                         [&](size_t row, const auto value, bool) { out[row] = value; },
                         default_value_extractor);
@@ -821,12 +842,13 @@ template <DictionaryKeyType dictionary_key_type, bool sharded>
 template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
 void HashedArrayDictionary<dictionary_key_type, sharded>::getItemsImpl(
     const Attribute & attribute,
+    const AttributeContainerShardsType<AttributeType> & containers,
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
     ValueSetter && set_value,
     DefaultValueExtractor & default_value_extractor) const
 {
     /// `getShard` returns an index below the number of shards, which is the size of both vectors.
-    const auto * attribute_containers = std::get<AttributeContainerShardsType<AttributeType>>(attribute.containers).data();
+    const auto * attribute_containers = containers.data();
     const auto * key_attribute_containers = key_attribute.containers.data();
     const size_t keys_size = keys_extractor.getKeysSize();
 
@@ -873,12 +895,13 @@ template <DictionaryKeyType dictionary_key_type, bool sharded>
 template <typename AttributeType, bool is_nullable, typename ValueSetter>
 void HashedArrayDictionary<dictionary_key_type, sharded>::getItemsShortCircuitImpl(
     const Attribute & attribute,
+    const AttributeContainerShardsType<AttributeType> & containers,
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
     ValueSetter && set_value,
     IColumn::Filter & default_mask) const
 {
     /// `getShard` returns an index below the number of shards, which is the size of both vectors.
-    const auto * attribute_containers = std::get<AttributeContainerShardsType<AttributeType>>(attribute.containers).data();
+    const auto * attribute_containers = containers.data();
     const auto * key_attribute_containers = key_attribute.containers.data();
     const size_t keys_size = keys_extractor.getKeysSize();
     default_mask.resize(keys_size);
@@ -925,11 +948,11 @@ template <DictionaryKeyType dictionary_key_type, bool sharded>
 template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
 void HashedArrayDictionary<dictionary_key_type, sharded>::getItemsImpl(
     const Attribute & attribute,
+    const AttributeContainerShardsType<AttributeType> & attribute_containers,
     const KeyIndexToElementIndex & key_index_to_element_index,
     ValueSetter && set_value,
     DefaultValueExtractor & default_value_extractor) const
 {
-    const auto & attribute_containers = std::get<AttributeContainerShardsType<AttributeType>>(attribute.containers);
     const size_t keys_size = key_index_to_element_index.size();
     size_t shard = 0;
 
@@ -972,11 +995,11 @@ template <DictionaryKeyType dictionary_key_type, bool sharded>
 template <typename AttributeType, bool is_nullable, typename ValueSetter>
 void HashedArrayDictionary<dictionary_key_type, sharded>::getItemsShortCircuitImpl(
     const Attribute & attribute,
+    const AttributeContainerShardsType<AttributeType> & attribute_containers,
     const KeyIndexToElementIndex & key_index_to_element_index,
     ValueSetter && set_value,
     IColumn::Filter & default_mask [[maybe_unused]]) const
 {
-    const auto & attribute_containers = std::get<AttributeContainerShardsType<AttributeType>>(attribute.containers);
     const size_t keys_size = key_index_to_element_index.size();
     size_t shard = 0;
 

@@ -221,16 +221,23 @@ private:
         DefaultOrFilter default_or_filter,
         KeysProvider && keys_object) const;
 
+    /// The loops over the keys take the containers of the attribute, which the caller gets from `Attribute::containers`
+    /// by the type of the attribute. Then nothing in a loop depends on the type but the size of the value, so the loops
+    /// for the types with values of the same size (such as `Int32`, `UInt32` and `Decimal32`) are the same machine code,
+    /// and the linker keeps one copy of it (identical code folding). A check of the type inside the loop function
+    /// is enough to make every copy different. `NO_INLINE` keeps the loops out of the callers for the same reason.
     template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
-    void getItemsImpl(
+    NO_INLINE void getItemsImpl(
         const Attribute & attribute,
+        const AttributeContainerShardsType<AttributeType> & containers,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
         ValueSetter && set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     template <typename AttributeType, bool is_nullable, typename ValueSetter>
-    void getItemsShortCircuitImpl(
+    NO_INLINE void getItemsShortCircuitImpl(
         const Attribute & attribute,
+        const AttributeContainerShardsType<AttributeType> & containers,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
         ValueSetter && set_value,
         IColumn::Filter & default_mask) const;
@@ -238,15 +245,17 @@ private:
     using KeyIndexToElementIndex = std::conditional_t<sharded, PaddedPODArray<std::pair<ssize_t, UInt8>>, PaddedPODArray<ssize_t>>;
 
     template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
-    void getItemsImpl(
+    NO_INLINE void getItemsImpl(
         const Attribute & attribute,
+        const AttributeContainerShardsType<AttributeType> & attribute_containers,
         const KeyIndexToElementIndex & key_index_to_element_index,
         ValueSetter && set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     template <typename AttributeType, bool is_nullable, typename ValueSetter>
-    void getItemsShortCircuitImpl(
+    NO_INLINE void getItemsShortCircuitImpl(
         const Attribute & attribute,
+        const AttributeContainerShardsType<AttributeType> & attribute_containers,
         const KeyIndexToElementIndex & key_index_to_element_index,
         ValueSetter && set_value,
         IColumn::Filter & default_mask [[maybe_unused]]) const;

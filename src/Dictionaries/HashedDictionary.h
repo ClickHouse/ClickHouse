@@ -294,9 +294,15 @@ private:
         ValueSetter && set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
+    /// The loops over the keys take the hash maps of the attribute, which the caller gets from `Attribute::containers`
+    /// by the type of the attribute. Then nothing in a loop depends on the type but the size of the value, so the loops
+    /// for the types with values of the same size (such as `Int32`, `UInt32` and `Decimal32`) are the same machine code,
+    /// and the linker keeps one copy of it (identical code folding). A check of the type inside the loop function
+    /// is enough to make every copy different. `NO_INLINE` keeps the loops out of the callers for the same reason.
     template <typename AttributeType, bool is_nullable, bool sharded_, typename ValueSetter, typename DefaultValueExtractor>
-    void getItemsImpl(
+    NO_INLINE void getItemsImpl(
         const Attribute & attribute,
+        const CollectionsHolder<AttributeType> & collections,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
         ValueSetter && set_value,
         DefaultValueExtractor & default_value_extractor) const;
@@ -310,8 +316,9 @@ private:
         IColumn::Filter & default_mask) const;
 
     template <typename AttributeType, bool is_nullable, bool sharded_, typename ValueSetter, typename NullAndDefaultSetter>
-    void getItemsShortCircuitImpl(
+    NO_INLINE void getItemsShortCircuitImpl(
         const Attribute & attribute,
+        const CollectionsHolder<AttributeType> & collections,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
         ValueSetter && set_value,
         NullAndDefaultSetter && set_null_and_default,
@@ -1256,24 +1263,28 @@ void HashedDictionary<dictionary_key_type, sparse>::getItemsImpl(
     ValueSetter && set_value,
     DefaultValueExtractor & default_value_extractor) const
 {
+    /// The type of the attribute is checked here and not in the loop over the keys, see the declaration of the loop.
+    const auto & collections = std::get<CollectionsHolder<AttributeType>>(attribute.containers);
+
     if (sharded())
         getItemsImpl<AttributeType, is_nullable, true>(
-            attribute, keys_extractor, std::forward<ValueSetter>(set_value), default_value_extractor);
+            attribute, collections, keys_extractor, std::forward<ValueSetter>(set_value), default_value_extractor);
     else
         getItemsImpl<AttributeType, is_nullable, false>(
-            attribute, keys_extractor, std::forward<ValueSetter>(set_value), default_value_extractor);
+            attribute, collections, keys_extractor, std::forward<ValueSetter>(set_value), default_value_extractor);
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
 template <typename AttributeType, bool is_nullable, bool sharded_, typename ValueSetter, typename DefaultValueExtractor>
 void HashedDictionary<dictionary_key_type, sparse>::getItemsImpl(
     const Attribute & attribute,
+    const CollectionsHolder<AttributeType> & collections,
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
     ValueSetter && set_value,
     DefaultValueExtractor & default_value_extractor) const
 {
     /// `getShard` returns an index below the number of shards, which is the size of both vectors.
-    const auto * attribute_containers = std::get<CollectionsHolder<AttributeType>>(attribute.containers).data();
+    const auto * attribute_containers = collections.data();
     [[maybe_unused]] const auto * nullable_sets = is_nullable ? attribute.is_nullable_sets->data() : nullptr;
     const size_t keys_size = keys_extractor.getKeysSize();
 
@@ -1321,25 +1332,31 @@ void HashedDictionary<dictionary_key_type, sparse>::getItemsShortCircuitImpl(
     NullAndDefaultSetter && set_null_and_default,
     IColumn::Filter & default_mask) const
 {
+    /// The type of the attribute is checked here and not in the loop over the keys, see the declaration of the loop.
+    const auto & collections = std::get<CollectionsHolder<AttributeType>>(attribute.containers);
+
     if (sharded())
         getItemsShortCircuitImpl<AttributeType, is_nullable, true>(
-            attribute, keys_extractor, std::forward<ValueSetter>(set_value), std::forward<NullAndDefaultSetter>(set_null_and_default), default_mask);
+            attribute, collections, keys_extractor,
+            std::forward<ValueSetter>(set_value), std::forward<NullAndDefaultSetter>(set_null_and_default), default_mask);
     else
         getItemsShortCircuitImpl<AttributeType, is_nullable, false>(
-            attribute, keys_extractor, std::forward<ValueSetter>(set_value), std::forward<NullAndDefaultSetter>(set_null_and_default), default_mask);
+            attribute, collections, keys_extractor,
+            std::forward<ValueSetter>(set_value), std::forward<NullAndDefaultSetter>(set_null_and_default), default_mask);
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
 template <typename AttributeType, bool is_nullable, bool sharded_, typename ValueSetter, typename NullAndDefaultSetter>
 void HashedDictionary<dictionary_key_type, sparse>::getItemsShortCircuitImpl(
     const Attribute & attribute,
+    const CollectionsHolder<AttributeType> & collections,
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
     ValueSetter && set_value,
     NullAndDefaultSetter && set_null_and_default,
     IColumn::Filter & default_mask) const
 {
     /// `getShard` returns an index below the number of shards, which is the size of both vectors.
-    const auto * attribute_containers = std::get<CollectionsHolder<AttributeType>>(attribute.containers).data();
+    const auto * attribute_containers = collections.data();
     const auto * nullable_sets = is_nullable ? attribute.is_nullable_sets->data() : nullptr;
     const size_t keys_size = keys_extractor.getKeysSize();
     default_mask.resize(keys_size);
