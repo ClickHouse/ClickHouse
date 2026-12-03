@@ -5,24 +5,24 @@ namespace DB
 
 namespace
 {
-    /// The CPU slot (a lease) that the current thread runs on, or nullptr.
-    thread_local ISlotLease * current_cpu_slot = nullptr;
+    /// The CPU lease of the currently-running executor worker thread, or nullptr.
+    thread_local ISlotLease * current_cpu_lease = nullptr;
     /// Number of active CPULeaseParkGuard scopes on this thread (for nesting).
     thread_local size_t cpu_park_depth = 0;
 }
 
-ISlotLease * getCurrentCPUSlot()
+ISlotLease * getCurrentCPULease()
 {
-    return current_cpu_slot;
+    return current_cpu_lease;
 }
 
-void setCurrentCPUSlot(ISlotLease * lease)
+void setCurrentCPULease(ISlotLease * lease)
 {
-    current_cpu_slot = lease;
+    current_cpu_lease = lease;
 }
 
 CPULeaseParkGuard::CPULeaseParkGuard()
-    : lease(current_cpu_slot && current_cpu_slot->isParkingEnabled() ? current_cpu_slot : nullptr)
+    : lease(current_cpu_lease)
     , parked(false)
 {
     if (lease)

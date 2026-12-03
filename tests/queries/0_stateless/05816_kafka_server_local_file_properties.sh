@@ -78,8 +78,7 @@ function alter_collection_of_existing_table()
     run "SELECT count() FROM ${table} SETTINGS stream_like_engine_allow_direct_select = 1"
     run "INSERT INTO ${table} VALUES (1)"
     # A table that is read back from its metadata is checked in the same way as a new table.
-    # Permanently, so that a table an interrupted run leaves detached is not loaded by a later start without its collection.
-    $CLICKHOUSE_CLIENT -q "DETACH TABLE ${table} PERMANENTLY"
+    $CLICKHOUSE_CLIENT -q "DETACH TABLE ${table}"
     run "ATTACH TABLE ${table}"
     # The table is attached again when the collection does not have the property.
     # `ALTER NAMED COLLECTION ... DELETE` is not used: the formatted query cannot be parsed back if the key has a dot.
@@ -90,7 +89,7 @@ function alter_collection_of_existing_table()
 echo '--- File properties are rejected in a collection created by SQL'
 for key in \
     ssl_key_location ssl_certificate_location ssl_ca_location ssl_crl_location ssl_keystore_location \
-    ssl_engine_location ssl_providers https_ca_location \
+    ssl_engine_location ssl_engine_id ssl_providers https_ca_location \
     sasl_kerberos_keytab sasl_kerberos_kinit_cmd \
     sasl_oauthbearer_assertion_file sasl_oauthbearer_assertion_private_key_file sasl_oauthbearer_assertion_jwt_template_file \
     plugin_library_paths offset_store_path

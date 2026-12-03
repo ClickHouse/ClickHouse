@@ -105,12 +105,6 @@
                 ]
               },
               {
-                "item": "Private",
-                "pages": [
-                  "products/cloud/guides/infrastructure/deployment-options/clickhouse-private"
-                ]
-              },
-              {
                 "href": "#",
                 "icon": "/images/icons/section-header.svg",
                 "item": "Applications"

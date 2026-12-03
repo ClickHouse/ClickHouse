@@ -486,6 +486,7 @@ bool Authentication::acceptsEmptyPassword(const AuthenticationData & authenticat
     /// A login without the required one-time password fails (see `checkBasicAuthentication`).
     if (authentication_method.getOneTimePassword())
         return false;
+    /// Not `std::string_view{}`: `Util::checkPasswordBcrypt` passes the data to `bcrypt_checkpw` as a null-terminated string.
     return checkPasswordLocally(std::string_view(""), authentication_method).value_or(false);
 }
 

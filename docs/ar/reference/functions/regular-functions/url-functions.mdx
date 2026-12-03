@@ -351,26 +351,26 @@ SELECT cutToFirstSignificantSubdomainCustomRFC('www.foo', 'public_suffix_list');
 
 ## cutToFirstSignificantSubdomainCustomWithWWW {#cutToFirstSignificantSubdomainCustomWithWWW}
 
-أُضيف في: v21.1.0
+استُحدث في: v21.1.0
 
-يعيد الجزء من اسم النطاق الذي يتضمن النطاقات الفرعية ذات المستوى الأعلى حتى أول نطاق فرعي مهم، من دون إزالة &#39;www&#39;. ويقبل اسم قائمة TLD مخصصة. قد يكون ذلك مفيدًا إذا كنت بحاجة إلى قائمة TLD محدَّثة أو كانت لديك قائمة مخصصة.
+يعيد الجزء من اسم النطاق الذي يتضمن النطاقات الفرعية العليا حتى أول نطاق فرعي مهم، من دون إزالة &#39;www&#39;. ويقبل اسم قائمة TLD مخصصة. قد يكون ذلك مفيدًا إذا كنت بحاجة إلى قائمة TLD محدَّثة أو كانت لديك قائمة مخصصة.
 
 **مثال على التهيئة**
 
-```yaml
+````yaml
 <!-- <top_level_domains_path>/var/lib/clickhouse/top_level_domains/</top_level_domains_path> -->
 <top_level_domains_lists>
     <!-- https://publicsuffix.org/list/public_suffix_list.dat -->
     <public_suffix_list>public_suffix_list.dat</public_suffix_list>
     <!-- NOTE: path is under top_level_domains_path -->
 </top_level_domains_lists>
-```
+    
 
-**الصيغة**
+**Syntax**
 
 ```sql
 cutToFirstSignificantSubdomainCustomWithWWW(url, tld_list_name)
-```
+````
 
 **الوسيطات**
 
@@ -394,31 +394,31 @@ SELECT cutToFirstSignificantSubdomainCustomWithWWW('www.foo', 'public_suffix_lis
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## cutToFirstSignificantSubdomainCustomWithWWWRFC {#cutToFirstSignificantSubdomainCustomWithWWWRFC}
+## cutToFirstSignificantSubdomainCustomWithWWWRFC {#cutToFirstSignificantSubdomainRFC}
 
 أُضيف في: v22.10.0
 
-يعيد الجزء من النطاق الذي يتضمن النطاقات الفرعية ذات المستوى الأعلى حتى أول نطاق فرعي مهم، من دون إزالة `www`.
+يعيد الجزء من النطاق الذي يتضمن النطاقات الفرعية العليا حتى أول نطاق فرعي مهم، من دون إزالة `www`.
 يقبل اسم قائمة TLD مخصصة.
-قد يكون هذا مفيدًا إذا كنت بحاجة إلى قائمة TLD محدَّثة أو إذا كانت لديك قائمة مخصصة.
+قد يكون هذا مفيدًا إذا كنت بحاجة إلى قائمة TLD محدَّثة أو إذا كانت لديك قائمة مخصصة.
 مشابه لـ [cutToFirstSignificantSubdomainCustomWithWWW](#cutToFirstSignificantSubdomainCustomWithWWW)، لكنه متوافق مع [RFC 3986](https://datatracker.ietf.org/doc/html/rfc3986).
 
 **مثال على التهيئة**
 
-```xml
-<!-- <top_level_domains_path>/var/lib/clickhouse/top_level_domains/</top_level_domains_path> -->
+````xml
+{/* <top_level_domains_path>/var/lib/clickhouse/top_level_domains/</top_level_domains_path> */}
 <top_level_domains_lists>
-    <!-- https://publicsuffix.org/list/public_suffix_list.dat -->
+    {/* https://publicsuffix.org/list/public_suffix_list.dat */}
     <public_suffix_list>public_suffix_list.dat</public_suffix_list>
-    <!-- NOTE: path is under top_level_domains_path -->
+    {/* NOTE: path is under top_level_domains_path */}
 </top_level_domains_lists>
-```
+    
 
-**الصيغة**
+**Syntax**
 
 ```sql
 cutToFirstSignificantSubdomainCustomWithWWWRFC(url, tld_list_name)
-```
+````
 
 **الوسيطات**
 
@@ -440,7 +440,7 @@ SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('https://www.subdomain.exa
 example.custom
 ```
 
-## cutToFirstSignificantSubdomainRFC {#cutToFirstSignificantSubdomainRFC}
+## cutToFirstSignificantSubdomainRFC {#cutToFirstSignificantSubdomainWithWWW}
 
 أُضيف في: v22.10.0
 
@@ -476,7 +476,7 @@ SELECT
 └─────────────────────────────────────────────────────────────────────────┴────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## cutToFirstSignificantSubdomainWithWWW {#cutToFirstSignificantSubdomainWithWWW}
+## cutToFirstSignificantSubdomainWithWWW {#cutToFirstSignificantSubdomainWithWWWRFC}
 
 أُضيفت في: v20.12.0
 
@@ -515,7 +515,7 @@ SELECT
 └──────────────────────────────────────────────────────────────────────────┴─────────────────────────────────────────────────┴─────────────────────────────────────────────┘
 ```
 
-## cutToFirstSignificantSubdomainWithWWWRFC {#cutToFirstSignificantSubdomainWithWWWRFC}
+## cutToFirstSignificantSubdomainWithWWWRFC {#cutURLParameter}
 
 أُضيف في: v22.10.0
 
@@ -551,7 +551,7 @@ SELECT
 └───────────────────────────────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## cutURLParameter {#cutURLParameter}
+## cutURLParameter {#cutWWW}
 
 أُضيف في: v1.1.0
 
@@ -590,7 +590,7 @@ SELECT
 └──────────────────────────────┴───────────────────────────┘
 ```
 
-## cutWWW {#cutWWW}
+## cutWWW {#decodeURLComponent}
 
 قُدِّمت في: v1.1.0
 
@@ -624,7 +624,7 @@ SELECT cutWWW('http://www.example.com/path?query=value#fragment');
 └────────────────────────────────────────────────────────────┘
 ```
 
-## decodeURLComponent {#decodeURLComponent}
+## decodeURLComponent {#decodeURLFormComponent}
 
 قُدِّمت في: v1.1.0
 
@@ -658,7 +658,7 @@ SELECT decodeURLComponent('http://127.0.0.1:8123/?query=SELECT%201%3B') AS Decod
 └────────────────────────────────────────┘
 ```
 
-## decodeURLFormComponent {#decodeURLFormComponent}
+## decodeURLFormComponent {#domain}
 
 أُضيف في: v1.1.0
 
@@ -694,7 +694,7 @@ SELECT decodeURLFormComponent('http://127.0.0.1:8123/?query=SELECT%201+2%2B3') A
 └───────────────────────────────────────────┘
 ```
 
-## domain {#domain}
+## domain {#domainRFC}
 
 قُدِّم في: v1.1.0
 
@@ -730,7 +730,7 @@ SELECT domain('svn+ssh://some.svn-hosting.com:80/repo/trunk');
 └────────────────────────────────────────────────────────┘
 ```
 
-## domainRFC {#domainRFC}
+## domainRFC {#domainWithoutWWW}
 
 أُضيف في: v22.10.0
 
@@ -769,7 +769,7 @@ SELECT
 └───────────────────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## domainWithoutWWW {#domainWithoutWWW}
+## domainWithoutWWW {#domainWithoutWWWRFC}
 
 قُدِّمت في: v1.1.0
 
@@ -803,7 +803,7 @@ SELECT domainWithoutWWW('http://paul@www.example.com:80/');
 └─────────────────────────────────────────────────────┘
 ```
 
-## domainWithoutWWWRFC {#domainWithoutWWWRFC}
+## domainWithoutWWWRFC {#encodeURLComponent}
 
 استُحدثت في: v1.1.0
 
@@ -839,7 +839,7 @@ SELECT
 └─────────────────────────────────────────────────────────────────────────────────────────┴────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## encodeURLComponent {#encodeURLComponent}
+## encodeURLComponent {#encodeURLFormComponent}
 
 قُدِّمت في: v22.3.0
 
@@ -873,7 +873,7 @@ SELECT encodeURLComponent('http://127.0.0.1:8123/?query=SELECT 1;') AS EncodedUR
 └──────────────────────────────────────────────────────────┘
 ```
 
-## encodeURLFormComponent {#encodeURLFormComponent}
+## encodeURLFormComponent {#extractURLParameter}
 
 أُضيفت في: v22.3.0
 
@@ -909,7 +909,7 @@ SELECT encodeURLFormComponent('http://127.0.0.1:8123/?query=SELECT 1 2+3') AS En
 └───────────────────────────────────────────────────────────┘
 ```
 
-## extractURLParameter {#extractURLParameter}
+## extractURLParameter {#extractURLParameterNames}
 
 أُضيف في: v1.1.0
 
@@ -946,7 +946,7 @@ SELECT extractURLParameter('http://example.com/?param1=value1&param2=value2', 'p
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## extractURLParameterNames {#extractURLParameterNames}
+## extractURLParameterNames {#extractURLParameters}
 
 تم تقديمه في: v1.1.0
 
@@ -981,7 +981,7 @@ SELECT extractURLParameterNames('http://example.com/?param1=value1&param2=value2
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## extractURLParameters {#extractURLParameters}
+## extractURLParameters {#firstSignificantSubdomain}
 
 أُضيفت في: v1.1.0
 
@@ -1016,7 +1016,7 @@ SELECT extractURLParameters('http://example.com/?param1=value1&param2=value2');
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-## firstSignificantSubdomain {#firstSignificantSubdomain}
+## firstSignificantSubdomain {#firstSignificantSubdomainCustom}
 
 قُدِّمت في: v1.1.0
 
@@ -1055,7 +1055,7 @@ SELECT firstSignificantSubdomain('https://news.clickhouse.com/')
 └───────────────────────────────────────────────────────────┘
 ```
 
-## firstSignificantSubdomainCustom {#firstSignificantSubdomainCustom}
+## firstSignificantSubdomainCustom {#firstSignificantSubdomainCustomRFC}
 
 أُضيفت في: v21.1.0
 
@@ -1088,7 +1088,7 @@ SELECT firstSignificantSubdomainCustom('https://news.example.com', 'public_suffi
 example
 ```
 
-## firstSignificantSubdomainCustomRFC {#firstSignificantSubdomainCustomRFC}
+## firstSignificantSubdomainCustomRFC {#firstSignificantSubdomainRFC}
 
 قُدِّم في: v22.10.0
 
@@ -1121,7 +1121,7 @@ SELECT firstSignificantSubdomainCustomRFC('https://news.example.com', 'public_su
 example
 ```
 
-## firstSignificantSubdomainRFC {#firstSignificantSubdomainRFC}
+## firstSignificantSubdomainRFC {#fragment}
 
 استُحدثت في: v22.10.0
 
@@ -1141,7 +1141,7 @@ firstSignificantSubdomainRFC(url)
 
 **أمثلة**
 
-## fragment {#fragment}
+## fragment {#netloc}
 
 أُضيف في: v1.1.0
 
@@ -1175,7 +1175,7 @@ SELECT fragment('https://clickhouse.com/docs/get-started/setup/cloud#1-create-a-
 └───────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## netloc {#netloc}
+## netloc {#path}
 
 تم تقديمه في: v20.5.0
 
@@ -1209,7 +1209,7 @@ SELECT netloc('http://paul@www.example.com:80/');
 └───────────────────────────────────────────┘
 ```
 
-## path {#path}
+## path {#pathFull}
 
 أُضيف في: v1.1.0
 
@@ -1243,7 +1243,7 @@ SELECT path('https://clickhouse.com/docs/reference/functions/regular-functions/u
 └─────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## pathFull {#pathFull}
+## pathFull {#port}
 
 قُدِّم في: v1.1.0
 
@@ -1277,7 +1277,7 @@ SELECT pathFull('https://clickhouse.com/docs/reference/functions/regular-functio
 └─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## port {#port}
+## port {#portRFC}
 
 قُدِّمت في: v20.5.0
 
@@ -1312,7 +1312,7 @@ SELECT port('https://clickhouse.com:8443/docs'), port('https://clickhouse.com/do
 └──────────────────────────────────────────┴──────────────────────────────────────────┘
 ```
 
-## portRFC {#portRFC}
+## portRFC {#protocol}
 
 استُحدث في: v22.10.0
 
@@ -1348,7 +1348,7 @@ SELECT port('http://user:password@example.com:8080/'), portRFC('http://user:pass
 └────────────────────────────────────────────────┴───────────────────────────────────────────────────┘
 ```
 
-## protocol {#protocol}
+## protocol {#queryString}
 
 أُضيف في: v1.1.0
 
@@ -1386,7 +1386,7 @@ SELECT protocol('https://clickhouse.com/');
 └─────────────────────────────────────┘
 ```
 
-## queryString {#queryString}
+## queryString {#queryStringAndFragment}
 
 أُضيف في: v1.1.0
 
@@ -1420,7 +1420,7 @@ SELECT queryString('https://clickhouse.com/docs?query=value&param=123#section');
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-## queryStringAndFragment {#queryStringAndFragment}
+## queryStringAndFragment {#topLevelDomain}
 
 أُضيف في: v1.1.0
 
@@ -1454,9 +1454,9 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## topLevelDomain {#topLevelDomain}
+## topLevelDomain {#topLevelDomainRFC}
 
-أُضيف في: v1.1.0
+قُدِّمت في: v1.1.0
 
 يستخرج نطاق المستوى الأعلى من URL.
 
@@ -1471,19 +1471,19 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
   ```
 </Note>
 
-**الصيغة**
+**البنية**
 
 ```sql
 topLevelDomain(url)
 ```
 
-**الوسيطات**
+**المعاملات**
 
 * `url` — URL. [`String`](/ar/reference/data-types/string)
 
 **القيمة المعادة**
 
-تعيد اسم النطاق إذا أمكن أن تكون سلسلة الإدخال مُحلَّلة بوصفها URL. وإلا، فتعيد سلسلة فارغة. [`String`](/ar/reference/data-types/string)
+تعيد اسم النطاق إذا أمكن تفسير سلسلة الإدخال على أنها URL. وإلا، فتعيد سلسلة فارغة. [`String`](/ar/reference/data-types/string)
 
 **أمثلة**
 
@@ -1499,14 +1499,14 @@ SELECT topLevelDomain('svn+ssh://www.some.svn-hosting.com:80/repo/trunk');
 └────────────────────────────────────────────────────────────────────┘
 ```
 
-## topLevelDomainRFC {#topLevelDomainRFC}
+## topLevelDomainRFC
 
 أُضيف في: v22.10.0
 
 يستخرج نطاق المستوى الأعلى من URL.
 وهو مشابه لـ [`topLevelDomain`](#topLevelDomain)، لكنه متوافق مع [RFC 3986](https://datatracker.ietf.org/doc/html/rfc3986).
 
-**الصيغة**
+**الصياغة**
 
 ```sql
 topLevelDomainRFC(url)
@@ -1518,7 +1518,7 @@ topLevelDomainRFC(url)
 
 **القيمة المُعادة**
 
-اسم النطاق إذا أمكن أن تكون سلسلة الإدخال مُحلَّلة بوصفها URL. وإلا فستكون سلسلة فارغة. [`String`](/ar/reference/data-types/string)
+اسم النطاق إذا أمكن تحليل سلسلة الإدخال باعتبارها URL. وإلا فستكون سلسلة فارغة. [`String`](/ar/reference/data-types/string)
 
 **أمثلة**
 

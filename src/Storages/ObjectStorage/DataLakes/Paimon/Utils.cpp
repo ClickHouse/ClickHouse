@@ -209,7 +209,7 @@ static String formatTimestampAsPartitionName(const Paimon::Timestamp & timestamp
     const auto [whole_seconds, nano_of_second] = splitIntoWholeSecondsAndNanoOfSecond(timestamp);
 
     WriteBufferFromOwnString wb;
-    const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+    static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
     writeDateTimeText<'-', ':', 'T'>(static_cast<time_t>(whole_seconds), wb, utc_time_zone);
     String res = wb.str();
 
@@ -232,7 +232,7 @@ static String formatTimestampAsPartitionName(const Paimon::Timestamp & timestamp
 String formatDateCastToString(Int32 epoch_day)
 {
     WriteBufferFromOwnString wb;
-    const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+    static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
     writeDateText(ExtendedDayNum(epoch_day), wb, utc_time_zone);
     return wb.str();
 }
@@ -489,7 +489,7 @@ static String getPartitionString(Paimon::BinaryRow & partition, const PaimonTabl
                 if (legacy_partition_name)
                     return formatTimestampAsPartitionName(timestamp);
                 /// Paimon uses the writer JVM's zone; not the session zone, as parsed manifests are cached across queries.
-                const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+                static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
                 const DateLUTImpl & time_zone = data_type.root_type == RootDataType::TIMESTAMP_WITHOUT_TIME_ZONE
                     ? utc_time_zone
                     : DateLUT::serverTimezoneInstance();

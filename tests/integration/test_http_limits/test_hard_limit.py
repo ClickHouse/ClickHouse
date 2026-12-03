@@ -61,8 +61,6 @@ def test_disk_hard_limit_hit(clickhouse_cluster):
     """)
 
     node.query("SYSTEM STOP MERGES test_table")
-    # Blobs are removed in background in the tests; wait, so that no removal competes for the hard limit.
-    node.query("SYSTEM WAIT BLOBS CLEANUP 's3'")
 
     insert_query_id = f"insert_compact_{int(random.random() * 1000000)}"
     node.query(
