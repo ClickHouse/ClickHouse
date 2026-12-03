@@ -1,5 +1,6 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Planner/CollectSets.h>
+#include <Functions/FunctionsComparison.h>
 
 #include <Storages/StorageSet.h>
 #include <Storages/StorageProxy.h>
@@ -155,6 +156,26 @@ public:
         if (storage_set)
         {
             storage_set->checkNoRowPolicy(planner_context.getQueryContext());
+
+            /// The `Set` table holds the `String` values as they are, not the bytes of a `FixedString(N, 'representation')`. The same bytes
+            /// have several spellings, so the lookup by the canonical text would miss them: do not compare silently.
+            {
+                const auto lhs_type = in_first_argument->getResultType();
+                DataTypes lhs_types = {lhs_type};
+                if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_type.get()); lhs_tuple && lhs_tuple->getElements().size() > 1)
+                    lhs_types = lhs_tuple->getElements();
+                const auto & set_types = storage_set->getSet()->getDataTypes();
+                for (size_t i = 0; i < lhs_types.size() && i < set_types.size(); ++i)
+                    if (isStringFacingTextRepresentation(lhs_types[i], set_types[i]))
+                        throw Exception(
+                            ErrorCodes::UNSUPPORTED_METHOD,
+                            "Function '{}' cannot compare {} with the column of type {} of the Set table {}: create the table with the type {}",
+                            function_node->getFunctionName(),
+                            lhs_types[i]->getName(),
+                            set_types[i]->getName(),
+                            second_argument_table->getStorageID().getNameForLogs(),
+                            lhs_types[i]->getName());
+            }
 
             /// Handle storage_set as ready set.
             auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});

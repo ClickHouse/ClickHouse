@@ -848,9 +848,9 @@ private:
         const auto common_array_type = std::make_shared<DataTypeArray>(common_type);
 
         ColumnsWithTypeAndName new_arguments = arguments;
-        new_arguments[0].column = castColumn(arguments[0], common_array_type);
+        new_arguments[0].column = castColumnToCommonType(arguments[0], common_array_type);
         new_arguments[0].type = common_array_type;
-        new_arguments[1].column = castColumn(arguments[1], common_type);
+        new_arguments[1].column = castColumnToCommonType(arguments[1], common_type);
         new_arguments[1].type = common_type;
 
         return executeArrayImpl(new_arguments, result_type);

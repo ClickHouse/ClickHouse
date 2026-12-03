@@ -366,8 +366,8 @@ public:
                 return executeNullableWithoutSupertype(arguments, input_rows_count);
             if (common_type->isNullable())
             {
-                ColumnPtr c0_converted = castColumn(arguments[0], common_type);
-                ColumnPtr c1_converted = castColumn(arguments[1], common_type);
+                ColumnPtr c0_converted = castColumnToCommonType(arguments[0], common_type);
+                ColumnPtr c1_converted = castColumnToCommonType(arguments[1], common_type);
 
                 auto c_res = ColumnUInt8::create();
                 ColumnUInt8::Container & vec_res = c_res->getData();

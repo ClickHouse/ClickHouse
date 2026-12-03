@@ -404,3 +404,28 @@ SELECT has([CAST('0000' AS FixedString(2, 'Hex')), NULL], s) FROM (SELECT arrayJ
 SELECT CAST(NULL AS Nullable(FixedString(2, 'Hex'))) IN (SELECT toNullable('zz')) SETTINGS transform_null_in = 1; -- { serverError INCORRECT_DATA }
 SELECT CAST(NULL AS Nullable(FixedString(2, 'Hex'))) IN (SELECT CAST(NULL AS Nullable(String))) SETTINGS transform_null_in = 1;
 SELECT transform(s, [CAST('abcd' AS FixedString(2, 'Hex'))], ['hit'], 'miss') FROM (SELECT arrayJoin(['ABCD', 'zz'])::Nullable(String) AS s); -- { serverError INCORRECT_DATA }
+
+SELECT '-- invalid text is an error in array functions, array comparison and join keys';
+SELECT hasAny([CAST(NULL AS Nullable(FixedString(2, 'Hex')))], [toNullable('zz')]); -- { serverError INCORRECT_DATA }
+SELECT hasAll([CAST(NULL AS Nullable(FixedString(2, 'Hex')))], [toNullable('zz')]); -- { serverError INCORRECT_DATA }
+SELECT hasSubstr([CAST(NULL AS Nullable(FixedString(2, 'Hex')))], [toNullable('zz')]); -- { serverError INCORRECT_DATA }
+SELECT [CAST(NULL AS Nullable(FixedString(2, 'Hex')))] = [toNullable('zz')]; -- { serverError INCORRECT_DATA }
+SELECT hasAny([CAST('abcd' AS Nullable(FixedString(2, 'Hex'))), NULL], [toNullable('ABCD')]), hasAny([CAST(NULL AS Nullable(FixedString(2, 'Hex')))], [CAST(NULL AS Nullable(String))]);
+SELECT [CAST('abcd' AS Nullable(FixedString(2, 'Hex')))] = [toNullable('ABCD')];
+SELECT count() FROM (SELECT CAST(NULL AS Nullable(FixedString(2, 'Hex'))) AS k) a INNER JOIN (SELECT toNullable('zz') AS k) b ON isNotDistinctFrom(a.k, b.k); -- { serverError INCORRECT_DATA }
+SELECT count() FROM (SELECT CAST(NULL AS Nullable(FixedString(2, 'Hex'))) AS k) a INNER JOIN (SELECT toNullable('zz') AS k) b ON isNotDistinctFrom(a.k, b.k) SETTINGS query_plan_use_new_logical_join_step = 0; -- { serverError INCORRECT_DATA }
+SELECT count() FROM (SELECT CAST('abcd' AS Nullable(FixedString(2, 'Hex'))) AS k) a INNER JOIN (SELECT toNullable('ABCD') AS k) b ON isNotDistinctFrom(a.k, b.k);
+SELECT count() FROM (SELECT CAST(NULL AS Nullable(FixedString(2, 'Hex'))) AS k) a INNER JOIN (SELECT CAST(NULL AS Nullable(String)) AS k) b ON isNotDistinctFrom(a.k, b.k);
+
+SELECT '-- IN with a Set table';
+DROP TABLE IF EXISTS t_fs_set_string;
+DROP TABLE IF EXISTS t_fs_set_fs;
+CREATE TABLE t_fs_set_string (s String) ENGINE = Set;
+CREATE TABLE t_fs_set_fs (s FixedString(2, 'Hex')) ENGINE = Set;
+INSERT INTO t_fs_set_string VALUES ('ABCD');
+INSERT INTO t_fs_set_fs VALUES ('ABCD');
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT x IN t_fs_set_string; -- { serverError UNSUPPORTED_METHOD }
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT x IN t_fs_set_fs;
+SELECT 'ABCD' IN t_fs_set_string;
+DROP TABLE t_fs_set_string;
+DROP TABLE t_fs_set_fs;

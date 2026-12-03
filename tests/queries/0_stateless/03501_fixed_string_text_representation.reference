@@ -317,3 +317,11 @@ hit
 1
 0
 1
+-- invalid text is an error in array functions, array comparison and join keys
+1	1
+1
+1
+1
+-- IN with a Set table
+1
+1

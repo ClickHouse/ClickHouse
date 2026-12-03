@@ -36,6 +36,10 @@ ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type
 /// Like `castColumn`, but named tuples are matched by name even when they have no element name in common.
 ColumnPtr castColumnMatchingTupleElementsByName(const ColumnWithTypeAndName & arg, const DataTypePtr & type, bool case_insensitive = false);
 ColumnPtr castColumnAccurate(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache = nullptr);
+/// The cast of an implicit conversion to the common type of a comparison. When the type holds a `FixedString(N, 'representation')`,
+/// a text that is not valid raises an error, and a real NULL stays a NULL: a plain `CAST` to `Nullable` would turn the invalid text into
+/// a NULL, which then matches another NULL. Any other type uses the plain `CAST`.
+ColumnPtr castColumnToCommonType(const ColumnWithTypeAndName & arg, const DataTypePtr & type);
 ColumnPtr castColumnAccurateOrNull(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache = nullptr);
 
 /// Accurately cast the non-NULL rows of a materialized column to a non-nullable type. The NULL rows are those

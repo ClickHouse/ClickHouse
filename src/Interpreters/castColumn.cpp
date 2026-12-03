@@ -1,4 +1,5 @@
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/IFunction.h>
 #include <DataTypes/DataTypeString.h>
@@ -61,6 +62,13 @@ static ColumnPtr castColumn(
 ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
 {
     return castColumn(CastType::nonAccurate, arg, type, cache);
+}
+
+ColumnPtr castColumnToCommonType(const ColumnWithTypeAndName & arg, const DataTypePtr & type)
+{
+    if (hasFixedStringWithTextRepresentation(*type))
+        return castColumnAccurate(arg, type);
+    return castColumn(arg, type);
 }
 
 ColumnPtr castColumnMatchingTupleElementsByName(const ColumnWithTypeAndName & arg, const DataTypePtr & type, bool case_insensitive)
