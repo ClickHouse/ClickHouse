@@ -14,8 +14,6 @@
 
 #include <span>
 #include <unordered_set>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -81,9 +79,7 @@ ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_da
 
 void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
-    auto actions_settings = settings.getActionsSettings();
-    actions_settings.can_compile_expressions = actions_settings.can_compile_expressions && can_compile_expressions;
-    auto expression = std::make_shared<ExpressionActions>(std::move(actions_dag), actions_settings);
+    auto expression = std::make_shared<ExpressionActions>(std::move(actions_dag), settings.getActionsSettings());
 
     /// All streams of the pipe have the same header, so compute the transformed header once
     /// instead of in every ExpressionTransform instance: the computation is linear in the size
@@ -101,7 +97,7 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
             ActionsDAG::MatchColumnsMode::Name,
             nullptr, false, false, nullptr,
             &columns_contain_compiled_function);
-        auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), actions_settings);
+        auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), settings.getActionsSettings());
 
         auto converted_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), convert_actions->getActionsDAG()));
         pipeline.addSimpleTransform([&](const SharedHeader & header)
@@ -167,9 +163,9 @@ ActionsDAG::NodeRawConstPtrs ExpressionStep::UnneededColumnsPlan::neededDAGOutpu
     return needed;
 }
 
-VectorWithMemoryTracking<size_t> ExpressionStep::UnneededColumnsPlan::unneededInputPositions() const
+std::vector<size_t> ExpressionStep::UnneededColumnsPlan::unneededInputPositions() const
 {
-    VectorWithMemoryTracking<size_t> positions;
+    std::vector<size_t> positions;
     for (size_t position = 0; position < input_columns.size(); ++position)
     {
         const auto column = input_columns[position];
@@ -181,7 +177,7 @@ VectorWithMemoryTracking<size_t> ExpressionStep::UnneededColumnsPlan::unneededIn
 }
 
 ExpressionStep::UnneededColumnsPlan
-ExpressionStep::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
+ExpressionStep::analyzeUnneededColumns(const std::vector<size_t> & unneeded_output_positions) const
 {
     if (output_header == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Output header is not set in ExpressionStep");
@@ -233,8 +229,8 @@ ExpressionStep::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & 
 
     /// A dropped column the child keeps is consumed by a new input, and inputs are paired with header columns by name,
     /// in order. So a pass-through column after a needed one of the same name cannot be consumed, and is kept.
-    UnorderedSetWithMemoryTracking<std::string_view> needed_passthrough_names;
-    VectorWithMemoryTracking<size_t> kept_unneeded_positions;
+    std::unordered_set<std::string_view> needed_passthrough_names;
+    std::vector<size_t> kept_unneeded_positions;
 
     for (size_t position = 0; position < header_columns.size(); ++position)
     {
@@ -278,13 +274,13 @@ ExpressionStep::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & 
     return plan;
 }
 
-ExpressionStep::UnneededInputPositions ExpressionStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
+ExpressionStep::UnneededInputPositions ExpressionStep::getUnneededColumns(const std::vector<size_t> & unneeded_output_positions) const
 {
     return {analyzeUnneededColumns(unneeded_output_positions).unneededInputPositions()};
 }
 
 ExpressionStep::RemoveUnusedColumnsResult
-ExpressionStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs)
+ExpressionStep::removeUnusedColumns(const std::vector<size_t> & unneeded_output_positions, const std::vector<PrunedInput> & inputs)
 {
     const auto plan = analyzeUnneededColumns(unneeded_output_positions);
     const auto & pruned = inputs.at(0);

@@ -1,10 +1,12 @@
 ---
 slug: /cloud/marketplace/marketplace-billing
 title: 'Marketplace billing'
-description: 'Subscribe to ClickHouse Cloud through the AWS, GCP, Azure and Vercel marketplaces.'
+description: 'Subscribe to ClickHouse Cloud through the AWS, GCP, and Azure marketplace.'
 keywords: ['aws', 'azure', 'gcp', 'google cloud', 'marketplace', 'billing']
 doc_type: 'guide'
 ---
+
+import { Image } from "/snippets/components/Image.jsx";
 
 You can subscribe to ClickHouse Cloud through the AWS, GCP, and Azure marketplaces. This allows you to pay for ClickHouse Cloud through your existing cloud provider billing.
 
@@ -16,7 +18,6 @@ You can either use pay-as-you-go (PAYG) or commit to a contract with ClickHouse 
 - [GCP Marketplace Committed Contract](/products/cloud/reference/billing/marketplace/gcp-marketplace-committed)
 - [Azure Marketplace PAYG](/products/cloud/reference/billing/marketplace/azure-marketplace-payg)
 - [Azure Marketplace Committed Contract](/products/cloud/reference/billing/marketplace/azure-marketplace-committed)
-- [Vercel Marketplace](/products/cloud/reference/billing/marketplace/vercel-marketplace)
 
 ## FAQs {#faqs}
 
@@ -38,15 +39,7 @@ You can switch between organizations from the bottom left menu of the ClickHouse
 
 You will need to subscribe to ClickHouse Cloud via the cloud provider marketplace. Once you finish subscribing on the marketplace, and redirect to ClickHouse Cloud you will have the option of linking an existing ClickHouse Cloud organization to marketplace billing. From that point on, your existing resources will now get billed via the marketplace. 
 
-<div className="ch-image-md">
-
-<Frame>
-
-![Marketplace signup and org linking](/images/cloud/manage/billing/marketplace/marketplace_signup_and_org_linking.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/cloud/manage/billing/marketplace/marketplace_signup_and_org_linking.webp" size='md' alt='Marketplace signup and org linking' border/>
 
 You can confirm from the organization's billing page that billing is indeed now linked to the marketplace. Please contact [ClickHouse Cloud support](https://clickhouse.com/support/program) if you run into any issues.
 
