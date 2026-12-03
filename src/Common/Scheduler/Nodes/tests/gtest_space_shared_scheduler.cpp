@@ -2236,8 +2236,8 @@ static void releaseVictimAndSync(std::unique_ptr<ManualAllocation> & a, std::uni
     (a_killed ? b : a)->waitSynced();
 }
 
-/// `approveDecrease` publishes the queue's next increase while holding the queue lock. Here `b`'s decrease moves its increase
-/// ahead of `a`'s and it does not fit, so `AllocationLimit` selects a victim in the same queue (#125116).
+/// Approving `b`'s decrease moves its increase ahead of `a`'s, and it does not fit, so `AllocationLimit` selects a victim in
+/// the same queue. Publishing that increase under the queue lock would self-deadlock (#125116).
 TEST(SchedulerSpaceSharedDeathTest, NoDeadlockOnDecreaseApproval)
 {
     expectScenarioFinishes([]
@@ -2266,8 +2266,8 @@ TEST(SchedulerSpaceSharedDeathTest, NoDeadlockOnDecreaseApproval)
 }
 
 /// Workload settings updates run on the scheduler thread. If one runs after `a` requested an increase but before the queue
-/// activation published it, `update` publishes it while holding the queue lock; it does not fit, so `AllocationLimit` selects
-/// a victim in the same queue (#125116).
+/// activation published it, `update` publishes it; it does not fit, so `AllocationLimit` selects a victim in the same queue.
+/// Publishing it under the queue lock would self-deadlock (#125116).
 static void expectNoDeadlockOnStaleIncrease(const std::function<void(AllocationLimit &, AllocationQueue &)> & update)
 {
     expectScenarioFinishes([&]
