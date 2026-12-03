@@ -12,6 +12,7 @@
 #include <Common/Logger.h>
 
 #include <exception>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -233,12 +234,11 @@ public:
     static bool forwardedInsertHidesSerialDestination(
         const StoragePtr & storage, ContextPtr context, bool preserve_input_order, size_t depth = 0);
 
-    /// Whether a nested `INSERT` into `storage` can reach a destination that requires serial writes,
-    /// or ordered writes when `preserve_input_order` is true: `storage` itself, its dependent views, and the
-    /// tables reached through `Alias`, `MaterializedView` and proxy hops. Helper for
-    /// `forwardedInsertHidesSerialDestination`; fails closed like it.
-    static bool insertReachesSerialDestination(
-        const StoragePtr & storage, ContextPtr context, bool preserve_input_order, size_t depth = 0);
+    /// Whether an `INSERT` into `storage` can reach a destination for which `predicate` is true: `storage` itself,
+    /// its dependent views, and the tables reached through `Alias`, `MaterializedView` and proxy hops.
+    /// Fails closed like `forwardedInsertHidesSerialDestination`.
+    static bool insertReachesDestination(
+        const StoragePtr & storage, ContextPtr context, const std::function<bool(const StoragePtr &)> & predicate, size_t depth = 0);
 
     size_t getViewProcessingNumThreads() const;
 
