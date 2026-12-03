@@ -740,12 +740,17 @@ private:
     }
 
     /// The select list of the side that a semi or anti join drops: only its join keys.
-    static ASTs droppedSideKeys(const KQLOperator & op, bool left_side)
+    /// Each key is qualified with `source_alias`, the name of the subquery it is read from.
+    /// A bare `a` in `x AS a, a AS b` is the alias `a`, not the column `a`, unless
+    /// `prefer_column_name_to_alias` is set, so a key column that has the name of a
+    /// generated key would silently be replaced by another key.
+    static ASTs droppedSideKeys(const KQLOperator & op, bool left_side, const String & source_alias)
     {
         ASTs keys;
         for (size_t i = 0; i < op.join_keys.size(); ++i)
         {
-            ASTPtr key = ident(left_side ? op.join_keys[i].first : op.join_keys[i].second);
+            const String & name = left_side ? op.join_keys[i].first : op.join_keys[i].second;
+            ASTPtr key = make_intrusive<ASTIdentifier>(std::vector<String>{source_alias, name});
             key->setAlias(droppedSideKeyName(i));
             keys.push_back(std::move(key));
         }
@@ -773,18 +778,26 @@ private:
         /// could not refer to it.
         const bool keeps_left_side = op.join_kind == KQLJoinKind::LeftSemi || op.join_kind == KQLJoinKind::LeftAnti;
         const bool keeps_right_side = op.join_kind == KQLJoinKind::RightSemi || op.join_kind == KQLJoinKind::RightAnti;
-        if (keeps_right_side)
-            builder.setProjection(droppedSideKeys(op, /*left_side=*/ true));
 
-        /// Everything accumulated so far becomes the left operand, so the join sits at the
-        /// top of a fresh select. Both operands are subqueries, and a joined subquery has to
-        /// be named.
-        builder.nest();
         ++join_ordinal;
         /// Fixed here: translating the right operand below may contain joins of its own, which
         /// advance `join_ordinal`.
         const String left_alias = fmt::format("kql_left_{}", join_ordinal);
         const String right_alias = fmt::format("kql_right_{}", join_ordinal);
+
+        /// The keys of a dropped left side are selected in a select of their own, so that the
+        /// generated names cannot change what an earlier `where` of the same select refers to.
+        if (keeps_right_side)
+        {
+            builder.nest();
+            builder.setSourceAlias(left_alias);
+            builder.setProjection(droppedSideKeys(op, /*left_side=*/ true, left_alias));
+        }
+
+        /// Everything accumulated so far becomes the left operand, so the join sits at the
+        /// top of a fresh select. Both operands are subqueries, and a joined subquery has to
+        /// be named.
+        builder.nest();
         builder.setSourceAlias(left_alias);
 
         auto table_join = make_intrusive<ASTTableJoin>();
@@ -843,8 +856,8 @@ private:
         if (keeps_left_side)
         {
             SelectBuilder right_keys;
-            right_keys.setTableExpression(asTableExpression(*op.inputs.front()));
-            right_keys.setProjection(droppedSideKeys(op, /*left_side=*/ false));
+            right_keys.setTableExpression(asTableExpression(*op.inputs.front(), right_alias));
+            right_keys.setProjection(droppedSideKeys(op, /*left_side=*/ false, right_alias));
             builder.addJoin(subqueryTableExpression(right_keys.build(), right_alias), table_join);
         }
         else

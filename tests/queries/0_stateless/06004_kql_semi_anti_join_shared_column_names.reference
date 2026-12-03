@@ -25,3 +25,9 @@
 -- a semi join inside the right input of an anti join --
 1	a
 3	c
+-- a key of the dropped left side has the name of a generated key --
+1	2	x
+-- a key of the dropped right side has the name of a generated key --
+1	1	y
+-- a where on such a column before the join --
+1	x

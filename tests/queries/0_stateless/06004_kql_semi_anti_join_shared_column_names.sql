@@ -82,3 +82,22 @@ datatable (K:long, V:string) [1, 'a', 2, 'b', 3, 'c']
 | join kind=leftanti (datatable (K:long, V:string) [1, 'o', 2, 'p'] | join kind=rightsemi (datatable (K:long, V:string) [2, 'x', 4, 'z']) on K) on K
 | project K, V
 | sort by K asc;
+
+-- The side that the join drops is read only for its join keys, which get generated
+-- names. A key column that already has such a name must stay that column.
+
+print '-- a key of the dropped left side has the name of a generated key --';
+datatable (K:long, __kql_join_key_1:long) [1, 2]
+| join kind=rightsemi (datatable (A:long, B:long, V:string) [1, 2, 'x', 1, 1, 'y']) on $left.K == $right.A, $left.__kql_join_key_1 == $right.B
+| project A, B, V;
+
+print '-- a key of the dropped right side has the name of a generated key --';
+datatable (A:long, B:long, V:string) [1, 2, 'x', 1, 1, 'y']
+| join kind=leftanti (datatable (K:long, __kql_join_key_1:long) [1, 2]) on $left.A == $right.K, $left.B == $right.__kql_join_key_1
+| project A, B, V;
+
+print '-- a where on such a column before the join --';
+datatable (K:long, __kql_join_key_1:long) [1, 2, 3, 0]
+| where __kql_join_key_1 > 1
+| join kind=rightsemi (datatable (K:long, V:string) [1, 'x', 3, 'y']) on K
+| project K, V;
