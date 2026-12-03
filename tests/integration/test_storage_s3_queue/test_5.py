@@ -3826,7 +3826,7 @@ def test_committing_select_partitioned_overtaken_cross_partition(started_cluster
         # b_001.csv is past partition b's pointer (b_002.csv), so the loss is visible.
         assert_eq_with_retry(
             node,
-            f"SELECT status FROM system.s3queue_metadata_cache WHERE file_name = 'b_001.csv'",
+            "SELECT status FROM system.s3queue_metadata_cache WHERE file_name = 'b_001.csv'",
             "Failed",
             retry_count=120,
             sleep_time=0.5,
@@ -3843,7 +3843,7 @@ def test_committing_select_partitioned_overtaken_cross_partition(started_cluster
         assert any("b_001.csv" in v for v in failed_files), (
             f"b_001.csv has no failed node, expected one: {failed_files}")
         a001 = node.query(
-            f"SELECT status FROM system.s3queue_metadata_cache WHERE file_name = 'a_001.csv'").strip()
+            "SELECT status FROM system.s3queue_metadata_cache WHERE file_name = 'a_001.csv'").strip()
         assert a001 != "Failed", (
             f"a_001.csv was marked Failed although its own partition pointer is behind it "
             f"(status: {a001!r})")
@@ -3860,7 +3860,7 @@ def test_committing_select_partitioned_overtaken_cross_partition(started_cluster
         node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_pause_in_background")
         assert_eq_with_retry(
             node,
-            f"SELECT status FROM system.s3queue_metadata_cache WHERE file_name = 'a_001.csv'",
+            "SELECT status FROM system.s3queue_metadata_cache WHERE file_name = 'a_001.csv'",
             "Processed",
             retry_count=240,
             sleep_time=0.5,
