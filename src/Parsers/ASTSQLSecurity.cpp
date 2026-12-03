@@ -62,14 +62,14 @@ void ASTSQLSecurity::writeJSON(WriteBuffer & out) const
 void ASTSQLSecurity::readJSON(const Poco::JSON::Object & json)
 {
     JSONObjectReader r(json);
-    if (r.has("security_type"))
-    {
-        String security_type_str = r.getString("security_type");
-        auto security_type_opt = magic_enum::enum_cast<SQLSecurityType>(security_type_str);
-        if (!security_type_opt)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown security_type: '{}'", security_type_str);
-        type = security_type_opt;
-    }
+    /// `ParserSQLSecurity` always sets the type; without one `formatImpl` prints nothing, yet execution applies a default.
+    if (!r.has("security_type"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`SQLSecurity` needs a 'security_type' during AST JSON deserialization");
+    String security_type_str = r.getString("security_type");
+    auto security_type_opt = magic_enum::enum_cast<SQLSecurityType>(security_type_str);
+    if (!security_type_opt)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown security_type: '{}'", security_type_str);
+    type = security_type_opt;
     is_definer_current_user = r.getBool("is_definer_current_user");
     auto definer_child = r.readChild("definer");
     if (definer_child)

@@ -117,6 +117,9 @@ SELECT formatQueryFromJSON(replace(parseQueryToJSON('SELECT count() FROM t GROUP
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('CREATE VIEW v DEFINER = u SQL SECURITY DEFINER AS SELECT 1'), '"definer":{', '"is_definer_current_user":true,"definer":{')); -- { serverError BAD_ARGUMENTS }
 -- A `DEFINER` type with neither a definer nor `DEFINER = CURRENT_USER` has no user to resolve.
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('CREATE TABLE t (x String) ENGINE = Kafka SETTINGS kafka_broker_list = ''b:9092'', kafka_topic_list = ''t'', kafka_group_name = ''g'', kafka_format = ''JSONEachRow'' SQL SECURITY DEFINER'), '"is_definer_current_user":true', '"is_definer_current_user":false')); -- { serverError BAD_ARGUMENTS }
+-- `ParserSQLSecurity` always sets the type: without one, `formatImpl` prints nothing while execution applies a default.
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('CREATE TABLE t (x String) ENGINE = Kafka SETTINGS kafka_broker_list = ''b:9092'', kafka_topic_list = ''t'', kafka_group_name = ''g'', kafka_format = ''JSONEachRow'' SQL SECURITY DEFINER'), ',"security_type":"DEFINER"', '')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t MODIFY SQL SECURITY INVOKER'), ',"security_type":"INVOKER"', '')); -- { serverError BAD_ARGUMENTS }
 
 -- ---------------------------------------------------------------------------
 -- ALTER MODIFY COLUMN has exactly one parser sub-form (`REMOVE` / `MODIFY SETTING` / `RESET SETTING` /
