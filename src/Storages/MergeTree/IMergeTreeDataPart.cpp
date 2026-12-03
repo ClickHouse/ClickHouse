@@ -204,8 +204,8 @@ void MergeTreePartMinMaxIndex::load(const IMergeTreeDataPart & part)
 void MergeTreePartMinMaxIndex::writeRange(const Range & range, const IDataType & type, WriteBuffer & out)
 {
     auto serialization = type.getDefaultSerialization();
-    serialization->serializeBinary(range.left, out, {});
-    serialization->serializeBinary(range.right, out, {});
+    serialization->serializeBinary(range.left, out, getDefaultFormatSettings());
+    serialization->serializeBinary(range.right, out, getDefaultFormatSettings());
 }
 
 Range MergeTreePartMinMaxIndex::readRange(const IDataType & type, ReadBuffer & in)
@@ -214,7 +214,7 @@ Range MergeTreePartMinMaxIndex::readRange(const IDataType & type, ReadBuffer & i
     auto read_bound = [&]
     {
         Field bound;
-        serialization->deserializeBinary(bound, in, {});
+        serialization->deserializeBinary(bound, in, getDefaultFormatSettings());
         normalizeBoolFields(bound);
         // NULL_LAST
         if (bound.isNull())
@@ -1438,8 +1438,14 @@ static const ColumnDescription * getColumnForStatisticsFile(const String & filen
     return all_columns.tryGet(column_name);
 }
 
+/// Owns the cell, so the last reference destroys it as the server's when it was cached.
+static ColumnStatisticsPtr sharedStatistics(const std::shared_ptr<StatisticsCacheCell> & cell)
+{
+    return ColumnStatisticsPtr(cell, cell->stats.get());
+}
+
 std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
-    const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc) const
+    const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc, bool server_owned) const
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedStatisticsMicroseconds);
     auto read_settings = storage.getContext()->getReadSettings();
@@ -1468,7 +1474,8 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
             throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Injected failure in loadStatistics");
         });
 
-        auto cell = std::make_shared<StatisticsCacheCell>();
+        /// A cached cell is freed wherever its last reference goes, so it is destroyed as the server's.
+        auto cell = server_owned ? makeServerOwned<StatisticsCacheCell>() : std::make_shared<StatisticsCacheCell>();
         cell->stats = ColumnStatistics::deserialize(compressed_buf, column_desc.type);
         if (cell->stats)
             cell->memory_bytes = cell->stats->allocatedBytes();
@@ -1572,7 +1579,7 @@ ColumnsStatistics IMergeTreeDataPart::loadStatistics(const NameSet & required_co
     ColumnsStatistics result;
     for (const auto & [filename, column_desc] : files_to_load)
     {
-        auto load = [&] { return loadStatisticsFile(packed_reader, filename, *column_desc); };
+        auto load = [&] { return loadStatisticsFile(packed_reader, filename, *column_desc, /* server_owned */ cache != nullptr); };
         StatisticsCache::MappedPtr cell;
         if (cache)
         {
@@ -1592,7 +1599,7 @@ ColumnsStatistics IMergeTreeDataPart::loadStatistics(const NameSet & required_co
             cell = load();
 
         if (cell->stats)
-            result.emplace(column_desc->name, cell->stats);
+            result.emplace(column_desc->name, sharedStatistics(cell));
     }
 
     return result;
@@ -1766,7 +1773,7 @@ std::optional<ColumnsStatistics> IMergeTreeDataPart::tryLoadStatisticsFromCache(
         if (!cell)
             return std::nullopt;
         if (cell->stats)
-            result.emplace(column_desc->name, cell->stats);
+            result.emplace(column_desc->name, sharedStatistics(cell));
     }
     return result;
 }
@@ -2867,23 +2874,19 @@ void IMergeTreeDataPart::loadExistingRowsCount()
     if (existing_rows_count.has_value())
         return;
 
-    /// Patch rows update other parts; their `_row_exists` values are not a visibility mask for the patch itself.
-    if (info.isPatch())
-        return;
-
-    if (!rows_count || !hasLightweightDelete())
+    if (!rows_count || !supportLightweightDeleteMutate() || !hasLightweightDelete()
+        || !(*storage.getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge]
+        || !(*storage.getSettings())[MergeTreeSetting::load_existing_rows_count_for_old_parts])
         existing_rows_count = rows_count;
-    else if (supportLightweightDeleteMutate()
-        && (*storage.getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge]
-        && (*storage.getSettings())[MergeTreeSetting::load_existing_rows_count_for_old_parts])
+    else
         existing_rows_count = readExistingRowsCount();
 }
 
 UInt64 IMergeTreeDataPart::readExistingRowsCount()
 {
     const size_t total_mark = getMarksCount();
-    if (!total_mark && rows_count)
-        throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot count existing rows in part {} without marks", name);
+    if (!total_mark)
+        return rows_count;
 
     NamesAndTypesList cols;
     cols.emplace_back(RowExistsColumn::name, RowExistsColumn::type);
@@ -2923,16 +2926,21 @@ UInt64 IMergeTreeDataPart::readExistingRowsCount()
         Columns shared_result(1);
 
         size_t rows_read = reader->readRows(current_mark, total_mark, continue_reading, rows_to_read, result, shared_result);
-        const IColumn * row_exists_column = result[0] ? result[0].get() : shared_result[0].get();
-        if (!rows_read || !row_exists_column)
-            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read _row_exists column to count existing rows in part {}", name);
+        if (!rows_read)
+        {
+            LOG_WARNING(storage.log, "Part {} has lightweight delete, but _row_exists column not found", name);
+            return rows_count;
+        }
 
         current_row += rows_read;
         current_mark += (rows_to_read == rows_read);
 
-        const ColumnUInt8 * row_exists_col = typeid_cast<const ColumnUInt8 *>(row_exists_column);
+        const ColumnUInt8 * row_exists_col = typeid_cast<const ColumnUInt8 *>(result[0].get());
         if (!row_exists_col)
-            throw Exception(ErrorCodes::CORRUPTED_DATA, "Part {} _row_exists column is not a plain ColumnUInt8", name);
+        {
+            LOG_WARNING(storage.log, "Part {} _row_exists column type is not UInt8", name);
+            return rows_count;
+        }
 
         for (UInt8 row_exists : row_exists_col->getData())
             if (row_exists)
