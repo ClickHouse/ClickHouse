@@ -228,7 +228,7 @@ Procedure:
        `create-issue` in `{repo_name}`, following the rules for issues in `.claude/CLAUDE.md`. Create one
        issue per cause and never create an issue twice: fix a wrong title or body with
        `{GH_PREFIX} gh issue edit <number> --repo {repo_name} --title "$(cat <title.txt>)" --body-file <body.md>`
-       instead.
+       instead, where `<body.md>` ends with the line `Related: {pr_url}`, which `create-issue` added.
    (c) List the defect in `Pre-existing issues` with `Tracked: <issue URL>`. Leave it `Not tracked` only
        when creating the issue failed.
 """
