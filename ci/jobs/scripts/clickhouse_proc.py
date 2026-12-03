@@ -229,10 +229,13 @@ class ClickHouseProc:
         os.environ["THREAD_FUZZER_SLEEP_PROBABILITY"] = "0.1"
         os.environ["THREAD_FUZZER_SLEEP_TIME_US_MAX"] = "100000"
 
-        os.environ["THREAD_FUZZER_pthread_mutex_lock_BEFORE_MIGRATE_PROBABILITY"] = "1"
-        os.environ["THREAD_FUZZER_pthread_mutex_lock_AFTER_MIGRATE_PROBABILITY"] = "1"
-        os.environ["THREAD_FUZZER_pthread_mutex_unlock_BEFORE_MIGRATE_PROBABILITY"] = "1"
-        os.environ["THREAD_FUZZER_pthread_mutex_unlock_AFTER_MIGRATE_PROBABILITY"] = "1"
+        # Not 1: the mutexes of jemalloc are fuzzed too, and with per-CPU arenas a thread moves its cache to
+        # the arena of the new CPU after every migration, which takes more mutexes. With 1, the server does not
+        # become ready in the time that `wait_ready` gives it. The same as in `tests/docker_scripts/stress_runner.sh`.
+        os.environ["THREAD_FUZZER_pthread_mutex_lock_BEFORE_MIGRATE_PROBABILITY"] = "0.1"
+        os.environ["THREAD_FUZZER_pthread_mutex_lock_AFTER_MIGRATE_PROBABILITY"] = "0.1"
+        os.environ["THREAD_FUZZER_pthread_mutex_unlock_BEFORE_MIGRATE_PROBABILITY"] = "0.1"
+        os.environ["THREAD_FUZZER_pthread_mutex_unlock_AFTER_MIGRATE_PROBABILITY"] = "0.1"
 
         os.environ["THREAD_FUZZER_pthread_mutex_lock_BEFORE_SLEEP_PROBABILITY"] = "0.001"
         os.environ["THREAD_FUZZER_pthread_mutex_lock_AFTER_SLEEP_PROBABILITY"] = "0.001"
@@ -1434,9 +1437,6 @@ fi
         # Increase timeout to 10 minutes (max-tries * 2 seconds) to give gdb time to collect stack traces
         # (if safeExit breakpoint is hit after the server's internal shutdown timeout is reached).
 
-        # # Remove all limits to avoid TOO_MANY_ROWS_OR_BYTES while gathering system.*_log tables
-        # Shell.check("rm /etc/clickhouse-server/users.d/limits.yaml", verbose=True)
-        # Shell.check("clickhouse-client -q \"system reload config\" ||:", verbose=True)
         TABLES = [
             "query_log",
             "zookeeper_log",
@@ -1452,7 +1452,6 @@ fi
         ROWS_COUNT_IN_SYSTEM_TABLE_LIMIT = 20_000_000
 
         command_args = self.LOGS_SAVER_CLIENT_OPTIONS
-        # command_args += f" --config-file={self.ch_config_dir}/config.xml"
         command_args += " --only-system-tables --stacktrace"
         # we need disk definitions for S3 configurations, but it is OK to always use server config
 
