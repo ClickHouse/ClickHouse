@@ -4,7 +4,6 @@
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/Transforms/ExpressionTransform.h>
-#include <Processors/Transforms/SortChunksBySequenceNumber.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/Transforms/JoiningTransform.h>
 #include <Interpreters/ExpressionActions.h>
@@ -82,9 +81,13 @@ ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_da
 
 void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
-    /// `SortChunksBySequenceNumber` restores the order of the chunks, not the order in which the streams
+    /// The order-preserving gather restores the order of the chunks, not the order in which the streams
     /// reach a function, so a stateful or non-deterministic function would observe an arbitrary
     /// interleaving.
+    ///
+    /// A round-robin scatter and gather rather than `SortChunksBySequenceNumber`, which pushes a chunk only once
+    /// every stream holds one. Both transforms below produce exactly one chunk per input chunk, as the round-robin
+    /// requires.
     const size_t num_parallel_streams = std::min(settings.max_threads, pipeline.getNumThreads());
     const bool parallelize = parallelize_single_stream && pipeline.getNumStreams() == 1 && num_parallel_streams > 1
         && !actions_dag.hasStatefulFunctions() && !actions_dag.hasNonDeterministic();
@@ -94,10 +97,7 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
     auto expression = std::make_shared<ExpressionActions>(std::move(actions_dag), actions_settings);
 
     if (parallelize)
-    {
-        pipeline.addTransform(std::make_shared<AddSequenceNumber>(pipeline.getSharedHeader()));
-        pipeline.resize(num_parallel_streams);
-    }
+        pipeline.scatterPreservingOrder(num_parallel_streams);
 
     /// All streams of the pipe have the same header, so compute the transformed header once
     /// instead of in every ExpressionTransform instance: the computation is linear in the size
@@ -125,7 +125,7 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
     }
 
     if (parallelize)
-        pipeline.addTransform(std::make_shared<SortChunksBySequenceNumber>(pipeline.getHeader(), num_parallel_streams));
+        pipeline.gatherPreservingOrder();
 }
 
 void ExpressionStep::describeActions(FormatSettings & settings) const

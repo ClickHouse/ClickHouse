@@ -7,7 +7,7 @@ SELECT 'parallelized', count() > 0
 FROM (EXPLAIN PIPELINE
     SELECT number AS k, arrayMap(i -> sipHash64(i, k), range(4)) AS a
     FROM numbers_mt(50000) ORDER BY k % 977 DESC, k)
-WHERE explain LIKE '%AddSequenceNumber%';
+WHERE explain LIKE '%OrderedScatter%';
 
 SELECT 'order preserved', g = arraySort(g)
 FROM (SELECT groupArray((-toInt32(k % 977), k, a)) AS g FROM (
@@ -26,21 +26,21 @@ SELECT 'small limit not parallelized', count() > 0
 FROM (EXPLAIN PIPELINE
     SELECT number AS k, arrayMap(i -> sipHash64(i, k), range(4)) AS a
     FROM numbers_mt(50000) ORDER BY k % 977 DESC, k LIMIT 1000)
-WHERE explain LIKE '%AddSequenceNumber%';
+WHERE explain LIKE '%OrderedScatter%';
 
 SELECT 'large limit parallelized', count() > 0
 FROM (EXPLAIN PIPELINE
     SELECT number AS k, arrayMap(i -> sipHash64(i, k), range(4)) AS a
     FROM numbers_mt(50000) ORDER BY k % 977 DESC, k LIMIT 5000)
-WHERE explain LIKE '%AddSequenceNumber%';
+WHERE explain LIKE '%OrderedScatter%';
 
 -- A stateful function keeps the lifted part on a single stream: the streams reach it in an arbitrary
--- order, which the chunk sequence numbers cannot undo.
+-- order, which the order-preserving gather cannot undo.
 SELECT 'stateful', count() > 0
 FROM (EXPLAIN PIPELINE
     SELECT number AS k, rowNumberInAllBlocks() AS r
     FROM numbers_mt(50000) ORDER BY k % 977 DESC, k)
-WHERE explain LIKE '%AddSequenceNumber%';
+WHERE explain LIKE '%OrderedScatter%';
 
 -- `mergeExpressions` can fold an outer expression into the lifted one, so the same restriction has to
 -- hold for the merged expression.
@@ -50,7 +50,7 @@ FROM (EXPLAIN PIPELINE
     FROM (
         SELECT number AS k, arrayMap(i -> sipHash64(i, k), range(4)) AS a
         FROM numbers_mt(50000) ORDER BY k % 977 DESC, k))
-WHERE explain LIKE '%AddSequenceNumber%';
+WHERE explain LIKE '%OrderedScatter%';
 
 SELECT 'merged non-deterministic', count() > 0
 FROM (EXPLAIN PIPELINE
@@ -58,7 +58,7 @@ FROM (EXPLAIN PIPELINE
     FROM (
         SELECT number AS k, arrayMap(i -> sipHash64(i, k), range(4)) AS a
         FROM numbers_mt(50000) ORDER BY k % 977 DESC, k))
-WHERE explain LIKE '%AddSequenceNumber%';
+WHERE explain LIKE '%OrderedScatter%';
 
 -- `arrayJoin` changes the number of rows in a chunk. The rows it makes from one source row tie on the
 -- sorting key, so only the order by `k, n` is defined.
