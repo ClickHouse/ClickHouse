@@ -21,6 +21,7 @@ bitmap_contains.xml                                      # AggregateFunction col
 codecs_t64_select.xml                                    # loop() over the table
 columns_cache_prewhere_gaps.xml                          # FINAL
 compact_part_subcolumns.xml                              # JSON column
+compress_per_substream_in_compact_parts.xml              # JSON column
 distinct_json_paths.xml                                  # JSON column
 dotProduct.xml                                           # type BFloat16 in CREATE ... AS SELECT
 dynamic_compact_read.xml                                 # Dynamic column
@@ -100,6 +101,7 @@ qbit_l2_distance_bfloat16_memory.xml                     # QBit column
 qbit_l2_distance_float32_memory.xml                      # QBit column
 qbit_l2_distance_float64_memory.xml                      # QBit column
 qbit_one_bit_distance.xml                                # QBit column
+qbit_quantized_distance_transposed.xml                   # QBit column
 query_interpretation_join.xml                            # AggregateFunction column
 read_from_comp_parts.xml                                 # type UInt64 in CREATE ... AS SELECT
 read_in_reverse_order_final.xml                          # assertion in the test (throwIf)
