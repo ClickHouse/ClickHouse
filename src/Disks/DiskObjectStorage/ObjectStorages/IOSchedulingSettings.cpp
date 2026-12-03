@@ -1,5 +1,6 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/IOSchedulingSettings.h>
 #include <Common/CurrentThread.h>
+#include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/IResourceManager.h>
 #include <Interpreters/Context.h>
 
@@ -9,11 +10,11 @@ namespace DB
 namespace
 {
 
-/// IO is time-shared: a link of another kind (a resource being recreated with another cost unit) is not scheduled
+/// A link of another unit (a resource being recreated with another cost unit) is not scheduled
 ResourceLink getIOLink(const ContextPtr & query_context, const std::string & resource_name)
 {
     ResourceLink link = query_context->getWorkloadClassifier()->get(resource_name);
-    if (!link.queue)
+    if (link.unit != CostUnit::IOByte)
         return {};
     return link;
 }

@@ -2753,6 +2753,7 @@ TEST(SchedulerWorkloadResourceManager, RecreateResourceMemoryToIO)
 
     ClassifierPtr c = t.manager->acquire("all");
     EXPECT_NE(c->get("r").allocation_queue, nullptr);
+    EXPECT_EQ(c->get("r").unit, CostUnit::MemoryByte);
 
     t.query("DROP RESOURCE r");
     t.query("CREATE RESOURCE r (READ DISK d, WRITE DISK d)");
@@ -2767,7 +2768,27 @@ TEST(SchedulerWorkloadResourceManager, RecreateResourceMemoryToIO)
 
     ClassifierPtr c_new = t.manager->acquire("all");
     EXPECT_NE(c_new->get("r").queue, nullptr);
+    EXPECT_EQ(c_new->get("r").unit, CostUnit::IOByte);
     ResourceGuard guard(ResourceGuard::Metrics::getIORead(), c_new->get("r"));
+}
+
+// Consumers check the cost unit of a link: a time-shared link of another unit (e.g. `QUERY` used for IO) must not be scheduled
+TEST(SchedulerWorkloadResourceManager, LinkCarriesCostUnit)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE io (READ DISK d, WRITE DISK d)");
+    t.query("CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)");
+    t.query("CREATE RESOURCE query (QUERY)");
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all");
+
+    ClassifierPtr c = t.manager->acquire("all");
+    EXPECT_EQ(c->get("io").unit, CostUnit::IOByte);
+    EXPECT_EQ(c->get("cpu").unit, CostUnit::CPUNanosecond);
+    EXPECT_EQ(c->get("query").unit, CostUnit::QuerySlot);
+    EXPECT_EQ(c->get("memory").unit, CostUnit::MemoryByte);
+    EXPECT_FALSE(c->get("unknown").unit.has_value());
 }
 
 TEST(SchedulerWorkloadResourceManager, RecreateResourceIOToMemory)

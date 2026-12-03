@@ -479,7 +479,9 @@ void WorkloadResourceManager::Classifier::attach(const ResourcePtr & resource, c
 {
     std::unique_lock lock{mutex};
     chassert(!attachments.contains(resource->getName()));
-    attachments[resource->getName()] = Attachment{.resource = resource, .version = version, .link = node.getLink(), .settings = node.getSettings()};
+    ResourceLink link = node.getLink();
+    link.unit = resource->getUnit();
+    attachments[resource->getName()] = Attachment{.resource = resource, .version = version, .link = link, .settings = node.getSettings()};
 }
 
 void WorkloadResourceManager::Classifier::finalizeResourceStates()
