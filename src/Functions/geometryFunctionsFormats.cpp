@@ -591,7 +591,11 @@ An exception is thrown if the geometry is not a point, if the point is empty or 
             {{"point", "A point with the coordinates in degrees: the longitude and the latitude.", {"Geometry", "String", "Point"}},
              {"format", "The format of the latitude and of the longitude. Optional.", {"String"}}},
             {"The latitude and the longitude as a text.", {"String"}},
-            {{"The default format", "SELECT asLatLonText('POINT(-73.9857 40.7484)')", "40°44'54.240\"N 73°59'8.520\"W"},
+            {{"The default format",
+              "SELECT asLatLonText('POINT(-73.9857 40.7484)') AS text",
+              "┌─text─────────────────────────┐\n"
+              "│ 40°44'54.240\"N 73°59'8.520\"W │\n"
+              "└──────────────────────────────┘"},
              {"Decimal degrees",
               "SELECT asLatLonText('POINT(-73.9857 40.7484)', 'D.DDDD degrees C')",
               "40.7484 degrees N 73.9857 degrees W"}}),
