@@ -15,6 +15,7 @@
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 #include <boost/algorithm/string/join.hpp>
+#include <capnp/compiler/compiler.h>
 #include <capnp/schema.h>
 #include <capnp/schema-parser.h>
 #include <kj/parse/char.h>
@@ -22,6 +23,9 @@
 
 #include <filesystem>
 #include <unordered_set>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -53,10 +57,10 @@ void checkCapnProtoSchemaNestingDepth(const String & schema_directory, const Str
 {
     const std::filesystem::path root = schema_directory;
 
-    std::vector<std::filesystem::path> to_visit;
+    VectorWithMemoryTracking<std::filesystem::path> to_visit;
     to_visit.push_back(root / schema_path);
 
-    std::unordered_set<String> visited;
+    UnorderedSetWithMemoryTracking<String> visited;
 
     while (!to_visit.empty())
     {
@@ -182,6 +186,9 @@ void checkCapnProtoSchemaNestingDepth(const String & schema_directory, const Str
 
 capnp::StructSchema CapnProtoSchemaParser::getMessageSchema(const FormatSchemaInfo & schema_info)
 {
+    /// Bounds the compiler's recursion over chains of declarations, which the text check cannot see.
+    [[maybe_unused]] static const bool stack_check_installed = (capnp::compiler::setStackCheck(&checkStackSize), true);
+
     checkCapnProtoSchemaNestingDepth(schema_info.schemaDirectory(), schema_info.schemaPath());
 
     capnp::ParsedSchema schema;
@@ -197,6 +204,9 @@ capnp::StructSchema CapnProtoSchemaParser::getMessageSchema(const FormatSchemaIn
         /// That's not good to determine the type of error by its description, but
         /// this is the only way to do it here, because kj doesn't specify the type of error.
         auto description = std::string_view(e.getDescription().cStr());
+        if (e.getType() == kj::Exception::Type::OVERLOADED && description.contains("nested too deeply"))
+            throw Exception(ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA, "The CapnProto schema is nested too deeply");
+
         if (description.contains("No such file or directory") || description.contains("no such directory") || description.contains("no such file"))
             throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "Cannot open CapnProto schema, file {} doesn't exists", schema_info.absoluteSchemaPath());
 
@@ -231,7 +241,7 @@ String getCapnProtoFullTypeName(const capnp::Type & type)
 {
     checkStackSize();
 
-    static const std::map<capnp::schema::Type::Which, String> capnp_simple_type_names =
+    static const MapWithMemoryTracking<capnp::schema::Type::Which, String> capnp_simple_type_names =
     {
         {capnp::schema::Type::Which::BOOL, "Bool"},
         {capnp::schema::Type::Which::VOID, "Void"},
@@ -258,12 +268,12 @@ String getCapnProtoFullTypeName(const capnp::Type & type)
             auto struct_schema = type.asStruct();
 
             auto non_union_fields = struct_schema.getNonUnionFields();
-            std::vector<String> non_union_field_names;
+            VectorWithMemoryTracking<String> non_union_field_names;
             for (auto nested_field : non_union_fields)
                 non_union_field_names.push_back(String(nested_field.getProto().getName()) + " " + getCapnProtoFullTypeName(nested_field.getType()));
 
             auto union_fields = struct_schema.getUnionFields();
-            std::vector<String> union_field_names;
+            VectorWithMemoryTracking<String> union_field_names;
             for (auto nested_field : union_fields)
                 union_field_names.push_back(String(nested_field.getProto().getName()) + " " + getCapnProtoFullTypeName(nested_field.getType()));
 
@@ -309,7 +319,7 @@ namespace
     template <typename ValueType>
     DataTypePtr getEnumDataTypeFromEnumerants(const capnp::EnumSchema::EnumerantList & enumerants)
     {
-        std::vector<std::pair<String, ValueType>> values;
+        typename EnumValues<ValueType>::Values values;
         for (auto enumerant : enumerants)
             values.emplace_back(enumerant.getProto().getName(), ValueType(enumerant.getOrdinal()));
         return std::make_shared<DataTypeEnum<ValueType>>(std::move(values));
