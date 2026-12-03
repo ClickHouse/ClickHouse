@@ -73,6 +73,7 @@ namespace Setting
 
 namespace KafkaSetting
 {
+    extern const KafkaSettingsString format_schema_source;
     extern const KafkaSettingsUInt64 input_format_allow_errors_num;
     extern const KafkaSettingsFloat input_format_allow_errors_ratio;
     extern const KafkaSettingsBool input_format_skip_unknown_fields;
@@ -154,6 +155,11 @@ void registerStorageKafka(StorageFactory & factory)
         {
             kafka_settings->loadFromQuery(*args.storage_def);
         }
+
+        /// Only a schema query runs as the definer, and a source set by the table or its collection is fixed while the table is loaded.
+        const auto & schema_source = (*kafka_settings)[KafkaSetting::format_schema_source];
+        if (schema_source.changed && schema_source.value != FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
+            schema_from_named_collection = false;
 
 // Check arguments and settings
 #define CHECK_KAFKA_STORAGE_ARGUMENT(ARG_NUM, PAR_NAME, EVAL, TYPE) \
@@ -557,8 +563,10 @@ DEFINER = alice SQL SECURITY DEFINER;
 - Only the schema query of the background consumer runs as the definer. Materialized views reading the table and `INSERT`s into it run as before.
 - A query run by a user, such as `INSERT` or a direct `SELECT`, runs the schema query as that user.
 - The definer needs `SELECT` on what the schema query reads. Naming another user requires the `SET DEFINER` privilege.
+- Qualify the tables of the schema query with their database: the consumer looks up a table without one in the server's default database.
 - To set the definer of an existing table, use `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`. `MODIFY SQL SECURITY INVOKER` removes it.
-- The schema must come from the table definition. A `format_schema` wins over a `kafka_schema`, and a value in the table definition wins over its named collection. A definer is refused when the schema in use comes from the named collection, and is not used once the table is loaded again after it does.
+- The schema must come from the table definition. A `format_schema` wins over a `kafka_schema`, and a value in the table definition wins over its named collection.
+- A definer is refused when the schema comes from the named collection, unless the table or the collection sets `format_schema_source` to `file` or `string`. After the schema moves to the collection, the definer is not used once the table is loaded again.
 - `SQL SECURITY NONE` is not supported.
 
 ## TLS and SASL with named collections {#kafka-tls-sasl-named-collections}

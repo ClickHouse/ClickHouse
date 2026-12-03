@@ -16,12 +16,13 @@ kafka_settings="kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', ka
 
 cleanup()
 {
-    for t in k k2 k3 k4 k_none k_nc0 k_nc1 k_nc2 k_nc3 k_nc4 k_nc5 k_nc6 k_nc7 k_creator k_bk; do
+    for t in k k2 k3 k4 k_none k_nc0 k_nc1 k_nc2 k_nc3 k_nc4 k_nc5 k_nc6 k_nc7 k_nc8 k_nc9 k_creator k_bk; do
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS $t SYNC" 2>/dev/null
     done
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_schema" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_plain" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_kschema" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_string" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_def2, ${u}_def3, ${u}_def4, ${u}_def5, ${u}_def6, ${u}_def7, ${u}_creator, ${u}_eph, '${u}_eph:definer'" 2>/dev/null
 }
 trap cleanup EXIT
@@ -162,6 +163,19 @@ expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_CLIENT
     CREATE TABLE k_nc7 (x String) ENGINE = Kafka(${nc}_schema)
     SETTINGS format_schema_source = 'query', kafka_schema = 'SELECT 2'
     DEFINER = ${u}_def4 SQL SECURITY DEFINER"
+
+echo "-- no schema query: the table or the collection sets format_schema_source to file or string"
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE k_nc8 (x String) ENGINE = Kafka(${nc}_schema)
+    SETTINGS format_schema_source = 'file'
+    DEFINER = ${u}_def4 SQL SECURITY DEFINER"
+has_definer k_nc8 "${u}_def4"
+$CLICKHOUSE_CLIENT -q "
+    CREATE NAMED COLLECTION ${nc}_string AS
+        kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', kafka_group_name = 'g',
+        kafka_format = 'ProtobufSingle', format_schema_source = 'string', format_schema = 'SELECT 1'"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc9 (x String) ENGINE = Kafka(${nc}_string) DEFINER = ${u}_def4 SQL SECURITY DEFINER"
+has_definer k_nc9 "${u}_def4"
 
 echo "-- a named collection with the connection only"
 $CLICKHOUSE_CLIENT -q "
