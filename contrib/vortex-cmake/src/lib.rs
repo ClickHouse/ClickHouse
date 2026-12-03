@@ -15,6 +15,8 @@
 // The handle and value types spell out that they live on the C boundary, the way `FFI_ArrowSchema`
 // and `FFI_ArrowArray` do in the signatures right next to them.
 #![allow(non_camel_case_types)]
+// The expression builders are called through function pointers, which Clang CFI checks against the C type.
+#![feature(cfi_encoding)]
 
 mod exporter;
 pub use exporter::FFI_VortexColumn;
@@ -447,6 +449,7 @@ impl Drop for FFI_VortexScan {
     }
 }
 
+#[cfi_encoding = "20FFI_VortexExpression"]
 pub struct FFI_VortexExpression(Expression);
 
 pub struct FFI_VortexWriter {
@@ -1279,6 +1282,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_free(scan: *mut FFI_VortexScan) {
 /// Vortex requires both sides of a comparison to have the same type.
 #[repr(i32)]
 #[derive(Clone, Copy)]
+#[cfi_encoding = "23FFI_VortexPrimitiveType"]
 pub enum FFI_VortexPrimitiveType {
     I8 = 0,
     I16 = 1,
@@ -1295,6 +1299,7 @@ pub enum FFI_VortexPrimitiveType {
 /// The operator of `vortex_ffi_expr_compare`.
 #[repr(i32)]
 #[derive(Clone, Copy)]
+#[cfi_encoding = "28FFI_VortexComparisonOperator"]
 pub enum FFI_VortexComparisonOperator {
     Eq = 0,
     NotEq = 1,
@@ -1307,6 +1312,7 @@ pub enum FFI_VortexComparisonOperator {
 /// The unit of a temporal literal; the values mirror the discriminants of the Vortex `TimeUnit`.
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfi_encoding = "18FFI_VortexTimeUnit"]
 pub enum FFI_VortexTimeUnit {
     Nanoseconds = 0,
     Microseconds = 1,
