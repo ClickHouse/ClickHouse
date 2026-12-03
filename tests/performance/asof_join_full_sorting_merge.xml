@@ -1,0 +1,14 @@
+<test>
+    <create_query>CREATE TABLE asof_fsm_exec_left (sym LowCardinality(String), ts DateTime64(3), val Float64) ENGINE = MergeTree ORDER BY (sym, ts)</create_query>
+    <create_query>CREATE TABLE asof_fsm_exec_right (sym LowCardinality(String), ts DateTime64(3), price Float64) ENGINE = MergeTree ORDER BY (sym, ts)</create_query>
+    <fill_query>INSERT INTO asof_fsm_exec_left SELECT concat('SYM', toString(number % 100)), toDateTime64('2026-01-01 00:00:00', 3) + toIntervalMillisecond(intDiv(number, 100) * 1000 + (cityHash64(number) % 1000)), (cityHash64(number, 1) % 100000) / 100. FROM numbers_mt(5000000)</fill_query>
+    <fill_query>INSERT INTO asof_fsm_exec_right SELECT concat('SYM', toString(number % 100)), toDateTime64('2026-01-01 00:00:00', 3) + toIntervalMillisecond(intDiv(number, 100) * 10000 + (cityHash64(number) % 10000)), (cityHash64(number, 2) % 100000) / 100. FROM numbers_mt(500000)</fill_query>
+    <fill_query>OPTIMIZE TABLE asof_fsm_exec_left FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE asof_fsm_exec_right FINAL</fill_query>
+
+    <query>SELECT f.sym, f.ts, f.val, d.price FROM asof_fsm_exec_left AS f ASOF JOIN asof_fsm_exec_right AS d ON f.sym = d.sym AND f.ts &gt;= d.ts SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1 FORMAT Null</query>
+    <query>SELECT f.sym, f.ts, f.val, d.price FROM asof_fsm_exec_left AS f ASOF LEFT JOIN asof_fsm_exec_right AS d ON f.sym = d.sym AND f.ts &lt; d.ts SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS asof_fsm_exec_left</drop_query>
+    <drop_query>DROP TABLE IF EXISTS asof_fsm_exec_right</drop_query>
+</test>
