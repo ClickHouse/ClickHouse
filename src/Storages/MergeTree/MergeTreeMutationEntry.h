@@ -6,6 +6,8 @@
 #include <Storages/MutationCommands.h>
 #include <Common/TransactionID.h>
 
+#include <functional>
+
 
 namespace DB
 {
@@ -33,6 +35,12 @@ struct MergeTreeMutationEntry
     /// removes the orphaned file so `loadMutations` cannot replay a stale
     /// mutation against rolled-back metadata. See #80648.
     bool is_registered = false;
+
+    /// If set, the destructor removes the file of an entry that was committed but not registered (see above)
+    /// only when this returns true. `StorageMergeTree` sets it under `leader_election`, where the file is on a
+    /// storage shared with other servers and its name is reused: once this server is not the leader that has
+    /// published the file, the file belongs to the leader of the storage, and may be another mutation already.
+    std::function<bool()> may_remove_unregistered_file;
 
     /// This flag is set periodically in a background thread.
     /// If it is true, then mutation is done. If it is false,

@@ -1874,6 +1874,16 @@ StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     MergeTreeMutationEntry entry(
         std::move(commands_with_partitions), disk, relative_data_path, insert_increment.get(), current_tid, getContext()->getWriteSettings(),
         getPostfixForTempPartName());
+
+    /// If the entry is destroyed after `commit` and before it is registered (an exception here, in `startMutation`,
+    /// or in `alter` in between), its destructor removes the published file. Under `leader_election` the file is on
+    /// the shared storage and its name is reused, so the destructor may do it only while this node is the writable
+    /// leader of the admission epoch. After the leadership is lost, the file belongs to the leader of the storage:
+    /// its takeover reload has loaded the file, or the name is already the one of a mutation that it has accepted
+    /// (it has removed this file, and has counted the versions from the beginning after the table was emptied).
+    if (leader_election_ptr)
+        entry.may_remove_unregistered_file = [this, admission_epoch] { return isWritableLeaderAtEpoch(admission_epoch); };
+
     auto block_holder = allocateBlockNumber(CommittingBlock::Op::Mutation);
 
     Int64 version = block_holder->block.number;
@@ -1894,7 +1904,8 @@ StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     /// `current_mutations_by_version`, a throw would leave `mutation_*.txt`
     /// on disk without an in-memory counterpart. The destructor of
     /// `MergeTreeMutationEntry` removes the orphaned file because
-    /// `is_registered` is still false. See #80648.
+    /// `is_registered` is still false (under `leader_election`, only while
+    /// this node is still the leader that has published it, see above). See #80648.
     fiu_do_on(FailPoints::mt_throw_after_mutation_commit,
     {
         throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after mutation commit");
