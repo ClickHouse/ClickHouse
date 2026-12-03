@@ -1,3 +1,5 @@
+-- Random settings limits: query_plan_optimize_join_order_randomize=(0, 0)
+
 -- A join with a spill threshold checks `max_rows_in_join` and `max_bytes_in_join` after each right block, as a join without
 -- one does. With `break`, each build stream stops after its own block that reaches the limit.
 
