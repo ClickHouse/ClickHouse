@@ -1314,6 +1314,14 @@ public:
     /// to wherever the other replicas take the metadata from.
     virtual bool supportsSortingKeyVersions() const { return false; }
 
+    /// Whether a sorting key that has lost some of its columns starts a new version of the sorting key (if the keys
+    /// can be changed arbitrarily): the engine merges the rows with equal values of the sorting key into one, so the rows
+    /// of the existing data parts that become equal have to be merged again. See `AlterCommands::apply`.
+    bool rowsAreCollapsedBySortingKeyVersions() const
+    {
+        return supportsSortingKeyVersions() && merging_params.mode != MergingParams::Ordinary;
+    }
+
     /// Tells what is in progress if a lightweight update has got its block number and has not committed its patch part yet,
     /// or if an operation that can be such an update has got one. Nothing otherwise.
     /// A patch part finds the rows to update by the sorting key that the table has when the update starts,

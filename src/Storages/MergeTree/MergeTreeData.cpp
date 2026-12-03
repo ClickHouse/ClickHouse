@@ -6856,7 +6856,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     auto apply_context = Context::createCopy(local_context);
     if (auto txn = local_context->getZooKeeperMetadataTransaction(); !txn || txn->isInitialQuery())
         apply_context->setAnalyzingBackgroundExpressions(true);
-    commands.apply(new_metadata, apply_context, share_nested_offsets, settings_defaults.get());
+    commands.apply(new_metadata, apply_context, share_nested_offsets, settings_defaults.get(), rowsAreCollapsedBySortingKeyVersions());
 
     /// The existing data parts do not satisfy the new keys and keep the previous ones, see `StorageInMemoryMetadata::previous_sorting_keys`.
     const bool starts_new_sorting_key_version = new_metadata.getSortingKeyVersion() != old_metadata.getSortingKeyVersion();

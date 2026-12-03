@@ -1,0 +1,23 @@
+-- ReplacingMergeTree
+a	a
+0	1
+3
+1	2	2
+2	1	3
+1	3	4
+2	1	3
+1	1
+1	3	4
+2	1	3
+-- SummingMergeTree
+0	1
+1	3
+2	3
+1	3
+2	3
+-- MergeTree: the rows are not merged, so the existing parts satisfy the shorter key
+a	a
+0	1
+3
+-- adding columns to the end of the key does not make rows equal
+1	1

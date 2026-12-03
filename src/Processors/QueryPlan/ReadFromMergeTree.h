@@ -436,6 +436,11 @@ public:
     /// So nothing can compare the parts by their primary index then, and the primary index of every part is analyzed
     /// with the key of the part. Whether the order of rows can be relied on is another question, see below.
     bool hasPartsWithPreviousSortingKey() const;
+    /// The same for an optimization of the plan that is done when the filters of the query are in the step already.
+    /// Before the parts to read are chosen, the answer above is about all the parts of the table, and the parts
+    /// with previous sorting keys can be pruned (for example, they are in a partition that the query does not read).
+    /// So if the answer is "yes", the parts are chosen first, as these optimizations do anyway when they go on.
+    bool hasPartsToReadWithPreviousSortingKey() const;
     /// The number of leading columns of the sorting key (the one that the metadata of the step has) that the rows of every
     /// data part of the step are sorted by. A part with a previous sorting key is sorted by the leading columns that
     /// the two keys have in common: by the whole current key if `ALTER` has changed only the primary key, or has removed

@@ -325,9 +325,9 @@ static void apply(struct JoinsAndSourcesWithCommonPrimaryKeyPrefix & data)
         return;
 
     /// The shards are ranges of the primary key, and the parts written with a previous sorting key of a table
-    /// cannot be compared with the others by their primary index.
+    /// cannot be compared with the others by their primary index. Only the parts that the query reads count.
     for (const auto & source : data.sources)
-        if (source->hasPartsWithPreviousSortingKey())
+        if (source->hasPartsToReadWithPreviousSortingKey())
             return;
 
     /// Here we take all the parts from all the sources.

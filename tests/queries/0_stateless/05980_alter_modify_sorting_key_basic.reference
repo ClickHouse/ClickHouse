@@ -118,7 +118,7 @@ CREATE TABLE default.t_modify_key_pk_only\n(\n    `a` UInt64,\n    `b` UInt64,\n
 0	0
 10	0
 20	0
-20000	2
+20000	3
 1
 0	0
 10	0

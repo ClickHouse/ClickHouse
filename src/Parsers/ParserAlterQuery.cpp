@@ -2504,6 +2504,8 @@ ALTER TABLE t MODIFY PRIMARY KEY c, MODIFY ORDER BY (c, b);
 
 If the primary key of the table is not defined explicitly, it follows the sorting key. If it is defined explicitly and is not a prefix of the new sorting key, change both keys in one query.
 
+With the setting enabled, removing columns from the end of the sorting key is also treated as such a change for the engines that merge the rows with equal values of the sorting key into one (`ReplacingMergeTree`, `SummingMergeTree`, `AggregatingMergeTree`, `CollapsingMergeTree` and the others): rows that were different by the old sorting key can be equal by the new one, so the existing data parts are not considered merged by the new key, `FINAL` merges their rows, and merges rewrite them. Without the setting, the existing data parts are left as they are, and their rows that become equal are not merged.
+
 ### What happens to the existing data {#what-happens-to-the-existing-data}
 
 The data parts written before the `ALTER` keep the order of their rows and their primary index. The table remembers the keys it had before: they are shown by `SHOW CREATE TABLE` as `PREVIOUS [PRIMARY KEY expr] ORDER BY expr` clauses, the oldest first. Every data part records the version of the keys that it was written with, see the column `sorting_key_version` of the [system.parts](/reference/system-tables/parts) table: a part with a version lower than the number of the `PREVIOUS` clauses of the table is sorted by the previous sorting key with that number, counting from zero.

@@ -4051,13 +4051,27 @@ void ReadFromMergeTree::buildIndexes(
 
     /// In the exact mode of skip indexes with FINAL, the ranges that a skip index has left are extended by the ranges
     /// of the other parts with the same values of the primary key. The parts with a previous sorting key
-    /// cannot be compared with the others by their primary index, so the skip indexes are not used then.
+    /// cannot be compared with the others by their primary index, so the skip indexes are not used when such parts
+    /// are read. The parts that the query prunes by partition do not count: the indexes for that are built above,
+    /// and the use of the skip indexes is decided here once for the step.
     if (some_parts_have_previous_sorting_key && indexes->use_skip_indexes_if_final_exact_mode)
     {
-        indexes->use_skip_indexes = false;
-        indexes->use_skip_indexes_for_disjunctions = false;
-        indexes->use_skip_indexes_if_final_exact_mode = false;
-        indexes->skip_indexes = {};
+        ReadFromMergeTree::IndexStats unused_index_stats;
+        const auto parts_to_read = MergeTreeDataSelectExecutor::filterPartsByPartition(
+            parts, indexes->partition_pruner, indexes->minmax_idx_condition, indexes->part_values,
+            metadata_snapshot, data, query_context, /*max_block_numbers_to_read=*/ nullptr, getLogger("ReadFromMergeTree"),
+            unused_index_stats, /*check_index_usage=*/ false);
+
+        const bool some_parts_to_read_have_previous_sorting_key = std::ranges::any_of(
+            parts_to_read, [&](const auto & part) { return part.data_part->getSortingKeyVersion() != sorting_key_version; });
+
+        if (some_parts_to_read_have_previous_sorting_key)
+        {
+            indexes->use_skip_indexes = false;
+            indexes->use_skip_indexes_for_disjunctions = false;
+            indexes->use_skip_indexes_if_final_exact_mode = false;
+            indexes->skip_indexes = {};
+        }
     }
 }
 
@@ -4115,6 +4129,20 @@ bool ReadFromMergeTree::hasPartsWithPreviousSortingKey() const
         has_parts_with_previous_sorting_key = prepared_parts && hasPartsWithAnotherSortingKeyVersion(*prepared_parts, *storage_snapshot->metadata);
 
     return *has_parts_with_previous_sorting_key;
+}
+
+bool ReadFromMergeTree::hasPartsToReadWithPreviousSortingKey() const
+{
+    if (!hasPartsWithPreviousSortingKey())
+        return false;
+
+    /// The parts are chosen already, or they cannot be chosen yet: the filters of the query are in the step
+    /// once the indexes are built (see `applyFilters`).
+    if (analyzed_result_ptr || !indexes)
+        return true;
+
+    selectRangesToRead();
+    return hasPartsWithPreviousSortingKey();
 }
 
 String SkipIndexOrderCache::makeKey(const IMergeTreeDataPart & part)
@@ -5197,7 +5225,7 @@ bool ReadFromMergeTree::requestReadingInOrder(size_t prefix_size, int direction,
     /// they cannot be compared with the others by their primary index, so every part gives one stream, and the streams
     /// are merged. The parts that are still sorted by the sorting key of the table are read in order there,
     /// so the result is in order as well, but only forward.
-    if (!is_coordinated_with_other_replicas && direction != 1 && isQueryWithFinal() && hasPartsWithPreviousSortingKey())
+    if (!is_coordinated_with_other_replicas && direction != 1 && isQueryWithFinal() && hasPartsToReadWithPreviousSortingKey())
         return false;
 
     /// The prefix indexes this snapshot's sorting key, and a clone of its expression list is resized
@@ -5258,7 +5286,7 @@ bool ReadFromMergeTree::setVirtualRowConversions(ActionsDAG virtual_row_conversi
         return false;
 
     /// A virtual row is built from the primary index of a part, as if it had the primary key of the table.
-    if (hasPartsWithPreviousSortingKey())
+    if (hasPartsToReadWithPreviousSortingKey())
         return false;
 
     virtual_row_conversion = std::make_shared<ExpressionActions>(std::move(virtual_row_conversion_));

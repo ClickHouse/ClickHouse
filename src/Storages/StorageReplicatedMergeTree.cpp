@@ -7311,7 +7311,8 @@ void StorageReplicatedMergeTree::alter(
     auto old_settings = getSettings();
     auto settings_defaults = getDefaultSettings();
     commands.apply(
-        future_metadata, query_context, (*old_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get());
+        future_metadata, query_context, (*old_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get(),
+        rowsAreCollapsedBySortingKeyVersions());
 
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(future_metadata, *old_settings);
     addImplicitStatistics(future_metadata.columns, auto_statistics_types);

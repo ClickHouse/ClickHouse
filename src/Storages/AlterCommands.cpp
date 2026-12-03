@@ -1997,13 +1997,24 @@ bool existingPartsSatisfyNewSortingKey(
     return true;
 }
 
+/// True if some column of the old sorting key is not in the new one: rows that are different by the old key
+/// can be equal by the new one then.
+bool sortingKeyHasLostColumns(const KeyDescription & old_sorting_key, const KeyDescription & new_sorting_key)
+{
+    return std::ranges::any_of(old_sorting_key.column_names, [&](const String & name)
+    {
+        return std::ranges::find(new_sorting_key.column_names, name) == new_sorting_key.column_names.end();
+    });
+}
+
 }
 
 void AlterCommands::apply(
     StorageInMemoryMetadata & metadata,
     ContextPtr context,
     bool share_nested_offsets,
-    const MergeTreeSettings * settings_defaults) const
+    const MergeTreeSettings * settings_defaults,
+    bool rows_are_collapsed_by_sorting_key) const
 {
     if (!prepared)
         throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Alter commands is not prepared. Cannot apply. It's a bug");
@@ -2069,8 +2080,20 @@ void AlterCommands::apply(
     /// have that version, and it tells how to read and how to merge them until a merge rewrites them with the new keys.
     /// They satisfy the new keys if they are sorted by the new sorting key and the primary key has the same columns
     /// as before, however it is written: `MODIFY PRIMARY KEY` that repeats the primary key of the table changes nothing for them.
+    ///
+    /// An engine that merges the rows with equal values of the sorting key into one (`ReplacingMergeTree`, `SummingMergeTree`
+    /// and so on) relies on the rows of a merged data part being different by the sorting key. If the sorting key loses
+    /// some of its columns, rows of the existing parts become equal, so these parts do not satisfy the new key either:
+    /// they have to be merged again, and with a previous version of the sorting key they are not taken for merged.
+    /// It is done only if the keys can be changed arbitrarily (a new version needs it): otherwise the ALTER
+    /// is accepted as it was before the versions, and such parts are left as they are.
+    const bool rows_have_to_be_collapsed_again = rows_are_collapsed_by_sorting_key && modifies_sorting_key
+        && context->getSettingsRef()[Setting::allow_experimental_modify_sorting_key]
+        && sortingKeyHasLostColumns(metadata.sorting_key, metadata_copy.sorting_key);
+
     const bool existing_parts_satisfy_new_keys = existing_parts_satisfy_new_sorting_key
-        && keyColumnsAreEqual(metadata.primary_key, metadata_copy.primary_key);
+        && keyColumnsAreEqual(metadata.primary_key, metadata_copy.primary_key)
+        && !rows_have_to_be_collapsed_again;
 
     const bool keys_changed = (modifies_sorting_key || modifies_primary_key) && !existing_parts_satisfy_new_keys;
 

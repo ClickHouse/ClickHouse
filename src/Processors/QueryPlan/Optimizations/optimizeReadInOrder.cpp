@@ -2298,8 +2298,8 @@ static bool splitUniqExactInOrderIntoLayers(AggregatingStep & aggregating, size_
         return false;
 
     /// The layers are ranges of the primary key, and the parts written with a previous sorting key of the table
-    /// cannot be compared with the others by their primary index.
-    if (reading.hasPartsWithPreviousSortingKey())
+    /// cannot be compared with the others by their primary index. Only the parts that the query reads count.
+    if (reading.hasPartsToReadWithPreviousSortingKey())
         return false;
 
     const auto & metadata = reading.getStorageMetadata();

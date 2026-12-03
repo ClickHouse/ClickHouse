@@ -413,12 +413,13 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     if (!reading_step)
         return;
 
-    /// The optimization splits the parts by the ranges of the primary key and looks rows up by it,
-    /// which is not possible for the parts that were written with a previous sorting key of the table.
-    if (reading_step->hasPartsWithPreviousSortingKey())
+    if (!reading_step->isQueryWithFinal())
         return;
 
-    if (!reading_step->isQueryWithFinal())
+    /// The optimization splits the parts by the ranges of the primary key and looks rows up by it,
+    /// which is not possible for the parts that were written with a previous sorting key of the table.
+    /// Only the parts that the query reads count.
+    if (reading_step->hasPartsToReadWithPreviousSortingKey())
         return;
 
     /// The reads built below do not keep the bucket ranges of a distributed read, so every bucket would return all rows.
