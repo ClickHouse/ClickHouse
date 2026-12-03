@@ -22,10 +22,6 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# A runtime filter only reaches the source filter under the analyzer, so without it these queries
-# have nothing to render. It is rejected inside a query's SETTINGS clause, hence the client flag.
-CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --enable_analyzer 1"
-
 # Both prewhere settings are pinned because either one off leaves the condition in a Filter step,
 # where no runtime filter joins it and the query selects no rows at all.
 join_settings="enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0,

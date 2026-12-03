@@ -9,9 +9,6 @@
 -- expressions). 8195 is MAX_EXPRESSION_LENGTH + length(TRUNCATED_MARKER) in QueryPlanFormat.cpp.
 
 SET explain_query_plan_default = 'pretty';
--- Pinned: without the analyzer the alias chains are expanded before planning, so the deepest arms are
--- rejected as too big and the runtime filter never reaches the source filter these bounds are about.
-SET enable_analyzer = 1;
 
 -- The rendered arithmetic expression is bounded.
 SELECT max(length(replaceRegexpOne(explain, '^([^A-Za-z]*[A-Za-z][A-Za-z ]*: )', ''))) <= 8195 FROM (EXPLAIN SELECT (c15 + c15 + c15) AS c16 FROM (SELECT (c14 + c14 + c14) AS c15 FROM (SELECT (c13 + c13 + c13) AS c14 FROM (SELECT (c12 + c12 + c12) AS c13 FROM (SELECT (c11 + c11 + c11) AS c12 FROM (SELECT (c10 + c10 + c10) AS c11 FROM (SELECT (c9 + c9 + c9) AS c10 FROM (SELECT (c8 + c8 + c8) AS c9 FROM (SELECT (c7 + c7 + c7) AS c8 FROM (SELECT (c6 + c6 + c6) AS c7 FROM (SELECT (c5 + c5 + c5) AS c6 FROM (SELECT (c4 + c4 + c4) AS c5 FROM (SELECT (c3 + c3 + c3) AS c4 FROM (SELECT (c2 + c2 + c2) AS c3 FROM (SELECT (c1 + c1 + c1) AS c2 FROM (SELECT (c0 + c0 + c0) AS c1 FROM (SELECT number AS c0 FROM numbers(1))))))))))))))))));
