@@ -1,8 +1,15 @@
-<test>
+<test iceberg="0">
     <!-- Functions of geometries that are compatible with PostGIS.
          The queries over points show the cost of a call: the handling of the arguments, and a function on the smallest
          input with a constant geometry that is prepared once per block.
-         The queries over polygons of 100 points show the cost of the calculation itself. -->
+         The queries over polygons of 100 points show the cost of the calculation itself.
+
+         The Iceberg configuration is off (`iceberg="0"`): the test measures functions, not the reading of tables,
+         and an Iceberg table cannot store the geometry data types.
+
+         The table of the texts is made with the functions that the pull request 136907 adds, so its create query
+         is marked `do_not_check_in_pr`: in that pull request the reference server does not have them, and the test
+         runs on the new server only. -->
 
     <substitutions>
         <substitution>
@@ -73,7 +80,7 @@
             FROM (SELECT toFloat64(number % 50) AS cx, toFloat64(number % 30) AS cy FROM numbers(20000))
         )
     </create_query>
-    <create_query>
+    <create_query do_not_check_in_pr="136907">
         CREATE TABLE postgis_texts ENGINE = Memory AS
         SELECT asText(p) AS wkt, asBinary(p) AS wkb, asGeoJSON(p) AS json FROM postgis_gon100
     </create_query>
