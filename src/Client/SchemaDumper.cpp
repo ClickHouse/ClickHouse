@@ -1398,14 +1398,14 @@ void dumpDatabaseSchema(
         }
     }
 
-    /// A table of an `Overlay` or a `Remote` database is its sources' table of that name. The dump reads no addresses, so a
-    /// dumped `Remote` source on any host orders the dump, like the database and table arguments of `remote`.
+    /// A table of an `Overlay`, a `Remote` or a `Cluster` database is its sources' table of that name. The dump reads no addresses
+    /// or clusters, so a dumped `Remote` or `Cluster` source on any host orders the dump, like the database and table arguments of `remote`.
     auto read_sources = overlay_sources;
     for (const auto & db : target_databases)
     {
         const auto & create = database_asts.at(db)->as<const ASTCreateQuery &>();
         const auto * engine = create.storage ? create.storage->engine : nullptr;
-        if (engine && (engine->name == "Remote" || engine->name == "RemoteSecure") && engine->arguments
+        if (engine && (engine->name == "Remote" || engine->name == "RemoteSecure" || engine->name == "Cluster") && engine->arguments
             && engine->arguments->children.size() >= 2)
             if (const auto source = plainName(*engine->arguments->children[1]); source && dumped.contains(*source))
                 read_sources[db].insert(*source);
