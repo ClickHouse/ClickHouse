@@ -72,6 +72,7 @@
 #include <Storages/SubcolumnCodecs.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/StorageJoin.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 
@@ -1141,8 +1142,31 @@ std::optional<size_t> getPositionOfDictionaryName(const String & function_name)
     return {};
 }
 
+/// The columns of an existing table that `IN` reads, or that `joinGet` reads when its arguments are passed.
+/// Empty if they are not known, for example for a table that does not exist.
+Names getColumnsOfTableInExpression(const String & database, const String & table, const ASTs * join_get_arguments, const ContextPtr & context)
+{
+    const auto storage = unwrapStorageProxy(DatabaseCatalog::instance().tryGetTable({database, table}, context));
+    if (!storage)
+        return {};
+
+    const auto metadata = storage->getInMemoryMetadataPtr(context, false);
+    const auto & columns = metadata->getColumns();
+    if (!join_get_arguments)
+        return columns.getNamesOfPhysical();
+
+    const auto * storage_join = typeid_cast<const StorageJoin *>(storage.get());
+    const auto * attribute = join_get_arguments->size() > 1 ? (*join_get_arguments)[1]->as<ASTLiteral>() : nullptr;
+    if (!storage_join || !attribute || attribute->value.getType() != Field::Types::String)
+        return {};
+
+    Names names = storage_join->getKeyNames();
+    names.push_back(attribute->value.safeGet<String>());
+    return columns.getColumnNamesForSelectAccessCheck(names, context, storage->getStorageID());
+}
+
 /// A table is read in full when a default is computed, so a row policy of the user would not be applied.
-void checkAccessForTableInExpression(const String & database, const String & table, const ContextPtr & context)
+void checkAccessForTableInExpression(const String & database, const String & table, const ASTs * join_get_arguments, const ContextPtr & context)
 {
     /// A name that has no database is resolved where the expression is computed, so it needs the right for every database.
     if (database.empty())
@@ -1151,7 +1175,11 @@ void checkAccessForTableInExpression(const String & database, const String & tab
         return;
     }
 
-    context->checkAccess(AccessType::SELECT, database, table);
+    /// The error names only the table, so that it does not reveal the columns of a table that the user cannot see.
+    const auto columns = getColumnsOfTableInExpression(database, table, join_get_arguments, context);
+    if (columns.empty() || !context->getAccess()->isGranted(AccessType::SELECT, database, table, columns))
+        context->checkAccess(AccessType::SELECT, database, table);
+
     const auto row_policy_filter = context->getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
     if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
         throw Exception(ErrorCodes::ACCESS_DENIED,
@@ -1191,7 +1219,7 @@ void checkAccessForNameInExpression(AccessType access_type, const ASTs & argumen
             context->checkAccess(access_type);
     }
     else
-        checkAccessForTableInExpression(has_database ? qualified_name->database : String{}, has_database ? qualified_name->table : name, context);
+        checkAccessForTableInExpression(has_database ? qualified_name->database : String{}, has_database ? qualified_name->table : name, &arguments, context);
 }
 
 /// Checks the rights by the names of the functions and of the objects that they read, without an analysis of the expression.
@@ -1232,7 +1260,7 @@ void checkAccessForExpression(const ASTPtr & ast, const ContextPtr & context)
                 if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(arguments[1].get()))
                 {
                     const auto & parts = identifier->name_parts;
-                    checkAccessForTableInExpression(parts.size() == 2 ? parts[0] : String{}, parts.back(), context);
+                    checkAccessForTableInExpression(parts.size() == 2 ? parts[0] : String{}, parts.back(), nullptr, context);
                 }
             }
         }

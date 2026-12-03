@@ -19,8 +19,8 @@ SET allow_deprecated_error_prone_window_functions = 1;
 CREATE TABLE $db.src (id UInt64, value String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO $db.src VALUES (1, 'secret');
 CREATE DICTIONARY $db.d (id UInt64, value String) PRIMARY KEY id SOURCE(CLICKHOUSE(DB '$db' TABLE 'src')) LAYOUT(FLAT()) LIFETIME(0);
-CREATE TABLE $db.j (id UInt64, value String) ENGINE = Join(ANY, LEFT, id);
-INSERT INTO $db.j VALUES (1, 'secret');
+CREATE TABLE $db.j (id UInt64, value String, other String) ENGINE = Join(ANY, LEFT, id);
+INSERT INTO $db.j VALUES (1, 'secret', 'other');
 CREATE TABLE $db.t_dict (id UInt64, v String DEFAULT dictGetString('$db.d', 'value', id)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_join (id UInt64, v String DEFAULT joinGet('$db.j', 'value', id)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_unqualified (id UInt64, v String DEFAULT joinGet('j', 'value', id)) ENGINE = MergeTree ORDER BY id;
@@ -49,6 +49,15 @@ restore t_in in_1
 restore t_dict dict_2 "ON CLUSTER test_shard_localhost"
 # A function that the settings of the session disable is not an obstacle.
 restore t_plain plain_1
+
+# The columns that the function reads in an existing table are enough, as they are for `CREATE`.
+echo "--- with grants for columns"
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT(id) ON $db.j TO $user"
+restore t_join join_2
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT(value) ON $db.j TO $user"
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT(id) ON $db.ids TO $user"
+restore t_join join_2
+restore t_in in_2
 
 echo "--- with grants"
 ${CLICKHOUSE_CLIENT} -q "GRANT dictGet ON $db.d TO $user"
