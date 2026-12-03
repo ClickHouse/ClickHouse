@@ -163,14 +163,18 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// at this version or above. A peer below it stages every missed row, which changes only the speed and the memory.
 ///
 /// Rules for this version:
-/// - Bump it at most once per release: the first change in a release that needs it bumps it, later changes
-///   in the same release reuse the value. Whoever bumps it also updates the "Last bumped for release" line below.
-/// - What needs it: a new step name, or a new plan setting name written by `serializeSettings`. An older
-///   peer cannot read either, so the writer sends them only to a peer at the value of the current release
-///   or above.
-/// - What does not need it: a change to the bytes a step writes in `IQueryPlanStep::serialize`. The step
-///   bumps its own serialization version instead, with the value of the current release as `since_plan_version`
+/// - Bump it once in every release, on master right after the previous release is cut: 26.12 is 22, the next release 23.
+///   Every change of the release cycle uses that value. Whoever bumps it also updates the "Last bumped for release" line
+///   below and `query_plan_serialization_version` in `tests/config/config.d/distributed_query.xml`. A release branch never
+///   changes it, so the formats of a released version never change.
+/// - It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
+///   the tasks. They agree on the lowest version among them, and every writer takes that version, not this constant.
+/// - A change of any of them (a step name, a plan setting name written by `serializeSettings`, a field of the task or of
+///   the exchanged data) is written only at the value of the release that ships it or above. A change to the bytes a step
+///   writes in `IQueryPlanStep::serialize` is a new version of the step, with that value as `since_plan_version`
 ///   (see `QueryPlanStepRegistry::StepVersions`).
+/// - Content that a lower version cannot carry is never dropped: the optimization that adds it is turned off before
+///   `optimize`, or the query runs locally. So a rewrite that adds such content runs in `optimize`, not in the `Planner`.
 /// - TODO: a change of the hashing that the tasks of a distributed plan must agree on (shuffle keys, Bloom filters, file
 ///   bucketing) needs it too.
 ///
