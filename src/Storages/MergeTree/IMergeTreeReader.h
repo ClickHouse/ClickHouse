@@ -83,16 +83,18 @@ public:
         Columns & res_columns, bool & should_evaluate_missing_defaults, size_t num_rows,
         const NameSet & previous_step_columns = {}) const;
     /// Evaluate defaulted columns if necessary.
-    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const;
+    /// `types`: the types the non-null columns of `res_columns` have, empty for the requested types.
+    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns, const DataTypes & types = {}) const;
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;
 
     /// If part metadata is not equal to storage metadata,
     /// then try to perform conversions of columns.
-    /// A column with a type in `types` has this type instead of its type in the part,
-    /// but its NULLs are replaced by a DEFAULT as if it still had its type in the part.
-    void performRequiredConversions(Columns & res_columns, const DataTypes & types = {}) const;
+    /// A column with a type in `types` has this type instead of its type before conversions.
+    /// The NULLs of `columns_with_nulls_to_default` are replaced by a DEFAULT, as if their type were Nullable.
+    void performRequiredConversions(
+        Columns & res_columns, const DataTypes & types = {}, const NameSet & columns_with_nulls_to_default = {}) const;
 
     [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return data_part_info_for_read->isWidePart() ? converted_requested_columns : original_requested_columns; }
     [[nodiscard]] size_t numColumnsInResult() const { return getColumns().size(); }
@@ -103,6 +105,13 @@ public:
     [[nodiscard]] const NamesAndTypes & getColumnsToRead() const { return columns_to_read; }
 
     DataTypePtr getColumnTypeBeforeConversions(size_t pos, const DataTypePtr & requested_type) const;
+
+    /// Returns true if the column at position @pos in columns_to_read is filled from the frozen default the part records.
+    [[nodiscard]] bool isColumnFrozen(size_t pos) const;
+
+    /// Returns true if the column at position @pos in columns_to_read is not read from the part: the part does not store
+    /// it, not even as a frozen default, or a pending mutation drops it.
+    [[nodiscard]] bool isColumnMissingInPart(size_t pos) const;
 
     /// Columns for which only a part of the streams is read (e.g. only the offsets of an array
     /// whose data is missing from the part). Such columns are not fully populated until

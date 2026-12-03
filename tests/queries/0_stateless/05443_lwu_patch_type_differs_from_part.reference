@@ -20,3 +20,7 @@ I types	['Int32','Nullable(Int32)','Date32','Nullable(Int64)']
 I read	[1000,2,3]	[1000,9,3]
 J types	['Nullable(Int32)','Nullable(Int64)']
 J read	[1000,8]	[7,8]	[1000,8]
+K types	['String','Nullable(String)']
+K read	['d','x','2','3']
+K mutated	['d','x','2','3']	[1,0,0,0]
+K mutations not done	0

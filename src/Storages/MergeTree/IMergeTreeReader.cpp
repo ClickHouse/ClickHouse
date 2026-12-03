@@ -229,6 +229,19 @@ DataTypePtr IMergeTreeReader::getColumnTypeBeforeConversions(size_t pos, const D
     return columns_to_read[pos].type;
 }
 
+bool IMergeTreeReader::isColumnFrozen(size_t pos) const
+{
+    return std::ranges::any_of(frozen_columns, [pos](const FrozenColumn & frozen) { return frozen.index == pos; });
+}
+
+bool IMergeTreeReader::isColumnMissingInPart(size_t pos) const
+{
+    if (isColumnDroppedByPendingMutation(pos))
+        return true;
+
+    return !isColumnFrozen(pos) && !data_part_info_for_read->getColumnPosition(columns_to_read[pos].getNameInStorage()).has_value();
+}
+
 bool IMergeTreeReader::isSystemColumnInvalidated(size_t pos) const
 {
     return data_part_info_for_read->isSystemColumnInvalidated(columns_to_read[pos].getNameInStorage());
@@ -394,7 +407,7 @@ ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions()
     return combined_columns;
 }
 
-void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const
+void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns, const DataTypes & types) const
 {
     try
     {
@@ -403,6 +416,10 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         if (res_columns.size() != num_columns)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "invalid number of columns passed to MergeTreeReader::fillMissingColumns. "
                             "Expected {}, got {}", num_columns, res_columns.size());
+
+        if (!types.empty() && types.size() != num_columns)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "invalid number of types passed to MergeTreeReader::evaluateMissingDefaults. "
+                            "Expected {}, got {}", num_columns, types.size());
 
         NameSet full_requested_columns_set;
         NamesAndTypesList full_requested_columns;
@@ -416,11 +433,13 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         {
             if (res_columns[pos])
             {
-                /// If column is already read, request it as is.
+                /// If column is already read, request it as is, in the type it has: before the alter conversions it is
+                /// the type in the part.
+                const auto & type = types.empty() ? it->type : types[pos];
                 if (full_requested_columns_set.emplace(it->name).second)
-                    full_requested_columns.emplace_back(it->name, it->type);
+                    full_requested_columns.emplace_back(it->name, type);
 
-                additional_columns.insert({res_columns[pos], it->type, it->name});
+                additional_columns.insert({res_columns[pos], type, it->name});
             }
             else
             {
@@ -888,7 +907,8 @@ bool IMergeTreeReader::isColumnNotCacheable(const NameAndTypePair & column)
     return isDistinctPathsSubcolumn(column);
 }
 
-void IMergeTreeReader::performRequiredConversions(Columns & res_columns, const DataTypes & types) const
+void IMergeTreeReader::performRequiredConversions(
+    Columns & res_columns, const DataTypes & types, const NameSet & columns_with_nulls_to_default) const
 {
     try
     {
@@ -904,25 +924,20 @@ void IMergeTreeReader::performRequiredConversions(Columns & res_columns, const D
 
         /// We check types manually while iterating to avoid unnecessary copies
         Block copy_block;
-        NameSet columns_with_nulls_to_default;
         auto name_and_type = getColumns().begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++name_and_type)
         {
             if (res_columns[pos] == nullptr)
                 continue;
 
-            auto type_before_conversions = getColumnTypeBeforeConversions(pos, name_and_type->type);
-
             /// Inserted even without a conversion, as an input of the `DEFAULT` expressions of other conversions.
             if (!types.empty() && types[pos])
             {
-                if (isNullableOrLowCardinalityNullable(type_before_conversions) && !isNullableOrLowCardinalityNullable(types[pos]))
-                    columns_with_nulls_to_default.insert(name_and_type->name);
-
                 copy_block.insert({res_columns[pos], types[pos], name_and_type->name});
                 continue;
             }
 
+            auto type_before_conversions = getColumnTypeBeforeConversions(pos, name_and_type->type);
             if (type_before_conversions->equals(*name_and_type->type))
                 continue;
             copy_block.insert({res_columns[pos], type_before_conversions, name_and_type->name});

@@ -11,22 +11,31 @@ using RangeReaders = std::vector<MergeTreeRangeReader>;
 
 struct ColumnForPatch
 {
-    enum class Order
+    /// When the patch is applied to the column, see `MergeTreeReadersChain::getColumnsForPatches`.
+    enum class Stage
     {
-        /// Apply patch before converting the column to actual type.
-        BeforeConversions,
-        /// Apply patch after converting only this column to actual type, before converting the other columns.
-        AfterColumnConversion,
-        /// Apply patch after converting the column to actual type.
+        /// Before the conversions: the patch is older than a pending `MODIFY COLUMN` and has the type of the column in the part.
+        Direct,
+        /// Before the conversions, to the column alone converted to `applied_type`: the patch is older than a pending
+        /// `MODIFY COLUMN` and has another type than the column in the part.
+        Normalized,
+        /// After the conversions: the patch is not older than a pending `MODIFY COLUMN` and has the requested type.
         AfterConversions,
-        /// Apply patch after evaluating missing defaults for the column.
-        AfterEvaluatingDefaults,
+        /// After the defaults of the column, which the part does not store, are evaluated.
+        AfterDefaults,
     };
 
-    ColumnForPatch(const String & column_name_, Order order_) : column_name(column_name_), order(order_) {}
-
     String column_name;
-    Order order;
+    Stage stage;
+    /// The type of the column in the blocks of the patch reader.
+    DataTypePtr type_in_patch;
+    /// The type of the column when the patch is applied.
+    DataTypePtr applied_type;
+    /// The column is not stored in the part, and a `NULL` the patch writes becomes the default of the column, as the
+    /// conversion of a stored column does: the patch is older than a pending `MODIFY COLUMN` to a type without `NULL`.
+    bool nulls_to_default = false;
+    /// For such a subcolumn, its column in the patch, whose `NULL`s are the ones the patch writes into the subcolumn.
+    std::optional<NameAndTypePair> column_of_subcolumn_in_patch = {};
 };
 
 using ColumnsForPatch = std::vector<ColumnForPatch>;
@@ -67,11 +76,13 @@ private:
         size_t num_read_rows) const;
 
     /// Evaluates default expressions for columns that are absent in part.
+    /// `types`: the types the non-null `columns` have, empty for the requested types.
     void evaluateMissingDefaults(
         MergeTreeRangeReader & range_reader,
         const ReadResult & result,
         const Block & previous_header,
-        Columns & columns) const;
+        Columns & columns,
+        const DataTypes & types = {}) const;
 
     void executePrewhereActions(
         MergeTreeRangeReader & reader,
@@ -89,8 +100,13 @@ private:
     void addPatchVirtuals(Block & to, const Block & from) const;
     void addPatchVirtuals(ReadResult & result, const Block & header) const;
     void applyPatchesAfterReader(ReadResult & result, size_t reader_index);
-    [[nodiscard]] ColumnsForPatches getColumnsForPatches(const Block & header, const Columns & columns) const;
 
+    /// `header_before_conversions` has the types of `columns` before the alter conversions, `header` the requested types.
+    [[nodiscard]] ColumnsForPatches getColumnsForPatches(
+        const Block & header_before_conversions, const Block & header, const Columns & columns) const;
+
+    /// Applies the patches of `columns_for_patches` of `suitable_stages`, except the ones with `nulls_to_default`.
+    /// `result_header` has the types `result_columns` have.
     void applyPatches(
         const Block & result_header,
         Columns & result_columns,
@@ -98,7 +114,19 @@ private:
         std::optional<UInt64> min_version,
         std::optional<UInt64> max_version,
         const ColumnsForPatches & columns_for_patches,
-        const std::set<ColumnForPatch::Order> & suitable_orders,
+        const std::set<ColumnForPatch::Stage> & suitable_stages,
+        const Block & additional_columns) const;
+
+    /// Applies the patches of `columns_for_patches` of `stage` with `nulls_to_default`: a `NULL` a patch writes becomes the
+    /// row of `defaults`, the values the columns had before any patch was applied to them. `header` has the types of `columns`.
+    void applyPatchesKeepingDefaults(
+        const Block & header,
+        Columns & columns,
+        const Columns & defaults,
+        Block & versions_block,
+        std::optional<UInt64> max_version,
+        const ColumnsForPatches & columns_for_patches,
+        ColumnForPatch::Stage stage,
         const Block & additional_columns) const;
 
     RangeReaders range_readers;

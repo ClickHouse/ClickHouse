@@ -168,3 +168,23 @@ ALTER TABLE t_lwu_type_j MODIFY COLUMN c Int64 DEFAULT toInt64(a) SETTINGS alter
 SELECT 'J types', groupArray(type) FROM (SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_lwu_type_j' AND active AND column = 'a' ORDER BY startsWith(name, 'patch-'));
 SELECT 'J read', groupArray(a), groupArray(b), groupArray(c) FROM (SELECT a, b, c FROM t_lwu_type_j ORDER BY id);
 DROP TABLE t_lwu_type_j;
+
+-- Part String, a patch Nullable(String) with a NULL written after a killed MODIFY to Nullable(String), and a pending MODIFY back
+-- to String with a DEFAULT: the NULL of the patch becomes the DEFAULT, as in the conversion of a Nullable column, also when the
+-- MODIFY is materialized.
+DROP TABLE IF EXISTS t_lwu_type_k;
+CREATE TABLE t_lwu_type_k (id UInt64, s String, b UInt8) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+INSERT INTO t_lwu_type_k SELECT number, toString(number), 0 FROM numbers(4);
+SYSTEM STOP MERGES t_lwu_type_k;
+ALTER TABLE t_lwu_type_k MODIFY COLUMN s Nullable(String) SETTINGS alter_sync = 0, mutations_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_lwu_type_k' SYNC FORMAT Null;
+UPDATE t_lwu_type_k SET s = if(id = 0, NULL, 'x') WHERE id < 2;
+ALTER TABLE t_lwu_type_k MODIFY COLUMN s String DEFAULT 'd' SETTINGS alter_sync = 0, mutations_sync = 0;
+SELECT 'K types', groupArray(type) FROM (SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_lwu_type_k' AND active AND column = 's' ORDER BY startsWith(name, 'patch-'));
+SELECT 'K read', groupArray(s) FROM (SELECT s FROM t_lwu_type_k ORDER BY id);
+SYSTEM START MERGES t_lwu_type_k;
+ALTER TABLE t_lwu_type_k UPDATE b = 1 WHERE id = 0 SETTINGS mutations_sync = 2;
+SELECT 'K mutated', groupArray(s), groupArray(b) FROM (SELECT s, b FROM t_lwu_type_k ORDER BY id);
+SELECT 'K mutations not done', countIf(NOT is_done) FROM system.mutations WHERE database = currentDatabase() AND table = 't_lwu_type_k';
+DROP TABLE t_lwu_type_k;
