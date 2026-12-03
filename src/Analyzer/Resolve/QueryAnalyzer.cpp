@@ -1994,7 +1994,21 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
     IdentifierResolveScope & scope,
     IdentifierResolveContext identifier_resolve_context)
 {
-    auto it = scope.identifier_in_lookup_process.find(identifier_lookup);
+    /// Under `standard` name matching a double-quoted `"x"` is a different lookup than a folded `x`:
+    /// `WITH 1 AS "x", "x" AS X SELECT x` resolves `x` to the alias `X`, whose `"x"` must still find the alias `"x"`.
+    const IdentifierLookup * in_process_key = &identifier_lookup;
+    std::optional<IdentifierLookup> quoted_in_process_key;
+    if (scope.context->getSettingsRef()[Setting::column_and_query_name_matching] == NameMatchMode::Standard)
+    {
+        if (UInt64 mask = identifier_lookup.computeDoubleQuotedPartsMask())
+        {
+            quoted_in_process_key.emplace(identifier_lookup);
+            quoted_in_process_key->double_quoted_parts_mask = mask;
+            in_process_key = &*quoted_in_process_key;
+        }
+    }
+
+    auto it = scope.identifier_in_lookup_process.find(*in_process_key);
 
     bool already_in_resolve_process = false;
     if (it != scope.identifier_in_lookup_process.end())
@@ -2011,7 +2025,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
             return *cached_result;
         }
 
-        auto [insert_it, _] = scope.identifier_in_lookup_process.insert({identifier_lookup, IdentifierResolveState()});
+        auto [insert_it, _] = scope.identifier_in_lookup_process.insert({*in_process_key, IdentifierResolveState()});
         it = insert_it;
     }
 
@@ -7923,6 +7937,9 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
     {
         auto & join_using_list = join_node_typed.getJoinExpression()->as<ListNode &>();
         std::unordered_set<std::string> join_using_identifiers;
+        /// Under `standard` name matching, the resolved columns of the USING keys seen so far: `USING (key, "Key")`
+        /// names the same column `Key` with differently quoted keys.
+        UnorderedSetWithMemoryTracking<String> resolved_join_using_columns;
 
         /// Set below when the identifier matched an alias other than a top-level projection alias
         /// (in WITH, nested in a SELECT-list expression, or in another clause); reset per identifier.
@@ -8358,6 +8375,26 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                     scope.scope_node->formatASTForErrorMessage());
 
             result_table_expressions.push_back(result_right_table_expression);
+
+            if (settings[Setting::column_and_query_name_matching] == NameMatchMode::Standard)
+            {
+                /// The identity of a key is the columns it binds to on both sides, not its spelling.
+                String resolved_key;
+                for (const auto & table_expression : result_table_expressions)
+                {
+                    const auto & column_node = table_expression->as<ColumnNode &>();
+                    resolved_key += column_node.getColumnName();
+                    resolved_key += '\0';
+                    resolved_key += std::to_string(reinterpret_cast<uintptr_t>(column_node.getColumnSourceOrNull().get()));
+                    resolved_key += '\0';
+                }
+
+                if (!resolved_join_using_columns.insert(std::move(resolved_key)).second)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "JOIN {} identifier '{}' appears more than once in USING clause",
+                        join_node_typed.formatASTForErrorMessage(),
+                        identifier_full_name);
+            }
 
             NameAndTypePair join_using_column(identifier_full_name, common_type);
             ListNodePtr join_using_expression = std::make_shared<ListNode>(result_table_expressions);
