@@ -225,6 +225,13 @@ void RegExpTreeDictionary::initRegexNodes(Block & block)
 
         Array keys = (*keys_column)[i].safeGet<Array>();
         Array values = (*values_column)[i].safeGet<Array>();
+
+        /// Unlike the YAML source, a source table does not guarantee that every key has a value.
+        if (keys.size() != values.size())
+            throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION,
+                "The sizes of `keys` ({}) and `values` ({}) are different for the regexp tree node with id {}",
+                keys.size(), values.size(), id);
+
         size_t keys_size = keys.size();
         for (size_t j = 0; j < keys_size; j++)
         {
