@@ -80,6 +80,11 @@ public:
         /// False when the pointer is already strictly ahead of every file of this batch in the
         /// partition: writing the batch's max would regress the pointer, so the node is untouched.
         bool rewrite = true;
+        /// The raw value of the partition pointer observed in keeper when it was first seen in
+        /// this commit (empty when the node does not exist). Files whose own pointer is already
+        /// strictly ahead of them can never be re-read, so this value decides whether the loss
+        /// of their rows in a destination-less batch must be made visible (Failed).
+        std::string observed_pointer;
     };
 
     /// Used only in Ordered mode with partitioning (HIVE or REGEX mode).
@@ -152,6 +157,11 @@ public:
     /// Sets `failure_message` when the result is `Failed`.
     virtual PathState getPathState(std::string & failure_message) const = 0;
 
+    /// Whether the processed pointer is already strictly ahead of this file, so it can no
+    /// longer be re-read: in a destination-less batch the loss of its rows must then be made
+    /// visible. No-op for metadata types without a processed pointer (unordered, exclusive).
+    virtual bool isOvertakenByProcessedPointer() const { return false; }
+
     [[nodiscard]] const std::string & getFailedNodePath() const { return failed_node_path; }
     [[nodiscard]] const std::string & getProcessedNodePath() const { return processed_node_path; }
 
@@ -177,8 +187,10 @@ public:
         const std::string & exception_message,
         bool reduce_retry_count);
 
-    /// Prepare keeper requests to save partition last processed files (for HIVE or REGEX partitioning modes).
-    virtual void preparePartitionProcessedMap(PartitionLastProcessedFileInfoMap & /* file_map */) {}
+    /// Prepare keeper requests to save partition last processed files (for HIVE or REGEX
+    /// partitioning modes). When `advance` is false the partition pointers are only observed,
+    /// never written: a destination-less batch must not hide the files it returns for a re-read.
+    virtual void preparePartitionProcessedMap(PartitionLastProcessedFileInfoMap & /* file_map */, bool /* advance */) {}
 
     struct SetProcessingResponseIndexes
     {
@@ -214,6 +226,11 @@ public:
     /// destination, so its rows were discarded instead of being inserted into views).
     [[nodiscard]] bool wasOvertakenWithoutPersistence() const { return overtaken_without_persistence.load(); }
     void markOvertakenWithoutPersistence() { overtaken_without_persistence = true; }
+    /// Whether the file's processing was reset while it is still readable: its commit batch had no
+    /// destination (rows not persisted) and its own processed pointer is still behind it, so the
+    /// file was returned to the queue for a re-read instead of being consumed.
+    [[nodiscard]] bool wasReturnedForReread() const { return returned_for_reread; }
+    void markReturnedForReread() { returned_for_reread = true; }
     /// Whether the rows of the current commit batch were persisted by their reader (views or query output).
     /// Set per batch before the processed requests are prepared; read by the ordered overtaken check.
     void setCommitRowsPersisted(bool rows_persisted) { commit_rows_persisted = rows_persisted; }
@@ -289,6 +306,9 @@ protected:
     /// Whether the file was overtaken by the processed pointer before its commit while its reader had no
     /// destination (no views), so it must be finalized as Failed instead of Processed.
     std::atomic<bool> overtaken_without_persistence{false};
+    /// Whether the file was returned to the queue (processing reset, pointer still behind it)
+    /// after a destination-less commit, so it must be finalized as reset instead of Processed.
+    bool returned_for_reread = false;
     /// Rows of the current commit batch were persisted by the reader (see setCommitRowsPersisted).
     bool commit_rows_persisted = true;
     /// Whether prepareFailedRequests gave up on the file for good, i.e. created

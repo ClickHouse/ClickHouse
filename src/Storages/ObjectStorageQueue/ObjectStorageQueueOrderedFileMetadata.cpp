@@ -467,6 +467,16 @@ ObjectStorageQueueIFileMetadata::PathState ObjectStorageQueueOrderedFileMetadata
     return PathState::Unknown;
 }
 
+bool ObjectStorageQueueOrderedFileMetadata::isOvertakenByProcessedPointer() const
+{
+    /// In partitioned mode this reads the partition's child node, so files from different
+    /// partitions are checked against their own pointer.
+    auto state = getProcessingStateFromKeeper(/* check_failed */ false, log);
+    return state.last_processed_path.has_value()
+        && !state.last_processed_path->empty()
+        && path < *state.last_processed_path;
+}
+
 std::vector<std::string> ObjectStorageQueueOrderedFileMetadata::getMetadataPaths(size_t buckets_num)
 {
     if (DB::useBucketsForProcessing(buckets_num))
@@ -912,13 +922,26 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
             state.last_processed_path.value(), path);
     }
 
+    /// A destination-less commit discards every file's rows: it must not write the processed
+    /// pointer, or it would hide the files it returns for a re-read. The pointer is written by
+    /// the commit of the re-read instead (a persisted batch, or a destination-less one that
+    /// loses nothing further).
+    const bool write_pointer = commit_rows_persisted;
     Coordination::RequestPtr request;
     if (state.processed_bucket_version.has_value())
         request = zkutil::makeSetRequest(processed_node_path_, node_metadata.toString(), *state.processed_bucket_version);
     else
         request = zkutil::makeCreateRequest(processed_node_path_, node_metadata.toString(), zkutil::CreateMode::Persistent);
 
-    if (created_nodes)
+    if (!write_pointer)
+    {
+        LOG_WARNING(
+            log,
+            "File {} will not move the processed pointer: the commit had no destination, its rows "
+            "were discarded, and the file is returned to the queue for a re-read",
+            path);
+    }
+    else if (created_nodes)
     {
         if (auto it = created_nodes->find(processed_node_path_); it != created_nodes->end())
         {
@@ -969,7 +992,9 @@ void ObjectStorageQueueOrderedFileMetadata::prepareProcessedRequestsImpl(
     doPrepareProcessedRequests(requests, processed_bucket_path, /* ignore_if_exists */false, created_nodes);
 }
 
-void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(PartitionLastProcessedFileInfoMap & last_processed_file_per_partition)
+void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(
+    PartitionLastProcessedFileInfoMap & last_processed_file_per_partition,
+    bool advance)
 {
     if (!hasPartitioningMode(partitioning_mode))
         return;
@@ -987,6 +1012,8 @@ void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(Partiti
     if (auto it = last_processed_file_per_partition.find(partition_processed_path);
         it != last_processed_file_per_partition.end())
     {
+        if (!advance)
+            return;
         auto & info = it->second;
         if (info.file_path < node_metadata.file_path)
         {
@@ -1015,7 +1042,8 @@ void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(Partiti
                         /* exists */true,
                         /* last_processed_path */current_value,
                         /* version */stat.version,
-                        /* rewrite */false}));
+                        /* rewrite */false,
+                        /* observed_pointer */current_value}));
             }
             else
             {
@@ -1025,7 +1053,8 @@ void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(Partiti
                         processed_path_exists,
                         /* last_processed_path */node_metadata.file_path,
                         /* version */processed_path_exists ? stat.version : -1,
-                        /* rewrite */true}));
+                        /* rewrite */advance,
+                        /* observed_pointer */processed_path_exists ? current_value : String{}}));
             }
         });
     }

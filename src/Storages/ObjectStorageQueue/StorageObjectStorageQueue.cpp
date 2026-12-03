@@ -110,6 +110,7 @@ namespace FailPoints
     extern const char object_storage_queue_fail_after_insert[];
     extern const char object_storage_queue_fail_startup[];
     extern const char object_storage_queue_pause_after_commit[];
+    extern const char object_storage_queue_pause_in_background[];
     extern const char object_storage_queue_pause_in_direct_select[];
     extern const char object_storage_queue_fail_after_committing_select_lock[];
 }
@@ -1324,6 +1325,11 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
         /// Set for every batch, so that it advances during a long backlog.
         setLastPollTimestamp(table_id);
+
+        /// Pausable point after the yield above and before the insert pipeline build (and the
+        /// `getDependencies()` capture of the batch's destination below), so a test can drop the
+        /// attached view while parked and make this batch commit destination-less.
+        FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_in_background);
 
         /// All tasks share a single batch size override so that the halving
         /// converges regardless of which task encounters the bad file.

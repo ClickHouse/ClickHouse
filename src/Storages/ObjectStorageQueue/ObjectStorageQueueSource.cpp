@@ -1576,6 +1576,7 @@ void ObjectStorageQueueSource::prepareCommitRequests(
     const bool use_buckets_for_processing = file_iterator->useBucketsForProcessing();
     const bool has_partitioning = files_metadata->getPartitioningMode() != ObjectStorageQueuePartitioningMode::NONE;
     std::map<size_t, size_t> last_processed_file_idx_per_bucket;
+    std::map<size_t, bool> max_overtaken_per_bucket;
 
     /// For Ordered mode collect a map: bucket_id -> max_processed_path.
     /// If no buckets are used, we still do this for Ordered mode,
@@ -1597,6 +1598,17 @@ void ObjectStorageQueueSource::prepareCommitRequests(
             {
                 it->second = i;
             }
+        }
+
+        /// For a destination-less batch: whether the processed pointer is already past each bucket's
+        /// max file, observed once per bucket before the per-file loop so every file of the batch
+        /// sees the same value. In partitioned mode this is checked against the file's own
+        /// partition pointer (the partition child node), not the bucket pointer.
+        if (!rows_persisted)
+        {
+            for (const auto & [bucket, max_idx] : last_processed_file_idx_per_bucket)
+                max_overtaken_per_bucket[bucket] =
+                    processed_files[max_idx].metadata->isOvertakenByProcessedPointer();
         }
     }
 
@@ -1640,36 +1652,69 @@ void ObjectStorageQueueSource::prepareCommitRequests(
                         /// only one max_processed_file per each bucket,
                         /// for all other files we only remove Processing nodes.
                         const auto bucket = use_buckets_for_processing ? file_metadata->getBucket() : 0;
-                        if (last_processed_file_idx_per_bucket[bucket] == i)
+                        const bool is_max = last_processed_file_idx_per_bucket[bucket] == i;
+                        const bool bucket_max_overtaken = max_overtaken_per_bucket[bucket];
+                        if (has_partitioning)
+                        {
+                            /// A destination-less batch discards every file's rows, so it must not write the
+                            /// partition pointers at all: advancing one would hide the files the batch returns
+                            /// for a re-read. The pointers are written by the commit of the re-read instead.
+                            file_metadata->preparePartitionProcessedMap(
+                                file_map,
+                                /* advance */rows_persisted);
+                        }
+                        /// In a destination-less batch every file's rows are lost. A file is Failed only
+                        /// when its own processed pointer is already strictly past it: then it can never
+                        /// be re-read, so the loss must be visible. The bucket pointer is past the batch's
+                        /// max file only when that max was overtaken, so it is past every file of the
+                        /// bucket; with partitioning each file's pointer is the partition's child node
+                        /// (observed above).
+                        bool hidden_by_pointer = false;
+                        if (!rows_persisted)
+                        {
+                            if (has_partitioning)
+                            {
+                                /// Files without a partition entry (the regex did not match) have no
+                                /// partition node, so only the bucket pointer can hide them.
+                                if (auto it = file_map.find(file_metadata->getProcessedNodePath()); it != file_map.end())
+                                    hidden_by_pointer = !it->second.observed_pointer.empty()
+                                        && it->second.observed_pointer > file_metadata->getPath();
+                                else
+                                    hidden_by_pointer = bucket_max_overtaken;
+                            }
+                            else
+                                hidden_by_pointer = bucket_max_overtaken;
+                        }
+                        if (is_max)
                         {
                             file_metadata->prepareProcessedRequests(requests, created_nodes);
                         }
+                        else if (hidden_by_pointer)
+                        {
+                            file_metadata->markOvertakenWithoutPersistence();
+                            file_metadata->prepareFailedRequests(
+                                requests,
+                                ObjectStorageQueueIFileMetadata::OvertakenWithoutPersistenceMessage,
+                                /* reduce_retry_count */true);
+                        }
                         else
                         {
-                            /// A destination-less batch whose max file was overtaken lost every file's rows:
-                            /// mark them Failed (the pointer is past the batch, so none will be reprocessed).
-                            const auto & max_metadata = processed_files[last_processed_file_idx_per_bucket[bucket]].metadata;
-                            if (!rows_persisted && max_metadata->wasOvertakenWithoutPersistence())
-                            {
-                                file_metadata->markOvertakenWithoutPersistence();
-                                file_metadata->prepareFailedRequests(
-                                    requests,
-                                    ObjectStorageQueueIFileMetadata::OvertakenWithoutPersistenceMessage,
-                                    /* reduce_retry_count */true);
-                            }
-                            else
-                                file_metadata->prepareResetProcessingRequests(requests);
+                            file_metadata->prepareResetProcessingRequests(requests);
                         }
-                        if (has_partitioning)
-                            file_metadata->preparePartitionProcessedMap(file_map);
+                        /// A destination-less batch loses every file's rows. A file that is still re-readable
+                        /// (its own pointer is behind it) is returned to the queue for a re-read instead of
+                        /// being consumed; this commit writes no pointers, so the file will be re-listed.
+                        if (!rows_persisted && !file_metadata->wasOvertakenWithoutPersistence())
+                            file_metadata->markReturnedForReread();
                     }
                     else
                     {
                         file_metadata->prepareProcessedRequests(requests);
                     }
-                    /// An overtaken file whose reader had no destination is finalized as Failed with its rows nowhere: keep it
-                    /// out of `successful_files` so the destructive `after_processing` action is not run on the only copy.
-                    if (!file_metadata->wasOvertakenWithoutPersistence())
+                    /// An overtaken file whose reader had no destination is finalized as Failed with its rows nowhere,
+                    /// and a returned-for-reread file is not consumed at all: keep both out of
+                    /// `successful_files` so the destructive `after_processing` action is not run on the only copy.
+                    if (!file_metadata->wasOvertakenWithoutPersistence() && !file_metadata->wasReturnedForReread())
                         successful_files.push_back(StoredObject(file_metadata->getPath()));
                 }
                 else
@@ -1805,6 +1850,13 @@ void ObjectStorageQueueSource::finalizeCommit(
                             /// The rows were consumed by a destination-less reader and the file was overtaken
                             /// before its commit: mark it Failed; the pointer is past it, so it will not be reprocessed.
                             file_metadata->finalizeFailed(ObjectStorageQueueIFileMetadata::OvertakenWithoutPersistenceMessage);
+                        }
+                        else if (file_metadata->wasReturnedForReread())
+                        {
+                            /// The batch had no destination (rows lost) but this file's own pointer is
+                            /// still behind it: the processing node was reset, the file is back in the
+                            /// queue, and it will be re-read.
+                            file_metadata->finalizeResetProcessing();
                         }
                         else
                         {

@@ -3704,3 +3704,177 @@ def test_committing_select_slow_read_not_mistaken_for_deadlock(started_cluster):
     finally:
         node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_sleep_in_generate")
         node.query(f"DROP TABLE {table_name} SYNC")
+def test_committing_select_partitioned_overtaken_cross_partition(started_cluster):
+    """
+    [Blocker, thread on ObjectStorageQueueSource.cpp] In a partitioned ordered queue (regex
+    partitioning: a_001.csv and b_001.csv land in different partitions but in the same single
+    bucket), a destination-less commit which read files of two partitions must not fail a file
+    of a partition whose own processed pointer is still behind it, and must not advance that
+    partition's pointer.
+
+    table1 (commit_on_select, no MV) and table2 (same S3 prefix and keeper path, an MV to a
+    Memory table) share one queue. The table2 background starts its batch (a_001.csv +
+    b_001.csv) and parks in the pausable `object_storage_queue_pause_in_background` failpoint,
+    which sits before the insert pipeline build (and its `getDependencies()` capture of the
+    batch's destination), so the test drops the MV while it is parked: the batch will commit
+    destination-less. A committing SELECT on table1 then claims the single-row b_002.csv (it
+    must not be empty: with `s3_skip_empty_files`, on by default, a 0-byte file is skipped by
+    the reader after the iterator claimed it, so it commits nothing) and commits it first,
+    advancing only partition b's pointer to b_002.csv. The released background commits
+    [a_001.csv, b_001.csv] overtaken: b_001.csv
+    is past its own partition pointer, so it is marked Failed (visible loss); a_001.csv's
+    partition pointer (the /processed/a child node) does not exist, so a_001.csv must be
+    returned to the queue (reset, re-readable) and /processed/a must not be written. The
+    pre-fix code marked a_001.csv Failed and advanced /processed/a, losing a_001.csv
+    permanently. Re-attaching the MV afterwards must lead to a_001.csv being re-read and
+    Processed, with its rows landing in the destination table.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    suffix = generate_random_string()
+    table1 = f"test_crosspart1_{suffix}"
+    table2 = f"test_crosspart2_{suffix}"
+    dst = f"test_crosspart_dst_{suffix}"
+    mv = f"test_crosspart_mv_{suffix}"
+    files_path = f"test_crosspart_{suffix}_data"
+    zk_path = f"/clickhouse/test_crosspart_shared_{suffix}"
+
+    put_s3_file_content(started_cluster, f"{files_path}/a_001.csv", "".join(f"{i}\n" for i in range(1, 101)).encode())
+    put_s3_file_content(started_cluster, f"{files_path}/b_001.csv", "".join(f"{i}\n" for i in range(101, 202)).encode())
+
+    # table1 and table2 share one S3 prefix and one keeper path, so they commit against the
+    # same /processed node and the same /processed/<partition> children.
+    common_settings = {
+        "s3queue_processing_threads_num": 1,
+        "commit_on_select": 1,
+        "enable_hash_ring_filtering": 0,
+        "use_persistent_processing_nodes": False,
+        "s3queue_polling_min_timeout_ms": 100,
+        "s3queue_polling_max_timeout_ms": 100,
+        "s3queue_polling_backoff_ms": 100,
+        "keeper_path": zk_path,
+    }
+    def create_partitioned(name):
+        create_table(
+            started_cluster,
+            node,
+            name,
+            mode="ordered",
+            files_path=files_path,
+            format="x UInt32",
+            additional_settings=common_settings,
+            partitioning_mode="regex",
+            partition_regex=r"(?P<host>[^_]+)_(?P<seq>\d+)",
+            partition_component="host",
+        )
+    # Enable before any queue table exists: the table2 background's first batch must park in
+    # the failpoint instead of slipping through before the enable takes effect.
+    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_pause_in_background")
+    try:
+        node.query(f"CREATE TABLE {dst} (x UInt32) ENGINE = Memory")
+        create_partitioned(table1)
+        create_partitioned(table2)
+        node.query(f"CREATE MATERIALIZED VIEW {mv} TO {dst} AS SELECT * FROM {table2}")
+
+        # The table2 background starts its batch and parks before the insert pipeline is built
+        # (no files claimed yet: the claim happens in the source at execution).
+        node.query("SYSTEM WAIT FAILPOINT object_storage_queue_pause_in_background PAUSE", timeout=120)
+
+        # While parked: drop the destination, so the batch's `getDependencies()` capture (below
+        # the failpoint) is 0 and the commit will be destination-less.
+        node.query(f"DROP VIEW {mv} SYNC")
+
+        # b_002.csv is a single row: an empty (0-byte) file would not work, because
+        # `s3_skip_empty_files` (on by default) makes the reader skip a 0-byte file after the
+        # iterator already claimed it, so an empty file commits nothing. One row is enough: the
+        # read commits b_002 (advancing only partition b), and a 1-row read never trips the
+        # pausable failpoint (that one sits in the background's streamToViews).
+        put_s3_file_content(started_cluster, f"{files_path}/b_002.csv", b"300\n")
+
+        sel_errors = []
+
+        def committing_select():
+            try:
+                assert "1" == node.query(
+                    f"SELECT count() FROM {table1} WHERE _file = 'b_002.csv' "
+                    "SETTINGS stream_like_engine_allow_direct_select = 1",
+                    timeout=60,
+                ).strip()
+            except Exception as e:
+                sel_errors.append(repr(e))
+
+        sel_thread = threading.Thread(target=committing_select)
+        sel_thread.start()
+        sel_thread.join(120)
+        assert not sel_thread.is_alive() and not sel_errors, (
+            f"the committing SELECT did not commit b_002.csv: {sel_errors}")
+
+        # Ensure the committing SELECT's commit has landed before releasing the background, so
+        # the batch is observed overtaken deterministically (partition b's pointer = b_002.csv).
+        assert_eq_with_retry(
+            node,
+            f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}/processed' AND name = 'b'",
+            f"{files_path}/b_002.csv",
+            retry_count=120,
+            sleep_time=0.5,
+        )
+
+        # Release the background: it builds the pipeline with no destination, claims
+        # a_001.csv + b_001.csv (b_002.csv is now covered by partition b's pointer), reads them
+        # (the rows are discarded), and commits the batch OVERTAKEN.
+        node.query("SYSTEM NOTIFY FAILPOINT object_storage_queue_pause_in_background")
+
+        # b_001.csv is past partition b's pointer (b_002.csv), so the loss is visible.
+        assert_eq_with_retry(
+            node,
+            f"SELECT status FROM system.s3queue_metadata_cache WHERE file_name = 'b_001.csv'",
+            "Failed",
+            retry_count=120,
+            sleep_time=0.5,
+        )
+
+        # Ground truth right after the overtaken commit: a_001.csv must not be Failed (its own
+        # partition pointer does not hide it) and the destination-less commit must not have
+        # written the /processed/a node.
+        failed_nodes = node.query(
+            f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}/failed'")
+        failed_files = [v for v in (line.strip() for line in failed_nodes.splitlines()) if v]
+        assert not any("a_001.csv" in v for v in failed_files), (
+            f"a_001.csv has a failed node, it was lost permanently: {failed_files}")
+        assert any("b_001.csv" in v for v in failed_files), (
+            f"b_001.csv has no failed node, expected one: {failed_files}")
+        a001 = node.query(
+            f"SELECT status FROM system.s3queue_metadata_cache WHERE file_name = 'a_001.csv'").strip()
+        assert a001 != "Failed", (
+            f"a_001.csv was marked Failed although its own partition pointer is behind it "
+            f"(status: {a001!r})")
+        part_a = node.query(
+            f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}/processed' AND name = 'a'").strip()
+        assert part_a == "", (
+            f"the destination-less overtaken commit advanced /processed/a to {part_a!r}; "
+            f"a_001.csv is hidden behind it and was lost")
+
+        # Re-attach the destination first, then stop parking: the released background builds
+        # its next batch (a_001.csv) with the MV attached, so the re-read persists and the rows
+        # land in the destination table.
+        node.query(f"CREATE MATERIALIZED VIEW {mv} TO {dst} AS SELECT * FROM {table2}")
+        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_pause_in_background")
+        assert_eq_with_retry(
+            node,
+            f"SELECT status FROM system.s3queue_metadata_cache WHERE file_name = 'a_001.csv'",
+            "Processed",
+            retry_count=240,
+            sleep_time=0.5,
+        )
+        assert_eq_with_retry(
+            node,
+            f"SELECT count() FROM {dst}",
+            "100",
+            retry_count=60,
+            sleep_time=0.5,
+        )
+    finally:
+        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_pause_in_background")
+        node.query(f"DROP VIEW IF EXISTS {mv} SYNC")
+        node.query(f"DROP TABLE IF EXISTS {table1} SYNC")
+        node.query(f"DROP TABLE IF EXISTS {table2} SYNC")
+        node.query(f"DROP TABLE IF EXISTS {dst} SYNC")

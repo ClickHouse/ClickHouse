@@ -128,6 +128,7 @@ static struct InitFiu
     ONCE(object_storage_queue_skip_one_file_in_batch) \
     ONCE(object_storage_queue_cancel_in_generate) \
     ONCE(object_storage_queue_sleep_in_generate) \
+    PAUSEABLE(object_storage_queue_pause_in_background) \
     ONCE(object_storage_queue_fail_tags_fetch) \
     ONCE(object_storage_queue_fail_after_committing_select_lock) \
     ONCE(distributed_cache_fail_continue_request) \
