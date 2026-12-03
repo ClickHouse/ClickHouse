@@ -268,20 +268,22 @@ const String & ASTIdentifier::name() const
     return full_name;
 }
 
+static void formatIdentifierElement(WriteBuffer & ostr, const IAST::FormatSettings & settings, const String & elem_name)
+{
+    if (auto special_delimiter_and_identifier = ParserCompoundIdentifier::splitSpecialDelimiterAndIdentifierIfAny(elem_name))
+    {
+        ostr << special_delimiter_and_identifier->first;
+        settings.writeIdentifier(ostr, special_delimiter_and_identifier->second, /*ambiguous=*/false);
+    }
+    else
+    {
+        settings.writeIdentifier(ostr, elem_name, /*ambiguous=*/false);
+    }
+}
+
 void ASTIdentifier::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
-    auto format_element = [&](const String & elem_name)
-    {
-        if (auto special_delimiter_and_identifier = ParserCompoundIdentifier::splitSpecialDelimiterAndIdentifierIfAny(elem_name))
-        {
-            ostr << special_delimiter_and_identifier->first;
-            settings.writeIdentifier(ostr, special_delimiter_and_identifier->second, /*ambiguous=*/false);
-        }
-        else
-        {
-            settings.writeIdentifier(ostr, elem_name, /*ambiguous=*/false);
-        }
-    };
+    auto format_element = [&](const String & elem_name) { formatIdentifierElement(ostr, settings, elem_name); };
 
     if (compound())
     {
@@ -333,6 +335,14 @@ boost::intrusive_ptr<ASTTableIdentifier> ASTIdentifier::createTable() const
     if (isParam())
         return nullptr;
 
+    if (name_parts.size() > 2)
+    {
+        /// A multipart table path is folded into the database and the table path: `db.ns.t` as (`db`, `ns.t`).
+        if (const auto * table_identifier = dynamic_cast<const ASTTableIdentifier *>(this))
+            return make_intrusive<ASTTableIdentifier>(table_identifier->getFoldedTablePath());
+        return nullptr;
+    }
+
     if (name_parts.size() == 1 || name_parts.size() == 2)
         return make_intrusive<ASTTableIdentifier>(name_parts);
     return nullptr;
@@ -373,11 +383,16 @@ ASTTableIdentifier::ASTTableIdentifier(const StorageID & table_id, ASTs && name_
 ASTTableIdentifier::ASTTableIdentifier(IdentifierName name_parts_, ASTs && name_params)
     : ASTIdentifier(std::move(name_parts_), true, std::move(name_params))
 {
-    chassert(name_parts.size() == 1 || name_parts.size() == 2);
+    chassert(!name_parts.empty());
 }
 
 ASTTableIdentifier::ASTTableIdentifier(const String & database_name, const String & table_name, ASTs && name_params)
     : ASTIdentifier({database_name, table_name}, true, std::move(name_params))
+{
+}
+
+ASTTableIdentifier::ASTTableIdentifier(std::vector<String> && name_parts_, ASTs && name_params)
+    : ASTIdentifier(std::move(name_parts_), true, std::move(name_params))
 {
 }
 
@@ -387,7 +402,18 @@ void ASTTableIdentifier::writeJSON(WriteBuffer & out) const
     /// Mirror `ASTIdentifier`: serialize children when present so parametrised
     /// forms round-trip without loss.
     w.writeString("name", full_name);
-    if (name_parts.size() > 1)
+    if (name_parts.size() > 2)
+    {
+        /// A multipart table path is written folded: `db.ns.t` as (`db`, `ns.t`).
+        w.writeKey("name_parts");
+        auto & o = w.getOut();
+        o << '[';
+        writeJSONString(name_parts[0].spelling, o, w.getFormatSettings());
+        o << ',';
+        writeJSONString(getTableName(), o, w.getFormatSettings());
+        o << ']';
+    }
+    else if (name_parts.size() > 1)
     {
         w.writeKey("name_parts");
         auto & o = w.getOut();
@@ -411,7 +437,7 @@ void ASTTableIdentifier::writeJSON(WriteBuffer & out) const
             "A nested table reference with a UUID cannot be represented as AST JSON: it cannot be formatted back to SQL "
             "faithfully during AST JSON serialization");
     }
-    writePartQuotesJSON(w, name_parts);
+    writePartQuotesJSON(w, getFoldedTablePath());
     w.writeChildren(children);
     w.writeAlias(*this);
 }
@@ -437,11 +463,7 @@ void ASTTableIdentifier::readJSON(const Poco::JSON::Object & json)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "ASTTableIdentifier JSON 'name_parts' placeholder child must be an ASTQueryParameter during AST JSON deserialization");
         name_parts = IdentifierName(parts);
-        /// `ASTTableIdentifier` can only represent a one- or two-part table name
-        /// (`table` or `database.table`): `ParserCompoundIdentifier` rejects `parts.size() > 2`
-        /// for table identifiers. `getTableId`/`getDatabaseName` would otherwise mis-resolve a
-        /// longer name (treating `db.tbl.extra` as the single table `db`), formatting a different
-        /// target than execution uses. Reject the parser-impossible shape at the JSON boundary.
+        /// `writeJSON` always writes a table identifier as at most 2 parts.
         if (name_parts.size() > 2)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "ASTTableIdentifier JSON 'name_parts' has {} parts, but a table identifier accepts at most 2 during AST JSON deserialization",
@@ -507,11 +529,12 @@ ASTPtr ASTTableIdentifier::clone() const
 
 StorageID ASTTableIdentifier::getTableId() const
 {
-    if (name_parts.size() == 2)
+    if (name_parts.size() >= 2)
     {
-        StorageID table_id{name_parts[0].spelling, name_parts[1].spelling, uuid};
-        table_id.database_name_quote = name_parts[0].quote;
-        table_id.table_name_quote = name_parts[1].quote;
+        const auto table_path = getFoldedTablePath();
+        StorageID table_id{table_path[0].spelling, table_path[1].spelling, uuid};
+        table_id.database_name_quote = table_path[0].quote;
+        table_id.table_name_quote = table_path[1].quote;
         return table_id;
     }
     StorageID table_id{{}, name_parts[0].spelling, uuid};
@@ -521,8 +544,32 @@ StorageID ASTTableIdentifier::getTableId() const
 
 String ASTTableIdentifier::getDatabaseName() const
 {
-    if (name_parts.size() == 2) return name_parts[0].spelling;
+    if (name_parts.size() >= 2) return name_parts[0].spelling;
     return {};
+}
+
+String ASTTableIdentifier::getTableName() const
+{
+    if (name_parts.size() == 1)
+        return name_parts[0].spelling;
+    String table_name = name_parts[1].spelling;
+    for (size_t i = 2; i < name_parts.size(); ++i)
+        table_name += '.' + name_parts[i].spelling;
+    return table_name;
+}
+
+IdentifierName ASTTableIdentifier::getFoldedTablePath() const
+{
+    if (name_parts.size() <= 2)
+        return name_parts;
+
+    /// A joined table path must stay quoted to keep its dots; it is exact if any of its parts is double-quoted.
+    IdentifierPartQuote table_quote = IdentifierPartQuote::Backticked;
+    for (size_t i = 1; i < name_parts.size(); ++i)
+        if (name_parts[i].quote == IdentifierPartQuote::DoubleQuoted)
+            table_quote = IdentifierPartQuote::DoubleQuoted;
+
+    return IdentifierName({name_parts[0], IdentifierPart{getTableName(), table_quote}});
 }
 
 static ASTPtr makeIdentifierFromPart(const IdentifierPart & part)
@@ -549,12 +596,14 @@ ASTPtr ASTTableIdentifier::getTable() const
             return make_intrusive<ASTIdentifier>("", children[0]->clone());
         return makeIdentifierFromPart(name_parts[0]);
     }
+    if (name_parts.size() > 2)
+        return makeIdentifierFromPart(getFoldedTablePath()[1]);
     return {};
 }
 
 ASTPtr ASTTableIdentifier::getDatabase() const
 {
-    if (name_parts.size() == 2)
+    if (name_parts.size() >= 2)
     {
         if (name_parts[0].spelling.empty())
             return make_intrusive<ASTIdentifier>("", children[0]->clone());
@@ -575,6 +624,21 @@ void ASTTableIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_al
 {
     hash_state.update(uuid);
     ASTIdentifier::updateTreeHashImpl(hash_state, ignore_aliases);
+}
+
+void ASTTableIdentifier::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
+{
+    if (name_parts.size() <= 2)
+    {
+        ASTIdentifier::formatImplWithoutAlias(ostr, settings, state, frame);
+        return;
+    }
+    if (name_parts[0].spelling.empty() && !children.empty())
+        children[0]->format(ostr, settings, state, frame);
+    else
+        formatIdentifierElement(ostr, settings, name_parts[0].spelling);
+    ostr << '.';
+    settings.writeIdentifier(ostr, getTableName(), /*ambiguous=*/false);
 }
 
 String getIdentifierName(const IAST * ast)

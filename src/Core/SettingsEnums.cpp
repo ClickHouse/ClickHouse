@@ -392,6 +392,9 @@ IMPLEMENT_SETTING_ENUM(SQLSecurityType, ErrorCodes::BAD_ARGUMENTS,
 IMPLEMENT_SETTING_ENUM(NameMatchMode, ErrorCodes::BAD_ARGUMENTS,
     {{"sensitive", NameMatchMode::Sensitive},
      {"standard", NameMatchMode::Standard}})
+IMPLEMENT_SETTING_ENUM(SQLSecurityViewIsolation, ErrorCodes::BAD_ARGUMENTS,
+    {{"opaque", SQLSecurityViewIsolation::OPAQUE},
+     {"key_lookup", SQLSecurityViewIsolation::KEY_LOOKUP}})
 
 IMPLEMENT_SETTING_ENUM(
     GroupArrayActionWhenLimitReached,
