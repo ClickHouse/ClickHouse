@@ -1,0 +1,43 @@
+QUERY id: 0
+  PROJECTION COLUMNS
+    window() Tuple(start Date, end Date)
+    count() UInt64
+  PROJECTION
+    LIST id: 1, nodes: 2
+      FUNCTION id: 2, function_name: window, function_type: ordinary, result_type: Tuple(start Date, end Date)
+      FUNCTION id: 3, function_name: count, function_type: aggregate, result_type: UInt64
+  JOIN TREE
+    TABLE id: 4, alias: __table1, table_name: default.t_streaming_window_function, final: 0, stream
+QUERY id: 0
+  PROJECTION COLUMNS
+    window() Tuple(start DateTime, end DateTime)
+    count() UInt64
+  PROJECTION
+    LIST id: 1, nodes: 2
+      FUNCTION id: 2, function_name: window, function_type: ordinary, result_type: Tuple(start DateTime, end DateTime)
+      FUNCTION id: 3, function_name: count, function_type: aggregate, result_type: UInt64
+  JOIN TREE
+    TABLE id: 4, alias: __table1, table_name: default.t_streaming_window_function, final: 0, stream
+QUERY id: 0
+  PROJECTION COLUMNS
+    tupleElement(window(), \'start\') DateTime64(6)
+    tupleElement(window(), \'end\') DateTime64(6)
+    count() UInt64
+  PROJECTION
+    LIST id: 1, nodes: 3
+      FUNCTION id: 2, function_name: tupleElement, function_type: ordinary, result_type: DateTime64(6)
+        ARGUMENTS
+          LIST id: 3, nodes: 2
+            FUNCTION id: 4, function_name: window, function_type: ordinary, result_type: Tuple(start DateTime64(6), end DateTime64(6))
+            CONSTANT id: 5, constant_value: \'start\', constant_value_type: String
+      FUNCTION id: 6, function_name: tupleElement, function_type: ordinary, result_type: DateTime64(6)
+        ARGUMENTS
+          LIST id: 7, nodes: 2
+            FUNCTION id: 8, function_name: window, function_type: ordinary, result_type: Tuple(start DateTime64(6), end DateTime64(6))
+            CONSTANT id: 9, constant_value: \'end\', constant_value_type: String
+      FUNCTION id: 10, function_name: count, function_type: aggregate, result_type: UInt64
+  JOIN TREE
+    TABLE id: 11, alias: __table1, table_name: default.t_streaming_window_function, final: 0, stream
+1	10
+2	20
+3	30
