@@ -49,3 +49,12 @@ DROP ROW POLICY policy_05978 ON t_memory_cast;
 DROP ROW POLICY policy_05978 ON t_memory_cast_compressed;
 DROP TABLE t_memory_cast;
 DROP TABLE t_memory_cast_compressed;
+
+SELECT 'subcolumns';
+CREATE TABLE t_memory_subcolumn (k UInt64, s String) ENGINE = Memory SETTINGS compress = 1;
+INSERT INTO t_memory_subcolumn SELECT number, repeat('x', 100) FROM numbers(1000);
+SELECT sum(s.size) FROM t_memory_subcolumn PREWHERE k % 2 = 0;
+SELECT sum(s.size) FROM t_memory_subcolumn PREWHERE k % 2 = 0 SETTINGS max_memory_usage = 1000000;
+SELECT k, s.size FROM t_memory_subcolumn ORDER BY k LIMIT 1
+SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10;
+DROP TABLE t_memory_subcolumn;

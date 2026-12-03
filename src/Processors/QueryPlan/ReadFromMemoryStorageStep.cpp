@@ -287,6 +287,52 @@ static Columns readColumnsFromBlock(const Block & src, const NamesAndTypesList &
 static Columns readColumnsFromBlockRows(
     const Block & src, const NamesAndTypesList & columns_to_read, const Names & nested_arrays, const std::function<ColumnPtr(const IColumn &)> & cut)
 {
+    /// A subcolumn of a column stored with the type of the read needs no conversion that could fail, so it is read
+    /// from the stored column as is (a compressed `String` gives `size` without decompressing the characters).
+    NameSet full_names;
+    for (const auto & column : columns_to_read)
+        if (!column.isSubcolumn())
+            full_names.insert(column.name);
+
+    NamesAndTypesList as_stored;
+    NamesAndTypesList to_cut;
+    for (const auto & column : columns_to_read)
+    {
+        const auto * stored = column.isSubcolumn() && !full_names.contains(column.getNameInStorage())
+            ? src.findByName(column.getNameInStorage()) : nullptr;
+        if (stored && stored->column && stored->type->equals(*column.getTypeInStorage()))
+            as_stored.push_back(column);
+        else
+            to_cut.push_back(column);
+    }
+
+    if (!as_stored.empty())
+    {
+        Columns stored_columns = readColumnsFromBlock(src, as_stored, nested_arrays);
+        Columns cut_columns = to_cut.empty() ? Columns{} : readColumnsFromBlockRows(src, to_cut, nested_arrays, cut);
+
+        Columns columns;
+        columns.reserve(columns_to_read.size());
+        auto stored_it = stored_columns.begin();
+        auto cut_it = cut_columns.begin();
+        auto as_stored_it = as_stored.begin();
+        for (const auto & column : columns_to_read)
+        {
+            if (as_stored_it != as_stored.end() && as_stored_it->name == column.name)
+            {
+                columns.push_back(cut(**stored_it));
+                ++stored_it;
+                ++as_stored_it;
+            }
+            else
+            {
+                columns.push_back(std::move(*cut_it));
+                ++cut_it;
+            }
+        }
+        return columns;
+    }
+
     NameSet stored_names(nested_arrays.begin(), nested_arrays.end());
     for (const auto & column : columns_to_read)
         stored_names.insert(column.getNameInStorage());
