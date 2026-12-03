@@ -107,6 +107,9 @@ add_subdirectory (keeper-bench)
 add_subdirectory (keeper-data-dumper)
 add_subdirectory (keeper-utils)
 add_subdirectory (local)
+if (OS_LINUX)
+    add_subdirectory (metrics-agent)
+endif()
 add_subdirectory (obfuscator)
 add_subdirectory (oom-canary)
 add_subdirectory (packed-io)
@@ -164,7 +167,7 @@ if (ENABLE_STARTUP_SYMBOL_ORDERING)
     # So the list is also given to `lld` as a temporal profile: its startup sort matches the functions by the
     # name without the suffix, and places them right after the functions of the symbol ordering file.
     # It replaces the sort by the call graph of a PGO profile, so it is off in a build with a PGO profile.
-    if (LINKER_NAME MATCHES "lld" AND NOT CLICKHOUSE_PGO_PROFILE_PATH)
+    if (LINKER_IS_LLD AND NOT CLICKHOUSE_PGO_PROFILE_PATH)
         set (STARTUP_SYMBOL_ORDER_PROFILE "${CMAKE_CURRENT_BINARY_DIR}/startup_symbol_order.proftext")
         set (STARTUP_SYMBOL_ORDER_PROFILE_SCRIPT "${ClickHouse_SOURCE_DIR}/utils/startup-symbol-order/make_profile.cmake")
         add_custom_command (
@@ -188,7 +191,7 @@ endif ()
 # Start `.text` at a multiple of 2 MiB, so that a change of the size of the read-only data in front of it
 # does not move the code relative to the 2 MiB boundaries (see `text_alignment.ld`).
 # The linker script relies on `lld`. Sanitizer and coverage builds are not used to measure performance.
-if (OS_LINUX AND (ARCH_AMD64 OR ARCH_AARCH64) AND LINKER_NAME MATCHES "lld" AND NOT SANITIZE AND NOT SANITIZE_COVERAGE AND NOT WITH_COVERAGE)
+if (OS_LINUX AND (ARCH_AMD64 OR ARCH_AARCH64) AND LINKER_IS_LLD AND NOT SANITIZE AND NOT SANITIZE_COVERAGE AND NOT WITH_COVERAGE)
     target_sources (clickhouse PRIVATE text_alignment.S)
     target_link_options (clickhouse PRIVATE "LINKER:-T,${CMAKE_CURRENT_SOURCE_DIR}/text_alignment.ld")
     set_property (TARGET clickhouse APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/text_alignment.ld")

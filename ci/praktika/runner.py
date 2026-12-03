@@ -777,7 +777,6 @@ class Runner:
                 settings = rewritten_settings
 
             local_env_flag = f"--env-file {self.LOCAL_ENV_FILE}" if Path(self.LOCAL_ENV_FILE).exists() else ""
-            read_token_flag = "-e GITHUB_TOKEN" if job.enable_gh_read_token else ""
             # TEMPORARY TEST PATCH (clickhouse-private#91759): run the IMDS reachability
             # check inside the job's own container, immediately before the job command, so
             # a regression in the pr-test-* container-IMDS block fails the job. `exec "$0"
@@ -787,21 +786,10 @@ class Runner:
                 os.path.join(current_dir, "ci/jobs/scripts/check_no_container_imds.py")
             )
             _imds_wrapper = "bash -c " + shlex.quote(f'{_imds_check} && exec "$0" "$@"')
-            cmd = f"docker run {tty} --rm --name {container_name} {'--user $(id -u):$(id -g)' if not from_root else ''} -e PYTHONUNBUFFERED=1 -e PYTHONSAFEPATH=1 -e PYTHONPATH={container_pythonpath_q} {read_token_flag} {local_env_flag} --volume {host_dir_q}:{current_dir_q} --volume {package_dir_q}:{package_dir_q} {extra_mounts} {gh_mount} --workdir={current_dir_q} {' '.join(settings)} {docker} {_imds_wrapper} {job.command}"
+            cmd = f"docker run {tty} --rm --name {container_name} {'--user $(id -u):$(id -g)' if not from_root else ''} -e PYTHONUNBUFFERED=1 -e PYTHONSAFEPATH=1 -e PYTHONPATH={container_pythonpath_q} {local_env_flag} --volume {host_dir_q}:{current_dir_q} --volume {package_dir_q}:{package_dir_q} {extra_mounts} {gh_mount} --workdir={current_dir_q} {' '.join(settings)} {docker} {_imds_wrapper} {job.command}"
         else:
             cmd = job.command
         job_env = _job_python_env()
-        if job.enable_gh_read_token:
-            # Keep the read token out of the parent process: report publication
-            # authenticates separately, after the job command finishes.
-            read_token = (
-                os.environ.get("PRAKTIKA_GITHUB_READ_TOKEN")
-                or os.environ.get("GITHUB_TOKEN")
-            )
-            if read_token:
-                job_env["GITHUB_TOKEN"] = read_token
-            elif not env.LOCAL_RUN:
-                raise RuntimeError("GitHub read token is missing or empty")
 
         if param:
             print(f"Custom --param [{param}] will be passed to job's script")
