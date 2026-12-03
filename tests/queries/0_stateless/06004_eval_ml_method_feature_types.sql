@@ -28,25 +28,46 @@ CREATE TABLE ml_models ENGINE = Memory AS SELECT
     stochasticLogisticRegressionState(0.1, 0.0, 5, 'SGD')(target > 0, u8, u16, u32, u64, i8, i16, i32, i64, f32, f64) AS logistic
 FROM ml_features;
 
--- Each numeric type of a feature column, for both methods, over several blocks.
+-- A model from a scalar subquery is a constant, and `predict` gets whole blocks: the typed reads of each numeric type,
+-- for both methods, over several blocks.
+WITH (SELECT linear FROM ml_models) AS linear, (SELECT logistic FROM ml_models) AS logistic
+SELECT
+    round(sum(evalMLMethod(linear, u8, u16, u32, u64, i8, i16, i32, i64, f32, f64)), 6),
+    round(sum(evalMLMethod(logistic, u8, u16, u32, u64, i8, i16, i32, i64, f32, f64)), 6)
+FROM ml_features
+SETTINGS max_block_size = 300;
+
+WITH (SELECT linear FROM ml_models) AS linear
+SELECT round(evalMLMethod(linear, u8, u16, u32, u64, i8, i16, i32, i64, f32, f64), 9)
+FROM ml_features
+ORDER BY u8, u16, u32, u64, i8, i16, i32, i64, f32, f64
+LIMIT 10;
+
+-- Constant features next to columns.
+WITH (SELECT linear FROM ml_models) AS linear, (SELECT logistic FROM ml_models) AS logistic
+SELECT
+    round(sum(evalMLMethod(linear, 1, u16, u32, toUInt64(7), i8, i16, i32, i64, f32, toFloat64(-2.5))), 6),
+    round(sum(evalMLMethod(logistic, toUInt8(1), u16, u32, u64, i8, i16, i32, toInt64(-3), f32, f64)), 6)
+FROM ml_features
+SETTINGS max_block_size = 300;
+
+-- A `Nullable` feature: the rows with `NULL` give `NULL`.
+WITH (SELECT linear FROM ml_models) AS linear
+SELECT countIf(isNull(p)), round(sum(p), 6)
+FROM (SELECT evalMLMethod(linear, u8, u16, u32, u64, i8, i16, n, i64, f32, f64) AS p FROM ml_features);
+
+-- A model from a join is not a constant, and `predict` gets one row at a time: the same values as above.
 SELECT
     round(sum(evalMLMethod(linear, u8, u16, u32, u64, i8, i16, i32, i64, f32, f64)), 6),
     round(sum(evalMLMethod(logistic, u8, u16, u32, u64, i8, i16, i32, i64, f32, f64)), 6)
 FROM ml_features, ml_models
 SETTINGS max_block_size = 300;
 
-SELECT round(evalMLMethod(linear, u8, u16, u32, u64, i8, i16, i32, i64, f32, f64), 9)
+SELECT
+    round(sum(evalMLMethod(linear, 1, u16, u32, toUInt64(7), i8, i16, i32, i64, f32, toFloat64(-2.5))), 6),
+    round(sum(evalMLMethod(logistic, toUInt8(1), u16, u32, u64, i8, i16, i32, toInt64(-3), f32, f64)), 6)
 FROM ml_features, ml_models
-ORDER BY u8, u16, u32, u64, i8, i16, i32, i64, f32, f64
-LIMIT 10;
-
--- Constant features next to columns.
-SELECT round(sum(evalMLMethod(linear, 1, u16, u32, toUInt64(7), i8, i16, i32, i64, f32, toFloat64(-2.5))), 6)
-FROM ml_features, ml_models;
-
--- A `Nullable` feature: the rows with `NULL` give `NULL`.
-SELECT countIf(isNull(p)), round(sum(p), 6)
-FROM (SELECT evalMLMethod(linear, u8, u16, u32, u64, i8, i16, n, i64, f32, f64) AS p FROM ml_features, ml_models);
+SETTINGS max_block_size = 300;
 
 DROP TABLE ml_models;
 DROP TABLE ml_features;
