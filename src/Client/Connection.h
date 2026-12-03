@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 
+#include <Common/SecretString.h>
 #include <Common/callOnce.h>
 #include <Common/SSHWrapper.h>
 #include <Common/SettingsChanges.h>
@@ -60,13 +61,13 @@ public:
 
     Connection(const String & host_, UInt16 port_,
         const String & default_database_,
-        const String & user_, const String & password_,
+        const String & user_, std::string_view password_,
         const String & proto_send_chunked_, const String & proto_recv_chunked_,
         const SSHKey & ssh_private_key_,
         const String & jwt_,
         const String & quota_key_,
         const String & cluster_,
-        const String & cluster_secret_,
+        std::string_view cluster_secret_,
         const String & client_name_,
         Protocol::Compression compression_,
         Protocol::Secure secure_,
@@ -173,6 +174,11 @@ public:
 
     void forceConnected(const ConnectionTimeouts & timeouts) override;
 
+    UInt64 getNumberOfEstablishedConnections() const override { return number_of_established_connections; }
+    void setReconnectInSendQueryAllowed(bool allowed) override { reconnect_in_send_query_allowed = allowed; }
+    void reconnectIfNeeded(const ConnectionTimeouts & timeouts) override;
+    void setSettingsAlwaysSent(NameSet names) override { settings_always_sent = std::move(names); }
+
     bool isConnected() const override { return connected && in && out && !in->isCanceled() && !out->isCanceled(); }
 
     bool checkConnected(const ConnectionTimeouts & timeouts) override { return isConnected() && ping(timeouts); }
@@ -230,7 +236,7 @@ private:
     UInt16 port;
     String default_database;
     String user;
-    String password;
+    SecretString password;
     String proto_send_chunked;
     String proto_recv_chunked;
     String proto_send_chunked_srv;
@@ -246,7 +252,7 @@ private:
 
     /// For inter-server authorization
     String cluster;
-    String cluster_secret;
+    SecretString cluster_secret;
     /// For DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET
     String salt;
     /// For DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2
@@ -272,6 +278,10 @@ private:
 
     bool connected = false;
 
+    /// See `getNumberOfEstablishedConnections` and `setReconnectInSendQueryAllowed`.
+    UInt64 number_of_established_connections = 0;
+    bool reconnect_in_send_query_allowed = true;
+
     String server_name;
     UInt64 server_version_major = 0;
     UInt64 server_version_minor = 0;
@@ -283,6 +293,8 @@ private:
     String server_timezone;
     String server_display_name;
     SettingsChanges settings_from_server;
+    /// See `setSettingsAlwaysSent`.
+    NameSet settings_always_sent;
 
     std::unique_ptr<Poco::Net::StreamSocket> socket;
     std::shared_ptr<ReadBufferFromPocoSocketChunked> in;
@@ -309,6 +321,8 @@ private:
     /// From where to read query execution result.
     std::shared_ptr<ReadBuffer> maybe_compressed_in;
     std::unique_ptr<NativeReader> block_in;
+    /// The result of the query that was sent can have rows that carry no columns: it is an intermediate result.
+    bool rows_without_columns_expected = false;
     std::unique_ptr<NativeReader> block_logs_in;
     std::unique_ptr<NativeReader> block_profile_events_in;
 
@@ -353,6 +367,10 @@ private:
 
     std::optional<FormatSettings> optionalFormatSettings() const;
     void connect(const ConnectionTimeouts & timeouts);
+
+    /// Renews an access token that is about to expire and connects if not connected, like every
+    /// `sendQuery` does first. Throws instead of connecting when `reconnect_allowed` is false.
+    void reconnectIfNeededImpl(const ConnectionTimeouts & timeouts, bool reconnect_allowed);
 
     /// Establishes the transport for `connect`: either by connecting to one of the addresses the host
     /// resolves to, or by taking over a connection that has already been established (see setAdoptedSocket).

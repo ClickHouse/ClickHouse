@@ -361,10 +361,10 @@ public:
     }
 
     /// Check if stderr was accumulated (for THROW mode)
-    bool hasStderr() const { return stderr_full_output.has_value(); }
+    [[nodiscard]] bool hasStderr() const { return stderr_full_output.has_value(); }
 
     /// Get accumulated stderr content (for THROW mode)
-    const String & getStderr() const { return *stderr_full_output; }
+    [[nodiscard]] const String & getStderr() const { return *stderr_full_output; }
 
     /// Get buffered stderr content from circular buffer (for LOG_FIRST/LOG_LAST modes)
     /// Clears the buffer to prevent duplicate logging in destructor
@@ -533,14 +533,10 @@ namespace
                 context_for_reading->setSetting("input_format_custom_detect_header", false);
                 context = context_for_reading;
 
-                auto thread_group = CurrentThread::getGroup();
-
                 for (auto && send_data_task : send_data_tasks)
                 {
-                    send_data_threads.emplace_back([thread_group, task = std::move(send_data_task), this]() mutable
+                    send_data_threads.emplace_back(attachedJob(ThreadName::SEND_TO_SHELL_CMD, [task = std::move(send_data_task), this]() mutable
                     {
-                        ThreadGroupSwitcher switcher(thread_group, ThreadName::SEND_TO_SHELL_CMD);
-
                         try
                         {
                             task();
@@ -558,7 +554,7 @@ namespace
                         // For completed execution, the task reset allows to account
                         // memory deallocation in sending data thread group.
                         task = {};
-                    });
+                    }));
                 }
                 size_t max_block_size = configuration.max_block_size;
 
