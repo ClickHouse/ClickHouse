@@ -3008,6 +3008,14 @@ e.g. `ReplacingMergeTree` or `CollapsingMergeTree`. With such engines, `SELECT .
 The setting is checked only when an index is created, so existing tables and `ATTACH` are not affected.
 )", 0, \
         {"26.11", true, false, "New setting. Vector similarity indexes are no longer allowed on specialized MergeTree engines by default"}) \
+    DECLARE(Bool, vector_similarity_index_deterministic_build, false, R"(
+Build `vector_similarity` indexes deterministically: the same rows always produce a byte-identical index file, regardless of the number
+of threads, their timing, and how the rows are split into blocks. The vectors are added in batches. Within a batch, the vectors are
+linked to the index as it was before the batch, in parallel. This avoids `CHECKSUM_DOESNT_MATCH` errors after merges in
+`ReplicatedMergeTree` tables, which make a replica throw away its merged part and fetch it from another replica.
+The index files are only byte-identical if the replicas run the same ClickHouse version on the same CPU architecture.
+)", 0, \
+        {"26.12", false, false, "New setting"}) \
     DECLARE(AlterColumnSecondaryIndexMode, alter_column_secondary_index_mode, AlterColumnSecondaryIndexMode::REBUILD, R"(
 Configures whether to allow `ALTER` commands that modify columns covered by secondary indices, and what action to take if
 they are allowed. By default, such `ALTER` commands are allowed and the indices are rebuilt.
