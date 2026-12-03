@@ -775,7 +775,6 @@ target_link_libraries(
         boost::system
         clickhouse_compression
         clickhouse_common_io
-        Poco::Redis
 )
 
 if (TARGET ch_contrib::jwt-cpp)
@@ -913,10 +912,6 @@ endif()
 
 if (TARGET ch_contrib::sqlite)
     target_link_libraries(dbms PUBLIC ch_contrib::sqlite)
-endif()
-
-if (TARGET ch_contrib::bcrypt)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::bcrypt)
 endif()
 
 if (TARGET ch_contrib::msgpack)
