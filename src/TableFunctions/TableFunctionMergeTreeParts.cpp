@@ -60,6 +60,8 @@ static std::optional<AccessTypeObjects::Source> getSourceForDataSource(const Dat
             return AccessTypeObjects::Source::URL;
         case ObjectStorageType::Local:
             return AccessTypeObjects::Source::FILE;
+        /// A native GCS disk is not accepted by `mergeTreeParts`: it has no source of its own to check access for.
+        case ObjectStorageType::GCS:
         case ObjectStorageType::None:
         case ObjectStorageType::Max:
             return std::nullopt;
@@ -701,6 +703,9 @@ the unfiltered grant too: its metadata files name the objects to read, and those
 `metadata_type`, `endpoint`, `storage_account_url`, ...) can be given only once. `persistent_removal_log`
 is not allowed: a query must not replay the queue of removed objects of the disk. The disk is local to
 the query and is not registered on the server.
+`SELECT` and `DESCRIBE` need the `READ` grant on the source. `CREATE TABLE ... AS mergeTreeParts(...)`
+follows the rule of every table function that creates a persistent table over a source, such as `s3`
+or `file`: it needs both `READ` and `WRITE` on the source.
 
 ## Usage example {#usage-example}
 

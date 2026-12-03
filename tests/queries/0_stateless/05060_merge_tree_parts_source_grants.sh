@@ -5,8 +5,9 @@
 
 # `mergeTreeParts` reads from the disk described by the query, so it requires the `READ` grant on
 # the source of that disk - `FILE` for a local disk, `S3` for an S3 disk - on every path that resolves
-# the structure or reads: `SELECT`, `DESCRIBE` and `CREATE TABLE ... AS`. A filtered grant is matched
-# against the literal `endpoint` of the disk description.
+# the structure or reads: `SELECT` and `DESCRIBE`. `CREATE TABLE ... AS` needs `READ` and `WRITE`, as for
+# every table function, so it is denied without a grant here. A filtered grant is matched against the
+# literal `endpoint` of the disk description.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
