@@ -485,20 +485,25 @@ def test_parallel_replicas_order_by(start_cluster, max_parallel_replicas):
 
 
 def _remote_replicas_subplan(plan):
-    """The part of an `EXPLAIN distributed=1` output nested under
-    `ReadFromRemoteParallelReplicas`, i.e. the plan the follower replicas run.
-    The initiator's local fragment is printed beside that step, not under it."""
+    """The part of an `EXPLAIN distributed=1, description=0` output nested under
+    the read from the other replicas, i.e. the plan the follower replicas run, and
+    whether it is the shipped plan fragment of plan-based parallel replicas
+    (`ReadFromParallelReplicas`) rather than the query of query-based ones
+    (`ReadFromRemoteParallelReplicas`). The initiator's local fragment is printed
+    beside that step, not under it."""
     lines = plan.splitlines()
     for i, line in enumerate(lines):
-        if line.lstrip().startswith("ReadFromRemoteParallelReplicas"):
-            indent = len(line) - len(line.lstrip())
-            subplan = []
-            for nested in lines[i + 1 :]:
-                if nested.strip() and len(nested) - len(nested.lstrip()) <= indent:
-                    break
-                subplan.append(nested)
-            return "\n".join(subplan)
-    raise AssertionError(f"no ReadFromRemoteParallelReplicas step in:\n{plan}")
+        step = line.strip()
+        if step not in ("ReadFromParallelReplicas", "ReadFromRemoteParallelReplicas"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        subplan = []
+        for nested in lines[i + 1 :]:
+            if nested.strip() and len(nested) - len(nested.lstrip()) <= indent:
+                break
+            subplan.append(nested)
+        return "\n".join(subplan), step == "ReadFromParallelReplicas"
+    raise AssertionError(f"no read from the other replicas in:\n{plan}")
 
 
 def test_remote_partial_aggregation_top_k(start_cluster):
@@ -512,7 +517,7 @@ def test_remote_partial_aggregation_top_k(start_cluster):
     table = "t_pr"
     _create_replicated_shards(table)
     query = (
-        "EXPLAIN distributed=1, actions=1 "
+        "EXPLAIN distributed=1, actions=1, description=0 "
         f"SELECT k, sum(v) FROM {table} GROUP BY k ORDER BY k ASC LIMIT 10"
     )
     settings_base = {
@@ -536,12 +541,13 @@ def test_remote_partial_aggregation_top_k(start_cluster):
                 assert "Top-K:" in plan, (
                     f"serialize_query_plan={serialize}, opt={opt}\nFull plan:\n{plan}"
                 )
-                followers_plan = _remote_replicas_subplan(plan)
+                followers_plan, plan_based = _remote_replicas_subplan(plan)
                 assert "Top-K:" in followers_plan, (
                     f"serialize_query_plan={serialize}: the followers' plan has no Top-K\n"
                     f"Full plan:\n{plan}"
                 )
-                if serialize:
+                # Plan-based parallel replicas always ship the plan, whatever `serialize_query_plan` is.
+                if serialize and not plan_based:
                     assert "ReadFromTable" in followers_plan, (
                         "serialize_query_plan=1: the followers did not get a serialized plan\n"
                         f"Full plan:\n{plan}"
@@ -750,11 +756,14 @@ def test_remote_partial_aggregation_no_top_k_with_post_aggregation_clauses(
             f"WINDOW w AS (ORDER BY k ASC) ORDER BY k ASC LIMIT 10",
             f"SELECT k, count() FROM {table} GROUP BY k ORDER BY k ASC LIMIT 10",
         ),
-        # DISTINCT between aggregation and ORDER BY / LIMIT
+        # DISTINCT between aggregation and ORDER BY / LIMIT that drops rows: the smallest
+        # groups may give fewer than LIMIT distinct rows. A DISTINCT over all the grouping
+        # keys drops nothing and is removed (`query_plan_remove_redundant_distinct`), after
+        # which plan-based parallel replicas apply the heap, correctly.
         (
-            f"SELECT DISTINCT k, sum(v) FROM {table} GROUP BY k "
+            f"SELECT DISTINCT k FROM {table} GROUP BY k, v % 2 "
             f"ORDER BY k ASC LIMIT 10",
-            f"SELECT k, sum(v) FROM {table} GROUP BY k ORDER BY k ASC LIMIT 10",
+            f"SELECT k FROM {table} GROUP BY k, v % 2 ORDER BY k ASC LIMIT 10",
         ),
     ]
     for query, control_query in queries:
