@@ -1191,16 +1191,11 @@ static void checkPartitionMovesOfReplacedTables(const QueryTreeNodePtr & node, c
     const auto * dummy = table_node ? typeid_cast<const StorageDummy *>(table_node->getStorage().get()) : nullptr;
     if (dummy && dummy->getReplacedDistributedTable())
     {
-        const auto & replaced_table = *dummy->getReplacedDistributedTable();
-        if (dummy->replacedDistributedTableHasPartitionMoves())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Table {} cannot be read by a query of table {} with `distributed_product_mode = 'local'` because its partitions can be moved between shards",
-                replaced_table.getNameForLogs(), distributed_table.getNameForLogs());
-
+        /// A replaced table with partition moves is rejected where it is replaced, see `buildQueryTreeForShard`.
         if (distributed_table_has_moves)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Table {} cannot be read by a query of table {} with `distributed_product_mode = 'local'` because the partitions of {} can be moved between shards",
-                replaced_table.getNameForLogs(), distributed_table.getNameForLogs(), distributed_table.getNameForLogs());
+                dummy->getReplacedDistributedTable()->getNameForLogs(), distributed_table.getNameForLogs(), distributed_table.getNameForLogs());
     }
 
     for (const auto & child : node->getChildren())

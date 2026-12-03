@@ -153,6 +153,12 @@ $CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist
     | grep -o -m1 'NOT_IMPLEMENTED'
 $CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist_same AS a INNER JOIN dist_same AS b USING (x)" 2>&1 \
     | grep -o -m1 'NOT_IMPLEMENTED'
+# Parallel replicas build the query for the replicas without reading `dist_same`, so its replacement itself fails.
+$CLICKHOUSE_CLIENT --distributed_product_mode local -q "
+    SELECT count() FROM other_data WHERE x IN (SELECT x FROM dist_same)
+    SETTINGS cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', max_parallel_replicas = 2,
+        enable_parallel_replicas = 2, parallel_replicas_for_non_replicated_merge_tree = 1" 2>&1 \
+    | grep -o -m1 'NOT_IMPLEMENTED'
 $CLICKHOUSE_CLIENT --distributed_product_mode global -q "SELECT count() FROM plain_other WHERE x IN (SELECT x FROM dist_same)"
 
 $CLICKHOUSE_CLIENT -m -q "
