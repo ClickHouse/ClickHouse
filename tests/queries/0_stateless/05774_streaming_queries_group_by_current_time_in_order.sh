@@ -19,6 +19,17 @@ $CLICKHOUSE_CLIENT $SETTINGS -q "
     WHERE explain ILIKE '%Flush on order key change%'
 "
 
+# `STREAM BOUNDED` is a finite input: the streams are not merged into one, and the spilling to disk of the usual
+# aggregation is not lost when other keys are kept in a hash table.
+$CLICKHOUSE_CLIENT $SETTINGS -q "
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN actions = 1 SELECT nowInBlock() AS t, count() FROM t_stream_by_time STREAM BOUNDED GROUP BY t)
+    WHERE explain ILIKE '%Flush on order key change%'
+"
+$CLICKHOUSE_CLIENT $SETTINGS -q "
+    SELECT count() FROM (EXPLAIN actions = 1 SELECT nowInBlock() AS t, x, count() FROM t_stream_by_time STREAM BOUNDED GROUP BY t, x SETTINGS max_bytes_before_external_group_by = 10000000)
+    WHERE explain ILIKE '%Order:%'
+"
+
 # The aggregation over an unbounded `STREAM` is allowed only if every group is emitted as soon as the time changes.
 $CLICKHOUSE_CLIENT $SETTINGS -q "
     SELECT x, count() FROM t_stream_by_time STREAM GROUP BY x; -- { serverError ILLEGAL_STREAM }

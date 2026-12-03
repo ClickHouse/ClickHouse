@@ -16,6 +16,7 @@
 #include <Processors/QueryPlan/NegativeLimitByStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Storages/StorageMerge.h>
 
@@ -161,8 +162,9 @@ static void applyActionsToSortingProperty(SortingProperty & property, const Acti
     property.sort_scope = SortingProperty::SortScope::Stream;
 }
 
-/// Whether the plan reads a table with `STREAM`, which is an unbounded input.
-static bool readsStream(const QueryPlan::Node & node)
+/// Whether the plan reads a table with `STREAM` subscribed for updates, which is an unbounded input.
+/// `STREAM BOUNDED` does not subscribe for updates, so its input is finite.
+static bool readsUnboundedStream(const QueryPlan::Node & node)
 {
     VectorWithMemoryTracking<const QueryPlan::Node *> stack{&node};
     while (!stack.empty())
@@ -170,8 +172,12 @@ static bool readsStream(const QueryPlan::Node & node)
         const auto * current = stack.back();
         stack.pop_back();
 
-        if (const auto * reading = typeid_cast<const ReadFromMergeTree *>(current->step.get()); reading && reading->getQueryInfo().isStream())
-            return true;
+        if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(current->step.get()))
+        {
+            const auto & modifiers = source->getQueryInfo().table_expression_modifiers;
+            if (modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->subscribe_for_updates)
+                return true;
+        }
 
         for (const auto * child : current->children)
             stack.push_back(child);
@@ -220,22 +226,32 @@ static void applyCurrentTimeOrderToAggregation(QueryPlan::Node & node, Aggregati
         if (used_keys.emplace(key).second)
             group_by_sort_description.push_back(SortColumnDescription(key));
 
-    const bool unbounded_input = readsStream(node);
+    const bool unbounded_input = readsUnboundedStream(node);
 
-    /// If the order does not cover all the keys, `AggregatingInOrderTransform` keeps the groups of the other keys
-    /// of the current order key in a hash table, which checks neither `max_rows_to_group_by` nor the threshold of
-    /// the external aggregation. Do not bypass the limit on the number of groups when exceeding it throws an exception
-    /// or stops the query. With `group_by_overflow_mode = 'any'` (also set by the planner for `GROUP BY ... LIMIT`)
-    /// any subset of the groups is a correct result, and every group emitted in order is exact. For a bounded input
-    /// do not lose the spilling to disk of the usual aggregation either. For an unbounded input the aggregation in
-    /// order is the only way to execute the query, and the groups of a single value of the time are kept in memory.
-    if (order.size() < params.keys.size())
+    /// The aggregation in order checks neither `max_rows_to_group_by` (the limit on the number of unique keys of the
+    /// whole query) nor the threshold of the external aggregation: if the order does not cover all the keys,
+    /// `AggregatingInOrderTransform` keeps the groups of the other keys of the current order key in a hash table.
+    ///
+    /// For a bounded input, do not bypass the limit on the number of groups when exceeding it throws an exception
+    /// or stops the query, even if the time is the only key. With `group_by_overflow_mode = 'any'` (also set by
+    /// the planner for `GROUP BY ... LIMIT`) any subset of the groups is a correct result, and every group emitted
+    /// in order is exact. Do not lose the spilling to disk of the usual aggregation either.
+    ///
+    /// For an unbounded input the aggregation in order is the only way to execute the query (without it, the query
+    /// is rejected, see `AggregatingStep::requireFlushOnOrderKeyChange`). If the time keys cover all the keys, a
+    /// single group is kept at a time, and the limit on the number of unique keys of the infinite result is not
+    /// applicable. Otherwise the groups of a single value of the time are accumulated in a hash table without the
+    /// limit, so do not bypass it.
+    const bool limits_number_of_groups = params.max_rows_to_group_by && params.group_by_overflow_mode != OverflowMode::ANY;
+    if (!unbounded_input)
     {
-        if (params.max_rows_to_group_by && params.group_by_overflow_mode != OverflowMode::ANY)
+        if (limits_number_of_groups)
             return;
-        if (!unbounded_input && params.max_bytes_before_external_group_by)
+        if (order.size() < params.keys.size() && params.max_bytes_before_external_group_by)
             return;
     }
+    else if (order.size() < params.keys.size() && limits_number_of_groups)
+        return;
 
     aggregating_step.applyOrder(std::move(order), std::move(group_by_sort_description));
     aggregating_step.enableFlushOnOrderKeyChange(unbounded_input);

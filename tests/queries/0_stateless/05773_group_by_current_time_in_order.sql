@@ -71,3 +71,8 @@ WHERE explain ILIKE '%Order:%';
 -- Only the time as the key keeps a single group at a time.
 SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN actions = 1 SELECT nowInBlock() AS t, count() FROM numbers(10) GROUP BY t SETTINGS max_bytes_before_external_group_by = 10000000)
 WHERE explain ILIKE '%Order:%';
+-- The limit on the number of groups of a finite query is not bypassed with the time as the only key either.
+SELECT count() FROM (EXPLAIN actions = 1 SELECT nowInBlock() AS t, count() FROM numbers(10) GROUP BY t SETTINGS max_rows_to_group_by = 1)
+WHERE explain ILIKE '%Order:%';
+SELECT count() FROM (SELECT nowInBlock64(9) AS t, count() FROM numbers(10) GROUP BY t)
+SETTINGS max_rows_to_group_by = 1, max_block_size = 1, max_threads = 1; -- { serverError TOO_MANY_ROWS }
