@@ -18,6 +18,7 @@
 #include <Storages/Kafka/Kafka_fwd.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/IStorage.h>
@@ -121,13 +122,14 @@ void registerStorageKafka(StorageFactory & factory)
 
         auto kafka_settings = std::make_unique<KafkaSettings>();
         String collection_name;
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+        auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
-            args.storage_def->settings))
+            args.storage_def->settings);
+        if (named_collection)
         {
             /// Only for a statement of the user: a replayed definition must stay loadable, and consumers and producers check the collection again.
             const auto local_context = args.getLocalContext();
@@ -221,8 +223,7 @@ void registerStorageKafka(StorageFactory & factory)
 
         /// The limit depends on the local CPU count, so a definition read back from metadata may have been
         /// accepted on a bigger server. Validate only a freshly introduced one, so existing tables stay loadable.
-        const bool is_fresh_definition = args.mode <= LoadingStrictnessLevel::CREATE
-            || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax);
+        const bool is_fresh_definition = isFreshDefinition(args.mode);
 
         if (is_fresh_definition
             && !args.getLocalContext()->getSettingsRef()[Setting::kafka_disable_num_consumers_limit] && num_consumers > max_consumers)
@@ -308,7 +309,7 @@ void registerStorageKafka(StorageFactory & factory)
                 args.table_id, args.getContext(), args.columns, args.comment, std::move(kafka_settings), collection_name);
         }
 
-        if (args.mode <= LoadingStrictnessLevel::CREATE
+        if (isFreshDefinition(args.mode)
             && !args.getLocalContext()->getSettingsRef()[Setting::allow_kafka_offsets_storage_in_keeper])
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
@@ -328,11 +329,13 @@ void registerStorageKafka(StorageFactory & factory)
         // - with Atomic database only with ON CLUSTER queries, otherwise it is easy to misuse: each replica would have separate uuid generated.
         // - with Replicated database
         // - with attach queries, as those are used on server startup
-        const auto allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.attach;
+        // - on RESTORE, which assigns the UUID of the table itself
+        const auto allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.attach // STYLE_CHECK_ALLOW_ATTACH_FLAG
+            || args.mode == LoadingStrictnessLevel::RESTORE;
 
         auto context = args.getContext();
         // Unfold {database} and {table} macro on table creation, so table can be renamed.
-        if (args.mode < LoadingStrictnessLevel::ATTACH)
+        if (!expectsExistingState(args.mode))
         {
             Macros::MacroExpansionInfo info;
             /// NOTE: it's not recursive
@@ -340,18 +343,32 @@ void registerStorageKafka(StorageFactory & factory)
             info.table_id = args.table_id;
             // We could probably unfold UUID here too, but let's keep it similar to ReplicatedMergeTree, which doesn't do the unfolding.
             info.table_id.uuid = UUIDHelpers::Nil;
-            (*kafka_settings)[KafkaSetting::kafka_keeper_path].value = context->getMacros()->expand((*kafka_settings)[KafkaSetting::kafka_keeper_path].value, info);
+            /// Only an unfolded value is stored; the next load checks it as an override of the named collection.
+            auto store_unfolded = [&](const String & name, String & value)
+            {
+                auto unfolded = context->getMacros()->expand(value, info);
+                if (unfolded == value)
+                    return;
+                if (named_collection && named_collection->has(name) && !named_collection->isOverridable(name, /* default_value= */ true))
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "The value of `{}` in the named collection `{}` contains the `{{database}}` or `{{table}}` macro and must be stored "
+                        "in the table definition, but the collection does not allow overriding `{}`",
+                        name, collection_name, name);
+                value = std::move(unfolded);
+                if (!args.storage_def->settings)
+                {
+                    auto settings_ast = make_intrusive<ASTSetQuery>();
+                    settings_ast->is_standalone = false;
+                    args.storage_def->set(args.storage_def->settings, settings_ast);
+                }
+                args.storage_def->settings->changes.setSetting(name, value);
+            };
+            store_unfolded("kafka_keeper_path", (*kafka_settings)[KafkaSetting::kafka_keeper_path].value);
 
             info.level = 0;
-            (*kafka_settings)[KafkaSetting::kafka_replica_name].value = context->getMacros()->expand((*kafka_settings)[KafkaSetting::kafka_replica_name].value, info);
+            store_unfolded("kafka_replica_name", (*kafka_settings)[KafkaSetting::kafka_replica_name].value);
         }
-
-
-        auto * settings_query = args.storage_def->settings;
-        chassert(has_settings && "Unexpected settings query in StorageKafka");
-
-        settings_query->changes.setSetting("kafka_keeper_path", (*kafka_settings)[KafkaSetting::kafka_keeper_path].value);
-        settings_query->changes.setSetting("kafka_replica_name", (*kafka_settings)[KafkaSetting::kafka_replica_name].value);
 
         // Expand other macros (such as {replica}). We do not expand them on previous step to make possible copying metadata files between replicas.
         // Disable expanding {shard} macro, because it can lead to incorrect behavior and it doesn't make sense to shard Kafka tables.
