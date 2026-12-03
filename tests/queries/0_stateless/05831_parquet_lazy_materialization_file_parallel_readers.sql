@@ -16,7 +16,7 @@ INSERT INTO FUNCTION file(concat(currentDatabase(), '_lazy_parallel/data_{_parti
 SELECT number AS k, cityHash64(number) % 1000003 AS ts, concat('val_', toString(number)) AS s, toString(number) AS c1,
     concat('a', c1) AS c2, concat('b', c1) AS c3, concat('c', c1) AS c4, concat('d', c1) AS c5,
     CAST((c1, c2, c3, c4, c5), 'Tuple(c1 String, c2 String, c3 String, c4 String, c5 String)') AS t,
-    CAST(s, 'Variant(String, UInt64)') AS v
+    CAST(s, 'Variant(String, UInt64)') AS v, map(ts, t) AS m
 FROM numbers(16000);
 
 SELECT '-- rows and files of the LIMITs';
@@ -61,6 +61,11 @@ SELECT k, s FROM file(concat(currentDatabase(), '_lazy_parallel/data_*.parquet')
 FORMAT Null SETTINGS max_threads = 16, max_streams_to_max_threads_ratio = 0.25, log_processors_profiles = 1, log_comment = 'readers_16_narrow_streams';
 SELECT k, v FROM file(concat(currentDatabase(), '_lazy_parallel/data_*.parquet'), Parquet, 'k Int64, ts Int64, v Variant(String, UInt64)') ORDER BY ts, k LIMIT 3000
 FORMAT Null SETTINGS max_threads = 16, log_processors_profiles = 1, log_comment = 'readers_16_variant';
+-- A sort by one side of a map reads only that side in the main pass: the keys (1 leaf column) or the values (5).
+SELECT k, t FROM file(concat(currentDatabase(), '_lazy_parallel/data_*.parquet'), Parquet) ORDER BY m.keys, k LIMIT 100
+FORMAT Null SETTINGS max_threads = 16, log_processors_profiles = 1, log_comment = 'readers_16_map_keys';
+SELECT k, t, s, c1 FROM file(concat(currentDatabase(), '_lazy_parallel/data_*.parquet'), Parquet) ORDER BY cityHash64(m.values), k LIMIT 100
+FORMAT Null SETTINGS max_threads = 16, log_processors_profiles = 1, log_comment = 'readers_16_map_values';
 
 SELECT '-- the number of readers';
 SYSTEM FLUSH LOGS query_log, processors_profile_log;

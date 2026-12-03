@@ -3,6 +3,7 @@
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/Names.h>
 #include <Processors/IProcessor.h>
 
 #include <optional>
@@ -15,10 +16,13 @@ struct FormatSettings;
 
 /// The number of leaf columns a columnar file stores for `header` (each Tuple element, Map keys and values, the nested column
 /// of Array, Nullable and LowCardinality), or nullopt for a `JSON`, `Dynamic` or `Variant` column, whose number depends on the file.
-std::optional<size_t> countLeafColumns(const Block & header);
+/// A map in `map_columns_read_by_keys` (`map_columns_read_by_values`) counts only its keys (values), though a format may read it whole.
+std::optional<size_t> countLeafColumns(
+    const Block & header, const NameSet & map_columns_read_by_keys = {}, const NameSet & map_columns_read_by_values = {});
 
-/// The leaf columns a reader of `format_header` reads, an `AggregateFunction` parsed from values (`aggregate_function_input_format`)
-/// counting as its values, or nullopt if unknown: always for a Vortex file, which reads whole top-level fields and converts them.
+/// The most leaf columns a reader of `format_header` reads (whole maps, an `AggregateFunction` parsed from values
+/// (`aggregate_function_input_format`) as its values), or nullopt if unknown: always for a Vortex file, which reads whole
+/// top-level fields and converts them.
 std::optional<size_t> countLeafColumnsToRead(const Block & format_header, const FormatSettings & format_settings, bool is_vortex);
 
 /// The lazy branch of lazy materialization for files (object storage and `File`, see optimizeLazyMaterialization2).

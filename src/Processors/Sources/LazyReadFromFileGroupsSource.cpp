@@ -52,12 +52,21 @@ std::optional<size_t> countLeafColumnsOfType(const IDataType & type)
 
 }
 
-std::optional<size_t> countLeafColumns(const Block & header)
+std::optional<size_t> countLeafColumns(
+    const Block & header, const NameSet & map_columns_read_by_keys, const NameSet & map_columns_read_by_values)
 {
     size_t leaves = 0;
     for (const auto & column : header)
     {
-        const auto column_leaves = countLeafColumnsOfType(*column.type);
+        const IDataType * type = column.type.get();
+        if (const auto * map = typeid_cast<const DataTypeMap *>(type))
+        {
+            if (map_columns_read_by_keys.contains(column.name))
+                type = map->getKeyType().get();
+            else if (map_columns_read_by_values.contains(column.name))
+                type = map->getValueType().get();
+        }
+        const auto column_leaves = countLeafColumnsOfType(*type);
         if (!column_leaves)
             return std::nullopt;
         leaves += *column_leaves;

@@ -3585,6 +3585,8 @@ std::unique_ptr<LazilyReadFromFile> ReadFromFile::keepOnlyRequiredColumnsAndCrea
         lazy_info->format_header,
         storage->format_settings ? *storage->format_settings : getFormatSettings(getContext()),
         boost::iequals(storage->format_name, "Vortex"));
+    const auto main_read_leaf_columns
+        = countLeafColumns(info.format_header, info.map_columns_read_by_keys, info.map_columns_read_by_values).value_or(1);
     auto lazy_source_header = std::make_shared<const Block>(lazy_info->source_header);
     auto lazy_step = std::make_unique<LazilyReadFromFile>(
         std::move(lazy_source_header),
@@ -3592,7 +3594,7 @@ std::unique_ptr<LazilyReadFromFile> ReadFromFile::keepOnlyRequiredColumnsAndCrea
         std::move(*lazy_info),
         getContext(),
         max_block_size,
-        /*main_read_leaf_columns_=*/ countLeafColumns(info.format_header).value_or(1),
+        main_read_leaf_columns,
         lazy_read_leaf_columns,
         /*max_num_streams_=*/ max_num_streams);
 
