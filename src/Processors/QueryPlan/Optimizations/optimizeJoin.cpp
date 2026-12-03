@@ -307,9 +307,8 @@ struct QueryGraphBuilder
     /// See QueryGraph::edge_conflict_ops
     VectorWithMemoryTracking<size_t> join_edge_ops;
 
-    /// Conditions of the filters merged into the graph, each with the join it was above (an index in `conflict_ops`).
-    /// The search of the join order does not see them: `chooseJoinOrder` applies each after the first join with all relations of that join.
-    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, size_t>> filter_conditions;
+    /// See QueryGraph::filter_edges
+    VectorWithMemoryTracking<const ActionsDAG::Node *> filter_edges;
 
     /// Outer joined relation should be joined after all other relations involved in its join expressions.
     /// It is joined with specified join kind.
@@ -343,6 +342,8 @@ struct QueryGraphBuilder
         SortingStep::Settings sorting_settings;
         String stats_hint;
         UInt64 effective_randomize_seed = 0;
+        /// Numbers the edges of merged filters, see `mergeFilterIntoQueryGraph`.
+        size_t next_filter_edge = 0;
         /// Whether the group of tables we reorder is built for DPsub with a conflict detector: semi/anti
         /// and `FULL` joins join it, and outer joins come in with both of their sides. Decided once per
         /// query in `optimizeJoinLogicalImpl`, which also counts the tables: only DPsub can plan such a
@@ -404,8 +405,7 @@ static void uniteGraphs(QueryGraphBuilder & lhs, QueryGraphBuilder rhs)
     /// The operators of `rhs` are appended after those of `lhs` below.
     const size_t op_shift = lhs.conflict_ops.size();
     lhs.join_edge_ops.append_range(rhs.join_edge_ops | std::views::transform([&](size_t op) { return op + op_shift; }));
-    for (const auto & [condition, op] : rhs.filter_conditions)
-        lhs.filter_conditions.emplace_back(condition, op + op_shift);
+    lhs.filter_edges.append_range(rhs.filter_edges);
 
     for (auto & [id, restriction] : rhs.join_kinds)
     {
@@ -587,17 +587,16 @@ static bool canFlattenThroughExpression(const ActionsDAG & dag, bool merge_expre
     return canMergeExpressionIntoJoinGraph(dag, merge_expression_into_join);
 }
 
-/// Whether a child join under a `FilterStep` may be flattened, looking through the filter. A filter above an inner join
-/// can run after any later join as well, so it is taken into the join graph, see `mergeFilterIntoQueryGraph`, and the joins
-/// below and above it are reordered together. Inside a null-supplying input the child join stays a single relation.
+/// Whether a child join under a `FilterStep` may be flattened, looking through the filter. The condition of the filter
+/// is taken into the join graph, see `mergeFilterIntoQueryGraph`, and the joins below and above it are reordered together.
+/// Inside a null-supplying input the filter would have to stay inside that input, so the child join stays a single relation.
 static bool canFlattenThroughFilter(const QueryPlan::Node & node, bool merge_filters_into_join, bool below_null_supplying)
 {
     const auto * filter_step = typeid_cast<const FilterStep *>(node.step.get());
     if (!filter_step || !merge_filters_into_join || below_null_supplying || node.children.size() != 1)
         return false;
 
-    const auto * join_step = typeid_cast<const JoinStepLogical *>(node.children[0]->step.get());
-    if (!join_step || !isInnerOrCross(join_step->getJoinOperator().kind) || join_step->getJoinOperator().strictness != JoinStrictness::All)
+    if (!typeid_cast<const JoinStepLogical *>(node.children[0]->step.get()))
         return false;
 
     const auto & dag = filter_step->getExpression();
@@ -641,8 +640,58 @@ static void addRelation(QueryGraphBuilder & graph, QueryPlan::Node * node, const
     graph.relation_stats.push_back(stats);
 }
 
-/// Merges a filter above the inner join that `graph` is built from into the graph, see `canFlattenThroughFilter`.
-/// The condition stays one expression and never becomes a join key: it is a residual filter of the join that gets it.
+/// The relations that a part of a merged filter waits for. A filter may move below a join only onto its preserved side:
+/// below the padded side of an outer, semi or anti join it would remove rows before the join pads or drops them. So a part
+/// that reads such a side waits for both sides of that join.
+static BitSet getFilterRequiredRelations(const QueryGraphBuilder & graph, const BitSet & reads)
+{
+    /// A constant keeps the place of the filter.
+    if (!reads.count())
+        return BitSet::allSet(graph.inputs.size());
+
+    BitSet required = reads;
+    bool changed = true;
+    while (changed)
+    {
+        changed = false;
+        for (const auto & op : graph.conflict_ops)
+        {
+            BitSet padded;
+            if (isFull(op.kind))
+                padded = op.left | op.right;
+            else if (isLeft(op.kind))
+                padded = op.right;
+            else if (isRight(op.kind))
+                padded = op.left;
+
+            const BitSet relations = op.left | op.right;
+            if (areIntersecting(required, padded) && !isSubsetOf(relations, required))
+            {
+                required |= relations;
+                changed = true;
+            }
+        }
+    }
+
+    /// DPhyp does not apply a condition of one relation: it gives up the whole graph. So such a part waits for the
+    /// smallest join that has the relation, and it is a condition of two or more relations for every algorithm.
+    if (required.count() == 1)
+    {
+        BitSet smallest = BitSet::allSet(graph.inputs.size());
+        for (const auto & op : graph.conflict_ops)
+        {
+            const BitSet relations = op.left | op.right;
+            if (isSubsetOf(required, relations) && relations.count() < smallest.count())
+                smallest = relations;
+        }
+        required = smallest;
+    }
+    return required;
+}
+
+/// Merges a filter above the join that `graph` is built from into the graph, see `canFlattenThroughFilter`.
+/// Each part of the top-level `AND` of its condition becomes an edge of the graph, see `QueryGraph::filter_edges`.
+/// Filter push-down splits a condition in the same way, before the join order is chosen.
 static void mergeFilterIntoQueryGraph(QueryGraphBuilder & graph, FilterStep & filter_step)
 {
     auto & filter_dag = filter_step.getExpression();
@@ -654,8 +703,29 @@ static void mergeFilterIntoQueryGraph(QueryGraphBuilder & graph, FilterStep & fi
     condition = node_mapping.try_emplace(condition, condition).first->second;
     std::erase(graph_dag->getOutputs(), condition);
 
+    while (condition->type == ActionsDAG::ActionType::ALIAS)
+        condition = condition->children.front();
+
+    /// The parts in the written order: the parts that one join gets are applied in this order.
+    ActionsDAG::NodeRawConstPtrs parts{condition};
+    if (condition->type == ActionsDAG::ActionType::FUNCTION && condition->function_base && condition->function_base->getName() == "and")
+        parts = condition->children;
+
     /// `buildQueryGraph` records the join of the graph root last.
-    graph.filter_conditions.emplace_back(condition, graph.conflict_ops.size() - 1);
+    const size_t root_op = graph.conflict_ops.size() - 1;
+    for (const auto * part : parts)
+    {
+        const BitSet reads = JoinActionRef(part, graph.expression_actions).getSourceRelations();
+
+        /// A node of its own for the edge: the relations of a node pass to every expression that reads it, and the part
+        /// can be a column of a relation. And no algorithm takes an alias for an equality, so the edge makes no join key.
+        const auto * edge_node = &graph_dag->addAlias(*part, fmt::format("__join_filter_{}", graph.context->next_filter_edge++));
+        graph.expression_actions.setNodeSources({{edge_node, getFilterRequiredRelations(graph, reads)}});
+
+        graph.join_edges.emplace_back(edge_node, graph.expression_actions);
+        graph.join_edge_ops.push_back(root_op);
+        graph.filter_edges.push_back(edge_node);
+    }
 }
 
 /// A child join that `addChildQueryGraph` flattened into a graph. Until `finishChildQueryGraph` the join can still be solved
@@ -1371,9 +1441,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     query_graph.join_kinds = std::move(query_graph_builder.join_kinds);
     query_graph.outer_join_conditions = std::move(query_graph_builder.outer_join_conditions);
     query_graph.conflict_ops = std::move(query_graph_builder.conflict_ops);
-    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, BitSet>> filter_conditions;
-    for (const auto & [condition, op] : query_graph_builder.filter_conditions)
-        filter_conditions.emplace_back(condition, query_graph.conflict_ops.at(op).left | query_graph.conflict_ops.at(op).right);
+    query_graph.filter_edges.insert(query_graph_builder.filter_edges.begin(), query_graph_builder.filter_edges.end());
     query_graph.semi_anti_flattened = query_graph_builder.context->allow_semi_anti_flattening;
     query_graph.join_strictness = join_strictness;
     query_graph.null_supplying_subtree_relations = std::move(query_graph_builder.null_supplying_subtree_relations);
@@ -1458,15 +1526,6 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
     if (sequence.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Join tree is empty");
-
-    /// A filter that was above a join is correct after any join that has all relations of that join. It runs after the first one.
-    for (const auto & [condition, relations] : filter_conditions)
-    {
-        auto entry = std::ranges::find_if(sequence, [&](const auto * e) { return !e->isLeaf() && isSubsetOf(relations, e->relations); });
-        if (entry == sequence.end())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "No join has all relations of the filter condition {}", condition->result_name);
-        (*entry)->join_operator.residual_filter.emplace_back(condition, global_expression_actions);
-    }
 
     /// Mapping from node to maximal step position where it is used
     /// It's used to drop unused expressions
@@ -1585,6 +1644,11 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             /// semi/anti join) a cross product among its plain joins is `All` and stays `Cross`.
             if (join_operator.strictness != JoinStrictness::All && join_operator.kind == JoinKind::Cross)
                 join_operator.kind = JoinKind::Inner;
+            /// A filter edge makes the search take a pair for a join with a condition. It is not one: the edge is a
+            /// filter after the join, so a pair that nothing else joins is a cross product.
+            if (join_operator.strictness == JoinStrictness::All && isInner(join_operator.kind) && join_operator.expression.empty()
+                && !join_operator.residual_filter.empty())
+                join_operator.kind = JoinKind::Cross;
             auto left_rels = entry->left->relations;
             auto right_rels = entry->right->relations;
 
