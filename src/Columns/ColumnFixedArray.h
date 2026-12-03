@@ -47,10 +47,12 @@ private:
 public:
     using Base = COWHelper<IColumnHelper<ColumnFixedArray>, ColumnFixedArray>;
 
-    /// The nested column may be shared with other columns.
+    /// The nested column may be shared with other columns, so `assumeMutable` (which asserts
+    /// `use_count() == 1`) cannot be used. The result is immutable, and any mutation must go
+    /// through `IColumn::mutate`, which clones shared sub-columns, as in `ColumnArray::create`.
     static Ptr create(const ColumnPtr & nested_column, size_t n)
     {
-        return ColumnFixedArray::create(nested_column->assumeMutable(), n);
+        return ColumnFixedArray::create(const_cast<IColumn *>(nested_column.get())->getPtr(), n);
     }
 
     template <typename... Args>

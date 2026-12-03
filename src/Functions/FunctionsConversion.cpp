@@ -1200,9 +1200,11 @@ FunctionCast::WrapperType FunctionCast::createFixedArrayWrapper(const DataTypePt
         auto result = array_wrapper(arguments, array_type, nullable_source, input_rows_count);
         const auto & column_array = assert_cast<const ColumnArray &>(*result);
         const auto & offsets = column_array.getOffsets();
+        size_t prev_offset = 0;
         for (size_t i = 0; i < offsets.size(); ++i)
         {
-            size_t size = offsets[i] - offsets[i - 1];
+            size_t size = offsets[i] - prev_offset;
+            prev_offset = offsets[i];
             if (size != n)
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
                     "Cannot convert array of size {} to FixedArray({}, ...): the sizes don't match", size, n);
