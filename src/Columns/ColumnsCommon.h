@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/IColumn.h>
+#include <Core/Block_fwd.h>
 #include <Common/PODArray.h>
 
 #include <bit>
@@ -118,7 +119,23 @@ size_t countBytesInFilterWithNull(const IColumn::Filter & filt, const UInt8 * nu
 
 /// Returns vector with num_columns elements. vector[i] is the count of i values in selector.
 /// Selector must contain values from 0 to num_columns - 1. NOTE: this is not checked.
+/// With a `SmallSelector`, `num_columns` above 65536 is a `LOGICAL_ERROR`.
 VectorWithMemoryTracking<size_t> countColumnsSizeInSelector(size_t num_columns, const IColumn::Selector & selector);
+VectorWithMemoryTracking<size_t> countColumnsSizeInSelector(size_t num_columns, const IColumn::SmallSelector & selector);
+
+struct ScatteredColumns
+{
+    VectorWithMemoryTracking<MutableColumns> pieces; /// `pieces[k]` holds piece `k` of each source column.
+    VectorWithMemoryTracking<size_t> rows; /// Row count of piece `k`.
+};
+
+/// Splits `columns` (`Columns` or `ColumnRawPtrs`) into `num_pieces` pieces like `IColumn::scatter`.
+template <typename SourceColumns, typename SelectorType>
+ScatteredColumns scatterColumns(const SourceColumns & columns, size_t num_pieces, const SelectorType & selector);
+
+/// Splits `block` into `num_pieces` `Block`s with the same column names and types (without copying `block.info`).
+template <typename SelectorType>
+Blocks scatterBlock(const Block & block, size_t num_pieces, const SelectorType & selector);
 
 /// Returns true, if the memory contains only zeros.
 bool memoryIsZero(const void * data, size_t start, size_t end);

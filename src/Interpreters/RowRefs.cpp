@@ -17,6 +17,7 @@
 #include <base/Decimal.h>
 #include <base/sort.h>
 #include <base/types.h>
+#include <Common/CacheLine.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/RadixSort.h>
@@ -120,6 +121,16 @@ public:
         row_refs.emplace_back(RowRef(block_no, row_num));
     }
 
+    void insertValue(const char * value, UInt32 block_no, size_t row_num) override
+    {
+        TKey key = unalignedLoad<TKey>(value);
+
+        chassert(!sorted.load(std::memory_order_acquire));
+
+        entries.emplace_back(key, static_cast<UInt32>(row_refs.size()));
+        row_refs.emplace_back(RowRef(block_no, row_num));
+    }
+
     /// Unrolled version of upper_bound and lower_bound
     /// Loosely based on https://web.archive.org/web/20190917063426/https://academy.realm.io/posts/how-we-beat-cpp-stl-binary-search/
     /// In the future it'd interesting to replace it with a B+Tree Layout as described
@@ -159,6 +170,14 @@ public:
 
 #undef BOUND_ITERATION
         return low;
+    }
+
+    void prefetchSearch() const override
+    {
+        __builtin_prefetch(entries.data() + entries.size() / 2, 0, 3);
+        /// Which row ref matches is known only after the search, so they are prefetched only when one cache line holds them all.
+        if (row_refs.size() <= CH_CACHE_LINE_SIZE / sizeof(RowRef))
+            __builtin_prefetch(row_refs.data(), 0, 3);
     }
 
     const RowRef * findAsof(const IColumn & asof_column, size_t row_num) override
@@ -495,6 +514,35 @@ AsofRowRefs createAsofRowRef(TypeIndex type, ASOFJoinInequality inequality)
 
     callWithType(type, call);
     return result;
+}
+
+size_t asofRowRefBytes(TypeIndex type, ASOFJoinInequality inequality)
+{
+    size_t bytes = 0;
+    auto call = [&](const auto & t)
+    {
+        using T = std::decay_t<decltype(t)>;
+        switch (inequality)
+        {
+            case ASOFJoinInequality::LessOrEquals:
+                bytes = sizeof(SortedLookupVector<T, ASOFJoinInequality::LessOrEquals>);
+                break;
+            case ASOFJoinInequality::Less:
+                bytes = sizeof(SortedLookupVector<T, ASOFJoinInequality::Less>);
+                break;
+            case ASOFJoinInequality::GreaterOrEquals:
+                bytes = sizeof(SortedLookupVector<T, ASOFJoinInequality::GreaterOrEquals>);
+                break;
+            case ASOFJoinInequality::Greater:
+                bytes = sizeof(SortedLookupVector<T, ASOFJoinInequality::Greater>);
+                break;
+            default:
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid ASOF Join order");
+        }
+    };
+
+    callWithType(type, call);
+    return bytes;
 }
 
 std::optional<TypeIndex> SortedLookupVectorBase::getTypeSize(const IColumn & asof_column, size_t & size)

@@ -172,11 +172,6 @@ public:
         throwNotImplementedForColumnUnique("updatePermutation");
     }
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t, const IColumn::Selector &) const override
-    {
-        throwNotImplementedForColumnUnique("scatter");
-    }
-
     void computeHashInto(size_t /*row_begin*/, size_t /*row_end*/, UInt32 * /*hash_out*/, bool /*initial*/) const override
     {
         throwNotImplementedForColumnUnique("computeHashInto");
@@ -228,6 +223,17 @@ public:
      * index in the dictionary, which can be used to operate with the indices column.
      */
     virtual std::optional<UInt64> getOrFindValueIndex(std::string_view value) const = 0;
+
+protected:
+    VectorWithMemoryTracking<MutableColumnPtr> doScatter(const IColumn::Selector &, std::span<const size_t>) const override
+    {
+        throwNotImplementedForColumnUnique("scatter");
+    }
+
+    VectorWithMemoryTracking<MutableColumnPtr> doScatter(const IColumn::SmallSelector &, std::span<const size_t>) const override
+    {
+        throwNotImplementedForColumnUnique("scatter");
+    }
 };
 
 using ColumnUniquePtr = IColumnUnique::ColumnUniquePtr;

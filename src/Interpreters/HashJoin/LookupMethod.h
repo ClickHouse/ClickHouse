@@ -46,6 +46,9 @@ struct FindKeysArgs
     MatchWord * words = nullptr;
     size_t * key_offsets = nullptr;
     size_t max_output_rows = 0;
+    /// The used flags by cell offset (`JoinUsedFlags::offsetFlags`), which `AmacLookup` with `prefetch_used_flags` prefetches.
+    /// Null when they need no prefetch.
+    const UInt8 * used_flags = nullptr;
 
     [[nodiscard]] const JoinOnKeyColumns & keys() const
     {
@@ -60,8 +63,8 @@ using FindKeysFn = size_t (*)(const FindKeysArgs &);
 /// for the position `i` and the block row `ind`. `on_row` may return false to stop after that row. `run` returns how many
 /// rows it visited. A row with a NULL key, or one that the ON-section mask filters out, gets a result that is not found;
 /// `fast_path` assumes there is no such row.
-/// `retires_rows_in_order`: whether the method calls `on_row` in increasing `i`. The single pass adds the output in row
-/// order, and the row limit of `findKeys` counts it in row order.
+/// `retires_rows_in_order`: whether the method calls `on_row` in increasing `i`. The row limit of `findKeys` counts the
+/// output in row order.
 template <typename Lookup>
 concept LookupMethod = requires(const FindKeysArgs & args)
 {

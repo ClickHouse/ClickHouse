@@ -1,5 +1,5 @@
-/// Microbenchmark of `HashedJoinKey`, the key of the `hashed` and `two_level_hashed` join maps. For each key type:
-///   buildRange/<keys>     the keys of a block in one call, as `PreparedJoinKeys::buildAllKeys` builds them;
+/// Microbenchmark of `HashedJoinKey`, the key of the `hashed` join maps. For each key type:
+///   buildRange/<keys>     the keys of a block in one call, as the scatter of a partitioned build builds them;
 ///   buildRange256/<keys>  the keys from row 77 on, 256 rows per call into one reused buffer, as
 ///                         `PreparedJoinKeys::buildNextKeys` builds them for a join loop;
 ///   hash128/<keys>        `ColumnsHashing::hash128` per row, as `HashedJoinKey::build` builds them.

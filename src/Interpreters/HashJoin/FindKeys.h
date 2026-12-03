@@ -20,13 +20,34 @@ struct PrefetchingLookup
     template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
     ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
     {
-        using Map = const JoinMapOf<TYPE, Maps>;
-        using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
+        return args.table.visitForm<TYPE, Maps>([&]<typename Form>(const Form & map) ALWAYS_INLINE -> size_t
+        {
+            return runOn<TYPE, Maps, fast_path, row_list>(args, map, on_row);
+        });
+    }
+
+    template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename Form, typename OnRow>
+    ALWAYS_INLINE static size_t runOn(const FindKeysArgs & args, const Form & map, OnRow && on_row)
+    {
+        if constexpr (is_join_partitioned_view<Form>)
+        {
+            if (map.isRobinHood())
+                return runWith<TYPE, Maps, fast_path, row_list>(args, map, typename Form::template Finder<true>(map), on_row);
+            return runWith<TYPE, Maps, fast_path, row_list>(args, map, typename Form::template Finder<false>(map), on_row);
+        }
+        else
+            return runWith<TYPE, Maps, fast_path, row_list>(args, map, map, on_row);
+    }
+
+    /// `finder` is `map`, or the `Finder` of a partitioned view. It prefetches the cells of the keys; a `Finder` also finds them.
+    template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename Form, typename Finder, typename OnRow>
+    ALWAYS_INLINE static size_t runWith(const FindKeysArgs & args, const Form & map, const Finder & finder, OnRow && on_row)
+    {
+        using KeyGetter = typename KeyGetterForType<TYPE, const JoinMapOf<TYPE, Maps>>::Type;
         using FindResult = typename KeyGetter::FindResult;
         constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
 
         chassert(row_list == (args.rows.rows != nullptr));
-        const Map & map = args.table.mapOf<TYPE, Maps>();
         decltype(auto) key_getter = keyGetterOf<KeyGetter, is_asof_join>(args);
 
         /// Locals, so that the stores in `on_row` do not make the loop reload them.
@@ -50,7 +71,7 @@ struct PrefetchingLookup
 
         Arena pool;
 
-        constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
+        constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Form>;
 
         bool use_prefetch = false;
         if constexpr (can_prefetch)
@@ -85,9 +106,26 @@ struct PrefetchingLookup
                     const size_t row = row_of(k);
                     if (prepared && !fast_path && skip_data[row])
                         return;
-                    map.prefetch(key_getter.getKeyHolder(row, pool));
+                    finder.prefetch(key_getter.getKeyHolder(row, pool));
                 }
             });
+
+        const auto find_key = [&](size_t row) ALWAYS_INLINE -> FindResult
+        {
+            if constexpr (is_join_partitioned_view<Form>)
+            {
+                /// What `key_getter.findKey(map, row, pool)` does, but without hashing the found key again for its offset.
+                static_assert(!KeyGetter::has_range_check && !KeyGetter::has_pre_computed_hashes && FindResult::has_offset);
+                auto && key_holder = key_getter.getKeyHolder(row, pool);
+                const auto [cell, offset] = finder.findWithOffset(keyHolderGetKey(key_holder));
+                if constexpr (KeyGetter::has_mapped)
+                    return FindResult(cell ? &cell->getMapped() : nullptr, cell != nullptr, offset);
+                else
+                    return FindResult(cell != nullptr, offset);
+            }
+            else
+                return key_getter.findKey(map, row, pool);
+        };
 
         for (size_t i = 0; i < size; ++i)
         {
@@ -100,7 +138,7 @@ struct PrefetchingLookup
             if constexpr (!fast_path)
                 skip_row = (prepared || skip_data) && skip_data[ind];
 
-            const FindResult result = skip_row ? FindResult() : key_getter.findKey(map, ind, pool);
+            const FindResult result = skip_row ? FindResult() : find_key(ind);
             if constexpr (can_stop_early)
             {
                 if (!on_row(i, ind, result))

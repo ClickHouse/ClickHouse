@@ -287,8 +287,6 @@ public:
 
     bool hasEqualValues() const override { return true; }
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
-
     void gather(ColumnGathererStream &) override;
 
     void getExtremes(Field & min, Field & max, size_t /*start*/, size_t /*end*/) const override
@@ -382,6 +380,14 @@ public:
     bool isCollationSupported() const override { return data->isCollationSupported(); }
 
     bool hasDynamicStructure() const override { return data->hasDynamicStructure(); }
+
+protected:
+    VectorWithMemoryTracking<MutableColumnPtr> doScatter(const Selector & selector, std::span<const size_t> counts) const override;
+    VectorWithMemoryTracking<MutableColumnPtr> doScatter(const SmallSelector & selector, std::span<const size_t> counts) const override;
+
+private:
+    template <typename SelectorType>
+    VectorWithMemoryTracking<MutableColumnPtr> scatterImpl(const SelectorType & selector, std::span<const size_t> counts) const;
 };
 
 ColumnConst::Ptr createColumnConst(const ColumnPtr & column, Field value);

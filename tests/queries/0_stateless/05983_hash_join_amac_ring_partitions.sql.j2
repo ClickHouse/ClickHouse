@@ -1,0 +1,80 @@
+-- The AMAC ring of a hash join probe must find what ordinary lookup finds in every partition of a partitioned hash table.
+-- The right table has 10000 keys, which fit the L2 cache. With `parallel_hash_join_threshold = 1` and several build
+-- streams, the parallel layout then splits the table into as many partitions as there are build streams: 2, 8 and 32
+-- below. With one build stream it splits the table into 256 partitions, and the serial layout builds one table. Every
+-- key type gets the same keys, so every join of a kind gives the same result, which must match the one computed without
+-- a join. Every 16th left row has the zero key, which the ring looks up outside the cells.
+
+SET enable_join_fixed_hash_table_conversion = 0;
+SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0;
+SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+SET parallel_hash_join_threshold = 1, enable_amac_in_hash_join = 'on';
+
+-- A nonzero `k` is a hit when it is even. The zero key is in no right row.
+CREATE TABLE l (x UInt64, k UInt64, k2 UInt32, s String) ENGINE = Memory;
+INSERT INTO l SELECT number AS x, if(x % 16 = 8, 0, 1 + x * 7919 % 20000) AS k, k % 7, if(k = 0, '', toString(k))
+    FROM numbers(50000) SETTINGS max_block_size = 8192, max_threads = 1, max_insert_threads = 1;
+
+CREATE TABLE r (k UInt64, k2 UInt32, s String, v UInt64) ENGINE = Memory;
+INSERT INTO r SELECT 2 * (number + 1) AS k, k % 7, toString(k), k
+    FROM numbers(10000) SETTINGS max_block_size = 1000, max_threads = 1, max_insert_threads = 1;
+
+{# Name, `ON`, settings. #}
+{% set classes = [
+    ('UInt64', 'l.k = r.k', ''),
+    ('String', 'l.s = r.s', 'enable_packed_string_keys_in_hash_join = 0'),
+    ('packed String', 'l.s = r.s', 'enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0'),
+    ('two UInt keys', 'l.k = r.k AND l.k2 = r.k2', ''),
+    ('UInt64 and String', 'l.k = r.k AND l.s = r.s', ''),
+] -%}
+{% set hit = '(k != 0 AND k % 2 = 0)' -%}
+{% set unmatched_right = '(SELECT k FROM r WHERE k NOT IN (SELECT k FROM l))' -%}
+{# Name, join, checksum, and computed without a join: rows, checksum. #}
+{% set kinds = [
+    ('left any', 'LEFT ANY JOIN', 'sum(cityHash64(l.x, r.v))', 'count()', 'sum(cityHash64(x, if(' ~ hit ~ ', k, 0)))'),
+    ('inner all', 'INNER JOIN', 'sum(cityHash64(l.x, r.v))', 'countIf(' ~ hit ~ ')', 'sumIf(cityHash64(x, k), ' ~ hit ~ ')'),
+    ('right all', 'RIGHT JOIN', 'sum(cityHash64(l.x, r.v))',
+        'countIf(' ~ hit ~ ') + (SELECT count() FROM ' ~ unmatched_right ~ ')',
+        'sumIf(cityHash64(x, k), ' ~ hit ~ ') + (SELECT sum(cityHash64(0, k)) FROM ' ~ unmatched_right ~ ')'),
+    ('inner any', 'INNER ANY JOIN', 'sum(cityHash64(r.v))', 'uniqExactIf(k, ' ~ hit ~ ')',
+        'arraySum(key -> cityHash64(key), groupUniqArrayIf(k, ' ~ hit ~ '))'),
+    ('left semi', 'LEFT SEMI JOIN', 'sum(cityHash64(l.x))', 'countIf(' ~ hit ~ ')', 'sumIf(cityHash64(x), ' ~ hit ~ ')'),
+    ('left anti', 'LEFT ANTI JOIN', 'sum(cityHash64(l.x))', 'countIf(NOT ' ~ hit ~ ')', 'sumIf(cityHash64(x), NOT ' ~ hit ~ ')'),
+    ('right anti', 'RIGHT ANTI JOIN', 'sum(cityHash64(r.v))', 'any((SELECT count() FROM ' ~ unmatched_right ~ '))',
+        'any((SELECT sum(cityHash64(k)) FROM ' ~ unmatched_right ~ '))'),
+] -%}
+{# Name, layout, build streams. #}
+{% set builds = [
+    ('serial', 'serial', 1),
+    ('one stream', 'parallel', 1),
+    ('2 streams', 'parallel', 2),
+    ('8 streams', 'parallel', 8),
+    ('32 streams', 'parallel', 32),
+] -%}
+
+CREATE TABLE results (kind String, rows UInt64, checksum UInt64) ENGINE = Memory;
+
+{% for build, layout, streams in builds -%}
+{% for class, on, settings in classes -%}
+{% for kind, join, checksum, expected_rows, expected_checksum in kinds -%}
+INSERT INTO results SELECT '{{ kind }}', count(), {{ checksum }} FROM l {{ join }} r ON {{ on }}
+SETTINGS hash_join_layout = '{{ layout }}', max_threads = {{ streams }}, log_comment = 'amac ring partitions|{{ build }}'{% if settings %}, {{ settings }}{% endif %};
+{% endfor -%}
+{% endfor -%}
+{% endfor %}
+-- Every join of a kind, with each build and key type, gives the result computed without a join.
+{% for kind, join, checksum, expected_rows, expected_checksum in kinds -%}
+SELECT '{{ kind }}', count(), uniqExact(rows, checksum), any(rows) = (SELECT {{ expected_rows }} FROM l),
+    any(checksum) = (SELECT {{ expected_checksum }} FROM l)
+FROM results WHERE kind = '{{ kind }}';
+{% endfor %}
+-- `HashJoinBuildPartitions` counts the partitions that a build of several streams plans: one per stream. The ring looks up
+-- all 50000 left rows of every join.
+SYSTEM FLUSH LOGS query_log;
+SELECT splitByChar('|', log_comment)[2] AS build, count(), groupUniqArray(ProfileEvents['HashJoinBuildPartitions']),
+    groupUniqArray(ProfileEvents['JoinProbeAmacRows'])
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND query_kind = 'Insert'
+    AND log_comment LIKE 'amac ring partitions|%'
+GROUP BY build ORDER BY build;

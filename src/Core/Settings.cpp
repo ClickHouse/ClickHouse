@@ -8662,6 +8662,28 @@ Maximum number of rows in an `IN`-clause set for which the projection matcher co
 Used by the aggregate projection matcher (and any future projection matcher that needs to compare `IN`-clause sets). Computing the content hash is `O(N log N)` in the number of set elements; this setting bounds the cost paid during planning when many `IN`-clauses appear in the query or the projection.
 )", 0, \
         {"26.6", 0, 10000, "Added new setting that bounds the cost of content-hashing IN-clause sets in the projection matcher (today: aggregate projection). Sets larger than the limit are treated as non-matching. Zero disables content-hash comparison entirely (compatibility value: projection match never succeeds for nodes with IN-sets)."}) \
+    DECLARE(HashJoinAmacMode, enable_amac_in_hash_join, HashJoinAmacMode::AUTO, R"(
+Controls asynchronous memory access chaining (AMAC) for hash join lookups. AMAC keeps the lookups of several left rows in flight and prefetches the next hash table cell of each, which hides memory latency.
+
+Possible values:
+
+- `auto` uses AMAC when the hash table exceeds the L2 cache size.
+- `on` uses AMAC at any table size.
+- `off` uses ordinary lookup.
+
+Does not apply to:
+
+- 1- and 2-byte keys;
+- flat-array tables (`enable_join_fixed_hash_table_conversion`);
+- hash tables with only some parts in the Robin Hood mode (`enable_robin_hood_hash_for_joins`);
+- a single `LowCardinality(String)` or `LowCardinality(FixedString)` key in the `serial` layout;
+- `Join`-engine tables and `joinGet`;
+- joins with `OR` in the `ON` clause;
+- non-equality `ON` conditions between the two tables, except the `ASOF` inequality.
+
+Ordinary lookup uses `enable_software_prefetch_in_join`; AMAC lookup ignores it.
+)", 0, \
+        {"26.12", "off", "auto", "New setting to control AMAC for hash join lookups."}) \
     DECLARE(Bool, enable_software_prefetch_in_join, true, R"(
 Enable use of software prefetch in hash join probe phase to hide memory access latency for large hash tables.
 )", 0, \
@@ -10900,8 +10922,9 @@ Throw an exception instead of logging a warning when Hive-style partitioning det
 For an `INNER`, `LEFT`, `RIGHT` or `FULL` hash join, this threshold decides how the hash table is built.
 If the estimated number of rows in the right table is below the threshold, the join builds the hash table as one part, on one thread.
 At or above the threshold, and also when there is no estimate, the join splits the hash table into parts that up to `max_threads` threads fill at the same time (one thread with `max_threads = 1`).
+The parts are partitions of the keys, each a hash table of its own, and the join sizes them once the right-side rows have been buffered.
 `0` always splits the hash table.
-With `hash_join_layout` set to `serial` or `parallel`, this threshold is not used: the join builds one part or splits the hash table, whatever the estimate.
+With `hash_join_layout` set to `serial` or `parallel`, this threshold does not affect layout choice.
 The estimate comes from the query plan, or from the statistics of earlier runs of the same join (see `collect_hash_table_stats_during_joins`).
 The query plan estimates 0 rows for a right table known to be empty, such as a `MergeTree` table without data parts.
 `ASOF` joins never get an estimate, and with `query_plan_optimize_join_order_limit = 0` no join gets one.
@@ -10917,13 +10940,13 @@ Possible values:
 
 - `auto` — `parallel_hash_join_threshold` decides, from the estimated number of rows in the right table. See that setting for a join without an estimate.
 - `serial` — the hash table is one part, filled by one thread, whatever the estimate.
-- `parallel` — the hash table is split into parts that up to `max_threads` threads fill at the same time (one thread with `max_threads = 1`), whatever the estimate. A grace hash join then also splits the hash table of a bucket that it loads from disk, and loads that bucket on up to `max_threads` threads. Under a memory limit, this needs more memory than loading on one thread.
+- `parallel` — the hash table is split into parts that up to `max_threads` threads fill at the same time (one thread with `max_threads = 1`), whatever the estimate. The parts are partitions of the keys, each a hash table of its own, sized once the right-side rows have been buffered. A grace hash join then also splits the hash table of a bucket that it loads from disk, and loads that bucket on up to `max_threads` threads. Under a memory limit, this needs more memory than loading on one thread.
 
   A grace hash join still loads a bucket on one thread when:
 
   - the bucket's right-side data is one part. A part ends after the block that brings it to 8 MiB, so a bucket below 8 MiB is one part, and so is a bucket written as one block.
   - `max_bytes_in_join` is set, or `legacy_join_size_limits_trigger_spilling` is enabled.
-  - the empty split hash table would take more than a quarter of the spill threshold (`max_bytes_before_external_join` or `max_bytes_ratio_before_external_join`).
+  - the empty hash table would already take more than a quarter of the spill threshold (`max_bytes_before_external_join` or `max_bytes_ratio_before_external_join`).
 
 Some joins always build one part, whatever the value:
 
@@ -11268,7 +11291,7 @@ Use hash tables that store the join keys alone, without a reference to a right r
 )", 0, \
         {"26.9", false, true, "New setting to store the join keys alone, without a reference to a right row, in the hash tables of joins whose result can never contain a value taken from a right row (`LEFT ANTI`, and `LEFT SEMI` when no right column is selected)."}) \
     DECLARE(Bool, enable_robin_hood_hash_for_joins, false, R"(
-Allow the hash tables of a hash join that splits its hash table into parts (see `hash_join_layout`) to switch to the Robin Hood mode when they become large, as the hash tables of aggregation do. A right table with more than about 8 million keys then takes up to two times less memory for its hash table, but the lookups of the join can be slower, depending on the keys.
+Allow a hash join that splits its hash table into parts (see `hash_join_layout`) to switch large parts to the Robin Hood mode. Aggregation hash tables do the same. A part with more than 32,768 keys takes up to two times less memory for its hash table, but lookups can be slower depending on the keys.
 )", 0, \
         {"26.11", true, false, "New setting. In 26.10 the hash tables of the `parallel_hash` join used the Robin Hood mode when they became large, which saves memory but can make large joins slower."}) \
     DECLARE(Bool, enable_packed_string_keys_in_hash_join, true, R"(

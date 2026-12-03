@@ -1,7 +1,7 @@
 /// Microbenchmark of `PackedStringJoinKey::buildRange`, which builds the keys of a single `String` join key. Its inputs
 /// take each path of `buildRange`, have the lengths of real columns, or have one length with rare outliers. For each
 /// input:
-///   buildRange/<input>       all the keys in one call, as `HashMethodPackedStringJoinKey::buildAllKeys` builds them;
+///   buildRange/<input>       all the keys in one call, as the scatter of a partitioned build builds them;
 ///   buildRange256/<input>    the keys from row 77 on, 256 rows per call into one reused buffer, as
 ///                            `HashMethodPackedStringJoinKey::buildNextKeys` builds them for a join loop;
 ///   buildRangeSmall/<input>  the keys in back-to-back calls of 16 to 256 rows, a random number per call, into one
