@@ -1472,11 +1472,9 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
         base_read_buffer = base->readFile(info.file_name, std::pair{info.base_size, info.base_checksum});
     }
 
-    {
-        /// Update number of read files.
-        num_read_files.fetch_add(1, std::memory_order_relaxed);
-        num_read_bytes.fetch_add(info.size, std::memory_order_relaxed);
-    }
+    /// Update number of read files.
+    num_read_files.fetch_add(1, std::memory_order_relaxed);
+    num_read_bytes.fetch_add(info.size, std::memory_order_relaxed);
 
     if (!info.base_size)
     {
