@@ -214,8 +214,10 @@ private:
 
     InMemoryJoinPtr hash_join;
     /// The bucket in `hash_join` holds a row that is not in its hash table, see `hasRightRowsWithoutKeys`.
-    /// Guarded by `hash_join_mutex`, except in `getDelayedBlocks`, which runs alone.
-    bool hash_join_has_rows_without_keys = false;
+    /// Atomic, because the threads that load a bucket in parallel set it while they hold `load_mutex` only shared.
+    /// Whatever decides on a split reads it under `hash_join_mutex`, with `load_mutex` held exclusively during such
+    /// a load, so it sees every row added before.
+    std::atomic<bool> hash_join_has_rows_without_keys = false;
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
     /// Taken shared by the inserts of a bucket loaded on several threads, and

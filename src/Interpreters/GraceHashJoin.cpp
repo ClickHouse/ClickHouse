@@ -1123,6 +1123,10 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
         if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets()
             && !(external_join_threshold > 0 && hash_join->getTotalByteCount() * 2 >= external_join_threshold))
         {
+            /// Record the rows without a key that are added here as well: a later block that takes the path below
+            /// must not mistake a bucket that holds such rows for a bucket of one key.
+            if (!hash_join_has_rows_without_keys && hasRightRowsWithoutKeys(current_block))
+                hash_join_has_rows_without_keys = true;
             hash_join->addBlockToJoin(current_block, current_block.rows(), context.callerChecksLimits());
             if (!hasMemoryOverflow(hash_join->getTotalRowCount(), hash_join->getTotalByteCount()))
                 return;
