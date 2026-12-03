@@ -2271,9 +2271,13 @@ namespace
 bool formatEndsRowsWithLineBreak(const String & format_name)
 {
     static constexpr std::string_view prefixes[] = {
-        "tabseparated", "tsv", "csv", "tskv", "customseparated", "jsoneachrow", "jsonlines", "ndjson",
+        "tabseparated", "tsv", "csv", "tskv", "customseparated", "jsoneachrow", "jsonl", "ndjson",
         "jsonstringseachrow", "jsoncompacteachrow", "jsoncompactstringseachrow", "lineasstring"};
     String name = Poco::toLower(format_name);
+    /// `Raw`, `RawWithNames` and `RawWithNamesAndTypes` are spellings of `TabSeparatedRaw*`,
+    /// but `RawBLOB` reads the whole input as one value.
+    if (name == "raw" || name.starts_with("rawwithnames"))
+        return true;
     return std::ranges::any_of(prefixes, [&](std::string_view prefix) { return name.starts_with(prefix); });
 }
 
