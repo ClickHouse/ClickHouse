@@ -196,8 +196,6 @@ public:
     /// NULL count.
     static std::shared_ptr<ColumnStatistics> createBasicFromSummary(
         const DataTypePtr & data_type, UInt64 rows, const Field & min_value, const Field & max_value, std::optional<UInt64> null_count);
-    /// Statistics of just the number of rows, see `shouldAssumeAllDistinctWithoutStatistics`.
-    static std::shared_ptr<ColumnStatistics> createRowCountOnly(const DataTypePtr & data_type, UInt64 rows);
 
     void build(const ColumnPtr & column);
     void merge(const ColumnStatisticsPtr & other);
@@ -221,8 +219,9 @@ public:
     {
         /// Counted: a number set by `setCardinality` (from data lake metadata), otherwise a `uniq` / `uniq_v2` sketch.
         Counted,
-        /// Not counted, but the owner enabled `setAssumeAllDistinct` and the column type qualifies
-        /// (`canAssumeAllDistinctByType`): all non-NULL values are assumed to be distinct, capped using `Basic`.
+        /// Not counted, but the owner enabled `setAssumeAllDistinct`, the column type qualifies
+        /// (`canAssumeAllDistinctByType`) and there is `Basic`: all non-NULL values are assumed to be distinct, capped
+        /// using `Basic`.
         AssumedDistinct,
         /// Neither: `estimateCardinality` returns a fixed fraction of the row count.
         Unknown,
@@ -238,8 +237,8 @@ public:
     [[nodiscard]] UInt64 estimateCardinality() const;
     /// Like `estimateCardinality`, but returns std::nullopt instead of the fixed fraction of the row count.
     [[nodiscard]] std::optional<UInt64> tryEstimateCardinality() const;
-    /// Set by the estimator from `ColumnStatisticsDescription::assume_all_distinct`. Off by default, so statistics built
-    /// for writing, merging and mutating parts are unaffected.
+    /// Set by the estimator of a MergeTree table from `auto_statistics_assume_floats_distinct`. Off by default, so
+    /// statistics built for writing, merging and mutating parts, and those of data lakes, are unaffected.
     void setAssumeAllDistinct(bool value) { assume_all_distinct = value; }
     /// Sets the number of distinct values `estimateCardinality` returns, known outside the statistics objects (from data
     /// lake metadata).
@@ -337,7 +336,6 @@ void removeImplicitStatistics(ColumnsDescription & columns);
 /// Expects `columns` without implicit statistics, see `removeImplicitStatistics`.
 void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str, bool assume_floats_distinct);
 bool canAssumeAllDistinctByType(const DataTypePtr & type);
-bool shouldAssumeAllDistinctWithoutStatistics(const ColumnDescription & column);
 
 /// The cardinality if all non-NULL values are distinct: the non-NULL `rows`, capped using the values of `Basic` (rows equal
 /// to the type default count as one value, `min == max` means one value); pass none from other statistics types.

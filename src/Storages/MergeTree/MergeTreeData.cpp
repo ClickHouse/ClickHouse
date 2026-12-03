@@ -1346,8 +1346,8 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
     /// The statistics are loaded in parallel, and merged in the order of parts, so that the estimator does not depend on the scheduling.
     /// The statistics of a part are released right after merging, so only the statistics of one batch of parts are held at once.
     std::vector<ColumnsStatistics> parts_statistics(parts.size());
-    const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/false);
-    ConditionSelectivityEstimatorBuilder estimator_builder(local_context, metadata_snapshot, required_columns_set);
+    ConditionSelectivityEstimatorBuilder estimator_builder(
+        local_context, (*getSettings())[MergeTreeSetting::auto_statistics_assume_floats_distinct]);
     loadStatisticsOfPartsInParallel(
         parts.size(),
         local_context->getSettingsRef()[Setting::max_threads],
@@ -1367,12 +1367,9 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
         },
         [&](size_t part_index)
         {
-            const auto & part = parts[part_index].data_part;
-            estimator_builder.incrementRowCount(part->rows_count);
+            estimator_builder.incrementRowCount(parts[part_index].data_part->rows_count);
             for (const auto & [column_name, stat] : parts_statistics[part_index])
                 estimator_builder.addStatistics(column_name, stat);
-            estimator_builder.addRowsWithoutStatistics(
-                part->rows_count, [&](const String & column_name) { return part->getColumnPosition(column_name).has_value(); });
             parts_statistics[part_index] = {};
         });
 

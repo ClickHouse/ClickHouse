@@ -2668,14 +2668,15 @@ The `minmax` statistics type is deprecated: it is a subset of `basic`, which sho
 When enabled, the implicit statistics from [auto_statistics_types](#auto_statistics_types) don't include `uniq` and
 `uniq_v2` for `Float32` and `Float64` columns (also inside `Nullable`), because the values of such columns are almost
 always distinct and the sketch costs CPU and memory on every insert and merge. Instead, wherever the optimizer needs
-the number of distinct values of such a column and no sketch exists, it assumes that all non-`NULL` values are
-distinct. The assumed value is capped using `basic` statistics: rows equal to the default value (`0`) count as one
-value, and a column with equal minimum and maximum has one value. If the column has no statistics at all (e.g. with
-`auto_statistics_types = 'uniq_v2'`), the number of rows is assumed.
+the number of distinct values of such a column and the parts have `basic` statistics but no sketch of it, it assumes
+that all non-`NULL` values are distinct. The assumed value is capped using `basic` statistics: rows equal to the
+default value (`0`) count as one value, and a column with equal minimum and maximum has one value.
 
 - Only implicit statistics are affected: an explicit `STATISTICS(uniq)` or `STATISTICS(uniq_v2)` on a column still
   builds a sketch, and the optimizer then uses it.
-- Nothing is assumed if `auto_statistics_types` contains neither `uniq` nor `uniq_v2`.
+- The assumption needs `basic`, so nothing is left out if `auto_statistics_types` doesn't contain `basic`.
+- The assumption also applies to such a column that has `basic` but no sketch for another reason, e.g. with
+  `auto_statistics_types = 'basic'`.
 - `BFloat16` and `LowCardinality(...)` columns are not affected.
 - Existing parts are rebuilt with the new set of statistics on their next merge, or with
   `ALTER TABLE ... MATERIALIZE STATISTICS`.

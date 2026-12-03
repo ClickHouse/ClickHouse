@@ -694,23 +694,10 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
     return false;
 }
 
-ConditionSelectivityEstimatorBuilder::ConditionSelectivityEstimatorBuilder(
-    ContextPtr context_, const StorageMetadataPtr & metadata, const NameSet & required_columns)
-    : estimator(std::make_shared<ConditionSelectivityEstimator>(context_))
+ConditionSelectivityEstimatorBuilder::ConditionSelectivityEstimatorBuilder(ContextPtr context_, bool assume_floats_distinct_)
+    : assume_floats_distinct(assume_floats_distinct_)
+    , estimator(std::make_shared<ConditionSelectivityEstimator>(context_))
 {
-    if (!metadata)
-        return;
-
-    for (const auto & column_name : required_columns)
-    {
-        const auto * column = metadata->getColumns().tryGet(column_name);
-        if (!column || !column->statistics.assume_all_distinct)
-            continue;
-
-        assume_all_distinct_columns.insert(column_name);
-        if (shouldAssumeAllDistinctWithoutStatistics(*column))
-            columns_without_statistics.emplace(column_name, ColumnWithoutStatistics{column->type});
-    }
 }
 
 void ConditionSelectivityEstimatorBuilder::incrementRowCount(UInt64 rows)
@@ -740,6 +727,7 @@ void ConditionSelectivityEstimatorBuilder::addStatistics(const String & column_n
     {
         column_estimator.stats = column_stats->cloneEmpty();
         column_estimator.stats->merge(column_stats);
+        column_estimator.stats->setAssumeAllDistinct(assume_floats_distinct);
     }
     else if (column_estimator.stats->structureEquals(*column_stats))
     {
@@ -750,39 +738,14 @@ void ConditionSelectivityEstimatorBuilder::addStatistics(const String & column_n
     /// estimator still works with the compatible parts instead of crashing.
 }
 
-bool ConditionSelectivityEstimatorBuilder::addRowsWithoutStatistics(
-    UInt64 rows, const std::function<bool(const String &)> & part_stores_column)
-{
-    bool added = false;
-    for (auto & [column_name, column] : columns_without_statistics)
-    {
-        if (part_stores_column(column_name))
-        {
-            column.rows += rows;
-            added = true;
-        }
-    }
-    return added;
-}
-
 void ConditionSelectivityEstimatorBuilder::setCardinality(const String & column_name, UInt64 cardinality)
 {
     estimator->column_estimators.at(column_name).stats->setCardinality(cardinality);
 }
 
-ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator()
+ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator() const
 {
-    for (const auto & [column_name, column] : columns_without_statistics)
-        if (column.rows && !estimator->column_estimators.contains(column_name))
-            estimator->column_estimators[column_name].stats = ColumnStatistics::createRowCountOnly(column.type, column.rows);
-
-    if (!has_data && estimator->column_estimators.empty())
-        return nullptr;
-
-    for (auto & [column_name, column_estimator] : estimator->column_estimators)
-        column_estimator.stats->setAssumeAllDistinct(assume_all_distinct_columns.contains(column_name));
-
-    return estimator;
+    return has_data ? estimator : nullptr;
 }
 
 ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Selectivity::applyNot() const

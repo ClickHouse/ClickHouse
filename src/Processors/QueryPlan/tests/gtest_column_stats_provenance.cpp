@@ -383,35 +383,6 @@ TEST(ColumnStatsProvenance, GuaranteesRequireTheirOrigins)
     }
 }
 
-TEST(ColumnStatsProvenance, AssumedDistinctKeepsOnlyTheUpperBound)
-{
-    /// The table in `ColumnStatsProvenance.h`, for the origin `AssumedDistinct`: the upper bound survives the transformations
-    /// that keep an upper bound of a measured distinct count, and it is never exact.
-    struct Case
-    {
-        std::optional<ColumnStatsTransformation> transformation;
-        bool distinct_count_upper_bound;
-    };
-    const std::vector<Case> cases{
-        {std::nullopt, true},
-        {RowSubset, true},
-        {NDVBoundExpression, true},
-        {EstimatedRowCountClamp, false},
-        {PartialStatisticsCoverage, false},
-        {Unmodeled, false},
-    };
-    for (const auto & test_case : cases)
-    {
-        auto stats = measuredColumnStats();
-        stats.ndv_provenance.origin = ColumnStatsOrigin::AssumedDistinct;
-        if (test_case.transformation)
-            stats.addTransformation(*test_case.transformation);
-        SCOPED_TRACE(stats.ndv_provenance.toString());
-        EXPECT_FALSE(stats.distinctCount(DistinctCountGuarantee::Exact).has_value());
-        EXPECT_EQ(stats.distinctCount(DistinctCountGuarantee::UpperBound).has_value(), test_case.distinct_count_upper_bound);
-    }
-}
-
 TEST(ColumnStatsProvenance, ValueRangeComesWithTheNullFractionOfTheSameRows)
 {
     auto stats = measuredColumnStats();

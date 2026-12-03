@@ -845,7 +845,7 @@ bool StorageInMemoryMetadata::hasStatistics() const
 {
     for (const auto & column : columns)
     {
-        if (!column.statistics.empty() || column.statistics.assume_all_distinct)
+        if (!column.statistics.empty())
             return true;
     }
     return false;

@@ -43,20 +43,15 @@ explicit uniq
 x	['Basic']	901
 explicit uniq, added
 x	basic(auto),uniq_v2
-x	['Basic']	\N
+x	['Basic']	901
 explicit uniq, materialized
 x	['Basic','UniqV2']	10
 explicit uniq, dropped
 x	basic(auto)
 x	['Basic']	901
 basic only
-f64	['Basic']	\N
+f64	['Basic']	1000
 u64	['Basic']	\N
-uniq only
-f64	
-u64	uniq_v2(auto)
-f64	[]	1000
-u64	['UniqV2']	10
 prewhere, assumed
 Prewhere filter column: and(equals(f, 100.5_Float64), equals(i, 10_UInt8)) (removed)
 prewhere, assumed, IN
@@ -65,7 +60,3 @@ prewhere, assumed, IN estimated from the size of the set
 Prewhere filter column: and(in(f, __set), equals(i, 10_UInt8)) (removed)
 prewhere, not assumed
 Prewhere filter column: and(equals(i, 10_UInt8), equals(f, 100.5_Float64)) (removed)
-prewhere, uniq only
-Prewhere filter column: and(equals(f, 100.5_Float64), equals(i, 10_UInt8)) (removed)
-prewhere, only Float columns
-Prewhere filter column: and(equals(f, 100.5_Float64), less(g, 5000_UInt16)) (removed)

@@ -524,7 +524,7 @@ ColumnStatistics::CardinalitySource ColumnStatistics::getCardinalitySource() con
 {
     if (external_cardinality || findUniqStats(stats) != nullptr)
         return CardinalitySource::Counted;
-    if (assume_all_distinct && canAssumeAllDistinctByType(stats_desc.data_type))
+    if (assume_all_distinct && stats.contains(StatisticsType::Basic) && canAssumeAllDistinctByType(stats_desc.data_type))
         return CardinalitySource::AssumedDistinct;
     return CardinalitySource::Unknown;
 }
@@ -540,16 +540,15 @@ std::optional<UInt64> ColumnStatistics::tryEstimateCardinality() const
     {
         case CardinalitySource::Counted: return external_cardinality ? *external_cardinality : findUniqStats(stats)->estimateCardinality();
         case CardinalitySource::AssumedDistinct: {
-            const auto it = stats.find(StatisticsType::Basic);
-            const auto * basic = it == stats.end() ? nullptr : &assert_cast<const StatisticsBasic &>(*it->second);
-            const bool has_min_max = basic && basic->hasNumericMinMax();
+            const auto & basic = assert_cast<const StatisticsBasic &>(*stats.at(StatisticsType::Basic));
+            const bool has_min_max = basic.hasNumericMinMax();
             return estimateAssumedDistinctCardinality(
                 stats_desc.data_type,
                 rows,
-                basic && basic->hasNullCount() ? std::optional(basic->getNullCount()) : std::nullopt,
-                basic && basic->hasDefaultCount() ? std::optional(basic->getDefaultCount()) : std::nullopt,
-                has_min_max ? &basic->getMin() : nullptr,
-                has_min_max ? &basic->getMax() : nullptr);
+                basic.hasNullCount() ? std::optional(basic.getNullCount()) : std::nullopt,
+                basic.hasDefaultCount() ? std::optional(basic.getDefaultCount()) : std::nullopt,
+                has_min_max ? &basic.getMin() : nullptr,
+                has_min_max ? &basic.getMax() : nullptr);
         }
         case CardinalitySource::Unknown: return std::nullopt;
     }
@@ -813,16 +812,6 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::createBasicFromSummary(
 
     auto column_stats = std::make_shared<ColumnStatistics>(stats_desc);
     column_stats->stats.emplace(StatisticsType::Basic, std::move(basic));
-    column_stats->rows = rows;
-    return column_stats;
-}
-
-std::shared_ptr<ColumnStatistics> ColumnStatistics::createRowCountOnly(const DataTypePtr & data_type, UInt64 rows)
-{
-    ColumnStatisticsDescription stats_desc;
-    stats_desc.data_type = data_type;
-
-    auto column_stats = std::make_shared<ColumnStatistics>(stats_desc);
     column_stats->rows = rows;
     return column_stats;
 }
@@ -1248,7 +1237,6 @@ void removeImplicitStatistics(ColumnsDescription & columns)
                     else
                         ++it;
                 }
-                column_desc.statistics.assume_all_distinct = false;
             });
     }
 }
@@ -1273,27 +1261,19 @@ void addImplicitStatistics(ColumnsDescription & columns, const String & statisti
         stats_desc.types_to_desc = stats_ast_map;
         stats_desc = factory.cloneWithSupportedStatistics(stats_desc, column.type);
 
-        bool assume_all_distinct = false;
-        if (assume_floats_distinct && canAssumeAllDistinctByType(column.type))
+        /// Only with `basic`, which the assumption needs.
+        if (assume_floats_distinct && canAssumeAllDistinctByType(column.type) && stats_desc.types_to_desc.contains(StatisticsType::Basic))
         {
-            size_t left_out_uniq = stats_desc.types_to_desc.erase(StatisticsType::Uniq);
-            left_out_uniq += stats_desc.types_to_desc.erase(StatisticsType::UniqV2);
-
-            /// Only where a sketch was asked for, and not if an explicit one is built anyway.
-            const auto & declared = column.statistics.types_to_desc;
-            assume_all_distinct = left_out_uniq > 0 && !declared.contains(StatisticsType::Uniq) && !declared.contains(StatisticsType::UniqV2);
+            stats_desc.types_to_desc.erase(StatisticsType::Uniq);
+            stats_desc.types_to_desc.erase(StatisticsType::UniqV2);
         }
 
-        if (!stats_desc.empty() || assume_all_distinct != column.statistics.assume_all_distinct)
+        if (!stats_desc.empty())
         {
             columns.modify(
                 column.name,
                 [&](ColumnDescription & column_desc)
-                {
-                    if (!stats_desc.empty())
-                        column_desc.statistics.merge(stats_desc, column.name, column.type, /*if_not_exists=*/true);
-                    column_desc.statistics.assume_all_distinct = assume_all_distinct;
-                });
+                { column_desc.statistics.merge(stats_desc, column.name, column.type, /*if_not_exists=*/true); });
         }
     }
 }
@@ -1316,11 +1296,6 @@ bool canAssumeAllDistinctByType(const DataTypePtr & type)
 
     /// Accept Float32, Float64 with or without Nullable and reject LowCardinality or BFloat16
     return WhichDataType(removeNullable(type)).isNativeFloat();
-}
-
-bool shouldAssumeAllDistinctWithoutStatistics(const ColumnDescription & column)
-{
-    return column.statistics.assume_all_distinct && column.statistics.empty();
 }
 
 }

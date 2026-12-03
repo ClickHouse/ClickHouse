@@ -21,9 +21,15 @@
 #include <Storages/Statistics/Statistics.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Databases/IDatabase.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
 namespace DB
 {
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool auto_statistics_assume_floats_distinct;
+}
 
 StorageSystemPartsColumns::StorageSystemPartsColumns(const StorageID & table_id_)
     : StorageSystemPartsBase(table_id_,
@@ -77,8 +83,7 @@ StorageSystemPartsColumns::StorageSystemPartsColumns(const StorageID & table_id_
         {"estimates.min",                              std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Estimated minimum value of the column."},
         {"estimates.max",                              std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Estimated maximum value of the column."},
         {"estimates.cardinality",                      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "Estimated cardinality of the column. "
-            "For a column without a uniq statistic whose values are assumed to be distinct (see the MergeTree setting `auto_statistics_assume_floats_distinct`), the assumed cardinality, "
-            "which is the number of rows of the part if the column has no statistics at all."},
+            "For a column without a uniq statistic whose values are assumed to be distinct (see the MergeTree setting `auto_statistics_assume_floats_distinct`), the assumed cardinality."},
         {"estimates.null_count",                       std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "Estimated number of NULL values in the column."},
         {"estimates.default_count",                    std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "Estimated number of rows equal to the column's storage default value (NULL for Nullable columns, 0 / '' / [] / ... for non-Nullable). NULL when no basic statistic is available."},
         {"serialization_kind",                         std::make_shared<DataTypeString>(), "Kind of serialization of a column"},
@@ -111,6 +116,7 @@ void StorageSystemPartsColumns::processNextStorage(
 
     std::unordered_map<String, ColumnInfo> columns_info;
     auto metadata_snapshot = info.storage->getInMemoryMetadataPtr(context, false);
+    const bool assume_floats_distinct = (*info.data->getSettings())[MergeTreeSetting::auto_statistics_assume_floats_distinct];
     size_t metadata_column_number = 0;
     for (const auto & column : metadata_snapshot->getColumns())
     {
@@ -356,27 +362,21 @@ void StorageSystemPartsColumns::processNextStorage(
             if (columns_mask[src_index++])
             {
                 auto estimate_it = find_estimate(column.name);
-                const auto * column_desc = metadata_snapshot->getColumns().tryGet(column.name);
                 std::optional<UInt64> cardinality;
                 if (estimate_it != estimates->end())
                 {
                     const auto & estimate = estimate_it->second;
                     cardinality = estimate.estimated_cardinality;
                     /// Without a sketch, show the cardinality the optimizer assumes, if it does.
-                    if (!cardinality && column_desc && column_desc->statistics.assume_all_distinct)
-                    {
-                        const bool has_basic = estimate.types.contains(StatisticsType::Basic);
+                    if (!cardinality && assume_floats_distinct && estimate.types.contains(StatisticsType::Basic))
                         cardinality = estimateAssumedDistinctCardinality(
                             column.type,
                             estimate.rows_count,
                             estimate.estimated_null_count,
                             estimate.estimated_default_count,
-                            has_basic && estimate.estimated_min ? &*estimate.estimated_min : nullptr,
-                            has_basic && estimate.estimated_max ? &*estimate.estimated_max : nullptr);
-                    }
+                            estimate.estimated_min ? &*estimate.estimated_min : nullptr,
+                            estimate.estimated_max ? &*estimate.estimated_max : nullptr);
                 }
-                else if (column_desc && shouldAssumeAllDistinctWithoutStatistics(*column_desc))
-                    cardinality = part->rows_count;
 
                 if (cardinality)
                     columns[res_index++]->insert(*cardinality);
