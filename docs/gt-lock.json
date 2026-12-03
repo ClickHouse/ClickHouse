@@ -7,42 +7,42 @@
       "versionId": "9821bf51f8d6a08690786bd667a140da0bdcacbe640c3e8135daa0f370d005b0",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-03T17:41:22.546Z",
+          "updatedAt": "2026-12-03T19:18:09.359Z",
           "fileName": "docs.json",
           "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
         },
         "fr": {
-          "updatedAt": "2026-12-03T17:41:22.954Z",
+          "updatedAt": "2026-12-03T19:18:09.768Z",
           "fileName": "docs.json",
           "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
         },
         "zh": {
-          "updatedAt": "2026-12-03T17:41:22.841Z",
+          "updatedAt": "2026-12-03T19:18:09.658Z",
           "fileName": "docs.json",
           "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T17:41:22.725Z",
+          "updatedAt": "2026-12-03T19:18:09.545Z",
           "fileName": "docs.json",
           "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
         },
         "ru": {
-          "updatedAt": "2026-12-03T17:41:22.782Z",
+          "updatedAt": "2026-12-03T19:18:09.602Z",
           "fileName": "docs.json",
           "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
         },
         "ko": {
-          "updatedAt": "2026-12-03T17:41:22.667Z",
+          "updatedAt": "2026-12-03T19:18:09.486Z",
           "fileName": "docs.json",
           "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
         },
         "ar": {
-          "updatedAt": "2026-12-03T17:41:22.897Z",
+          "updatedAt": "2026-12-03T19:18:09.713Z",
           "fileName": "docs.json",
           "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
         },
         "ja": {
-          "updatedAt": "2026-12-03T17:41:22.607Z",
+          "updatedAt": "2026-12-03T19:18:09.429Z",
           "fileName": "docs.json",
           "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
         }
@@ -98025,94 +98025,94 @@
     },
     {
       "fileId": "91492b829cff73f1a10cb50665c98a7cd649c65cfb7fd4fbf332d82d6bd318b9",
-      "versionId": "fc8fc606652d1c06cef9d4469810f6f384d906cd81f5440be3406118727f562d",
+      "versionId": "7d48a80b5890cb5f8096f85c92fa01c865670f4c729e6f8e9fc071fae084ebe5",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:10.058Z",
-          "fileName": "es/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
-          "postProcessHash": "228e4c7b3b9c34ccdca1e23e3fd01ab916b2434e654a7412cbee85f30fd0e2d6"
+        "ru": {
+          "updatedAt": "2026-12-03T19:18:11.300Z",
+          "fileName": "ru/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
+          "postProcessHash": "f7148c40ed51b23b0561fd5c6fe1568a0dd63315bd13f139037322b86e953e1a"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:10.058Z",
+          "updatedAt": "2026-12-03T19:18:11.300Z",
           "fileName": "ja/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
-          "postProcessHash": "330d9f650a93392885ef113aa0d2254292977f832ddf717e6051ada912033409"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:10.058Z",
-          "fileName": "ko/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
-          "postProcessHash": "39e74d1da9bd93511029e1e4daf3fb43c73b3c0b56f4061492f38992daae265a"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:10.058Z",
-          "fileName": "pt-BR/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
-          "postProcessHash": "a07cdcc2e1686b159d457b1a7eb08c4c92fe9e7da6fa86d4220ba4fb71c7f0cc"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:10.058Z",
-          "fileName": "ru/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
-          "postProcessHash": "9e5c87f3c42723a25a7967e6c5d7f908263b8f3307c4d1b56fbf7296bd2b3e92"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:10.058Z",
-          "fileName": "zh/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
-          "postProcessHash": "5d285ab4a4fab1c6d8c81729d70fa2fc56ed657f74228530b3e68d8bb9224c44"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:10.059Z",
-          "fileName": "ar/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
-          "postProcessHash": "c5aa814563f31eebd16e4fc5c97ff1169893079902dd1bb8e2ca61104ddf5c30"
+          "postProcessHash": "54639fe2dc145c084f3460e2e19dc1055f141963713f5f58b50324e4db945712"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:10.059Z",
+          "updatedAt": "2026-12-03T19:18:11.301Z",
           "fileName": "fr/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
-          "postProcessHash": "6c26fa4fc491fd57cf2d584ad61aa8b803ea348e63d3937791b938b9aaf97893"
+          "postProcessHash": "2faf1923b98e7611ec1203acb01bdece1af9d4ccec40e19180993f9fcbb99cee"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T19:18:11.301Z",
+          "fileName": "ko/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
+          "postProcessHash": "00b998f239639e2ccf2bfd70348b41cd832c5750578b7e84c34abae7e8c02716"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T19:18:11.301Z",
+          "fileName": "zh/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
+          "postProcessHash": "d95ab8a2bf285848a37aace587123bc82311354aeedf4ca18ff247e4fa63e155"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T19:18:11.302Z",
+          "fileName": "ar/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
+          "postProcessHash": "34a2aca02c2fd4b8d57ae6464f4635ce554c8381078fd82bb66b315d16c8fd58"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T19:18:11.303Z",
+          "fileName": "pt-BR/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
+          "postProcessHash": "c462baf3c6cb51f6dfeb15ec24d850f6ec5bd3a053b5f3854cd285dba5727a73"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T19:18:11.303Z",
+          "fileName": "es/products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx",
+          "postProcessHash": "5e7c081f331a5ab83f6bc2bc9f0a39db70e881535764d416319f6536958250d4"
         }
       },
       "fileName": "products/cloud/guides/infrastructure/deployment-options/clickhouse-government.mdx"
     },
     {
       "fileId": "8e753ff22284fc0367e02605f881a7fb8d2a9e5a0cdecaaf61b5a9eb9f8bf1a3",
-      "versionId": "06779dfc9e4bc5a8d93c63a7236e71d92f917dfff3a8b4605349fe1f936f066b",
+      "versionId": "ca04602715913af461875514dd7106ea0a781aa24eecbc300614f765ee4ba2c9",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:10.059Z",
-          "fileName": "es/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
-          "postProcessHash": "02e33334c05ebb47cd3c1e6b00962cc08137cdca35d872e27dc8c0a4f4447842"
+        "ko": {
+          "updatedAt": "2026-12-03T19:18:11.302Z",
+          "fileName": "ko/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
+          "postProcessHash": "a7f190383944a3edfc56c6d4153a7cf06aaa661a50722b6eb39ac62ca98d43ae"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:10.059Z",
+          "updatedAt": "2026-12-03T19:18:11.302Z",
           "fileName": "ja/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
-          "postProcessHash": "8ef114ad7ee943056131bd6c57f607ad49018a6b9fefb5fbae6284be715338e6"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:10.059Z",
-          "fileName": "ko/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
-          "postProcessHash": "eb400f05cb1f70d9e38209da8f217b017109de801d6d902213c26a3423aadb36"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:10.059Z",
-          "fileName": "pt-BR/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
-          "postProcessHash": "651805b87ec2e7bb6e8fdefd7a990b3c1931870a37cdbe005ee4c8b475cbe544"
+          "postProcessHash": "812b1e36de675552f095eee0234902ba82328f0171b722506fadb23ebc146b05"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:10.059Z",
+          "updatedAt": "2026-12-03T19:18:11.302Z",
           "fileName": "ru/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
-          "postProcessHash": "918d6cbca9eee3ebef548d7471f4036c50e21a71c5f126fb7a48c99475adbb44"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:10.060Z",
-          "fileName": "zh/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
-          "postProcessHash": "e2ecf6f81cac22f3a30d2c3792b25a890fe9387b8605e1f1e8fdf75b6df272fb"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:10.060Z",
-          "fileName": "ar/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
-          "postProcessHash": "c4d21aac9f83a229d0cb94508842135e3ff70b1d20d446e9e8a5e4a6b65be6d2"
+          "postProcessHash": "2c0ccb77daad79551baab871189a6e6d7d2c105f50390468c2260b4169259816"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:10.060Z",
+          "updatedAt": "2026-12-03T19:18:11.303Z",
           "fileName": "fr/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
-          "postProcessHash": "c9878bfbcc6ddf6bd708cf5af4fe4a0b6c0c579e78422af3ddb0dac30a01b3f2"
+          "postProcessHash": "72c030d53f6709af1d337c7962d714a452ee0fa4a9254d17683f98d5aa575ff1"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T19:18:11.303Z",
+          "fileName": "zh/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
+          "postProcessHash": "d939bbf8b9d93f9144c02c5fec42e9ca0f1fde196665b6c4054f3549484b3e32"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T19:18:11.303Z",
+          "fileName": "pt-BR/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
+          "postProcessHash": "84994df8e21502c0644d0e4d5898d44980010edcea8eb5f3f40d6e035e73c0c1"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T19:18:11.304Z",
+          "fileName": "es/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
+          "postProcessHash": "c93964f449d9cd8d88ae57513b3eab251908817caac655e5dbab60417cb8db40"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T19:18:11.304Z",
+          "fileName": "ar/products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx",
+          "postProcessHash": "66c648121aba0a56b206252e78b234d4f00d21cc8e665c2454d8cdebe10603c1"
         }
       },
       "fileName": "products/cloud/guides/infrastructure/deployment-options/clickhouse-private.mdx"
@@ -143669,47 +143669,47 @@
     },
     {
       "fileId": "03f9d3145adc2f449d2d0cb60479dba56118d7a414e93b38835b427209a99e48",
-      "versionId": "67c3a9ef3404c72f1b313a8f2900cc2eda0694a4013262ae9e2403f0455f2d7b",
+      "versionId": "0803fb434d900329e36ad904418e3d2b070f2812e71b8e393af9ab750d0daba9",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:38.899Z",
-          "fileName": "ja/clickstack/observability/mcp.mdx",
-          "postProcessHash": "65510ecef8f9314b6cfb7ce8e3fac48b2b6d117ab3e49c261b6238d36b71db78"
-        },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:38.900Z",
-          "fileName": "fr/clickstack/observability/mcp.mdx",
-          "postProcessHash": "d71336eea2383038042a6e072fc86eb1c68b95fc19dfce1758019d896782cd6e"
-        },
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:38.901Z",
-          "fileName": "ko/clickstack/observability/mcp.mdx",
-          "postProcessHash": "a0c49314ca1dc8574e77fe7f26d67e6f5d0030b6b3ffa725f8ea0139646107c7"
+        "zh": {
+          "updatedAt": "2026-12-03T19:18:11.304Z",
+          "fileName": "zh/clickstack/observability/mcp.mdx",
+          "postProcessHash": "875d188e87d9b471d92c4690e28ff9571d7bca0d559b4057eead54d456b5ed39"
         },
         "es": {
-          "updatedAt": "2026-11-25T16:59:38.902Z",
+          "updatedAt": "2026-12-03T19:18:11.304Z",
           "fileName": "es/clickstack/observability/mcp.mdx",
-          "postProcessHash": "09862eee5ed67e97e718aa16d86948eb87e490888c00d46863b640254d75609d"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:38.902Z",
-          "fileName": "ar/clickstack/observability/mcp.mdx",
-          "postProcessHash": "50568bb1b699cdf5728c47c7843a05504a1fbe1de750db58a4e5ca4ba7111ac9"
+          "postProcessHash": "60c2ceb2d12602239975d1e4476a728a495a9b97dd3645a3e5461b7a64e5b950"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:38.925Z",
+          "updatedAt": "2026-12-03T19:18:11.304Z",
           "fileName": "pt-BR/clickstack/observability/mcp.mdx",
-          "postProcessHash": "fdf20b13a1cbbade143b5ed2b4a4cc1e28ff331d712410af55028a1bd3ee762f"
+          "postProcessHash": "f61053d1130596b0f77d93ae86f6db6fbd1cf1dded3b09332746fee1decf513f"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T19:18:11.304Z",
+          "fileName": "ar/clickstack/observability/mcp.mdx",
+          "postProcessHash": "eaf71e3db7c4aada2d3c9165eb5d682adb0109dfa4621ffa564ea8db4b046c83"
         },
         "ru": {
-          "updatedAt": "2026-11-25T16:59:38.934Z",
+          "updatedAt": "2026-12-03T19:18:11.305Z",
           "fileName": "ru/clickstack/observability/mcp.mdx",
-          "postProcessHash": "906038682461957a7e97b67637829cd889ef43322c8b984f506eea7fd5679baa"
+          "postProcessHash": "e2f37b0ae73a1960edb4e44238d9bdfd7bcca0865f4ca1c79f70c5a2cf13222d"
         },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.067Z",
-          "fileName": "zh/clickstack/observability/mcp.mdx",
-          "postProcessHash": "e906a50653b6c478e198548eb92bb7dd061dead80ecb45dd421b4c83a965ae6e"
+        "ko": {
+          "updatedAt": "2026-12-03T19:18:11.305Z",
+          "fileName": "ko/clickstack/observability/mcp.mdx",
+          "postProcessHash": "96b45d58ea1032098386a32253e7711db1349d51d6172cf016fb1c96e2cb45c0"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T19:18:11.305Z",
+          "fileName": "fr/clickstack/observability/mcp.mdx",
+          "postProcessHash": "e895ea1bf1f9cd00e5c39d4919f1b5665538464a3214feecfdd53d7685b02e90"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T19:18:11.305Z",
+          "fileName": "ja/clickstack/observability/mcp.mdx",
+          "postProcessHash": "4e9ed6e5c15df777b32c0155de32e443a77b56f3f4a6ce0bca5397a3946a4537"
         }
       },
       "fileName": "clickstack/observability/mcp.mdx"
