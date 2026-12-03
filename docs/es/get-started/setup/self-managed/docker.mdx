@@ -138,6 +138,31 @@ docker run -d \
 
 Para obtener más información, consulte [&quot;Configuración de las capacidades CAP&#95;IPC&#95;LOCK y CAP&#95;SYS&#95;NICE en Docker&quot;](/es/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker)
 
+## Límites de recursos {#resource-limits}
+
+Durante el inicio, el servidor ajusta varios de sus límites de recursos (`ulimit`). Como se ejecuta con el usuario sin privilegios `clickhouse`, solo puede aumentarlos hasta los límites estrictos del contenedor:
+
+* Señales pendientes (`ulimit -i`). El [perfilador de consultas por muestreo](/es/concepts/features/performance/troubleshoot/sampling-query-profiler) mantiene un par de temporizadores por cada thread del servidor, y cada temporizador cuenta para este límite. Cuando se alcanza, el servidor registra advertencias con `CANNOT_CREATE_TIMER` y no perfila los threads afectados.
+* Threads (`ulimit -u`). El servidor emite una advertencia si el límite es inferior a 30000.
+* Archivos abiertos (`ulimit -n`). El servidor usa `max_open_files` de su configuración o, si no está definido, el límite estricto.
+* El tamaño de un volcado de memoria (`ulimit -c`). El servidor usa `core_dump.size_limit` de su configuración.
+
+Los límites de señales pendientes y de threads contabilizan todos los procesos del mismo usuario en el host, incluidos los de otros contenedores.
+
+Si un límite estricto del contenedor es demasiado bajo, tiene dos opciones. Puede establecer los límites del contenedor:
+
+```bash
+docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+o añada la capacidad `SYS_RESOURCE`, y el punto de entrada aumentará por sí mismo los límites estrictos antes de cambiar al usuario sin privilegios `clickhouse`:
+
+```bash
+docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+Sin esta capacidad, el punto de entrada igualmente eleva el límite flexible de señales pendientes hasta el límite estricto.
+
 ## Configuración {#configuration}
 
 El contenedor expone el puerto 8123 para la [interfaz HTTP](/es/concepts/features/interfaces/http) y el puerto 9000 para el [cliente nativo](/es/concepts/features/interfaces/tcp).

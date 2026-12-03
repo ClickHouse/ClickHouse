@@ -138,6 +138,31 @@ docker run -d \
 
 Pour en savoir plus, consultez [&quot;Configuration des capacités CAP&#95;IPC&#95;LOCK et CAP&#95;SYS&#95;NICE dans Docker&quot;](/fr/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker)
 
+## Limites de ressources {#resource-limits}
+
+Au démarrage, le serveur ajuste plusieurs de ses limites de ressources (`ulimit`). Comme il s&#39;exécute sous l&#39;utilisateur non privilégié `clickhouse`, il ne peut les relever que jusqu&#39;aux limites strictes du conteneur :
+
+* Signaux en attente (`ulimit -i`). Le [profileur de requêtes par échantillonnage](/fr/concepts/features/performance/troubleshoot/sampling-query-profiler) utilise quelques temporisateurs pour chaque fil d’exécution du serveur, et chaque temporisateur est comptabilisé dans cette limite. Lorsque celle-ci est atteinte, le serveur consigne des avertissements avec `CANNOT_CREATE_TIMER` dans son journal et ne profile pas les fils d’exécution concernés.
+* Fils d’exécution (`ulimit -u`). Le serveur émet un avertissement si la limite est inférieure à 30000.
+* Fichiers ouverts (`ulimit -n`). Le serveur utilise le paramètre `max_open_files` de sa configuration ou, s&#39;il n&#39;est pas défini, la limite stricte.
+* Taille d&#39;un core dump (`ulimit -c`). Le serveur utilise le paramètre `core_dump.size_limit` de sa configuration.
+
+Les limites de signaux en attente et de fils d’exécution prennent en compte tous les processus du même utilisateur sur l&#39;hôte, y compris ceux des autres conteneurs.
+
+Si une limite stricte du conteneur est trop basse, deux solutions s&#39;offrent à vous. Vous pouvez soit définir les limites du conteneur :
+
+```bash
+docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+ou ajoutez la capacité `SYS_RESOURCE` : le point d’entrée relève alors lui-même les limites strictes avant de basculer vers l’utilisateur non privilégié `clickhouse` :
+
+```bash
+docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+Sans cette capacité, le point d’entrée relève tout de même la limite souple des signaux en attente jusqu’à la limite stricte.
+
 ## Configuration {#configuration}
 
 Le conteneur expose le port 8123 pour l’[interface HTTP](/fr/concepts/features/interfaces/http) et le port 9000 pour le [client natif](/fr/concepts/features/interfaces/tcp).

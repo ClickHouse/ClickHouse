@@ -137,6 +137,31 @@ docker run -d \
 
 자세한 내용은 [&quot;Docker에서 CAP&#95;IPC&#95;LOCK 및 CAP&#95;SYS&#95;NICE capability 설정&quot;](/ko/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker) 문서를 참조하십시오.
 
+## 리소스 제한 {#resource-limits}
+
+서버는 시작 시 여러 리소스 제한(`ulimit`)을 조정합니다. 서버는 권한이 없는 `clickhouse` 사용자로 실행되므로, 이 제한은 컨테이너의 하드 메모리 제한까지만 올릴 수 있습니다:
+
+* 대기 중인 시그널(`ulimit -i`). [샘플링 쿼리 프로파일러](/ko/concepts/features/performance/troubleshoot/sampling-query-profiler)는 서버의 스레드마다 타이머를 몇 개씩 유지하며, 모든 타이머가 이 제한에 포함됩니다. 제한에 도달하면 서버는 `CANNOT_CREATE_TIMER` 경고를 로그에 기록하고 해당 스레드는 프로파일링하지 않습니다.
+* 스레드(`ulimit -u`). 제한이 30000보다 낮으면 서버가 경고를 출력합니다.
+* 열린 파일(`ulimit -n`). 서버는 구성의 `max_open_files` 값을 사용하며, 이 값이 설정되지 않았으면 하드 메모리 제한을 사용합니다.
+* 코어 덤프(core dump) 크기(`ulimit -c`). 서버는 구성의 `core_dump.size_limit` 값을 사용합니다.
+
+대기 중인 시그널 제한과 스레드 제한은 다른 컨테이너의 프로세스를 포함하여 호스트에서 동일한 사용자로 실행되는 모든 프로세스를 합산하여 계산합니다.
+
+컨테이너의 하드 메모리 제한이 너무 낮으면 다음 중 한 가지 방법을 사용하십시오. 첫째, 컨테이너의 제한을 설정합니다:
+
+```bash
+docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+또는 `SYS_RESOURCE` 케이퍼빌리티를 추가하십시오. 이 경우 진입점이 권한이 없는 `clickhouse` 사용자로 전환하기 전에 하드 메모리 제한을 직접 높입니다:
+
+```bash
+docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+해당 케이퍼빌리티가 없어도 진입점은 대기 중인 시그널(pending signals)의 소프트 리밋을 하드 메모리 제한까지 올립니다.
+
 ## 구성 {#configuration}
 
 이 컨테이너는 [HTTP 인터페이스](/ko/concepts/features/interfaces/http)용으로 8123 포트, [네이티브 클라이언트](/ko/concepts/features/interfaces/tcp)용으로 9000 포트를 노출합니다.

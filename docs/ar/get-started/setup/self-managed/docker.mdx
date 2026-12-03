@@ -138,6 +138,31 @@ docker run -d \
 
 لمزيد من المعلومات، راجع [&quot;تهيئة إمكانيات CAP&#95;IPC&#95;LOCK وCAP&#95;SYS&#95;NICE في Docker&quot;](/ar/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker)
 
+## حدود الموارد {#resource-limits}
+
+عند بدء التشغيل، يضبط الخادم عددًا من حدود موارده (`ulimit`). ونظرًا لأنه يعمل بصلاحيات المستخدم غير المميَّز `clickhouse`، فلا يمكنه رفعها إلا حتى الحدود الصارمة للحاوية:
+
+* الإشارات قيد الانتظار (`ulimit -i`). تحتفظ [أداة تحليل أداء الاستعلامات بأخذ العينات](/ar/concepts/features/performance/troubleshoot/sampling-query-profiler) ببضعة مؤقّتات لكل خيط تنفيذ في الخادم، ويُحتسب كل مؤقّت ضمن هذا الحد. وعند بلوغه، يسجّل الخادم تحذيرات تتضمن `CANNOT_CREATE_TIMER` ولا يحلّل أداء خيوط التنفيذ المتأثرة.
+* خيوط التنفيذ (`ulimit -u`). يُصدر الخادم تحذيرًا إذا كان الحد أقل من 30000.
+* الملفات المفتوحة (`ulimit -n`). يستخدم الخادم القيمة `max_open_files` من الإعدادات، أو الحد الصارم إن لم تكن هذه القيمة محددة.
+* حجم ملف تفريغ الذاكرة (`ulimit -c`). يستخدم الخادم القيمة `core_dump.size_limit` من الإعدادات.
+
+تشمل حدود الإشارات قيد الانتظار وخيوط التنفيذ جميع العمليات التابعة للمستخدم نفسه على المضيف، بما فيها العمليات العاملة في حاويات أخرى.
+
+إذا كان أحد الحدود الصارمة للحاوية منخفضًا جدًا، فاتّبع أحد الخيارين التاليين. إما أن تضبط حدود الحاوية:
+
+```bash
+docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+أو أضف صلاحية `SYS_RESOURCE`، وعندها تتولى نقطة الدخول بنفسها رفع الحدود الصارمة قبل أن تنتقل إلى المستخدم `clickhouse` غير ذي الامتيازات:
+
+```bash
+docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+حتى في غياب هذه الصلاحية، تظل نقطة الدخول قادرة على رفع الحد المرن لعدد الإشارات المعلّقة حتى يبلغ الحد الصارم.
+
 ## التهيئة {#configuration}
 
 تفتح الحاوية المنفذ 8123 لـ[واجهة HTTP](/ar/concepts/features/interfaces/http) والمنفذ 9000 لـ[العميل الأصلي](/ar/concepts/features/interfaces/tcp).

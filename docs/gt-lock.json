@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-03T21:50:07.625Z",
+          "updatedAt": "2026-12-03T21:53:21.097Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "es": {
-          "updatedAt": "2026-12-03T21:50:06.907Z",
+          "updatedAt": "2026-12-03T21:53:20.365Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "zh": {
-          "updatedAt": "2026-12-03T21:50:07.421Z",
+          "updatedAt": "2026-12-03T21:53:20.903Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T21:50:07.217Z",
+          "updatedAt": "2026-12-03T21:53:20.705Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "ja": {
-          "updatedAt": "2026-12-03T21:50:07.012Z",
+          "updatedAt": "2026-12-03T21:53:20.510Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "ru": {
-          "updatedAt": "2026-12-03T21:50:07.320Z",
+          "updatedAt": "2026-12-03T21:53:20.808Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "ar": {
-          "updatedAt": "2026-12-03T21:50:07.526Z",
+          "updatedAt": "2026-12-03T21:53:21.001Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "ko": {
-          "updatedAt": "2026-12-03T21:50:07.111Z",
+          "updatedAt": "2026-12-03T21:53:20.608Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         }
@@ -33884,47 +33884,47 @@
     },
     {
       "fileId": "89c928c37a92c9345190d0b9c75ad84bd0827ff00f615d8e75907ad6ccdc4d4c",
-      "versionId": "fd0d07138fc82254df663705b4ed06e4c4e05e6c7f45028c171e4ae3a20e5ad2",
+      "versionId": "edae12e0b3ec8a19203fda896161655294f6304ff817750c3644ff22d0a118cb",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-11-29T01:42:39.659Z",
-          "fileName": "pt-BR/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "b4146f5be026516de5ebae8b594dc30ee7cefaec2a241e44cd1c00eab0f6bb5c"
-        },
         "es": {
-          "updatedAt": "2026-11-29T01:42:39.660Z",
+          "updatedAt": "2026-12-03T21:53:28.313Z",
           "fileName": "es/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "61b8aca80b6fdc7615156053748a0d84fdcd221f85378dae658eef24a64c30b8"
-        },
-        "fr": {
-          "updatedAt": "2026-11-29T01:42:39.661Z",
-          "fileName": "fr/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "c9985464d1b13adb385ac890ea58562706db5f64f5b502ffe21ab64ef4a4718a"
-        },
-        "ja": {
-          "updatedAt": "2026-11-29T01:42:39.661Z",
-          "fileName": "ja/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "e557925f0992d2daef3071c4ff6dfea16d60313a2a7cb81f4663b200ddda0df5"
-        },
-        "ko": {
-          "updatedAt": "2026-11-29T01:42:39.662Z",
-          "fileName": "ko/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "37e9792dedbf0c76816d473b18722ee329c108ea15b10cca5fda801f122b6d92"
+          "postProcessHash": "610edd0f718470de95f851abcae00e1f727a72cfd19338d7cc8b691cb0c38cc2"
         },
         "zh": {
-          "updatedAt": "2026-11-29T01:42:39.662Z",
+          "updatedAt": "2026-12-03T21:53:28.314Z",
           "fileName": "zh/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "e9b6977820179635da5a8e9f39c6aebb2c7ced96d732b83b988c09698b8e467b"
+          "postProcessHash": "9b405f045c93ade840ab9c7bd1bc30e301fc1704321e0b8f7c0eec8f07661eb8"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T21:53:28.314Z",
+          "fileName": "pt-BR/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "fb8006c66bbebe0ad31040b0ff362360d0d6955583bb43adfef8da638286fdc1"
         },
         "ru": {
-          "updatedAt": "2026-11-29T01:42:39.663Z",
+          "updatedAt": "2026-12-03T21:53:28.315Z",
           "fileName": "ru/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "0dffc2f7347f4922f728b110620f9b277af29b0e7619f3d031fc8ff371fbb503"
+          "postProcessHash": "b02cc295b993333539b1c3f595a2e23259efb60d7f0f9609b375679c4b92bac7"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T21:53:28.315Z",
+          "fileName": "ja/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "92b851848e2fe94ed6a39eb555729d26d0c06f931633f7da6adea1f09d59ff82"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T21:53:28.315Z",
+          "fileName": "fr/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "6dd3a5dfd8cc5ba03d13247b7cb899c6cb813cac2856f7bc86588ee64426d0b3"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T21:53:28.315Z",
+          "fileName": "ko/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "fdcb497ad264beff5effe817d3a9ec65be46ec7f5a8643ccf8cd3d61b074198b"
         },
         "ar": {
-          "updatedAt": "2026-11-29T01:42:39.664Z",
+          "updatedAt": "2026-12-03T21:53:28.316Z",
           "fileName": "ar/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "f5dde3653df554875331e67e2f033fc67387677cdac2e08fcbc34060f15cc34c"
+          "postProcessHash": "d07d7c93af882fd5d37a9d192fb0451626c53087313c412b5c11493c1ddac5e1"
         }
       },
       "fileName": "get-started/setup/self-managed/docker.mdx"

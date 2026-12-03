@@ -137,6 +137,31 @@ docker run -d \
 
 詳細については、[&quot;Docker で CAP&#95;IPC&#95;LOCK および CAP&#95;SYS&#95;NICE の capabilities を設定する&quot;](/ja/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker)
 
+## リソース制限 {#resource-limits}
+
+サーバーは起動時に、いくつかのリソース制限 (`ulimit`) を調整します。サーバーは非特権の `clickhouse` ユーザーとして実行されるため、これらの値はコンテナのハードリミットまでしか引き上げられません。
+
+* 保留中のシグナル (`ulimit -i`) 。[サンプリングクエリプロファイラー](/ja/concepts/features/performance/troubleshoot/sampling-query-profiler)はサーバーのスレッドごとに複数のタイマーを保持し、各タイマーがこの制限にカウントされます。制限に達すると、サーバーは `CANNOT_CREATE_TIMER` を含む警告をログに記録し、該当するスレッドのプロファイリングを行いません。
+* スレッド (`ulimit -u`) 。制限が 30000 未満の場合、サーバーは警告を出力します。
+* オープンファイル (`ulimit -n`) 。サーバーは設定の `max_open_files` を使用し、これが設定されていない場合はハードリミットを使用します。
+* コアダンプのサイズ (`ulimit -c`) 。サーバーは設定の `core_dump.size_limit` を使用します。
+
+保留中のシグナルとスレッドの制限では、ホスト上の同一ユーザーのすべてのプロセスがカウントされます。これには他のコンテナ内のプロセスも含まれます。
+
+コンテナのハードリミットが低すぎる場合は、次のいずれかの対応を行ってください。1 つ目は、コンテナに制限を設定する方法です。
+
+```bash
+docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+または `SYS_RESOURCE` ケーパビリティを追加します。この場合、エントリーポイントが非特権の `clickhouse` ユーザーに切り替わる前に、自らハードリミットを引き上げます:
+
+```bash
+docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+ケーパビリティがなくても、エントリーポイントは保留中のシグナル数のソフトリミットをハードリミットまで引き上げます。
+
 ## 設定 {#configuration}
 
 このコンテナーでは、[HTTPインターフェイス](/ja/concepts/features/interfaces/http) 用にポート 8123、[ネイティブクライアント](/ja/concepts/features/interfaces/tcp) 用にポート 9000 を公開しています。

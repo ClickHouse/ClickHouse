@@ -138,6 +138,31 @@ docker run -d \
 
 更多信息，请参见[&quot;在 Docker 中配置 CAP&#95;IPC&#95;LOCK 和 CAP&#95;SYS&#95;NICE 能力&quot;](/zh/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker)
 
+## 资源限制 {#resource-limits}
+
+服务器在启动时会调整自身的若干资源限制 (`ulimit`) 。由于服务器以非特权用户 `clickhouse` 身份运行，这些限制最多只能提高到容器的硬限制：
+
+* 待处理信号 (`ulimit -i`) 。[采样查询分析器](/zh/concepts/features/performance/troubleshoot/sampling-query-profiler)会为服务器的每个线程维护若干计时器，每个计时器都会计入此限制。一旦达到该限制，服务器会在日志中记录带有 `CANNOT_CREATE_TIMER` 的警告，并且不再对受影响的线程进行性能分析。
+* 线程 (`ulimit -u`) 。如果该限制低于 30000，服务器会发出警告。
+* 打开的文件数 (`ulimit -n`) 。服务器使用其配置中的 `max_open_files`；如果未设置，则使用硬限制。
+* core 转储的大小 (`ulimit -c`) 。服务器使用其配置中的 `core_dump.size_limit`。
+
+待处理信号和线程的限制会统计主机上同一用户的所有进程，包括其他容器中的进程。
+
+如果容器的硬限制过低，可以采用以下任一方式处理。一种是为容器设置限制：
+
+```bash
+docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+或者添加 `SYS_RESOURCE` 能力，这样入口点会先自行提高硬限制，再切换到非特权的 `clickhouse` 用户：
+
+```bash
+docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+即使没有该能力，入口点仍会将待处理信号数的软限制提高到硬限制。
+
 ## 配置 {#configuration}
 
 该容器开放 8123 端口用于 [HTTP 接口](/zh/concepts/features/interfaces/http)，开放 9000 端口用于 [原生客户端](/zh/concepts/features/interfaces/tcp)。

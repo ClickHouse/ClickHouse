@@ -139,6 +139,31 @@ docker run -d \
 
 Para mais informações, consulte [&quot;Como configurar as capacidades CAP&#95;IPC&#95;LOCK e CAP&#95;SYS&#95;NICE no Docker&quot;](/pt-BR/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker)
 
+## Limites de recursos {#resource-limits}
+
+Na inicialização, o servidor ajusta vários dos seus limites de recursos (`ulimit`). Como ele é executado com o usuário sem privilégios `clickhouse`, só pode aumentá-los até os limites rígidos do contêiner:
+
+* Sinais pendentes (`ulimit -i`). O [analisador de consultas por amostragem](/pt-BR/concepts/features/performance/troubleshoot/sampling-query-profiler) mantém alguns temporizadores para cada thread do servidor, e cada temporizador conta para esse limite. Quando ele é atingido, o servidor registra avisos com `CANNOT_CREATE_TIMER` e não faz o profiling das threads afetadas.
+* Threads (`ulimit -u`). O servidor emite um aviso se o limite for inferior a 30000.
+* Arquivos abertos (`ulimit -n`). O servidor usa `max_open_files` da sua configuração ou, se essa opção não estiver definida, o limite rígido.
+* Tamanho do core dump (`ulimit -c`). O servidor usa `core_dump.size_limit` da sua configuração.
+
+Os limites de sinais pendentes e de threads contabilizam todos os processos do mesmo usuário no host, incluindo os de outros contêineres.
+
+Se um limite rígido do contêiner for baixo demais, há duas opções. Uma delas é definir os limites do contêiner:
+
+```bash
+docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+ou adicione a capability `SYS_RESOURCE`, e o entrypoint elevará os limites rígidos por conta própria antes de alternar para o usuário sem privilégios `clickhouse`:
+
+```bash
+docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+Mesmo sem a capability, o entrypoint ainda eleva o limite flexível de sinais pendentes até o limite rígido.
+
 ## Configuração {#configuration}
 
 O contêiner expõe a porta 8123 para a [interface HTTP](/pt-BR/concepts/features/interfaces/http) e a porta 9000 para o [cliente nativo](/pt-BR/concepts/features/interfaces/tcp).
