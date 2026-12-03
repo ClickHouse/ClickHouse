@@ -1,8 +1,11 @@
 #include <Storages/StorageFactory.h>
+#include <Access/Common/AccessRightsElement.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/KeyDescription.h>
+#include <Storages/VirtualColumnsDescription.h>
 #include <Interpreters/Context.h>
+#include <Disks/DiskFromAST.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/DDLTask.h>
@@ -11,9 +14,12 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Common/Exception.h>
+#include <Common/SettingsChanges.h>
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
+#include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
+#include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/StorageID.h>
@@ -26,8 +32,10 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool cloud_mode;
     extern const SettingsBool database_replicated_allow_only_replicated_engine;
     extern const SettingsBool log_queries;
+    extern const SettingsBool throw_on_unknown_storage_setting;
 }
 
 namespace ErrorCodes
@@ -41,6 +49,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int DATA_TYPE_CANNOT_BE_USED_IN_TABLES;
     extern const int UNKNOWN_SETTING;
+    extern const int ILLEGAL_COLUMN;
 }
 
 
@@ -56,8 +65,41 @@ void checkAllTypesAreAllowedInTable(const NamesAndTypesList & names_and_types)
 bool isReplayedTableDefinition(
     LoadingStrictnessLevel mode, const ASTCreateQuery & query, const ContextPtr & local_context)
 {
-    return !isFreshTableDefinition(mode, query.attach_short_syntax) || isSecondaryDDLReplay(local_context)
+    return !isFreshDefinition(mode) || query.attach_short_syntax || isSecondaryDDLReplay(local_context)
         || local_context->isRecoveryFromStoredMetadata();
+}
+
+
+void validateColumnsAgainstVirtuals(
+    const ColumnsDescription & columns, const VirtualColumnsDescription & virtuals, bool reject_reserved_names, const String & engine_name)
+{
+    for (const auto & column : columns)
+    {
+        if (virtuals.tryGet(column.name, VirtualsKind::Persistent, VirtualsMaterializationPlace::All))
+        {
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "Cannot create table with column '{}' for {} engines because it is reserved for persistent virtual column",
+                column.name, engine_name);
+        }
+
+        /// An EPHEMERAL column cannot shadow a virtual one: the header would take its type, the data the virtual's.
+        if (column.default_desc.kind == ColumnDefaultKind::Ephemeral
+            && virtuals.tryGet(column.name, VirtualsKind::Ephemeral, VirtualsMaterializationPlace::All))
+        {
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "Cannot create table with ephemeral column '{}' for {} engines "
+                "because it conflicts with a virtual column of the same name",
+                column.name, engine_name);
+        }
+
+        if (reject_reserved_names && virtuals.has(column.name))
+        {
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "Cannot create table with column '{}' for {} engines because it is reserved for a virtual column. "
+                "Use another name or enable the setting `allow_reserved_column_names`",
+                column.name, engine_name);
+        }
+    }
 }
 
 
@@ -77,11 +119,22 @@ void checkStorageSettingNames(const StorageFactory::Arguments & args)
     const auto & features = StorageFactory::instance().getStorageFeatures(args.engine_name);
     chassert(features.has_builtin_setting_fn != nullptr);
     const Settings & query_settings = local_context->getSettingsRef();
+    const bool throw_on_unknown = query_settings[Setting::throw_on_unknown_storage_setting];
     auto check = [&](std::string_view name)
     {
-        if (!features.has_builtin_setting_fn(name) && !query_settings.has(name))
+        if (features.has_builtin_setting_fn(name) || query_settings.has(name))
+            return;
+
+        if (throw_on_unknown)
             throw Exception(
-                ErrorCodes::UNKNOWN_SETTING, "Unknown setting '{}': for storage {}", name, args.engine_name);
+                ErrorCodes::UNKNOWN_SETTING,
+                "Unknown setting '{}': for storage {}. Set `throw_on_unknown_storage_setting = 0` to ignore it",
+                name, args.engine_name);
+
+        LOG_WARNING(
+            getLogger("StorageFactory"),
+            "Ignoring unknown setting '{}' for storage {} of table {}, because `throw_on_unknown_storage_setting` is disabled",
+            name, args.engine_name, args.table_id.getNameForLogs());
     };
 
     for (const auto & change : args.storage_def->settings->changes)
@@ -111,6 +164,24 @@ ContextMutablePtr StorageFactory::Arguments::getLocalContext() const
     return ptr;
 }
 
+DiskPtr StorageFactory::Arguments::getDisk(const String & name) const
+{
+    auto disk = getContext()->getDisk(name);
+    /// A short `ATTACH` uses the disk of its own stored definition, so its hosts are exempt like loading at start.
+    if (!isLoadingFromExistingMetadata(mode))
+        DiskFromAST::ensureDiskIsAllowed(disk, getLocalContext(), /* check_remote_hosts */ !query.attach_short_syntax);
+    return disk;
+}
+
+StoragePolicyPtr StorageFactory::Arguments::getStoragePolicy(const String & name) const
+{
+    auto storage_policy = getContext()->getStoragePolicy(name);
+    /// A short `ATTACH` uses the policy of its own stored definition, so its hosts are exempt like loading at start.
+    if (!isLoadingFromExistingMetadata(mode))
+        DiskFromAST::ensureStoragePolicyIsAllowed(name, getLocalContext(), /* check_remote_hosts */ !query.attach_short_syntax);
+    return storage_policy;
+}
+
 
 void StorageFactory::registerStorage(
     const std::string & name, CreatorFn creator_fn, SecretArgumentsSpec secret_arguments, StorageFeatures features, Documentation documentation)
@@ -120,6 +191,83 @@ void StorageFactory::registerStorage(
             ErrorCodes::LOGICAL_ERROR, "StorageFactory: Storage '{}' supports settings but has_builtin_setting_fn is not provided", name);
     if (!storages.emplace(name, Creator{std::move(creator_fn), features, std::move(documentation), std::move(secret_arguments)}).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "StorageFactory: the storage '{}' is not unique", name);
+}
+
+
+void StorageFactory::checkEngineFeatures(
+    const ASTCreateQuery & query, const ColumnsDescription & columns, LoadingStrictnessLevel mode, const ContextPtr & local_context) const
+{
+    const auto & name = query.storage->engine->name;
+    auto it = storages.find(name);
+    if (it == storages.end())
+    {
+        auto hints = getHints(name);
+        if (!hints.empty())
+            throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Unknown table engine {}. Maybe you meant: {}", name, toString(hints));
+        throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Unknown table engine {}", name);
+    }
+
+    const ASTStorage * storage_def = query.storage;
+
+    auto check_feature = [&](String feature_description, FeatureMatcherFn feature_matcher_fn)
+    {
+        if (!feature_matcher_fn(it->second.features))
+        {
+            String msg;
+            auto supporting_engines = getAllRegisteredNamesByFeatureMatcherFn(feature_matcher_fn);
+            for (size_t index = 0; index < supporting_engines.size(); ++index)
+            {
+                if (index)
+                    msg += ", ";
+                msg += supporting_engines[index];
+            }
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine {} doesn't support {}. "
+                            "Currently only the following engines have support for the feature: [{}]",
+                            name, feature_description, msg);
+        }
+    };
+
+    if (storage_def->settings)
+        check_feature(
+            "SETTINGS clause",
+            [](StorageFeatures features) { return features.supports_settings; });
+
+    if (storage_def->partition_by || storage_def->primary_key || storage_def->order_by || storage_def->sample_by)
+        check_feature(
+            "PARTITION_BY, PRIMARY_KEY, ORDER_BY or SAMPLE_BY clauses",
+            [](StorageFeatures features) { return features.supports_sort_order; });
+
+    if (storage_def->unique_key)
+        check_feature(
+            "UNIQUE KEY clause",
+            [](StorageFeatures features) { return features.supports_unique_key; });
+
+    if (storage_def->ttl_table)
+        check_feature(
+            "TTL clause",
+            [](StorageFeatures features) { return features.supports_ttl; });
+
+    /// Older servers could store a column `TTL` inherited from the source table (see #121335).
+    /// Accept it in a replayed definition, so such tables can still load; the `TTL` is ignored.
+    if (!columns.getColumnTTLs().empty() && !isReplayedTableDefinition(mode, query, local_context))
+        check_feature(
+            "TTL clause",
+            [](StorageFeatures features) { return features.supports_ttl; });
+
+    if (query.columns_list && query.columns_list->indices && !query.columns_list->indices->children.empty())
+        check_feature(
+            "skipping indices",
+            [](StorageFeatures features) { return features.supports_skipping_indices; });
+
+    if (query.columns_list && query.columns_list->projections && !query.columns_list->projections->children.empty())
+        check_feature(
+            "projections",
+            [](StorageFeatures features) { return features.supports_projections; });
+
+    if (query.sql_security)
+        check_feature(
+            "SQL SECURITY clause",
+            [](StorageFeatures features) { return features.supports_sql_security; });
 }
 
 
@@ -197,47 +345,7 @@ StoragePtr StorageFactory::get(
                     "Direct creation of tables with ENGINE MaterializedView "
                     "is not supported, use CREATE MATERIALIZED VIEW statement");
             }
-            auto it = storages.find(name);
-            if (it == storages.end())
-            {
-                auto hints = getHints(name);
-                if (!hints.empty())
-                    throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Unknown table engine {}. Maybe you meant: {}", name, toString(hints));
-                throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Unknown table engine {}", name);
-            }
-
-            auto check_feature = [&](String feature_description, FeatureMatcherFn feature_matcher_fn)
-            {
-                if (!feature_matcher_fn(it->second.features))
-                {
-                    String msg;
-                    auto supporting_engines = getAllRegisteredNamesByFeatureMatcherFn(feature_matcher_fn);
-                    for (size_t index = 0; index < supporting_engines.size(); ++index)
-                    {
-                        if (index)
-                            msg += ", ";
-                        msg += supporting_engines[index];
-                    }
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine {} doesn't support {}. "
-                                    "Currently only the following engines have support for the feature: [{}]",
-                                    name, feature_description, msg);
-                }
-            };
-
-            if (storage_def->settings)
-                check_feature(
-                    "SETTINGS clause",
-                    [](StorageFeatures features) { return features.supports_settings; });
-
-            if (storage_def->partition_by || storage_def->primary_key || storage_def->order_by || storage_def->sample_by)
-                check_feature(
-                    "PARTITION_BY, PRIMARY_KEY, ORDER_BY or SAMPLE_BY clauses",
-                    [](StorageFeatures features) { return features.supports_sort_order; });
-
-            if (storage_def->unique_key)
-                check_feature(
-                    "UNIQUE KEY clause",
-                    [](StorageFeatures features) { return features.supports_unique_key; });
+            checkEngineFeatures(query, columns, mode, local_context);
 
             if (!isReplayedTableDefinition(mode, query, local_context))
             {
@@ -254,33 +362,6 @@ StoragePtr StorageFactory::get(
                 if (query.columns_list)
                     KeyDescription::checkNoAlias(query.columns_list->indices, "INDEX");
             }
-
-            if (storage_def->ttl_table)
-                check_feature(
-                    "TTL clause",
-                    [](StorageFeatures features) { return features.supports_ttl; });
-
-            /// Older servers could store a column `TTL` inherited from the source table (see #121335).
-            /// Accept it in a replayed definition, so such tables can still load; the `TTL` is ignored.
-            if (!columns.getColumnTTLs().empty() && !isReplayedTableDefinition(mode, query, local_context))
-                check_feature(
-                    "TTL clause",
-                    [](StorageFeatures features) { return features.supports_ttl; });
-
-            if (query.columns_list && query.columns_list->indices && !query.columns_list->indices->children.empty())
-                check_feature(
-                    "skipping indices",
-                    [](StorageFeatures features) { return features.supports_skipping_indices; });
-
-            if (query.columns_list && query.columns_list->projections && !query.columns_list->projections->children.empty())
-                check_feature(
-                    "projections",
-                    [](StorageFeatures features) { return features.supports_projections; });
-
-            if (query.sql_security)
-                check_feature(
-                    "SQL SECURITY clause",
-                    [](StorageFeatures features) { return features.supports_sql_security; });
         }
     }
 
@@ -306,12 +387,14 @@ StoragePtr StorageFactory::get(
     chassert(arguments.getContext() == arguments.getContext()->getGlobalContext());
 
     /// The storage object and its metadata outlive the query, so route them to the table-lifetime arena instead
-    /// of fragmenting the per-CPU query arenas. Settled on query end, see `MemoryTracker::settleDriftOnQueryEnd`.
+    /// of fragmenting the per-CPU query arenas. They stay charged to the query until it ends and are settled then, see
+    /// `MemoryTracker::settleDriftOnQueryEnd`, like the data inserted into `Memory`, `Set` and `Join` tables.
     StoragePtr res;
     {
         ScopedJemallocThreadArena table_metadata_arena_scope(JemallocMergeTreeArena::getArenaIndex());
         res = storages.at(name).creator_fn(arguments);
     }
+    setCurrentQueryMemoryDriftExpected();
 
     /// A replayed definition was checked when the table was created.
     if (!isReplayedTableDefinition(mode, query, local_context))
@@ -360,11 +443,89 @@ const StorageFactory::StorageFeatures & StorageFactory::getStorageFeatures(const
     return it->second.features;
 }
 
+void StorageFactory::checkTemporaryTableEngine(const String & storage_name, const ContextPtr & context) const
+{
+    auto it = storages.find(storage_name);
+    if (it == storages.end())
+        return;
+
+    const auto & features = it->second.features;
+    if (!features.supports_temporary)
+        throw Exception(ErrorCodes::INCORRECT_QUERY,
+            "Temporary tables cannot be created with the {} table engine", storage_name);
+
+    if (context->getSettingsRef()[Setting::cloud_mode] && features.stores_data_on_disk)
+        throw Exception(ErrorCodes::INCORRECT_QUERY,
+            "Temporary tables cannot be created with the {} table engine, because it stores data on the local disk", storage_name);
+}
+
+AccessRightsElements StorageFactory::getExportAccess(const ASTCreateQuery & create) const
+{
+    return collectAccess(create, [](const StorageFeatures & features, const SettingsChanges & changes)
+    {
+        return features.get_export_access_fn ? features.get_export_access_fn(changes, /* own_engine */ true) : AccessRightsElements{};
+    });
+}
+
+AccessRightsElements StorageFactory::getCreateAccess(const ASTCreateQuery & create) const
+{
+    return collectAccess(create, [](const StorageFeatures & features, const SettingsChanges & changes)
+    {
+        return features.get_create_access_fn ? features.get_create_access_fn(changes) : AccessRightsElements{};
+    });
+}
+
+AccessRightsElements StorageFactory::collectAccess(
+    const ASTCreateQuery & create, const std::function<AccessRightsElements(const StorageFeatures &, const SettingsChanges &)> & access_of) const
+{
+    AccessRightsElements res;
+    auto add = [&](const ASTStorage & storage)
+    {
+        if (!storage.engine || !storage.settings)
+            return;
+        auto it = storages.find(storage.engine->name);
+        if (it != storages.end())
+            res.append_range(access_of(it->second.features, storage.settings->changes));
+    };
+
+    if (create.storage)
+        add(*create.storage);
+    if (create.targets)
+    {
+        for (const ASTStorage * inner_engine : create.targets->getInnerEngines())
+            add(*inner_engine);
+    }
+    return res;
+}
+
+AccessRightsElements StorageFactory::getExportAccess(const SettingsChanges & changes, const String & engine) const
+{
+    AccessRightsElements res;
+    for (const auto & [name, creator] : storages)
+    {
+        if (creator.features.get_export_access_fn)
+            res.append_range(creator.features.get_export_access_fn(changes, name == engine));
+    }
+    return res;
+}
+
+AccessRightsElements StorageFactory::getExportAccessOfAnyEngine(const SettingsChanges & changes) const
+{
+    AccessRightsElements res;
+    for (const auto & [_, creator] : storages)
+    {
+        if (creator.features.get_export_access_fn)
+            res.append_range(creator.features.get_export_access_fn(changes, /* own_engine */ true));
+    }
+    return res;
+}
+
 void throwIfUnreplicatedTableDataNotAllowed(const StorageFactory::Arguments & args)
 {
-    /// The condition matches the one in the interpreter (`!create.attach`), so it also covers `SECONDARY_CREATE`,
+    /// The condition matches the one in the interpreter, so it also covers `SECONDARY_CREATE`,
     /// which is used when other replicas of a `Replicated` database replay the query.
-    if (args.query.attach || !args.getLocalContext()->getSettingsRef()[Setting::database_replicated_allow_only_replicated_engine])
+    if (!(isFreshDefinition(args.mode) || args.mode == LoadingStrictnessLevel::SECONDARY_CREATE)
+        || !args.getLocalContext()->getSettingsRef()[Setting::database_replicated_allow_only_replicated_engine])
         return;
 
     auto database = DatabaseCatalog::instance().tryGetDatabase(args.table_id.database_name);

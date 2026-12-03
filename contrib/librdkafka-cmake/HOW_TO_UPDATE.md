@@ -4,8 +4,8 @@ In our fork of librdkafka we have a few patches that are not yet merged to upstr
 
 ## Fixes to apply
 
-Exactly the same patch set as for 2.15.1, rebased onto v2.16.0 without conflicts
-(the branch is `ClickHouse/v2.16.0`, 16 commits on top of the tag):
+The same patch set as for 2.15.1, rebased onto v2.16.0 without conflicts
+(the branch is `ClickHouse/v2.16.0`, 16 commits on top of the tag), plus the fixes listed below:
 
 - pthread_set_name_np on freebsd - https://github.com/confluentinc/librdkafka/pull/4982 (no CH PR)
 - Do not set _POSIX_C_SOURCE for FreeBSD (makes clang-15 happy) - https://github.com/confluentinc/librdkafka/pull/4157 (no CH PR)
@@ -14,6 +14,23 @@ Exactly the same patch set as for 2.15.1, rebased onto v2.16.0 without conflicts
 - Lock topic partition when reading leader epoch while fetching topic partitions - https://github.com/confluentinc/librdkafka/pull/5266 (https://github.com/ClickHouse/librdkafka/pull/14)
 - Fix lock-order-inversion in queue refcount operations - https://github.com/confluentinc/librdkafka/pull/5445 (https://github.com/ClickHouse/librdkafka/pull/15)
 - Fix lock-order-inversion in rd_kafka_q_concat0 and rd_kafka_q_prepend0 - https://github.com/confluentinc/librdkafka/pull/5446 (https://github.com/ClickHouse/librdkafka/pull/16)
+
+Fixes merged into `ClickHouse/v2.15.1` later, cherry-picked onto `ClickHouse/v2.16.0` in
+https://github.com/ClickHouse/librdkafka/pull/31:
+
+- Read rktp_op_version under the toppar lock in rd_kafka_toppar_handle_Offset (https://github.com/ClickHouse/librdkafka/pull/23)
+- Take the toppar lock in rd_kafka_toppar_fetch_backoff (https://github.com/ClickHouse/librdkafka/pull/24)
+- Do not touch the cgrp from the application thread on poll (https://github.com/ClickHouse/librdkafka/pull/26)
+- Pass list free callbacks with the type rd_list calls them with, for Clang CFI (https://github.com/ClickHouse/librdkafka/pull/27)
+
+Fixes of regressions introduced in v2.16.0 (no upstream PR yet, https://github.com/ClickHouse/librdkafka/pull/31):
+
+- Drain the metadata cache waiters on the internal main thread before `rd_kafka_destroy_internal`: upstream drains them
+  on the application thread after setting the terminate flag, which lets the main thread destroy the cache lock and
+  condvar first.
+- Treat ProduceRequests failed with `RD_KAFKA_RESP_ERR__DESTROY_BROKER` (a re-bootstrap sequence decommissions live
+  brokers) as possibly persisted and honour `retries`, like `RD_KAFKA_RESP_ERR__TRANSPORT`: otherwise `retries=0`
+  duplicates messages of a non-idempotent producer.
 
 ## ClickHouse only fixes
 
