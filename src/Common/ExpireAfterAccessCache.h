@@ -84,7 +84,7 @@ public:
         index.erase(it);
     }
 
-    size_t size() const
+    [[nodiscard]] size_t size() const
     {
         chassert(index.size() == entries.size());
         return index.size();
@@ -101,7 +101,10 @@ private:
     /// The most recently accessed entry first, so the expired entries are at the end.
     using Entries = ListWithMemoryTracking<Entry>;
 
-    bool isExpired(const Entry & entry, Clock::time_point now) const { return now - entry.last_access_time >= expiration_time; }
+    [[nodiscard]] bool isExpired(const Entry & entry, Clock::time_point now) const
+    {
+        return now - entry.last_access_time >= expiration_time;
+    }
 
     void removeExpired(Clock::time_point now)
     {
