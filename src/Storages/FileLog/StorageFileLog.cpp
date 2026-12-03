@@ -231,7 +231,7 @@ StorageFileLog::StorageFileLog(
             if (isPlainLocalDisk(*user_files_disk))
                 continue;
 
-            if (LoadingStrictnessLevel::SECONDARY_CREATE <= mode)
+            if (!isFreshDefinition(mode))
             {
                 LOG_ERROR(
                     log,
