@@ -1318,7 +1318,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                         {
                             const From value = elem.safeGet<From>();
                             if constexpr (std::is_same_v<ElementType, Int8>)
-                                v = static_cast<Int8>(value);
+                            {
+                                if (strict)
+                                    converted = accurate::convertNumeric<From, Int8, true>(value, v);
+                                else
+                                    v = static_cast<Int8>(value);
+                            }
                             else if (strict || !convert_inexact_floats)
                                 converted = accurate::convertNumeric<From, ElementType, true>(value, v);
                             else

@@ -18,6 +18,9 @@ SELECT (0, v) IN ((0, [16777217]), (1, [0])) FROM (SELECT materialize(CAST([1677
 SELECT (0, v) IN ((0, [16777216]), (1, [0])) FROM (SELECT materialize(CAST([16777216] AS QBit(Float32, 1))) AS v);
 SELECT (0, v) IN ((0, [257]), (1, [0])) FROM (SELECT materialize(CAST([256] AS QBit(BFloat16, 1))) AS v);
 SELECT (0, v) IN ((0, [256]), (1, [0])) FROM (SELECT materialize(CAST([256] AS QBit(BFloat16, 1))) AS v);
+SELECT (0, v) IN ((0, [toUInt128(256)]), (1, [toUInt128(0)])) FROM (SELECT materialize(CAST([0] AS QBit(Int8, 1))) AS v);
+SELECT (0, v) IN ((0, [toInt256(256)]), (1, [toInt256(0)])) FROM (SELECT materialize(CAST([0] AS QBit(Int8, 1))) AS v);
+SELECT (0, v) IN ((0, [toUInt128(5)]), (1, [toUInt128(0)])) FROM (SELECT materialize(CAST([5] AS QBit(Int8, 1))) AS v);
 
 SET input_format_values_deduce_templates_of_expressions = 0;
 
