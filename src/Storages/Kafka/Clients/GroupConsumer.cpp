@@ -269,6 +269,10 @@ void GroupConsumer::driveJoin(const Deadline & deadline)
                 }
                 case State::Syncing:
                 {
+                    /// The response comes when the leader of the group has sent the assignment,
+                    /// which the coordinator awaits for as long as the rebalance timeout.
+                    if (Clock::now() - join_sent_at > config.max_poll_interval + cluster.getConfig().request_timeout)
+                        throw Exception(ErrorKind::Connection, "The coordinator did not answer the request for the assignment in the group in time");
                     if (!waitReadable({&**join_connection}, deadline))
                         return;
                     const auto pending = *join_pending;
@@ -350,6 +354,7 @@ void GroupConsumer::onJoinGroupResponse(const Protocol::JoinGroupResponse & resp
         request.assignments = assignAsLeader(response);
 
     join_pending = (*join_connection)->sendRequest(request, requestDeadline());
+    join_sent_at = Clock::now();
     state = State::Syncing;
     LOG_DEBUG(
         log,
@@ -1056,6 +1061,7 @@ void GroupConsumer::sendFetches(Clock::time_point now)
             }
 
             fetcher.pending = connection.sendRequest(request, requestDeadline());
+            fetcher.sent_at = Clock::now();
             fetcher.fetched = std::move(draft.fetched);
             for (const auto & fetched : fetcher.fetched)
                 partitions.at(fetched.partition).fetch_in_flight = true;
@@ -1086,8 +1092,32 @@ std::optional<GroupConsumer::Clock::time_point> GroupConsumer::nextRetryTime(Clo
     return res;
 }
 
+void GroupConsumer::expireFetches()
+{
+    /// A poll waits for the responses only as long as its own timeout, and the next poll waits
+    /// again, so nothing else measures how long a request is in flight. The broker holds a fetch
+    /// for at most `fetch_max_wait`; with the time for a request on top of it the answer is late.
+    const auto timeout = config.fetch_max_wait + cluster.getConfig().request_timeout;
+    const auto now = Clock::now();
+    for (auto & [node_id, fetcher] : fetchers)
+    {
+        if (!fetcher.pending || now - fetcher.sent_at <= timeout)
+            continue;
+        /// The response has come while nobody polled the consumer: it is read as usual.
+        if ((*fetcher.lease)->responseAvailable())
+            continue;
+        /// The connection is closed, and the partitions are fetched again over a new one.
+        failFetcher(
+            node_id,
+            fetcher,
+            Exception(ErrorKind::Timeout, "The broker {} did not answer a fetch request in {} ms", node_id, timeout.count()));
+    }
+}
+
 bool GroupConsumer::receiveFetches(const Deadline & deadline, Clock::time_point now)
 {
+    expireFetches();
+
     std::vector<BrokerConnection *> waiting;
     for (auto & [node_id, fetcher] : fetchers)
         if (fetcher.pending)

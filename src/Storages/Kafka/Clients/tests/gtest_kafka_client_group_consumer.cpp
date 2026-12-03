@@ -1654,6 +1654,94 @@ TEST(KafkaClientGroupConsumer, FetchesFromTheReplicaThatTheLeaderPrefers)
     EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
 }
 
+TEST(KafkaClientGroupConsumer, AFetchThatTheBrokerDoesNotAnswerIsGivenUpAndSentAgain)
+{
+    auto config = consumerConfig();
+    config.fetch_max_wait = 10ms;
+    auto client_config = clientConfig();
+    client_config.request_timeout = 20ms;
+    Rig rig(config, modernBrokers(), client_config);
+    rig.expectJoin(1, {{"t", {0}}});
+
+    /// The broker takes the request and says nothing.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 1);
+    const auto connections = rig.brokers.connectionCount();
+
+    /// Every poll waits only for its own timeout. It is the request that gets late.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_TRUE(rig.errors.empty());
+    std::this_thread::sleep_for(50ms);
+
+    /// The connection is closed, and the fetch is sent again over a new one, to the same position.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Timeout, BrokerError::NONE}}));
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a"})});
+    EXPECT_EQ(rig.poll(10s), (Strings{"t[0]@0=a"}));
+    EXPECT_EQ(rig.errors.size(), 1);
+    EXPECT_EQ(rig.brokers.connectionCount(), connections + 1);
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 2);
+    EXPECT_EQ(fetches[1].request.topics[0].partitions[0].fetch_offset, 0);
+    EXPECT_EQ(rig.consumer.getStatistics().fetch_errors, 1);
+    /// The consumer is still a member of the group with the same assignment.
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+}
+
+TEST(KafkaClientGroupConsumer, AResponseToAFetchThatCameWhileNobodyPolledIsNotLate)
+{
+    auto config = consumerConfig();
+    config.fetch_max_wait = 10ms;
+    auto client_config = clientConfig();
+    client_config.request_timeout = 20ms;
+    Rig rig(config, modernBrokers(), client_config);
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+
+    /// The answer waits in the connection for longer than a request may take.
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a"})});
+    std::this_thread::sleep_for(50ms);
+
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@0=a"}));
+    EXPECT_TRUE(rig.errors.empty());
+    EXPECT_EQ(rig.brokers.count<FetchRequest>(), 1);
+}
+
+TEST(KafkaClientGroupConsumer, ASyncThatTheCoordinatorDoesNotAnswerIsGivenUpAndTheJoinIsRepeated)
+{
+    auto config = consumerConfig();
+    config.max_poll_interval = 10ms;
+    auto client_config = clientConfig();
+    client_config.request_timeout = 20ms;
+    Rig rig(config, modernBrokers(), client_config);
+
+    JoinGroupResponse join;
+    join.generation_id = 1;
+    join.protocol_name = "range";
+    join.leader = "another-member";
+    join.member_id = "member-1";
+    rig.brokers.reply<JoinGroupRequest>(join);
+
+    /// The coordinator takes the request for the assignment and says nothing.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.consumer.getStatistics().state, "syncing");
+    EXPECT_EQ(rig.brokers.count<SyncGroupRequest>(), 1);
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_TRUE(rig.errors.empty());
+    std::this_thread::sleep_for(50ms);
+
+    /// The join starts over, with a new connection to the coordinator.
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Connection, BrokerError::NONE}}));
+    EXPECT_EQ(rig.consumer.getStatistics().state, "unjoined");
+    rig.expectJoin(2, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll(10s).empty());
+    EXPECT_EQ(rig.errors.size(), 1);
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+    EXPECT_EQ(rig.brokers.count<JoinGroupRequest>(), 2);
+    EXPECT_EQ(rig.consumer.getStatistics().generation_id, 2);
+}
+
 TEST(KafkaClientGroupConsumer, AFetchErrorOfAnotherKindIsReported)
 {
     Rig rig;

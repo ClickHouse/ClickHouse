@@ -259,6 +259,8 @@ private:
     {
         std::optional<Cluster::Lease> lease;
         std::optional<BrokerConnection::PendingResponse> pending;
+        /// When the request in flight was sent: a broker that does not answer it is given up.
+        Clock::time_point sent_at{};
         /// What the request in flight asked for.
         std::vector<FetchedPartition> fetched;
         /// Do not connect to the broker before this time (after an error).
@@ -269,6 +271,8 @@ private:
     /// short: connecting to a broker, and a request with its response.
     Net::Deadline connectDeadline() const;
     Net::Deadline requestDeadline() const;
+    /// Gives up the fetch requests that the brokers took and did not answer in time.
+    void expireFetches();
 
     /// Joining the group; the consuming thread, `coordinator_mutex` is held.
     void driveJoin(const Net::Deadline & deadline);
