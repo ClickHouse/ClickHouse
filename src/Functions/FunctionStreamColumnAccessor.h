@@ -15,15 +15,15 @@ public:
     /// return_type_ is null in the instance that the function factory makes, where the stream is not known yet.
     FunctionStreamColumnAccessor(StreamColumn column_, DataTypePtr return_type_);
 
-    String getName() const override;
+    [[nodiscard]] String getName() const override;
     [[nodiscard]] StreamColumn getStreamColumn() const;
-    size_t getNumberOfArguments() const override;
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override;
-    bool isSuitableForConstantFolding() const override;
-    bool isDeterministic() const override;
-    bool isDeterministicInScopeOfQuery() const override;
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override;
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
+    [[nodiscard]] size_t getNumberOfArguments() const override;
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override;
+    [[nodiscard]] bool isSuitableForConstantFolding() const override;
+    [[nodiscard]] bool isDeterministic() const override;
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override;
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override;
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 
 private:
     const StreamColumn column;

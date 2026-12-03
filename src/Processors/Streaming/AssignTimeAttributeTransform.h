@@ -11,7 +11,7 @@ class AssignTimeAttributeTransform final : public ISimpleTransform
 public:
     AssignTimeAttributeTransform(SharedHeader input_header_, const String & time_attribute_column_);
 
-    String getName() const override;
+    [[nodiscard]] String getName() const override;
     static Block transformHeader(Block input_header, const String & time_attribute_column);
 
 protected:
