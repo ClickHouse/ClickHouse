@@ -4502,24 +4502,20 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     }
 
     /// The data parts written before the keys were changed by ALTER have the primary index for a previous primary key,
-    /// and it is analyzed with a condition of its own (see `buildIndexes`). So the primary index is used if the filter
-    /// constrains the primary key of the table or the primary key that some of the parts to read still have.
-    /// Like a condition on the primary key of the table, which does not help for the parts with a previous one,
-    /// it does not have to help for every part. But the parts with a previous key are known only after the pruning
-    /// by partition: a part that is not read does not count. So this case is decided below, after `filterParts`.
+    /// and it is analyzed with a condition of its own (see `buildIndexes`). So the primary index is used if some
+    /// of the parts to read can use it: a part with the keys of the table needs the filter to constrain the primary key
+    /// of the table, and a part with previous keys needs it to constrain the primary key of that part.
+    /// It does not have to help for every part. But the parts to read are known only after the pruning by partition:
+    /// a part that is not read does not count. So it is decided below, after `filterParts`,
+    /// unless the filter constrains none of these keys.
     const bool is_primary_key_of_table_used = !indexes->key_condition->generateUnsubstituted().alwaysUnknownOrTrue();
-    const bool can_use_previous_primary_key = !is_primary_key_of_table_used
-        && std::ranges::any_of(indexes->key_conditions_for_previous_sorting_keys, [](const auto & version_and_condition)
+    const bool is_some_previous_primary_key_used
+        = std::ranges::any_of(indexes->key_conditions_for_previous_sorting_keys, [](const auto & version_and_condition)
         {
             return !version_and_condition.second.key_condition->generateUnsubstituted().alwaysUnknownOrTrue();
         });
 
-    if (is_primary_key_of_table_used)
-    {
-        result.pk_condition_useful = true;
-        ProfileEvents::increment(ProfileEvents::SelectQueriesWithPrimaryKeyUsage);
-    }
-    else if (!can_use_previous_primary_key && settings[Setting::force_primary_key])
+    if (!is_primary_key_of_table_used && !is_some_previous_primary_key_used && settings[Setting::force_primary_key])
     {
         throw Exception(ErrorCodes::INDEX_NOT_USED,
             "Primary key ({}) is not used and setting 'force_primary_key' is set",
@@ -4536,6 +4532,9 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
 
     if (indexes->key_condition->generateUnsubstituted().alwaysFalse())
     {
+        /// No part is read, and the condition on the primary key of the table is what tells it.
+        result.pk_condition_useful = true;
+        ProfileEvents::increment(ProfileEvents::SelectQueriesWithPrimaryKeyUsage);
         result.has_exact_ranges = true;
         return std::make_shared<AnalysisResult>(std::move(result));
     }
@@ -4554,16 +4553,27 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
         log,
         result.index_stats);
 
-    if (can_use_previous_primary_key)
     {
-        const bool is_previous_primary_key_used = std::ranges::any_of(res_parts, [&](const auto & part)
+        const UInt32 sorting_key_version = metadata_snapshot->getSortingKeyVersion();
+        const auto can_use_primary_index = [&](const auto & part)
         {
-            const auto it = indexes->key_conditions_for_previous_sorting_keys.find(part.data_part->getSortingKeyVersion());
+            const UInt32 version = part.data_part->getSortingKeyVersion();
+            if (version == sorting_key_version)
+                return is_primary_key_of_table_used;
+
+            const auto it = indexes->key_conditions_for_previous_sorting_keys.find(version);
             return it != indexes->key_conditions_for_previous_sorting_keys.end()
                 && !it->second.key_condition->generateUnsubstituted().alwaysUnknownOrTrue();
-        });
+        };
 
-        if (is_previous_primary_key_used)
+        /// Without parts with previous keys among the parts to read (also when nothing is left to read),
+        /// the condition on the primary key of the table decides, as it does for a table whose keys were never changed.
+        const bool has_parts_with_previous_keys = std::ranges::any_of(
+            res_parts, [&](const auto & part) { return part.data_part->getSortingKeyVersion() != sorting_key_version; });
+        const bool is_primary_key_used
+            = has_parts_with_previous_keys ? std::ranges::any_of(res_parts, can_use_primary_index) : is_primary_key_of_table_used;
+
+        if (is_primary_key_used)
         {
             result.pk_condition_useful = true;
             ProfileEvents::increment(ProfileEvents::SelectQueriesWithPrimaryKeyUsage);
@@ -5165,7 +5175,18 @@ bool ReadFromMergeTree::requestReadingInOrder(size_t prefix_size, int direction,
     /// passes the order that the coordinator has chosen.
     const bool is_coordinated_with_other_replicas = is_parallel_reading_from_replicas || distributed_read_bucket_count > 0;
     if (!is_coordinated_with_other_replicas && prefix_size > getSortedPrefixSizeOfSortingKey())
-        return false;
+    {
+        /// Before the parts to read are chosen, the answer is about all the parts of the table, and the parts that
+        /// are not sorted well enough can be pruned: for example, they are in a partition that the query does not read.
+        /// So the parts are chosen now, as other optimizations of the plan do when they need them. It needs the filters
+        /// of the query to be in the step already, which is so once the indexes are built (see `applyFilters`).
+        if (analyzed_result_ptr || !indexes)
+            return false;
+
+        selectRangesToRead();
+        if (prefix_size > getSortedPrefixSizeOfSortingKey())
+            return false;
+    }
 
     /// FINAL reads the parts with a previous version of the keys in its own way (see `spreadMarkRangesAmongStreamsFinal`):
     /// they cannot be compared with the others by their primary index, so every part gives one stream, and the streams
