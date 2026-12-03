@@ -97,6 +97,7 @@ public:
     static InternalProfileEventsQueuePtr getInternalProfileEventsQueue();
 
     static void attachQueryForLog(const String & query_);
+    static void attachQuerySecrets(const std::vector<std::string> & secrets);
 
     /// Makes system calls to update ProfileEvents that contain info from rusage and taskstats
     static void updatePerformanceCounters();

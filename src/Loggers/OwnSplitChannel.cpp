@@ -37,9 +37,19 @@ extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
 }
 
-/// Hides credentials with `maskSecretsInText`, then applies `query_masking_rules`.
+/// Hides credentials with `maskSecretsInText`, then applies `query_masking_rules`. Runs in the thread that logs, which
+/// has the secrets of its query.
 static void maskLogMessage(Poco::Message & msg)
 {
+    /// The arguments of the format string go to `text_log`.
+    if (std::ranges::any_of(msg.getFormatStringArgs(), [](const std::string & arg) { return maskSecretsInText(std::string_view(arg)).has_value(); }))
+    {
+        std::vector<std::string> args = msg.getFormatStringArgs();
+        for (auto & arg : args)
+            maskSecretsInText(arg);
+        msg.setFormatStringArgs(args);
+    }
+
     std::optional<std::string> text = maskSecretsInText(std::string_view(msg.getText()));
     if (const auto & masker = SensitiveDataMasker::getInstance())
     {
@@ -155,16 +165,9 @@ void logToSystemTextLogQueue(
     elem.source_line = msg.getSourceLine();
     elem.message_format_string = msg.getFormatString();
 
-    /// The arguments are formatted into the message, so they are masked like it.
 #define SET_VALUE_IF_EXISTS(INDEX) \
-    do \
-    { \
-        if ((INDEX) <= msg.getFormatStringArgs().size()) \
-        { \
-            (elem.value##INDEX) = msg.getFormatStringArgs()[(INDEX) - 1]; \
-            maskSecretsInText(elem.value##INDEX); \
-        } \
-    } while (false)
+    if ((INDEX) <= msg.getFormatStringArgs().size()) \
+        (elem.value##INDEX) = msg.getFormatStringArgs()[(INDEX) - 1]
 
     SET_VALUE_IF_EXISTS(1);
     SET_VALUE_IF_EXISTS(2);

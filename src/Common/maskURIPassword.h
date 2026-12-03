@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace DB
 {
@@ -72,10 +73,16 @@ bool maskURICredentials(std::string & url);
 /** Hides credentials in free text, like an exception message or a log line, wherever the text came from:
   *   - every URL in it with `maskURICredentials`. A URL starts at its scheme and ends at whitespace, a control
   *     character, a quote, `<`, `>` or `\`, without a trailing `)`, `,`, `;`, `.` or `:`;
-  *   - the values of Azure `AccountKey=` and `SharedAccessSignature=`, up to `;` or the same terminators.
+  *   - the values of Azure `AccountKey=` and `SharedAccessSignature=`, up to `;` or the same terminators;
+  *   - the values the query of the current thread hides in its text (`CurrentThread::attachQuerySecrets`), where they
+  *     are not part of a longer word.
   * Returns the masked text, or nothing when there was nothing to mask. Costs a few substring searches otherwise.
   */
 std::optional<std::string> maskSecretsInText(std::string_view text);
 bool maskSecretsInText(std::string & text);
+
+/// The values that `masked` hides with `[HIDDEN]` in `unmasked`, two formats of the same query that differ only there.
+/// Stops at the first other difference. Values shorter than 8 bytes are left out.
+std::vector<std::string> collectHiddenValues(std::string_view unmasked, std::string_view masked);
 
 }

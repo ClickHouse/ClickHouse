@@ -3111,6 +3111,10 @@ static BlockIO executeQueryImpl(
         {
             /// IAST::formatForLogging() wipes secret parts in AST and then calls wipeSensitiveDataAndCutToLength().
             query_for_logging = out_ast->formatForLogging(log_queries_cut_to_length);
+
+            /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
+            /// the query hide these values too.
+            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), out_ast->formatForLogging()));
         }
         else
         {

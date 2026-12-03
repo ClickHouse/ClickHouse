@@ -188,15 +188,8 @@ std::vector<std::string> urlCredentials(std::string_view uri)
         const std::string name = normalizeParameterName(pair.substr(0, eq));
         const std::string_view value = pair.substr(eq + 1);
 
-        if (std::ranges::find(credential_names, name) != credential_names.end() || isSensitiveParameterName(pair.substr(0, eq)))
-        {
-            /// An echo can reproduce the value as sent or percent-decoded.
-            std::string decoded = decodeQueryComponent(value);
-            if (decoded != value)
-                add(std::string(value));
-            add(std::move(decoded));
-        }
-        else if (name == "x-amz-credential" || name == "x-goog-credential")
+        /// Before the common names, which match these too: only the key id of the value is a secret.
+        if (name == "x-amz-credential" || name == "x-goog-credential")
         {
             /// `<access key id>/<scope>`: the scope is not a secret, and the key id is echoed on its own.
             std::string decoded = decodeQueryComponent(value);
@@ -211,6 +204,14 @@ std::vector<std::string> urlCredentials(std::string_view uri)
             if (const std::string_view raw_key_id = value.substr(0, raw_end); raw_key_id != key_id)
                 add(std::string(raw_key_id));
             add(std::move(key_id));
+        }
+        else if (std::ranges::find(credential_names, name) != credential_names.end() || isSensitiveParameterName(pair.substr(0, eq)))
+        {
+            /// An echo can reproduce the value as sent or percent-decoded.
+            std::string decoded = decodeQueryComponent(value);
+            if (decoded != value)
+                add(std::string(value));
+            add(std::move(decoded));
         }
     }
     return credentials;

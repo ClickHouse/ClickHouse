@@ -50,6 +50,9 @@ String formatProviderError(int status_code, String response_body, std::string_vi
             {
                 String msg = err->optValue<String>("message", "");
                 String type = err->optValue<String>("type", "");
+                /// Decoded, the fields can show the key that a JSON escape hid from the replacement above.
+                replaceAll(msg, api_key, HIDDEN_SECRET);
+                replaceAll(type, api_key, HIDDEN_SECRET);
                 if (!msg.empty())
                     return fmt::format("HTTP {} [{}]: {}", status_code, sanitize(type), sanitize(msg));
             }

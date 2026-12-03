@@ -120,6 +120,9 @@ public:
         String query_for_logs;
         UInt64 normalized_query_hash = 0;
 
+        /// The values the query text hides (`IAST::hasSecretParts`), hidden in the messages of the query too.
+        std::shared_ptr<const std::vector<std::string>> query_secrets;
+
         // Since processors might be added on the fly within expand() function we use atomic_size_t.
         // These two fields are used for EXPLAIN PLAN / PIPELINE.
         std::shared_ptr<std::atomic_size_t> plan_step_index = std::make_shared<std::atomic_size_t>(0);
@@ -142,6 +145,7 @@ public:
     /// Mutation shared data
     void attachInternalTextLogsQueue(const InternalTextLogsQueuePtr & logs_queue, LogsLevel logs_level);
     void attachQueryForLog(const String & query_, UInt64 normalized_hash = 0);
+    void attachQuerySecrets(std::shared_ptr<const std::vector<std::string>> secrets);
     void attachInternalProfileEventsQueue(const InternalProfileEventsQueuePtr & profile_queue);
 
     /// When new query starts, new thread group is created for it, current thread becomes master thread of the query
@@ -348,6 +352,10 @@ public:
 
     void attachQueryForLog(const String & query_);
     const String & getQueryForLog() const;
+
+    /// Adds to the values that the messages of the query hide; see `SharedData::query_secrets`.
+    void attachQuerySecrets(const std::vector<std::string> & secrets);
+    const std::shared_ptr<const std::vector<std::string>> & getQuerySecrets() const { return local_data.query_secrets; }
 
     bool isQueryCanceled() const;
 

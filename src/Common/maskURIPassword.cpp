@@ -1,5 +1,7 @@
 #include <Common/HiddenSecret.h>
 #include <Common/maskSensitiveQueryParameters.h>
+#include <Common/CurrentThread.h>
+#include <Common/ThreadStatus.h>
 #include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
 
@@ -413,7 +415,14 @@ std::optional<std::string> maskURLsInText(std::string_view text)
         if (begin == separator)
             continue;
 
-        size_t end = position;
+        /// An apostrophe is valid in the userinfo, but also quotes a URL in a message, and can be escaped with '\\':
+        /// the URL runs on over them when its authority has an '@' after them.
+        size_t authority_end = position;
+        while (authority_end < text.size() && !std::string_view("/?#").contains(text[authority_end])
+               && (text[authority_end] == '\'' || text[authority_end] == '\\' || !isEndOfURLInText(text[authority_end])))
+            ++authority_end;
+        const size_t at_sign = text.substr(0, authority_end).rfind('@');
+        size_t end = at_sign != std::string_view::npos && at_sign >= position ? at_sign : position;
         while (end < text.size() && !isEndOfURLInText(text[end]))
             ++end;
         while (end > position && std::string_view("),;.:").contains(text[end - 1]))
@@ -440,21 +449,32 @@ std::optional<std::string> maskAzureSecretsInText(std::string_view text)
 {
     static constexpr std::array<std::string_view, 2> secret_keys = {"AccountKey=", "SharedAccessSignature="};
 
+    /// The next match of each key, searched again only once passed, so the text is scanned once per key.
+    std::array<size_t, secret_keys.size()> next_match{};
+    auto find_key = [&](size_t key, size_t from)
+    {
+        size_t found = text.find(secret_keys[key], from);
+        while (found != std::string_view::npos && found > 0 && isAlphaNumericASCII(text[found - 1]))
+            found = text.find(secret_keys[key], found + 1);
+        return found;
+    };
+    for (size_t key = 0; key < secret_keys.size(); ++key)
+        next_match[key] = find_key(key, 0);
+
     std::string result;
     size_t copied = 0;
     for (size_t position = 0; position < text.size();)
     {
         size_t key_begin = std::string_view::npos;
         size_t key_size = 0;
-        for (std::string_view key : secret_keys)
+        for (size_t key = 0; key < secret_keys.size(); ++key)
         {
-            size_t found = text.find(key, position);
-            while (found != std::string_view::npos && found > 0 && isAlphaNumericASCII(text[found - 1]))
-                found = text.find(key, found + 1);
-            if (found < key_begin)
+            if (next_match[key] != std::string_view::npos && next_match[key] < position)
+                next_match[key] = find_key(key, position);
+            if (next_match[key] < key_begin)
             {
-                key_begin = found;
-                key_size = key.size();
+                key_begin = next_match[key];
+                key_size = secret_keys[key].size();
             }
         }
         if (key_begin == std::string_view::npos)
@@ -482,12 +502,150 @@ std::optional<std::string> maskAzureSecretsInText(std::string_view text)
 
 }
 
+namespace
+{
+
+/// The values of the query of the current thread (`ThreadStatus::getQuerySecrets`) in `text`, where they are not
+/// part of a longer word, or nothing when there are none.
+std::optional<std::string> maskQuerySecretsInText(std::string_view text)
+{
+    if (!DB::CurrentThread::isInitialized())
+        return std::nullopt;
+    const auto & secrets = DB::CurrentThread::get().getQuerySecrets();
+    if (!secrets)
+        return std::nullopt;
+
+    /// Not `VectorWithMemoryTracking`: this runs while an exception is constructed, which must not throw another one.
+    std::vector<std::pair<size_t, size_t>> ranges;
+    for (const auto & secret : *secrets)
+    {
+        if (secret.empty())
+            continue;
+        for (size_t position = text.find(secret); position != std::string_view::npos; position = text.find(secret, position + 1))
+        {
+            const size_t end = position + secret.size();
+            if ((position > 0 && isWordCharASCII(text[position - 1])) || (end < text.size() && isWordCharASCII(text[end])))
+                continue;
+            ranges.emplace_back(position, end);
+        }
+    }
+    if (ranges.empty())
+        return std::nullopt;
+
+    std::ranges::sort(ranges);
+    std::string result;
+    size_t copied = 0;
+    for (const auto & [begin, end] : ranges)
+    {
+        if (end <= copied)
+            continue;
+        if (begin >= copied)
+        {
+            result.append(text, copied, begin - copied);
+            result.append(DB::HIDDEN_SECRET);
+        }
+        copied = end;
+    }
+    result.append(text, copied);
+    return result;
+}
+
+}
+
 std::optional<std::string> DB::maskSecretsInText(std::string_view text)
 {
     std::optional<std::string> result = maskURLsInText(text);
     if (auto without_azure_secrets = maskAzureSecretsInText(result ? std::string_view(*result) : text))
         result = std::move(without_azure_secrets);
+    if (auto without_query_secrets = maskQuerySecretsInText(result ? std::string_view(*result) : text))
+        result = std::move(without_query_secrets);
     return result;
+}
+
+std::vector<std::string> DB::collectHiddenValues(std::string_view unmasked, std::string_view masked)
+{
+    /// How much of the masked text after a marker is looked for in the unmasked one, to find where the value ends.
+    static constexpr size_t MAX_ANCHOR_SIZE = 64;
+
+    std::vector<std::string> values;
+    /// A shorter value is not looked for: it is unlikely a credential, like `900` in `X-Amz-Expires=900`, which a
+    /// presigned URL hides with the rest, and would hide the same characters in unrelated text, like in `127.0.0.1`.
+    static constexpr size_t MIN_VALUE_SIZE = 8;
+
+    auto add = [&](std::string_view value)
+    {
+        if (value.size() < MIN_VALUE_SIZE || value == HIDDEN_SECRET)
+            return;
+        values.emplace_back(value);
+        /// A value is formatted as an escaped literal: a message can show it unescaped.
+        if (value.contains('\\'))
+        {
+            std::string unescaped;
+            for (size_t i = 0; i < value.size(); ++i)
+            {
+                if (value[i] == '\\' && i + 1 < value.size())
+                    ++i;
+                unescaped += value[i];
+            }
+            values.push_back(std::move(unescaped));
+        }
+    };
+
+    /// A marker can hide several literals, like `'[HIDDEN]'` for `'a', 'b'`: each one is added on its own too.
+    /// The value starts inside a literal when the marker was quoted.
+    auto add_with_literals = [&](std::string_view value)
+    {
+        add(value);
+        bool in_literal = true;
+        size_t literal_begin = 0;
+        bool has_quotes = false;
+        for (size_t k = 0; k < value.size(); ++k)
+        {
+            if (value[k] == '\\')
+            {
+                ++k;
+                continue;
+            }
+            if (value[k] != '\'')
+                continue;
+            has_quotes = true;
+            if (in_literal)
+                add(value.substr(literal_begin, k - literal_begin));
+            else
+                literal_begin = k + 1;
+            in_literal = !in_literal;
+        }
+        if (has_quotes && in_literal)
+            add(value.substr(literal_begin));
+    };
+
+    size_t i = 0;
+    size_t j = 0;
+    while (i < unmasked.size() && j < masked.size())
+    {
+        if (masked.substr(j).starts_with(HIDDEN_SECRET) && !unmasked.substr(i).starts_with(HIDDEN_SECRET))
+        {
+            j += HIDDEN_SECRET.size();
+            const size_t next_marker = std::min(masked.find(HIDDEN_SECRET, j), masked.size());
+            const std::string_view anchor = masked.substr(j, std::min(next_marker - j, MAX_ANCHOR_SIZE));
+            const size_t value_end = anchor.empty() ? unmasked.size() : unmasked.find(anchor, i);
+            if (value_end == std::string_view::npos)
+                break;
+            add_with_literals(unmasked.substr(i, value_end - i));
+            i = value_end;
+        }
+        else if (unmasked[i] == masked[j])
+        {
+            ++i;
+            ++j;
+        }
+        else
+        {
+            /// The texts differ by something else, like a `query_masking_rules` replacement: stop aligning them.
+            break;
+        }
+    }
+    return values;
 }
 
 bool DB::maskSecretsInText(std::string & text)
