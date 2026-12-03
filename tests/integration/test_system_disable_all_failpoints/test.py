@@ -76,7 +76,8 @@ def test_requires_system_failpoint_privilege():
 def test_releases_parked_queries_and_allows_reenable(require_failpoints):
     # On failure, release the failpoints before collecting background results.
     with ExitStack() as results, ExitStack() as cleanup:
-        for name in ("infinite_sleep", "dummy_pausable_failpoint"):
+        pause_failpoints = ("dummy_pausable_failpoint", "infinite_sleep")
+        for name in pause_failpoints:
             cleanup.callback(
                 node.query, f"SYSTEM DISABLE FAILPOINT {name}", timeout=QUERY_TIMEOUT
             )
@@ -115,18 +116,18 @@ def test_releases_parked_queries_and_allows_reenable(require_failpoints):
         parked.process.wait(timeout=QUERY_TIMEOUT)
         waiter.process.wait(timeout=QUERY_TIMEOUT)
         assert (
-            failpoint_state("dummy_pausable_failpoint", "infinite_sleep")
+            failpoint_state(*pause_failpoints)
             == "dummy_pausable_failpoint\t0\ninfinite_sleep\t0\n"
         )
 
         # A stale channel would accept `SYSTEM NOTIFY FAILPOINT` even with the
         # failpoint disabled. Check before re-enabling or running cleanup.
-        error = node.query_and_get_error(
-            "SYSTEM NOTIFY FAILPOINT infinite_sleep", timeout=QUERY_TIMEOUT
-        )
-        assert (
-            "BAD_ARGUMENTS" in error and "Cannot find channel for fail point" in error
-        )
+        for name in pause_failpoints:
+            error = node.query_and_get_error(
+                f"SYSTEM NOTIFY FAILPOINT {name}", timeout=QUERY_TIMEOUT
+            )
+            assert "BAD_ARGUMENTS" in error
+            assert f"Cannot find channel for fail point {name}" in error
 
         parked_again = start_query_at_failpoint(
             results,
@@ -139,3 +140,15 @@ def test_releases_parked_queries_and_allows_reenable(require_failpoints):
         # verifies that re-enabling created one and releases the parked query.
         node.query("SYSTEM NOTIFY FAILPOINT infinite_sleep", timeout=QUERY_TIMEOUT)
         parked_again.process.wait(timeout=QUERY_TIMEOUT)
+
+        # Park another query on the re-enabled channel for the second bulk reset.
+        parked_for_reset = node.get_query_request(
+            "SELECT sleep(0) FORMAT Null",
+            query_id="disable_all_parked_for_second_reset",
+            timeout=BACKGROUND_TIMEOUT,
+        )
+        results.callback(parked_for_reset.get_answer)
+        node.query("SYSTEM WAIT FAILPOINT infinite_sleep PAUSE", timeout=QUERY_TIMEOUT)
+        assert parked_for_reset.process.poll() is None
+        node.query(DISABLE_ALL, timeout=QUERY_TIMEOUT)
+        parked_for_reset.process.wait(timeout=QUERY_TIMEOUT)
