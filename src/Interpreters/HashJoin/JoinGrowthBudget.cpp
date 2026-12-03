@@ -5,6 +5,7 @@
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 
+#include <algorithm>
 #include <bit>
 
 namespace ProfileEvents
@@ -81,9 +82,9 @@ size_t JoinGrowthBudget::bucketsToGrowFrom(size_t size_degree) const
     {
         if (table.largest_size_degree.load(std::memory_order_relaxed) < size_degree)
             continue;
-        /// A bucket is told to grow from a size at most once: it outgrows the size, and in the Robin Hood mode it never asks.
-        const size_t grown = table.grown_from_size[size_degree].load(std::memory_order_relaxed);
-        chassert(grown <= buckets);
+        /// A bucket whose `realloc` throws stays at its size and is told to grow again, so in a failing query `grown_from_size`
+        /// can exceed `buckets`.
+        const size_t grown = std::min(table.grown_from_size[size_degree].load(std::memory_order_relaxed), buckets);
         result += buckets - grown;
     }
     return result;
