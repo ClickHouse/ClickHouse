@@ -5,7 +5,7 @@ DROP TABLE IF EXISTS t_cache_storage_src;
 -- The storage of a cache dictionary is not accounted to the source query of an update: its max_memory_usage bounds only the read.
 CREATE TABLE t_cache_storage_src (id UInt64, a String, b UInt64) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 8;
 INSERT INTO t_cache_storage_src SELECT number, repeat(toString(number % 10), 60000), number FROM numbers(1, 600);
-INSERT INTO t_cache_storage_src SELECT number, concat('A', toString(number), repeat('-', 70000)), number FROM numbers(1001, 3);
+INSERT INTO t_cache_storage_src SELECT number, concat('A', toString(number), repeat('-', 50000)), number FROM numbers(1001, 3);
 
 CREATE DICTIONARY dict_cache_storage (id UInt64, a String DEFAULT 'none', b UInt64 DEFAULT 0)
 PRIMARY KEY id
