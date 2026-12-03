@@ -256,6 +256,30 @@ read_with_query_condition_cache t_05339 1
 read_with_query_condition_cache t_05339_s3 1
 read_with_query_condition_cache t_05339_s3_glob 0
 
+# A statistics-only TopN over object storage and a data lake: the rerun skips the row groups that the TopK entry of
+# the first run excludes. `v != 1200000` holds in every row group, so its predicate entry is never written, and one
+# that the narrowed rerun wrote would make the count smaller. One session: the TopK entries are written when the
+# pipeline is destroyed.
+declare -A rerun_results
+for t in t_05339_s3 t_05339_iceberg; do
+    topn="SELECT s FROM ${t} WHERE v != 1200000 ORDER BY s DESC LIMIT 3"
+    count="SELECT count() FROM ${t} WHERE v != 1200000"
+    with_cache=$(${CLICKHOUSE_CLIENT} --query "
+        ${topn} SETTINGS ${qcc_settings}, use_query_condition_cache = 1, log_comment = '${t}_rerun_1';
+        ${topn} SETTINGS ${qcc_settings}, use_query_condition_cache = 1, log_comment = '${t}_rerun_2';
+        ${count} SETTINGS ${qcc_settings}, use_query_condition_cache = 1")
+    without_cache=$(${CLICKHOUSE_CLIENT} --query "
+        ${topn} SETTINGS ${qcc_settings}, use_query_condition_cache = 0;
+        ${count} SETTINGS ${qcc_settings}, use_query_condition_cache = 0")
+    reference=$(head -n -1 <<< "${without_cache}")
+    same_results=0
+    [ "$(head -n -1 <<< "${with_cache}")" = "$(printf '%s\n%s' "${reference}" "${reference}")" ] && same_results=1
+    same_count=0
+    [ "$(tail -n 1 <<< "${with_cache}")" = "$(tail -n 1 <<< "${without_cache}")" ] && same_count=1
+    rerun_results[${t}]="${t}: the reruns return the result without the cache: ${same_results}
+${t}: the count after the reruns is the count without the cache: ${same_count}"
+done
+
 # One scan of `system.query_log`, which is slow.
 ${CLICKHOUSE_CLIENT} --query "
     SYSTEM FLUSH LOGS query_log;
@@ -304,6 +328,18 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT ProfileEvents['ParquetTopKSkippedRowGroups'], ProfileEvents['ParquetRowsFilterExpression']
     FROM log_05339 WHERE log_comment = 'glob';"
 report_query_condition_cache t_05339_s3_glob
+
+echo "-- a rerun over object storage and a data lake skips the row groups that the TopK entry excludes"
+for t in t_05339_s3 t_05339_iceberg; do
+    echo "${rerun_results[${t}]}"
+    ${CLICKHOUSE_CLIENT} --query "
+        SELECT '${t}: the first run skips no row group by the cache:',
+            ProfileEvents['ObjectStorageQueryConditionCacheSkippedRowGroups'] = 0
+        FROM log_05339 WHERE log_comment = '${t}_rerun_1';
+        SELECT '${t}: the rerun skips row groups by the cache:',
+            ProfileEvents['QueryConditionCacheHits'] > 0 AND ProfileEvents['ObjectStorageQueryConditionCacheSkippedRowGroups'] > 0
+        FROM log_05339 WHERE log_comment = '${t}_rerun_2';"
+done
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_05339; DROP TABLE t_05339_s3; DROP TABLE t_05339_s3_glob; DROP TABLE t_05339_iceberg; DROP TABLE log_05339"
 rm -f "${USER_FILES_PATH}/${CLICKHOUSE_DATABASE}/05339.parquet"

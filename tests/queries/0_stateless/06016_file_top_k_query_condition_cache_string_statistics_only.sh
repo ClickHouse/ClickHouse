@@ -45,6 +45,7 @@ for query in \
     "nullable|SELECT s FROM file('${DIR}/06016.parquet', Parquet, 's Nullable(String), n UInt64') WHERE s != '' ORDER BY s DESC LIMIT 10" \
     "lowcardinality|SELECT s FROM file('${DIR}/06016.parquet', Parquet, 's LowCardinality(String), n UInt64') WHERE s != '' ORDER BY s LIMIT 10" \
     "lowcardinality_desc|SELECT s FROM file('${DIR}/06016.parquet', Parquet, 's LowCardinality(String), n UInt64') WHERE s != '' ORDER BY s DESC LIMIT 10" \
+    "lowcardinality_nullable|SELECT s FROM file('${DIR}/06016.parquet', Parquet, 's LowCardinality(Nullable(String)), n UInt64') WHERE s != '' ORDER BY s DESC LIMIT 10" \
     "plain|SELECT s FROM file('${DIR}/06016_plain.parquet') WHERE s != '' ORDER BY s LIMIT 10" \
     "nulls|SELECT s FROM file('${DIR}/06016_nulls.parquet') WHERE s != '' ORDER BY s LIMIT 10" \
     "nulls_first|SELECT s FROM file('${DIR}/06016_nulls.parquet') ORDER BY s DESC NULLS FIRST LIMIT 10" \
@@ -67,8 +68,8 @@ done
 # The reruns of the last query read only the row groups that its TopK entry kept, so they must not write an entry of
 # its predicate, which would drop the other row groups for every read with that predicate.
 ${CLICKHOUSE_CLIENT} --query "
-    SELECT 'count with the cache', count() FROM t_06016 WHERE s > 'c' SETTINGS use_query_condition_cache = 1;
-    SELECT 'count without the cache', count() FROM t_06016 WHERE s > 'c' SETTINGS use_query_condition_cache = 0;"
+    SELECT 'count with the cache', count() FROM t_06016 WHERE s > 'c' SETTINGS ${SETTINGS}, use_query_condition_cache = 1;
+    SELECT 'count without the cache', count() FROM t_06016 WHERE s > 'c' SETTINGS ${SETTINGS}, use_query_condition_cache = 0;"
 
 # A rerun skips the row groups through the cache, and reads a few of the 100 row groups, except over the file with
 # NULLs, where no row group has a range of the sort column. Only the queries above: the test runner gives the other
@@ -78,7 +79,7 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT log_comment, max(ProfileEvents['QueryConditionCacheHits'] > 0), max(ProfileEvents['ParquetReadRowGroups'] < 10)
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
-        AND match(log_comment, '^06016_(asc|desc|offset|nullable|lowcardinality|lowcardinality_desc|plain|nulls|nulls_first|poison)_[12]\$')
+        AND match(log_comment, '^06016_(asc|desc|offset|nullable|lowcardinality|lowcardinality_desc|lowcardinality_nullable|plain|nulls|nulls_first|poison)_[12]\$')
     GROUP BY log_comment
     ORDER BY log_comment;
     DROP TABLE t_06016;"
