@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-03T21:56:39.337Z",
+          "updatedAt": "2026-12-03T22:08:24.471Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "es": {
-          "updatedAt": "2026-12-03T21:56:38.602Z",
+          "updatedAt": "2026-12-03T22:08:23.949Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "zh": {
-          "updatedAt": "2026-12-03T21:56:39.138Z",
+          "updatedAt": "2026-12-03T22:08:24.326Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T21:56:38.935Z",
+          "updatedAt": "2026-12-03T22:08:24.178Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "ja": {
-          "updatedAt": "2026-12-03T21:56:38.731Z",
+          "updatedAt": "2026-12-03T22:08:24.026Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "ru": {
-          "updatedAt": "2026-12-03T21:56:39.039Z",
+          "updatedAt": "2026-12-03T22:08:24.253Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "ar": {
-          "updatedAt": "2026-12-03T21:56:39.238Z",
+          "updatedAt": "2026-12-03T22:08:24.398Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "ko": {
-          "updatedAt": "2026-12-03T21:56:38.834Z",
+          "updatedAt": "2026-12-03T22:08:24.103Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         }
@@ -88020,47 +88020,47 @@
     },
     {
       "fileId": "f6139db5984805672a3b4f91bda023d3983c4da4381dbdb7f105ac51e8e16570",
-      "versionId": "2fa15e851658cc32ea7347db2217e3cfc207414e783d4c558fb64589fbd73f4f",
+      "versionId": "f02d6673c95b05266849caa79e6b62d575d1de9e1ec80e1d2a7471ecc4629371",
       "translations": {
-        "es": {
-          "updatedAt": "2026-09-24T10:24:07.587Z",
-          "fileName": "es/reference/statements/create/dictionary/attributes.mdx",
-          "postProcessHash": "83f897290a9269955b5789312b1b28fa78e7580ef23ed401941e3adab745b682"
-        },
-        "ja": {
-          "updatedAt": "2026-09-24T10:24:07.588Z",
-          "fileName": "ja/reference/statements/create/dictionary/attributes.mdx",
-          "postProcessHash": "7286ad1510991a647afcb60c994f0c64bfb448de79afa03a6e2d6777e59a5066"
-        },
-        "ko": {
-          "updatedAt": "2026-09-24T10:24:07.588Z",
-          "fileName": "ko/reference/statements/create/dictionary/attributes.mdx",
-          "postProcessHash": "b2911d03ffea223b1e0334071e7b5a3718afa6ef150ba2a73bcd11aa8dd09913"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-09-24T10:24:07.589Z",
-          "fileName": "pt-BR/reference/statements/create/dictionary/attributes.mdx",
-          "postProcessHash": "e188db1c4d59bbc51682a0b9669a7a96bf4d5c3b1db4c0e4123b2516acf9dda7"
-        },
-        "ru": {
-          "updatedAt": "2026-09-24T10:24:07.589Z",
-          "fileName": "ru/reference/statements/create/dictionary/attributes.mdx",
-          "postProcessHash": "4abef52d8cb119bce0d2db9af6d3437b36d3a5fbe3c88c60cde56efc227b3d43"
-        },
         "zh": {
-          "updatedAt": "2026-09-24T10:24:07.589Z",
+          "updatedAt": "2026-12-03T22:08:26.447Z",
           "fileName": "zh/reference/statements/create/dictionary/attributes.mdx",
-          "postProcessHash": "930030e0959eb273235b0b12df9da30f033c83bf47a7648f6493b3441947ed7e"
-        },
-        "ar": {
-          "updatedAt": "2026-09-24T10:24:07.590Z",
-          "fileName": "ar/reference/statements/create/dictionary/attributes.mdx",
-          "postProcessHash": "1fdec8b6d1f2905cf42ba93572fa0b51709e62b6512dcb14d4d12765ae11ad4a"
+          "postProcessHash": "79e9595cec4f26ebdf4cd714cab60820969c773d171383ffaedd5b9c2e727cd1"
         },
         "fr": {
-          "updatedAt": "2026-09-24T10:24:07.590Z",
+          "updatedAt": "2026-12-03T22:08:26.448Z",
           "fileName": "fr/reference/statements/create/dictionary/attributes.mdx",
-          "postProcessHash": "2a0f6424dc76b6d5a2f9abc76f08e1bc8feb09397276dce34910c7de5bfe49fc"
+          "postProcessHash": "86a327fabd1979e2cef065bdba02ba0dc766ef50be5f1d0f4464afeb15793be0"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T22:08:26.448Z",
+          "fileName": "ru/reference/statements/create/dictionary/attributes.mdx",
+          "postProcessHash": "ba81e1aea49c45c212ef4ca8a602ba104d5dad506b1bce94405bcc2ccceda355"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T22:08:26.449Z",
+          "fileName": "ar/reference/statements/create/dictionary/attributes.mdx",
+          "postProcessHash": "850d10224a0c5fc82bceb37eca1a24d127356ad9d62b76639600ad53cced7f4b"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T22:08:26.449Z",
+          "fileName": "pt-BR/reference/statements/create/dictionary/attributes.mdx",
+          "postProcessHash": "6660a25653ce92ea878bb98526290f571cff28d45637ba5acb0cd8869916ccfb"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T22:08:26.449Z",
+          "fileName": "es/reference/statements/create/dictionary/attributes.mdx",
+          "postProcessHash": "b078eae99eb936f2fb49aaa43bb28ade0ec5fb2b5b43ea99247ad33383ee30c4"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T22:08:26.449Z",
+          "fileName": "ko/reference/statements/create/dictionary/attributes.mdx",
+          "postProcessHash": "23bee48f559db3d1a24805e01b7a54c6b7db9ec5223a0a8910e21622b56e0733"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T22:08:26.450Z",
+          "fileName": "ja/reference/statements/create/dictionary/attributes.mdx",
+          "postProcessHash": "547625a68ef722f1204bead1c25f18736b3d75e57b2b3c5e93129e45f9122af4"
         }
       },
       "fileName": "reference/statements/create/dictionary/attributes.mdx"
