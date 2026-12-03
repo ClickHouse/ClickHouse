@@ -511,7 +511,7 @@ protected:
             return;
 
         const auto & buckets = data(place)->buckets;
-        auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(buckets.size()));
+        auto aggregator = derived().createAggregator(getStackSizeForTwoStacks([&](size_t) { return buckets.size(); }));
 
         /// Visit the populated buckets in ascending index order, feeding each into the sliding window when its
         /// grid point's window reaches it. When most bucket slots are populated (`use_range_scan`) looking each
@@ -567,14 +567,10 @@ protected:
 
         data(place)->samples.withSortedSamples([&](std::span<const typename Samples::Sample> samples)
         {
-            /// The two-stack queue is sized for the populated buckets, as for a state with a map of buckets: each of them
-            /// is one run of the sorted samples, and sparse samples can hold far more samples than buckets.
-            size_t num_populated_buckets = 0;
-            forEachSampleRun(samples, [&](size_t bucket_index, std::span<const typename Samples::Sample>)
-            {
-                num_populated_buckets += (bucket_index != NO_BUCKET);
-            });
-            auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(num_populated_buckets));
+            /// The two-stack queue is sized for the populated buckets, as for a state with a map of buckets: a sparse state
+            /// can hold far more samples than buckets.
+            auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(
+                [&](size_t limit) { return countPopulatedBuckets(samples, limit); }));
 
             size_t grid_index = 0;
             /// The buckets that left the window of a grid point are removed once, before a bucket that enters it is added.
@@ -624,6 +620,23 @@ protected:
             f(sample_class.bucket_index, samples.subspan(pos, run_end - pos));
             pos = run_end;
         }
+    }
+
+    /// Counts the buckets of the sorted samples, each of them one run of the samples as in `forEachSampleRun`, up to `limit`.
+    size_t countPopulatedBuckets(std::span<const typename Samples::Sample> samples, size_t limit) const
+    {
+        size_t num_populated_buckets = 0;
+        size_t pos = 0;
+        while (pos < samples.size() && num_populated_buckets < limit)
+        {
+            const SampleClass sample_class = classifySample(samples[pos].first);
+            num_populated_buckets += (sample_class.bucket_index != NO_BUCKET);
+            const Int64 run_end_time = static_cast<Int64>(sample_class.time_range.end_time);
+            ++pos;
+            while (pos < samples.size() && static_cast<Int64>(samples[pos].first) <= run_end_time)
+                ++pos;
+        }
+        return num_populated_buckets;
     }
 
     /// Closed range `[start_time, end_time]` of timestamps with the scale of the input columns.
@@ -1229,16 +1242,24 @@ private:
     /// The enable threshold is compared to the average number of populated buckets per window (not the dense
     /// maximum), so sparse data stays on the cheaper recompute path; the hard cap still forces two-stacks
     /// for large windows, where a low average can hide a locally dense window.
-    [[nodiscard]] size_t getStackSizeForTwoStacks(size_t num_populated_buckets) const
+    /// `count_populated_buckets(limit)` returns the number of populated buckets and may stop counting at `limit`. A flat
+    /// state counts them with a pass over its samples, so it is called only when the result depends on it.
+    template <typename CountPopulatedBuckets>
+    [[nodiscard]] size_t getStackSizeForTwoStacks(CountPopulatedBuckets && count_populated_buckets) const
     {
         if constexpr (requires { Traits::AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS; Traits::BPW_TO_FORCE_TWO_STACKS; })
         {
+            const bool force_two_stacks = buckets_per_window >= Traits::BPW_TO_FORCE_TWO_STACKS;
+            /// The average below is at most `buckets_per_window`, so a window narrower than both thresholds recomputes without counting.
+            if (!force_two_stacks && buckets_per_window < Traits::AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS)
+                return 0;
+            /// A forced two-stack queue reserves at most `buckets_per_window`, so the counting stops there.
+            const size_t num_populated_buckets = count_populated_buckets(force_two_stacks ? buckets_per_window : bucket_count);
             const size_t avg_buckets_in_window = bucket_count
                 ? static_cast<size_t>(static_cast<double>(buckets_per_window) * static_cast<double>(num_populated_buckets)
                     / static_cast<double>(bucket_count))
                 : 0;
-            const bool use_two_stacks = avg_buckets_in_window >= Traits::AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS
-                || buckets_per_window >= Traits::BPW_TO_FORCE_TWO_STACKS;
+            const bool use_two_stacks = force_two_stacks || avg_buckets_in_window >= Traits::AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS;
             /// Reserve at most `buckets_per_window`, but capped by `num_populated_buckets` - else a huge window
             /// (forced onto two-stacks by the hard cap) would `reserve(~INT64_MAX)` and fail to allocate.
             return use_two_stacks ? std::min(buckets_per_window, num_populated_buckets) : 0;
