@@ -49,7 +49,10 @@ public:
     /// in a filter is the database of the reader. See `AddDefaultDatabaseVisitor::visitDDLWithParent`.
     std::vector<std::pair<RowPolicyFilterType, ASTPtr>> filters;
 
-    /// Sets the filter of the type. There is one filter per type: a filter set earlier is replaced.
+    /// A query can set the filter of one type more than once (`USING a, USING b`). The last one is in effect:
+    /// `InterpreterCreateRowPolicyQuery` applies them in order. Every one of them is kept and is formatted,
+    /// in this order: a filter that is replaced is still a part of the text of the query, and what has to be
+    /// hidden in the logs is searched for in the tree.
     void addFilter(RowPolicyFilterType filter_type, ASTPtr expression);
 
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;

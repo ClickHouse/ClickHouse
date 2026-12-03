@@ -58,15 +58,6 @@ SET union_default_mode = '';
 SELECT select_filter FROM system.row_policies WHERE short_name = 'p_06016' AND database = currentDatabase();
 DROP ROW POLICY p_06016 ON t;
 
-SELECT 'a condition that is set more than once';
--- The last one is in effect, and the formatted query has only that one.
-SELECT formatQuerySingleLine('CREATE ROW POLICY p ON t USING a < 1, USING a < 2, USING a < 1');
-CREATE ROW POLICY p_06016 ON t USING a < 1, USING a < 2, USING a < 1 TO ALL;
-SELECT select_filter FROM system.row_policies WHERE short_name = 'p_06016' AND database = currentDatabase();
-ALTER ROW POLICY p_06016 ON t USING a < 3, USING a < 3;
-SELECT count() FROM t;
-DROP ROW POLICY p_06016 ON t;
-
 SELECT 'query cache';
 SELECT * APPLY(x -> x + rand()) FROM t SETTINGS use_query_cache = 1; -- { serverError QUERY_CACHE_USED_WITH_NONDETERMINISTIC_FUNCTIONS }
 

@@ -206,11 +206,14 @@ TEST(ExpressionsInChildren, CopyAndRoundTripsKeepTheTreeHash)
     for (const auto & query : queries)
         check(query);
 
-    /// The filter of a row policy that is set more than once: the last one is kept, and the formatted query has it once.
+    /// The filter of a row policy that is set more than once: every one is a child, and is formatted, in the order of the query.
     check("CREATE ROW POLICY p ON t USING marker, USING marker");
     check("ALTER ROW POLICY p ON t USING marker, USING a, USING marker");
-    EXPECT_EQ(parse("CREATE ROW POLICY p ON t USING a, USING b, USING a")->formatWithSecretsOneLine(), "CREATE ROW POLICY p ON t FOR SELECT USING a");
-    EXPECT_EQ(parse("ALTER ROW POLICY p ON t USING a, USING NONE")->children.size(), 0);
+    check("ALTER ROW POLICY p ON t USING marker, USING NONE");
+    EXPECT_EQ(parse("CREATE ROW POLICY p ON t USING marker, USING marker")->children.size(), 2);
+    EXPECT_EQ(
+        parse("CREATE ROW POLICY p ON t USING a, USING b, USING a")->formatWithSecretsOneLine(),
+        "CREATE ROW POLICY p ON t FOR SELECT USING a FOR SELECT USING b FOR SELECT USING a");
 
     for (const auto & query : queries_without_markers)
     {

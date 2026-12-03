@@ -65,12 +65,14 @@ namespace
         }
 
         boost::container::flat_set<std::string_view> commands;
+        boost::container::flat_set<RowPolicyFilterType> seen_types;
         String filter;
         String check;
 
         do
         {
             commands.clear();
+            seen_types.clear();
             filter.clear();
             check.clear();
 
@@ -78,6 +80,11 @@ namespace
             for (auto & [filter_type, str] : filters_as_strings)
             {
                 if (str.empty())
+                    continue;
+                /// A query can set the filter of one type more than once (`USING a, USING b`), and the last one
+                /// is in effect. Every one of them is a child of the query, so every one is written, in the order
+                /// of the query: only the first filter of a type that is not written yet can be a part of this clause.
+                if (!seen_types.insert(filter_type).second)
                     continue;
                 const auto & type_info = RowPolicyFilterTypeInfo::get(filter_type);
                 if (type_info.is_check)
@@ -140,18 +147,6 @@ ASTPtr ASTCreateRowPolicyQuery::clone() const
 
 void ASTCreateRowPolicyQuery::addFilter(RowPolicyFilterType filter_type, ASTPtr expression)
 {
-    /// A query can set the filter of one type more than once (`USING a, USING b`), and the last one is in effect:
-    /// `InterpreterCreateRowPolicyQuery` applies them in order. Only that one is kept, so a filter without
-    /// an effect is not a part of the tree, and the formatted query, which has every filter once, is parsed
-    /// into the same tree.
-    const auto previous = std::find_if(filters.begin(), filters.end(), [&](const auto & elem) { return elem.first == filter_type; });
-    if (previous != filters.end())
-    {
-        if (previous->second)
-            children.erase(std::find(children.begin(), children.end(), previous->second));
-        filters.erase(previous);
-    }
-
     if (expression)
     {
         /// One clause can define the filters of several commands, and every filter is a child of its own.
