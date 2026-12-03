@@ -446,14 +446,20 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
         "then 'attelemnotnull' else '''t''' end as element_not_null")};
     std::string element_not_null = elem_result[0][0].as<std::string>();
 
-    /// `pg_collation.collisdeterministic` exists only on PostgreSQL 12+, where non-deterministic collations
-    /// were introduced; on older servers every collation is deterministic. Select the determinism flag of
-    /// the column's collation when it exists (a column with no collation left-joins to NULL and is
-    /// deterministic), else the PostgreSQL-native constant. Mirrors the version trick used above.
-    pqxx::result coll_result{tx.exec(
-        "select case when current_setting('server_version_num')::int >= 120000 "
-        "then 'coalesce(c.collisdeterministic, true)' else 'true' end as collation_deterministic")};
-    std::string collation_deterministic = coll_result[0][0].as<std::string>();
+    /// Whether the column's collation is deterministic is read only to validate mutation (DELETE)
+    /// pushdown; it is joined in only when the server can answer it, and defaults to deterministic
+    /// otherwise. Two servers cannot: PostgreSQL < 12 has no `pg_collation.collisdeterministic` (and no
+    /// non-deterministic collations at all), and the ClickHouse PostgreSQL protocol emulation exposes
+    /// neither `pg_collation` nor an `attcollation` column on its `pg_attribute` (so the join would fail
+    /// to resolve). Detect both the same way the array-element trick above does - a version check, and
+    /// `pg_attribute`'s own description of itself - and when either is missing, drop the join and report
+    /// every collation as deterministic (correct for both: old PostgreSQL has only deterministic
+    /// collations, and ClickHouse String comparison is plain byte ordering).
+    const bool with_collation = tx.exec(
+        "select current_setting('server_version_num')::int >= 120000 "
+        "and exists (select 1 from pg_attribute where attrelid = 1249 and attname = 'attcollation')")[0][0].as<bool>();
+    const std::string collation_deterministic = with_collation ? "coalesce(c.collisdeterministic, true)" : "true";
+    const std::string collation_join = with_collation ? "LEFT JOIN pg_collation c ON c.oid = a.attcollation" : "";
 
     std::string query = fmt::format(
            "SELECT a.attname AS name, " /// column name
@@ -467,10 +473,10 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
            "{} as element_not_null, " /// ClickHouse emulation only: nullability of the array elements
            "{} as collation_deterministic " /// whether the column's collation is deterministic
            "FROM pg_attribute a "
-           "LEFT JOIN pg_collation c ON c.oid = a.attcollation "
+           "{} " /// optional LEFT JOIN pg_collation, only when the server exposes it (see above)
            "WHERE a.attrelid = (SELECT oid FROM pg_class WHERE {}){}"
            " AND NOT a.attisdropped AND a.attnum > 0 "
-           "ORDER BY a.attnum ASC", generated, element_not_null, collation_deterministic, where, columns_part); /// Now we use variable `generated` to form query string. End of trick.
+           "ORDER BY a.attnum ASC", generated, element_not_null, collation_deterministic, collation_join, where, columns_part); /// Now we use variable `generated` to form query string. End of trick.
 
     auto postgres_table_with_schema = postgres_schema.empty()
         ? doubleQuoteStringPostgreSQL(postgres_table)
