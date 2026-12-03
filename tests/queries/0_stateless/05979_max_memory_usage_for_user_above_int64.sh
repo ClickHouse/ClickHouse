@@ -14,6 +14,13 @@ ${CLICKHOUSE_CLIENT} -q "
 # The first query of the user sets the limit.
 ${CLICKHOUSE_CLIENT} --user "$user" -q "SELECT 1 SETTINGS max_memory_usage_for_user = 9300000000000000000"
 
+# A query denominator above the Int64 range still makes the query a candidate for the user overcommit tracker.
+${CLICKHOUSE_CLIENT} --user "$user" -q "
+    SELECT length(groupArray(number)) FROM numbers(1000000)
+    SETTINGS max_threads = 1, max_memory_usage = 0, max_memory_usage_for_user = 4000000,
+        memory_overcommit_ratio_denominator = 9300000000000000000, memory_overcommit_ratio_denominator_for_user = 0,
+        memory_usage_overcommit_max_wait_microseconds = 10000" 2>&1 | grep -o -m1 'Query was selected to stop by OvercommitTracker'
+
 # While another query of the user runs, the next query can only raise the limit.
 ${CLICKHOUSE_CLIENT} --user "$user" --function_sleep_max_microseconds_per_block 0 -q "
     SELECT count() FROM numbers(600) WHERE sleepEachRow(0.1) = 0
