@@ -4,47 +4,47 @@
   "entries": [
     {
       "fileId": "b7b4169fa5b2e02aa17d40553a73c5d9520086753c501eeb926c63b162bb6d9e",
-      "versionId": "9821bf51f8d6a08690786bd667a140da0bdcacbe640c3e8135daa0f370d005b0",
+      "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-03T20:00:46.405Z",
-          "fileName": "docs.json",
-          "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
-        },
         "fr": {
-          "updatedAt": "2026-12-03T20:00:46.951Z",
+          "updatedAt": "2026-12-03T20:17:27.356Z",
           "fileName": "docs.json",
-          "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
+          "postProcessHash": "faeb006c9c56daf7f120195f6215aba9fa0498cec2fe1569ac33529eeb063112"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T20:17:27.463Z",
+          "fileName": "docs.json",
+          "postProcessHash": "faeb006c9c56daf7f120195f6215aba9fa0498cec2fe1569ac33529eeb063112"
         },
         "zh": {
-          "updatedAt": "2026-12-03T20:00:46.803Z",
+          "updatedAt": "2026-12-03T20:17:27.587Z",
           "fileName": "docs.json",
-          "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
+          "postProcessHash": "faeb006c9c56daf7f120195f6215aba9fa0498cec2fe1569ac33529eeb063112"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T20:00:46.653Z",
+          "updatedAt": "2026-12-03T20:17:27.694Z",
           "fileName": "docs.json",
-          "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
-        },
-        "ru": {
-          "updatedAt": "2026-12-03T20:00:46.727Z",
-          "fileName": "docs.json",
-          "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
-        },
-        "ko": {
-          "updatedAt": "2026-12-03T20:00:46.577Z",
-          "fileName": "docs.json",
-          "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
-        },
-        "ar": {
-          "updatedAt": "2026-12-03T20:00:46.877Z",
-          "fileName": "docs.json",
-          "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
+          "postProcessHash": "faeb006c9c56daf7f120195f6215aba9fa0498cec2fe1569ac33529eeb063112"
         },
         "ja": {
-          "updatedAt": "2026-12-03T20:00:46.495Z",
+          "updatedAt": "2026-12-03T20:17:27.809Z",
           "fileName": "docs.json",
-          "postProcessHash": "dade266702ec230205005738d0ecd1a9fffa64611d7ded5f90cd5c486fafe6bd"
+          "postProcessHash": "faeb006c9c56daf7f120195f6215aba9fa0498cec2fe1569ac33529eeb063112"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T20:17:27.963Z",
+          "fileName": "docs.json",
+          "postProcessHash": "faeb006c9c56daf7f120195f6215aba9fa0498cec2fe1569ac33529eeb063112"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T20:17:28.085Z",
+          "fileName": "docs.json",
+          "postProcessHash": "faeb006c9c56daf7f120195f6215aba9fa0498cec2fe1569ac33529eeb063112"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T20:17:28.203Z",
+          "fileName": "docs.json",
+          "postProcessHash": "faeb006c9c56daf7f120195f6215aba9fa0498cec2fe1569ac33529eeb063112"
         }
       },
       "fileName": "docs.json"
@@ -99444,47 +99444,47 @@
     },
     {
       "fileId": "782f8c43e4fe9b6330cac941c7fa0ea59d038a6b3f35813930941098236d3167",
-      "versionId": "f594ad48b20df06303ceb85d011787c4d7b75fdef1b0c0f9eca5dabdda402781",
+      "versionId": "2d492612e03e59b10f28d75da758cc7bea407deea84e6f7b867b1582c730f042",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-12-03T00:23:59.635Z",
-          "fileName": "ja/products/cloud/reference/billing/marketplace/overview.mdx",
-          "postProcessHash": "d5ad53e326c4c7d68712fb7c84a096eb49717cdcd623b7e9b9578ec64111ab15"
-        },
         "es": {
-          "updatedAt": "2026-12-03T00:23:59.635Z",
+          "updatedAt": "2026-12-03T20:17:27.198Z",
           "fileName": "es/products/cloud/reference/billing/marketplace/overview.mdx",
-          "postProcessHash": "460705af57fecb001ec60f2afbb6dfb3a0a8903b62e66f0540d725d1037b76b9"
+          "postProcessHash": "f5d1079645ade76a005ac788e7f0e4320da5fedbff156a9e96b0537add230f38"
         },
-        "fr": {
-          "updatedAt": "2026-12-03T00:23:59.636Z",
-          "fileName": "fr/products/cloud/reference/billing/marketplace/overview.mdx",
-          "postProcessHash": "9078032ab3d56a50759a7a79bdc0ecfdeb8feb749fba95a2c7cbe3ddd8f8b136"
-        },
-        "zh": {
-          "updatedAt": "2026-12-03T00:23:59.638Z",
-          "fileName": "zh/products/cloud/reference/billing/marketplace/overview.mdx",
-          "postProcessHash": "7e82056a790e6d537f193dc98783b612ae39b65d7644f9284fa4f55dbf89f14b"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-03T00:23:59.639Z",
-          "fileName": "pt-BR/products/cloud/reference/billing/marketplace/overview.mdx",
-          "postProcessHash": "10672e01e53384416c15306df543c5fd6a996b9d1c16bb9cbf59c9651a874171"
-        },
-        "ar": {
-          "updatedAt": "2026-12-03T00:23:59.639Z",
-          "fileName": "ar/products/cloud/reference/billing/marketplace/overview.mdx",
-          "postProcessHash": "2671dfd94c947604dd5ffdcffffd85ffbe4e9f20605e56f793a2146615cde59a"
-        },
-        "ru": {
-          "updatedAt": "2026-12-03T00:23:59.641Z",
-          "fileName": "ru/products/cloud/reference/billing/marketplace/overview.mdx",
-          "postProcessHash": "d66b488e6ae89d2afe51575acd3e8a5efd7f91e12e0375f4f5dad0c062e34c2e"
+        "ja": {
+          "updatedAt": "2026-12-03T20:17:27.199Z",
+          "fileName": "ja/products/cloud/reference/billing/marketplace/overview.mdx",
+          "postProcessHash": "bc2b92cc3e08fef0d48cd91b4c0eebbd5b0dc87244ae905ea14d4dcdee21cc3c"
         },
         "ko": {
-          "updatedAt": "2026-12-03T00:23:59.641Z",
+          "updatedAt": "2026-12-03T20:17:27.200Z",
           "fileName": "ko/products/cloud/reference/billing/marketplace/overview.mdx",
-          "postProcessHash": "d2b29cab548e80502ae51d5bd457c5ff3d301ecff5a4f641740f8ad0b8622470"
+          "postProcessHash": "098496f0555635a9a6681c078034f2488054f5163869c2418fa42b728bea3864"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T20:17:27.201Z",
+          "fileName": "pt-BR/products/cloud/reference/billing/marketplace/overview.mdx",
+          "postProcessHash": "af1f2b8a2daf7af60fc236bee5d1ae77cf4cd4dcb908f7f7a20358ad4897dd0d"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T20:17:27.201Z",
+          "fileName": "ru/products/cloud/reference/billing/marketplace/overview.mdx",
+          "postProcessHash": "c469de2f94991db9364ce271d178ef76972a8842252f8bfdcee3c6e2a9c96310"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T20:17:27.201Z",
+          "fileName": "zh/products/cloud/reference/billing/marketplace/overview.mdx",
+          "postProcessHash": "945a1c52324e2bf89d2a0b14c8120b9e43a4af20ce6160f397422ded24684fba"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T20:17:27.202Z",
+          "fileName": "ar/products/cloud/reference/billing/marketplace/overview.mdx",
+          "postProcessHash": "0f67d5876c0bfc7be781d91c1a9f20a1d3051bcfd59a6542a77ecb50ceff0d63"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T20:17:27.202Z",
+          "fileName": "fr/products/cloud/reference/billing/marketplace/overview.mdx",
+          "postProcessHash": "fd59bafd06c69899371f3b660640cc57beaf67c4d147eff8a3a165fddbdf1463"
         }
       },
       "fileName": "products/cloud/reference/billing/marketplace/overview.mdx"
@@ -156453,47 +156453,47 @@
     },
     {
       "fileId": "ca408f1ba172fab01f125b18d35fbf4011496a48e7efa0b11ced1c1553705831",
-      "versionId": "e8f37047adb584f3567f9dfb42e1a7678039e73ac9ab101b2a349f7a09503616",
+      "versionId": "1451ee9c42418b91dedd20180eb1d359854c54e22c9dd0f0a16ac14a2c7164e7",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-03T00:23:59.637Z",
-          "fileName": "es/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "93ea76a87917ef833701fcf56d88b0124b1ef9d048e00458d0fa6015852c59d2"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-03T00:23:59.638Z",
-          "fileName": "pt-BR/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "df0158f8318d742837ffb6044ed3133002c85ad315026979d9a3c2916eaf1bb8"
-        },
-        "ar": {
-          "updatedAt": "2026-12-03T00:23:59.642Z",
-          "fileName": "ar/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "53ee97e35adaa6ed31b08ee33d3a51dade508f0edd41cc2507a0c9e483481f63"
-        },
         "ja": {
-          "updatedAt": "2026-12-03T00:23:59.642Z",
+          "updatedAt": "2026-12-03T20:17:27.242Z",
           "fileName": "ja/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "99b4481341af185e3dd4a4b0aa29bdda8d1275e27b703b87303677e55c224406"
-        },
-        "ru": {
-          "updatedAt": "2026-12-03T00:23:59.643Z",
-          "fileName": "ru/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "afed7aa98e8484af4a14547cd216632cfab8dd85ac810c77350fc0b4e081a95c"
+          "postProcessHash": "2c3b5d9f8346a94570a1987f267509095a2a414cfd337c016c9c445273fcdb67"
         },
         "fr": {
-          "updatedAt": "2026-12-03T00:23:59.643Z",
+          "updatedAt": "2026-12-03T20:17:27.243Z",
           "fileName": "fr/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "49fe9a0652799f17db65b7284e69c937fdf7bd3f25685f6d4c1c7491cd982776"
+          "postProcessHash": "b865606de170f4723670cbc153a7c5cee2db66c56d6fef20b74429403810468a"
         },
-        "zh": {
-          "updatedAt": "2026-12-03T00:23:59.643Z",
-          "fileName": "zh/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "84afaad177f7b9578cfb10ca48a3f314ceecc4b559d804268b307e0481009ce0"
+        "ar": {
+          "updatedAt": "2026-12-03T20:17:27.243Z",
+          "fileName": "ar/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
+          "postProcessHash": "7c3ce0bd418758b3ef6c5408335aa16d30d232bf256f2d8c8645b6808180f755"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T20:17:27.244Z",
+          "fileName": "es/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
+          "postProcessHash": "d49a39e47d9f91e420d55498fdeb1ff67769fc66536b405e7b4d5d521160748c"
         },
         "ko": {
-          "updatedAt": "2026-12-03T00:23:59.644Z",
+          "updatedAt": "2026-12-03T20:17:27.244Z",
           "fileName": "ko/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
-          "postProcessHash": "57195e373096a52916e2ec708ff6d6cafa07b095e590ae86ca782d38aa6b0779"
+          "postProcessHash": "6b6754bd9636ccba4d2c3b810e3b0fb93ed0efc4bc2b60d8a8bf9e5f68a1c90e"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T20:17:27.244Z",
+          "fileName": "pt-BR/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
+          "postProcessHash": "f2daffec60c6165be9f6821855476dba51ac53a9f990d44ed3749bfcb47b47b9"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T20:17:27.244Z",
+          "fileName": "ru/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
+          "postProcessHash": "5f6cd8e27783fe977c86e90a9fe830b8d2cee1a08b59dc8cb97fd2e1bc1d5847"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T20:17:27.245Z",
+          "fileName": "zh/products/cloud/reference/billing/marketplace/vercel-marketplace.mdx",
+          "postProcessHash": "8d32e275c74330ac1b35c19007e1705fc8cdb808931636c51b47e5a7d73e840f"
         }
       },
       "fileName": "products/cloud/reference/billing/marketplace/vercel-marketplace.mdx"
