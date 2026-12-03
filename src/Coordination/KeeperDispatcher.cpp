@@ -769,10 +769,9 @@ void KeeperDispatcher::clusterUpdateThread()
             return;
         const auto & action = update.action;
 
-        const auto * add = std::get_if<AddRaftServer>(&action);
-        const UInt64 last_config_with_server = add ? server->getKeeperStateMachine()->getLastConfigLogIdxWithServer(add->id) : 0;
-        /// The server can join and be removed again between two passes: joining it again would undo the removal
-        if (update.joins_started && last_config_with_server > update.last_config_with_server)
+        /// The server joined after the add was queued: joining it again could undo a later removal
+        if (const auto * add = std::get_if<AddRaftServer>(&action); add && update.last_config_with_server
+            && server->getKeeperStateMachine()->getLastConfigLogIdxWithServer(add->id) > *update.last_config_with_server)
         {
             LOG_DEBUG(log, "Processing config update {}: the server joined, done", action);
             continue;
@@ -795,8 +794,6 @@ void KeeperDispatcher::clusterUpdateThread()
         else
         {
             last_command_was_leader_change = res == WaitBeforeChangingLeader;
-            if (res == JoinStarted)
-                update.last_config_with_server = last_config_with_server;
 
             (void)cluster_update_queue.pushFront(update);
             LOG_DEBUG(log, "Processing config update {}: {}, backoff", action, res == JoinStarted ? "join started" : "declined");
@@ -818,9 +815,12 @@ void KeeperDispatcher::pushClusterUpdates(ClusterUpdateActions && actions, std::
     if (keeper_context->isShutdownCalled()) return;
     for (auto && action : actions)
     {
-        if (!cluster_update_queue.push({std::move(action), accepted}))
+        QueuedClusterUpdate update{std::move(action), accepted};
+        if (const auto * add = std::get_if<AddRaftServer>(&update.action); add && !accepted)
+            update.last_config_with_server = server->getKeeperStateMachine()->getLastConfigLogIdxWithServer(add->id);
+        if (!cluster_update_queue.push(update))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot push configuration update");
-        LOG_DEBUG(log, "Processing config update {}: pushed", action);
+        LOG_DEBUG(log, "Processing config update {}: pushed", update.action);
     }
 }
 

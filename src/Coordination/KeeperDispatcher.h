@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <unordered_set>
 #include <Coordination/KeeperServer.h>
 #include <Coordination/Keeper4LWInfo.h>
@@ -42,8 +43,8 @@ private:
         std::shared_ptr<std::atomic<bool>> accepted;
         /// Joins started for an add nobody waits for, see `clusterUpdateThread`
         UInt64 joins_started = 0;
-        /// `KeeperStateMachine::getLastConfigLogIdxWithServer` when the last join started
-        UInt64 last_config_with_server = 0;
+        /// For an add nobody waits for: `KeeperStateMachine::getLastConfigLogIdxWithServer` when it was queued
+        std::optional<UInt64> last_config_with_server = {};
     };
     using ClusterUpdateQueue = ConcurrentBoundedQueue<QueuedClusterUpdate>;
 

@@ -185,7 +185,8 @@ public:
 
     ClusterConfigPtr getClusterConfig() const;
 
-    /// Log index of the last committed configuration that contains the server, 0 if none did
+    /// Log index of the last committed configuration that contained the server, 0 if none did.
+    /// A configuration from a snapshot counts for every server, as the snapshot can hide one that did.
     uint64_t getLastConfigLogIdxWithServer(int32_t server_id) const;
 
     /// Process local read requests
@@ -360,9 +361,10 @@ private:
     /// we also write it to disk during snapshot. Must be used with lock.
     mutable std::mutex cluster_config_lock;
     ClusterConfigPtr cluster_config;
-    /// See `getLastConfigLogIdxWithServer`, updated together with `cluster_config`
+    /// See `getLastConfigLogIdxWithServer`
     std::unordered_map<int32_t, uint64_t> last_config_log_idx_with_server;
-    void updateLastConfigLogIdxWithServer();
+    uint64_t last_snapshot_config_log_idx = 0;
+    void setClusterConfigFromSnapshot(ClusterConfigPtr config);
 
     ThreadPool read_pool;
     /// Special part of ACL system -- superdigest specified in server config.
