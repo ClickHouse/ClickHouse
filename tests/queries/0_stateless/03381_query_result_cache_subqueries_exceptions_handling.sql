@@ -1,5 +1,6 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-parallel-replicas
 -- Tag no-parallel: Messes with internal cache
+-- Tag no-parallel-replicas: Subquery results are not cached in plans built for plan-based parallel replicas
 
 SYSTEM DROP QUERY CACHE;
 
