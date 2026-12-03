@@ -1,0 +1,34 @@
+<test>
+    <!-- Receiving columns that the shards send as detached BLOBs (`enable_parallel_blocks_marshalling`).
+         The result has many rows and no constant column, otherwise the columns are not sent as BLOBs. -->
+    <settings>
+        <max_threads>2</max_threads>
+        <max_insert_threads>1</max_insert_threads>
+        <enable_analyzer>1</enable_analyzer>
+        <serialize_query_plan>0</serialize_query_plan>
+        <prefer_localhost_replica>0</prefer_localhost_replica>
+        <enable_parallel_replicas>0</enable_parallel_replicas>
+        <enable_parallel_blocks_marshalling>1</enable_parallel_blocks_marshalling>
+    </settings>
+
+    <create_query>CREATE TABLE detached_blob_source (k UInt64, payload String) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE detached_blob_sink (k UInt64, payload String) ENGINE = Null</create_query>
+    <!-- 65536 rows with a payload of 2 KiB: each shard sends about 128 MiB. -->
+    <fill_query>
+        INSERT INTO detached_blob_source
+        SELECT number, repeat(concat(SHA256(toString(number)), SHA256(toString(number + 65536)),
+                                     SHA256(toString(number + 131072)), SHA256(toString(number + 196608))), 16)
+        FROM numbers(65536)
+    </fill_query>
+
+    <!-- Two shards read the same table. Each sends partial aggregate states; the initiator reads them as BLOBs and merges them. -->
+    <query>
+        INSERT INTO detached_blob_sink
+        SELECT k, any(payload)
+        FROM remote('127.0.0.{{1,2}}', currentDatabase(), detached_blob_source)
+        GROUP BY k
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS detached_blob_sink</drop_query>
+    <drop_query>DROP TABLE IF EXISTS detached_blob_source</drop_query>
+</test>
