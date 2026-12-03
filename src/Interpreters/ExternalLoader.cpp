@@ -433,9 +433,12 @@ public:
 
     using ObjectConfigsPtr = LoadablesConfigReader::ObjectConfigsPtr;
 
-    /// Sets new configurations for all the objects.
-    void setConfiguration(const ObjectConfigsPtr & new_configs)
+    /// Reads the configurations with read_configs and applies them under one lock, so a new object is loaded by the thread that added it.
+    void setConfiguration(const std::function<ObjectConfigsPtr()> & read_configs)
     {
+        std::lock_guard config_lock{config_mutex};
+        auto new_configs = read_configs();
+
         std::lock_guard lock{mutex};
         if (configs == new_configs)
             return;
@@ -1350,6 +1353,7 @@ private:
     const LoggerPtr log;
     const ExternalLoader & external_loader;
 
+    std::mutex config_mutex;
     mutable std::mutex mutex;
     std::condition_variable event;
     ObjectConfigsPtr configs;
@@ -1431,7 +1435,7 @@ private:
             lock.unlock();
             try
             {
-                loading_dispatcher.setConfiguration(config_files_reader.read());
+                loading_dispatcher.setConfiguration([this] { return config_files_reader.read(); });
                 loading_dispatcher.reloadOutdated();
             }
             catch (...)
@@ -1469,12 +1473,15 @@ scope_guard ExternalLoader::addConfigRepository(std::unique_ptr<IExternalLoaderC
     auto * ptr = repository.get();
     String name = ptr->getName();
 
-    /// Avoid leaving dangling repository in case of reloadConfig() fails
+    /// Avoid leaving dangling repository in case applying the configuration fails
     /// (it can be possible in case of CANNOT_SCHEDULE_TASK)
     try
     {
-        config_files_reader->addConfigRepository(std::move(repository));
-        reloadConfig(name);
+        loading_dispatcher->setConfiguration([&]
+        {
+            config_files_reader->addConfigRepository(std::move(repository));
+            return config_files_reader->read(name);
+        });
     }
     catch (...)
     {
@@ -1484,8 +1491,11 @@ scope_guard ExternalLoader::addConfigRepository(std::unique_ptr<IExternalLoaderC
 
     return [this, ptr, name]()
     {
-        config_files_reader->removeConfigRepository(ptr);
-        reloadConfig(name);
+        loading_dispatcher->setConfiguration([&]
+        {
+            config_files_reader->removeConfigRepository(ptr);
+            return config_files_reader->read(name);
+        });
     };
 }
 
@@ -1603,7 +1613,7 @@ ReturnType ExternalLoader::load(const FilterByNameFunction & filter) const
 template <typename ReturnType, typename>
 ReturnType ExternalLoader::loadOrReload(const String & name) const
 {
-    loading_dispatcher->setConfiguration(config_files_reader->read());
+    loading_dispatcher->setConfiguration([this] { return config_files_reader->read(); });
     auto result = loading_dispatcher->tryLoadOrReload<LoadResult>(name, WAIT);
     checkLoaded(result, true);
     return convertTo<ReturnType>(result);
@@ -1612,7 +1622,7 @@ ReturnType ExternalLoader::loadOrReload(const String & name) const
 template <typename ReturnType, typename>
 ReturnType ExternalLoader::loadOrReload(const FilterByNameFunction & filter) const
 {
-    loading_dispatcher->setConfiguration(config_files_reader->read());
+    loading_dispatcher->setConfiguration([this] { return config_files_reader->read(); });
     auto results = loading_dispatcher->tryLoadOrReload<LoadResults>(filter, WAIT);
     checkLoaded(results, true);
     return convertTo<ReturnType>(results);
@@ -1710,17 +1720,17 @@ void ExternalLoader::checkLoaded(const ExternalLoader::LoadResults & results,
 
 void ExternalLoader::reloadConfig() const
 {
-    loading_dispatcher->setConfiguration(config_files_reader->read());
+    loading_dispatcher->setConfiguration([this] { return config_files_reader->read(); });
 }
 
 void ExternalLoader::reloadConfig(const String & repository_name) const
 {
-    loading_dispatcher->setConfiguration(config_files_reader->read(repository_name));
+    loading_dispatcher->setConfiguration([&] { return config_files_reader->read(repository_name); });
 }
 
 void ExternalLoader::reloadConfig(const String & repository_name, const String & path) const
 {
-    loading_dispatcher->setConfiguration(config_files_reader->read(repository_name, path));
+    loading_dispatcher->setConfiguration([&] { return config_files_reader->read(repository_name, path); });
 }
 
 ExternalLoader::LoadableMutablePtr ExternalLoader::createOrCloneObject(
