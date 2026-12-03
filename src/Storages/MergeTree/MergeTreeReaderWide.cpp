@@ -335,8 +335,9 @@ size_t MergeTreeReaderWide::readSegmentFromDisk(
 
         try
         {
-            auto & cache = caches[getNameOfSubstreamsCache(column_to_read)];
-            auto & deserialize_states_cache = deserialize_states_caches[getNameOfSubstreamsCache(column_to_read)];
+            const auto substreams_cache_name = getNameOfSubstreamsCache(column_to_read);
+            auto & cache = caches[substreams_cache_name];
+            auto & deserialize_states_cache = deserialize_states_caches[substreams_cache_name];
 
             readData(
                 column_to_read,
@@ -1470,8 +1471,9 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsImpl(size_t num_columns,
 
             try
             {
-                auto & cache = caches[getNameOfSubstreamsCache(columns_to_read[pos])];
-                auto & deserialize_states_cache = deserialize_states_caches[getNameOfSubstreamsCache(columns_to_read[pos])];
+                const auto substreams_cache_name = getNameOfSubstreamsCache(columns_to_read[pos]);
+                auto & cache = caches[substreams_cache_name];
+                auto & deserialize_states_cache = deserialize_states_caches[substreams_cache_name];
                 deserializePrefix(
                     serializations[pos],
                     columns_to_read[pos],
