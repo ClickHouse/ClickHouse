@@ -45,13 +45,6 @@ public:
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
 protected:
-    void parseArguments(const ASTPtr & ast, ContextPtr context) override
-    {
-        ITableFunctionCluster<TableFunctionURL>::parseArguments(ast, context);
-        /// The base class parses a clone of `ast`.
-        keepEvaluatedHTTPMethod(ast);
-    }
-
     StoragePtr getStorage(
         const String & source, const String & format_, const ColumnsDescription & columns, ContextPtr global_context,
         const std::string & table_name, const String & compression_method_, bool is_insert_query, bool is_table_definition) const override;
