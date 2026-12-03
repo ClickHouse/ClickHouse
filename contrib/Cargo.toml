@@ -18,6 +18,7 @@ members = [
     "wasmtime-cmake",
     "delta-kernel-rs-cmake",
     "chdig-cmake",
+    "dwarf-cmake",
 ]
 # Path dependencies inside the workspace directory become members automatically; these are the libraries themselves, with
 # their own workspaces.
@@ -50,3 +51,14 @@ arrow-string = { git = "https://github.com/ClickHouse/arrow-rs", branch = "Click
 parquet      = { git = "https://github.com/ClickHouse/arrow-rs", branch = "ClickHouse/58.4.1" }
 # Avoids calling an `Fn` closure through `dyn FnMut`, which fails CFI: https://github.com/rust-lang/rust/issues/166062
 ipnet        = { git = "https://github.com/ClickHouse/ipnet", branch = "ClickHouse/2.12.2" }
+
+# Debug builds use Cargo's default `dev` profile (`opt-level = 0`); keep the DWARF parser and its
+# parsing dependencies at `opt-level = 2` so Debug stateless tests (`02896`, `03641`) do not time out.
+[profile.dev.package._ch_rust_dwarf]
+opt-level = 2
+[profile.dev.package.gimli]
+opt-level = 2
+[profile.dev.package.object]
+opt-level = 2
+[profile.dev.package.memchr]
+opt-level = 2

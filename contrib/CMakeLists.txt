@@ -165,6 +165,7 @@ elseif (ENABLE_RUST)
     add_contrib (minlz-rs-cmake minlz-rs)
     add_contrib (vortex-cmake)
     add_contrib (wasmtime-cmake)
+    add_contrib (dwarf-cmake)
 endif()
 
 if (ENABLE_FUZZING)
