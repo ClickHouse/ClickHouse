@@ -4,6 +4,7 @@
 #include <Access/Credentials.h>
 #include <Access/User.h>
 #include <Access/AccessBackup.h>
+#include <algorithm>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/IBackupCoordination.h>
 #include <Backups/IRestoreCoordination.h>
@@ -647,6 +648,7 @@ Authentication::CredentialsCheckResult areCredentialsValid(
 /// (`allow_no_password` / `allow_plaintext_password`). Both the primary authentication loop and the fail-close ambiguity
 /// scan below must apply this gate, otherwise a disabled method could still narrow the `GRANTS` or shorten the
 /// `VALID UNTIL` of an allowed login, contradicting the "skip this authentication type entirely" contract.
+/// `acceptsEmptyPassword` below applies the same rules to an empty password.
 static bool authenticationTypeIsAllowed(AuthenticationType type, bool allow_no_password, bool allow_plaintext_password)
 {
     if (type == AuthenticationType::NO_PASSWORD)
@@ -672,6 +674,14 @@ std::optional<AuthResult> IAccessStorage::authenticateImpl(
             AuthResult auth_result { .user_id = *id, .user_name = credentials.getUserName() };
             if (!isAddressAllowed(*user, address))
                 throwAddressNotAllowed(address);
+
+            /// `MySQLHandler` chooses the `mysql_native_password` plugin from an earlier snapshot of the user, and the user
+            /// can be altered while the client is answering. Re-check on the snapshot used for the authentication: if any
+            /// method cannot be enforced by the Native41 auth response, reject it instead of letting that method silently
+            /// drop out of the checks below. See `Authentication::mysqlNative41CannotVerify`.
+            if (typeid_cast<const MySQLNative41Credentials *>(&credentials)
+                && std::ranges::any_of(user->authentication_methods, Authentication::mysqlNative41CannotVerify))
+                throw Exception(ErrorCodes::WRONG_PASSWORD, "Invalid credentials");
 
             bool skipped_not_allowed_authentication_methods = false;
 
@@ -791,12 +801,8 @@ std::optional<AuthResult> IAccessStorage::authenticateImpl(
                 if (combined_valid_until != matched_authentication_method->getValidUntil())
                     auth_result.authentication_data.setValidUntil(combined_valid_until);
 
-                /// The code is marked as used only here, after the whole authentication succeeded:
-                /// the credential checks above (including the probes of other methods) are pure,
-                /// so a failed attempt cannot consume a valid code.
-                if (!Authentication::consumeOneTimePassword(credentials, *matched_authentication_method))
-                    throw Exception(ErrorCodes::WRONG_PASSWORD, "The one-time password has already been used");
-
+                /// The credential checks above (including the probes of other methods) are pure: the one-time
+                /// password is marked as used by `AccessControl::authenticate` once the whole authentication succeeded.
                 return auth_result;
             }
 
@@ -806,6 +812,8 @@ std::optional<AuthResult> IAccessStorage::authenticateImpl(
                               "check allow_no_password and allow_plaintext_password settings in the server configuration");
             }
 
+            /// Reported for a missing code before the password is checked (see `checkBasicAuthentication`),
+            /// so this error does not confirm the password.
             if (need_second_factor)
                 throw Exception(ErrorCodes::REQUIRED_SECOND_FACTOR, "Authentication requires second factor");
             throw Exception(ErrorCodes::WRONG_PASSWORD, "Invalid credentials");
@@ -816,6 +824,36 @@ std::optional<AuthResult> IAccessStorage::authenticateImpl(
         throwNotFound(AccessEntityType::USER, credentials.getUserName(), storage_name);
     else
         return std::nullopt;
+}
+
+bool IAccessStorage::acceptsEmptyPassword(
+    const User & user, bool allow_no_password, bool allow_plaintext_password, time_t now, time_t * valid_until)
+{
+    /// The rules of `authenticateImpl` for an empty password. A method that accepts it is verified locally, so the fail-close
+    /// ambiguity scan there takes it into account: the login succeeds if an allowed method accepts the empty password and has
+    /// not expired, and it expires at the earliest `VALID UNTIL` of all allowed methods accepting it, expired ones included.
+    /// `gtest_accepts_empty_password.cpp` checks that both agree.
+    bool matched = false;
+    time_t combined_valid_until = 0;
+    for (const auto & method : user.authentication_methods)
+    {
+        if (!authenticationTypeIsAllowed(method.getType(), allow_no_password, allow_plaintext_password)
+            || !Authentication::acceptsEmptyPassword(method))
+            continue;
+
+        const time_t method_valid_until = method.getValidUntil();
+        if (method_valid_until == 0 || now <= method_valid_until)
+            matched = true;
+        if (method_valid_until != 0 && (combined_valid_until == 0 || method_valid_until < combined_valid_until))
+            combined_valid_until = method_valid_until;
+    }
+
+    if (!matched || (combined_valid_until != 0 && now > combined_valid_until))
+        return false;
+
+    if (valid_until)
+        *valid_until = combined_valid_until;
+    return true;
 }
 
 Authentication::CredentialsCheckResult areCredentialsValid(
