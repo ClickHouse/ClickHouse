@@ -339,9 +339,9 @@ bool DataPartStorageOnDiskBase::supportZeroCopyReplication() const
     return volume->getDisk()->supportZeroCopyReplication();
 }
 
-bool DataPartStorageOnDiskBase::supportsHardLinks() const
+bool DataPartStorageOnDiskBase::isStoredOnPlainDisk() const
 {
-    return volume->getDisk()->supportsHardLinks();
+    return volume->getDisk()->isPlain();
 }
 
 bool DataPartStorageOnDiskBase::supportParallelWrite() const

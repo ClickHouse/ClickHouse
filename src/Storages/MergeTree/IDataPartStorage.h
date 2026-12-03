@@ -205,9 +205,9 @@ public:
     [[nodiscard]] virtual std::optional<String> getCacheName() const { return std::nullopt; }
     [[nodiscard]] virtual bool supportZeroCopyReplication() const { return false; }
     [[nodiscard]] virtual bool supportParallelWrite() const = 0;
-    /// Whether files of this storage can be hardlinked (see `IDisk::supportsHardLinks`). False for
-    /// metadata layouts with deterministic object keys (`plain`, `plain_rewritable`) and write-once disks.
-    [[nodiscard]] virtual bool supportsHardLinks() const = 0;
+    /// Whether the files are stored on a disk with the `plain` or `plain_rewritable` metadata type
+    /// (see `IDisk::isPlain`), where a file that is not a hard link is rewritten under the object key it has.
+    [[nodiscard]] virtual bool isStoredOnPlainDisk() const = 0;
     [[nodiscard]] virtual bool isBroken() const = 0;
     [[nodiscard]] virtual bool isReadonly() const = 0;
 
