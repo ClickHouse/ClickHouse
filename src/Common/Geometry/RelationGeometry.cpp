@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace DB
@@ -79,6 +80,12 @@ struct RayCrossing
         return (count & 1) ? location_interior : location_exterior;
     }
 };
+
+/// A geometry of so many points is scanned rather than searched in the index of its segments: it is faster.
+constexpr size_t scan_limit = 32;
+
+/// So many bounding boxes of polygons are compared with a point one by one rather than searched in an index.
+constexpr size_t linear_polygons_limit = 8;
 
 /// The location of a point relative to a ring as it is stored: it can have repeated points and can be not closed.
 /// A ring of one point is that point.
@@ -194,6 +201,16 @@ void RelationGeometry::init(const GeometryView & view, BoundaryNodeRule rule_, b
     tree.clear();
     tree_ready.store(false, std::memory_order_relaxed);
     index_requests.store(0, std::memory_order_relaxed);
+    if (grid_decided.load(std::memory_order_relaxed))
+    {
+        grid_cells.clear();
+        grid_polygons.clear();
+        grid_polygon_corners.clear();
+        grid_polygon_tree.clear();
+        grid_ready.store(false, std::memory_order_relaxed);
+        grid_decided.store(false, std::memory_order_relaxed);
+    }
+    grid_requests.store(0, std::memory_order_relaxed);
 
     dim_real = is_empty ? -1 : dim;
     if (dim == 1 && !is_empty)
@@ -452,7 +469,7 @@ const SegmentTree & RelationGeometry::edgeTree(const Box & interaction, SegmentT
 bool RelationGeometry::useTree() const
 {
     /// A scan of a few segments is faster than a search in the index.
-    if (point_count <= 32)
+    if (point_count <= scan_limit)
         return false;
     if (tree_ready.load(std::memory_order_acquire))
         return true;
@@ -460,13 +477,18 @@ bool RelationGeometry::useTree() const
     return isIndexWorthwhile(1);
 }
 
-int RelationGeometry::locate(const Point & point) const
+int RelationGeometry::locateWithoutGrid(const Point & point) const
 {
-    if (is_empty || !extent.contains(point))
-        return location_exterior;
-
     if (dim == 2)
+    {
+        /// A prepared area that has located many points builds its grid, and this point is the first one to use it.
+        if (prepared && useGrid())
+        {
+            const int cell = gridCell(point);
+            return cell != grid_mixed ? cell : locateInMixedCell(point);
+        }
         return useTree() ? locateInAreaByTree(point) : locateInAreaByScan(point);
+    }
 
     if (dim == 1)
     {
@@ -493,33 +515,294 @@ int RelationGeometry::locateInAreaByScan(const Point & point) const
         while (end < count && !parts[end].starts_polygon)
             ++end;
 
-        if (parts[begin].size != 0)
-        {
-            int location = locateInRing(point, parts[begin]);
-            if (location == location_boundary)
-                return location_boundary;
-            if (location == location_interior)
-            {
-                for (size_t i = begin + 1; i < end; ++i)
-                {
-                    if (parts[i].size == 0)
-                        continue;
-                    const int hole_location = locateInRing(point, parts[i]);
-                    if (hole_location == location_boundary)
-                        return location_boundary;
-                    if (hole_location == location_interior)
-                    {
-                        location = location_exterior;
-                        break;
-                    }
-                }
-                if (location == location_interior)
-                    return location_interior;
-            }
-        }
+        const int location = locateInPolygonByScan(begin, end, point);
+        if (location != location_exterior)
+            return location;
         begin = end;
     }
     return location_exterior;
+}
+
+/// One polygon: the parts `[begin, end)`. If the point is outside it, the next polygons are to be asked.
+int RelationGeometry::locateInPolygonByScan(size_t begin, size_t end, const Point & point) const
+{
+    if (parts[begin].size == 0)
+        return location_exterior;
+
+    const int location = locateInRing(point, parts[begin]);
+    if (location != location_interior)
+        return location;
+
+    for (size_t i = begin + 1; i < end; ++i)
+    {
+        if (parts[i].size == 0)
+            continue;
+        const int hole_location = locateInRing(point, parts[i]);
+        if (hole_location == location_boundary)
+            return location_boundary;
+        if (hole_location == location_interior)
+            return location_exterior;
+    }
+    return location_interior;
+}
+
+bool RelationGeometry::useGrid() const
+{
+    if (grid_decided.load(std::memory_order_acquire))
+        return grid_ready.load(std::memory_order_acquire);
+
+    /// The count need not be exact: if two threads count at once, the grid is built a few points later.
+    const UInt32 count = grid_requests.load(std::memory_order_relaxed) + 1;
+    grid_requests.store(count, std::memory_order_relaxed);
+    if (count <= locations_worth_the_grid)
+        return false;
+
+    /// What the grid is made of, and what is asked while it is made, is built under the same mutex, so before it.
+    ensureStrings();
+    if (point_count > scan_limit)
+    {
+        [[maybe_unused]] const SegmentTree & index = fullTree();
+    }
+    buildOnce(grid_decided, [this] { buildGrid(); });
+    return grid_ready.load(std::memory_order_acquire);
+}
+
+/** The grid of a prepared area: see `grid_cells`.
+  *
+  * Every cell that has a point of a segment of a ring is marked as mixed. The location of a point that is not
+  * on a ring depends only on which rings have the point inside, and it is the same for two points that can be
+  * connected without crossing a ring, so it is the same in all points of a cell that is not mixed, and in all points
+  * of the cells that are not mixed and share a side with it. It is asked once for a group of such cells, in the centre
+  * of a cell, by the scan or by the index of segments: so it is what they would answer in every point of the cells,
+  * for a valid area and for an invalid one alike. A point in a mixed cell is located by them when it comes.
+  *
+  * The number of cells is chosen by the total length of the segments, so that a few hundredths of the cells are mixed
+  * unless the rings are very long. There is no grid if the bounding box is degenerate, or if a cell would be so small
+  * that the rounding errors of the coordinates matter.
+  */
+void RelationGeometry::buildGrid() const
+{
+    const Point & low = extent.box.min_corner;
+    const Point & high = extent.box.max_corner;
+    const Float64 width = high.x - low.x;
+    const Float64 height = high.y - low.y;
+    if (extent.empty || !(width > 0 && height > 0) || !std::isfinite(width) || !std::isfinite(height))
+        return;
+
+    /// The lengths of the segments along the axes, in the sides of the bounding box: about `length * size` cells
+    /// of the `size * size` ones have a segment. The points of the holes can be outside the bounding box (in a polygon
+    /// that is not valid), so the largest coordinate is found among all points.
+    const Point * data = normalized_points.data();
+    Float64 length = 0;
+    Float64 magnitude = 0;
+    bool all_finite = true;
+    for (const SegmentString & string : strings)
+    {
+        for (UInt32 i = string.begin; i < string.end; ++i)
+        {
+            all_finite = all_finite && std::isfinite(data[i].x) && std::isfinite(data[i].y);
+            magnitude = std::max({magnitude, std::abs(data[i].x), std::abs(data[i].y)});
+            if (i + 1 < string.end)
+                length += std::abs(data[i + 1].x - data[i].x) / width + std::abs(data[i + 1].y - data[i].y) / height;
+        }
+    }
+
+    /// A coordinate that is not a number has no cell, and the bounding box can be finite with such points: it skips them.
+    /// (The SQL functions do not pass such coordinates.)
+    if (!all_finite)
+        return;
+
+    /// A point in a mixed cell costs a scan of a few segments, or a search in the index, which takes several times
+    /// longer; a larger grid takes longer to build and more of the cache. By the measurements, a grid of 256 is enough
+    /// for a small polygon, and an area with an index is better off with more cells. (The length is at least 4.)
+    const bool is_scanned = point_count <= scan_limit;
+    size_t size = 1024;
+    if (is_scanned && length <= 8)
+        size = 256;
+    else if (length <= (is_scanned ? 20 : 5))
+        size = 512;
+
+    /// The cell of a point is found by a multiplication, and a long segment is cut in halves, whose ends are rounded,
+    /// when its cells are marked: a cell must be much larger than the rounding errors of the coordinates.
+    const Float64 smallest_cell = std::max(magnitude * 0x1p-40, 0x1p-1000);
+    while (size >= 16 && !(width / static_cast<Float64>(size) > smallest_cell && height / static_cast<Float64>(size) > smallest_cell))
+        size /= 2;
+    if (size < 16)
+        return;
+
+    grid_size = size;
+    grid_scale_x = static_cast<Float64>(size) / width;
+    grid_scale_y = static_cast<Float64>(size) / height;
+
+    /// A half of a segment is not farther than a rounding error of a coordinate from the points of the segment
+    /// for every time that it was cut. The margin is larger than the errors of all cuts, and is much less than a cell.
+    const Float64 margin_of_halves = magnitude * 0x1p-45;
+
+    Vector<UInt8> cells(size * size, grid_unknown);
+    for (const SegmentString & string : strings)
+        for (UInt32 i = string.begin; i + 1 < string.end; ++i)
+            markSegment(cells, data[i], data[i + 1], 0, margin_of_halves, 32);
+
+    for (size_t row = 0; row < size; ++row)
+    {
+        UInt8 * row_cells = cells.data() + row * size;
+        for (size_t column = 0; column < size;)
+        {
+            if (row_cells[column] != grid_unknown)
+            {
+                ++column;
+                continue;
+            }
+            size_t end = column + 1;
+            while (end < size && row_cells[end] == grid_unknown)
+                ++end;
+
+            /// The cells of the run have the location of a cell that is not mixed and is below one of them.
+            UInt8 value = grid_unknown;
+            if (row > 0)
+            {
+                for (size_t below = column; below < end && value == grid_unknown; ++below)
+                {
+                    const UInt8 neighbour = cells[(row - 1) * size + below];
+                    if (neighbour != grid_mixed)
+                        value = neighbour;
+                }
+            }
+
+            if (value == grid_unknown)
+            {
+                /// Otherwise the centre of the first cell is asked. If the rounding has put it into another cell,
+                /// the run is left to be mixed, which is always correct.
+                const Point centre(
+                    low.x + (static_cast<Float64>(column) + 0.5) / grid_scale_x, low.y + (static_cast<Float64>(row) + 0.5) / grid_scale_y);
+                value = static_cast<UInt8>(grid_mixed);
+                if (extent.contains(centre) && gridColumn(centre.x) == column && gridRow(centre.y) == row)
+                    value = static_cast<UInt8>(point_count <= scan_limit ? locateInAreaByScan(centre) : locateInAreaByTree(centre));
+            }
+
+            for (size_t i = column; i < end; ++i)
+                row_cells[i] = value;
+            column = end;
+        }
+    }
+
+    grid_cells.assign((size * size + 3) / 4, 0);
+    for (size_t i = 0; i < size * size; ++i)
+        grid_cells[i >> 2] |= static_cast<UInt8>(cells[i] << ((i & 3) * 2));
+
+    /// The polygons, for the points in the mixed cells.
+    grid_polygons.clear();
+    grid_polygon_corners.clear();
+    grid_polygon_tree.clear();
+    for (size_t begin = 0; begin < parts.size();)
+    {
+        size_t end = begin + 1;
+        while (end < parts.size() && !parts[end].starts_polygon)
+            ++end;
+
+        if (parts[begin].size != 0)
+        {
+            AreaPolygon polygon;
+            polygon.part_begin = begin;
+            polygon.part_end = end;
+            for (size_t i = begin; i < end; ++i)
+                polygon.point_count += parts[i].size;
+
+            Extent ring_extent;
+            for (size_t i = 0; i < parts[begin].size; ++i)
+                ring_extent.add(parts[begin].data[i]);
+
+            grid_polygon_tree.segments.push_back(static_cast<UInt32>(grid_polygon_corners.size()));
+            grid_polygon_corners.push_back(ring_extent.box.min_corner);
+            grid_polygon_corners.push_back(ring_extent.box.max_corner);
+            grid_polygons.push_back(polygon);
+        }
+        begin = end;
+    }
+    if (grid_polygons.size() > linear_polygons_limit)
+        grid_polygon_tree.build(grid_polygon_corners.data());
+
+    grid_ready.store(true, std::memory_order_release);
+}
+
+/// Marks the cells that the segment has points in. The cell of a coordinate does not decrease when the coordinate
+/// grows, so the cells of the two ends bound the cells of all points of the segment. If they are a rectangle of several
+/// rows and columns, the segment is cut in the middle, until a piece is in one row or in one column.
+/// The middle point is rounded, so the pieces are taken with a margin.
+void RelationGeometry::markSegment(
+    Vector<UInt8> & cells, const Point & from, const Point & to, Float64 margin, Float64 margin_of_halves, size_t depth) const
+{
+    const Point & low = extent.box.min_corner;
+    const Point & high = extent.box.max_corner;
+    const Float64 min_x = std::min(from.x, to.x) - margin;
+    const Float64 max_x = std::max(from.x, to.x) + margin;
+    const Float64 min_y = std::min(from.y, to.y) - margin;
+    const Float64 max_y = std::max(from.y, to.y) + margin;
+
+    /// A segment of a hole that is outside the bounding box of the exterior rings: no point is located there.
+    if (max_x < low.x || min_x > high.x || max_y < low.y || min_y > high.y)
+        return;
+
+    const size_t column_begin = min_x <= low.x ? 0 : gridColumn(min_x);
+    const size_t column_end = max_x >= high.x ? grid_size - 1 : gridColumn(max_x);
+    const size_t row_begin = min_y <= low.y ? 0 : gridRow(min_y);
+    const size_t row_end = max_y >= high.y ? grid_size - 1 : gridRow(max_y);
+
+    if (depth != 0 && column_begin != column_end && row_begin != row_end)
+    {
+        const Point middle(from.x / 2 + to.x / 2, from.y / 2 + to.y / 2);
+        markSegment(cells, from, middle, margin_of_halves, margin_of_halves, depth - 1);
+        markSegment(cells, middle, to, margin_of_halves, margin_of_halves, depth - 1);
+        return;
+    }
+
+    for (size_t row = row_begin; row <= row_end; ++row)
+        for (size_t column = column_begin; column <= column_end; ++column)
+            cells[row * grid_size + column] = static_cast<UInt8>(grid_mixed);
+}
+
+/// A point in a cell that has segments: what the scan or the index of segments answers. If the polygons are many,
+/// only the ones whose exterior rings have the point in their bounding boxes are asked, in their order: the other
+/// ones have the point outside.
+int RelationGeometry::locateInMixedCell(const Point & point) const
+{
+    if (point_count <= scan_limit)
+        return locateInAreaByScan(point);
+    if (grid_polygons.size() == 1)
+        return locateInAreaByTree(point);
+
+    int result = location_exterior;
+    bool ask_index = false;
+    auto ask = [&](size_t number)
+    {
+        const AreaPolygon & polygon = grid_polygons[number];
+        if (polygon.point_count > scan_limit)
+        {
+            ask_index = true;
+            return true;
+        }
+        const int location = locateInPolygonByScan(polygon.part_begin, polygon.part_end, point);
+        if (location == location_exterior)
+            return false;
+        result = location;
+        return true;
+    };
+
+    if (grid_polygons.size() <= linear_polygons_limit)
+    {
+        for (size_t number = 0; number < grid_polygons.size(); ++number)
+        {
+            const Point & low = grid_polygon_corners[2 * number];
+            const Point & high = grid_polygon_corners[2 * number + 1];
+            if (point.x >= low.x && point.x <= high.x && point.y >= low.y && point.y <= high.y && ask(number))
+                break;
+        }
+    }
+    else
+        grid_polygon_tree.query(Box(point, point), [&](UInt32 corner) { return ask(corner / 2); });
+
+    /// A large polygon can have the point: the index of the segments answers for all polygons at once.
+    return ask_index ? locateInAreaByTree(point) : result;
 }
 
 /// The same answer from the index: the segments that the ray from the point can cross come in the order
@@ -726,7 +1009,9 @@ size_t RelationGeometry::allocatedBytes() const
     return sort_buffer.capacity() * sizeof(Point)
         + endpoints.capacity() * sizeof(Point) + endpoint_degrees.capacity() * sizeof(UInt32)
         + unique_points.capacity() * sizeof(Point) + normalized_points.capacity() * sizeof(Point)
-        + strings.capacity() * sizeof(SegmentString) + tree.allocatedBytes();
+        + strings.capacity() * sizeof(SegmentString) + tree.allocatedBytes()
+        + grid_cells.capacity() + grid_polygons.capacity() * sizeof(AreaPolygon) + grid_polygon_corners.capacity() * sizeof(Point)
+        + grid_polygon_tree.allocatedBytes();
 }
 
 }

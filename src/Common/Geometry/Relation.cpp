@@ -5,6 +5,8 @@
 #include <Common/Geometry/RelationPredicate.h>
 #include <Common/Geometry/RelationWorkspace.h>
 
+#include <base/defines.h>
+
 #include <algorithm>
 #include <cstring>
 
@@ -763,9 +765,157 @@ private:
     }
 };
 
+}
+
 bool evaluate(const RelationGeometry & a, const RelationGeometry & b, Predicate & predicate, RelationWorkspace::Impl & workspace)
 {
     return Evaluation(a, b, predicate, workspace).run();
+}
+
+namespace
+{
+
+/** The relation of an area and a point-like geometry depends only on which locations (the interior, the boundary,
+  * the exterior of the area) the points have: `Evaluation` finds nothing else about such a pair. So the answers
+  * for every set of locations are calculated in advance, by the same `Predicate` from the same facts, and a predicate
+  * of a point and an area costs the location of the point and a look into the table. It is what makes
+  * `WHERE ST_Contains(<constant polygon>, point)` cheap: the location in a prepared area is read from its grid.
+  *
+  * The area must have points, and its exterior rings must have points (otherwise no point is located in it,
+  * and `Evaluation` decides by the empty bounding box).
+  */
+class AreaAndPoints
+{
+public:
+    /// The named predicates and the matrix: all kinds but the pattern, which is the last one.
+    static constexpr size_t kind_count = static_cast<size_t>(PredicateKind::Pattern);
+
+    static const AreaAndPoints & instance()
+    {
+        static const AreaAndPoints table;
+        return table;
+    }
+
+    static bool isArea(const RelationGeometry & geometry) { return geometry.dim == 2 && !geometry.is_empty && !geometry.extent.empty; }
+
+    /// The locations that the points have in the area: a mask of the bits `1 << location`, 0 if there are no points.
+    /// It is inlined into the functions of `PreparedRelation`: they are called for every row of a query.
+    ALWAYS_INLINE static UInt32 locate(const RelationGeometry & area, const GeometryView & points)
+    {
+        UInt32 locations = 0;
+        for (const Part & part : points.parts)
+        {
+            for (size_t i = 0; i < part.size; ++i)
+            {
+                locations |= 1u << area.locate(part.data[i]);
+                /// More points tell nothing new.
+                if (locations == 7)
+                    return locations;
+            }
+        }
+        return locations;
+    }
+
+    /// `area_is_first`: the area is the first geometry of the relation, the points are the second one.
+    [[nodiscard]] bool value(PredicateKind kind, bool area_is_first, UInt32 locations) const
+    {
+        return values[static_cast<size_t>(kind)][area_is_first ? 1 : 0][locations];
+    }
+
+    [[nodiscard]] const IntersectionMatrix & matrix(bool area_is_first, UInt32 locations) const
+    {
+        return matrices[area_is_first ? 1 : 0][locations];
+    }
+
+    [[nodiscard]] bool matches(const Int8 * pattern, bool area_is_first, UInt32 locations) const
+    {
+        const IntersectionMatrix & found = matrix(area_is_first, locations);
+        for (size_t i = 0; i < 9; ++i)
+            if (!entryMatches(found.entries[i], pattern[i]))
+                return false;
+        return true;
+    }
+
+private:
+    bool values[kind_count][2][8] = {};
+    IntersectionMatrix matrices[2][8];
+
+    AreaAndPoints()
+    {
+        for (size_t kind = 0; kind < kind_count; ++kind)
+        {
+            for (size_t area_is_first = 0; area_is_first < 2; ++area_is_first)
+            {
+                for (UInt32 locations = 0; locations < 8; ++locations)
+                {
+                    Predicate predicate(static_cast<PredicateKind>(kind));
+                    values[kind][area_is_first][locations] = evaluatePredicate(predicate, area_is_first != 0, locations);
+                    if (static_cast<PredicateKind>(kind) == PredicateKind::Matrix)
+                        matrices[area_is_first][locations] = predicate.getMatrix();
+                }
+            }
+        }
+    }
+
+    /// What `Evaluation` does for an area and points with these locations: the dimensions, then the facts
+    /// of `initExteriorDimensions` and of `computePoints`.
+    static bool evaluatePredicate(Predicate & predicate, bool area_is_first, UInt32 locations)
+    {
+        const int dim_points = locations == 0 ? -1 : 0;
+        predicate.initDimensions(area_is_first ? 2 : dim_points, area_is_first ? dim_points : 2);
+        if (predicate.isKnown())
+            return predicate.getValue();
+
+        auto update = [&](int location_in_area, int location_in_points, int dimension)
+        {
+            if (area_is_first)
+                predicate.update(location_in_area, location_in_points, dimension);
+            else
+                predicate.update(location_in_points, location_in_area, dimension);
+        };
+
+        /// The interior and the boundary of an area extend beyond any points.
+        update(location_interior, location_exterior, 2);
+        update(location_boundary, location_exterior, 1);
+        for (int location : {location_interior, location_boundary, location_exterior})
+            if (locations & (1u << location))
+                update(location, location_interior, 0);
+
+        if (!predicate.isKnown())
+            predicate.finish();
+        return predicate.getValue();
+    }
+};
+
+/// A pair of an area and a point-like geometry that are not prepared, in any order: finds the locations of the points
+/// and returns true. The area is described in the workspace, as it is for the general evaluation.
+bool locatePointsInArea(
+    const GeometryView & a,
+    const GeometryView & b,
+    BoundaryNodeRule rule,
+    RelationWorkspace::Impl & scratch,
+    bool & area_is_first,
+    UInt32 & locations)
+{
+    if (a.dimension == Dimension::Areal && b.dimension == Dimension::Pointlike)
+    {
+        scratch.geometry_a.init(a, rule, false);
+        if (!AreaAndPoints::isArea(scratch.geometry_a))
+            return false;
+        area_is_first = true;
+        locations = AreaAndPoints::locate(scratch.geometry_a, b);
+        return true;
+    }
+    if (a.dimension == Dimension::Pointlike && b.dimension == Dimension::Areal)
+    {
+        scratch.geometry_b.init(b, rule, false);
+        if (!AreaAndPoints::isArea(scratch.geometry_b))
+            return false;
+        area_is_first = false;
+        locations = AreaAndPoints::locate(scratch.geometry_b, a);
+        return true;
+    }
+    return false;
 }
 
 }
@@ -790,6 +940,56 @@ struct PreparedRelation::Impl
 
     Relation::Detail::RelationGeometry geometry;
     BoundaryNodeRule rule = BoundaryNodeRule::Mod2;
+
+    /// The copy as a view.
+    GeometryView view;
+
+    /// The geometry is an area that points can be located in, see `AreaAndPoints`.
+    bool is_area_for_points = false;
+
+    /// The relation of an area and a point-like geometry is found from the locations of the points (`AreaAndPoints`).
+    /// If this geometry and `other` are such a pair, finds the locations and returns true. A prepared area locates
+    /// the points in its grid; if the prepared geometry is the points, the area of the row is read once.
+    [[nodiscard]] ALWAYS_INLINE bool locatePoints(
+        const GeometryView & other, RelationWorkspace & workspace, bool & prepared_is_area, UInt32 & locations) const
+    {
+        using Relation::Detail::AreaAndPoints;
+        if (other.dimension == Dimension::Pointlike)
+        {
+            if (!is_area_for_points)
+                return false;
+            prepared_is_area = true;
+            locations = AreaAndPoints::locate(geometry, other);
+            return true;
+        }
+        if (other.dimension == Dimension::Areal && dimension == Dimension::Pointlike)
+        {
+            Relation::Detail::RelationGeometry & area = workspace.get().geometry_b;
+            area.init(other, rule, false);
+            if (!AreaAndPoints::isArea(area))
+                return false;
+            prepared_is_area = false;
+            locations = AreaAndPoints::locate(area, view);
+            return true;
+        }
+        return false;
+    }
+
+    /// The general evaluation of a named predicate; `reversed`: the prepared geometry is the second one.
+    /// It is not inlined, so that `test` has nothing but the locations and the table to do for a point and an area.
+    [[nodiscard]] NO_INLINE bool evaluatePredicate(
+        RelationPredicate predicate, const GeometryView & other, RelationWorkspace & workspace, bool reversed) const
+    {
+        auto & scratch = workspace.get();
+        Relation::Detail::Predicate state(Relation::Detail::predicateKind(predicate));
+        if (reversed)
+        {
+            scratch.geometry_a.init(other, rule, false);
+            return Relation::Detail::evaluate(scratch.geometry_a, geometry, state, scratch);
+        }
+        scratch.geometry_b.init(other, rule, false);
+        return Relation::Detail::evaluate(geometry, scratch.geometry_b, state, scratch);
+    }
 };
 
 PreparedRelation::PreparedRelation(const GeometryView & geometry, BoundaryNodeRule rule)
@@ -809,8 +1009,9 @@ PreparedRelation::PreparedRelation(const GeometryView & geometry, BoundaryNodeRu
         impl->parts.push_back(Part{data, part.size, part.starts_polygon});
     }
 
-    const GeometryView copy{impl->dimension, std::span<const Part>(impl->parts.data(), impl->parts.size()), impl->type};
-    impl->geometry.init(copy, rule, true);
+    impl->view = GeometryView{impl->dimension, std::span<const Part>(impl->parts.data(), impl->parts.size()), impl->type};
+    impl->geometry.init(impl->view, rule, true);
+    impl->is_area_for_points = Relation::Detail::AreaAndPoints::isArea(impl->geometry);
 }
 
 PreparedRelation::~PreparedRelation() = default;
@@ -837,10 +1038,12 @@ bool PreparedRelation::isSameGeometry(const GeometryView & geometry) const
 
 bool PreparedRelation::test(RelationPredicate predicate, const GeometryView & other, RelationWorkspace & workspace) const
 {
-    auto & scratch = workspace.get();
-    scratch.geometry_b.init(other, impl->rule, false);
-    Relation::Detail::Predicate state(Relation::Detail::predicateKind(predicate));
-    return Relation::Detail::evaluate(impl->geometry, scratch.geometry_b, state, scratch);
+    bool prepared_is_area = false;
+    UInt32 locations = 0;
+    if (impl->locatePoints(other, workspace, prepared_is_area, locations))
+        return Relation::Detail::AreaAndPoints::instance().value(
+            Relation::Detail::predicateKind(predicate), prepared_is_area, locations);
+    return impl->evaluatePredicate(predicate, other, workspace, false);
 }
 
 bool PreparedRelation::test(RelationPredicate predicate, const GeometryView & other) const
@@ -851,10 +1054,12 @@ bool PreparedRelation::test(RelationPredicate predicate, const GeometryView & ot
 
 bool PreparedRelation::testReversed(RelationPredicate predicate, const GeometryView & other, RelationWorkspace & workspace) const
 {
-    auto & scratch = workspace.get();
-    scratch.geometry_a.init(other, impl->rule, false);
-    Relation::Detail::Predicate state(Relation::Detail::predicateKind(predicate));
-    return Relation::Detail::evaluate(scratch.geometry_a, impl->geometry, state, scratch);
+    bool prepared_is_area = false;
+    UInt32 locations = 0;
+    if (impl->locatePoints(other, workspace, prepared_is_area, locations))
+        return Relation::Detail::AreaAndPoints::instance().value(
+            Relation::Detail::predicateKind(predicate), !prepared_is_area, locations);
+    return impl->evaluatePredicate(predicate, other, workspace, true);
 }
 
 bool PreparedRelation::testReversed(RelationPredicate predicate, const GeometryView & other) const
@@ -865,6 +1070,11 @@ bool PreparedRelation::testReversed(RelationPredicate predicate, const GeometryV
 
 IntersectionMatrix PreparedRelation::relate(const GeometryView & other, RelationWorkspace & workspace) const
 {
+    bool prepared_is_area = false;
+    UInt32 locations = 0;
+    if (impl->locatePoints(other, workspace, prepared_is_area, locations))
+        return Relation::Detail::AreaAndPoints::instance().matrix(prepared_is_area, locations);
+
     auto & scratch = workspace.get();
     scratch.geometry_b.init(other, impl->rule, false);
     Relation::Detail::Predicate state(Relation::Detail::PredicateKind::Matrix);
@@ -880,6 +1090,11 @@ IntersectionMatrix PreparedRelation::relate(const GeometryView & other) const
 
 IntersectionMatrix PreparedRelation::relateReversed(const GeometryView & other, RelationWorkspace & workspace) const
 {
+    bool prepared_is_area = false;
+    UInt32 locations = 0;
+    if (impl->locatePoints(other, workspace, prepared_is_area, locations))
+        return Relation::Detail::AreaAndPoints::instance().matrix(!prepared_is_area, locations);
+
     auto & scratch = workspace.get();
     scratch.geometry_a.init(other, impl->rule, false);
     Relation::Detail::Predicate state(Relation::Detail::PredicateKind::Matrix);
@@ -898,6 +1113,11 @@ bool PreparedRelation::relatePattern(const GeometryView & other, std::string_vie
     Int8 entries[9];
     Relation::Detail::parsePattern(pattern, entries);
 
+    bool prepared_is_area = false;
+    UInt32 locations = 0;
+    if (impl->locatePoints(other, workspace, prepared_is_area, locations))
+        return Relation::Detail::AreaAndPoints::instance().matches(entries, prepared_is_area, locations);
+
     auto & scratch = workspace.get();
     scratch.geometry_b.init(other, impl->rule, false);
     Relation::Detail::Predicate state(Relation::Detail::PredicateKind::Pattern);
@@ -915,6 +1135,11 @@ bool PreparedRelation::relatePatternReversed(const GeometryView & other, std::st
 {
     Int8 entries[9];
     Relation::Detail::parsePattern(pattern, entries);
+
+    bool prepared_is_area = false;
+    UInt32 locations = 0;
+    if (impl->locatePoints(other, workspace, prepared_is_area, locations))
+        return Relation::Detail::AreaAndPoints::instance().matches(entries, !prepared_is_area, locations);
 
     auto & scratch = workspace.get();
     scratch.geometry_a.init(other, impl->rule, false);
@@ -942,6 +1167,11 @@ namespace Relation
 IntersectionMatrix relate(const GeometryView & a, const GeometryView & b, BoundaryNodeRule rule, RelationWorkspace & workspace)
 {
     auto & scratch = workspace.get();
+    bool area_is_first = false;
+    UInt32 locations = 0;
+    if (Detail::locatePointsInArea(a, b, rule, scratch, area_is_first, locations))
+        return Detail::AreaAndPoints::instance().matrix(area_is_first, locations);
+
     scratch.geometry_a.init(a, rule, false);
     scratch.geometry_b.init(b, rule, false);
     Detail::Predicate state(Detail::PredicateKind::Matrix);
@@ -971,6 +1201,11 @@ bool relatePattern(const GeometryView & a, const GeometryView & b, std::string_v
     Detail::parsePattern(pattern, entries);
 
     auto & scratch = workspace.get();
+    bool area_is_first = false;
+    UInt32 locations = 0;
+    if (Detail::locatePointsInArea(a, b, BoundaryNodeRule::Mod2, scratch, area_is_first, locations))
+        return Detail::AreaAndPoints::instance().matches(entries, area_is_first, locations);
+
     scratch.geometry_a.init(a, BoundaryNodeRule::Mod2, false);
     scratch.geometry_b.init(b, BoundaryNodeRule::Mod2, false);
     Detail::Predicate state(Detail::PredicateKind::Pattern);
@@ -992,6 +1227,11 @@ bool relateMatch(std::string_view matrix, std::string_view pattern)
 bool test(RelationPredicate predicate, const GeometryView & a, const GeometryView & b, RelationWorkspace & workspace)
 {
     auto & scratch = workspace.get();
+    bool area_is_first = false;
+    UInt32 locations = 0;
+    if (Detail::locatePointsInArea(a, b, BoundaryNodeRule::Mod2, scratch, area_is_first, locations))
+        return Detail::AreaAndPoints::instance().value(Detail::predicateKind(predicate), area_is_first, locations);
+
     scratch.geometry_a.init(a, BoundaryNodeRule::Mod2, false);
     scratch.geometry_b.init(b, BoundaryNodeRule::Mod2, false);
     Detail::Predicate state(Detail::predicateKind(predicate));

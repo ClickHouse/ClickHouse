@@ -155,6 +155,13 @@ private:
   * After that, the position of a point relative to a (multi)polygon is found in logarithmic time of the number
   * of its vertices, and the intersections with the segments of another geometry are found by a search in the index.
   *
+  * A prepared (multi)polygon that has located a few thousand points also builds a grid over its bounding box, and then
+  * a point that is not in a cell with a segment of a ring is located by reading its cell. The relation of a polygon
+  * and a point (or a multi-point) is a function of the locations of the points, so every predicate of a point
+  * and a prepared polygon, in any order, is answered by the cell of the point and a table: it is what
+  * `WHERE ST_Contains(<polygon>, point)` does for every row. The result is the one of the general algorithm
+  * for every polygon, also for one that is not valid.
+  *
   * The methods are constant and can be called from several threads at once (each with its own workspace).
   * The results are the same as the results of the functions of `Relation` for the same pair of geometries.
   *

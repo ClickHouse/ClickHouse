@@ -88,7 +88,27 @@ enum class PredicateKind : UInt8
     Pattern,
 };
 
-PredicateKind predicateKind(RelationPredicate predicate);
+[[noreturn]] void throwUnknownPredicate(RelationPredicate predicate);
+
+/// In the header: it is called for every row of a function of a named predicate.
+inline PredicateKind predicateKind(RelationPredicate predicate)
+{
+    switch (predicate)
+    {
+        case RelationPredicate::Intersects: return PredicateKind::Intersects;
+        case RelationPredicate::Disjoint: return PredicateKind::Disjoint;
+        case RelationPredicate::Contains: return PredicateKind::Contains;
+        case RelationPredicate::Within: return PredicateKind::Within;
+        case RelationPredicate::Covers: return PredicateKind::Covers;
+        case RelationPredicate::CoveredBy: return PredicateKind::CoveredBy;
+        case RelationPredicate::Touches: return PredicateKind::Touches;
+        case RelationPredicate::Crosses: return PredicateKind::Crosses;
+        case RelationPredicate::Overlaps: return PredicateKind::Overlaps;
+        case RelationPredicate::Equals: return PredicateKind::Equals;
+        case RelationPredicate::ContainsProperly: return PredicateKind::ContainsProperly;
+    }
+    throwUnknownPredicate(predicate);
+}
 
 /// Reads the pattern of `ST_Relate(a, b, pattern)` into nine entries (`IntersectionMatrix::True`, `DontCare`, `False`
 /// or a dimension). An exception if the pattern is shorter than nine characters or has an unknown character.

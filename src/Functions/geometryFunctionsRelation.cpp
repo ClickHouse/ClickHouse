@@ -3,6 +3,8 @@
 #include <Common/Geometry/Relation.h>
 #include <Common/Geometry/Simplicity.h>
 
+#include <base/defines.h>
+
 #include <array>
 
 namespace DB
@@ -13,11 +15,12 @@ namespace
 
 /** What the functions of topological relations keep between the rows: the memory of the evaluations, and the argument
   * that is the same in every row in the prepared form, so that `WHERE ST_Contains('POLYGON(...)', point)` locates
-  * the points of the rows in an index of the segments of the polygon instead of scanning the polygon for every row.
+  * the points of the rows in a grid over the polygon instead of scanning the polygon for every row.
   *
   * The prepared geometry is made when the first row of a block needs it, not in `beginBlock`: the boundary node rule
   * that it is made for is an argument of a row. It is cheap to make (a copy of the points): its index is built
-  * only after it has been used for a few rows, so a constant that is used for one row costs nothing but the copy.
+  * only after it has been used for a few rows, and its grid after a few thousand points, so a constant that is used
+  * for one row costs nothing but the copy.
   */
 class RelationState final : public GeometryFunctionState
 {
@@ -55,7 +58,8 @@ public:
         }
     }
 
-    [[nodiscard]] bool test(Geo::RelationPredicate predicate, const Geo::GeometryView & a, const Geo::GeometryView & b)
+    /// Inlined into the function of every predicate: it is called for every row.
+    [[nodiscard]] ALWAYS_INLINE bool test(Geo::RelationPredicate predicate, const Geo::GeometryView & a, const Geo::GeometryView & b)
     {
         if (constant_position == 0)
             return prepared(a, Geo::BoundaryNodeRule::Mod2).test(predicate, b, workspace);
@@ -144,7 +148,7 @@ The geometries can be of any types, and of different ones. A line whose points a
 
 The relation is computed exactly, and the result always agrees with the matrix that `relateCartesian` returns for the same geometries; PostGIS can differ where the result depends on the rounding of intersection points.
 
-If one of the arguments is a constant, it is prepared once for the query: after a few rows an index of its segments is built, and the geometries of the next rows are compared with it without scanning all its points.
+If one of the arguments is a constant, it is prepared once for the query: after a few rows an index of its segments is built, and the geometries of the next rows are compared with it without scanning all its points. A constant polygon that is compared with the points of the rows, as in `WHERE containsCartesian('POLYGON(...)', point)`, also gets a grid, in which most points are located by a single lookup.
 )";
 
 template <Geo::RelationPredicate predicate>
@@ -195,7 +199,7 @@ The geometries can be of any types. For an empty geometry the entries of its int
 
 The relation is computed exactly; PostGIS can differ where the result depends on the rounding of intersection points. PostGIS can also return `F` instead of `0` in the entries of the boundary of a `MultiLineString` and the exterior of the other geometry, if only a line that is far from the other geometry has an end in the boundary.
 
-If one of the geometries is a constant, it is prepared once for the query: after a few rows an index of its segments is built, and the geometries of the next rows are compared with it without scanning all its points.
+If one of the geometries is a constant, it is prepared once for the query: after a few rows an index of its segments is built, and the geometries of the next rows are compared with it without scanning all its points. A constant polygon that is compared with the points of the rows also gets a grid, in which most points are located by a single lookup.
 )",
             "relateCartesian(a, b[, pattern | boundary_node_rule])",
             {{"a", "The first geometry.", {"Geometry", "String"}},

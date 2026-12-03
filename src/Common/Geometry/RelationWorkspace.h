@@ -70,4 +70,14 @@ struct RelationWorkspace::Impl
     Relation::Detail::NodeBuffers node;
 };
 
+namespace Relation::Detail
+{
+
+/// The general evaluation of a predicate for two geometries: returns its value; the matrix, as far as the predicate
+/// needed it, is left in the predicate. The functions of `Relation` and `PreparedRelation` call it, unless they
+/// have a shorter way to the same answer (a point-like geometry and an area), which the tests compare with it.
+bool evaluate(const RelationGeometry & a, const RelationGeometry & b, Predicate & predicate, RelationWorkspace::Impl & workspace);
+
+}
+
 }

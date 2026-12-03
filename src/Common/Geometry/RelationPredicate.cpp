@@ -122,22 +122,8 @@ IntersectionMatrix IntersectionMatrix::fromString(std::string_view text)
 namespace Relation::Detail
 {
 
-PredicateKind predicateKind(RelationPredicate predicate)
+void throwUnknownPredicate(RelationPredicate predicate)
 {
-    switch (predicate)
-    {
-        case RelationPredicate::Intersects: return PredicateKind::Intersects;
-        case RelationPredicate::Disjoint: return PredicateKind::Disjoint;
-        case RelationPredicate::Contains: return PredicateKind::Contains;
-        case RelationPredicate::Within: return PredicateKind::Within;
-        case RelationPredicate::Covers: return PredicateKind::Covers;
-        case RelationPredicate::CoveredBy: return PredicateKind::CoveredBy;
-        case RelationPredicate::Touches: return PredicateKind::Touches;
-        case RelationPredicate::Crosses: return PredicateKind::Crosses;
-        case RelationPredicate::Overlaps: return PredicateKind::Overlaps;
-        case RelationPredicate::Equals: return PredicateKind::Equals;
-        case RelationPredicate::ContainsProperly: return PredicateKind::ContainsProperly;
-    }
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown spatial predicate {}", static_cast<int>(predicate));
 }
 
