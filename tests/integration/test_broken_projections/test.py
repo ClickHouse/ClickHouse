@@ -206,7 +206,7 @@ def optimize(node, table, final, no_wait):
 def reattach(node, table):
     node.query(
         f"""
-    DETACH TABLE {table};
+    DETACH TABLE {table} SYNC;
     ATTACH TABLE {table};
     """
     )
@@ -349,18 +349,6 @@ def test_broken_ignored(cluster):
     optimize(node, table_name, 0, 1)
     time.sleep(5)
 
-    # table_uuid=node.query(f"SELECT uuid FROM system.tables WHERE table='{table_name}' and database=currentDatabase()").strip()
-    # assert 0 < int(
-    #    node.query(
-    #        f"""
-    # SYSTEM FLUSH LOGS;
-    # SELECT count() FROM system.text_log
-    # WHERE level='Error'
-    # AND logger_name='MergeTreeBackgroundExecutor'
-    # AND message like 'Exception while executing background task %{table_uuid}:all_3_5_1%%Cannot open file%proj2.proj/c.bin%'
-    # """)
-    # )
-
     assert ["all_0_0_0", "all_1_1_0", "all_2_2_0", "all_3_5_1"] == get_parts(
         node, table_name
     )
@@ -427,7 +415,7 @@ def test_broken_ignored_replicated(cluster):
     check(node, table_name, 1)
 
     create_table(node, table_name2, 2, table_name)
-    node.query(f"system sync replica {table_name}")
+    node.query(f"SYSTEM SYNC REPLICA {table_name2}")
     check(node, table_name2, 1)
 
     break_projection(node, table_name, "proj1", "all_0_0_0", "data")
@@ -853,7 +841,7 @@ def test_check_table_broken_projection_columns(cluster):
         f"SELECT path FROM system.parts WHERE database = 'default' AND table = '{table_name}' AND active"
     ).strip()
 
-    node.query(f"DETACH TABLE {table_name}")
+    node.query(f"DETACH TABLE {table_name} SYNC")
     bash(node, f"printf 'garbage' > '{data_path}p1.proj/serialization.json'")
     # The attach legitimately logs the broken projection at error level (the original
     # stateless test had to silence server logs on the client side for that reason).
@@ -894,7 +882,7 @@ def test_check_table_broken_projection_columns(cluster):
         f"SELECT path FROM system.parts WHERE database = 'default' AND table = '{table_name}' AND active"
     ).strip()
 
-    node.query(f"DETACH TABLE {table_name}")
+    node.query(f"DETACH TABLE {table_name} SYNC")
     bash(node, f"printf 'garbage' > '{data_path}p1.proj/serialization.json'")
     node.query(f"ATTACH TABLE {table_name}")
 

@@ -10,6 +10,7 @@
 #include <base/types.h>
 #include <base/defines.h>
 #include <rapidjson/document.h>
+#include <Common/CacheLine.h>
 #include <Common/JSONParsers/ElementTypes.h>
 #include <Common/JSONParsers/RapidJSONMemoryTrackerAllocator.h>
 #include <Common/StringUtils.h>
@@ -19,11 +20,19 @@ namespace DB
 
 /// This class can be used as an argument for the template class FunctionJSON.
 /// It provides ability to parse JSONs using rapidjson library.
-struct RapidJSONParser
+struct RapidJSONParser /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - value_pool_buffer is arena storage, written before read
 {
-    /// The DOM, parser stack and string copies are accounted against the memory tracker, so a
-    /// huge or deeply nested untrusted document is rejected with MEMORY_LIMIT_EXCEEDED instead of
-    /// allocating without bound (see RapidJSONMemoryTrackerAllocator).
+    RapidJSONParser() = default; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    /// `document` points to `value_pool`, whose bookkeeping lives inside `value_pool_buffer`, so a
+    /// copy or a move would leave one of the three aiming into the other object.
+    RapidJSONParser(const RapidJSONParser &) = delete;
+    RapidJSONParser & operator=(const RapidJSONParser &) = delete;
+    RapidJSONParser(RapidJSONParser &&) = delete;
+    RapidJSONParser & operator=(RapidJSONParser &&) = delete;
+
+    /// Allocations past the small inline pool buffer go through the memory tracker, so a huge or
+    /// deeply nested untrusted document is rejected with MEMORY_LIMIT_EXCEEDED instead of allocating
+    /// without bound (see RapidJSONMemoryTrackerAllocator).
     using PoolAllocator = rapidjson::MemoryPoolAllocator<RapidJSONMemoryTrackerAllocator>;
     using Value = rapidjson::GenericValue<rapidjson::UTF8<>, PoolAllocator>;
     using Document = rapidjson::GenericDocument<rapidjson::UTF8<>, PoolAllocator, RapidJSONMemoryTrackerAllocator>;
@@ -39,7 +48,7 @@ struct RapidJSONParser
         ALWAYS_INLINE Element() = default;
         ALWAYS_INLINE Element(const Value & value_) : ptr(&value_) {} /// NOLINT
 
-        ALWAYS_INLINE ElementType type() const
+        [[nodiscard]] ALWAYS_INLINE ElementType type() const
         {
             switch (ptr->GetType())
             {
@@ -53,22 +62,22 @@ struct RapidJSONParser
             }
         }
 
-        ALWAYS_INLINE bool isInt64() const { return ptr->IsInt64(); }
-        ALWAYS_INLINE bool isUInt64() const { return ptr->IsUint64(); }
-        ALWAYS_INLINE bool isDouble() const { return ptr->IsDouble(); }
-        ALWAYS_INLINE bool isString() const { return ptr->IsString(); }
-        ALWAYS_INLINE bool isArray() const { return ptr->IsArray(); }
-        ALWAYS_INLINE bool isObject() const { return ptr->IsObject(); }
-        ALWAYS_INLINE bool isBool() const { return ptr->IsBool(); }
-        ALWAYS_INLINE bool isNull() const { return ptr->IsNull(); }
+        [[nodiscard]] ALWAYS_INLINE bool isInt64() const { return ptr->IsInt64(); }
+        [[nodiscard]] ALWAYS_INLINE bool isUInt64() const { return ptr->IsUint64(); }
+        [[nodiscard]] ALWAYS_INLINE bool isDouble() const { return ptr->IsDouble(); }
+        [[nodiscard]] ALWAYS_INLINE bool isString() const { return ptr->IsString(); }
+        [[nodiscard]] ALWAYS_INLINE bool isArray() const { return ptr->IsArray(); }
+        [[nodiscard]] ALWAYS_INLINE bool isObject() const { return ptr->IsObject(); }
+        [[nodiscard]] ALWAYS_INLINE bool isBool() const { return ptr->IsBool(); }
+        [[nodiscard]] ALWAYS_INLINE bool isNull() const { return ptr->IsNull(); }
 
-        ALWAYS_INLINE Int64 getInt64() const { return ptr->GetInt64(); }
-        ALWAYS_INLINE UInt64 getUInt64() const { return ptr->GetUint64(); }
-        ALWAYS_INLINE double getDouble() const { return ptr->GetDouble(); }
-        ALWAYS_INLINE bool getBool() const { return ptr->GetBool(); }
-        ALWAYS_INLINE std::string_view getString() const { return {ptr->GetString(), ptr->GetStringLength()}; }
-        Array getArray() const;
-        Object getObject() const;
+        [[nodiscard]] ALWAYS_INLINE Int64 getInt64() const { return ptr->GetInt64(); }
+        [[nodiscard]] ALWAYS_INLINE UInt64 getUInt64() const { return ptr->GetUint64(); }
+        [[nodiscard]] ALWAYS_INLINE double getDouble() const { return ptr->GetDouble(); }
+        [[nodiscard]] ALWAYS_INLINE bool getBool() const { return ptr->GetBool(); }
+        [[nodiscard]] ALWAYS_INLINE std::string_view getString() const { return {ptr->GetString(), ptr->GetStringLength()}; }
+        [[nodiscard]] Array getArray() const;
+        [[nodiscard]] Object getObject() const;
 
     private:
         const Value * ptr = nullptr;
@@ -92,9 +101,9 @@ struct RapidJSONParser
         };
 
         ALWAYS_INLINE Array(const Value & value_) : ptr(&value_) {} /// NOLINT
-        ALWAYS_INLINE Iterator begin() const { return ptr->Begin(); }
-        ALWAYS_INLINE Iterator end() const { return ptr->End(); }
-        ALWAYS_INLINE size_t size() const { return ptr->Size(); }
+        [[nodiscard]] ALWAYS_INLINE Iterator begin() const { return ptr->Begin(); }
+        [[nodiscard]] ALWAYS_INLINE Iterator end() const { return ptr->End(); }
+        [[nodiscard]] ALWAYS_INLINE size_t size() const { return ptr->Size(); }
         ALWAYS_INLINE Element operator[](size_t index) const { chassert(index < size()); return *(ptr->Begin() + index); }
 
     private:
@@ -121,9 +130,9 @@ struct RapidJSONParser
         };
 
         ALWAYS_INLINE Object(const Value & value_) : ptr(&value_) {} /// NOLINT
-        ALWAYS_INLINE Iterator begin() const { return ptr->MemberBegin(); }
-        ALWAYS_INLINE Iterator end() const { return ptr->MemberEnd(); }
-        ALWAYS_INLINE size_t size() const { return ptr->MemberCount(); }
+        [[nodiscard]] ALWAYS_INLINE Iterator begin() const { return ptr->MemberBegin(); }
+        [[nodiscard]] ALWAYS_INLINE Iterator end() const { return ptr->MemberEnd(); }
+        [[nodiscard]] ALWAYS_INLINE size_t size() const { return ptr->MemberCount(); }
 
         bool find(std::string_view key_, Element & result) const
         {
@@ -179,9 +188,12 @@ struct RapidJSONParser
     };
 
     /// Parses a JSON document, returns the reference to its root element if succeeded.
+    /// Every `Element` obtained earlier from this parser is invalidated: the memory is reused.
     bool parse(std::string_view json, Element & result)
     {
-        rapidjson::MemoryStream ms(json.data(), json.size());
+        value_pool.Clear();
+        /// Realigns this frame, so the reader in `ParseStream` has the same offset in a cache line for every caller.
+        alignas(CH_CACHE_LINE_SIZE) rapidjson::MemoryStream ms(json.data(), json.size());
         rapidjson::EncodedInputStream<rapidjson::UTF8<>, rapidjson::MemoryStream> is(ms);
         document.ParseStream(is);
         if (document.HasParseError() || (ms.Tell() != json.size()))
@@ -196,7 +208,14 @@ struct RapidJSONParser
 #endif
 
 private:
-    Document document;
+    /// The pool serves allocations from this buffer first, with 8-byte alignment as rapidjson
+    /// requires, and falls back to memory-tracked chunks that `Clear` releases while keeping the
+    /// buffer. Declared before `value_pool` and `document` so both are destroyed while the storage
+    /// they point into is still alive.
+    static constexpr size_t value_pool_buffer_size = 8192;
+    alignas(8) char value_pool_buffer[value_pool_buffer_size];
+    PoolAllocator value_pool{value_pool_buffer, value_pool_buffer_size};
+    Document document{&value_pool};
 };
 
 inline ALWAYS_INLINE RapidJSONParser::Array RapidJSONParser::Element::getArray() const
