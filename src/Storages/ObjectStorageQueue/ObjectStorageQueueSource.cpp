@@ -1738,10 +1738,18 @@ void ObjectStorageQueueSource::preparePartitionProcessedRequests(
 {
     for (const auto & [partition_processed_path, last_processed_file_info] : last_processed_file_per_partition)
     {
+        if (!last_processed_file_info.rewrite)
+        {
+            /// The pointer is already strictly ahead of this batch's partition files: a write
+            /// would move it backwards, so the node is left untouched.
+            continue;
+        }
         if (last_processed_file_info.exists)
         {
+            /// Conditional on the observed version: if a concurrent committer advanced the
+            /// pointer in between, the commit fails and is retried instead of regressing it.
             requests.push_back(zkutil::makeSetRequest(
-                partition_processed_path, last_processed_file_info.file_path, -1));
+                partition_processed_path, last_processed_file_info.file_path, last_processed_file_info.version));
         }
         else
         {

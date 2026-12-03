@@ -987,21 +987,46 @@ void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(Partiti
     if (auto it = last_processed_file_per_partition.find(partition_processed_path);
         it != last_processed_file_per_partition.end())
     {
-        auto & last_processed_path = it->second.file_path;
-        if (last_processed_path < node_metadata.file_path)
-            last_processed_path = node_metadata.file_path;
+        auto & info = it->second;
+        if (info.file_path < node_metadata.file_path)
+        {
+            /// A file strictly newer than the recorded value cannot be overtaken, so the node
+            /// is written again with it.
+            info.file_path = node_metadata.file_path;
+            info.rewrite = true;
+        }
     }
     else
     {
         auto zk_retry = ObjectStorageQueueMetadata::getKeeperRetriesControl(log);
         zk_retry.retryLoop([&]
         {
-            bool processed_path_exists = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name)->exists(partition_processed_path);
-            last_processed_file_per_partition.emplace(
-                partition_processed_path,
-                PartitionLastProcessedFileInfo({
-                    processed_path_exists,
-                    /* last_processed_path */node_metadata.file_path}));
+            String current_value;
+            Coordination::Stat stat;
+            const bool processed_path_exists =
+                ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name)->tryGet(partition_processed_path, current_value, &stat);
+            if (processed_path_exists && current_value > node_metadata.file_path)
+            {
+                /// The pointer is strictly ahead of this file (overtaken by another committer):
+                /// leave the node untouched — writing the batch's max back would regress it.
+                last_processed_file_per_partition.emplace(
+                    partition_processed_path,
+                    PartitionLastProcessedFileInfo({
+                        /* exists */true,
+                        /* last_processed_path */current_value,
+                        /* version */stat.version,
+                        /* rewrite */false}));
+            }
+            else
+            {
+                last_processed_file_per_partition.emplace(
+                    partition_processed_path,
+                    PartitionLastProcessedFileInfo({
+                        processed_path_exists,
+                        /* last_processed_path */node_metadata.file_path,
+                        /* version */processed_path_exists ? stat.version : -1,
+                        /* rewrite */true}));
+            }
         });
     }
 }

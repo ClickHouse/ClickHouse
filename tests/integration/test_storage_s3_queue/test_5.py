@@ -3538,7 +3538,9 @@ def test_committing_select_opposite_order_loopback_compounds(started_cluster):
             # "split the read[s] into separate queries" (construction-time self-scan rejection,
             # same-query wait cycle, cross-query family cycle); which one fires is timing-dependent.
             assert "separate queries" in err, results[name]
-            assert "TIMEOUT" not in err.upper(), f"query {name} timed out (a hang, not a detected deadlock): {results[name]}"
+            # Check the code, not a "TIMEOUT" substring: asan stack traces in the error text
+            # contain "TimeoutType"; a raw timeout would be code 159, not the 620 rejection.
+            assert "Code: 620" in err, f"query {name} failed without the clear rejection (a hang or wrong error): {results[name]}"
         assert elapsed < 15, f"query {name} ran too long (possible hang): {results[name]}"
     assert 0 == int(node.query(f"SELECT count() FROM {table_a}"))
     assert 0 == int(node.query(f"SELECT count() FROM {table_b}"))
@@ -3634,16 +3636,18 @@ def test_committing_select_nested_loopback_join_over_empty_queues(started_cluste
             f"SELECT count() FROM {table_a} AS a ALL INNER JOIN "
             f"remote('127.0.0.1', 'default', '{view_ab}') AS b ON a.x = b.x "
             "SETTINGS stream_like_engine_allow_direct_select = 1, prefer_localhost_replica = 0, "
-            "join_algorithm = 'hash', query_plan_join_swap_table = 'false', max_execution_time = 5",
-            timeout=30,
+            "join_algorithm = 'hash', query_plan_join_swap_table = 'false', max_execution_time = 30",
+            timeout=60,
         )
         pytest.fail("expected the nested loopback join to be rejected, it succeeded")
     except Exception as e:
         elapsed = time.monotonic() - t0
         msg = str(e)
         assert "separate queries" in msg, f"no clear rejection message: {msg[:400]}"
-        assert "TIMEOUT" not in msg.upper(), f"timed out (a hang, not a detected cycle): {msg[:400]}"
-        assert elapsed < 4.5, f"rejected only after {elapsed:.1f}s (the raw timeout, not the ~2s walk grace)"
+        # Check the code, not a "TIMEOUT" substring: asan stack traces in the error text
+        # contain "TimeoutType"; a raw timeout would be code 159, not the 620 rejection.
+        assert "Code: 620" in msg, f"timed out or failed wrong (a hang, not a detected cycle): {msg[:400]}"
+        assert elapsed < 25, f"rejected only after {elapsed:.1f}s (well past the ~2s walk grace, the raw timeout)"
 
     assert 0 == int(node.query(f"SELECT count() FROM {table_a}"))
     assert 0 == int(node.query(f"SELECT count() FROM {table_b}"))

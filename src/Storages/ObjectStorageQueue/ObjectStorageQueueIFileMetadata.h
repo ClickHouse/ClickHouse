@@ -74,6 +74,12 @@ public:
         bool exists;
         /// Last processed path for this partition.
         std::string file_path;
+        /// Keeper version observed when the partition was first seen in this commit; the `set` is
+        /// conditional on it, so a concurrent pointer advance fails the commit instead.
+        int version = -1;
+        /// False when the pointer is already strictly ahead of every file of this batch in the
+        /// partition: writing the batch's max would regress the pointer, so the node is untouched.
+        bool rewrite = true;
     };
 
     /// Used only in Ordered mode with partitioning (HIVE or REGEX mode).
