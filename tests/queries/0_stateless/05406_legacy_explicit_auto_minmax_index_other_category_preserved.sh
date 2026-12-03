@@ -13,23 +13,50 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-$CLICKHOUSE_LOCAL --query "
-ATTACH TABLE t_string_disabled UUID '10000000-0000-0000-0000-000000000001' (x UInt64, INDEX auto_minmax_index_x x TYPE minmax() GRANULARITY 1)
+DATA_DIR="${CLICKHOUSE_TMP:?}/05406_data"
+rm -rf "${DATA_DIR}"
+
+local_query()
+{
+    $CLICKHOUSE_LOCAL --path="${DATA_DIR}" "$@"
+}
+
+# A new definition cannot use the reserved name, so a table stored by an older version is emulated: the
+# index is created under another name, and its stored definition is rewritten before the next start.
+rename_stored_index()
+{
+    $CLICKHOUSE_LOCAL --param_metadata="${DATA_DIR}/metadata/default/$1.sql" --param_copy="${DATA_DIR}/$1.sql.copy" -q "
+        SET engine_file_truncate_on_insert = 1;
+        INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')
+            SELECT replaceOne(raw_blob, 'INDEX legacy_x ', 'INDEX auto_minmax_index_x ') FROM file({metadata:String}, 'RawBLOB');
+        INSERT INTO FUNCTION file({metadata:String}, 'RawBLOB') SELECT * FROM file({copy:String}, 'RawBLOB')"
+}
+
+local_query --query "
+CREATE TABLE t_string_disabled (x UInt64, INDEX legacy_x x TYPE minmax() GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS add_minmax_index_for_numeric_columns = 1, add_minmax_index_for_string_columns = 0;
 
-ATTACH TABLE t_other_category UUID '10000000-0000-0000-0000-000000000002' (x UInt64, INDEX auto_minmax_index_x x TYPE minmax() GRANULARITY 1)
+CREATE TABLE t_other_category (x UInt64, INDEX legacy_x x TYPE minmax() GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS add_minmax_index_for_string_columns = 0;
 
-ATTACH TABLE t_other_category_enabled UUID '10000000-0000-0000-0000-000000000003' (x UInt64, INDEX auto_minmax_index_x x TYPE minmax() GRANULARITY 1)
+CREATE TABLE t_other_category_enabled (x UInt64, INDEX legacy_x x TYPE minmax() GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS add_minmax_index_for_string_columns = 1;
 
-ATTACH TABLE t_numeric_stored UUID '10000000-0000-0000-0000-000000000004' (x UInt64, INDEX auto_minmax_index_x x TYPE minmax() GRANULARITY 1)
+CREATE TABLE t_numeric_stored (x UInt64, INDEX legacy_x x TYPE minmax() GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS add_minmax_index_for_numeric_columns = 1;
+"
+for table in t_string_disabled t_other_category t_other_category_enabled t_numeric_stored
+do
+    rename_stored_index "$table"
+done
 
+local_query --query "
 SELECT table, name, creation, granularity FROM system.data_skipping_indices
 WHERE database = currentDatabase() AND table LIKE 't\\_%' ORDER BY table, name;
 "
+
+rm -rf "${DATA_DIR}"
