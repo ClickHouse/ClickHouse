@@ -3490,7 +3490,7 @@ static BlockIO executeQueryImpl(
         /// `InterpreterInsertQuery::execute` instead, so it must not reach `pushQueryWithInlinedData`.
         if (insert_query && async_insert_enabled && !insert_query->select && insert_query->hasInlinedData())
         {
-            const auto reason = AsynchronousInsertQueue::getReasonToInsertSynchronously(*insert_query, context);
+            const auto reason = AsynchronousInsertQueue::getReasonToInsertSynchronously(*insert_query, insert_table, context);
             if (reason.empty())
                 async_insert = true;
             else
