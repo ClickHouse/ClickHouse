@@ -3115,6 +3115,10 @@ such a follower can fail with an exception after the leader has removed the part
 Requires every disk in the storage policy to be an `S3`
 object storage disk with `metadata_type = plain_rewritable` — the only metadata layout currently
 accepted — so that after a failover the new leader sees the parts written by the previous leader.
+The lease is kept on one of these disks, and the choice does not depend on the order of the volumes in the policy:
+it is the disk that already has the lease of the table, or, for a table without a lease, the disk whose path in the
+object storage is the least one. So the nodes of the table must have the same disks in the storage policy, while the
+priorities of its volumes may be changed.
 The disks need no other settings. Two things that such a disk keeps only in the memory of one server are handled
 for the directory of the table, because the lease does not coordinate them between the nodes.
 With `enable_hard_links` (the default), a hard link from or to the directory of the table is made as a copy of the

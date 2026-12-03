@@ -1,10 +1,12 @@
 #include <Storages/StorageMergeTree.h>
 #include <Storages/StorageProxy.h>
 
+#include <algorithm>
 #include <optional>
 #include <ranges>
 #include <set>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 
 #include <Backups/BackupEntriesCollector.h>
@@ -19,6 +21,7 @@
 #include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskRoot.h>
 #include <Disks/DiskType.h>
 #include <Disks/supportWritingWithAppend.h>
@@ -74,6 +77,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/SipHash.h>
 #include <Common/ThreadStatus.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/saturatedDuration.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
@@ -260,6 +264,88 @@ static bool supportTransaction(const Disks & disks, LoggerPtr log)
     return true;
 }
 
+namespace
+{
+
+/// Where the lease of a table with `leader_election` is kept: a disk of the storage policy
+/// and the key of the lease object in the object storage of that disk.
+struct LeaseLocation
+{
+    DiskPtr disk;
+    DiskRoot disk_root;
+    String key;
+};
+
+/// The lease is kept on one disk of the storage policy, and every node of the table has to keep it on the same disk,
+/// whenever the node has attached the table. The order of the disks in the policy does not tell which one it is: the
+/// order follows the priorities of the volumes, a configuration reload may change the priorities or add a volume
+/// (`StoragePolicy::checkCompatibleWith` accepts both), and a table that is attached keeps the policy it was attached
+/// with, while a table that is attached after the reload takes the new one. Two nodes with the same configuration
+/// would keep two leases then, and both of them would lead. So the disk is chosen by what does not depend on the
+/// time of the attach:
+///  - The lease stays where it is: the disk that has the lease object of the table is the one, whatever was changed
+///    in the policy since the lease was written. The lease object is never removed (see `MergeTreeLeaderElection`).
+///  - A table that has no lease yet gets it on the disk whose root in the object storage is the least one. The roots
+///    of the disks of one policy differ (see `StoragePolicy::buildVolumeIndices`), and the volumes do not matter.
+/// Lease objects on several disks mean that the nodes have kept the lease in different places already. Nothing tells
+/// which of them the other nodes follow, so the table is not attached then.
+LeaseLocation chooseLeaseLocation(const Disks & disks, const String & relative_data_path)
+{
+    VectorWithMemoryTracking<LeaseLocation> locations;
+    locations.reserve(disks.size());
+
+    for (const auto & disk : disks)
+    {
+        /// The lease is accessed through the object storage directly, not through the disk's
+        /// metadata, so resolve its key inside the root of the disk the same way the paths of the
+        /// disk are: otherwise a disk configured with an endpoint like `.../bucket/team-a/data/`
+        /// would keep its lease at the bucket root, outside the prefix its credentials may be
+        /// restricted to, and disks with different prefixes would share one lease namespace.
+        /// The root is the key prefix of the object storage and, for an `encrypted` disk, the path of
+        /// the disk inside the disk under it (see `getDiskRoot`): the object storage of an `encrypted` disk
+        /// is the one of the disk under it, so with its key prefix alone two tables with `table_disk` on
+        /// encrypted disks with different paths over one disk would share one lease, and only one of them
+        /// would ever be writable.
+        auto disk_root = getDiskRoot(disk);
+        if (!disk_root)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Disk '{}' of a table with `leader_election` has no root in the object storage", disk->getName());
+
+        String key = ObjectStorageKey::createAsRelative(disk_root->path, relative_data_path + "leader_election").serialize();
+        locations.push_back(LeaseLocation{.disk = disk, .disk_root = std::move(*disk_root), .key = std::move(key)});
+    }
+
+    /// With one disk there is nothing to choose from.
+    if (locations.size() > 1)
+    {
+        const LeaseLocation * existing = nullptr;
+        for (const auto & location : locations)
+        {
+            if (!location.disk->getObjectStorage()->exists(StoredObject(location.key)))
+                continue;
+
+            if (existing)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "The lease of the table is found on two disks of its storage policy: '{}' on disk '{}' and '{}' on disk '{}'."
+                    " The nodes of the table have kept the lease in different places, so more than one of them could write"
+                    " to the table. Stop all the nodes of the table and leave only one of these objects before attaching it",
+                    existing->key, existing->disk->getName(), location.key, location.disk->getName());
+
+            existing = &location;
+        }
+
+        if (existing)
+            return *existing;
+    }
+
+    return *std::ranges::min_element(locations, {}, [](const LeaseLocation & location)
+    {
+        return std::tie(location.disk_root.path, location.disk_root.filesystem);
+    });
+}
+
+}
+
 StorageMergeTree::StorageMergeTree(
     const StorageID & table_id_,
     const String & relative_data_path_,
@@ -412,39 +498,22 @@ StorageMergeTree::StorageMergeTree(
         /// It is created before the directory of the table is initialized and the parts are loaded, after
         /// the disks are validated above: see the registration of the reader below.
 
-        /// The first disk should be the main data disk.
-        const DiskPtr lease_disk = getDisks().front();
-        ObjectStoragePtr object_storage = lease_disk->getObjectStorage();
+        /// The disk of the lease does not depend on the order of the disks in the policy, see `chooseLeaseLocation`.
+        LeaseLocation lease_location = chooseLeaseLocation(getDisks(), relative_data_path_for_lease);
+        ObjectStoragePtr object_storage = lease_location.disk->getObjectStorage();
 
         auto heartbeat_ms = (*getSettings())[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds();
         auto session_timeout_ms = (*getSettings())[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds();
 
-        /// The lease is accessed through the object storage directly, not through the disk's
-        /// metadata, so resolve its key inside the root of the disk the same way the paths of the
-        /// disk are: otherwise a disk configured with an endpoint like `.../bucket/team-a/data/`
-        /// would keep its lease at the bucket root, outside the prefix its credentials may be
-        /// restricted to, and disks with different prefixes would share one lease namespace.
-        /// The root is the key prefix of the object storage and, for an `encrypted` disk, the path of
-        /// the disk inside the disk under it (see `getDiskRoot`): the object storage of an `encrypted` disk
-        /// is the one of the disk under it, so with its key prefix alone two tables with `table_disk` on
-        /// encrypted disks with different paths over one disk would share one lease, and only one of them
-        /// would ever be writable.
-        const auto lease_disk_root = getDiskRoot(lease_disk);
-        if (!lease_disk_root)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Disk '{}' of a table with `leader_election` has no root in the object storage", lease_disk->getName());
-
-        String lease_path = ObjectStorageKey::createAsRelative(
-            lease_disk_root->path, relative_data_path_for_lease + "leader_election").serialize();
-
         leader_election_ptr = std::make_unique<MergeTreeLeaderElection>(
             getStorageID(),
             std::move(object_storage),
-            std::move(lease_path),
+            std::move(lease_location.key),
             getContext(),
             heartbeat_ms,
             session_timeout_ms);
         leader_election_state = std::make_unique<LeaderElectionState>();
+        leader_election_state->lease_disk = std::move(lease_location.disk);
 
         /// Tell the leader that this server reads the table before the parts are listed below: the leader removes
         /// an outdated part only after every registered server has refreshed its parts past the replacement of
@@ -2735,7 +2804,11 @@ void StorageMergeTree::loadDeduplicationLog()
     /// to the older epoch, and the operations admitted in the newer one fail closed instead of using it.
     const UInt64 load_epoch = currentLeadershipEpoch();
 
-    auto disk = getDisks()[0];
+    /// The log is one for the table. Under `leader_election` every node that leads the table has to find it on the
+    /// same disk, and the first disk of the policy is not the same for all of them (see `chooseLeaseLocation`):
+    /// a node that takes over with another order of the disks would start an empty log on another disk and insert
+    /// the blocks that the log of the previous leader deduplicates. So it is kept on the disk of the lease.
+    auto disk = leader_election_state ? leader_election_state->lease_disk : getDisks()[0];
     std::string path = fs::path(relative_data_path) / DEDUPLICATION_LOGS_DIR_NAME;
 
     /// Deduplication log only matters on INSERTs, so followers never need it. Under

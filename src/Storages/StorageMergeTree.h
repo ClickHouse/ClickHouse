@@ -280,6 +280,11 @@ private:
     /// `MergeTree` table of the server.
     struct LeaderElectionState
     {
+        /// The disk of the storage policy that keeps the lease and what else is one for the table (the deduplication
+        /// log). It is the same on every node of the table, unlike the first disk of the policy. Set once, in the
+        /// constructor of the table.
+        DiskPtr lease_disk;
+
         /// Protects the pointer `deduplication_log` itself, not the log object (it has its own synchronization).
         std::mutex deduplication_log_mutex;
         /// The leadership epoch (see `currentLeadershipEpoch`) sampled when `deduplication_log` was loaded.

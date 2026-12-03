@@ -36,6 +36,9 @@ namespace DB
   *   timing settings for the same table cannot expire each other's leases early.
   * - If the lease file doesn't exist, any replica can create it with (If-None-Match: *).
   * - If a conditional write fails (PreconditionFailed), the writer lost the race and stays a follower.
+  * - The lease file is never removed: a node that stops leading leaves it to expire, and `DROP TABLE` keeps it
+  *   with the data of the table. The table relies on that to find the disk of its storage policy that keeps the
+  *   lease (see `chooseLeaseLocation` in `StorageMergeTree.cpp`), so a removal would let the nodes disagree on it.
   *
   * Clock assumption:
   * - No wall clock of one node is ever compared with the wall clock of another (the Chubby /

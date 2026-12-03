@@ -31,6 +31,7 @@ node1 = cluster.add_instance(
     "node1",
     main_configs=[
         "configs/config.d/storage_conf.xml",
+        "configs/config.d/storage_policy_volume_priorities.xml",
         "configs/config.d/transactions.xml",
     ],
     with_minio=True,
@@ -42,6 +43,7 @@ node2 = cluster.add_instance(
     "node2",
     main_configs=[
         "configs/config.d/storage_conf.xml",
+        "configs/config.d/storage_policy_volume_priorities.xml",
         "configs/config.d/transactions.xml",
     ],
     with_minio=True,
@@ -6214,6 +6216,145 @@ def test_mutations_run_on_leader_and_continue_after_failover(started_cluster):
         for node in (node1, node2):
             try:
                 ensure_node_up(node)
+                node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+            except Exception:
+                pass
+
+
+SHARED_UUID_VOLUME_PRIORITIES = "12345678-abcd-abcd-abcd-12345678ab72"
+
+VOLUME_PRIORITIES_CONFIG_PATH = (
+    "/etc/clickhouse-server/config.d/storage_policy_volume_priorities.xml"
+)
+
+
+def volume_priorities_config(main_priority, move_priority):
+    """The policy of `configs/config.d/storage_policy_volume_priorities.xml` with the given priorities."""
+    return f"""<clickhouse>
+    <storage_configuration>
+        <policies>
+            <s3_volume_priorities>
+                <volumes>
+                    <main>
+                        <disk>s3</disk>
+                        <volume_priority>{main_priority}</volume_priority>
+                    </main>
+                    <move>
+                        <disk>s3_move</disk>
+                        <volume_priority>{move_priority}</volume_priority>
+                    </move>
+                </volumes>
+            </s3_volume_priorities>
+        </policies>
+    </storage_configuration>
+</clickhouse>
+"""
+
+
+def test_lease_stays_on_its_disk_when_volume_priorities_change(started_cluster):
+    """
+    The lease of a table is kept on one disk of its storage policy, and it used to be the first
+    disk of the policy. The order of the disks in a policy follows the priorities of the volumes,
+    a configuration reload may change them, and a table that is attached keeps the policy it was
+    attached with, while a table that is attached later takes the new one. So after a rolling
+    change of the priorities, a node that had attached the table again kept a second lease on the
+    other disk, and both nodes accepted writes.
+
+    The deduplication log is one for the table too, and it was on the first disk of the policy
+    as well: the node that took over with the other order of the disks started an empty log and
+    inserted a block that the previous leader had inserted already.
+    """
+    ensure_node_up(node1)
+    ensure_node_up(node2)
+    table = "test_lease_volume_priorities"
+    uuid = SHARED_UUID_VOLUME_PRIORITIES
+    definition = f"""
+        {table} UUID '{uuid}' (x UInt64)
+        ENGINE = MergeTree ORDER BY x
+        SETTINGS storage_policy = 's3_volume_priorities', leader_election = true,
+            leader_election_heartbeat_interval = 1, leader_election_session_timeout = 5,
+            non_replicated_deduplication_window = 100
+        """
+
+    def volumes_in_policy_order(node):
+        return node.query(
+            "SELECT volume_name FROM system.storage_policies"
+            " WHERE policy_name = 's3_volume_priorities' ORDER BY volume_priority"
+        ).split()
+
+    def lease_objects(disk_prefix):
+        """The lease of the table and the reader objects next to it under the prefix of a disk."""
+        return [
+            obj.object_name
+            for obj in cluster.minio_client.list_objects(
+                cluster.minio_bucket, disk_prefix, recursive=True
+            )
+            if f"/{uuid}/leader_election" in obj.object_name
+        ]
+
+    def rows(node):
+        return node.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").split()
+
+    try:
+        node1.query(f"CREATE TABLE {definition}")
+        wait_for_leader([node1], table_name=table)
+        node1.query(f"INSERT INTO {table} VALUES (1)")
+        node2.query(f"ATTACH TABLE {definition}")
+        leader, _ = wait_for_leader([node1, node2], table_name=table)
+        assert leader == node1
+
+        # The rolling change: the same new configuration on both nodes.
+        for node in (node1, node2):
+            assert volumes_in_policy_order(node) == ["main", "move"]
+            node.replace_config(
+                VOLUME_PRIORITIES_CONFIG_PATH,
+                volume_priorities_config(main_priority=2, move_priority=1),
+            )
+            node.query("SYSTEM RELOAD CONFIG")
+            assert volumes_in_policy_order(node) == ["move", "main"]
+
+        # The table of `node1` keeps the policy it was attached with, and `node2` takes the new one.
+        node2.query(f"DETACH TABLE {table} SYNC")
+        node2.query(f"ATTACH TABLE {table}")
+
+        # A node registers as a reader next to the lease while it attaches the table, so the
+        # objects tell where `node2` keeps the lease now: on the same disk as `node1`.
+        assert lease_objects("data_move/") == []
+        assert any(
+            name.endswith(f"/{uuid}/leader_election") for name in lease_objects("data/")
+        )
+        leader, _ = wait_for_leader([node1, node2], table_name=table)
+        assert leader == node1
+        node1.query(f"INSERT INTO {table} VALUES (2)")
+
+        # `node2` takes over the same lease, and it finds the deduplication log of `node1`.
+        node1.query(f"DETACH TABLE {table} SYNC")
+        wait_for_leader([node2], table_name=table)
+        node2.query(f"INSERT INTO {table} VALUES (1)")
+        assert rows(node2) == ["1", "2"]
+
+        # `node1` takes the new policy now as well, and it joins as a follower of that lease.
+        node1.query(f"ATTACH TABLE {table}")
+        leader, _ = wait_for_leader([node1, node2], table_name=table)
+        assert leader == node2
+        assert lease_objects("data_move/") == []
+    finally:
+        for node in (node1, node2):
+            try:
+                ensure_node_up(node)
+                node.replace_config(
+                    VOLUME_PRIORITIES_CONFIG_PATH,
+                    volume_priorities_config(main_priority=1, move_priority=2),
+                )
+                node.query("SYSTEM RELOAD CONFIG")
+            except Exception:
+                pass
+            # A table that the failed test left detached is attached again at the next start of the server.
+            try:
+                node.query(f"ATTACH TABLE {table}")
+            except Exception:
+                pass
+            try:
                 node.query(f"DROP TABLE IF EXISTS {table} SYNC")
             except Exception:
                 pass
