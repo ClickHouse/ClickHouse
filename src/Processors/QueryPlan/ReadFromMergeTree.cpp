@@ -7805,6 +7805,10 @@ IQueryPlanStep::ColumnsToSubcolumns ReadFromMergeTree::replaceColumnsWithSubcolu
         if (query_info.row_level_filter && is_input_of(query_info.row_level_filter->actions, column))
             return false;
 
+        /// where the reader converts or changes the column, a direct read of its subcolumn may differ
+        if (!canReadColumnsAhead({column}, getParts()))
+            return false;
+
         const auto & type = output_header->getByName(column).type;
         const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
         return std::ranges::all_of(subcolumns, [&](const auto & subcolumn)
