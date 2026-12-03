@@ -523,6 +523,9 @@ namespace HistogramMetrics
 #undef M
 
 
+/// The caller declares this in PrometheusMetricsWriter.cpp. -Wmissing-prototypes requires a declaration here too.
+const std::vector<MetricFamily *> & getKeeperHistograms();
+
 const std::vector<MetricFamily *> & getKeeperHistograms()
 {
     /// Resolve family references on first use, after static initialization has completed.
