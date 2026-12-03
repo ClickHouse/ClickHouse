@@ -830,6 +830,7 @@ bool Client::buzzHouse()
             {
                 session_reset = false;
                 gen.setInTransaction(false);
+                gen.setImplicitTransaction(false);
                 gen.clearHypotheticals();
                 gen.dropTemporaryObjects();
             }
@@ -1274,7 +1275,7 @@ bool Client::buzzHouse()
                          fuzz_config->validateClickHouseHealth();
                      }},
                     /// Queries over `MergeTree` tables in the shapes that run differently on parallel replicas
-                    /// Not in a transaction, which does not support creating, optimizing or deleting from the tables
+                    /// Not in a transaction, explicit or implicit, which does not support creating, optimizing or deleting from the tables
                     {50 * static_cast<uint32_t>(!fuzz_config->parallel_replicas_clusters.empty() && !gen.isInTransaction()),
                      [&]()
                      {

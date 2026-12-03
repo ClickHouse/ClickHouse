@@ -163,6 +163,8 @@ std::vector<std::pair<String, String>> StatementGenerator::parallelReplicasSetti
         /// Let the cost model switch on the small tables the fuzzer creates
         add("automatic_parallel_replicas_min_bytes_per_replica", "0");
         add("automatic_parallel_replicas_ignore_thresholds", "1");
+        /// Without one storage snapshot shared by the query, the automatic mode cannot adopt the plan with parallel replicas
+        add("enable_shared_storage_snapshot_in_query", "1");
         this->repeat_statement = true;
     }
     if (rg.nextSmallNumber() < 4)

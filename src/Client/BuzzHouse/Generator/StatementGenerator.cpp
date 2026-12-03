@@ -4904,6 +4904,20 @@ void StatementGenerator::updateGeneratorFromSingleQuery(const SingleSQLQuery & s
     {
         this->in_transaction = false;
     }
+    else if (ssq.has_explain() && query.has_setting_values() && !ssq.explain().is_explain() && success)
+    {
+        const SettingValues & svs = query.setting_values();
+
+        for (int i = -1; i < svs.other_values_size(); i++)
+        {
+            const SetValue & sv = i == -1 ? svs.set_value() : svs.other_values(i);
+
+            if (sv.property() == "implicit_transaction")
+            {
+                this->implicit_transaction = sv.value() != "0";
+            }
+        }
+    }
 
     ei.resetExternalStatus();
 }
