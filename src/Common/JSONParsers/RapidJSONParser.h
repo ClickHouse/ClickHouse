@@ -10,6 +10,7 @@
 #include <base/types.h>
 #include <base/defines.h>
 #include <rapidjson/document.h>
+#include <Common/CacheLine.h>
 #include <Common/JSONParsers/ElementTypes.h>
 #include <Common/JSONParsers/RapidJSONMemoryTrackerAllocator.h>
 #include <Common/StringUtils.h>
@@ -191,7 +192,8 @@ struct RapidJSONParser /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-m
     bool parse(std::string_view json, Element & result)
     {
         value_pool.Clear();
-        rapidjson::MemoryStream ms(json.data(), json.size());
+        /// Realigns this frame, so the reader in `ParseStream` has the same offset in a cache line for every caller.
+        alignas(CH_CACHE_LINE_SIZE) rapidjson::MemoryStream ms(json.data(), json.size());
         rapidjson::EncodedInputStream<rapidjson::UTF8<>, rapidjson::MemoryStream> is(ms);
         document.ParseStream(is);
         if (document.HasParseError() || (ms.Tell() != json.size()))
