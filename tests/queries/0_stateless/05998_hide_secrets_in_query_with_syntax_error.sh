@@ -85,6 +85,10 @@ run "CREATE NAMED COLLECTION c_05998 AS password = abc-qwerty_05998_29, port = 9
 # What the lexer takes for a comment is a part of such a secret too.
 run "CREATE USER u_05998 IDENTIFIED BY abc--qwerty_05998_30 HOST LOCAL"
 
+# The parser has read a clause with a secret and has dropped it, so the AST of the query has no secrets at all:
+# the string literals that the AST does not have are hidden.
+run "BACKUP TABLE t_05998 TO File('x') SETTINGS base_backup = S3('http://h/b', 'id', 'qwerty_05998_31'), base_backup = DEFAULT x"
+
 # A query gets to the logs after the response to it is sent (https://github.com/ClickHouse/ClickHouse/issues/84364),
 # so the logs are flushed until all the queries are there.
 for _ in {1..120}; do

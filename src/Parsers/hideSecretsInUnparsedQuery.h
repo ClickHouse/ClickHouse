@@ -56,8 +56,9 @@ String hideSecretsInUnparsedQuery(std::string_view query, bool hide_quoted_ident
   * the brackets that are left open are closed, the keyword `VALUES` is added to an `INSERT` that has stopped
   * before its data, and a few tokens at the end are dropped if it does not parse still.
   * The AST of that query tells what is secret in this part: the values that are hidden in a query
-  * without a syntax error are hidden, and so are the string literals that such a query is logged without,
-  * because its AST does not have them. Nothing else is:
+  * without a syntax error are hidden, and so are the string literals that the parser has read
+  * and the AST does not have (the value of a setting that is set once more after that):
+  * the AST tells nothing about them. Nothing else is:
   *
   *     SELECT * FROM mysql('host:3306', 'db', 'table', 'user', 'qwerty') WHERE name = 'Alice' ORDER name
   *     SELECT * FROM mysql('host:3306', 'db', 'table', 'user', '[HIDDEN]') WHERE name = 'Alice' ORDER name

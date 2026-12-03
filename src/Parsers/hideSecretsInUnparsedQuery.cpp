@@ -555,8 +555,9 @@ String hideSecretsInQueryWithSyntaxError(
         num_parsed_tokens = 0;
 
     VectorWithMemoryTracking<UInt8> hidden_tokens(num_parsed_tokens);
-    if (ast && ast->hasSecretParts())
+    if (ast)
     {
+        /// It is done for an AST without secrets as well: the secrets can be in what the AST does not have.
         auto values = findValuesOfFormattedQuery(*ast);
 
         for (size_t i = 0; i < num_parsed_tokens; ++i)
@@ -574,9 +575,9 @@ String hideSecretsInQueryWithSyntaxError(
             else if ((type == TokenType::StringLiteral || type == TokenType::HereDoc) && !values.shown.contains(value))
             {
                 /// A string literal that the query is formatted without. The parser has read it, and the AST does not
-                /// have it (the value of a setting that is set once more after that), or has it in another form.
-                /// A query with secrets is logged as the text that it is formatted to, so a query without a syntax error
-                /// does not have this literal in the log.
+                /// have it, or has it in another form. It can be a secret that the AST tells nothing about:
+                /// `SETTINGS base_backup = S3('url', 'key', 'qwerty'), base_backup = DEFAULT` of a `BACKUP` query
+                /// leaves no `S3` in the AST.
                 hidden_tokens[i] = true;
             }
         }
