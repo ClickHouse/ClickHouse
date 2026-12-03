@@ -386,6 +386,28 @@ void writeContainer(Fragment fragment, bool is_object, bool large, WriteBuffer &
 
     const size_t value_entries = key_entries + (is_object ? count * key_entry_size : 0);
 
+    /// The layout: the lists of the keys and of the values, the keys one after another, the values.
+    /// An offset which points before its place would make a key or a value out of the bytes of the lists
+    /// or of the keys, and a document could refer to itself.
+    const size_t end_of_entries = value_entries + count * value_entry_size;
+    if (end_of_entries > size)
+        throwInvalid("the number of the elements is out of bounds");
+
+    size_t end_of_keys = end_of_entries;
+    if (is_object)
+    {
+        for (UInt64 i = 0; i < count; ++i)
+        {
+            const size_t entry = key_entries + i * key_entry_size;
+            const UInt64 key_offset = fragment.readUInt(entry, offset_size);
+            const UInt64 key_length = fragment.readUInt(entry + offset_size, 2);
+            if (key_offset < end_of_keys)
+                throwInvalid("an offset of a key points to the header or to another key");
+            fragment.check(key_offset, key_length);
+            end_of_keys = key_offset + key_length;
+        }
+    }
+
     out.write(is_object ? '{' : '[');
     for (UInt64 i = 0; i < count; ++i)
     {
@@ -410,9 +432,8 @@ void writeContainer(Fragment fragment, bool is_object, bool large, WriteBuffer &
         else
         {
             const UInt64 value_offset = fragment.readUInt(entry + 1, offset_size);
-            /// A value is after the lists of the keys and of the values, so that a document cannot refer to itself.
-            if (value_offset < value_entries + count * value_entry_size)
-                throwInvalid("an offset of a value points to the header");
+            if (value_offset < end_of_keys)
+                throwInvalid("an offset of a value points to the header or to the keys");
             writeValue(type, fragment.sub(value_offset), out, depth + 1, whole_doubles_with_fraction);
         }
     }

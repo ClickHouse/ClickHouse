@@ -113,6 +113,11 @@ std::shared_ptr<const StringWithMemoryTracking> decompressMariaDB(std::string_vi
     if (res->size() != uncompressed_size)
         throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
             "A compressed event of MariaDB has {} bytes of data instead of {}", res->size(), uncompressed_size);
+
+    /// The compressed data is all the rest of the event: the bytes after its end are not of an event of a server.
+    if (stream.avail_in != 0)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "A compressed event of MariaDB has {} bytes after the end of the compressed data", static_cast<UInt64>(stream.avail_in));
     return res;
 }
 
@@ -806,9 +811,9 @@ GTIDEvent EventParser::parseGTIDTagged(std::string_view body) const
 
     /// The number of the last field which a reader must know, plus one; zero if there is no such field.
     /// MySQL 8.4 and 9.7 write zero: a reader may skip every field of theirs.
-    /// The fields which are known here are the twelve ones of these versions. The first four are read below,
-    /// and the other ones (the logical timestamps, the times of the commit, the length of the transaction,
-    /// the versions of the servers, the ticket of the group commit) do not change which transaction it is.
+    /// The fields which are known here are the twelve ones of these versions. The first four tell which transaction
+    /// it is; the other ones (the logical timestamps, the times of the commit, the length of the transaction,
+    /// the versions of the servers, the ticket of the group commit) do not, and they are read only to check them.
     /// An event which requires a field after them is of a format which is not known: what it means is not known.
     constexpr UInt64 known_fields = 12;
     const UInt64 required_fields = in.readSerializedUInt();
@@ -821,10 +826,23 @@ GTIDEvent EventParser::parseGTIDTagged(std::string_view body) const
     GTID gtid;
     bool has_uuid = false;
     bool has_number = false;
+    std::optional<UInt64> previous_field;
 
+    /// The message is read up to its end, with every field of it: bytes which are damaged before the end
+    /// (a length of the tag, for one) leave something else than the fields in the rest of it, and an event
+    /// which is read only up to the tag would give another transaction without a sign.
     while (!in.eof())
     {
         const UInt64 field = in.readSerializedUInt();
+
+        /// The fields are written in the order of their numbers, each one once (the ones which have
+        /// the default values are not written).
+        if (previous_field && field <= *previous_field)
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                "The fields of a GTID_TAGGED_LOG_EVENT are not in the order of their numbers: the field {} is after the field {}",
+                field, *previous_field);
+        previous_field = field;
+
         if (field == 0)
         {
             in.readSerializedUInt();
@@ -856,11 +874,27 @@ GTIDEvent EventParser::parseGTIDTagged(std::string_view body) const
                 throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Too long tag ({} bytes) in a GTID_TAGGED_LOG_EVENT", length);
             /// A tag is in lower case everywhere here, as the server keeps it.
             gtid.source.tag = Poco::toLower(String(in.readBytes(length)));
-            break;
+
+            /// A tag is letters, digits and underscores, and it does not begin with a digit.
+            for (size_t i = 0; i < gtid.source.tag.size(); ++i)
+            {
+                const char c = gtid.source.tag[i];
+                if (c != '_' && !isAlphaASCII(c) && !(i > 0 && isNumericASCII(c)))
+                    throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Invalid tag in a GTID_TAGGED_LOG_EVENT");
+            }
+        }
+        else if (field < known_fields)
+        {
+            /// An integer.
+            in.readSerializedUInt();
         }
         else
         {
-            break;
+            /// The format does not tell the sizes of the fields: a field which is not known cannot be passed over,
+            /// and what is after it cannot be checked.
+            throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                "A GTID_TAGGED_LOG_EVENT has the field {}, and the fields up to {} are known: the event is of a newer format, "
+                "or it is damaged", field, known_fields - 1);
         }
     }
 

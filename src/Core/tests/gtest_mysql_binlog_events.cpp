@@ -281,6 +281,65 @@ TEST(MySQLEventParser, TaggedGTID)
         EXPECT_THROW(parseEvent(EventType::GTIDTagged, other_size), Exception) << message_size;
     }
     EXPECT_THROW(parseEvent(EventType::GTIDTagged, body + String(1, '\0')), Exception);
+
+    /// The message is read up to its end. The length of the tag is the byte 36 (5 as 0x0a), the tag is the bytes
+    /// from 37 to 41, and the fields 4, 5, 6, 8 and 9 follow. With another length of the tag the rest
+    /// of the message is not the fields anymore: the tag must not be taken as it is.
+    auto with_byte = [&](size_t position, UInt8 value)
+    {
+        String res = body;
+        res[position] = static_cast<char>(value);
+        return res;
+    };
+    for (const UInt8 length : {UInt8(3), UInt8(4), UInt8(6), UInt8(7)})
+        EXPECT_THROW(parseEvent(EventType::GTIDTagged, with_byte(36, static_cast<UInt8>(length << 1))), Exception) << static_cast<int>(length);
+
+    /// A tag is letters, digits and underscores, and it does not begin with a digit; it is kept in lower case.
+    EXPECT_THROW(parseEvent(EventType::GTIDTagged, with_byte(41, UInt8('-'))), Exception);
+    EXPECT_THROW(parseEvent(EventType::GTIDTagged, with_byte(37, UInt8('1'))), Exception);
+    {
+        const Event event = parseEvent(EventType::GTIDTagged, with_byte(41, UInt8('B')));
+        EXPECT_EQ(std::get<GTIDEvent>(event.body).gtid->source.tag, "tag_b");
+    }
+    {
+        const Event event = parseEvent(EventType::GTIDTagged, with_byte(41, UInt8('7')));
+        EXPECT_EQ(std::get<GTIDEvent>(event.body).gtid->source.tag, "tag_7");
+    }
+
+    /// The fields are in the order of their numbers: the field 2 (0x04) in the place of the field 4 (the byte 42).
+    EXPECT_THROW(parseEvent(EventType::GTIDTagged, with_byte(42, 0x04)), Exception);
+    /// A field which is not known (12 as 0x18) in the place of the last one, the field 9 (the byte 58).
+    EXPECT_THROW(parseEvent(EventType::GTIDTagged, with_byte(58, 0x18)), Exception);
+    /// The fields which have the default values are not written: an event which ends after the field 6.
+    {
+        String shorter = body.substr(0, 55);
+        shorter[1] = static_cast<char>(55 << 1);
+        const Event event = parseEvent(EventType::GTIDTagged, shorter);
+        EXPECT_EQ(std::get<GTIDEvent>(event.body).gtid->source.tag, "tag_a");
+    }
+}
+
+TEST(MySQLEventParser, CompressedQueryOfMariaDB)
+{
+    /// The event of a statement of MariaDB with `log_bin_compress`: the session, the duration, the length of the name
+    /// of the database, the error code, the length of the status variables; the name of the database and a zero byte;
+    /// then the header of the compressed data (the length is in one byte), the length and the data of zlib
+    /// (a block which is stored as it is).
+    const String header = String(4 + 4 + 1 + 2 + 2, '\0') + String(1, '\0');
+    const String compressed = fromHex("8108" "7801010800f7ff53454c45435420310a1d0212");
+
+    {
+        const Event event = parseEvent(EventType::MariaDBQueryCompressed, header + compressed);
+        EXPECT_EQ(std::get<QueryEvent>(event.body).query, "SELECT 1");
+    }
+
+    /// The compressed data is the rest of the event: a byte after it is not of an event of a server.
+    EXPECT_THROW(parseEvent(EventType::MariaDBQueryCompressed, header + compressed + String(1, '\0')), Exception);
+    EXPECT_THROW(parseEvent(EventType::MariaDBQueryCompressed, header + compressed + "SELECT 2"), Exception);
+    /// The data which is not whole, and the length which is not the one of the data.
+    EXPECT_THROW(parseEvent(EventType::MariaDBQueryCompressed, header + compressed.substr(0, compressed.size() - 1)), Exception);
+    EXPECT_THROW(parseEvent(EventType::MariaDBQueryCompressed, header + fromHex("8107" "7801010800f7ff53454c45435420310a1d0212")), Exception);
+    EXPECT_THROW(parseEvent(EventType::MariaDBQueryCompressed, header + fromHex("8109" "7801010800f7ff53454c45435420310a1d0212")), Exception);
 }
 
 TEST(MySQLEventParser, TransactionPayloadIsTheRestOfTheEvent)
@@ -485,6 +544,42 @@ TEST(MySQLBinaryJSON, DamagedTemporal)
     /// A date is a date with a zero time.
     EXPECT_THROW(convert(ColumnType::Date, pack_date_time(2024, 1, 1, 1, 0, 0, 0)), Exception);
     EXPECT_THROW(convert(ColumnType::Date, pack_date_time(2024, 1, 1, 0, 0, 0, 1)), Exception);
+}
+
+TEST(MySQLBinaryJSON, LayoutOfObjectsAndArrays)
+{
+    auto convert = [](std::string_view hex)
+    {
+        const String data = fromHex(hex);
+        WriteBufferFromOwnString out;
+        convertBinaryJSONToText(data, out, true);
+        return out.str();
+    };
+
+    /// A small object: the number of the elements and the size, the offsets and the lengths of the keys,
+    /// the types and the values (or the offsets of the values), the keys, the values.
+    EXPECT_EQ(convert("00" "0100" "0c00" "0b000100" "040100" "61"), "{\"a\": true}");
+    EXPECT_EQ(convert("00" "0100" "0e00" "0b000100" "0c0c00" "61" "0162"), "{\"a\": \"b\"}");
+    EXPECT_EQ(convert("00" "0200" "1400" "12000100" "13000100" "040100" "040200" "6162"), "{\"a\": true, \"b\": false}");
+
+    /// The key is the first byte of the header: there are no bytes of keys after the lists.
+    EXPECT_THROW(convert("00" "0100" "0b00" "00000100" "040100"), Exception);
+    /// The key is a byte of the list of the values.
+    EXPECT_THROW(convert("00" "0100" "0c00" "08000100" "040100" "61"), Exception);
+    /// The second key is the first one again.
+    EXPECT_THROW(convert("00" "0200" "1400" "12000100" "12000100" "040100" "040200" "6162"), Exception);
+    /// The keys which are not one after another.
+    EXPECT_THROW(convert("00" "0200" "1400" "13000100" "12000100" "040100" "040200" "6162"), Exception);
+    /// The value is the bytes of the key (which are a string of one byte).
+    EXPECT_THROW(convert("00" "0100" "0d00" "0b000200" "0c0b00" "0162"), Exception);
+    /// The value is the list of the values itself.
+    EXPECT_THROW(convert("00" "0100" "0e00" "0b000100" "0c0800" "61" "0162"), Exception);
+
+    /// A small array: a string, and the offset which points to the list.
+    EXPECT_EQ(convert("02" "0100" "0900" "0c0700" "0162"), "[\"b\"]");
+    EXPECT_THROW(convert("02" "0100" "0900" "0c0400" "0162"), Exception);
+    /// More elements than the size has a place for.
+    EXPECT_THROW(convert("02" "0300" "0900" "0c0700" "0162"), Exception);
 }
 
 TEST(MySQLBinaryJSON, EmptyAndNotFinite)
