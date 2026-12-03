@@ -2,6 +2,7 @@
 
 #include <Core/Defines.h>
 #include <Core/Protocol.h>
+#include <Core/SettingsFields.h>
 #include <IO/ConnectionTimeouts.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -50,6 +51,16 @@ bool enableSecureConnection(const Poco::Util::AbstractConfiguration & config, co
         return true;
 
     return false;
+}
+
+Poco::Timespan getTimeoutFromConfig(const Poco::Util::AbstractConfiguration & config, const std::string & key, int default_seconds)
+{
+    if (!config.has(key))
+        return Poco::Timespan(default_seconds, 0);
+
+    SettingFieldSeconds timeout;
+    timeout.parseFromString(config.getString(key));
+    return timeout;
 }
 
 #if USE_SSH
@@ -396,13 +407,13 @@ ConnectionParameters::ConnectionParameters(const Poco::Util::AbstractConfigurati
 
     timeouts = ConnectionTimeouts()
             .withConnectionTimeout(
-                Poco::Timespan(config.getInt("connect_timeout", DBMS_DEFAULT_CONNECT_TIMEOUT_SEC), 0))
+                getTimeoutFromConfig(config, "connect_timeout", DBMS_DEFAULT_CONNECT_TIMEOUT_SEC))
             .withSendTimeout(
-                Poco::Timespan(config.getInt("send_timeout", DBMS_DEFAULT_SEND_TIMEOUT_SEC), 0))
+                getTimeoutFromConfig(config, "send_timeout", DBMS_DEFAULT_SEND_TIMEOUT_SEC))
             .withReceiveTimeout(
-                Poco::Timespan(config.getInt("receive_timeout", DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC), 0))
+                getTimeoutFromConfig(config, "receive_timeout", DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC))
             .withTCPKeepAliveTimeout(
-                Poco::Timespan(config.getInt("tcp_keep_alive_timeout", DEFAULT_TCP_KEEP_ALIVE_TIMEOUT), 0))
+                getTimeoutFromConfig(config, "tcp_keep_alive_timeout", DEFAULT_TCP_KEEP_ALIVE_TIMEOUT))
             .withHandshakeTimeout(
                 Poco::Timespan(config.getInt("handshake_timeout_ms", DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC * 1000) * 1000))
             .withSyncRequestTimeout(
