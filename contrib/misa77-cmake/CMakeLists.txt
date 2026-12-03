@@ -57,9 +57,67 @@ if (NOT SANITIZE AND OS_LINUX)
         endforeach ()
     elseif (MISA77_VARIANT STREQUAL "neon")
         set (MISA77_ASM_KERNELS 1)
-        foreach (FORMAT light heavy entropy)
+
+        # The build signs every return address that is kept on the stack (`-mbranch-protection=pac-ret`), but the flag
+        # does nothing for hand-written assembly. The kernels of the light and heavy formats do not touch the link
+        # register `x30` at all. The Huffman kernel of the entropy format takes `x30` as one more scratch register and
+        # keeps its return address on the stack, without signing it. It is built from a copy of its file with two
+        # instructions added: `paciasp` before the address is saved, `autiasp` after it is loaded back. Both are
+        # no-ops on cores without pointer authentication.
+        #
+        # The checks are strict, so that an update of the library cannot lose the change without a notice.
+        foreach (FORMAT light heavy)
+            set (KERNELS_FILE "${SRC_DIR}/decompressor_zoo/${FORMAT}_safe_kernels/aarch64.inc")
+            set_property (DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${KERNELS_FILE}")
+            file (READ "${KERNELS_FILE}" KERNELS)
+            if (KERNELS MATCHES "[xw]30")
+                message (FATAL_ERROR "misa77: the AArch64 kernels of the ${FORMAT} format use the link register now. "
+                    "Check that they do not keep an unsigned return address on the stack")
+            endif ()
             list (APPEND SRCS "${SRC_DIR}/decompressor_zoo/${FORMAT}_safe_kernels/aarch64_neon.S")
         endforeach ()
+
+        set (ENTROPY_KERNELS_DIR "${SRC_DIR}/decompressor_zoo/entropy_safe_kernels")
+        set (SIGNED_KERNELS_DIR "${CMAKE_CURRENT_BINARY_DIR}/entropy_safe_kernels_signed")
+        set_property (DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ENTROPY_KERNELS_DIR}/aarch64.inc")
+        file (READ "${ENTROPY_KERNELS_DIR}/aarch64.inc" KERNELS)
+
+        string (REGEX MATCHALL "st[rp][ \t]+(x[0-9]+,[ \t]*)?x30," LINK_REGISTER_STORES "${KERNELS}")
+        list (LENGTH LINK_REGISTER_STORES LINK_REGISTER_STORES_COUNT)
+        if (NOT LINK_REGISTER_STORES_COUNT EQUAL 1)
+            message (FATAL_ERROR "misa77: the AArch64 kernels of the entropy format save the link register in "
+                "${LINK_REGISTER_STORES_COUNT} places instead of one. Sign the return address in every one of them")
+        endif ()
+
+        # Replaces the only occurrence of `from` in the kernels.
+        function (misa77_replace_once from to)
+            string (FIND "${KERNELS}" "${from}" first_position)
+            string (FIND "${KERNELS}" "${from}" last_position REVERSE)
+            if (first_position EQUAL -1 OR NOT first_position EQUAL last_position)
+                message (FATAL_ERROR "misa77: the Huffman kernel for AArch64 has changed, expected to find once:\n${from}")
+            endif ()
+            string (REPLACE "${from}" "${to}" result "${KERNELS}")
+            set (KERNELS "${result}" PARENT_SCOPE)
+        endfunction ()
+
+        misa77_replace_once (
+            "    FUNC    SYM(KERNEL_HUFFMAN)\n    sub     sp, sp, #96\n"
+            "    FUNC    SYM(KERNEL_HUFFMAN)\n    hint    #25                             // paciasp\n    sub     sp, sp, #96\n")
+        misa77_replace_once (
+            "    ldr     x30, [sp, #80]\n    add     sp, sp, #96\n    ret\n"
+            "    ldr     x30, [sp, #80]\n    add     sp, sp, #96\n    hint    #29                             // autiasp\n    ret\n")
+
+        set (PREVIOUS_KERNELS "")
+        if (EXISTS "${SIGNED_KERNELS_DIR}/aarch64.inc")
+            file (READ "${SIGNED_KERNELS_DIR}/aarch64.inc" PREVIOUS_KERNELS)
+        endif ()
+        # Rewriting an unchanged file would rebuild the kernels after each run of CMake.
+        if (NOT PREVIOUS_KERNELS STREQUAL KERNELS)
+            file (WRITE "${SIGNED_KERNELS_DIR}/aarch64.inc" "${KERNELS}")
+        endif ()
+        # This file includes "aarch64.inc", which is found next to it: the copy with the signed return address.
+        configure_file ("${ENTROPY_KERNELS_DIR}/aarch64_neon.S" "${SIGNED_KERNELS_DIR}/aarch64_neon.S" COPYONLY)
+        list (APPEND SRCS "${SIGNED_KERNELS_DIR}/aarch64_neon.S")
     endif ()
 endif ()
 
