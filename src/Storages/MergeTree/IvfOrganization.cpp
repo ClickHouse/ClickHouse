@@ -290,7 +290,7 @@ QualifiedTableName resolveSamplesTable(const IvfOrganization & arguments, const 
 
 }
 
-bool hasIvfOrganization(const ASTCreateQuery & create)
+bool isIvfOrganizedCreateQuery(const ASTCreateQuery & create)
 {
     return create.storage && create.storage->engine && create.storage->engine->name == "ClusteredVectorMergeTree";
 }
@@ -357,7 +357,7 @@ ASTPtr prependColumnToKey(const String & column_name, const IAST * key, const ch
 void addIvfClusterIdColumn(ASTCreateQuery & create)
 {
     /// Without a column list (e.g. CREATE TABLE ... AS other_table) there is nothing to add to; such queries are rejected later.
-    if (!hasIvfOrganization(create) || !create.columns_list || !create.columns_list->columns)
+    if (!isIvfOrganizedCreateQuery(create) || !create.columns_list || !create.columns_list->columns)
         return;
 
     auto & storage = *create.storage;
@@ -511,7 +511,7 @@ void checkIvfOrganizationForTable(
     const String & current_database,
     ContextPtr context)
 {
-    const IvfOrganization arguments = parseIvfOrganization(metadata.organization);
+    const IvfOrganization arguments = parseIvfOrganization(metadata.ivf_organization);
 
     /// The vector column is Array(Float32|Float64|BFloat16).
     const auto vector_column = metadata.getColumns().tryGetPhysical(arguments.vector_column);
@@ -705,7 +705,7 @@ bool isSharedCatalogReplay([[maybe_unused]] const ContextPtr & context)
 
 void createIvfInnerObjects(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context)
 {
-    if (!metadata.hasOrganization() || isSharedCatalogReplay(context))
+    if (!metadata.hasIvfOrganization() || isSharedCatalogReplay(context))
         return;
 
     /// The internal objects are named after the table UUID, so that they survive RENAME of the table.
@@ -717,7 +717,7 @@ void createIvfInnerObjects(const StorageID & table_id, const StorageInMemoryMeta
     auto internal_context = Context::createCopy(context->getGlobalContext());
     internal_context->applySettingsChanges(context->getSettingsRef().changes());
 
-    const IvfOrganization arguments = parseIvfOrganization(metadata.organization);
+    const IvfOrganization arguments = parseIvfOrganization(metadata.ivf_organization);
     const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
     const StorageID centroids_dictionary_id = getIvfCentroidsDictionaryID(table_id);
 
@@ -844,7 +844,7 @@ static void attachLeavesToCoarseCentroids(Block & block, ContextPtr context)
 IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context)
 {
 
-    const IvfOrganization arguments = parseIvfOrganization(metadata.organization);
+    const IvfOrganization arguments = parseIvfOrganization(metadata.ivf_organization);
     const auto samples_table = resolveSamplesTable(arguments, table_id.getDatabaseName());
     const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
     const StorageID centroids_dictionary_id = getIvfCentroidsDictionaryID(table_id);
@@ -1146,9 +1146,9 @@ bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & c
 std::shared_ptr<IvfMergeObserver> IvfMergeObserver::tryCreate(
     const StorageInMemoryMetadata & metadata, const StorageID & table_id, const String & part_name)
 {
-    if (!metadata.hasOrganization())
+    if (!metadata.hasIvfOrganization())
         return nullptr;
-    const IvfOrganization arguments = parseIvfOrganization(metadata.organization);
+    const IvfOrganization arguments = parseIvfOrganization(metadata.ivf_organization);
     if (arguments.target_cluster_size == 0)
         return nullptr;
     return std::shared_ptr<IvfMergeObserver>(

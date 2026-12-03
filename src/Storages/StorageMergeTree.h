@@ -51,7 +51,8 @@ public:
         ContextMutablePtr context_,
         const String & date_column_name,
         const MergingParams & merging_params_,
-        std::unique_ptr<MergeTreeSettings> settings_);
+        std::unique_ptr<MergeTreeSettings> settings_,
+        const String & engine_name_ = {});
 
     void startup() override;
     void flushAndPrepareForShutdown() override;
@@ -59,7 +60,7 @@ public:
 
     ~StorageMergeTree() override;
 
-    std::string getName() const override { return (vector_search ? "ClusteredVector" : merging_params.getModeName()) + "MergeTree"; }
+    std::string getName() const override { return engine_name; }
 
     bool supportsStreaming() const override { return true; }
 
@@ -136,9 +137,8 @@ public:
 
 private:
 
-    /// ClusteredVectorMergeTree: a table with an organization for vector search (see IvfOrganization.h), which can not be added
-    /// or removed after CREATE.
-    const bool vector_search;
+    /// The name of the engine in the CREATE query, e.g. `ReplacingMergeTree`.
+    const String engine_name;
 
     /// Mutex and condvar for synchronous mutations wait
     std::mutex mutation_wait_mutex;

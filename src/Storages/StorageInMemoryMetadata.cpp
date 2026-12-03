@@ -69,7 +69,7 @@ StorageInMemoryMetadata::StorageInMemoryMetadata(const StorageInMemoryMetadata &
     , sorting_key(other.sorting_key)
     , sampling_key(other.sampling_key)
     , unique_key(other.unique_key)
-    , organization(other.organization ? other.organization->clone() : nullptr)
+    , ivf_organization(other.ivf_organization ? other.ivf_organization->clone() : nullptr)
     , column_ttls_by_name(other.column_ttls_by_name)
     , table_ttl(other.table_ttl)
     , settings_changes(other.settings_changes)
@@ -109,7 +109,7 @@ StorageInMemoryMetadata & StorageInMemoryMetadata::operator=(const StorageInMemo
     sorting_key = other.sorting_key;
     sampling_key = other.sampling_key;
     unique_key = other.unique_key;
-    organization = other.organization ? other.organization->clone() : nullptr;
+    ivf_organization = other.ivf_organization ? other.ivf_organization->clone() : nullptr;
     column_ttls_by_name = other.column_ttls_by_name;
     table_ttl = other.table_ttl;
     settings_changes = other.settings_changes;

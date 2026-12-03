@@ -2081,8 +2081,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::executeImpl() const
         ProfileEvents::increment(ProfileEvents::MergeWrittenRows, block.rows());
         const_cast<MergedBlockOutputStream &>(*global_ctx->to).write(block);
 
-        /// The merged rows are sorted by the cluster id of a table organized by IVF: the clusters arrive one after another, so this
-        /// is where they could be split (see IvfMergeObserver).
+        /// The observer sees the merged rows in the order in which they are written to the new part.
         if (global_ctx->ivf_merge_observer)
             global_ctx->ivf_merge_observer->consume(block);
 
@@ -2203,6 +2202,7 @@ std::vector<QueryPipeline> MergeTask::ExecuteAndFinalizeHorizontalPart::createPi
 
 void MergeTask::ExecuteAndFinalizeHorizontalPart::finalize() const
 {
+    /// Notifies the observer that all rows of the new part are written.
     if (global_ctx->ivf_merge_observer)
     {
         global_ctx->ivf_merge_observer->finish();
@@ -3669,7 +3669,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
 
     global_ctx->watch_prev_elapsed = 0;
 
-    /// Not for the parts of projections, whose rows are not sorted by the cluster id.
+    /// Not for the parts of projections: the observer sees the rows of the part of the table.
     if (!global_ctx->parent_part)
         global_ctx->ivf_merge_observer = IvfMergeObserver::tryCreate(
             *global_ctx->metadata_snapshot, global_ctx->data->getStorageID(), global_ctx->future_part->name);

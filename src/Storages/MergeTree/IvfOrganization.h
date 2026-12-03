@@ -49,7 +49,7 @@ struct IvfOrganization
 IvfOrganization parseIvfOrganization(const ASTPtr & organization);
 
 /// Whether the stored CREATE query is of a ClusteredVectorMergeTree table. Does not require loading the table.
-bool hasIvfOrganization(const ASTCreateQuery & create);
+bool isIvfOrganizedCreateQuery(const ASTCreateQuery & create);
 
 /// For a new ClusteredVectorMergeTree table: adds the cluster id column (`cid UInt64 MATERIALIZED __ivfAssign(vec, 'table')`, or the
 /// name given by the argument cluster_id_column) and puts it first in ORDER BY and in PRIMARY KEY (if given), and adds the constraint

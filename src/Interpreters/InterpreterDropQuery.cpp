@@ -416,7 +416,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             bool has_ivf_organization = false;
             if (auto create_query = database->tryGetCreateTableQuery(table_id.table_name, context_))
                 if (const auto * create = create_query->as<ASTCreateQuery>())
-                    has_ivf_organization = hasIvfOrganization(*create);
+                    has_ivf_organization = isIvfOrganizedCreateQuery(*create);
 
             TableExclusiveLockHolder table_lock;
             if (database->getUUID() == UUIDHelpers::Nil)

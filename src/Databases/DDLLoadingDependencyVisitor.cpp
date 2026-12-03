@@ -39,7 +39,7 @@ TableNamesSet getLoadingDependenciesFromCreateQuery(ContextPtr global_context, c
 
     /// The table depends on the hidden objects of its IVF organization, which also prevents dropping or renaming them on their own.
     const auto * create = ast->as<ASTCreateQuery>();
-    if (create && create->uuid != UUIDHelpers::Nil && hasIvfOrganization(*create))
+    if (create && create->uuid != UUIDHelpers::Nil && isIvfOrganizedCreateQuery(*create))
     {
         const StorageID table_id(table.database, table.table, create->uuid);
         for (const auto & inner_id : {getIvfCentroidsTableID(table_id), getIvfCentroidsDictionaryID(table_id)})

@@ -1688,7 +1688,7 @@ void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> thro
         {
             ASTPtr dropped_create = DatabaseOnDisk::parseQueryFromMetadata(
                 log, getContext(), db_disk, it_dropped_table->metadata_path, /*throw_on_error*/ true, /*remove_empty*/ false);
-            if (const auto * create = typeid_cast<const ASTCreateQuery *>(dropped_create.get()); create && hasIvfOrganization(*create))
+            if (const auto * create = typeid_cast<const ASTCreateQuery *>(dropped_create.get()); create && isIvfOrganizedCreateQuery(*create))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "UNDROP is not supported for ClusteredVectorMergeTree tables");
         }
         /// Check the limit before moving the metadata file: a table that cannot be attached must

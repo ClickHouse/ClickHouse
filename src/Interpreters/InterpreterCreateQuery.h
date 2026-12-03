@@ -148,7 +148,8 @@ private:
     /// creation of a table function with an explicit column list. Replaces the dictionary name argument with the evaluated name.
     void checkDictionaryEngineAccess(ASTCreateQuery & create) const;
 
-    /// A table built and checked by `doCreateTable`, but not yet added to its database (see `createIvfTableWithTraining`).
+    /// A table built and checked by `doCreateTable`, but not yet added to its database; see
+    /// `createIvfTableWithTraining` for an example.
     struct UnpublishedTable;
     using UnpublishedTablePtr = std::shared_ptr<UnpublishedTable>;
 
@@ -168,8 +169,8 @@ private:
     /// `doCreateOrReplaceTable`, so the fill is authorized against `published_table_name` instead.
     BlockIO fillTableIfNeeded(const ASTCreateQuery & create, const String & published_table_name = {});
 
-    /// CREATE of a table organized by IVF: creates the hidden objects, builds and checks the table, and returns the pipeline which
-    /// trains the centroids and then adds the table to its database (see `makeIvfCreatePipeline`).
+    /// CREATE of a table organized by IVF: creates the hidden objects, builds and checks the table, and returns the
+    /// pipeline which trains the centroids and then adds the table to its database (see `makeIvfCreatePipeline`).
     BlockIO createIvfTableWithTraining(ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode);
 
     /// Whether this CREATE MATERIALIZED VIEW ... POPULATE should be populated atomically: the feature

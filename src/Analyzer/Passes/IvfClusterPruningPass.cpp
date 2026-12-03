@@ -247,10 +247,10 @@ public:
 
         /// The table must be organized by IVF; CREATE has validated that cid is in the primary key, so cid IN (...) prunes.
         auto data_metadata = table_node->getStorageSnapshot()->metadata;
-        if (!data_metadata->hasOrganization())
+        if (!data_metadata->hasIvfOrganization())
             return;
 
-        const IvfOrganization organization = parseIvfOrganization(data_metadata->getOrganizationAST());
+        const IvfOrganization organization = parseIvfOrganization(data_metadata->getIvfOrganizationAST());
         const String & vec_column_name = organization.vector_column;
         const String & cid_column_name = organization.cluster_id_column;
         const String & metric_name = organization.distance_function;

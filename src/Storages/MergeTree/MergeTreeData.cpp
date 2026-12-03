@@ -1905,7 +1905,7 @@ void MergeTreeData::checkProperties(
     /// The organization of a ClusteredVectorMergeTree table is checked on every change of the metadata, e.g. ALTER of the vector or cluster id column. The samples
     /// table is checked only at CREATE (old and new metadata are the same object then), since on ATTACH it may not be loaded yet
     /// or may have been dropped later.
-    if (new_metadata.hasOrganization())
+    if (new_metadata.hasIvfOrganization())
     {
         const bool is_create = (&new_metadata == &old_metadata);
         checkIvfOrganizationForTable(
@@ -14642,7 +14642,7 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
 
     /// The cluster ids of a table organized by IVF (ClusteredVectorMergeTree) refer to its own centroids, so its parts can not be
     /// used by another table.
-    if (src_data != this && (my_snapshot->hasOrganization() || src_snapshot->hasOrganization()))
+    if (src_data != this && (my_snapshot->hasIvfOrganization() || src_snapshot->hasIvfOrganization()))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "Partitions can not be attached, replaced or moved between tables when one of them is a ClusteredVectorMergeTree table");
 
@@ -15270,7 +15270,7 @@ void MergeTreeData::checkTableCanBeRenamed(const StorageID & new_name) const
     if (new_name.getDatabaseName() == getStorageID().getDatabaseName())
         return;
     const auto metadata = getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ false);
-    if (metadata->hasOrganization())
+    if (metadata->hasIvfOrganization())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "ClusteredVectorMergeTree table {} can not be moved to another database", getStorageID().getNameForLogs());
 }
@@ -15281,7 +15281,7 @@ void MergeTreeData::checkTableCanBeRenamedByDatabaseRename(const String & /*new_
     /// also made by the hidden centroids table, which stays attached when its table is detached (RENAME DATABASE does not check
     /// detached tables).
     const auto metadata = getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ false);
-    if (metadata->hasOrganization() || isIvfInnerObject(getStorageID()))
+    if (metadata->hasIvfOrganization() || isIvfInnerObject(getStorageID()))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "The database of ClusteredVectorMergeTree table {} can not be renamed", getStorageID().getNameForLogs());
 }

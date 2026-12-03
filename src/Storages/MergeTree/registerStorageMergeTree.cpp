@@ -558,9 +558,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
     /// The arguments of ClusteredVectorMergeTree are named arguments and calls of aggregate functions, which are not evaluated like
     /// the other engine arguments. They become the organization of the table, the engine itself takes no further arguments.
-    const bool vector_search = (name_part == "ClusteredVector");
-    ASTPtr vector_search_organization;
-    if (vector_search)
+    const bool clustered_vector = (name_part == "ClusteredVector");
+    ASTPtr ivf_organization;
+    if (clustered_vector)
     {
         if (!is_extended_storage_def)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -568,10 +568,10 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         auto organization = makeASTFunction("IVF");
         for (const auto & argument : args.engine_args)
             organization->arguments->children.push_back(argument->clone());
-        vector_search_organization = organization;
+        ivf_organization = organization;
     }
     ASTs no_engine_args;
-    ASTs & engine_args = vector_search ? no_engine_args : args.engine_args;
+    ASTs & engine_args = clustered_vector ? no_engine_args : args.engine_args;
     auto context = args.getContext();
     size_t arg_num = 0;
     size_t arg_cnt = engine_args.size();
@@ -963,7 +963,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             }
         }
 
-        if (vector_search_organization)
+        if (ivf_organization)
         {
             /// Fresh definitions only, as for UNIQUE KEY: previously validated metadata loads with the setting off.
             if (is_fresh_definition && !local_settings[Setting::allow_experimental_clustered_vector_merge_tree])
@@ -971,13 +971,13 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     "ClusteredVectorMergeTree is an experimental feature. "
                     "Set the setting `allow_experimental_clustered_vector_merge_tree = 1` to enable it");
 
-            /// Merges are disabled on UNIQUE KEY tables, which would also stop the maintenance of the clusters.
+            /// Merges are disabled on UNIQUE KEY tables, and the clusters are to be maintained (split) in merges.
             if (args.storage_def->unique_key)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "UNIQUE KEY is not supported by the ClusteredVectorMergeTree engine");
 
             /// The arguments are checked here, the columns and the primary key in MergeTreeData::checkProperties.
-            metadata.organization = vector_search_organization;
-            parseIvfOrganization(metadata.organization);
+            metadata.ivf_organization = ivf_organization;
+            parseIvfOrganization(metadata.ivf_organization);
         }
 
         /// Previously validated definitions must stay loadable even if the current strictness settings
@@ -1354,7 +1354,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         context,
         date_column_name,
         merging_params,
-        std::move(storage_settings));
+        std::move(storage_settings),
+        args.engine_name);
 }
 
 

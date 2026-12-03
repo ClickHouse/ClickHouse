@@ -242,7 +242,8 @@ StorageMergeTree::StorageMergeTree(
     ContextMutablePtr context_,
     const String & date_column_name,
     const MergingParams & merging_params_,
-    std::unique_ptr<MergeTreeSettings> storage_settings_)
+    std::unique_ptr<MergeTreeSettings> storage_settings_,
+    const String & engine_name_)
     : MergeTreeData(
           table_id_,
           metadata_,
@@ -252,7 +253,8 @@ StorageMergeTree::StorageMergeTree(
           std::move(storage_settings_),
           false, /// require_part_metadata
           mode)
-    , vector_search(metadata_.hasOrganization())
+    /// Without the name of the engine (e.g. in tests), the name of the merging mode.
+    , engine_name(engine_name_.empty() ? merging_params_.getModeName() + "MergeTree" : engine_name_)
     , writer(*this)
     , merger_mutator(*this)
     , cleanup_thread(*this)
@@ -632,7 +634,7 @@ void StorageMergeTree::alter(
         new_metadata, local_context, (*old_storage_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get());
     /// As at CREATE TABLE, a reference to the table itself in assignCentroid(..., 'table') becomes the name of the centroids
     /// dictionary of its IVF organization, which stays valid after RENAME and EXCHANGE.
-    if (new_metadata.hasOrganization())
+    if (new_metadata.hasIvfOrganization())
         rewriteIvfSelfReferences(table_id, new_metadata.columns);
 
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *old_storage_settings);
@@ -4935,7 +4937,7 @@ void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collec
             "the delete bitmaps held for it are filed under its old name.");
 
     /// The centroids of a table organized by IVF are in its hidden objects, which a backup of the table does not contain.
-    if (auto ivf_metadata = getInMemoryMetadataPtr(local_context, false); ivf_metadata && ivf_metadata->hasOrganization())
+    if (auto ivf_metadata = getInMemoryMetadataPtr(local_context, false); ivf_metadata && ivf_metadata->hasIvfOrganization())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BACKUP is not supported for ClusteredVectorMergeTree tables");
 
     DataPartsVector data_parts;
