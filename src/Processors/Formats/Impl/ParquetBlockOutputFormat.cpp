@@ -164,6 +164,8 @@ ParquetBlockOutputFormat::ParquetBlockOutputFormat(WriteBuffer & out_, SharedHea
 
     if (format_filter_info_ && format_filter_info_->column_mapper)
     {
+        options.output_decimal_minimal_physical_type = format_filter_info_->column_mapper->isIcebergSchema();
+
         /// `convertSchema` reads an empty encoding map as "every field id is missing", not "no field ids".
         const auto & column_encoding = format_filter_info_->column_mapper->getStorageColumnEncoding();
         if (!column_encoding.empty())
