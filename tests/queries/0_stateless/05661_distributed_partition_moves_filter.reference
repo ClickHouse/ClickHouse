@@ -26,8 +26,8 @@ This JOIN is not supported for table
 6	39
 6	39
 2
-6
-4
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
 6
 4
 -- a query that also reads the remote table directly fails

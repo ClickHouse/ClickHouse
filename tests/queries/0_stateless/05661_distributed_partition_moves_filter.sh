@@ -70,10 +70,13 @@ $CLICKHOUSE_CLIENT -q "SELECT count(), sum(x) FROM (SELECT x FROM dist)"
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(x) FROM dist FINAL"
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(t.x) FROM dist AS t WHERE t.x > 0"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM (SELECT number AS x FROM numbers(1, 2)) AS l INNER JOIN dist AS r USING (x)"
-for distributed_product_mode in local global; do
-    $CLICKHOUSE_CLIENT --distributed_product_mode $distributed_product_mode -q "SELECT count() FROM dist AS a INNER JOIN dist AS b USING (x)"
-    $CLICKHOUSE_CLIENT --distributed_product_mode $distributed_product_mode -q "SELECT count() FROM dist WHERE x IN (SELECT x FROM dist WHERE x < 11)"
-done
+# The rows of one sharding key can be on two shards, so the table is not replaced by its local table in its own join or IN.
+$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist AS a INNER JOIN dist AS b USING (x)" 2>&1 \
+    | grep -o -m1 'NOT_IMPLEMENTED'
+$CLICKHOUSE_CLIENT --distributed_product_mode local -q "SELECT count() FROM dist WHERE x IN (SELECT x FROM dist WHERE x < 11)" 2>&1 \
+    | grep -o -m1 'NOT_IMPLEMENTED'
+$CLICKHOUSE_CLIENT --distributed_product_mode global -q "SELECT count() FROM dist AS a INNER JOIN dist AS b USING (x)"
+$CLICKHOUSE_CLIENT --distributed_product_mode global -q "SELECT count() FROM dist WHERE x IN (SELECT x FROM dist WHERE x < 11)"
 
 echo '-- a query that also reads the remote table directly fails'
 $CLICKHOUSE_CLIENT -m -q "
