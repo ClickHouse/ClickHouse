@@ -3080,7 +3080,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     /// The storage above is already built (it may have created its data path) but not yet published.
     /// A failed clone check must drop it, exactly like `validateStorage` does on its own failure, so a
-    /// refused `CLONE AS` leaves no orphan table or leftover data path behind.
+    /// refused `CLONE AS` leaves no orphan table or leftover data path behind. Both use
+    /// `mode == LoadingStrictnessLevel::CREATE`: only a new table owns its data.
     auto check_clone_as_source_publication = [&](const StoragePtr & new_storage)
     {
         try
@@ -3089,7 +3090,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         }
         catch (...)
         {
-            if (mode <= LoadingStrictnessLevel::CREATE)
+            if (mode == LoadingStrictnessLevel::CREATE)
             {
                 try
                 {
