@@ -18,19 +18,17 @@
 #include <algorithm>
 
 #include <boost/algorithm/hex.hpp>
-#include <Poco/SHA1Engine.h>
 
 #include "config.h"
+
+#include <Common/OpenSSLHelpers.h>
+#include <openssl/sha.h>
 
 #if USE_SSL
 #    include <openssl/rand.h>
 #    include <openssl/err.h>
+#    include <Common/Crypto/Bcrypt.h>
 #    include <Common/Crypto/X509Certificate.h>
-#    include <Common/OpenSSLHelpers.h>
-#endif
-
-#if USE_BCRYPT
-#     include <bcrypt.h>
 #endif
 
 namespace CurrentMetrics
@@ -82,43 +80,35 @@ AuthenticationData::Digest AuthenticationData::Util::encodeScramSHA256(std::stri
 
 AuthenticationData::Digest AuthenticationData::Util::encodeSHA1(std::string_view text)
 {
-    Poco::SHA1Engine engine;
-    engine.update(text.data(), text.size());
-    const auto & digest = engine.digest();
-    return Digest(digest.begin(), digest.end());
+    Digest digest(SHA_DIGEST_LENGTH);
+    DB::encodeSHA1(text.data(), text.size(), digest.data());
+    return digest;
 }
 
 AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_view text [[maybe_unused]], int workfactor [[maybe_unused]])
 {
-#if USE_BCRYPT
-    if (text.size() > 72)
+#if USE_SSL
+    if (text.size() > Bcrypt::MAX_PASSWORD_SIZE)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "bcrypt does not support passwords with a length of more than 72 bytes");
 
-    char salt[BCRYPT_HASHSIZE];
-    Digest hash;
-    hash.resize(64);
+    const auto bcrypt_hash = Bcrypt::hashPassword(text, workfactor);
 
-    int ret = bcrypt_gensalt(workfactor, salt);
-    if (ret != 0)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "BCrypt library failed: bcrypt_gensalt returned {}", ret);
-
-    ret = bcrypt_hashpw(text.data(), salt, reinterpret_cast<char *>(hash.data())); /// NOLINT(bugprone-suspicious-stringview-data-usage)
-    if (ret != 0)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "BCrypt library failed: bcrypt_hashpw returned {}", ret);
-
+    /// The hash is stored padded with zero bytes to 64 bytes, as earlier versions did.
+    Digest hash(64, 0);
+    std::copy(bcrypt_hash.begin(), bcrypt_hash.end(), hash.begin());
     return hash;
 #else
     throw Exception(
         ErrorCodes::SUPPORT_IS_DISABLED,
-        "bcrypt passwords support is disabled, because ClickHouse was built without bcrypt library");
+        "bcrypt passwords support is disabled, because ClickHouse was built without SSL library");
 #endif
 }
 
 bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password [[maybe_unused]], const Digest & password_bcrypt [[maybe_unused]])
 {
-#if USE_BCRYPT
+#if USE_SSL
     /// Bcrypt takes a long time to compute, so we cache the results.
     /// To avoid storing plaintext passwords in memory we only store SHA256 of the password from the user.
     /// We store a mapping of the pair of SHA256 of the password and bcrypt hash to the result of the comparison.
@@ -134,23 +124,21 @@ bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password [[m
 
     auto [result, _] = bcrypt_cache.getOrSet(cache_key, [&] -> std::shared_ptr<bool>
         {
-            /// libbcrypt reads C strings: `password` can be a prefix of `password+code`, and a stored hash may have no terminator.
-            const String password_str(password);
-            const String hash_str(reinterpret_cast<const char *>(password_bcrypt.data()), password_bcrypt.size());
-            int ret = bcrypt_checkpw(password_str.c_str(), hash_str.c_str());
+            const auto matches = Bcrypt::checkPassword(
+                password, std::string_view{reinterpret_cast<const char *>(password_bcrypt.data()), password_bcrypt.size()});
             /// Before 24.6 we didn't validate hashes on creation, so it could be that the stored hash is invalid
-            /// and it could not be decoded by the library
-            if (ret == -1)
+            /// and it could not be decoded
+            if (!matches)
                 throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Internal failure decoding Bcrypt hash");
 
-            return std::make_shared<bool>(ret == 0);
+            return std::make_shared<bool>(*matches);
         });
 
     return *result;
 #else
     throw Exception(
         ErrorCodes::SUPPORT_IS_DISABLED,
-        "bcrypt passwords support is disabled, because ClickHouse was built without bcrypt library");
+        "bcrypt passwords support is disabled, because ClickHouse was built without SSL library");
 #endif
 }
 
@@ -303,10 +291,8 @@ void AuthenticationData::setPasswordHashBinary(const Digest & hash, std::optiona
         case AuthenticationType::BCRYPT_PASSWORD:
         {
             /// Depending on the workfactor the resulting hash can be 59 or 60 characters long.
-            /// However the library we use to encode it requires hash string to be 64 characters long,
-            ///  so we also allow the hash of this length.
-
-            /// A 64-byte hash is the library's buffer: a 59- or 60-character hash followed by zero padding.
+            /// However the hash is stored padded with zero bytes to 64 bytes, so we also allow the hash of this length:
+            /// a 59- or 60-character hash followed by zero padding.
             const bool is_zero_padded_buffer = hash.size() == 64
                 && std::all_of(hash.begin() + 60, hash.end(), [](uint8_t byte) { return byte == 0; });
             if (validate && hash.size() != 59 && hash.size() != 60 && !is_zero_padded_buffer)
@@ -314,17 +300,9 @@ void AuthenticationData::setPasswordHashBinary(const Digest & hash, std::optiona
                                 "Password hash for the 'BCRYPT_PASSWORD' authentication type has length {} "
                                 "but must be 59 or 60 bytes.", hash.size());
 
-            auto resized = hash;
-            resized.resize(64);
-
-#if USE_BCRYPT
-            if (validate)
-            {
-                /// Verify that it is a valid hash
-                int ret = bcrypt_checkpw("", reinterpret_cast<const char *>(resized.data()));
-                if (ret == -1)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not decode the provided hash with 'bcrypt_hash'");
-            }
+#if USE_SSL
+            if (validate && !Bcrypt::isValidHash(std::string_view{reinterpret_cast<const char *>(hash.data()), hash.size()}))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not decode the provided hash with 'bcrypt_hash'");
 #endif
 
             password_hash = hash;
