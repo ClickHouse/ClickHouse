@@ -42,6 +42,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/thread_local_rng.h>
 #include <Common/saturatedDuration.h>
+#include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/ISchedulerQueue.h>
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
@@ -1732,7 +1733,7 @@ void RefreshTask::doScheduling(bool is_shutdown)
                 if (!query_resource.empty())
                 {
                     auto classifier = admission_context->getWorkloadClassifier();
-                    if (auto link = classifier->get(query_resource))
+                    if (auto link = classifier->get(query_resource); link.unit == CostUnit::QuerySlot)
                     {
                         const UInt64 admission_timeout_ms = static_cast<UInt64>(
                             admission_context->getSettingsRef()[Setting::workload_admission_timeout_ms].totalMilliseconds());
