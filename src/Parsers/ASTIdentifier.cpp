@@ -533,7 +533,7 @@ void ASTTableIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_al
         updateHashOfName(hash_state, full_name, {name_parts[0], getTableName()});
     else
         updateHashOfName(hash_state, full_name, name_parts);
-    ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases);
+    ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases); // NOLINT(bugprone-parent-virtual-call)
 }
 
 void ASTTableIdentifier::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
