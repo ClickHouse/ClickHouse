@@ -36,7 +36,7 @@
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/RPNBuilder.h>
-#include <Storages/MergeTree/Streaming/StreamFromMergeTree.h>
+#include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Common/VectorWithMemoryTracking.h>

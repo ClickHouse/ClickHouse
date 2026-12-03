@@ -1,9 +1,11 @@
-#include <Storages/MergeTree/Streaming/StreamFromMergeTree.h>
+#include <Storages/MergeTree/StreamFromMergeTree.h>
 
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSource.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageSnapshot.h>
+
+#include <Processors/Streaming/AssignTimeAttributeTransform.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -12,7 +14,6 @@
 
 #include <Core/Settings.h>
 #include <Core/Streaming/Settings.h>
-#include <Core/Streaming/StreamColumns.h>
 
 #include <Common/Exception.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
@@ -41,21 +42,43 @@ bool hasTimeAttribute(const SelectQueryInfo & query_info)
     return query_info.table_expression_modifiers->getStreamSettings()->watermark != nullptr;
 }
 
-Block makeOutputHeader(const StorageSnapshotPtr & storage_snapshot, const Names & column_names, const SelectQueryInfo & query_info)
+const String & getTimeAttributeColumn(const SelectQueryInfo & query_info)
+{
+    return query_info.table_expression_modifiers->getStreamSettings()->watermark->time_attribute_column;
+}
+
+Block makeSourceHeader(const StorageSnapshotPtr & storage_snapshot, const Names & column_names, const SelectQueryInfo & query_info)
 {
     auto header = SourceStepWithFilter::applyPrewhereActions(
         storage_snapshot->getSampleBlockForColumns(column_names),
         query_info.row_level_filter,
         query_info.prewhere_info);
 
-    if (hasTimeAttribute(query_info))
+    if (hasTimeAttribute(query_info) && !header.has(getTimeAttributeColumn(query_info)))
     {
-        const auto & watermark = *query_info.table_expression_modifiers->getStreamSettings()->watermark;
-        const auto type = storage_snapshot->getColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column).type;
-        header.insert({type->createColumn(), type, getStreamColumnName(StreamColumn::TimeAttribute)});
+        const auto type = storage_snapshot->getColumn(GetColumnsOptions::AllPhysical, getTimeAttributeColumn(query_info)).type;
+        header.insert({type->createColumn(), type, getTimeAttributeColumn(query_info)});
     }
 
     return header;
+}
+
+Block makeOutputHeader(const StorageSnapshotPtr & storage_snapshot, const Names & column_names, const SelectQueryInfo & query_info)
+{
+    auto header = makeSourceHeader(storage_snapshot, column_names, query_info);
+
+    if (hasTimeAttribute(query_info))
+        header = AssignTimeAttributeTransform::transformHeader(std::move(header), getTimeAttributeColumn(query_info));
+
+    return header;
+}
+
+Names makeSourceColumns(Names column_names, const SelectQueryInfo & query_info)
+{
+    if (hasTimeAttribute(query_info) && !std::ranges::contains(column_names, getTimeAttributeColumn(query_info)))
+        column_names.push_back(getTimeAttributeColumn(query_info));
+
+    return column_names;
 }
 
 size_t limitNumStreams(size_t num_streams, const ContextPtr & context)
@@ -105,6 +128,9 @@ void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, co
     UNUSED(pipeline);
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Streaming queries are supported only on Linux and macOS");
 #else
+    const auto source_header = std::make_shared<const Block>(makeSourceHeader(storage_snapshot, required_source_columns, query_info));
+    const auto source_columns = makeSourceColumns(required_source_columns, query_info);
+
     Pipes pipes;
     pipes.reserve(num_streams);
 
@@ -113,11 +139,11 @@ void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, co
         auto subscription = std::make_shared<MergeTreeBoundsSubscription>(num_streams, i);
         data.subscription_manager.registerSubscription(subscription);
         pipes.emplace_back(std::make_shared<MergeTreeCommitOrderSource>(
-            getOutputHeader(),
+            source_header,
             data,
             query_info,
             context,
-            required_source_columns,
+            source_columns,
             num_streams,
             max_block_size,
             std::move(subscription)));
@@ -126,6 +152,15 @@ void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, co
     data.triggerStreamingSubscriptionEnrichment();
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
+
+    if (hasTimeAttribute(query_info))
+    {
+        pipe.addSimpleTransform([&](const SharedHeader & header)
+        {
+            return std::make_shared<AssignTimeAttributeTransform>(header, getTimeAttributeColumn(query_info));
+        });
+    }
+
     for (const auto & processor : pipe.getProcessors())
     {
         processor->setStorageLimits(query_info.storage_limits);
