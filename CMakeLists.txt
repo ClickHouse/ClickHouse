@@ -204,7 +204,8 @@ if (OS_LINUX)
 
     # In Release builds, strip residual debug sections that may come from contrib
     # libraries or Rust crates compiled with debug info by their own build systems.
-    if (CMAKE_BUILD_TYPE_UC STREQUAL "RELEASE" AND NOT SPLIT_DEBUG_SYMBOLS)
+    option (STRIP_DEBUG_SYMBOLS_AT_LINK "Strip debug symbols at link time, without changing the compile commands" OFF)
+    if ((CMAKE_BUILD_TYPE_UC STREQUAL "RELEASE" AND NOT SPLIT_DEBUG_SYMBOLS) OR STRIP_DEBUG_SYMBOLS_AT_LINK)
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--strip-debug")
     endif ()
 endif ()
