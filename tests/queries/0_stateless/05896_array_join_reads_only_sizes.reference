@@ -34,6 +34,21 @@ arr
 -- the query uses the array
 22
 arr
+-- the query reads the array: the ARRAY JOIN expression does not change
+[1,2,3]
+[1,2,3]
+[1,2,3]
+[4]
+0
+0
+{'a':1}
+{'b':2,'c':3}
+{'b':2,'c':3}
+0
+[1,2]
+[1,2]
+[3]
+0
 -- not a table column
 4
 6
@@ -49,6 +64,7 @@ arr
 1
 -- the array is the sorting key
 4
+0
 -- optimize_functions_to_subcolumns = 0: the ARRAY JOIN expression does not change
 4
 0

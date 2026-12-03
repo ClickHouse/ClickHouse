@@ -5,6 +5,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnArray.h>
+#include <Common/typeid_cast.h>
 #include <base/arithmeticOverflow.h>
 
 
@@ -86,6 +87,8 @@ public:
     }
 
 private:
+    friend bool isInternalFunctionArrayWithConstantOfSizes(const IFunctionBase & function);
+
     /// other functions add the sizes of arrays without a check of overflow
     const bool limit_zero_byte_values;
 };
@@ -93,6 +96,13 @@ private:
 FunctionOverloadResolverPtr createInternalFunctionArrayWithConstantOfSizes()
 {
     return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionArrayWithConstant>(false));
+}
+
+bool isInternalFunctionArrayWithConstantOfSizes(const IFunctionBase & function)
+{
+    const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&function);
+    const auto * impl = adaptor ? typeid_cast<const FunctionArrayWithConstant *>(adaptor->getFunction().get()) : nullptr;
+    return impl && !impl->limit_zero_byte_values;
 }
 
 REGISTER_FUNCTION(ArrayWithConstant)

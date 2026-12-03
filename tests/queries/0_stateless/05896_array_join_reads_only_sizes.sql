@@ -45,6 +45,15 @@ SELECT '-- the query uses the array';
 SELECT sum(arraySum(arr)) FROM t_sizes ARRAY JOIN arr AS x;
 SELECT extract(explain, 'arr[.\\w]*') FROM (EXPLAIN header = 1 SELECT sum(arraySum(arr)) FROM t_sizes ARRAY JOIN arr AS x) WHERE match(explain, '^\\W*(Header: )?arr\\b');
 
+SELECT '-- the query reads the array: the ARRAY JOIN expression does not change';
+SELECT arr FROM t_sizes ARRAY JOIN arr AS x ORDER BY arr;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT arr FROM t_sizes ARRAY JOIN arr AS x) WHERE explain LIKE '%arrayWithConstant%';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(arraySum(arr)) FROM t_sizes ARRAY JOIN arr AS x) WHERE explain LIKE '%arrayWithConstant%';
+SELECT m FROM t_sizes ARRAY JOIN m AS kv ORDER BY toString(m);
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT m FROM t_sizes ARRAY JOIN m AS kv) WHERE explain LIKE '%arrayWithConstant%';
+SELECT nst.x FROM t_sizes ARRAY JOIN nst AS n ORDER BY toString(nst.x);
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT nst.x FROM t_sizes ARRAY JOIN nst AS n) WHERE explain LIKE '%arrayWithConstant%';
+
 SELECT '-- not a table column';
 SELECT count() FROM (SELECT arr FROM t_sizes) ARRAY JOIN arr;
 SELECT count() FROM t_sizes ARRAY JOIN range(id) AS x;
@@ -80,6 +89,7 @@ DROP TABLE IF EXISTS t_sizes_key;
 CREATE TABLE t_sizes_key (arr Array(UInt64)) ENGINE = MergeTree ORDER BY arr;
 INSERT INTO t_sizes_key VALUES ([1, 2, 3]), ([]), ([4]);
 SELECT count() FROM t_sizes_key ARRAY JOIN arr;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_sizes_key ARRAY JOIN arr) WHERE explain LIKE '%arrayWithConstant%';
 DROP TABLE t_sizes_key;
 
 SELECT '-- optimize_functions_to_subcolumns = 0: the ARRAY JOIN expression does not change';

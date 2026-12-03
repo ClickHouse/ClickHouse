@@ -1,4 +1,5 @@
 #include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
+#include <Analyzer/Passes/PruneArrayJoinColumnsPass.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeString.h>
 
@@ -2013,16 +2014,18 @@ void FunctionToSubcolumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextPt
     first_visitor.visit(query_tree_node);
     auto identifiers_to_optimize = first_visitor.getIdentifiersToOptimize();
 
-    if (identifiers_to_optimize.empty())
-        return;
+    if (!identifiers_to_optimize.empty())
+    {
+        /// Tables appearing in LEFT or RIGHT JOIN may produce default values for missing rows.
+        /// Inserting a default into a null-mask (of type UInt8) gives a different result than inserting NULL into a Nullable column.
+        /// Therefore, functions on Nullable columns from outer-joined tables cannot be optimized.
+        GetOuterJoinedTablesVisitor outer_join_visitor(context);
+        outer_join_visitor.visit(query_tree_node);
+        FunctionToSubcolumnsVisitorSecondPass second_visitor(std::move(context), std::move(identifiers_to_optimize), std::move(outer_join_visitor.outer_joined_tables));
+        second_visitor.visit(query_tree_node);
+    }
 
-    /// Tables appearing in LEFT or RIGHT JOIN may produce default values for missing rows.
-    /// Inserting a default into a null-mask (of type UInt8) gives a different result than inserting NULL into a Nullable column.
-    /// Therefore, functions on Nullable columns from outer-joined tables cannot be optimized.
-    GetOuterJoinedTablesVisitor outer_join_visitor(context);
-    outer_join_visitor.visit(query_tree_node);
-    FunctionToSubcolumnsVisitorSecondPass second_visitor(std::move(context), std::move(identifiers_to_optimize), std::move(outer_join_visitor.outer_joined_tables));
-    second_visitor.visit(query_tree_node);
+    restoreArrayJoinOfArraysWithoutSizesSubcolumn(query_tree_node);
 }
 
 }

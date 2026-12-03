@@ -35,4 +35,8 @@ public:
     void run(QueryTreeNodePtr & query_tree_node, ContextPtr context) override;
 };
 
+/// `PruneArrayJoinColumnsPass` changes `ARRAY JOIN arr` with no used element to `ARRAY JOIN arrayWithConstant(length(arr), ())`.
+/// Where `FunctionToSubcolumnsPass` did not replace `length(arr)` with `arr.size0`, the query reads `arr` anyway: restore `ARRAY JOIN arr`.
+void restoreArrayJoinOfArraysWithoutSizesSubcolumn(QueryTreeNodePtr & query_tree_node);
+
 }
