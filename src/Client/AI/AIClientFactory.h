@@ -42,9 +42,9 @@ public:
 
     /// The base URL in the form the SDK takes it. The SDK appends the path of the API with its
     /// version (`/v1/chat/completions`, `/v1/messages`) to the base URL, while a base URL is
-    /// commonly written with the version (`https://openrouter.ai/api/v1`, and the `OPENAI_BASE_URL`
-    /// environment variable holds it this way). So a trailing `/v1` is removed, instead of sending
-    /// the requests to `/v1/v1/...`.
+    /// commonly written with the version (the API of OpenRouter is documented as `.../api/v1`, and
+    /// the `OPENAI_BASE_URL` environment variable holds it this way). So a trailing `/v1` is
+    /// removed, instead of sending the requests to `/v1/v1/...`.
     static std::string normalizeBaseURL(std::string base_url);
 
     struct CommandResult
