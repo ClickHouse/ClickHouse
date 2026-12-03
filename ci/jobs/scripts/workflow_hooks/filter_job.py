@@ -55,6 +55,7 @@ DRAFT_PR_JOBS = [
     JobNames.FAST_TEST,
     JobNames.DOCKER_BUILDS_ARM,
     JobNames.DOCKER_BUILDS_AMD,
+    "Fast test (arm_darwin, tart)",
 ]
 
 # The `arm_binary` jobs that run in pull requests instead of the LLVM coverage jobs
