@@ -2,6 +2,7 @@
 #include <Processors/Sources/ArrowFlightSource.h>
 
 #if USE_ARROWFLIGHT
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCBlockInputFormat.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <QueryPipeline/Pipe.h>
@@ -89,6 +90,8 @@ struct ArrowFlightSource::Stream
 
     ~Stream()
     {
+        /// The teardown allocates, and an exception must not leave a destructor.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         executor.reset();
         pipeline.reset();
         /// A call has to be finished; one that is not read to the end is cancelled first.
@@ -97,6 +100,9 @@ struct ArrowFlightSource::Stream
             call_context->TryCancel();
             reader->Finish();
         }
+        buffer.reset();
+        reader.reset();
+        call_context.reset();
     }
 };
 
@@ -290,6 +296,8 @@ bool ArrowFlightSource::nextEndpoint()
 
 void ArrowFlightSource::onCancel() noexcept
 {
+    /// Cancelling the call and releasing the context allocate, and an exception must not leave this function.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     /// Runs in parallel with generate, which blocks inside the read. The mutex may therefore only cover the
     /// handover, never the call itself, and the copy keeps the context alive for the duration of TryCancel.
     std::shared_ptr<grpc::ClientContext> context_to_cancel;
