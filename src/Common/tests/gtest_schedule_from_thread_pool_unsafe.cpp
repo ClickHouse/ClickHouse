@@ -61,8 +61,10 @@ struct CountingTask
 
 enum class PassAs : uint8_t
 {
+    Lvalue,
     ConstLvalue,
     Rvalue,
+    ConstRvalue,
 };
 
 struct Expected
@@ -98,11 +100,17 @@ void runCase(const Case & c, ThreadPool & pool)
     std::future<int> future;
     switch (c.pass_as)
     {
+        case PassAs::Lvalue:
+            future = scheduleFromThreadPoolUnsafe<int>(task, pool, ThreadName::UNKNOWN);
+            break;
         case PassAs::ConstLvalue:
             future = scheduleFromThreadPoolUnsafe<int>(const_task, pool, ThreadName::UNKNOWN);
             break;
         case PassAs::Rvalue:
             future = scheduleFromThreadPoolUnsafe<int>(std::move(task), pool, ThreadName::UNKNOWN);
+            break;
+        case PassAs::ConstRvalue:
+            future = scheduleFromThreadPoolUnsafe<int>(std::move(const_task), pool, ThreadName::UNKNOWN); /// NOLINT(performance-move-const-arg)
             break;
     }
 
@@ -136,6 +144,10 @@ TEST(ScheduleFromThreadPoolUnsafe, PoolOwnsTheTask)
         {"rvalue: the task is moved, not copied", PassAs::Rvalue, {42, 0, 0, true}},
         /// negative
         {"const lvalue: the task is copied once, before the call returns", PassAs::ConstLvalue, {42, 1, 1, false}},
+        /// boundary: this did not compile before the fix
+        {"lvalue: the task is copied once, the object of the caller is not moved from", PassAs::Lvalue, {42, 1, 1, false}},
+        /// corner: a const object cannot be moved from, so it is copied
+        {"const rvalue: the task is copied once", PassAs::ConstRvalue, {42, 1, 1, false}},
     };
 
     for (const auto & c : cases)
