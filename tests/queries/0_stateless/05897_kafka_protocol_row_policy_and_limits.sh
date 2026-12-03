@@ -14,7 +14,9 @@ USER_PREFIX="user_${CLICKHOUSE_DATABASE}"
 USERS="${USER_PREFIX}_filtered, ${USER_PREFIX}_full, ${USER_PREFIX}_no_prewhere, ${USER_PREFIX}_no_access, ${USER_PREFIX}_limited"
 
 $CLICKHOUSE_CLIENT -q "
-    CREATE TABLE events (id UInt64, data String) ENGINE = MergeTree ORDER BY id
+    -- Without a sorting key, the block offsets follow the order of insertion, regardless of \`force_primary_key_reverse_order\`:
+    -- the records hidden by the row policy are after the visible ones.
+    CREATE TABLE events (id UInt64, data String) ENGINE = MergeTree ORDER BY tuple()
     SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
 
     CREATE TABLE produced (id UInt64, data String) ENGINE = MergeTree ORDER BY id
