@@ -95,6 +95,9 @@ public:
 
     static Block transformHeader(Block header, const JoinPtr & join);
 
+    /// A set-operation join, except a RIGHT one, reads a row of its left side before it asks for the right side.
+    static bool readsProbeRowFirst(const IJoin & join);
+
     OutputPort & getFinishedSignal();
 
     InputPort & addDelayedBlocksInput();

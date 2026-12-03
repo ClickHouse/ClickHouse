@@ -82,16 +82,24 @@ size_t squashedBytes(const Chunk & chunk)
 
 SimpleSquashingChunksTransform::SimpleSquashingChunksTransform(
     SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
-    size_t max_block_size_rows_, size_t max_block_size_bytes_)
+    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool pass_first_rows_)
     : IInflatingTransform(header, header)
     , squashing(header, min_block_size_rows, min_block_size_bytes)
     , max_block_size_rows(max_block_size_rows_)
     , max_block_size_bytes(max_block_size_bytes_)
+    , pass_first_rows(pass_first_rows_)
 {
 }
 
 void SimpleSquashingChunksTransform::consume(Chunk chunk)
 {
+    if (pass_first_rows && chunk.hasRows())
+    {
+        pass_first_rows = false;
+        flushed_chunk = std::move(chunk);
+        return;
+    }
+
     const size_t chunk_bytes = max_block_size_bytes && chunk.getNumRows() ? squashedBytes(chunk) : 0;
     const size_t buffered_rows = squashing.getRows();
     /// A generation round always empties `squashing`, so the buffered bytes are those added since it was last empty.
