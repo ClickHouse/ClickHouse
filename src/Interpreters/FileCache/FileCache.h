@@ -15,8 +15,8 @@
 #include <Interpreters/FileCache/FileCache_fwd.h>
 #include <Interpreters/FileCache/FileSegment.h>
 #include <Interpreters/FileCache/Metadata.h>
-#include <Interpreters/FileCache/QueryLimit.h>
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
+#include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
@@ -65,7 +65,7 @@ struct FileCacheReserveStat
             return *this;
         }
 
-        std::string toString() const;
+        [[nodiscard]] std::string toString() const;
     };
 
     Stat total_stat;
@@ -74,7 +74,7 @@ struct FileCacheReserveStat
     bool not_enough_space = false;
 
     Stat & getStatByKind(FileSegmentKind kind) { return stat_by_kind[static_cast<uint8_t>(kind)]; }
-    const Stat & getStatByKind(FileSegmentKind kind) const { return stat_by_kind[static_cast<uint8_t>(kind)]; }
+    [[nodiscard]] const Stat & getStatByKind(FileSegmentKind kind) const { return stat_by_kind[static_cast<uint8_t>(kind)]; }
 
     enum class State
     {
@@ -102,10 +102,8 @@ class FileCache : private boost::noncopyable
 {
 public:
     using Key = DB::FileCacheKey;
-    using QueryLimit = DB::FileCacheQueryLimit;
     using Priority = IFileCachePriority;
     using PriorityEntry = IFileCachePriority::Entry;
-    using QueryContextHolder = FileCacheQueryLimit::QueryContextHolder;
     using OriginInfo = FileCacheOriginInfo;
     using UserID = FileCacheOriginInfo::UserID;
     using Type = FileSegmentKeyType;
@@ -241,7 +239,7 @@ public:
         size_t lock_wait_timeout_milliseconds,
         std::string & failure_reason);
 
-    bool tryIncreasePriority(FileSegment & file_segment);
+    bool tryIncreasePriority(Priority::Iterator & iterator, bool is_space_reservation_complete);
 
     std::vector<FileSegment::Info> getFileSegmentInfos(const UserID & user_id);
 
@@ -261,9 +259,6 @@ public:
 
     std::vector<FileSegment::Info> sync();
 
-    using QueryContextHolderPtr = std::unique_ptr<QueryContextHolder>;
-    QueryContextHolderPtr getQueryContextHolder(const String & query_id, const FilesystemCacheSettings & settings);
-
     using IterateFunc = std::function<void(const FileSegmentInfo &)>;
     void iterate(IterateFunc && func, const UserID & user_id);
 
@@ -274,16 +269,17 @@ public:
 
     void freeSpaceRatioKeepingThreadFunc();
 
-    void backgroundCleanupTaskFunc();
-
-    void evictIdleClients();
-
-    /// Cleanup-task reschedule interval; recomputed from current (reloadable) settings.
-    UInt64 backgroundCleanupIntervalMs() const;
-
     const String & getName() const { return name; }
 
 private:
+    using MaintenanceTimePoint = FileCacheMaintenanceTask::TimePoint;
+
+    /// Evicts idle clients and asks to be called again after the check interval. A job of `maintenance_task`.
+    void runIdleClientEvictionJob(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time);
+
+    /// Removes the cache of every client which was not accessed for `ttl`.
+    void evictIdleClients(std::chrono::seconds ttl);
+
     void onSegmentEvicted(const FileSegment & segment, size_t disk_accounted_size, const String & user_id) const;
     IFileCachePriority::OnEvictCallback getOnBackgroundEvictCallback() const;
     void onSegmentEvictedInTheBackground(const FileSegment & segment, size_t disk_accounted_size, const String & user_id) const;
@@ -318,12 +314,8 @@ private:
     const size_t drop_cache_threads;
     std::unique_ptr<ThreadPool> drop_cache_pool;
 
-    /// Single background maintenance task: removes the priority's invalidated
-    /// queue entries and, on the same ticks, evicts idle clients.
-    BackgroundSchedulePoolTaskHolder background_cleanup_task;
-    const UInt64 invalidated_entries_cleanup_threshold;
-    const UInt64 invalidated_entries_cleanup_interval_ms;
-    const UInt64 invalidated_entries_cleanup_remove_batch;
+    /// Must outlive `main_priority`, which keeps pointers into it, so it is declared first.
+    FileCacheMaintenanceTask maintenance_task;
 
     /// Per-client last-access timestamps live in the overcommit priority's
     /// `CacheUsage` (reached via `main_priority`). The TTL and check interval are
@@ -331,8 +323,8 @@ private:
     std::atomic<UInt64> idle_client_ttl_sec{0};
     std::atomic<UInt64> idle_client_check_interval_sec{0};
     const UInt64 idle_client_eviction_threads;
-    /// Last idle sweep wall-clock; touched only from the cleanup task thread.
-    std::chrono::steady_clock::time_point last_idle_eviction;
+    /// Empty if the cache policy does not track clients.
+    FileCacheMaintenanceTask::JobHandle idle_client_eviction_job;
     /// Decided in the constructor: only overcommit policies with per-user-id
     /// directories track per-client usage, so idle eviction is possible only then.
     bool client_tracking_possible = false;
@@ -363,7 +355,7 @@ private:
     /// `dynamic_resize_lock` gate on every reservation and priority increase.
     bool supports_dynamic_resize = false;
 
-    std::atomic<size_t> cache_reserve_active_threads = 0;
+    IFileCachePriority::SharedEvictionCursor reserve_cursor{IFileCachePriority::EvictionCursor::Reserve};
 
     std::mutex apply_settings_mutex;
 
@@ -389,13 +381,6 @@ private:
     };
     CheckCacheProbability check_cache_probability;
 
-    /**
-     * A QueryLimit allows to control cache write limit per query.
-     * E.g. if a query needs n bytes from cache, but it has only k bytes, where 0 <= k <= n
-     * then allowed loaded cache size is std::min(n - k, max_query_cache_size).
-     */
-    FileCacheQueryLimitPtr query_limit;
-
     void initializeImpl(bool load_metadata);
 
     void assertInitialized() const;
@@ -404,7 +389,8 @@ private:
 
     void loadMetadata();
     void loadMetadataImpl();
-    void loadMetadataForKey(const std::filesystem::path & key_dir, const OriginInfo & origin);
+    struct LoadMetadataProgress;
+    void loadMetadataForKey(const std::filesystem::path & key_dir, const OriginInfo & origin, LoadMetadataProgress & progress);
 
     /// Get all file segments from cache which intersect with `range`.
     /// If `file_segments_limit` > 0, return no more than first file_segments_limit
@@ -419,9 +405,9 @@ private:
         size_t file_segments_limit,
         bool ignore_bypass_threshold = false) const;
 
-    /// Split range into subranges by max_file_segment_size,
-    /// each subrange size must be less or equal to max_file_segment_size.
-    std::vector<FileSegment::Range> splitRange(size_t offset, size_t size, size_t aligned_size);
+    /// Split range into subranges by max_size,
+    /// each subrange size must be less or equal to max_size.
+    std::vector<FileSegment::Range> splitRange(size_t offset, size_t size, size_t aligned_size, size_t max_size);
 
     FileSegments createFileSegmentsFromRanges(
         LockedKey & locked_key,
@@ -437,7 +423,8 @@ private:
         size_t non_aligned_right_offset,
         size_t file_segments_limit,
         bool fill_with_detached_file_segments,
-        const CreateFileSegmentSettings & settings);
+        const CreateFileSegmentSettings & settings,
+        size_t max_size);
 
     KeyMetadata::iterator addFileSegment(
         LockedKey & locked_key,
@@ -469,13 +456,10 @@ private:
 
     bool doEviction(
         EvictionInfo & main_eviction_info,
-        EvictionInfo * query_eviction_info,
-        FileSegment & file_segment,
         const OriginInfo & origin_info,
         const IFileCachePriority::IteratorPtr & main_priority_iterator,
         FileCacheReserveStat & reserve_stat,
         EvictionCandidates & eviction_candidates,
-        Priority * query_priority,
         std::string & failure_reason);
 
     /// How much still needs to be evicted to reach the desired free-space ratio, given the live

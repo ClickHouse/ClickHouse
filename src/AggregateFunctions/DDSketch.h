@@ -67,14 +67,17 @@ public:
         count += weight;
     }
 
-    Float64 get(Float64 quantile) const
+    [[nodiscard]] Float64 get(Float64 quantile) const
     {
         if (quantile < 0 || quantile > 1 || count == 0)
         {
             return std::numeric_limits<Float64>::quiet_NaN(); // Return NaN if the conditions are not met
         }
 
-        Float64 rank = quantile * (count - 1);
+        /// The count can be below 1 in states written by earlier versions: their remapped bins are fractional, and
+        /// do not add up exactly or lost a part of the count. A negative rank would select the negative store,
+        /// even an empty one
+        Float64 rank = quantile * std::max(count - 1, 0.0);
         Float64 quantile_value = 0;
         if (rank < negative_store.count)
         {
@@ -106,34 +109,33 @@ public:
             return;
         }
 
-        /// Levels by increasing rank. The order flips for a total weight below 1: `count = 0.5` gives rank -0.5 for level 1
-        const Float64 max_rank = count - 1;
-        const auto index = [&](size_t i) { return max_rank >= 0 ? indices[i] : indices[num_levels - 1 - i]; };
+        /// Not negative, as in `get`, so the ranks increase with the levels
+        const Float64 max_rank = std::max(count - 1, 0.0);
 
         size_t num_negative = 0;
-        while (num_negative < num_levels && levels[index(num_negative)] * max_rank < negative_store.count)
+        while (num_negative < num_levels && levels[indices[num_negative]] * max_rank < negative_store.count)
             ++num_negative;
 
         /// The negative store is by magnitude: level 0 is its highest key, so go in reverse
         DDSketchDenseStore::KeyAtRankCursor negative_cursor(negative_store);
         for (size_t i = num_negative; i-- > 0;)
         {
-            const Float64 rank = levels[index(i)] * max_rank;
+            const Float64 rank = levels[indices[i]] * max_rank;
             const int key = negative_cursor.next(negative_store.count - rank - 1, false);
-            result[index(i)] = toResult<T>(-mapping.value(key));
+            result[indices[i]] = toResult<T>(-mapping.value(key));
         }
 
         DDSketchDenseStore::KeyAtRankCursor positive_cursor(store);
         for (size_t i = num_negative; i < num_levels; ++i)
         {
-            const Float64 rank = levels[index(i)] * max_rank;
+            const Float64 rank = levels[indices[i]] * max_rank;
             if (rank < zero_count + negative_store.count)
             {
-                result[index(i)] = static_cast<T>(0.0);
+                result[indices[i]] = static_cast<T>(0.0);
                 continue;
             }
             const int key = positive_cursor.next(rank - zero_count - negative_store.count, true);
-            result[index(i)] = toResult<T>(mapping.value(key));
+            result[indices[i]] = toResult<T>(mapping.value(key));
         }
     }
 
@@ -155,9 +157,9 @@ public:
         return static_cast<T>(value);
     }
 
-    Float64 getGamma() const { return mapping.getGamma(); }
+    [[nodiscard]] Float64 getGamma() const { return mapping.getGamma(); }
 
-    Float64 getCount() const { return count; }
+    [[nodiscard]] Float64 getCount() const { return count; }
 
     Float64 getZeroCount() const { return zero_count; }
 
@@ -443,10 +445,12 @@ private:
                 Float64 in_size = in_upper_bound - in_lower_bound;
                 // Distribute counts to new bins
                 static constexpr int max_remap_iterations = 100000;
-                /// The last kept piece gets the rest of the count, including skipped slivers, so the pieces sum exactly
-                /// to the old count, otherwise `get` can compute a negative rank
+                /// The pieces are rounded to whole counts, and the last kept piece gets the rest of the count, including
+                /// skipped slivers. So the bins stay whole and add up exactly, in any order, however many times the sketch
+                /// is remapped. Fractional pieces accumulate rounding errors: after a few remaps the count of a single
+                /// value is slightly below 1 and `get` computes a negative rank, or a sum of bins is slightly above
+                /// a whole rank and `keyAtRank` stops one value too early
                 Float64 remaining_count = old_bin_count;
-                bool has_last = false;
                 /// An old bin below the lowest new bin overlaps none, it goes where `key` puts its values
                 int last_index = new_index;
                 Float64 last_count = 0;
@@ -464,16 +468,17 @@ private:
                     Float64 proportion = intersection_size / in_size;
                     if (proportion < min_remap_proportion)
                         continue;
-                    if (has_last)
+                    /// A piece that rounds to zero is not added: it would extend the key range of the store with an empty bin
+                    if (last_count > 0)
                     {
                         target_store.add(last_index, last_count);
                         remaining_count -= last_count;
                     }
-                    has_last = true;
                     last_index = new_index;
-                    last_count = proportion * old_bin_count;
+                    last_count = std::min(std::round(proportion * old_bin_count), remaining_count);
                 }
-                target_store.add(last_index, remaining_count);
+                if (remaining_count > 0)
+                    target_store.add(last_index, remaining_count);
             }
         };
 

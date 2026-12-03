@@ -73,7 +73,7 @@ public:
         data.deserialize(buf);
     }
 
-    Value get(Float64 level) const
+    [[nodiscard]] Value get(Float64 level) const
     {
         return getImpl<Value>(level);
     }
@@ -83,10 +83,10 @@ public:
         getManyImpl(levels, indices, size, result);
     }
 
-    const DDSketchDenseLogarithmic & getSketch() const { return data; }
+    [[nodiscard]] const DDSketchDenseLogarithmic & getSketch() const { return data; }
     DDSketchDenseLogarithmic & getSketch() { return data; }
 
-    Float64 getFloat(Float64 level) const
+    [[nodiscard]] Float64 getFloat(Float64 level) const
     {
         return getImpl<Float64>(level);
     }
@@ -100,7 +100,7 @@ private:
     DDSketchDenseLogarithmic data;
 
     template <typename T>
-    T getImpl(Float64 level) const
+    [[nodiscard]] T getImpl(Float64 level) const
     {
         return DDSketchDenseLogarithmic::toResult<T>(data.get(level));
     }

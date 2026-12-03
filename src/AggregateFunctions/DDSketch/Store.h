@@ -63,7 +63,7 @@ public:
         bins.clear();
     }
 
-    int length() const { return static_cast<int>(bins.size()); }
+    [[nodiscard]] int length() const { return static_cast<int>(bins.size()); }
 
     void add(int key, Float64 weight)
     {
@@ -344,7 +344,7 @@ private:
         return key - offset;
     }
 
-    UInt32 getNewLength(int new_min_key, int new_max_key) const
+    [[nodiscard]] UInt32 getNewLength(int new_min_key, int new_max_key) const
     {
         Int64 desired_length = static_cast<Int64>(new_max_key) - static_cast<Int64>(new_min_key) + 1;
         const UInt32 chunk = bins.empty() ? std::min(chunk_size, INITIAL_CHUNK_SIZE) : chunk_size;
@@ -405,7 +405,7 @@ private:
         max_key = new_max_key;
     }
 
-    size_t estimatedFloatSize(Float64 value) const
+    [[nodiscard]] size_t estimatedFloatSize(Float64 value) const
     {
         // Assuming IEEE 754 double-precision binary floating-point format: binary64
         return sizeof(value);

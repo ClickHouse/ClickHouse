@@ -127,7 +127,7 @@ public:
         return {};
     }
 
-    int key(Float64 value) const
+    [[nodiscard]] int key(Float64 value) const
     {
         if (value < min_possible || value > max_possible) [[unlikely]]
             throwValueOutOfRange(value);
@@ -141,28 +141,28 @@ public:
         return static_cast<int>(std::min(raw_key, static_cast<Float64>(max_valid_key)));
     }
 
-    Float64 value(int key) const { return lowerBound(key) * (1 + relative_accuracy); }
+    [[nodiscard]] Float64 value(int key) const { return lowerBound(key) * (1 + relative_accuracy); }
 
     /// The [min, max] bin keys that are valid to deserialize: the keys key() yields for the smallest
     /// and largest representable values, capped to what the store can index without overflowing
     /// Returns an empty range (every key rejected) when nothing is valid (a corrupted offset
     /// pushes every producible key outside the cap)
-    std::pair<Int64, Int64> validKeyRange() const { return {min_valid_key, max_valid_key}; }
+    [[nodiscard]] std::pair<Int64, Int64> validKeyRange() const { return {min_valid_key, max_valid_key}; }
 
     /// This mapping's key for `key` of a mapping with 2^shift times narrower bins
     Int64 downscaledKey(Int64 key, Int64 shift) const { return std::clamp(key >> shift, min_valid_key, max_valid_key); }
 
-    Float64 logGamma(Float64 value) const { return std::log(value) * multiplier; }
+    [[nodiscard]] Float64 logGamma(Float64 value) const { return std::log(value) * multiplier; }
 
-    Float64 powGamma(Float64 value) const { return std::exp(value / multiplier); }
+    [[nodiscard]] Float64 powGamma(Float64 value) const { return std::exp(value / multiplier); }
 
-    Float64 lowerBound(int index) const { return powGamma(static_cast<Float64>(index) - offset); }
+    [[nodiscard]] Float64 lowerBound(int index) const { return powGamma(static_cast<Float64>(index) - offset); }
 
-    Float64 getGamma() const { return gamma; }
+    [[nodiscard]] Float64 getGamma() const { return gamma; }
 
-    Float64 getMinPossible() const { return min_possible; }
+    [[nodiscard]] Float64 getMinPossible() const { return min_possible; }
 
-    Float64 getMaxPossible() const { return max_possible; }
+    [[nodiscard]] Float64 getMaxPossible() const { return max_possible; }
 
     bool operator==(const DDSketchLogarithmicMapping & other) const { return sameGamma(gamma, other.gamma); }
 

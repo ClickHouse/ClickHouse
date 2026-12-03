@@ -1,3 +1,4 @@
+#include <Formats/FormatSettings.h>
 #include <memory>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Parsers/ASTSubquery.h>
@@ -242,7 +243,7 @@ public:
                 const IColumn & inner_column = result_column->getDataColumn();
 
                 WriteBufferFromOwnString out;
-                result_type->getDefaultSerialization()->serializeText(inner_column, 0, out, FormatSettings());
+                result_type->getDefaultSerialization()->serializeText(inner_column, 0, out, getDefaultFormatSettings());
                 node = std::make_shared<ConstantNode>(out.str(), std::move(result_type));
             }
         }
@@ -285,7 +286,7 @@ private:
     }
 
     /// The members of the set the local query builds for `lhs IN rhs`, as a scalar, a row or a list of them.
-    QueryTreeNodePtr renderInSet(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs) const
+    [[nodiscard]] QueryTreeNodePtr renderInSet(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs) const
     {
         const auto * constant_node = rhs->as<ConstantNode>();
         if (!constant_node || !holdsEnumValue(constant_node->getColumn()->getDataColumnPtr(), constant_node->getResultType()))

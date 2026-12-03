@@ -10,6 +10,7 @@
 #include <Parsers/stripQuerySettings.h>
 #include <base/EnumReflection.h>
 #include <Common/Exception.h>
+#include <Common/HiddenSecret.h>
 #include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/quoteString.h>
@@ -214,6 +215,34 @@ namespace
         }
     }
 
+    /// The settings of `BACKUP` and `RESTORE` whose value is a secret. `ASTSetQuery` hides the secret settings
+    /// of a query and of the engines, and these are the settings of the command itself, which it does not know.
+    bool isSecretSetting(const SettingChange & change)
+    {
+        return change.name == "password" && !change.shorthand;
+    }
+
+    bool hasSecretSettings(const ASTPtr & settings)
+    {
+        const auto * set_query = settings->as<ASTSetQuery>();
+        return set_query && std::ranges::any_of(set_query->changes, isSecretSetting);
+    }
+
+    /// `SETTINGS password = '[HIDDEN]'`
+    ASTPtr hideSecretSettings(const ASTPtr & settings)
+    {
+        if (!hasSecretSettings(settings))
+            return settings;
+
+        auto res = settings->clone();
+        for (auto & change : res->as<ASTSetQuery &>().changes)
+        {
+            if (isSecretSetting(change))
+                change.value = String(HIDDEN_SECRET);
+        }
+        return res;
+    }
+
     void formatSettings(const ASTPtr & settings, const ASTFunction * base_backup_name, const ASTPtr & cluster_host_ids, WriteBuffer & ostr, const IAST::FormatSettings & format)
     {
         if (!settings && !base_backup_name && !cluster_host_ids)
@@ -233,7 +262,7 @@ namespace
         {
             if (!empty)
                 ostr << ", ";
-            settings->format(ostr, format);
+            (format.show_secrets ? settings : hideSecretSettings(settings))->format(ostr, format);
             empty = false;
         }
 
@@ -370,6 +399,16 @@ void ASTBackupQuery::Element::fillEmptyDatabaseNames(const String & current_data
     }
 }
 
+bool ASTBackupQuery::Element::hasEmptyDatabaseNames() const
+{
+    auto is_unqualified = [](const DatabaseAndTableName & name) { return name.first.empty(); };
+    if (type == ASTBackupQuery::TABLE)
+        return database_name.empty() || new_database_name.empty();
+    if (type == ASTBackupQuery::ALL)
+        return std::ranges::any_of(except_tables, is_unqualified) || std::ranges::any_of(except_data_tables, is_unqualified);
+    return false;
+}
+
 ASTPtr ASTBackupQuery::fromSnapshotQuery(const ASTSnapshotQuery & query)
 {
     auto res = make_intrusive<ASTBackupQuery>();
@@ -464,6 +503,20 @@ void ASTBackupQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
 
     if (settings || base_backup_name || cluster_host_ids)
         formatSettings(settings, base_backup_name, cluster_host_ids, ostr, fs);
+}
+
+bool ASTBackupQuery::hasSecretParts() const
+{
+    auto has_secret_parts = [](const ASTPtr & ast) { return ast->hasSecretParts(); };
+    for (const auto & element : elements)
+    {
+        if (element.partitions && std::ranges::any_of(*element.partitions, has_secret_parts))
+            return true;
+    }
+
+    return (settings && (settings->hasSecretParts() || hasSecretSettings(settings)))
+        || (cluster_host_ids && cluster_host_ids->hasSecretParts())
+        || childrenHaveSecretParts();
 }
 
 ASTPtr ASTBackupQuery::getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const

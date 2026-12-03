@@ -387,7 +387,7 @@ FROM
         UNION ALL SELECT 'one value', quantileDDState(0.01)(toFloat64(-3)) FROM numbers(1)
         UNION ALL SELECT 'empty', quantileDDState(0.01)(toFloat64(number)) FROM numbers(0)
         UNION ALL SELECT 'skewed', quantileDDState(0.01)(toFloat64(if(number < 990, 1, number * 1000))) FROM numbers(1000)
-        -- The bin counts 1 become 0.25: the total weight is below 1, so the ranks are negative and decrease as the level grows
+        -- The bin counts 1 become 0.25: the total weight is below 1, and the rank is 0 for every level, as it is not negative
         UNION ALL SELECT 'weight below 1, positive', CAST(unhex(replaceAll(hex(CAST(quantileDDState(0.01)(toFloat64(number + 1)), 'String')), '000000000000F03F', '000000000000D03F')), 'AggregateFunction(quantileDD(0.01), Float64)') FROM numbers(3)
         UNION ALL SELECT 'weight below 1, mixed', CAST(unhex(replaceAll(hex(CAST(quantileDDState(0.01)(toFloat64(number) - 1), 'String')), '000000000000F03F', '000000000000D03F')), 'AggregateFunction(quantileDD(0.01), Float64)') FROM numbers(3)
     )
