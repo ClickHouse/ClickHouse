@@ -1275,6 +1275,21 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
         }
     }
 
+    /// A replica older than `DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MERGE_JOIN_DEFAULT_MODE` reads a merge join input in order
+    /// while this initiator reads it in `Default` mode. It is left out, and the other replicas read its share.
+    if (announcement.replica_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MERGE_JOIN_DEFAULT_MODE)
+    {
+        auto it = stream_to_coordinator.find(announcement.stream_id);
+        if (it != stream_to_coordinator.end() && it->second->getCoordinationMode() != announcement.mode)
+        {
+            LOG_DEBUG(getLogger("ParallelReplicasReadingCoordinator"),
+                "Ignoring announcement from replica {} (protocol {}) for stream {} in {} mode, the stream is read in {} mode",
+                announcement.replica_num, announcement.replica_protocol_version, announcement.stream_id,
+                magic_enum::enum_name(announcement.mode), magic_enum::enum_name(it->second->getCoordinationMode()));
+            return response;
+        }
+    }
+
     const bool first_announcement_for_stream = !stream_to_coordinator.contains(announcement.stream_id);
     /// A `Default` mode replica discards the parts list unless it asked for the analyzed ranges.
     const bool needs_parts = announcement.mode != CoordinationMode::Default || announcement.wants_analyzed_ranges;
@@ -1370,12 +1385,23 @@ ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelR
         }
 
         if (request.mode != coordinator->getCoordinationMode())
+        {
+            if (request.replica_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MERGE_JOIN_DEFAULT_MODE)
+            {
+                LOG_DEBUG(getLogger("ParallelReplicasReadingCoordinator"),
+                    "Replica {} (protocol {}) asked for stream {} in {} mode, the stream is read in {} mode; telling it that reading is finished",
+                    request.replica_num, request.replica_protocol_version, request.stream_id,
+                    magic_enum::enum_name(request.mode), magic_enum::enum_name(coordinator->getCoordinationMode()));
+                return response;
+            }
+
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Replica {} decided to read in {} mode, not in {}. This is a bug",
                 request.replica_num,
                 magic_enum::enum_name(request.mode),
                 magic_enum::enum_name(coordinator->getCoordinationMode()));
+        }
 
         const auto replica_num = request.replica_num;
         const auto request_stream_id = request.stream_id;

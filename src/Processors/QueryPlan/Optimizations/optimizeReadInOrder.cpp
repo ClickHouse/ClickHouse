@@ -4,6 +4,7 @@
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -1525,8 +1526,12 @@ InputOrderInfoPtr buildInputOrderInfo(
 
         /// With classic parallel replicas each replica plans the joins itself, so a merge join input that one replica sorts
         /// may be a hash join input on another one: the coordinated read must be read the same way by all of them.
+        /// A follower of an older initiator reads it in order, as that initiator does.
         if (reading->isParallelReadingFromReplicas() && sorting.isSortingForMergeJoin()
-            && !reading->getContext()->getSettingsRef()[Setting::parallel_replicas_plan_based])
+            && !reading->getContext()->getSettingsRef()[Setting::parallel_replicas_plan_based]
+            && (!reading->getContext()->getClientInfo().collaborate_with_initiator
+                || reading->getContext()->getClientInfo().connection_parallel_replicas_protocol_version
+                    >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MERGE_JOIN_DEFAULT_MODE))
             return nullptr;
 
         auto order_info = buildInputOrderFromSortDescription(

@@ -253,3 +253,49 @@ def test_split_topology_rolling_upgrade(start_cluster):
 
     for node in split_topology_nodes:
         node.query("drop table ts sync")
+
+
+def test_split_topology_merge_join_rolling_upgrade(start_cluster):
+    # A 26.5 replica reads the input of a full_sorting_merge join in order, while the current build reads it in
+    # Default mode under parallel replicas. Every node is the initiator once, so both directions are exercised.
+    for num in range(len(split_topology_nodes)):
+        node = split_topology_nodes[num]
+        node.query("drop table if exists tm sync")
+        node.query(
+            f"""
+            create table if not exists tm(a UInt64)
+            engine = ReplicatedMergeTree('/test_backward_compatability/test_parallel_replicas_protocol/split_topology/shard0/tm', '{num}')
+            order by (a)
+        """
+        )
+    split_topology_nodes[0].query(
+        "insert into tm select number % 100000 from numbers_mt(1000000) ORDER BY ALL"
+    )
+    for node in split_topology_nodes:
+        node.query("system sync replica tm")
+
+    split_settings = {
+        "cluster_for_parallel_replicas": "parallel_replicas",
+        "max_parallel_replicas": 3,
+        "allow_experimental_parallel_reading_from_replicas": 1,
+        "parallel_replicas_for_non_replicated_merge_tree": 1,
+        "merge_tree_min_rows_for_concurrent_read": 0,
+        "merge_tree_min_bytes_for_concurrent_read": 0,
+        "merge_tree_min_read_task_size": 1,
+        "optimize_read_in_order": 1,
+        "parallel_replicas_local_plan": 1,
+        "max_threads": 4,
+        "join_algorithm": "full_sorting_merge",
+    }
+
+    for node in split_topology_nodes:
+        assert (
+            node.query(
+                "SELECT count() FROM tm AS x INNER JOIN (SELECT number AS a FROM numbers(100000)) AS y ON x.a = y.a",
+                settings=split_settings,
+            )
+            == "1000000\n"
+        )
+
+    for node in split_topology_nodes:
+        node.query("drop table tm sync")

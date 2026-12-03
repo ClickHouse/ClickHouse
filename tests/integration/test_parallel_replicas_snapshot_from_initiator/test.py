@@ -85,8 +85,8 @@ def test_initiator_snapshot_is_used_for_reading(start_cluster):
         )
 
 
-# Only node0 has the hash table statistics of the filtered right side, so it keeps the full_sorting_merge join
-# while the other replicas swap it to a hash join. The coordinated read of `l` must not depend on that choice.
+# Only node0 and node1 have the hash table statistics of the filtered right side and keep the full_sorting_merge join,
+# the other replicas swap it to a hash join. The read of `l` must not depend on that, and node1 must read its share.
 def test_merge_join_read_mode_does_not_depend_on_replica_statistics(start_cluster):
     suffix = uuid.uuid4().hex[:8]
     l_table = f"l_{suffix}"
@@ -107,15 +107,32 @@ def test_merge_join_read_mode_does_not_depend_on_replica_statistics(start_cluste
                 """
             )
 
-        nodes[0].query(
-            query,
-            settings={"query_plan_join_swap_table": "false", "join_algorithm": "hash"},
-        )
+        for node in nodes[:2]:
+            node.query(
+                query,
+                settings={"query_plan_join_swap_table": "false", "join_algorithm": "hash"},
+            )
+
+        for node, keeps_merge_join in [(nodes[0], True), (nodes[1], True), (nodes[2], False)]:
+            plan = node.query(
+                f"EXPLAIN actions = 1 {query}",
+                settings={
+                    "join_algorithm": "full_sorting_merge,parallel_hash",
+                    "query_plan_join_swap_table": "auto",
+                    "join_runtime_filter_min_probe_rows": 0,
+                },
+            )
+            assert (
+                "FullSortingMergeJoin" in plan
+            ) == keeps_merge_join, "the replicas must choose different joins, otherwise this test checks nothing"
+
         nodes[0].query("SYSTEM ENABLE FAILPOINT slowdown_parallel_replicas_local_plan_read")
 
+        query_id = f"mj_{suffix}"
         assert (
             nodes[0].query(
                 query,
+                query_id=query_id,
                 settings={
                     "enable_parallel_replicas": 1,
                     "max_parallel_replicas": 6,
@@ -133,6 +150,17 @@ def test_merge_join_read_mode_does_not_depend_on_replica_statistics(start_cluste
             )
             == "1000\n"
         )
+
+        nodes[1].query("SYSTEM FLUSH LOGS")
+        assert (
+            int(
+                nodes[1].query(
+                    "SELECT sum(ProfileEvents['ParallelReplicasReadMarks']) FROM system.query_log "
+                    f"WHERE initial_query_id = '{query_id}' AND type = 'QueryFinish' AND NOT is_initial_query"
+                )
+            )
+            > 0
+        ), "node1 keeps the merge join and must still read its share of the coordinated table"
     finally:
         nodes[0].query("SYSTEM DISABLE FAILPOINT slowdown_parallel_replicas_local_plan_read")
         for node in nodes:
