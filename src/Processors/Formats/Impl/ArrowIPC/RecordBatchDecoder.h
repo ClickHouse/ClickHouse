@@ -145,7 +145,7 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
 
 /// Decodes a column the writer had no Arrow mapping for and wrote with `serializeBinary`, back into the type
 /// its `clickhouse.opaque` tag names. Returns null when the field is not one, or names a type other than
-/// `to_no_null`, leaving the bytes to be read as `String`.
+/// `to_no_null` (read as a stored type), leaving the bytes to be read as `String`.
 MutableColumnPtr deserializeOpaqueBinaryLeaf(
     const ColumnString & str,
     const NullMap * null_map,

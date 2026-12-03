@@ -434,6 +434,23 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
     return out;
 }
 
+namespace
+{
+
+/// A tag of an older version can spell the type as `getStoredDataType` reads it, also outside the `Nullable` of
+/// the column: `SimpleAggregateFunction(f, T)` of a `Nullable(SimpleAggregateFunction(f, T))` column names `T`.
+bool opaqueTagNamesType(std::string_view tag, const IDataType & type)
+{
+    if (tag == type.getName())
+        return true;
+    if (!tag.contains("SimpleAggregateFunction"))
+        return false;
+    const DataTypePtr stored = tryGetStoredDataType(fmt::format("Nullable({})", tag));
+    return stored && removeLowCardinalityAndNullable(stored)->getName() == type.getName();
+}
+
+}
+
 /// Only the binary encoding needs this. The text one lands in a `Utf8` field, and the `String` -> type cast
 /// the caller applies afterwards parses it, that cast being the text route.
 MutableColumnPtr deserializeOpaqueBinaryLeaf(
@@ -443,7 +460,7 @@ MutableColumnPtr deserializeOpaqueBinaryLeaf(
     const ArrowField & field,
     const FormatSettings & format_settings)
 {
-    if (!to_no_null || opaqueFieldTypeName(field) != to_no_null->getName())
+    if (!to_no_null || !opaqueTagNamesType(opaqueFieldTypeName(field), *to_no_null))
         return nullptr;
 
     const auto serialization = to_no_null->getDefaultSerialization();
