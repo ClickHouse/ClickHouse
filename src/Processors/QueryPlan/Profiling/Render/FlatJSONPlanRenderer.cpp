@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
+#include <Processors/QueryPlan/Profiling/Render/PlanJSONKeys.h>
 
 #include <Common/JSONBuilder.h>
 #include <Formats/FormatSettings.h>
@@ -17,12 +18,6 @@
 namespace DB
 {
 
-namespace
-{
-
-/// Keys of the serialized form, not the display names `toString` returns, such as `I/O` and
-/// `input rows`: a key holding a space or a slash has to be backtick-quoted in a JSON path, which
-/// makes the stored statistics awkward to query.
 std::string_view jsonKey(MetricGroupKey key)
 {
     switch (key)
@@ -113,6 +108,9 @@ std::string_view jsonKey(MetricKey key)
     }
 }
 
+namespace
+{
+
 /// A metric the step did not collect is written as null rather than as zero, which would read as a
 /// measurement that was taken and came out empty. The text form prints `not collected` for it.
 JSONBuilder::ItemPtr metricValueToJSON(const MetricValue & value)
@@ -128,8 +126,8 @@ JSONBuilder::ItemPtr metricValueToJSON(const MetricValue & value)
         else if constexpr (std::is_same_v<T, Fraction>)
         {
             auto fraction = std::make_unique<JSONBuilder::JSONMap>();
-            fraction->add("Numerator", concrete.numerator);
-            fraction->add("Denominator", concrete.denominator);
+            fraction->add(PlanJSONKeys::numerator, concrete.numerator);
+            fraction->add(PlanJSONKeys::denominator, concrete.denominator);
             return fraction;
         }
         else
@@ -159,16 +157,16 @@ std::unique_ptr<JSONBuilder::JSONMap> stepAndBranchGroupToJSON(const MetricGroup
     if (group.key == MetricGroupKey::Time)
     {
         chassert(group.metrics.size() == 4, "unexpected layout of the Time group");
-        map->add("StepTimeNs", metricValueToJSON(group.metrics[0].value));
-        map->add("StepTimeShare", metricValueToJSON(group.metrics[1].value));
-        map->add("BranchTimeNs", metricValueToJSON(group.metrics[2].value));
-        map->add("BranchTimeShare", metricValueToJSON(group.metrics[3].value));
+        map->add(PlanJSONKeys::step_time_ns, metricValueToJSON(group.metrics[0].value));
+        map->add(PlanJSONKeys::step_time_share, metricValueToJSON(group.metrics[1].value));
+        map->add(PlanJSONKeys::branch_time_ns, metricValueToJSON(group.metrics[2].value));
+        map->add(PlanJSONKeys::branch_time_share, metricValueToJSON(group.metrics[3].value));
     }
     else
     {
         chassert(group.metrics.size() == 2, "unexpected layout of the Concurrency group");
-        map->add("Step", metricValueToJSON(group.metrics[0].value));
-        map->add("Branch", metricValueToJSON(group.metrics[1].value));
+        map->add(PlanJSONKeys::step, metricValueToJSON(group.metrics[0].value));
+        map->add(PlanJSONKeys::branch, metricValueToJSON(group.metrics[1].value));
     }
     return map;
 }
@@ -203,22 +201,22 @@ std::unique_ptr<JSONBuilder::JSONMap> stepStatisticsToJSON(const AnalyzedStepDat
 
         /// Empty for a step with a single unnamed stage, which is most of them. `label_stages` is
         /// not carried over: it only tells the text form whether to print a `Stage (name):` prefix.
-        stage_map->add("Name", stage.name);
-        stage_map->add("GroupId", stage.group_id);
-        stage_map->add("WallClockTimeNs", stage.wall_clock_time_ns);
-        stage_map->add("Processors", stage.total_num_processors);
+        stage_map->add(PlanJSONKeys::name, stage.name);
+        stage_map->add(PlanJSONKeys::group_id, stage.group_id);
+        stage_map->add(PlanJSONKeys::wall_clock_time_ns, stage.wall_clock_time_ns);
+        stage_map->add(PlanJSONKeys::processors, stage.total_num_processors);
 
         if (!stage.inline_metrics.empty())
-            stage_map->add("Metrics", metricsToJSON(stage.inline_metrics));
+            stage_map->add(PlanJSONKeys::metrics, metricsToJSON(stage.inline_metrics));
 
         /// The distribution of elapsed time over the processors of this stage: min, median, max, sum.
         if (!stage.processor_distribution.empty())
-            stage_map->add("ProcessorTimeNs", metricsToJSON(stage.processor_distribution));
+            stage_map->add(PlanJSONKeys::processor_time_ns, metricsToJSON(stage.processor_distribution));
 
         stages->add(std::move(stage_map));
     }
 
-    map->add("Stages", std::move(stages));
+    map->add(PlanJSONKeys::stages, std::move(stages));
 
     return map;
 }
@@ -228,29 +226,29 @@ JSONBuilder::ItemPtr capturedStepToJSON(const CapturedStep & step)
 {
     auto map = std::make_unique<JSONBuilder::JSONMap>();
 
-    map->add("NodeType", step.type);
-    map->add("NodeId", step.id);
+    map->add(PlanJSONKeys::node_type, step.type);
+    map->add(PlanJSONKeys::node_id, step.id);
 
     if (!step.description.empty())
-        map->add("Description", step.description);
+        map->add(PlanJSONKeys::description, step.description);
 
     auto details = std::make_unique<JSONBuilder::JSONArray>();
     for (const auto & line : step.details)
         details->add(line);
-    map->add("Details", std::move(details));
+    map->add(PlanJSONKeys::details, std::move(details));
 
     if (step.statistics)
-        map->add("Statistics", stepStatisticsToJSON(*step.statistics));
+        map->add(PlanJSONKeys::statistics, stepStatisticsToJSON(*step.statistics));
 
     if (auto indexes = indexStatsToJSON(step.indexes, /*with_addresses=*/ false))
-        map->add("Indexes", std::move(indexes));
+        map->add(PlanJSONKeys::indexes, std::move(indexes));
     if (auto projections = projectionStatsToJSON(step.projections))
-        map->add("Projections", std::move(projections));
+        map->add(PlanJSONKeys::projections, std::move(projections));
 
     auto children = std::make_unique<JSONBuilder::JSONArray>();
     for (const auto & child : step.children)
         children->add(child);
-    map->add("Children", std::move(children));
+    map->add(PlanJSONKeys::children, std::move(children));
 
     return map;
 }
@@ -262,20 +260,33 @@ JSONBuilder::ItemPtr capturedPlanToJSON(const CapturedPlan & captured)
         nodes_array->add(capturedStepToJSON(node));
 
     auto result = std::make_unique<JSONBuilder::JSONMap>();
-    result->add("Version", QUERY_PLAN_JSON_VERSION);
-    result->add("Root", captured.root_id);
+    result->add(PlanJSONKeys::version, QUERY_PLAN_JSON_VERSION);
+    result->add(PlanJSONKeys::root, captured.root_id);
 
     if (captured.execution_time_ns)
-        result->add("ExecutionTimeNs", *captured.execution_time_ns);
+        result->add(PlanJSONKeys::execution_time_ns, *captured.execution_time_ns);
     if (captured.max_threads)
-        result->add("MaxThreads", *captured.max_threads);
+        result->add(PlanJSONKeys::max_threads, *captured.max_threads);
+    if (const auto & breakdown = captured.execution_time_breakdown)
+    {
+        auto breakdown_map = std::make_unique<JSONBuilder::JSONMap>();
+        breakdown_map->add(PlanJSONKeys::in_steps_ns, breakdown->in_steps_ns);
+        breakdown_map->add(PlanJSONKeys::outside_steps_ns, breakdown->outside_steps_ns);
+        breakdown_map->add(PlanJSONKeys::idle_ns, breakdown->idle_ns);
+        result->add(PlanJSONKeys::execution_time_breakdown, std::move(breakdown_map));
+    }
+
+    auto collected = std::make_unique<JSONBuilder::JSONMap>();
+    collected->add(PlanJSONKeys::collected_time, captured.collected.work_intervals);
+    collected->add(PlanJSONKeys::collected_join_matches, captured.collected.join_matches);
+    result->add(PlanJSONKeys::collected, std::move(collected));
 
     auto output_array = std::make_unique<JSONBuilder::JSONArray>();
     for (const auto & column : captured.output)
         output_array->add(column);
-    result->add("Output", std::move(output_array));
+    result->add(PlanJSONKeys::output, std::move(output_array));
 
-    result->add("Nodes", std::move(nodes_array));
+    result->add(PlanJSONKeys::nodes, std::move(nodes_array));
 
     return result;
 }
@@ -298,7 +309,7 @@ JSONBuilder::FormatSettings jsonFormatSettings(FormatSettings & format_settings)
 void FlatJSONPlanRenderer::renderError(const String & message, WriteBuffer & out)
 {
     JSONBuilder::JSONMap error_map;
-    error_map.add("Error", message);
+    error_map.add(PlanJSONKeys::error, message);
 
     FormatSettings format_settings;
     auto json_format_settings = jsonFormatSettings(format_settings);
