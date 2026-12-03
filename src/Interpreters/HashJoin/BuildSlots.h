@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Interpreters/HashJoin/JoinHashTableGrower.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Common/CacheLine.h>
 #include <Common/HashTable/BucketPartitionedTable.h>
@@ -79,14 +80,26 @@ public:
     }
 
     /// The buckets of the next round of a two-phase build get at least `cells` cells, and grow only once filled above
-    /// `max_fill_percent`. Each slot applies it under its lock at its first insert of the round, so that the thread that inserts
-    /// into the buckets also allocates and zeroes them.
-    void setRoundSize(size_t cells, size_t max_fill_percent)
+    /// `max_fill_percent`, or never unless `may_grow`. Each slot applies the size under its lock at its first insert of the
+    /// round, so that the thread that inserts into the buckets also allocates and zeroes them. Call while no insert runs.
+    void setRoundSize(size_t cells, size_t max_fill_percent, bool may_grow)
     {
         round_cells = cells;
         round_max_fill = max_fill_percent;
         ++round;
+        for (auto & slot : slots)
+            slot.growth_stop.refuse = !may_grow;
     }
+
+    /// The buckets of the next round grow as the keys come. Call while no insert runs.
+    void allowGrowth()
+    {
+        for (auto & slot : slots)
+            slot.growth_stop.refuse = false;
+    }
+
+    /// Use under the lock of `slot`.
+    JoinGrowthStop & growthStop(size_t slot) { return slots[slot].growth_stop; }
 
     /// Call under the lock of `slot`. Sizes the buckets of `slot` for the round if it did not yet.
     template <typename Map>
@@ -97,7 +110,10 @@ public:
             if (sized_round[slot] == round)
                 return;
             for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
+            {
                 map.impls[bucket].resizeWithMaxFill(round_cells, round_max_fill);
+                map.impls[bucket].getGrower().growth_stop = &slots[slot].growth_stop;
+            }
             sized_round[slot] = round;
         }
     }
@@ -173,6 +189,8 @@ private:
     struct alignas(CH_CACHE_LINE_SIZE) Slot
     {
         mutable std::mutex mutex;
+        /// The growers of the buckets of the slot point to it once a round sized them.
+        JoinGrowthStop growth_stop;
     };
 
     std::vector<Slot> slots;

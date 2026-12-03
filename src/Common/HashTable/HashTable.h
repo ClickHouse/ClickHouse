@@ -1426,6 +1426,10 @@ protected:
 
         if (unlikely(grower.overflow(m_size)))
         {
+            /// A grower may keep the table as it is: the key stays in, see `JoinHashTableGrower`.
+            if constexpr (requires { grower.refusesGrowth(); })
+                if (grower.refusesGrowth())
+                    return;
             try
             {
                 resize();
@@ -1482,6 +1486,9 @@ protected:
 
         if (unlikely(grower.overflow(m_size)))
         {
+            if constexpr (requires { grower.refusesGrowth(); })
+                if (grower.refusesGrowth())
+                    return;
             try
             {
                 resize();
@@ -1888,6 +1895,9 @@ public:
         }
         return peak_extra_bytes;
     }
+
+    /// For a grower that keeps state of its own, see `JoinHashTableGrower`.
+    Grower & getGrower() noexcept { return grower; }
 
     /// How many more keys the table takes before an insert resizes it (or only switches it to the Robin Hood mode).
     /// The zero key is counted in `m_size` without the resize check, so `m_size` can be above `maxFill`.
