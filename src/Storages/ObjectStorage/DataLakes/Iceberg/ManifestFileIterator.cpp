@@ -504,7 +504,8 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
     Int32 partition_spec_id_,
     DB::ContextPtr context_,
     std::shared_ptr<const ActionsDAG> filter_dag_,
-    Int32 table_snapshot_schema_id_)
+    Int32 table_snapshot_schema_id_,
+    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope_)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergManifestFileIteratorCreateMicroseconds);
 
@@ -565,8 +566,9 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
     /// `schema-id` and the snapshot that added the manifest name the schema it was written with: that of its ADDED entries,
     /// not of the EXISTING entries a manifest rewrite carries over from older snapshots.
     const bool manifest_schema_covers_all_entries = schema_json_string.has_value();
-    /// Taken once: a metadata version registered while the manifest is being read must not change what its entries are read with.
-    auto legacy_schema_scope = schema_json_string.has_value() ? nullptr : schema_processor.getLegacySchemaScope();
+    /// The caller gives the scope of the metadata.json it reads the manifest for, so it is the same for every manifest
+    /// and every entry of a read, whatever metadata the schema processor registers meanwhile.
+    auto legacy_schema_scope = schema_json_string.has_value() ? nullptr : std::move(legacy_schema_scope_);
 
     Int32 manifest_schema_id = 0;
     if (header_schema_id.has_value() && tolerate_conflicting_manifest_schemas
@@ -582,7 +584,7 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
             manifest_schema_id = *snapshot_schema_id;
         else if (legacy_schema_scope && legacy_schema_scope->covers(inherited_snapshot_id_))
             manifest_schema_id = legacy_schema_scope->schema_id;
-        else if (schema_processor.legacySchemaNeedsNameMapping())
+        else if (legacy_schema_scope && legacy_schema_scope->needs_name_mapping)
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
                 "Manifest file '{}' has no '{}' or '{}' in its Avro metadata and the table metadata has no '{}' for the snapshot {} "

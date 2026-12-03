@@ -1169,37 +1169,6 @@ std::optional<std::unordered_set<Int64>> tryGetSnapshotsWrittenWithSchema(
     return snapshot_ids;
 }
 
-/// See `IcebergSchemaProcessor::LegacySchemaScope`. `needs_name_mapping` is set if there is no scope because of the mapping.
-IcebergSchemaProcessor::LegacySchemaScopePtr makeLegacySchemaScope(
-    const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema, bool & needs_name_mapping)
-{
-    needs_name_mapping = false;
-    IcebergSchemaProcessor::LegacySchemaScope scope;
-    scope.schema_id = tryGetInt32Value(schema, f_schema_id).value_or(0);
-    switch (getNameMappingOfSchema(metadata_object, schema))
-    {
-        case NameMappingOfSchema::NamesFieldsAsSchema:
-        {
-            scope.of_any_snapshot = true;
-            break;
-        }
-        case NameMappingOfSchema::Other:
-        {
-            needs_name_mapping = true;
-            return nullptr;
-        }
-        case NameMappingOfSchema::Absent:
-        {
-            auto snapshot_ids = tryGetSnapshotsWrittenWithSchema(metadata_object, schema);
-            if (!snapshot_ids)
-                return nullptr;
-            scope.snapshot_ids = std::move(*snapshot_ids);
-            break;
-        }
-    }
-    return std::make_shared<const IcebergSchemaProcessor::LegacySchemaScope>(std::move(scope));
-}
-
 }
 
 namespace Iceberg
@@ -1906,16 +1875,42 @@ std::optional<Int32> IcebergSchemaProcessor::tryGetSchemaIdForSnapshot(Int64 sna
     return std::nullopt;
 }
 
+IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::makeLegacySchemaScope(const Poco::JSON::Object::Ptr & metadata_object)
+{
+    if (metadata_object->has(f_schemas))
+        return nullptr;
+    const auto schema = metadata_object->getObject(f_schema);
+    if (!schema)
+        return nullptr;
+
+    LegacySchemaScope scope;
+    scope.schema_id = tryGetInt32Value(schema, f_schema_id).value_or(0);
+    switch (getNameMappingOfSchema(metadata_object, schema))
+    {
+        case NameMappingOfSchema::NamesFieldsAsSchema:
+        {
+            scope.of_any_snapshot = true;
+            break;
+        }
+        case NameMappingOfSchema::Other:
+        {
+            scope.needs_name_mapping = true;
+            break;
+        }
+        case NameMappingOfSchema::Absent:
+        {
+            if (auto snapshot_ids = tryGetSnapshotsWrittenWithSchema(metadata_object, schema))
+                scope.snapshot_ids = std::move(*snapshot_ids);
+            break;
+        }
+    }
+    return std::make_shared<const LegacySchemaScope>(std::move(scope));
+}
+
 IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::getLegacySchemaScope() const
 {
     SharedLockGuard lock(mutex);
     return legacy_schema_scope;
-}
-
-bool IcebergSchemaProcessor::legacySchemaNeedsNameMapping() const
-{
-    SharedLockGuard lock(mutex);
-    return legacy_schema_needs_name_mapping;
 }
 
 void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & metadata_object)
@@ -1931,18 +1926,12 @@ void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & me
         std::lock_guard lock(mutex);
         has_metadata_with_schemas = true;
         legacy_schema_scope = nullptr;
-        legacy_schema_needs_name_mapping = false;
     }
-    else if (const auto legacy_schema = metadata_object->getObject(f_schema))
+    else if (auto scope = makeLegacySchemaScope(metadata_object))
     {
-        bool needs_name_mapping = false;
-        auto scope = makeLegacySchemaScope(metadata_object, legacy_schema, needs_name_mapping);
         std::lock_guard lock(mutex);
         if (!has_metadata_with_schemas)
-        {
             legacy_schema_scope = std::move(scope);
-            legacy_schema_needs_name_mapping = needs_name_mapping;
-        }
     }
     if (metadata_object->has(f_snapshots))
     {

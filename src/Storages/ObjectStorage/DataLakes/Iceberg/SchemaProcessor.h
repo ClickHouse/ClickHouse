@@ -189,17 +189,20 @@ public:
         /// Without a mapping: the snapshots that the metadata lists, if it records no change after the first of them other
         /// than snapshots. The schema is then the one their data files were written with.
         std::unordered_set<Int64> snapshot_ids;
+        /// `schema.name-mapping.default` names fields differently from the schema, so data files without field ids have to
+        /// be read through the mapping, which is not supported (https://github.com/ClickHouse/ClickHouse/issues/130019).
+        bool needs_name_mapping = false;
 
         [[nodiscard]] bool covers(Int64 snapshot_id) const { return of_any_snapshot || snapshot_ids.contains(snapshot_id); }
     };
     using LegacySchemaScopePtr = std::shared_ptr<const LegacySchemaScope>;
 
-    /// nullptr if a registered metadata.json has `schemas`, or the metadata does not tell that the names have not changed.
+    /// The scope that a metadata.json gives to its legacy `schema`; nullptr if it has `schemas` or no `schema`.
+    /// A read takes it from the metadata.json it reads, so that every manifest of the read is read by the same rule.
+    static LegacySchemaScopePtr makeLegacySchemaScope(const Poco::JSON::Object::Ptr & metadata_object);
+    /// The scope of the metadata.json registered last, nullptr once a registered one has `schemas`:
+    /// for the operations that work on the latest metadata.
     LegacySchemaScopePtr getLegacySchemaScope() const;
-    /// Whether there is no such scope only because `schema.name-mapping.default` names fields differently from the schema:
-    /// data files without field ids then have to be read through the mapping, which is not supported
-    /// (https://github.com/ClickHouse/ClickHouse/issues/130019).
-    bool legacySchemaNeedsNameMapping() const;
 
     /// Registers what metadata.json binds: the last column id, the schemas, the schema of every snapshot and the partition specs.
     void registerMetadata(const Poco::JSON::Object::Ptr & metadata_object);
@@ -218,7 +221,6 @@ private:
     std::optional<Int32> current_schema_id TSA_GUARDED_BY(mutex) = 0;
     std::unordered_map<Int64, Int32> schema_id_by_snapshot TSA_GUARDED_BY(mutex);
     LegacySchemaScopePtr legacy_schema_scope TSA_GUARDED_BY(mutex);
-    bool legacy_schema_needs_name_mapping TSA_GUARDED_BY(mutex) = false;
     bool has_metadata_with_schemas TSA_GUARDED_BY(mutex) = false;
     std::unordered_map<Int32, Poco::JSON::Array::Ptr> partition_spec_fields_by_ids TSA_GUARDED_BY(mutex);
     std::unordered_set<Int32> conflicting_partition_spec_ids TSA_GUARDED_BY(mutex);
