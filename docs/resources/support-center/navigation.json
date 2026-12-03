@@ -1,9 +1,9 @@
 {
   "groups": [
+    "resources/support-center/home",
     {
       "group": "Knowledgebase",
       "pages": [
-        "resources/support-center/home",
         {
           "group": "Performance & optimization",
           "pages": [
