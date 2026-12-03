@@ -2957,12 +2957,12 @@ void MergeTreeData::MergingParams::check(const MergeTreeSettings & settings, con
 
 Block MergeTreeData::getHeaderWithVirtualsForFilter(const StorageMetadataPtr & metadata) const
 {
-    const auto columns = metadata->getColumns().getAllPhysical();
+    const auto & columns = metadata->getColumns();
     Block header;
     const auto & virtuals_desc = metadata->virtuals;
     for (const auto & name : virtuals_useful_for_filter)
     {
-        if (columns.contains(name))
+        if (columns.hasPhysical(name))
             continue;
         if (auto column = virtuals_desc.tryGet(name, VirtualsKind::All, VirtualsMaterializationPlace::Reader))
             header.insert({column->type->createColumn(), column->type, name});
@@ -10399,57 +10399,78 @@ void MergeTreeData::addPartContributionToColumnAndSecondaryIndexSizesUnlocked(co
 
 IStorage::ColumnSizeByName MergeTreeData::getColumnSizes(const Names & columns, bool calculate_subcolumn_sizes) const
 {
-    auto result = getColumnSizes();
-
-    /// Collect subcolumn names that are not already in the result.
+    ColumnSizeByName result;
     Names subcolumn_names;
-    for (const auto & col_name : columns)
+    bool has_column_sizes = false;
     {
-        if (result.contains(col_name))
-            continue;
-
-        subcolumn_names.push_back(col_name);
+        /// Always keep locks order parts_lock -> sizes_lock
+        auto parts_lock = readLockParts();
+        std::unique_lock sizes_lock(columns_and_secondary_indices_sizes_mutex);
+        calculateColumnAndSecondaryIndexSizesLazily(parts_lock, sizes_lock);
+        has_column_sizes = !column_sizes.empty();
+        for (const auto & col_name : columns)
+        {
+            if (auto it = column_sizes.find(col_name); it != column_sizes.end())
+                result.emplace(col_name, it->second);
+            else
+                subcolumn_names.push_back(col_name);
+        }
     }
 
-    if (subcolumn_names.empty())
-        return result;
-
     /// When exact subcolumn sizes are disabled, approximate each subcolumn with its whole top-level
-    /// column size (already in result), resolved from metadata without locking parts.
-    if (!calculate_subcolumn_sizes)
+    /// column size, resolved from metadata without locking parts.
+    if (!subcolumn_names.empty() && !calculate_subcolumn_sizes)
     {
         auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
         const auto & storage_columns = metadata_snapshot->getColumns();
+        std::vector<std::pair<String, String>> subcolumns_in_storage;
         for (const auto & col_name : subcolumn_names)
         {
             auto column = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, col_name);
             if (column && column->isSubcolumn())
-            {
-                if (auto it = result.find(column->getNameInStorage()); it != result.end())
-                    result[col_name] = it->second;
-            }
+                subcolumns_in_storage.emplace_back(col_name, column->getNameInStorage());
         }
 
-        return result;
+        if (!subcolumns_in_storage.empty())
+        {
+            /// Always keep locks order parts_lock -> sizes_lock
+            auto parts_lock = readLockParts();
+            std::unique_lock sizes_lock(columns_and_secondary_indices_sizes_mutex);
+            calculateColumnAndSecondaryIndexSizesLazily(parts_lock, sizes_lock);
+            for (const auto & [subcolumn_name, name_in_storage] : subcolumns_in_storage)
+            {
+                if (auto it = column_sizes.find(name_in_storage); it != column_sizes.end())
+                    result[subcolumn_name] = it->second;
+            }
+        }
     }
-
-    /// Exact subcolumn sizes are derived per active part from the required substreams.
-    /// Snapshot the parts under the lock and release it before the per-part size calculation,
-    /// which reads part-local state and would otherwise block part commits and merges.
-    DataPartsVector parts;
+    else if (!subcolumn_names.empty())
     {
-        auto parts_lock = readLockParts();
-        auto committed_parts_range = getDataPartsStateRange(DataPartState::Active);
-        parts.assign(committed_parts_range.begin(), committed_parts_range.end());
+        /// Exact subcolumn sizes are derived per active part from the required substreams.
+        /// Snapshot the parts under the lock and release it before the per-part size calculation,
+        /// which reads part-local state and would otherwise block part commits and merges.
+        DataPartsVector parts;
+        {
+            auto parts_lock = readLockParts();
+            auto committed_parts_range = getDataPartsStateRange(DataPartState::Active);
+            parts.assign(committed_parts_range.begin(), committed_parts_range.end());
+        }
+
+        const auto query_context = CurrentThread::tryGetQueryContext();
+        addColumnSizesOfParts(
+            parts,
+            subcolumn_names,
+            /* with_columns = */ false,
+            query_context ? static_cast<size_t>(query_context->getSettingsRef()[Setting::max_threads]) : 1,
+            result);
     }
 
-    const auto query_context = CurrentThread::tryGetQueryContext();
-    addColumnSizesOfParts(
-        parts,
-        subcolumn_names,
-        /* with_columns = */ false,
-        query_context ? static_cast<size_t>(query_context->getSettingsRef()[Setting::max_threads]) : 1,
-        result);
+    /// A requested column without a size gets a zero size (unknown), so the result is empty only when the table has no sizes.
+    if (has_column_sizes)
+    {
+        for (const auto & col_name : columns)
+            result.try_emplace(col_name);
+    }
 
     return result;
 }

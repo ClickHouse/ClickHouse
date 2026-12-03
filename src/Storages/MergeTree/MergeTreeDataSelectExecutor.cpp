@@ -525,7 +525,6 @@ QueryPlanPtr MergeTreeDataSelectExecutor::read(
 
 MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
     const SelectQueryInfo & select_query_info,
-    NamesAndTypesList available_real_columns,
     const RangesInDataParts & parts,
     ConditionTemplate<KeyCondition>::Ptr & key_condition,
     const MergeTreeData & data,
@@ -771,7 +770,7 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
             }
 
             ASTPtr query = sampling.filter_function;
-            auto syntax_result = TreeRewriter(context).analyze(query, available_real_columns);
+            auto syntax_result = TreeRewriter(context).analyze(query, metadata_snapshot->getColumns().getAllPhysical());
             sampling.filter_expression = std::make_shared<const ActionsDAG>(ExpressionAnalyzer(sampling.filter_function, syntax_result, context).getActionsDAG(false));
         }
     }
