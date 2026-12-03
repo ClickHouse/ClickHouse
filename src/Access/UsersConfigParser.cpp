@@ -13,6 +13,7 @@
 #include <Dictionaries/IDictionary.h>
 #include <Common/Config/ConfigReloader.h>
 #include <Common/Logger.h>
+#include <Common/MD5.h>
 #include <Common/logger_useful.h>
 #include <Common/SSHWrapper.h>
 #include <Common/ProfileEvents.h>
@@ -28,7 +29,6 @@
 #include <Parsers/parseQuery.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/XMLConfiguration.h>
-#include <Poco/MD5Engine.h>
 #include <Poco/String.h>
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
@@ -962,7 +962,7 @@ UsersConfigParser::UsersConfigParser(AccessControl & access_control_)
 
 UUID UsersConfigParser::generateID(AccessEntityType type, const String & name)
 {
-    Poco::MD5Engine md5;
+    MD5Hasher md5;
     if (type == AccessEntityType::ROLE || type == AccessEntityType::QUOTA || type == AccessEntityType::SETTINGS_PROFILE)
     {
         /// Roles, quotas, and settings profiles from `users.xml` used to be stored under their old names
@@ -978,8 +978,10 @@ UUID UsersConfigParser::generateID(AccessEntityType type, const String & name)
     char type_storage_chars[] = " USRSXML";
     type_storage_chars[0] = AccessEntityTypeInfo::get(type).unique_char;
     md5.update(type_storage_chars, strlen(type_storage_chars));
+    const auto digest = md5.finalize();
     UUID result;
-    memcpy(&result, md5.digest().data(), md5.digestLength());
+    static_assert(sizeof(result) == MD5Hasher::DIGEST_SIZE);
+    memcpy(&result, digest.data(), digest.size());
     transformEndianness<std::endian::native, std::endian::little>(result);
     return result;
 }
