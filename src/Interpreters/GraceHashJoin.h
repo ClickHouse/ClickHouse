@@ -151,8 +151,9 @@ private:
     /// scattered. `handed_over_bytes` is what `hand_over_source` still counts of the block; it drops to 0 once this join counts it.
     void addBlockToJoinImpl(Block block, JoinBuildContext context, bool owned = false, size_t * handed_over_bytes = nullptr);
     /// Inserts `block` into `hash_join`. Returns whether the join stored it, which it does not for a refused block or one it
-    /// drops. Caller holds `hash_join_mutex`.
-    bool addToInMemoryJoin(const Block & block, JoinBuildContext context, bool & refused, bool checked);
+    /// drops. `refused` is set when the spill budget refused the block; without it the block goes in whatever its size.
+    /// Caller holds `hash_join_mutex`.
+    bool addToInMemoryJoin(const Block & block, JoinBuildContext context, bool * refused);
     size_t heldElsewhereBytes() const;
 
     /// The scatter hash that all rows of `block` share, if they share one and `resident_hash` still needs it. `scattered` is

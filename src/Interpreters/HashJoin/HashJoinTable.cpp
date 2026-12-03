@@ -71,7 +71,8 @@ HashJoinTable::HashJoinTable(
             },
             maps);
 
-    /// The arenas are counted after each insert, so an insert can allocate one chunk past the spill budget per build stream.
+    /// The arenas are counted only after each insert, so one insert can go past the spill budget by the keys and row lists it
+    /// adds, rounded up to arena chunks. A round starts only if the arenas it estimates would fit.
     static constexpr size_t arena_linear_growth_threshold = 4 * 1024 * 1024;
     arenas.reserve(layout.num_build_streams);
     for (size_t stream = 0; stream < layout.num_build_streams; ++stream)

@@ -2129,10 +2129,8 @@ HashJoin::StoredBlocksList HashJoin::takeBuildStreamBlock(size_t stream)
     if (build_stream.columns.empty())
         return taken;
     taken.splice(taken.end(), build_stream.columns, build_stream.columns.begin());
-    /// `total_bytes` keeps counting the block.
-    const size_t bytes = taken.front().allocatedBytes();
-    data->handed_over_size.fetch_add(bytes, std::memory_order_relaxed);
-    data->allocated_size.fetch_sub(bytes, std::memory_order_relaxed);
+    /// `total_bytes` keeps counting the block until `releaseTakenBlock`.
+    data->allocated_size.fetch_sub(taken.front().allocatedBytes(), std::memory_order_relaxed);
     return taken;
 }
 
@@ -2149,7 +2147,7 @@ Block HashJoin::materializeTakenBlock(StoredBlocksList && taken) const
 
 void HashJoin::releaseTakenBlock(size_t stored_bytes)
 {
-    data->subBytes(data->handed_over_size, stored_bytes);
+    data->total_bytes.fetch_sub(stored_bytes, std::memory_order_relaxed);
 }
 
 HashJoin::StoredBlocksList HashJoin::takeStoredBlocks()

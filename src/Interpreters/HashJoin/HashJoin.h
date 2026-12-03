@@ -751,8 +751,6 @@ public:
 
         std::atomic<size_t> allocated_size = 0;
         std::atomic<size_t> nullmaps_allocated_size = 0;
-        /// The stored blocks that `takeBuildStreamBlock` handed over and `releaseTakenBlock` did not release yet.
-        std::atomic<size_t> handed_over_size = 0;
         /// What the waiting blocks of a two-phase build keep for their insert beyond the stored columns.
         std::atomic<size_t> waiting_size = 0;
         /// Number of rows of right table to join
@@ -761,8 +759,9 @@ public:
         /// `bucket_bytes` accumulates deltas, so a post-build step that swaps maps must recompute it.
         std::atomic<size_t> bucket_bytes = 0;
 
-        /// `allocated_size + nullmaps_allocated_size + handed_over_size + waiting_size + bucket_bytes` in one atomic: summing them while
-        /// build threads update them can under-count `max_bytes_in_join`. Size-limit checks and `peak_build_bytes` read only this.
+        /// `allocated_size + nullmaps_allocated_size + waiting_size + bucket_bytes` in one atomic, plus the blocks that
+        /// `takeBuildStreamBlock` handed over until `releaseTakenBlock`: summing the parts while build threads update them can
+        /// under-count `max_bytes_in_join`. Size-limit checks and `peak_build_bytes` read only this.
         std::atomic<size_t> total_bytes = 0;
 
         /// Add `total_bytes` first so a concurrent size-limit check cannot under-count.

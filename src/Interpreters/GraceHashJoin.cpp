@@ -909,7 +909,7 @@ bool GraceHashJoin::canForceRepartition() const
         && getNumBuckets() * 2 <= max_num_buckets;
 }
 
-bool GraceHashJoin::addToInMemoryJoin(const Block & block, JoinBuildContext context, bool & refused, bool checked)
+bool GraceHashJoin::addToInMemoryJoin(const Block & block, JoinBuildContext context, bool * refused)
 {
     /// Blocks, not rows: a set map counts the rows of a block it drops.
     auto stored_blocks = [&]
@@ -920,7 +920,11 @@ bool GraceHashJoin::addToInMemoryJoin(const Block & block, JoinBuildContext cont
         return blocks;
     };
     const size_t blocks_before = stored_blocks();
-    hash_join->addBlockToJoin(block, bucketChecksLimits() ? context : context.callerChecksLimits(), refused, checked);
+    const JoinBuildContext join_context = bucketChecksLimits() ? context : context.callerChecksLimits();
+    if (refused)
+        hash_join->addBlockToJoin(block, join_context, *refused);
+    else
+        hash_join->addBlockToJoin(block, block.rows(), join_context);
     return stored_blocks() != blocks_before;
 }
 
@@ -981,9 +985,8 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
     for (const auto & [kept, shard_hash] : kept_shares)
     {
         /// After its one split a block goes in whatever its size.
-        bool refused = false;
         const auto block_hash = residentHashOf(kept, shard_hash);
-        addResidentRows(block_hash, addToInMemoryJoin(kept, context, refused, /*checked=*/false));
+        addResidentRows(block_hash, addToInMemoryJoin(kept, context, /*refused=*/nullptr));
     }
 }
 
@@ -1128,7 +1131,7 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
         const bool checked = !split_cannot_separate && getNumBuckets() * 2 <= max_num_buckets;
         bool refused = false;
         /// Whether the bucket kept the block, taken before an early round can drop it.
-        bool stored = addToInMemoryJoin(current_block, context, refused, checked);
+        bool stored = addToInMemoryJoin(current_block, context, checked ? &refused : nullptr);
         /// An early round frees the blocks of keys the bucket already has, so a refused block tries again after it.
         if (hash_join->wantsEarlyRound())
         {
@@ -1141,7 +1144,7 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
                 return;
             }
             if (refused)
-                stored = addToInMemoryJoin(current_block, context, refused, checked);
+                stored = addToInMemoryJoin(current_block, context, checked ? &refused : nullptr);
         }
         if (refused)
         {
