@@ -205,7 +205,7 @@ def pushed_row_counts(after=None):
 
 def memory_errors_count():
     """Only memory errors that ended a streaming cycle, so an unrelated allocation failing under the
-    pinned tracker cannot stand in for the one the arm is waiting for. A failed cycle is reported
+    pinned tracker cannot stand in for the one the test is waiting for. A failed cycle is reported
     through the storage's own logger, which names the table."""
     pattern = "StorageKafka \\(test\\..*MEMORY_LIMIT_EXCEEDED"
     out = instance.exec_in_container(
@@ -308,6 +308,7 @@ def test_batch_size_is_reduced_after_memory_limit(kafka_cluster):
     instance.rotate_logs()
     topic_name = f"kafka_mem_reduce_{k.random_string(6)}"
     events_before = reductions_event()
+    asan = instance.is_built_with_address_sanitizer()
 
     with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
         produce_wide_messages(kafka_cluster, topic_name)
@@ -327,18 +328,20 @@ def test_batch_size_is_reduced_after_memory_limit(kafka_cluster):
         assert polled, "no poll was observed after the reduction"
         assert max(polled) <= POLL_SIZE // 2, polled
 
-        # The point of the reduction: rows reach the views while the memory is still pinned, at a
-        # size that fits. Without this the arm would only show that a reduction was logged and that
-        # everything arrived once the pressure was gone, which a reduction that shrinks nothing
-        # satisfies as well.
-        delivered = wait_for_delivery_at_reduced_size(after=REDUCTION_LINE)
-        assert delivered, "no cycle delivered rows at a reduced size while memory was pinned"
-        # A block is only checked against its size once the polled batch it is filling is drained,
-        # so it can overshoot by up to one batch short of a whole one.
-        assert max(delivered) < BLOCK_SIZE // 2 + POLL_SIZE // 2, delivered
+        # The point of the reduction: rows reach the views while the memory is still pinned. Not
+        # under ASan: its resident memory moves by more than the headroom and stays up once a block
+        # has failed, so no size fits any more.
+        if not asan:
+            delivered = wait_for_delivery_at_reduced_size(after=REDUCTION_LINE)
+            assert delivered, "no cycle delivered rows at a reduced size while memory was pinned"
 
         # The input is not lost, which is what makes retrying a smaller unit sufficient.
         drain_topic(MESSAGES)
+        # Every cycle after the reduction delivered at the smaller size, so a reduction that shrinks
+        # nothing fails here. A block is only checked against its size once the polled batch it is
+        # filling is drained, so it can overshoot by up to one batch short of a whole one.
+        delivered = [n for n in pushed_row_counts(after=REDUCTION_LINE) if n > 0]
+        assert delivered and max(delivered) < BLOCK_SIZE // 2 + POLL_SIZE // 2, delivered
         # One halving per distinct size used, and the profile event agrees with the log.
         distinct = sorted(set(reduced_block_sizes()), reverse=True)
         assert reductions_event() - events_before == len(distinct), distinct
@@ -448,7 +451,7 @@ def test_commit_every_batch_is_excluded(kafka_cluster):
         )
 
         # Same trigger as the positive test, so that reaching the memory error is not in question:
-        # this arm asserts the reduction is skipped, not that nothing went wrong.
+        # this test asserts the reduction is skipped, not that nothing went wrong.
         assert wait_for_memory_errors(1) >= 1
         time.sleep(10)
         assert reduced_block_sizes() == []
@@ -479,8 +482,8 @@ def test_commit_every_batch_keeps_previous_error_handling(kafka_cluster):
             mv_select="key, value, _error AS error",
         )
 
-        # Same trigger as the arm above, and the only one available while the memory is pinned:
-        # reaching a memory error is what the arm needs, not a block that got through.
+        # Same trigger as the test above, and the only one available while the memory is pinned:
+        # reaching a memory error is what this test needs, not a block that got through.
         assert wait_for_memory_errors(1) >= 1
 
         release_memory()
@@ -495,7 +498,7 @@ def test_commit_every_batch_keeps_previous_error_handling(kafka_cluster):
         assert reduced_block_sizes() == []
         assert reductions_event() == events_before
 
-        # Deliberately not asserted, so that a later reader does not "strengthen" this arm into
+        # Deliberately not asserted, so that a later reader does not "strengthen" this test into
         # flakiness. That a cycle delivered rows, or that a substituted error row reached the
         # table: both need a full-size block to complete inside the headroom, and this mode is
         # excluded from the reduction that would make one fit. That no cycle ended with a memory
@@ -546,7 +549,7 @@ def test_memory_error_is_not_a_bad_message(kafka_cluster, mode):
 
         # Not a row count: a message accounted for here has been consumed as malformed, whether or
         # not its error record survived. `on_error` is the only increment site, and no message in
-        # this arm is malformed, so any increment is a memory error taken for one.
+        # this test is malformed, so any increment is a memory error taken for one.
         assert messages_failed_event() == failed_before, messages_failed_event() - failed_before
         if streams_error:
             assert (
