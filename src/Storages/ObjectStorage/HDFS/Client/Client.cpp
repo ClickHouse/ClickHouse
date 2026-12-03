@@ -315,8 +315,9 @@ std::unique_ptr<OutputStream> Client::create(const String & path, bool overwrite
     }
     catch (...)
     {
-        /// Ok: the empty file is completed, which releases its lease, and the exception is rethrown. It is not removed by its path,
-        /// as another writer may have replaced it: `complete` refers to this file by its id.
+        /// Ok: the empty file is completed, which releases its lease, then removed, and the exception is rethrown, so that a failed
+        /// write does not leave an empty file behind. It is not removed by its path, as another writer may have replaced it:
+        /// `complete` refers to this file by its id, and the removal uses the reserved path of its inode, `/.reserved/.inodes/<id>`.
         try
         {
             namenode.complete(file, stream_client_name, /* last= */ std::nullopt, status.file_id);
@@ -324,6 +325,17 @@ std::unique_ptr<OutputStream> Client::create(const String & path, bool overwrite
         catch (...)
         {
             tryLogCurrentException(log, fmt::format("Cannot close the HDFS file {} after its stream failed to open", file));
+        }
+        if (status.file_id)
+        {
+            try
+            {
+                namenode.remove(fmt::format("/.reserved/.inodes/{}", status.file_id), /* recursive= */ false);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("Cannot remove the HDFS file {} after its stream failed to open", file));
+            }
         }
         throw;
     }
