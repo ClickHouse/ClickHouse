@@ -30,6 +30,7 @@ namespace ObjectStorageQueueSetting
     extern const ObjectStorageQueueSettingsUInt64 processing_threads_num;
     extern const ObjectStorageQueueSettingsUInt64 tracked_files_limit;
     extern const ObjectStorageQueueSettingsUInt64 tracked_file_ttl_sec;
+    extern const ObjectStorageQueueSettingsBool deduplication_token_with_path;
 
 }
 
@@ -82,6 +83,12 @@ ObjectStorageQueueTableMetadata::ObjectStorageQueueTableMetadata(
     , tracked_files_ttl_sec(engine_settings[ObjectStorageQueueSetting::tracked_file_ttl_sec])
     , buckets(engine_settings[ObjectStorageQueueSetting::buckets])
     , source_hash(source.getHash())
+    /// The scheme with the path is opt-in: a server that does not know `deduplication_token_version`
+    /// consumes every queue with the first scheme, so a queue using another one would insert again the
+    /// rows of a partially inserted file after a downgrade or in a mixed-version cluster.
+    , deduplication_token_version(
+          engine_settings[ObjectStorageQueueSetting::deduplication_token_with_path] ? DEDUPLICATION_TOKEN_VERSION_PATH_AND_ETAG
+                                                                                    : DEDUPLICATION_TOKEN_VERSION_ETAG)
 {
     processing_threads_num_changed = engine_settings[ObjectStorageQueueSetting::processing_threads_num].changed;
     if (!processing_threads_num_changed && engine_settings[ObjectStorageQueueSetting::processing_threads_num] <= 1)
@@ -251,6 +258,13 @@ void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueT
     auto log = getLogger("ObjectStorageQueueTableMetadata");
 
     /// The scheme of the deduplication token belongs to the queue, not to the table: keep the one it was created with.
+    if (deduplication_token_version != from_zk.deduplication_token_version)
+        LOG_INFO(
+            log,
+            "Using the version {} of the deduplication token of the existing queue (local: {}); "
+            "`deduplication_token_with_path` only applies to a newly created queue",
+            from_zk.deduplication_token_version,
+            deduplication_token_version);
     deduplication_token_version = from_zk.deduplication_token_version;
 
     if (processing_threads_num != from_zk.processing_threads_num)

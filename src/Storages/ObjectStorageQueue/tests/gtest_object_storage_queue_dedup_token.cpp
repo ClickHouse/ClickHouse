@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <Storages/ObjectStorageQueue/ObjectStorageQueueSettings.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueSource.h>
+#include <Storages/ColumnsDescription.h>
+#include <Common/SettingsChanges.h>
 
 namespace DB::ErrorCodes
 {
@@ -120,6 +123,26 @@ TEST(ObjectStorageQueueDeduplicationToken, QueueCreatedBeforeThePathWasAddedKeep
     /// A scheme this server does not know is refused instead of being replaced with another one.
     EXPECT_ANY_THROW(ObjectStorageQueueSource::makeDeduplicationToken(
         makeMetadata("\"abc\"", 1024, 1700000000000000), "data/one.csv", 0, CURRENT_VERSION + 1));
+}
+
+/// A server that does not know `deduplication_token_version` ignores it and consumes every queue with
+/// the first scheme, so after a downgrade (or by an older replica during a rolling upgrade) a file that
+/// was inserted partially under another scheme would be inserted again. A new queue therefore uses the
+/// first scheme unless it is explicitly created with `deduplication_token_with_path`.
+TEST(ObjectStorageQueueDeduplicationToken, PathInTheTokenIsOptIn)
+{
+    const ObjectStorageQueueTableMetadata::Source source{"s3", "http://localhost:11111", "bucket", "data/*.csv", false};
+
+    ObjectStorageQueueSettings default_settings;
+    const ObjectStorageQueueTableMetadata default_queue(default_settings, ColumnsDescription{}, "CSV", source);
+    EXPECT_EQ(default_queue.deduplication_token_version, LEGACY_VERSION);
+    EXPECT_EQ(ObjectStorageQueueTableMetadata::parse(default_queue.toString()).deduplication_token_version, LEGACY_VERSION);
+
+    ObjectStorageQueueSettings with_path_settings;
+    with_path_settings.applyChanges(SettingsChanges{{"deduplication_token_with_path", true}});
+    const ObjectStorageQueueTableMetadata with_path_queue(with_path_settings, ColumnsDescription{}, "CSV", source);
+    EXPECT_EQ(with_path_queue.deduplication_token_version, CURRENT_VERSION);
+    EXPECT_EQ(ObjectStorageQueueTableMetadata::parse(with_path_queue.toString()).deduplication_token_version, CURRENT_VERSION);
 }
 
 /// `ETag` is an optional response header, and without it nothing identifies a chunk exactly. Every

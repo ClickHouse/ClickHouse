@@ -34,10 +34,10 @@ public:
 
     /// The per-chunk deduplication token: the path of the file, its `ETag` (unquoted) and the offset
     /// of the chunk in it. The path is a part of it because an `ETag` identifies content, not an
-    /// object: two files with identical bytes may have the same tag. A queue created before the path
-    /// was added keeps the token without it (`token_version`, see
-    /// `ObjectStorageQueueTableMetadata::deduplication_token_version`), so that a file replayed across
-    /// an upgrade gets the tokens of its first pass. `ETag` is an optional response header and is not always a strong content
+    /// object: two files with identical bytes may have the same tag. Only a queue created with
+    /// `deduplication_token_with_path` uses it; any other queue keeps the token without it
+    /// (`token_version`, see `ObjectStorageQueueTableMetadata::deduplication_token_version`), so that a
+    /// file replayed across an upgrade or a downgrade gets the tokens of its first pass. `ETag` is an optional response header and is not always a strong content
     /// identifier; without a strong one nothing left identifies a chunk exactly, and a surrogate
     /// built from the path, the size and the (second-precision) modification time would deduplicate
     /// away the rows of a file it cannot tell apart, so this throws instead.

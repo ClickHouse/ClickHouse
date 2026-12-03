@@ -130,10 +130,11 @@ std::string ObjectStorageQueueSource::makeDeduplicationToken(
     /// length, and the offset is what follows the last `:`, so the three parts cannot be confused.
     ///
     /// The path was not always a part of the token, and a token is the identity of a chunk in the
-    /// deduplication logs of the dependent targets. A queue created before that keeps the old scheme:
-    /// its files may have been inserted partially under it (a batch aborted on shutdown is replayed
-    /// from offset `0`, also by another replica or after an upgrade), and under another token the
-    /// rows already inserted would be inserted again.
+    /// deduplication logs of the dependent targets. A file may have been inserted partially under one
+    /// scheme (a batch aborted on shutdown is replayed from offset `0`, also by another replica or
+    /// after an upgrade or a downgrade), and under another token the rows already inserted would be
+    /// inserted again. So the path is used only by a queue created with `deduplication_token_with_path`:
+    /// servers that do not know the recorded scheme always use the old one.
     if (hasStrongETag(object_metadata))
     {
         if (token_version == ObjectStorageQueueTableMetadata::DEDUPLICATION_TOKEN_VERSION_ETAG)
