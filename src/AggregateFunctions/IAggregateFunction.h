@@ -45,31 +45,6 @@ using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 struct AggregateFunctionProperties;
 
-/// Some aggregate functions may have multiple implementations/state layouts (for example, a special
-/// implementation for window functions). If the value differs, the state is not interchangeable,
-/// even if the function name/arguments match and the serialization format is compatible. See
-/// CrossTab.h for an example. Aggregate functions with variant can implement canMergeStateFromDifferentVariant()
-/// and mergeStateFromDifferentVariant() methods to allow merging states from different variants.
-/// The serialization format must be same for all variants of the same aggregate function.
-enum class AggregateFunctionStateVariant : UInt8
-{
-    Aggregation,
-    Window,
-};
-
-inline const char * toString(AggregateFunctionStateVariant variant)
-{
-    switch (variant)
-    {
-        case AggregateFunctionStateVariant::Aggregation:
-            return "Aggregation";
-        case AggregateFunctionStateVariant::Window:
-            return "Window";
-    }
-
-    UNREACHABLE();
-}
-
 /** Aggregate functions interface.
   * Instances of classes with this interface do not contain the data itself for aggregation,
   *  but contain only metadata (description) of the aggregate function,
@@ -106,51 +81,16 @@ public:
     /// sorting, views), losing the information the newer version carries.
     DataTypePtr getStateTypeWithVersionOf(const IAggregateFunction & nested) const;
 
-    /// Identifies the state representation variant used by this function.
-    /// The default is Aggregation (normal GROUP BY implementation).
-    virtual AggregateFunctionStateVariant getStateVariant() const
-    {
-        /// Most combinators don't change the internal state layout, just wrap the nested function.
-        /// Propagate the variant through combinators by default so that haveSameStateRepresentation()
-        /// correctly detects Aggregation vs Window state mismatches
-        if (auto nested = getNestedFunction())
-            return nested->getStateVariant();
-
-        return AggregateFunctionStateVariant::Aggregation;
-    }
-
-    /// Allows merging states produced by different state variants of the same aggregate function
-    /// (for example, Aggregate vs Window) when haveSameStateRepresentation() is false.
-    /// This is used by the -Merge combinator to decide whether it can call mergeStateFromDifferentVariant().
-    virtual bool canMergeStateFromDifferentVariant(const IAggregateFunction & /*rhs*/) const { return false; }
-
-    /// Similar to merge() but allows merging between different variants (Aggregate/Window).
-    /// Called by the -Merge combinator when haveSameStateRepresentation() is false and canMergeStateFromDifferentVariant()
-    /// returns true and the input AggregateFunction state column was produced by the same aggregate function
-    /// but with a different state variant (e.g. Window vs Aggregate),
-    /// If haveSameStateRepresentation() is true, then always merge() is called.
-    /// Must be called only if canMergeStateFromDifferentVariant(rhs) returns true.
-    /// See CrossTab.h for an example implementation.
-    virtual void mergeStateFromDifferentVariant(AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const;
-
     /// Returns true if two aggregate functions have the same state representation in memory and the same serialization,
     /// so state of one aggregate function can be safely used with another.
     /// Examples:
     ///  - quantile(x), quantile(a)(x), quantile(b)(x) - parameter doesn't affect state and used for finalization only
     ///  - foo(x) and fooIf(x) - If combinator doesn't affect state
     /// By default returns true only if functions have exactly the same names, combinators and parameters.
-    /// For the same aggregate function but a different variant (e.g. Window vs Aggregate), it returns false by default.
-    /// If the in-memory Data states of the window and variant versions are different, then, even if the implementation overrides it,
-    /// it must return false for different variants and implement merging logic in mergeStateFromDifferentVariant().
     bool haveSameStateRepresentation(const IAggregateFunction & rhs) const;
     virtual bool haveSameStateRepresentationImpl(const IAggregateFunction & rhs) const;
 
     virtual const IAggregateFunction & getBaseAggregateFunctionWithSameStateRepresentation() const { return *this; }
-
-    /// Returns true if two aggregate functions have the same definition: name, parameters, and argument types.
-    /// Unlike haveSameStateRepresentation, this ignores the state variant (Aggregation vs Window),
-    /// making it suitable for canMergeStateFromDifferentVariant where the variant intentionally differs.
-    virtual bool haveSameDefinition(const IAggregateFunction & rhs) const;
 
     bool haveEqualArgumentTypes(const IAggregateFunction & rhs) const;
 
@@ -294,6 +234,11 @@ public:
     /// Return true if adding a value that the state has already received leaves the state unchanged,
     /// so that a caller may skip repeated values.
     virtual bool ignoresRepeatedValues() const { return false; }
+
+    /// Which rows of a group the result depends on, so that a caller may add fewer rows than the group has
+    /// (see `AggregateFunctionRowSelection`). Combinators keep the default, every row: they change which rows
+    /// reach the nested function, as `-If` and the `NULL` skipping of `-Null` do.
+    [[nodiscard]] virtual AggregateFunctionRowSelection getRowSelection() const { return {}; }
 
     /// Should be used only if isAbleToParallelizeMerge() returned true.
     /// Non-virtual public entry point that asserts the source and destination states do not alias.
@@ -676,6 +621,14 @@ protected:
     /// Throws if the failpoint `aggregator_merge_batch_throw` is enabled.
     static void injectMergeBatchFault();
 
+    /// Creates the missing states of `rows` consecutive rows in the lookup table that is used for 8-bit keys (see `addBatchLookupTable8`).
+    /// A missing state is rare, and this code does not depend on the aggregate function, so it is not inlined into the loops that add the rows.
+    static void createPlacesInLookupTable8(
+        const UInt8 * key,
+        size_t rows,
+        AggregateDataPtr * map,
+        const std::function<void(AggregateDataPtr &)> & init);
+
     DataTypes argument_types;
     Array parameters;
     DataTypePtr result_type;
@@ -1031,33 +984,59 @@ public:
         const IColumn ** columns,
         Arena * arena) const override
     {
+        addBatchLookupTable8RowByRow(row_begin, row_end, map, place_offset, init, key, columns, arena);
+    }
+
+    /// Adds the rows one by one. This code is generated for every aggregate function, so it is kept small:
+    /// the states are created by `createPlacesInLookupTable8`, and `add` is inlined into the main loop only.
+    /// It takes `init` by reference, so `addBatchLookupTable8` of a derived class can pass its arguments on without a copy.
+    NO_INLINE void addBatchLookupTable8RowByRow(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * map,
+        size_t place_offset,
+        const std::function<void(AggregateDataPtr &)> & init,
+        const UInt8 * key,
+        const IColumn ** columns,
+        Arena * arena) const
+    {
         static constexpr size_t UNROLL_COUNT = 8;
 
         size_t i = row_begin;
 
-        size_t size_unrolled = (row_end - row_begin) / UNROLL_COUNT * UNROLL_COUNT;
-        for (; i < size_unrolled; i += UNROLL_COUNT)
+        size_t unrolled_end = row_begin + (row_end - row_begin) / UNROLL_COUNT * UNROLL_COUNT;
+        for (; i < unrolled_end; i += UNROLL_COUNT)
         {
             AggregateDataPtr places[UNROLL_COUNT];
-            for (size_t j = 0; j < UNROLL_COUNT; ++j)
-            {
-                AggregateDataPtr & place = map[key[i + j]];
-                if (unlikely(!place))
-                    init(place);
 
-                places[j] = place;
+            /// If a state is missing, the states of these rows are created, and all of them are found again.
+            while (true)
+            {
+                bool found = true;
+                for (size_t j = 0; j < UNROLL_COUNT; ++j)
+                {
+                    places[j] = map[key[i + j]];
+                    found &= places[j] != nullptr;
+                }
+
+                if (likely(found))
+                    break;
+
+                IAggregateFunction::createPlacesInLookupTable8(key + i, UNROLL_COUNT, map, init);
             }
 
             for (size_t j = 0; j < UNROLL_COUNT; ++j)
                 static_cast<const Derived *>(this)->add(places[j] + place_offset, columns, i + j, arena);
         }
 
-        for (; i < row_end; ++i)
+        if (i < row_end)
         {
-            AggregateDataPtr & place = map[key[i]];
-            if (unlikely(!place))
-                init(place);
-            static_cast<const Derived *>(this)->add(place + place_offset, columns, i, arena);
+            /// There are less than `UNROLL_COUNT` rows left, so `add` is called as a virtual method
+            /// instead of being inlined for the second time.
+            IAggregateFunction::createPlacesInLookupTable8(key + i, row_end - i, map, init);
+            const IAggregateFunction & function = *this;
+            for (; i < row_end; ++i)
+                function.add(map[key[i]] + place_offset, columns, i, arena);
         }
     }
 
@@ -1180,10 +1159,11 @@ public:
         const Derived & func = *static_cast<const Derived *>(this);
 
         /// If the function is complex or too large, use more generic algorithm.
+        /// The size of the state is checked first: it is known at compile time, so nothing else is generated for large states.
 
-        if (func.allocatesMemoryInArena() || sizeof(Data) > 16 || func.sizeOfData() != sizeof(Data))
+        if (sizeof(Data) > 16 || func.allocatesMemoryInArena() || func.sizeOfData() != sizeof(Data))
         {
-            IAggregateFunctionHelper<Derived>::addBatchLookupTable8(row_begin, row_end, map, place_offset, init, key, columns, arena);
+            this->addBatchLookupTable8RowByRow(row_begin, row_end, map, place_offset, init, key, columns, arena);
             return;
         }
 
@@ -1283,6 +1263,9 @@ struct AggregateFunctionProperties
     bool is_window_function = false;
 
     VariantArgumentsConversion variant_arguments_conversion = VariantArgumentsConversion::None;
+
+    /// Duplicate rows do not change the result (examples: min, max, any, uniq), so the -Distinct combinator is redundant.
+    bool ignores_identical_values = false;
 };
 
 
