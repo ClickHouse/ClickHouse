@@ -92,6 +92,14 @@ SELECT countTuple((c, k)), countTuple((c, s)) FROM states;
 SELECT sumTuple((s, k)) FROM states; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 -- The arguments of the combinators are processed as usual: the condition can be `Nullable` or NULL.
 SELECT sumIf(s, toNullable(k = 1)), sumMergeIf(s, toNullable(k = 1)), sumIf(s, k = 1 AND NULL), sumMergeIf(s, k = 1 AND NULL), sumIf(s, NULL), sumMergeIf(s, NULL) FROM states;
+-- The result is `Nullable` under the same conditions as with the -Merge combinator if the arguments of the combinators are `Nullable`.
+SELECT countArgMin(c, n), countMergeArgMin(c, n), toTypeName(countArgMin(c, n)), toTypeName(countMergeArgMin(c, n)),
+    uniqArgMax(u, n), uniqMergeArgMax(u, n), toTypeName(uniqArgMax(u, n)), toTypeName(uniqMergeArgMax(u, n)),
+    sumArgMin(s, n), sumMergeArgMin(s, n), toTypeName(sumArgMin(s, n)), toTypeName(sumMergeArgMin(s, n)),
+    countIf(c, n = 1), countMergeIf(c, n = 1), toTypeName(countIf(c, n = 1)), toTypeName(countMergeIf(c, n = 1))
+FROM (SELECT c, u, s, nullIf(k, k) AS n FROM states);
+SELECT countTuple(t), countMergeTuple(t), toTypeName(countTuple(t)), toTypeName(countMergeTuple(t))
+FROM (SELECT CAST(NULL, 'Nullable(Tuple(AggregateFunction(count), AggregateFunction(count)))') AS t FROM states) SETTINGS allow_experimental_nullable_tuple_type = 1;
 -- The exceptions about the combinators are the same as without the states.
 SELECT sumIfIf(s, k = 1, k = 1) FROM states; -- { serverError ILLEGAL_AGGREGATION }
 SELECT sumIf(s, 'hello') FROM states; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

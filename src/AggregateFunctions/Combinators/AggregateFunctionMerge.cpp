@@ -181,7 +181,9 @@ SELECT day, merge(users), merge(duration) FROM visits_agg GROUP BY day ORDER BY 
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     /// The properties of the nested function are unknown until the type of the argument is known, so they are the most restrictive ones:
-    /// the states of functions like `groupArray` and `deltaSum` can be merged.
+    /// the states of functions like `groupArray` and `deltaSum` can be merged. These are the properties found by the name.
+    /// If the argument is known, the function has the properties of the function of the states, as the function with
+    /// the -Merge combinator has: see `AggregateFunctionFactory::get` and `AggregateFunctionFactory::tryGetProperties` with the arguments.
     AggregateFunctionProperties properties = { .is_order_dependent = true, .requires_ordered_rows_per_state = true };
     factory.registerFunction("merge", {createAggregateFunctionMerge, documentation, properties});
 }

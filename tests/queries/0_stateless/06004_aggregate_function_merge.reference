@@ -44,4 +44,27 @@ AggregateFunction(count)	AggregateFunction(count)	AggregateFunction(sum, UInt64)
 Tuple(AggregateFunction(count), AggregateFunction(count))	Tuple(AggregateFunction(count), AggregateFunction(count))	Nullable(Tuple(AggregateFunction(sum, UInt64), AggregateFunction(sum, UInt64)))	Nullable(Tuple(AggregateFunction(sum, UInt64), AggregateFunction(sum, UInt64)))
 \N	Nullable(Tuple(UInt64, UInt64))
 (400,400)	(400,39800)
+Nullable arguments of the combinators
+0	0	UInt64	UInt64	0	0	UInt64	UInt64	\N	\N	Nullable(UInt64)	Nullable(UInt64)
+50	50	UInt64	UInt64	7	7	UInt64	UInt64	4900	4900	Nullable(UInt64)	Nullable(UInt64)
+0	0	UInt64	UInt64	0	0	UInt64	UInt64	0	0	UInt64	UInt64
+0	0	UInt64	UInt64
+0	0	UInt64	UInt64	\N	\N	Nullable(UInt64)	Nullable(UInt64)
+0	0	UInt64	UInt64
+0	0	UInt64	UInt64
+0	0	100	100	\N	\N	9800	9800
+2	2	UInt8	UInt8
+(0,0)	(0,0)	Tuple(UInt64, UInt64)	Tuple(UInt64, UInt64)	\N	\N	Nullable(Tuple(UInt64, UInt64))	Nullable(Tuple(UInt64, UInt64))	\N	Nullable(Tuple(UInt64, UInt64))
+(200,200)	(200,200)	Tuple(UInt64, UInt64)	Tuple(UInt64, UInt64)
+(0,0)	(0,0)	Tuple(UInt64, UInt64)	Tuple(UInt64, UInt64)
+\N	\N	Nullable(Tuple(UInt64, UInt64))	Nullable(Tuple(UInt64, UInt64))
+\N	Nullable(Tuple(UInt64, UInt64))
+A type with the function merge
+AggregateFunction(count)	AggregateFunction(count)
+200	200	19900	19900	7	7
+0	0	UInt64	UInt64	\N	\N	Nullable(UInt64)	Nullable(UInt64)
+0	0	UInt64	UInt64	\N	\N	Nullable(UInt64)	Nullable(UInt64)
+7	7	19900	19900
+['merge','mergeDistinct','mergeMerge','mergeMergeDistinct']
+400	400	0	0
 Errors

@@ -86,9 +86,10 @@ public:
     /// Get properties if the aggregate function exists.
     [[nodiscard]] std::optional<AggregateFunctionProperties> tryGetProperties(String name, NullsAction action) const;
 
-    /// The properties of the function called with the arguments of these types. They differ from the properties by the name
-    /// for the function `merge`, also under combinators: it has the properties of the function of the states that it merges,
-    /// or of all such functions under a combinator with several nested functions (`mergeTuple`).
+    /// The properties of the function called with the arguments of these types, the same as `get` returns for it.
+    /// They differ from the properties by the name for the function `merge`, also under combinators: it has the properties
+    /// of the function of the states that it merges, or of all such functions under a combinator with several nested
+    /// functions (`mergeTuple`).
     [[nodiscard]] std::optional<AggregateFunctionProperties>
     tryGetProperties(const String & name, NullsAction action, const DataTypes & argument_types) const;
 
@@ -142,13 +143,15 @@ private:
     /// Goes from the function `name` to the functions nested in it under combinators, and returns the first function
     /// that gets a state as its single argument and for which `predicate(name, state_type)` is true.
     /// Under a combinator with several nested functions (-Tuple), every nested function must be such a function.
+    /// The function nested in -Merge is called with the arguments of the function of the state instead of the arguments
+    /// of the function `name`, and the search continues into it only if `through_merge`.
     template <typename Predicate>
-    std::optional<FunctionOfState>
-    tryFindFunctionOfState(const String & name, NullsAction action, const DataTypes & argument_types, Predicate && predicate) const;
+    std::optional<FunctionOfState> tryFindFunctionOfState(
+        const String & name, NullsAction action, const DataTypes & argument_types, bool through_merge, Predicate && predicate) const;
 
     template <typename Predicate>
-    std::optional<FunctionOfState>
-    tryFindFunctionOfStateImpl(const String & name, NullsAction action, DataTypes types, Predicate & predicate) const;
+    std::optional<FunctionOfState> tryFindFunctionOfStateImpl(
+        const String & name, NullsAction action, DataTypes types, bool through_merge, Predicate & predicate) const;
 
     /// The name under which the function `name` with `action` is registered, with the aliases resolved and the case normalized,
     /// also under the combinator suffixes. It is the name that the created function returns from `IAggregateFunction::getName`,

@@ -175,8 +175,9 @@ AggregateFunctionPtr AggregateFunctionFactory::get(
     }
 
     /// If one of the types is Nullable, we apply aggregate function combinator "Null", unless the function
-    /// handles the nullability itself, such as any_value_respect_nulls.
-    auto properties = tryGetProperties(name, action);
+    /// handles the nullability itself, such as any_value_respect_nulls. The function `merge` handles it
+    /// if the function of the states that it merges does, so the properties are found by the arguments.
+    auto properties = tryGetProperties(name, action, types_without_low_cardinality);
     bool is_window_function = properties.has_value() && properties->is_window_function;
 
     auto wrap_internal_nulls = [&](AggregateFunctionPtr function, const DataTypes & types, const Array & params)
@@ -356,11 +357,23 @@ bool containsAggregateFunctionState(const DataTypePtr & type_param)
     return false;
 }
 
+/// The properties of several functions computed as one function (ex: the nested functions of -Tuple, which differ
+/// for the function `merge` of the states of different functions). The result has a property if every function has it,
+/// and depends on the order of rows if any function does.
+void combineProperties(AggregateFunctionProperties & res, const AggregateFunctionProperties & other)
+{
+    res.returns_default_when_only_null = res.returns_default_when_only_null && other.returns_default_when_only_null;
+    res.ignores_identical_values = res.ignores_identical_values && other.ignores_identical_values;
+    res.is_window_function = res.is_window_function && other.is_window_function;
+    res.is_order_dependent = res.is_order_dependent || other.is_order_dependent;
+    res.requires_ordered_rows_per_state = res.requires_ordered_rows_per_state || other.requires_ordered_rows_per_state;
+}
+
 }
 
 template <typename Predicate>
 std::optional<AggregateFunctionFactory::FunctionOfState> AggregateFunctionFactory::tryFindFunctionOfState(
-    const String & name, NullsAction action, const DataTypes & argument_types, Predicate && predicate) const
+    const String & name, NullsAction action, const DataTypes & argument_types, bool through_merge, Predicate && predicate) const
 {
     /// Most of the aggregate functions are not called with states, and nothing else is done for them.
     if (!std::ranges::any_of(argument_types, containsAggregateFunctionState))
@@ -370,12 +383,12 @@ std::optional<AggregateFunctionFactory::FunctionOfState> AggregateFunctionFactor
     if (name.size() > MAX_AGGREGATE_FUNCTION_NAME_LENGTH)
         return {};
 
-    return tryFindFunctionOfStateImpl(name, action, argument_types, predicate);
+    return tryFindFunctionOfStateImpl(name, action, argument_types, through_merge, predicate);
 }
 
 template <typename Predicate>
 std::optional<AggregateFunctionFactory::FunctionOfState> AggregateFunctionFactory::tryFindFunctionOfStateImpl(
-    const String & name_param, NullsAction action, DataTypes types, Predicate & predicate) const
+    const String & name_param, NullsAction action, DataTypes types, bool through_merge, Predicate & predicate) const
 {
     /// The nested functions are found the same way as `get` creates them: every combinator gets the arguments as `get` passes them,
     /// after the same checks. If a function cannot be created, either nothing is found here, and `get` throws an exception,
@@ -409,7 +422,7 @@ std::optional<AggregateFunctionFactory::FunctionOfState> AggregateFunctionFactor
         return {};
 
     /// The nested function of -Merge gets the arguments of the function of the state instead of the arguments of the query.
-    if (combinator->consumesStatesOfNestedFunction())
+    if (combinator->consumesStatesOfNestedFunction() && !through_merge)
         return {};
 
     const String & combinator_name = combinator->getName();
@@ -426,7 +439,7 @@ std::optional<AggregateFunctionFactory::FunctionOfState> AggregateFunctionFactor
         /// So all of them must be the same function of states under the same combinators.
         for (auto & nested_types : combinator->transformArgumentsForMultipleNestedFunctions(types))
         {
-            auto nested_res = tryFindFunctionOfStateImpl(nested_name, action, std::move(nested_types), predicate);
+            auto nested_res = tryFindFunctionOfStateImpl(nested_name, action, std::move(nested_types), through_merge, predicate);
             if (!nested_res)
                 return {};
 
@@ -440,7 +453,7 @@ std::optional<AggregateFunctionFactory::FunctionOfState> AggregateFunctionFactor
     }
     else
     {
-        res = tryFindFunctionOfStateImpl(nested_name, action, combinator->transformArguments(types), predicate);
+        res = tryFindFunctionOfStateImpl(nested_name, action, combinator->transformArguments(types), through_merge, predicate);
     }
 
     if (res)
@@ -468,7 +481,9 @@ std::optional<String> AggregateFunctionFactory::tryGetNameWithMergeOfStates(
             == GatherFunctionQuantileData::toFusedNameOrSelf(getCanonicalName(state_type.getFunctionName(), NullsAction::EMPTY));
     };
 
-    auto function = tryFindFunctionOfState(name, action, argument_types, is_function_of_state);
+    /// The function nested in -Merge is not called with the arguments of the query: `uniqMerge(state)` merges the states
+    /// of the function `uniq` whatever its arguments are, including the states of `uniq`.
+    auto function = tryFindFunctionOfState(name, action, argument_types, /* through_merge = */ false, is_function_of_state);
     if (!function)
         return {};
 
@@ -483,31 +498,28 @@ std::optional<AggregateFunctionProperties> AggregateFunctionFactory::tryGetPrope
         return getAliasToOrName(function_name) == "merge";
     };
 
-    auto function = tryFindFunctionOfState(name, action, argument_types, is_function_merge);
+    /// The function `merge` is searched the same way as `get` creates it, so also in the function nested in -Merge,
+    /// which is called with the arguments of the function of the state: `mergeMerge(mergeState(state))`.
+    auto function = tryFindFunctionOfState(name, action, argument_types, /* through_merge = */ true, is_function_merge);
     if (!function)
         return tryGetProperties(name, action);
 
     /// Under a combinator with several nested functions, every nested `merge` has its own function of states:
-    /// `mergeTuple((count_state, sum_state))`. The result has a property if every function has it,
-    /// and depends on the order of rows if any function does.
+    /// `mergeTuple((count_state, sum_state))`.
     std::optional<AggregateFunctionProperties> res;
-    for (const auto & state_type : function->state_types)
+    for (const auto & state_type_ptr : function->state_types)
     {
-        auto properties
-            = tryGetProperties(assert_cast<const DataTypeAggregateFunction &>(*state_type).getFunctionName(), NullsAction::EMPTY);
+        /// The function of the states is called with its own arguments, and it can be the function `merge` as well:
+        /// `merge(mergeState(state))`.
+        const auto & state_type = assert_cast<const DataTypeAggregateFunction &>(*state_type_ptr);
+        auto properties = tryGetProperties(state_type.getFunctionName(), NullsAction::EMPTY, state_type.getArgumentsDataTypes());
         if (!properties)
             return {};
 
-        if (!res)
-        {
+        if (res)
+            combineProperties(*res, *properties);
+        else
             res = properties;
-            continue;
-        }
-
-        res->returns_default_when_only_null = res->returns_default_when_only_null && properties->returns_default_when_only_null;
-        res->ignores_identical_values = res->ignores_identical_values && properties->ignores_identical_values;
-        res->is_order_dependent = res->is_order_dependent || properties->is_order_dependent;
-        res->requires_ordered_rows_per_state = res->requires_ordered_rows_per_state || properties->requires_ordered_rows_per_state;
     }
     return res;
 }
@@ -549,6 +561,18 @@ AggregateFunctionPtr AggregateFunctionFactory::getImpl(
             found = associated;
 
         out_properties = found->properties;
+
+        /// The function `merge` has the properties of the function of the states that it merges, as the function with
+        /// the -Merge combinator has. For example, they tell if the result is `Nullable` when a combinator applied to it
+        /// has `Nullable` arguments: `mergeArgMin(state, key)` is `countMergeArgMin(state, key)` for a state of `count`.
+        /// If the function of the states is not found by its name, the function `merge` keeps the properties
+        /// that are correct for the states of any function.
+        if (name == "merge" && argument_types.size() == 1)
+            if (const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(argument_types[0].get()))
+                if (auto properties_of_state_function
+                    = tryGetProperties(state_type->getFunctionName(), NullsAction::EMPTY, state_type->getArgumentsDataTypes()))
+                    out_properties = *properties_of_state_function;
+
         if (query_context && query_context->getSettingsRef()[Setting::log_queries])
             query_context->addQueryFactoriesInfo(
                 Context::QueryLogFactories::AggregateFunction, is_case_insensitive ? case_insensitive_name : name);
@@ -621,8 +645,17 @@ AggregateFunctionPtr AggregateFunctionFactory::getImpl(
 
             VectorWithMemoryTracking<AggregateFunctionPtr> nested_functions;
             nested_functions.reserve(nested_arguments_list.size());
+            bool is_first_nested_function = true;
             for (const auto & nested_arguments : nested_arguments_list)
-                nested_functions.push_back(get(nested_name, action, nested_arguments, nested_parameters, out_properties));
+            {
+                AggregateFunctionProperties nested_properties;
+                nested_functions.push_back(get(nested_name, action, nested_arguments, nested_parameters, nested_properties));
+
+                if (std::exchange(is_first_nested_function, false))
+                    out_properties = nested_properties;
+                else
+                    combineProperties(out_properties, nested_properties);
+            }
 
             /// A `-State` round-trip reconstructs every element from this one shared name, so it must be
             /// the action-adjusted base aggregate name, not one element's instantiation (which can collapse
