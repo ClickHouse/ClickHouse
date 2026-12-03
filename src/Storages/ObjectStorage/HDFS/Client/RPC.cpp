@@ -3,6 +3,8 @@
 
 #include <Common/Base64.h>
 #include <Common/DNSResolver.h>
+#include <Common/Hex.h>
+#include <Common/MD5.h>
 #include <Common/NetException.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
@@ -15,8 +17,6 @@
 #include <base/sleep.h>
 #include <base/unaligned.h>
 
-#include <Poco/DigestEngine.h>
-#include <Poco/MD5Engine.h>
 #include <Poco/Net/DNS.h>
 #include <Poco/Net/HTTPAuthenticationParams.h>
 #include <Poco/RandomStream.h>
@@ -273,10 +273,7 @@ public:
         const String cnonce = base64Encode(randomBytes(16));
         const String nc = "00000001";
 
-        Poco::MD5Engine md5;
-        md5.update(user + ":" + realm + ":" + password);
-        const auto & user_digest = md5.digest();
-        String a1(reinterpret_cast<const char *>(user_digest.data()), user_digest.size());
+        String a1 = encodeMD5(user + ":" + realm + ":" + password);
         a1 += ":" + nonce + ":" + cnonce;
         const String ha1 = md5Hex(a1);
         const String ha2 = md5Hex("AUTHENTICATE:" + digest_uri);
@@ -297,9 +294,8 @@ public:
 private:
     static String md5Hex(const String & data)
     {
-        Poco::MD5Engine md5;
-        md5.update(data);
-        return Poco::DigestEngine::digestToHex(md5.digest());
+        const String digest = encodeMD5(data);
+        return hexString(digest.data(), digest.size());
     }
 
     const String user;
