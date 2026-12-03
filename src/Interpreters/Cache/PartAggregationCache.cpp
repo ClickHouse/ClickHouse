@@ -3,6 +3,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Common/SipHash.h>
+#include <base/defines.h>
 
 #include <algorithm>
 
@@ -152,11 +153,39 @@ void PartAggregationCache::set(const Key & key, Block block, size_t state_arena_
     while (current_size_in_bytes + entry_bytes > max_size_in_bytes && !lru_list.empty())
         evictIfNeeded();
 
-    lru_list.push_front(key);
-    cache[key] = CacheEntry{.entry = std::move(new_entry), .lru_iterator = lru_list.begin()};
-    current_size_in_bytes += entry_bytes;
+    /// Insert into the map, the LRU list and the secondary index transactionally: any of these
+    /// allocations can throw (e.g. `std::bad_alloc`), and a partial insertion would leave the
+    /// structures inconsistent. In particular, an LRU node without a map entry can never be
+    /// evicted by `removeEntry`, so the eviction loop above would spin forever under the mutex.
+    auto [cache_it, inserted] = cache.try_emplace(key, CacheEntry{.entry = std::move(new_entry), .lru_iterator = {}});
+    chassert(inserted);
 
-    part_name_to_keys[key.part_name].push_back(key);
+    try
+    {
+        lru_list.push_front(key);
+    }
+    catch (...)
+    {
+        cache.erase(cache_it);
+        throw;
+    }
+    cache_it->second.lru_iterator = lru_list.begin();
+
+    try
+    {
+        part_name_to_keys[key.part_name].push_back(key);
+    }
+    catch (...)
+    {
+        auto idx_it = part_name_to_keys.find(key.part_name);
+        if (idx_it != part_name_to_keys.end() && idx_it->second.empty())
+            part_name_to_keys.erase(idx_it);
+        lru_list.erase(cache_it->second.lru_iterator);
+        cache.erase(cache_it);
+        throw;
+    }
+
+    current_size_in_bytes += entry_bytes;
 }
 
 void PartAggregationCache::clear()
