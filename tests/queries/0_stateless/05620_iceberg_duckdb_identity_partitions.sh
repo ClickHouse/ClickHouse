@@ -86,6 +86,8 @@ SELECT count() FROM icebergLocal('data/persistent/partition_values_missing_from_
 # Identity partitions across files and spec evolution, with nested sources, NULL partition values,
 # and `initial-default` values for fields that are not partition sources.
 # Bugs metadata-file-names (`final.metadata.json`), nested-identity-source and initial-default.
+# The data file of the row 10 has no field ids and is read with `schema.name-mapping.default` (`legacy_id` for `id`).
+# Bug https://github.com/ClickHouse/ClickHouse/issues/130019: the name mapping is ignored, the row is read with all columns NULL.
 # A NULL struct is read as a tuple of NULLs in ClickHouse.
 MIXED="icebergLocal('data/persistent/partition_values_missing_edge_cases/default/mixed', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
 $CLICKHOUSE_LOCAL -q "
