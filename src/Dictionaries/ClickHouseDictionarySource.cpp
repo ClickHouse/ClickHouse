@@ -193,10 +193,12 @@ BlockIO ClickHouseDictionarySource::createStreamForQuery(const String & query)
     {
         context_copy->setCurrentQueryId({});
 
+        QueryScope query_scope;
         if (!CurrentThread::getGroup())
-            io.query_scope = QueryScope::create(context_copy);
+            query_scope = QueryScope::create(context_copy);
 
         io = executeQuery(query, context_copy, QueryFlags{ .internal = true }).second;
+        io.query_scope = std::move(query_scope);
 
         io.pipeline.convertStructureTo(empty_sample_block->getColumnsWithTypeAndName(), context_copy);
     }
