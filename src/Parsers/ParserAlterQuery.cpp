@@ -1896,6 +1896,8 @@ Read about setting the partition expression in a section [How to set the partiti
 
 After the query is executed, you can do whatever you want with the data in the `detached` directory — delete it from the file system, or just leave it.
 
+For non-replicated `MergeTree` tables the original parts also stay on disk as inactive parts for `old_parts_lifetime` seconds. Use `SETTINGS drop_partition_removes_parts_immediately = 1` to remove them at once.
+
 This query is replicated – it moves the data to the `detached` directory on all replicas. Note that you can execute this query only on a leader replica. To find out if a replica is a leader, perform the `SELECT` query to the [system.replicas](/reference/system-tables/replicas) table. Alternatively, it is easier to make a `DETACH` query on all replicas - all the replicas throw an exception, except the leader replicas (as multiple leaders are allowed).
 
 ## DROP PARTITION\|PART {#drop-partitionpart}
@@ -1904,7 +1906,7 @@ This query is replicated – it moves the data to the `detached` directory on al
 ALTER TABLE table_name [ON CLUSTER cluster] DROP PARTITION|PART partition_expr
 ```
 
-Deletes the specified partition from the table. This query tags the partition as inactive and deletes data completely, approximately in 10 minutes.
+Deletes the specified partition from the table. For non-replicated `MergeTree` tables the removed parts stay on disk as inactive parts for `old_parts_lifetime` seconds. Use `SETTINGS drop_partition_removes_parts_immediately = 1` to remove them at once.
 
 Read about setting the partition expression in a section [How to set the partition expression](#how-to-set-partition-expression).
 
@@ -2022,6 +2024,7 @@ Note that:
 
 - Data won't be deleted from `table1`.
 - `table1` may be a temporary table.
+- For non-replicated `MergeTree` tables the replaced parts of `table2` stay on disk as inactive parts for `old_parts_lifetime` seconds. Use `SETTINGS drop_partition_removes_parts_immediately = 1` to remove them at once.
 
 For the query to run successfully, the following conditions must be met:
 
