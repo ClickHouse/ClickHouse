@@ -1,5 +1,5 @@
 #include <Processors/Executors/CompletedPipelineExecutor.h>
-#include <Processors/Executors/Runtime/createExecutor.h>
+#include <Processors/Executors/PipelineExecutor.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <Poco/Event.h>
@@ -19,7 +19,7 @@ namespace ErrorCodes
 
 struct CompletedPipelineExecutor::Data
 {
-    ExecutorPtr executor;
+    PipelineExecutorPtr executor;
     std::exception_ptr exception;
     std::atomic_bool is_finished = false;
     std::atomic_bool has_exception = false;
@@ -33,10 +33,13 @@ struct CompletedPipelineExecutor::Data
     }
 };
 
-static void threadFunction(CompletedPipelineExecutor::Data & data, size_t num_threads, bool concurrency_control)
+static void threadFunction(
+    CompletedPipelineExecutor::Data & data, ThreadGroupPtr thread_group, size_t num_threads, bool concurrency_control)
 {
     try
     {
+        ThreadGroupSwitcher switcher(thread_group, ThreadName::COMPLETED_PIPELINE_EXECUTOR);
+
         data.executor->execute(num_threads, concurrency_control);
     }
     catch (...)
@@ -61,34 +64,26 @@ void CompletedPipelineExecutor::setCancelCallback(std::function<bool()> is_cance
     interactive_timeout_ms = interactive_timeout_ms_;
 }
 
-void CompletedPipelineExecutor::initialize()
-{
-    if (data)
-        return;
-
-    data = std::make_unique<Data>();
-    data->executor = createExecutor(pipeline.processors, pipeline.process_list_element);
-    data->executor->setReadProgressCallback(pipeline.getReadProgressCallback());
-    data->executor->setStepProfiler(pipeline.getStepProfiler());
-}
-
 void CompletedPipelineExecutor::execute()
 {
-    initialize();
-
     if (interactive_timeout_ms)
     {
+        data = std::make_unique<Data>();
+        data->executor = std::make_shared<PipelineExecutor>(pipeline.processors, pipeline.process_list_element, pipeline.step_wall_clock_registry.get());
+        data->executor->setReadProgressCallback(pipeline.getReadProgressCallback());
+
         /// Avoid passing this to lambda, copy ptr to data instead.
         /// Destructor of unique_ptr copy raw ptr into local variable first, only then calls object destructor.
         auto func = [
             data_ptr = data.get(),
             num_threads = pipeline.getNumThreads(),
+            thread_group = CurrentThread::getGroup(),
             concurrency_control = pipeline.getConcurrencyControl()]
         {
-            threadFunction(*data_ptr, num_threads, concurrency_control);
+            threadFunction(*data_ptr, thread_group, num_threads, concurrency_control);
         };
 
-        data->thread = ThreadFromGlobalPool(attachedJob(ThreadName::COMPLETED_PIPELINE_EXECUTOR, std::move(func)));
+        data->thread = ThreadFromGlobalPool(std::move(func));
 
         while (!data->is_finished)
         {
@@ -96,7 +91,9 @@ void CompletedPipelineExecutor::execute()
                 break;
 
             if (is_cancelled_callback())
-                data->executor->cancel(IProcessor::CancelReason::CancelledByUser);
+            {
+                data->executor->cancel();
+            }
         }
 
         if (data->has_exception)
@@ -104,23 +101,20 @@ void CompletedPipelineExecutor::execute()
     }
     else
     {
-        data->executor->execute(pipeline.getNumThreads(), pipeline.getConcurrencyControl());
-        data->is_finished = true;
+        PipelineExecutor executor(pipeline.processors, pipeline.process_list_element, pipeline.step_wall_clock_registry.get());
+        executor.setReadProgressCallback(pipeline.getReadProgressCallback());
+        executor.execute(pipeline.getNumThreads(), pipeline.getConcurrencyControl());
     }
-}
-
-void CompletedPipelineExecutor::cancel()
-{
-    /// Cancel execution if it wasn't finished.
-    if (data && !data->is_finished && data->executor)
-        data->executor->cancel(IProcessor::CancelReason::CancelledByUser);
 }
 
 CompletedPipelineExecutor::~CompletedPipelineExecutor()
 {
     try
     {
-        cancel();
+        if (data && data->executor)
+        {
+            data->executor->cancel();
+        }
     }
     catch (...)
     {
