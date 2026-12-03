@@ -419,6 +419,27 @@ public:
             row_begin, row_end, columns, arena, if_argument_pos, [&](size_t row) { return places[row] + place_offset; }, places, place_offset);
     }
 
+    /// The states of the rows are found in the lookup table inside the loop of `addBatchToNested`,
+    /// which is faster than to find them with a separate pass, and this class has only a few instantiations.
+    [[nodiscard]] bool hasAddBatchLookupTable8() const override { return true; }
+
+    void addBatchLookupTable8(
+        size_t row_begin, size_t row_end,
+        AggregateDataPtr * map, size_t place_offset,
+        std::function<void(AggregateDataPtr &)> init,
+        const UInt8 * key,
+        const IColumn ** columns,
+        Arena * arena) const override
+    {
+        addBatchToNested(row_begin, row_end, columns, arena, -1, [&](size_t row)
+        {
+            AggregateDataPtr & place = map[key[row]];
+            if (unlikely(!place))
+                init(place);
+            return place + place_offset;
+        });
+    }
+
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
     {
         auto argument_columns = prepareArgumentColumns();
