@@ -42,6 +42,17 @@
         FORMAT Null
     </query>
 
+    <!-- With an OR in ON the probe stops at the row limit, so one left block is probed in many calls. -->
+    <query>
+        SELECT sum(p.a + f.v), max(p.s)
+        FROM (SELECT number AS k1, number % 100 AS k2, leftPad(toString(number), 50, 'x') AS s, toInt64(number) AS a FROM numbers(4000000)) AS p
+        INNER JOIN (SELECT number * 2 AS id FROM numbers(2000000)) AS r ON p.k1 = r.id
+        INNER JOIN (SELECT number % 100 AS id, toInt64(number) AS v, number + 1000000000 AS id2 FROM numbers(800)) AS f ON p.k2 = f.id OR p.k1 = f.id2
+        SETTINGS query_plan_min_columns_for_join_lazy_indexing = {lazy_indexing}, max_joined_block_size_rows = 1024,
+            enable_join_runtime_filters = 0, query_plan_optimize_join_order_limit = 0, query_plan_join_swap_table = 'false'
+        FORMAT Null
+    </query>
+
     <drop_query>DROP TABLE IF EXISTS lazy_fanout_t10</drop_query>
     <drop_query>DROP TABLE IF EXISTS lazy_fanout_t9</drop_query>
     <drop_query>DROP TABLE IF EXISTS lazy_fanout_t8</drop_query>

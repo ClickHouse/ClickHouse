@@ -417,7 +417,7 @@ static size_t getReplicatedColumnBytes(const ColumnReplicated & column)
     return std::min(nested_bytes, bytes);
 }
 
-static size_t getAvgBytesPerRow(const Block & block)
+size_t HashJoinResult::getAvgBytesPerRow(const Block & block)
 {
     const size_t rows = block.rows();
     if (rows == 0)
@@ -473,13 +473,7 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
         limit_bytes_per_key = properties.max_joined_block_bytes;
     }
 
-    size_t avg_bytes_per_row = 0;
-    if (properties.max_joined_block_bytes && !offsets.empty() && offsets.back() > offsets.size())
-    {
-        if (!left_bytes_per_row)
-            left_bytes_per_row = getAvgBytesPerRow(scattered_block->getSourceBlock());
-        avg_bytes_per_row = properties.avg_joined_bytes_per_row + *left_bytes_per_row;
-    }
+    size_t avg_bytes_per_row = properties.avg_joined_bytes_per_row + properties.avg_left_bytes_per_row;
     auto num_lhs_rows = numLeftRowsForNextBlock(next_row, offsets, properties.max_joined_block_rows, properties.max_joined_block_bytes, avg_bytes_per_row);
 
     if (num_lhs_rows == 0 || (next_row == 0 && num_lhs_rows >= scattered_block->rows()))

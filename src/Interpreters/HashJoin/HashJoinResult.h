@@ -18,6 +18,7 @@ public:
         size_t max_joined_block_bytes = 0;
 
         size_t avg_joined_bytes_per_row = 0;
+        size_t avg_left_bytes_per_row = 0;
 
         bool need_filter = false;
         bool is_join_get = false;
@@ -42,6 +43,8 @@ public:
 
     void setNextBlock(ScatteredBlock && block);
 
+    static size_t getAvgBytesPerRow(const Block & block);
+
     [[nodiscard]] std::optional<size_t> getMatchedRightRows() const override { return matched_right_rows; }
 
     ~HashJoinResult() override;
@@ -59,7 +62,6 @@ private:
     IColumn::Offsets matched_rows;
 
     size_t next_row = 0;
-    std::optional<size_t> left_bytes_per_row;
     size_t next_matched_rows_it = 0;
     size_t next_row_ref = 0;
     size_t num_joined_rows = 0;
