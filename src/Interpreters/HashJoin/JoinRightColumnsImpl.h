@@ -14,6 +14,7 @@
 
 #include <Columns/ColumnsNumber.h>
 
+#include <algorithm>
 #include <cstring>
 #include <type_traits>
 
@@ -854,16 +855,39 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     return left_rows;
 }
 
-/// An equal first key nominates a period. Check the full suffix only after the actual prefix misses.
+/// Once a batch misses, a recurrence of its block's first key can identify a repeating prefix.
 struct ProbePeriodCandidate
 {
-    size_t rows = 0;
     const char * first = nullptr;
     size_t width = 0;
 
-    [[nodiscard]] bool suffixEqualsPrefix(size_t total_rows) const
+    template <typename Key>
+    bool checkBatch(size_t begin, size_t processed, size_t total_rows)
     {
-        return std::memcmp(first, first + rows * width, (total_rows - rows) * width) == 0;
+        const auto * keys = reinterpret_cast<const Key *>(first);
+        /// A period of exactly `processed` is safe: every key strictly before it has already missed.
+        const auto * finish = keys + std::min(processed, total_rows / 2) + 1;
+        const auto * candidate = std::find(keys + begin + 1, finish, keys[0]);
+        if (candidate == finish)
+        {
+            if (processed >= total_rows / 2)
+                first = nullptr;
+            return false;
+        }
+
+        const size_t period = static_cast<size_t>(candidate - keys);
+        /// A failed candidate ends this block's search so a frequent first key cannot cause repeated suffix scans.
+        first = nullptr;
+        return std::memcmp(keys, candidate, (total_rows - period) * sizeof(Key)) == 0;
+    }
+
+    bool isRepeatedAfterMisses(size_t begin, size_t processed, size_t total_rows)
+    {
+        if (!first)
+            return false;
+        if (width == sizeof(UInt64))
+            return checkBatch<UInt64>(begin, processed, total_rows);
+        return checkBatch<UInt32>(begin, processed, total_rows);
     }
 };
 
@@ -890,13 +914,7 @@ inline ProbePeriodCandidate nominateProbePeriod(const JoinRightColumnsData & dat
         return {};
 
     const auto * first = column->getRawData().data() + data.batch_first_row * width;
-    for (size_t period = search_rows; period <= rows / 2; period *= 2)
-    {
-        const auto * next = first + period * width;
-        if (std::memcmp(first, next, width) == 0)
-            return {period, first, width};
-    }
-    return {};
+    return {first, width};
 }
 
 /// One disjunct and no additional filter: finds the keys and adds the output of each row in one pass, so that nothing is
@@ -934,9 +952,9 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
             });
         if constexpr (check_period)
         {
-            if (!found && begin + size == period.rows && period.suffixEqualsPrefix(data.batch_rows))
+            if (!found && period.isRepeatedAfterMisses(begin, begin + size, data.batch_rows))
             {
-                for (size_t i = period.rows; i < data.batch_rows; ++i)
+                for (size_t i = begin + size; i < data.batch_rows; ++i)
                     adder.addMiss(i);
                 break;
             }
