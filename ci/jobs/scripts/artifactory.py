@@ -205,7 +205,7 @@ class DebianArtifactory:
             print(f"  {cmd}")
             if Shell.check(cmd, verbose=True):
                 return
-        assert False, f"apt install failed on every mirror: [{script}]"
+        raise RuntimeError(f"apt install failed on every mirror: [{script}]")
 
     def test_packages(self):
         Shell.check("docker pull ubuntu:latest", strict=True, verbose=True)
