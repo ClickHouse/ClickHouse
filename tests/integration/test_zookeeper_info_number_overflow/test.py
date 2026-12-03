@@ -48,6 +48,11 @@ def started_cluster():
         cluster.shutdown()
 
 
+# Reads system.zookeeper_info from the leader-shape mocks of mock_keeper_4lw.py and the
+# single-node Keeper, without changing the host list of `keeper`.
+node = cluster.add_instance("node", main_configs=["configs/use_leader_mocks.xml"])
+
+
 def test_zookeeper_info_number_overflow(started_cluster):
     # The current version returns values above 2^31 - 1 correctly, turns
     # the -1 reported for an unknown file descriptor count into NULL, and
@@ -61,6 +66,23 @@ def test_zookeeper_info_number_overflow(started_cluster):
         )
         == "2147483648\t5\t3000000000\t\\N\t18446744073709551615\t3000000000\t4000000000"
         "\t5000000000\t5000000000\n"
+    )
+
+
+def test_zookeeper_info_leader(started_cluster):
+    # The single-node Keeper is the leader although it reports `standalone` and no
+    # followers, and it does not report `zk_pending_syncs`. 9994 is a ZooKeeper 3.6+ leader
+    # without metrics, 9995 a Keeper observer, 9997 a ZooKeeper 3.4/3.5 leader with an
+    # observer (`zk_followers` counts it) and 3 pending syncs; 9998 reports no state.
+    assert node.query(
+        "SELECT port, server_state, is_leader, followers, synced_followers, pending_syncs"
+        " FROM system.zookeeper_info ORDER BY port"
+    ) == (
+        "9181\tstandalone\t1\t0\t0\t\\N\n"
+        "9994\tleader\t1\t\\N\t\\N\t\\N\n"
+        "9995\tstandalone\t0\t\\N\t\\N\t\\N\n"
+        "9997\tleader\t1\t2\t1\t3\n"
+        "9998\t\\N\t\\N\t\\N\t\\N\t\\N\n"
     )
 
 
