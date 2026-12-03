@@ -93,3 +93,18 @@ SET date_time_overflow_behavior = 'saturate';
 INSERT INTO t_overflow_values_typed VALUES (toDate32('2200-01-01'), toDateTime('2026-01-02 01:02:03', 'UTC'));
 SELECT d, t FROM t_overflow_values_typed ORDER BY ALL;
 DROP TABLE t_overflow_values_typed;
+
+SELECT '-- a typed temporal element of an Array, a Tuple or a Map is not a raw integer either';
+SET input_format_values_deduce_templates_of_expressions = 1;
+SET date_time_overflow_behavior = 'saturate';
+SELECT arr, arr = CAST([toDate32('2200-01-01')] AS Array(Date)) FROM values('arr Array(Date)', [toDate32('2200-01-01')]);
+SELECT arr, arr = CAST([toDateTime('2026-01-02 12:34:56', 'UTC')] AS Array(Time)) FROM values('arr Array(Time)', [toDateTime('2026-01-02 12:34:56', 'UTC')]);
+SELECT tup FROM values('x UInt8, tup Tuple(Date, Time)', (1, (toDate32('2200-01-01'), toDateTime('2026-01-02 12:34:56', 'UTC'))));
+SELECT m FROM values('m Map(Date, Time)', map(toDate32('2200-01-01'), toDateTime('2026-01-02 12:34:56', 'UTC')));
+SET input_format_values_deduce_templates_of_expressions = 0;
+SET date_time_overflow_behavior = 'throw';
+CREATE TABLE t_overflow_values_nested (arr Array(Date)) ENGINE = Memory;
+INSERT INTO t_overflow_values_nested VALUES ([toDate32('2200-01-01')]); -- { error VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+INSERT INTO t_overflow_values_nested VALUES ([toDate32('2000-01-01')]);
+SELECT * FROM t_overflow_values_nested;
+DROP TABLE t_overflow_values_nested;

@@ -678,6 +678,19 @@ bool isPlainIntegerSourceHint(const IDataType * from_type_hint)
     return (which_hint.isNativeInt() || which_hint.isNativeUInt()) && hint->getName() != "Bool";
 }
 
+/// The type of a composite source - an `Array`, a `Tuple` or a `Map` - whose elements a materialization caller
+/// (`convert_inexact_floats`, not `strict`) converts one by one. The elements get the matching part of it as their own
+/// hint, so that a typed `Date32` / `DateTime` element takes the same branches as such a scalar constant instead of
+/// being read as a raw integer: `values('a Array(Date)', [toDate32('2200-01-01')])` follows
+/// `date_time_overflow_behavior` like `CAST`. An exact caller keeps converting the elements without a hint.
+template <typename CompositeType>
+const CompositeType * compositeSourceHint(const IDataType * from_type_hint, bool strict, bool convert_inexact_floats)
+{
+    if (strict || !convert_inexact_floats || !from_type_hint)
+        return nullptr;
+    return typeid_cast<const CompositeType *>(from_type_hint);
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -1304,11 +1317,13 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             size_t src_arr_size = src_arr.size();
 
             const auto & element_type = *(type_array->getNestedType());
+            const auto * array_hint = compositeSourceHint<DataTypeArray>(from_type_hint, strict, convert_inexact_floats);
+            const IDataType * element_hint = array_hint ? array_hint->getNestedType().get() : nullptr;
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                res[i] = convertFieldToType(src_arr[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
                 /// Strict: a value that is not representable is not a NULL element.
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
                 {
@@ -1336,12 +1351,17 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     dst_tuple_size,
                     src_tuple_size);
 
+            const auto * tuple_hint = compositeSourceHint<DataTypeTuple>(from_type_hint, strict, convert_inexact_floats);
+            if (tuple_hint && tuple_hint->getElements().size() != src_tuple_size)
+                tuple_hint = nullptr;
+
             Tuple res(dst_tuple_size);
             bool have_unconvertible_element = false;
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
-                res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                const IDataType * element_hint = tuple_hint ? tuple_hint->getElements()[i].get() : nullptr;
+                res[i] = convertFieldToType(src_tuple[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
                 {
                     /*
@@ -1520,6 +1540,10 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const auto & map = src.safeGet<Map>();
             size_t map_size = map.size();
 
+            const auto * map_hint = compositeSourceHint<DataTypeMap>(from_type_hint, strict, convert_inexact_floats);
+            const IDataType * key_hint = map_hint ? map_hint->getKeyType().get() : nullptr;
+            const IDataType * value_hint = map_hint ? map_hint->getValueType().get() : nullptr;
+
             Map res(map_size);
 
             bool have_unconvertible_element = false;
@@ -1533,12 +1557,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
                 Tuple updated_entry(2);
 
-                updated_entry[0] = convertFieldToType(key, key_type, nullptr, format_settings, strict, convert_inexact_floats);
+                updated_entry[0] = convertFieldToType(key, key_type, key_hint, format_settings, strict, convert_inexact_floats);
 
                 if (updated_entry[0].isNull() && (!canContainNull(key_type) || (strict && !key.isNull())))
                     have_unconvertible_element = true;
 
-                updated_entry[1] = convertFieldToType(value, value_type, nullptr, format_settings, strict, convert_inexact_floats);
+                updated_entry[1] = convertFieldToType(value, value_type, value_hint, format_settings, strict, convert_inexact_floats);
                 if (updated_entry[1].isNull() && (!canContainNull(value_type) || (strict && !value.isNull())))
                     have_unconvertible_element = true;
 

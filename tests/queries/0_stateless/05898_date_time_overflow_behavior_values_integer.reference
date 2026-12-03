@@ -46,3 +46,9 @@
 -- a typed temporal constant in INSERT ... VALUES with an expression
 2000-01-01	12:34:56
 2149-06-06	01:02:03
+-- a typed temporal element of an Array, a Tuple or a Map is not a raw integer either
+['2149-06-06']	1
+['12:34:56']	1
+('2149-06-06','12:34:56')
+{'2149-06-06':'12:34:56'}
+['2000-01-01']
