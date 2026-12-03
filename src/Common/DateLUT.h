@@ -42,6 +42,9 @@ public:
             return instance();
 
         const auto & date_lut = getInstance();
+        /// Without the lock of `getImplementation`: many callers ask for UTC once per row.
+        if (time_zone == "UTC")
+            return *date_lut.utc_impl;
         return date_lut.getImplementation(time_zone);
     }
 
@@ -75,6 +78,7 @@ private:
     mutable std::mutex mutex;
 
     std::atomic<const DateLUTImpl *> default_impl;
+    const DateLUTImpl * utc_impl;
 };
 
 inline UInt64 timeInMilliseconds(std::chrono::time_point<std::chrono::system_clock> timepoint)

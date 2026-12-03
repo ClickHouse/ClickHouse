@@ -225,8 +225,6 @@ const DateLUTImpl & DateLUT::instance()
     if (use_server_timezone)
         return serverTimezoneInstance();
 
-    const auto & date_lut = getInstance();
-
     std::optional<std::string> timezone_from_context;
     if (DB::CurrentThread::isInitialized())
     {
@@ -246,7 +244,7 @@ const DateLUTImpl & DateLUT::instance()
     }
 
     if (timezone_from_context.has_value() && !timezone_from_context->empty())
-        return date_lut.getImplementation(*timezone_from_context);
+        return instance(*timezone_from_context);
 
     return serverTimezoneInstance();
 }
@@ -268,6 +266,7 @@ DateLUT::DateLUT()
               "`Fixed/UTC±HH:MM:SS`.");
 
     default_impl.store(&getImplementation(default_time_zone), std::memory_order_release);
+    utc_impl = &getImplementation("UTC");
 }
 
 
