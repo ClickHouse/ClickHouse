@@ -325,6 +325,19 @@ LoadablesConfigurationPtr StorageDictionary::getConfiguration() const
 void StorageDictionary::renameInMemory(const StorageID & new_table_id)
 {
     auto old_table_id = getStorageID();
+
+    /// The definer is tracked by the UUID of the dictionary, so a dictionary that gets a UUID (it moves from
+    /// an `Ordinary` to an `Atomic` database) starts to be tracked. Before anything is changed, because it can throw.
+    /// In the other direction the dependency stays registered with the old UUID, which no longer refers to a table:
+    /// `DROP USER` ignores it, and it keeps the persistent copy of an ephemeral definer from being removed while
+    /// the dictionary, now without a UUID, still reads its source as that user.
+    if (old_table_id.uuid == UUIDHelpers::Nil && new_table_id.uuid != UUIDHelpers::Nil)
+    {
+        const auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+        if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER && metadata_snapshot->definer)
+            DefinerDependencies::instance().addDependency(*metadata_snapshot->definer, new_table_id);
+    }
+
     IStorage::renameInMemory(new_table_id);
 
     chassert((location == Location::SameDatabaseAndNameAsDictionary) == (getConfiguration().get() != nullptr));
