@@ -236,7 +236,7 @@ DatabaseReplicated::DatabaseReplicated(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard and replica names should not contain '|'");
 
     if (!db_settings[DatabaseReplicatedSetting::collection_name].value.empty())
-        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value);
+        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, context_);
 
     replica_group_name = context_->getConfigRef().getString("replica_group_name", "");
 
@@ -766,9 +766,9 @@ std::vector<ReplicasInfo> DatabaseReplicated::tryGetReplicasInfoBatch(std::span<
     return result;
 }
 
-void DatabaseReplicated::fillClusterAuthInfo(String collection_name)
+void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context)
 {
-    auto collection = NamedCollectionFactory::instance().get(collection_name);
+    auto collection = NamedCollectionFactory::instance().get(collection_name, local_context);
 
     cluster_auth_info.cluster_username = collection->getOrDefault<String>("cluster_username", "");
     cluster_auth_info.cluster_password = collection->getOrDefault<SecretString>("cluster_password");

@@ -7,6 +7,7 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/UUID.h>
+#include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Common/FailPoint.h>
 
@@ -95,6 +96,37 @@ NamedCollectionsMap NamedCollectionFactory::getAll() const
 {
     std::lock_guard lock(mutex);
     return loaded_named_collections;
+}
+
+NamedCollectionPtr NamedCollectionFactory::get(const std::string & collection_name, const ContextPtr & context)
+{
+    context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
+    loadIfNot();
+    return get(collection_name);
+}
+
+NamedCollectionPtr NamedCollectionFactory::tryGet(const std::string & collection_name, const ContextPtr & context)
+{
+    context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
+    loadIfNot();
+    return tryGet(collection_name);
+}
+
+NamedCollectionsMap NamedCollectionFactory::getAllVisible(const ContextPtr & context)
+{
+    loadIfNot();
+    auto collections = getAll();
+    const auto access = context->getAccess();
+    std::erase_if(collections, [&](const auto & entry) { return !access->isGranted(AccessType::SHOW_NAMED_COLLECTIONS, entry.first); });
+    return collections;
+}
+
+std::optional<NamedCollection::SourceId> NamedCollectionFactory::tryGetSourceId(const std::string & collection_name)
+{
+    loadIfNot();
+    if (auto collection = tryGet(collection_name))
+        return collection->getSourceId();
+    return std::nullopt;
 }
 
 bool NamedCollectionFactory::exists(const std::string & collection_name, std::lock_guard<std::mutex> &) const

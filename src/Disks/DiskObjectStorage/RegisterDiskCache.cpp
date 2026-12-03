@@ -38,7 +38,7 @@ static std::pair<FileCachePtr, FileCacheSettings> getCache(
     /// in `storage_configuration.disks.<name>`, where the key was not found before.
     const String cache_name_key = config_prefix + ".cache_name";
     auto predefined_configuration = config.has(cache_name_key)
-        ? NamedCollectionFactory::instance().tryGet(config.getString(cache_name_key))
+        ? NamedCollectionFactory::instance().tryGet(config.getString(cache_name_key), context)
         : nullptr;
 
     std::string cache_path_prefix_if_relative;
