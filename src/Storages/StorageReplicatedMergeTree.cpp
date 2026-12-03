@@ -10220,6 +10220,16 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
             for (const auto & partition_id : partitions)
             {
                 DataPartsVector src_parts;
+                String dst_partition_id = partition_id;
+                if (different_partition_key)
+                {
+                    auto it = adopted_source_partitions.find(partition_id);
+                    if (it == adopted_source_partitions.end())
+                        continue;
+                    src_parts = it->second.parts;
+                    dst_partition_id = it->second.partition.getID(metadata_snapshot->getPartitionKey().sample_block);
+                }
+                else
                 {
                     auto parts_lock = src_data.readLockParts();
                     src_parts = src_data.getVisibleDataPartsVectorInPartition(query_context, partition_id, parts_lock);
@@ -10233,7 +10243,7 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
                     const String hash_hex = src_part->checksums.getTotalChecksumHex();
                     if (seen_hashes.insert(hash_hex).second)
                     {
-                        block_id_paths.push_back(getReplaceFromBlockIdPath(zookeeper_path, partition_id, hash_hex));
+                        block_id_paths.push_back(getReplaceFromBlockIdPath(zookeeper_path, dst_partition_id, hash_hex));
                         block_id_rows.push_back(src_part->rows_count);
                     }
                 }
