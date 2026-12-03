@@ -10,6 +10,7 @@
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
 #include <Common/ThreadPool.h>
+#include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -1119,7 +1120,7 @@ namespace
 {
 
 /// Makes the links of a background download for the workload of the query that left the file segment
-/// partially downloaded. Returns false if the workload or one of its resources no longer exists.
+/// partially downloaded. Returns false if the workload or one of its IO resources no longer exists.
 bool getBackgroundDownloadLinks(
     const std::shared_ptr<const IOSchedulingWorkload> & workload, ClassifierPtr & classifier, IOSchedulingSettings & io_scheduling)
 {
@@ -1141,7 +1142,8 @@ bool getBackgroundDownloadLinks(
         if (!classifier->has(resource))
             return false;
         link = classifier->get(resource);
-        return true;
+        /// Not an IO resource any more if it was recreated with another cost unit.
+        return link.unit == CostUnit::IOByte;
     };
     if (!get_link(workload->read_resource, io_scheduling.read_resource_link)
         || !get_link(workload->write_resource, io_scheduling.write_resource_link))
