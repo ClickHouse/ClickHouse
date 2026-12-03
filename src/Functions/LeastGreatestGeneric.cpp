@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnObject.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/TypeTree.h>
 #include <Formats/FormatSettings.h>
@@ -61,7 +62,13 @@ void checkLeastGreatestDynamicColumn(const IColumn & column, const String & func
 
     if (const auto * dynamic = checkAndGetColumn<ColumnDynamic>(&column))
     {
-        checkComparableType(*dynamic->getVariantInfo().variant_type, function_name);
+        const auto & variants = assert_cast<const DataTypeVariant &>(*dynamic->getVariantInfo().variant_type).getVariants();
+        const auto & variant_column = dynamic->getVariantColumn();
+        /// Filtering a `Dynamic` column preserves types whose values have all been removed.
+        for (size_t i = 0; i < variants.size(); ++i)
+            if (!variant_column.getVariantByGlobalDiscriminator(i).empty())
+                checkComparableType(*variants[i], function_name);
+
         checkSharedValues(dynamic->getSharedVariant(), function_name);
     }
     else if (const auto * object = checkAndGetColumn<ColumnObject>(&column))
