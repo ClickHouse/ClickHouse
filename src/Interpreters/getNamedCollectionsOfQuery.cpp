@@ -2,8 +2,11 @@
 
 #include <Backups/BackupInfo.h>
 #include <Common/checkStackSize.h>
+#include <Common/typeid_cast.h>
 #include <Databases/DatabaseFactory.h>
 #include <Disks/getDiskConfigurationFromAST.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -11,6 +14,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTViewTargets.h>
@@ -18,6 +22,7 @@
 #include <Parsers/isDiskFunction.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageView.h>
 #include <TableFunctions/TableFunctionFactory.h>
 
 
@@ -82,20 +87,59 @@ void collectNamesOfBackupDestination(const ASTFunction * destination, NameSet & 
         insertName(BackupInfo::fromAST(*destination).id_arg, names);
 }
 
+struct CollectState
+{
+    const ContextPtr & context;
+    NameSet & names;
+    /// The views already walked, against cycles.
+    std::unordered_set<String> views;
+};
+
+void collectNamesOfQuery(const ASTPtr & ast, CollectState & state);
+
+/// A view with `SQL SECURITY INVOKER` runs its query with the context of its reader, so the collections of that query are
+/// read as the reader's.
+void collectNamesOfInvokerView(const ASTTableIdentifier & identifier, CollectState & state)
+{
+    const auto table_id = state.context->tryResolveStorageID(identifier.getTableId());
+    if (!table_id)
+        return;
+    const auto storage = DatabaseCatalog::instance().tryGetTable(table_id, state.context);
+    if (!storage || !typeid_cast<const StorageView *>(storage.get()))
+        return;
+    const auto metadata = storage->getInMemoryMetadataPtr(state.context, false);
+    if (metadata->sql_security_type && *metadata->sql_security_type != SQLSecurityType::INVOKER)
+        return;
+    /// `StorageView` keeps its query in `inner_query` only.
+    const auto & view_query = metadata->getSelectQuery().inner_query;
+    if (!view_query || !state.views.insert(table_id.getFullTableName()).second)
+        return;
+    collectNamesOfQuery(view_query, state);
+}
+
 /// Walks the whole query: disk functions and table functions can be anywhere in it, settings values included.
-void collectNamesOfQuery(const ASTPtr & ast, NameSet & names)
+void collectNamesOfQuery(const ASTPtr & ast, CollectState & state)
 {
     checkStackSize();
+    auto & names = state.names;
 
     if (const auto * create = ast->as<ASTCreateQuery>())
-        names.merge(getNamedCollectionsOfDefinition(*create));
-    else if (const auto * backup = ast->as<ASTBackupQuery>())
+    {
+        names.merge(getNamedCollectionsOfDefinition(*create, state.context));
+        return;
+    }
+    if (const auto * backup = ast->as<ASTBackupQuery>())
     {
         collectNamesOfBackupDestination(backup->backup_name, names);
         collectNamesOfBackupDestination(backup->base_backup_name, names);
     }
-    else if (const auto * table_expression = ast->as<ASTTableExpression>(); table_expression && table_expression->table_function)
-        collectNamesOfTableFunction(table_expression->table_function, names);
+    else if (const auto * table_expression = ast->as<ASTTableExpression>())
+    {
+        if (table_expression->table_function)
+            collectNamesOfTableFunction(table_expression->table_function, names);
+        else if (const auto * identifier = table_expression->database_and_table_name ? table_expression->database_and_table_name->as<ASTTableIdentifier>() : nullptr)
+            collectNamesOfInvokerView(*identifier, state);
+    }
     else if (const auto * insert = ast->as<ASTInsertQuery>(); insert && insert->table_function)
         collectNamesOfTableFunction(insert->table_function, names);
     else if (const auto * set = ast->as<ASTSetQuery>())
@@ -103,18 +147,19 @@ void collectNamesOfQuery(const ASTPtr & ast, NameSet & names)
         for (const auto & change : set->changes)
         {
             if (auto value = getSettingValueAST(change.value))
-                collectNamesOfQuery(value, names);
+                collectNamesOfQuery(value, state);
         }
     }
     else if (isDiskFunction(ast))
         collectNamesOfDiskFunction(ast->as<ASTFunction &>(), names);
 
     for (const auto & child : ast->children)
-        collectNamesOfQuery(child, names);
+        collectNamesOfQuery(child, state);
 }
 
-void collectNamesOfStorage(const ASTStorage & storage, bool is_database, bool external_engine_replaced_to_null, NameSet & names)
+void collectNamesOfStorage(const ASTStorage & storage, bool is_database, bool external_engine_replaced_to_null, CollectState & state)
 {
+    auto & names = state.names;
     const auto & storages = StorageFactory::instance().getAllStorages();
     const auto * engine = storage.engine;
     const auto storage_it = (engine && !is_database) ? storages.find(engine->name) : storages.end();
@@ -148,7 +193,7 @@ void collectNamesOfStorage(const ASTStorage & storage, bool is_database, bool ex
     for (const auto & change : storage.settings->changes)
     {
         if (auto value = getSettingValueAST(change.value))
-            collectNamesOfQuery(value, names);
+            collectNamesOfQuery(value, state);
         /// The credentials of the cluster of a `Replicated` database.
         if (is_database && engine && engine->name == "Replicated" && change.name == "collection_name"
             && change.value.getType() == Field::Types::String)
@@ -158,18 +203,22 @@ void collectNamesOfStorage(const ASTStorage & storage, bool is_database, bool ex
 
 }
 
-NameSet getNamedCollectionsOfDefinition(const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced)
+NameSet getNamedCollectionsOfDefinition(
+    const ASTCreateQuery & create, const ContextPtr & context, const ReplacedToNullOnRestore & replaced)
 {
     NameSet names;
+    CollectState state{context, names, {}};
     if (create.storage)
-        collectNamesOfStorage(*create.storage, /*is_database=*/ !create.table, replaced.external_engines, names);
+        collectNamesOfStorage(*create.storage, /*is_database=*/ !create.table, replaced.external_engines, state);
     if (create.targets)
     {
         for (const ASTStorage * inner_engine : create.targets->getInnerEngines())
-            collectNamesOfStorage(*inner_engine, /*is_database=*/ false, replaced.external_engines, names);
+            collectNamesOfStorage(*inner_engine, /*is_database=*/ false, replaced.external_engines, state);
     }
     if (create.as_table_function && !replaced.external_table_function)
         collectNamesOfTableFunction(create.as_table_function->ptr(), names);
+    if (create.select)
+        collectNamesOfQuery(create.select->ptr(), state);
     if (!replaced.external_dictionary_source)
     {
         if (auto collection_name = InterpreterCreateQuery::getNamedCollectionOfDictionarySource(create))
@@ -178,11 +227,12 @@ NameSet getNamedCollectionsOfDefinition(const ASTCreateQuery & create, const Rep
     return names;
 }
 
-NameSet getNamedCollectionsOfQuery(const ASTPtr & query)
+NameSet getNamedCollectionsOfQuery(const ASTPtr & query, const ContextPtr & context)
 {
     NameSet names;
+    CollectState state{context, names, {}};
     if (query)
-        collectNamesOfQuery(query, names);
+        collectNamesOfQuery(query, state);
     return names;
 }
 

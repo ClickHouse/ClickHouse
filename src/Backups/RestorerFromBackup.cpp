@@ -428,7 +428,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
                     if (!skipped)
                     {
-                        for (const auto & collection_name : getNamedCollectionsOfDefinition(create))
+                        for (const auto & collection_name : getNamedCollectionsOfDefinition(create, context))
                             required_access.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
                     }
                 }
@@ -555,7 +555,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         = replaced_to_null(Setting::restore_replace_external_table_functions_to_null, REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING)
                         && !(properties && properties->allow_readonly);
                 }
-                for (const auto & collection_name : getNamedCollectionsOfDefinition(create, replaced))
+                for (const auto & collection_name : getNamedCollectionsOfDefinition(create, context, replaced))
                     required_access.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
             }
 
@@ -915,7 +915,7 @@ void RestorerFromBackup::createDatabase(const String & database_name) const
         /// (the restore process is working in the background).
         create_query_context->setProgressCallback(nullptr);
         create_query_context->addNamedCollectionsAuthorizedByInitiator(
-            getNamedCollectionsOfDefinition(create_database_query->as<const ASTCreateQuery &>()));
+            getNamedCollectionsOfDefinition(create_database_query->as<const ASTCreateQuery &>(), create_query_context));
 
 #if CLICKHOUSE_CLOUD
         if (shared_catalog && SharedDatabaseCatalog::instance().shouldRestoreDatabase(create_database_query))
@@ -1300,7 +1300,7 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
         /// (the restore process is working in the background).
         create_query_context->setProgressCallback(nullptr);
         create_query_context->addNamedCollectionsAuthorizedByInitiator(
-            getNamedCollectionsOfDefinition(create_table_query->as<const ASTCreateQuery &>()));
+            getNamedCollectionsOfDefinition(create_table_query->as<const ASTCreateQuery &>(), create_query_context));
 
         /// Execute CREATE TABLE query (we call IDatabase::createTableRestoredFromBackup() to allow the database to do some
         /// database-specific things).

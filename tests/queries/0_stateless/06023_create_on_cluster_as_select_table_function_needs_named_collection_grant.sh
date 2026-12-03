@@ -5,7 +5,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # A table function that reads a named collection in the `SELECT` of `CREATE TABLE ... AS SELECT` requires the grant
-# `NAMED COLLECTION` on it, also with `ON CLUSTER`, where the hosts run the `SELECT`.
+# `NAMED COLLECTION` on it, also with `ON CLUSTER`, where the hosts run the `SELECT`. So does a view with
+# `SQL SECURITY INVOKER` that reads it, as its query runs with the access of its reader.
 
 db="${CLICKHOUSE_DATABASE}_atomic"
 nc="nc_${CLICKHOUSE_TEST_UNIQUE_NAME}"
@@ -23,6 +24,7 @@ ${CLICKHOUSE_CLIENT} -m -q "
     CREATE TABLE $db.source (x UInt32) ENGINE = MergeTree ORDER BY x;
     INSERT INTO $db.source VALUES (42);
     CREATE NAMED COLLECTION $nc AS host = 'localhost', port = ${CLICKHOUSE_PORT_TCP}, database = '$db', table = 'source', user = 'default', password = '';
+    CREATE VIEW $db.view SQL SECURITY INVOKER AS SELECT x FROM remote($nc);
     CREATE USER $user;
     GRANT CREATE TABLE, INSERT, SELECT ON $db.* TO $user;
     GRANT TABLE ENGINE ON MergeTree TO $user;
@@ -32,21 +34,24 @@ ${CLICKHOUSE_CLIENT} -m -q "
 # Prints the missing grant or the rows of the created table.
 create_table()
 {
+    local label=$1 source=$2
     for where in local "on cluster"; do
         local on_cluster=""
         [ "$where" = "on cluster" ] && on_cluster="ON CLUSTER test_shard_localhost"
         local output
         output=$(${CLICKHOUSE_CLIENT} --user "$user" -q "
-            CREATE TABLE $db.t $on_cluster ENGINE = MergeTree ORDER BY x AS SELECT x FROM remote($nc) FORMAT Null" 2>&1 \
+            CREATE TABLE $db.t $on_cluster ENGINE = MergeTree ORDER BY x AS SELECT x FROM $source FORMAT Null" 2>&1 \
             | grep -o -m1 "the grant [^:.()]*" | sed "s/$nc/nc/")
-        echo "$where: ${output:-$(${CLICKHOUSE_CLIENT} -q "SELECT groupArray(x) FROM $db.t" 2>&1)}"
+        echo "$label, $where: ${output:-$(${CLICKHOUSE_CLIENT} -q "SELECT groupArray(x) FROM $db.t" 2>&1)}"
         ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS $db.t SYNC"
     done
 }
 
 echo "without NAMED COLLECTION"
-create_table
+create_table "remote" "remote($nc)"
+create_table "invoker view" "$db.view"
 
 echo "with NAMED COLLECTION"
 ${CLICKHOUSE_CLIENT} -q "GRANT NAMED COLLECTION ON $nc TO $user"
-create_table
+create_table "remote" "remote($nc)"
+create_table "invoker view" "$db.view"

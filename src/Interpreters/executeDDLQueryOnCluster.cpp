@@ -152,9 +152,6 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     /// The current database in a distributed query need to be replaced with either
     /// the local current database or a shard's default database.
     AccessRightsElements access_to_check = params.access_to_check;
-    /// The hosts may read only these collections, see `DDLTaskBase::makeQueryContext`.
-    for (const auto & collection_name : getNamedCollectionsOfQuery(query_ptr))
-        access_to_check.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
     bool need_replace_current_database = std::any_of(
         access_to_check.begin(),
         access_to_check.end(),
@@ -207,6 +204,10 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
 
     AddDefaultDatabaseVisitor visitor(context, current_database, !use_local_default_database);
     visitor.visitDDL(query_ptr);
+
+    /// The hosts may read only these collections, see `DDLWorker::processTask`.
+    for (const auto & collection_name : getNamedCollectionsOfQuery(query_ptr, context))
+        access_to_check.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
 
     /// Check access rights, assume that all servers have the same users config
     context->checkAccess(access_to_check);

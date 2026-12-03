@@ -332,7 +332,7 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         create.attach = true;
         create.attach_short_syntax = true;
         create.setDatabase(database_name);
-        getContext()->addNamedCollectionsAuthorizedByInitiator(getNamedCollectionsOfDefinition(create));
+        getContext()->addNamedCollectionsAuthorizedByInitiator(getNamedCollectionsOfDefinition(create, getContext()));
     }
     else if (!create.storage || !create.storage->engine)
     {
@@ -2526,7 +2526,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         create.attach = true;
         create.attach_short_syntax = true;
         create.if_not_exists = if_not_exists;
-        getContext()->addNamedCollectionsAuthorizedByInitiator(getNamedCollectionsOfDefinition(create));
+        getContext()->addNamedCollectionsAuthorizedByInitiator(getNamedCollectionsOfDefinition(create, getContext()));
 
         /// Compatibility setting which should be enabled by default on attach
         /// Otherwise server will be unable to start for some old-format of IPv6/IPv4 types
@@ -4546,7 +4546,7 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
 
     /// Required here, not where the collections are read: `ON CLUSTER`, `Replicated` databases and the loading of a dictionary
     /// read them with full access.
-    for (const auto & collection_name : getNamedCollectionsOfDefinition(create))
+    for (const auto & collection_name : getNamedCollectionsOfDefinition(create, getContext()))
         required_access.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
 
     return required_access;

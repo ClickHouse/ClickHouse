@@ -1676,10 +1676,10 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     if (!flags.internal && query_context->isDDLOrOnClusterInternal())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "It's not initial query. ON CLUSTER is not allowed for Replicated database.");
 
-    /// The replicas may read only these collections, see `DDLTaskBase::makeQueryContext`.
+    /// The replicas may read only these collections, see `DDLWorker::processTask`.
     if (!flags.internal)
     {
-        for (const auto & collection_name : getNamedCollectionsOfQuery(query))
+        for (const auto & collection_name : getNamedCollectionsOfQuery(query, query_context))
             query_context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
     }
 

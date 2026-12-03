@@ -15,7 +15,6 @@
 #include <Common/NetException.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
-#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/ASTBackupQuery.h>
@@ -403,8 +402,6 @@ ContextMutablePtr DDLTaskBase::makeQueryContext(ContextPtr from_context, const Z
     query_context->makeQueryContext();
     query_context->setCurrentQueryId(""); // generate random query_id
     query_context->setDDLOrOnClusterInternal(true);
-    /// The query runs without the user, so it may read only the collections its initiator required the grant on.
-    query_context->setNamedCollectionsAuthorizedByInitiator(getNamedCollectionsOfQuery(query));
 
     /// This host (re-)initiates the DDL query, so any distributed sub-query spawned during its
     /// execution (e.g. the `SELECT` of a `CREATE TABLE ... AS SELECT` reading a `Distributed` table)
