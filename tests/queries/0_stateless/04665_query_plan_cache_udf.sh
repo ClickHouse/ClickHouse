@@ -97,7 +97,7 @@ echo "-- hits after a repeat (must be 1, cached): $(hits_of_last_run 'SELECT sum
 
 echo "-- 3. a deterministic executable UDF in the query: NOT cacheable"
 $CLICKHOUSE_CLIENT --query "SYSTEM DROP QUERY PLAN CACHE"
-EXEC_QUERY="SELECT sum(test_function_deterministic(toUInt64(x))) FROM ${CLICKHOUSE_DATABASE}.t_wasm"
+EXEC_QUERY="SELECT sum(test_function_deterministic(toUInt64(x), 1)) FROM ${CLICKHOUSE_DATABASE}.t_wasm"
 echo "-- first run: $(run "$EXEC_QUERY")"
 echo "-- second run (same result, the UDF really runs): $(run "$EXEC_QUERY")"
 echo "-- hits after a repeat (must be 0, not cached): $(hits_of_last_run 'SELECT sum(test_function_deterministic')"
