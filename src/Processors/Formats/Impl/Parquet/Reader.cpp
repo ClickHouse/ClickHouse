@@ -1032,7 +1032,6 @@ static std::optional<size_t> findTopKBestRowOfNumbers(const IColumn & column, in
     return best_row;
 }
 
-/// `findTopKBestRowOfStrings` for a `LowCardinality(String)` column.
 template <typename IndexType>
 static std::optional<size_t> findTopKBestRowOfDictionaryStrings(
     const PaddedPODArray<IndexType> & indexes, const ColumnString & dictionary, std::optional<UInt64> null_index, int direction,
