@@ -1,5 +1,5 @@
--- Automatic parallel replicas build the plan with parallel replicas with `automatic_parallel_replicas_mode` and
--- `force_primary_key` overridden, and that plan replaces the single-node plan as a whole. `getSetting` must report
+-- Automatic parallel replicas build the plan with parallel replicas, where the automatic mode is off and
+-- `force_primary_key` is not checked, and that plan replaces the single-node plan as a whole. `getSetting` must report
 -- the values the query set in it, also above the part of the plan the two plans are matched on (`HAVING` here).
 
 DROP TABLE IF EXISTS t_autopr_probe_settings;
@@ -56,14 +56,18 @@ SELECT sum(id) FROM t_autopr_probe_settings
 HAVING sum(id) > 1000000000000 * (SELECT getSetting('automatic_parallel_replicas_mode') SETTINGS automatic_parallel_replicas_mode = DEFAULT)
 SETTINGS log_comment = 'probe_reset_scalar_2';
 
+DROP TABLE IF EXISTS t_autopr_probe_settings_r;
+CREATE TABLE t_autopr_probe_settings_r (id UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_autopr_probe_settings_r SELECT number FROM numbers(10000);
+
 -- `getSetting` is not folded in the condition of `ASOF JOIN`, so the replicas evaluate it themselves: the inequality
--- excludes every row with an equal key, and no row of `r` is joined.
+-- excludes every row with an equal key, and no row of `r` is joined. `r` is small to keep the hash tables cheap.
 SELECT sum(r.id) FROM t_autopr_probe_settings AS l
-ASOF LEFT JOIN t_autopr_probe_settings AS r ON l.id = r.id AND l.id >= r.id + getSetting('automatic_parallel_replicas_mode')
+ASOF LEFT JOIN t_autopr_probe_settings_r AS r ON l.id = r.id AND l.id >= r.id + getSetting('automatic_parallel_replicas_mode')
 SETTINGS parallel_replicas_plan_based = 0, parallel_replicas_prefer_local_join = 1, parallel_replicas_for_queries_with_multiple_tables = 1,
     automatic_parallel_replicas_max_duplicated_read_ratio = 1, join_algorithm = 'hash', log_comment = 'probe_asof_1';
 SELECT sum(r.id) FROM t_autopr_probe_settings AS l
-ASOF LEFT JOIN t_autopr_probe_settings AS r ON l.id = r.id AND l.id >= r.id + getSetting('automatic_parallel_replicas_mode')
+ASOF LEFT JOIN t_autopr_probe_settings_r AS r ON l.id = r.id AND l.id >= r.id + getSetting('automatic_parallel_replicas_mode')
 SETTINGS parallel_replicas_plan_based = 0, parallel_replicas_prefer_local_join = 1, parallel_replicas_for_queries_with_multiple_tables = 1,
     automatic_parallel_replicas_max_duplicated_read_ratio = 1, join_algorithm = 'hash', log_comment = 'probe_asof_2';
 
@@ -80,3 +84,4 @@ WHERE event_date >= yesterday() AND event_time >= now() - toIntervalMinute(15)
 ORDER BY log_comment;
 
 DROP TABLE t_autopr_probe_settings;
+DROP TABLE t_autopr_probe_settings_r;
