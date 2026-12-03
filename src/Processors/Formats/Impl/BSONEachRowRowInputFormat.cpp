@@ -7,7 +7,6 @@
 #include <Formats/FormatSettings.h>
 #include <Formats/BSONTypes.h>
 #include <Formats/EscapingRuleUtils.h>
-#include <Formats/checkEnumValue.h>
 #include <Processors/Formats/Impl/BSONEachRowRowInputFormat.h>
 #include <IO/ReadHelpers.h>
 
@@ -24,7 +23,6 @@
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypeDateTime64.h>
-#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeArray.h>
@@ -42,7 +40,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int CANNOT_READ_ALL_DATA;
     extern const int INCORRECT_DATA;
     extern const int ILLEGAL_COLUMN;
     extern const int TOO_LARGE_STRING_SIZE;
@@ -93,73 +90,16 @@ inline size_t BSONEachRowRowInputFormat::columnIndex(std::string_view name, size
     return UNKNOWN_FIELD;
 }
 
-/// `ReadBuffer::ignore`, `readNullTerminated` and `skipNullTerminated` throw `ATTEMPT_TO_READ_AFTER_EOF` on truncated data,
-/// which is not a parse error, so a truncated document could not be skipped with `input_format_allow_errors_num`.
-/// The following helpers throw `CANNOT_READ_ALL_DATA` instead, like `ReadBuffer::readStrict`.
-
-static void ignoreBSONBytes(ReadBuffer & in, size_t n)
-{
-    size_t ignored = in.tryIgnore(n);
-    if (ignored != n)
-        throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot skip {} bytes in BSON data, only {} bytes are left", n, ignored);
-}
-
-/// Read a null-terminated string into `out`, or skip it if `out` is null.
-/// At most `max_size` bytes, including the terminator, are consumed: a string that does not end within them
-/// would run past the end of the enclosing document, which is an error.
-static void readBSONNullTerminated(ReadBuffer & in, String * out, size_t max_size = std::numeric_limits<size_t>::max())
-{
-    while (true)
-    {
-        if (max_size == 0)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read a null-terminated string in BSON data: it runs past the end of the document");
-
-        if (in.eof())
-            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read a null-terminated string in BSON data: unexpected end of data");
-
-        char * end = in.buffer().end();
-        if (static_cast<size_t>(end - in.position()) > max_size)
-            end = in.position() + max_size;
-
-        char * next_pos = find_first_symbols<0>(in.position(), end);
-        if (out)
-            out->append(in.position(), next_pos);
-
-        if (next_pos != end)
-        {
-            in.position() = next_pos + 1;
-            return;
-        }
-
-        max_size -= next_pos - in.position();
-        in.position() = next_pos;
-    }
-}
-
-/// The number of bytes left before the terminating byte of a document that starts at `document_start`
-/// and has size `document_size`, or zero if the read position is already past it.
-static size_t remainingInBSONDocument(const ReadBuffer & in, size_t document_start, size_t document_size)
-{
-    size_t document_end = document_start + document_size - sizeof(BSON_DOCUMENT_END);
-    size_t position = in.count();
-    return position < document_end ? document_end - position : 0;
-}
-
 /// Read the field name. Resulting std::string_view is valid only before next read from buf.
-/// The name, including its terminator, must fit into `max_size` bytes, see `readBSONNullTerminated`.
-static std::string_view readBSONKeyName(ReadBuffer & in, String & key_holder, size_t max_size)
+static std::string_view readBSONKeyName(ReadBuffer & in, String & key_holder)
 {
     // This is just an optimization: try to avoid copying the name into key_holder
 
     if (!in.eof())
     {
-        char * end = in.buffer().end();
-        if (static_cast<size_t>(end - in.position()) > max_size)
-            end = in.position() + max_size;
+        char * next_pos = find_first_symbols<0>(in.position(), in.buffer().end());
 
-        char * next_pos = find_first_symbols<0>(in.position(), end);
-
-        if (next_pos != end)
+        if (next_pos != in.buffer().end())
         {
             std::string_view res(in.position(), next_pos - in.position());
             in.position() = next_pos + 1;
@@ -168,7 +108,7 @@ static std::string_view readBSONKeyName(ReadBuffer & in, String & key_holder, si
     }
 
     key_holder.clear();
-    readBSONNullTerminated(in, &key_holder, max_size);
+    readNullTerminated(key_holder, in);
     return key_holder;
 }
 
@@ -186,41 +126,29 @@ static size_t readBSONSize(ReadBuffer & in)
     return size;
 }
 
-template <typename T, bool check_enum_value = false>
+template <typename T>
 static void readAndInsertInteger(ReadBuffer & in, IColumn & column, const DataTypePtr & data_type, BSONType bson_type)
 {
     /// We allow to read any integer into any integer column.
     /// For example we can read BSON Int32 into ClickHouse UInt8.
-    auto insert = [&](auto value)
-    {
-        if constexpr (check_enum_value)
-        {
-            /// BSON int32 and int64 are signed; a bool byte is checked as the unsigned value that is stored.
-            if constexpr (std::is_same_v<decltype(value), UInt8>)
-                checkEnumValue<DataTypeEnum<T>>(*data_type, static_cast<UInt16>(value));
-            else
-                checkEnumValue<DataTypeEnum<T>>(*data_type, static_cast<std::make_signed_t<decltype(value)>>(value));
-        }
-        assert_cast<ColumnVector<T> &>(column).insertValue(static_cast<T>(value));
-    };
 
     if (bson_type == BSONType::INT32)
     {
-        Int32 value = 0;
+        UInt32 value = 0;
         readBinaryLittleEndian(value, in);
-        insert(value);
+        assert_cast<ColumnVector<T> &>(column).insertValue(static_cast<T>(value));
     }
     else if (bson_type == BSONType::INT64)
     {
         UInt64 value = 0;
         readBinaryLittleEndian(value, in);
-        insert(value);
+        assert_cast<ColumnVector<T> &>(column).insertValue(static_cast<T>(value));
     }
     else if (bson_type == BSONType::BOOL)
     {
         UInt8 value = 0;
         readBinaryLittleEndian(value, in);
-        insert(value);
+        assert_cast<ColumnVector<T> &>(column).insertValue(static_cast<T>(value));
     }
     else
     {
@@ -434,15 +362,6 @@ static void readAndInsertUUID(ReadBuffer & in, IColumn & column, BSONType bson_t
     assert_cast<ColumnUUID &>(column).insertValue(value);
 }
 
-size_t BSONEachRowRowInputFormat::nestedNameMaxSize(size_t document_start, size_t document_size) const
-{
-    /// A name in a nested document must end both within that document and within the top-level one,
-    /// whose size is the only one `syncAfterError` relies on.
-    return std::min(
-        remainingInBSONDocument(*in, document_start, document_size),
-        remainingInBSONDocument(*in, current_document_start, current_document_size));
-}
-
 void BSONEachRowRowInputFormat::readArray(IColumn & column, const DataTypePtr & data_type, BSONType bson_type)
 {
     /// Nested Array/Tuple/Map recurse through readField; the depth is bounded by the declared column
@@ -469,7 +388,7 @@ void BSONEachRowRowInputFormat::readArray(IColumn & column, const DataTypePtr & 
         while (in->count() - document_start + sizeof(BSON_DOCUMENT_END) != document_size)
         {
             auto nested_bson_type = getBSONType(readBSONType(*in));
-            readBSONKeyName(*in, current_key_name, nestedNameMaxSize(document_start, document_size));
+            readBSONKeyName(*in, current_key_name);
             readField(nested_column, nested_type, nested_bson_type);
         }
 
@@ -506,7 +425,7 @@ void BSONEachRowRowInputFormat::readTuple(IColumn & column, const DataTypePtr & 
         while (in->count() - document_start + sizeof(BSON_DOCUMENT_END) != document_size)
         {
             auto nested_bson_type = getBSONType(readBSONType(*in));
-            auto name = readBSONKeyName(*in, current_key_name, nestedNameMaxSize(document_start, document_size));
+            auto name = readBSONKeyName(*in, current_key_name);
 
             size_t index = read_nested_columns;
             if (use_key_names)
@@ -575,7 +494,7 @@ void BSONEachRowRowInputFormat::readMap(IColumn & column, const DataTypePtr & da
         while (in->count() - document_start + sizeof(BSON_DOCUMENT_END) != document_size)
         {
             auto nested_bson_type = getBSONType(readBSONType(*in));
-            auto name = readBSONKeyName(*in, current_key_name, nestedNameMaxSize(document_start, document_size));
+            auto name = readBSONKeyName(*in, current_key_name);
             ReadBufferFromMemory buf(name);
             key_data_type->getDefaultSerialization()->deserializeWholeText(key_column, buf, format_settings);
             readField(value_column, value_data_type, nested_bson_type);
@@ -604,10 +523,7 @@ bool BSONEachRowRowInputFormat::readField(IColumn & column, const DataTypePtr & 
                             "Cannot insert BSON Null value into non-nullable column with type {}",
                             data_type->getName());
 
-        if (!data_type->isDefaultInsertTrivial())
-            data_type->insertDefaultInto(column);
-        else
-            column.insertDefault();
+        column.insertDefault();
         return false;
     }
 
@@ -636,13 +552,7 @@ bool BSONEachRowRowInputFormat::readField(IColumn & column, const DataTypePtr & 
             lc_column.insertFromFullColumn(*tmp_column, 0);
             return res;
         }
-        case TypeIndex::Enum8:
-            if (format_settings.check_conversion_from_numbers_to_enum)
-            {
-                readAndInsertInteger<Int8, true>(*in, column, data_type, bson_type);
-                return true;
-            }
-            [[fallthrough]];
+        case TypeIndex::Enum8: [[fallthrough]];
         case TypeIndex::Int8:
         {
             readAndInsertInteger<Int8>(*in, column, data_type, bson_type);
@@ -653,13 +563,7 @@ bool BSONEachRowRowInputFormat::readField(IColumn & column, const DataTypePtr & 
             readAndInsertInteger<UInt8>(*in, column, data_type, bson_type);
             return true;
         }
-        case TypeIndex::Enum16:
-            if (format_settings.check_conversion_from_numbers_to_enum)
-            {
-                readAndInsertInteger<Int16, true>(*in, column, data_type, bson_type);
-                return true;
-            }
-            [[fallthrough]];
+        case TypeIndex::Enum16: [[fallthrough]];
         case TypeIndex::Int16:
         {
             readAndInsertInteger<Int16>(*in, column, data_type, bson_type);
@@ -801,24 +705,24 @@ static void skipBSONField(ReadBuffer & in, BSONType type)
     {
         case BSONType::DOUBLE:
         {
-            ignoreBSONBytes(in, sizeof(Float64));
+            in.ignore(sizeof(Float64));
             break;
         }
         case BSONType::BOOL:
         {
-            ignoreBSONBytes(in, sizeof(UInt8));
+            in.ignore(sizeof(UInt8));
             break;
         }
         case BSONType::INT64: [[fallthrough]];
         case BSONType::DATETIME: [[fallthrough]];
         case BSONType::TIMESTAMP:
         {
-            ignoreBSONBytes(in, sizeof(UInt64));
+            in.ignore(sizeof(UInt64));
             break;
         }
         case BSONType::INT32:
         {
-            ignoreBSONBytes(in, sizeof(Int32));
+            in.ignore(sizeof(Int32));
             break;
         }
         case BSONType::JAVA_SCRIPT_CODE: [[fallthrough]];
@@ -827,7 +731,7 @@ static void skipBSONField(ReadBuffer & in, BSONType type)
         {
             BSONSizeT size = 0;
             readBinaryLittleEndian(size, in);
-            ignoreBSONBytes(in, size);
+            in.ignore(size);
             break;
         }
         case BSONType::DOCUMENT: [[fallthrough]];
@@ -837,14 +741,14 @@ static void skipBSONField(ReadBuffer & in, BSONType type)
             readBinaryLittleEndian(size, in);
             if (size < sizeof(BSONSizeT) + sizeof(BSON_DOCUMENT_END))
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid document size: {}", size);
-            ignoreBSONBytes(in, size - sizeof(size));
+            in.ignore(size - sizeof(size));
             break;
         }
         case BSONType::BINARY:
         {
             BSONSizeT size = 0;
             readBinaryLittleEndian(size, in);
-            ignoreBSONBytes(in, static_cast<size_t>(size) + 1);
+            in.ignore(size + 1);
             break;
         }
         case BSONType::MIN_KEY: [[fallthrough]];
@@ -856,20 +760,20 @@ static void skipBSONField(ReadBuffer & in, BSONType type)
         }
         case BSONType::OBJECT_ID:
         {
-            ignoreBSONBytes(in, BSON_OBJECT_ID_SIZE);
+            in.ignore(BSON_OBJECT_ID_SIZE);
             break;
         }
         case BSONType::REGEXP:
         {
-            readBSONNullTerminated(in, nullptr);
-            readBSONNullTerminated(in, nullptr);
+            skipNullTerminated(in);
+            skipNullTerminated(in);
             break;
         }
         case BSONType::DB_POINTER:
         {
             BSONSizeT size = 0;
             readBinaryLittleEndian(size, in);
-            ignoreBSONBytes(in, size + BSON_DB_POINTER_SIZE);
+            in.ignore(size + BSON_DB_POINTER_SIZE);
             break;
         }
         case BSONType::JAVA_SCRIPT_CODE_W_SCOPE:
@@ -878,12 +782,12 @@ static void skipBSONField(ReadBuffer & in, BSONType type)
             readBinaryLittleEndian(size, in);
             if (size < sizeof(BSONSizeT))
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid java code_w_scope size: {}", size);
-            ignoreBSONBytes(in, size - sizeof(size));
+            in.ignore(size - sizeof(size));
             break;
         }
         case BSONType::DECIMAL128:
         {
-            ignoreBSONBytes(in, 16);
+            in.ignore(16);
             break;
         }
     }
@@ -899,17 +803,9 @@ void BSONEachRowRowInputFormat::skipUnknownField(BSONType type, const String & k
 
 void BSONEachRowRowInputFormat::syncAfterError()
 {
-    /// Skip all remaining bytes in current document. If the document is truncated, they end at the end of the input.
+    /// Skip all remaining bytes in current document
     size_t already_read_bytes = in->count() - current_document_start;
-    if (already_read_bytes <= current_document_size)
-    {
-        in->tryIgnore(current_document_size - already_read_bytes);
-        return;
-    }
-
-    /// The error happened before the size of the document was read (truncated data), or after more bytes than the
-    /// document declares were read (malformed data), so the start of the next document is unknown: skip the rest.
-    in->ignoreAll();
+    in->ignore(current_document_size - already_read_bytes);
 }
 
 bool BSONEachRowRowInputFormat::readRow(MutableColumns & columns, RowReadExtension & ext)
@@ -925,20 +821,14 @@ bool BSONEachRowRowInputFormat::readRow(MutableColumns & columns, RowReadExtensi
     size_t key_index = 0;
 
     current_document_start = in->count();
-    /// Not the size of the previous document if this one is truncated before its size, see `syncAfterError`.
-    current_document_size = 0;
-    /// Read into a temporary: a partial read copies the available prefix into the destination before throwing,
-    /// which would leave a size that is larger than the number of bytes read.
-    BSONSizeT document_size = 0;
-    readBinaryLittleEndian(document_size, *in);
-    current_document_size = document_size;
+    readBinaryLittleEndian(current_document_size, *in);
     if (current_document_size < sizeof(BSONSizeT) + sizeof(BSON_DOCUMENT_END))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid document size: {}", current_document_size);
 
     while (in->count() - current_document_start + sizeof(BSON_DOCUMENT_END) != current_document_size)
     {
         auto type = getBSONType(readBSONType(*in));
-        auto name = readBSONKeyName(*in, current_key_name, remainingInBSONDocument(*in, current_document_start, current_document_size));
+        auto name = readBSONKeyName(*in, current_key_name);
         auto index = columnIndex(name, key_index);
 
         if (index == UNKNOWN_FIELD)
@@ -946,18 +836,11 @@ bool BSONEachRowRowInputFormat::readRow(MutableColumns & columns, RowReadExtensi
             current_key_name.assign(name.data(), name.size());
             skipUnknownField(BSONType(type), current_key_name);
         }
-        else if (seen_columns[index])
-        {
-            if (!format_settings.skip_duplicated_fields)
-                throw Exception(
-                    ErrorCodes::INCORRECT_DATA,
-                    "Duplicate field found while parsing BSONEachRow format: {}. You can enable setting input_format_skip_duplicated_fields to keep the first value of a repeated field",
-                    name);
-
-            skipBSONField(*in, BSONType(type));
-        }
         else
         {
+            if (seen_columns[index])
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Duplicate field found while parsing BSONEachRow format: {}", name);
+
             seen_columns[index] = true;
             read_columns[index] = readField(*columns[index], types[index], BSONType(type));
         }
@@ -1153,18 +1036,11 @@ NamesAndTypesList BSONEachRowSchemaReader::getDataTypesFromBSONDocument(bool all
     BSONSizeT document_size = 0;
     readBinaryLittleEndian(document_size, in);
     NamesAndTypesList names_and_types;
-    NameSet row_field_names;
     while (in.count() - document_start + sizeof(BSON_DOCUMENT_END) != document_size)
     {
         auto bson_type = getBSONType(readBSONType(in));
         String name;
         readNullTerminated(name, in);
-        if (depth == 1 && format_settings.skip_duplicated_fields
-            && !row_field_names.insert(getColumnMatchingKeyForSchemaInference(name, format_settings)).second)
-        {
-            skipBSONField(in, bson_type);
-            continue;
-        }
         bool skip = false;
         auto type = getDataTypeFromBSONField(bson_type, allow_to_skip_unsupported_types, skip, depth);
         if (!skip)
@@ -1209,8 +1085,7 @@ fileSegmentationEngineBSONEachRow(ReadBuffer & in, DB::Memory<> & memory, size_t
         if (document_size < sizeof(document_size))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Size of BSON document is invalid");
 
-        /// Same as `document_size > 10 * min_bytes`, but without overflow for huge `min_bytes`.
-        if (min_bytes != 0 && (document_size + 9ULL) / 10 > min_bytes)
+        if (min_bytes != 0 && document_size > 10 * min_bytes)
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
                 "Size of BSON document is extremely large. Expected not greater than {} bytes, but current is {} bytes per row. Increase "
@@ -1221,7 +1096,7 @@ fileSegmentationEngineBSONEachRow(ReadBuffer & in, DB::Memory<> & memory, size_t
             throw Exception(ErrorCodes::INCORRECT_DATA, "Size of BSON document is invalid");
 
         size_t old_size = memory.size();
-        memory.resizeAmortized(old_size + document_size);
+        memory.resize(old_size + document_size);
         unalignedStoreLittleEndian<BSONSizeT>(memory.data() + old_size, document_size);
         in.readStrict(memory.data() + old_size + sizeof(document_size), document_size - sizeof(document_size));
         ++number_of_rows;
@@ -1236,8 +1111,7 @@ void registerInputFormatBSONEachRow(FormatFactory & factory)
     factory.registerInputFormat(
         "BSONEachRow",
         [](ReadBuffer & buf, const Block & sample, IRowInputFormat::Params params, const FormatSettings & settings)
-        { return std::make_shared<BSONEachRowRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings); },
-        /*supports_reset_parser=*/ true);
+        { return std::make_shared<BSONEachRowRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings); });
     factory.registerFileExtension("bson", "BSONEachRow");
 
     factory.setDocumentation("BSONEachRow", Documentation{
