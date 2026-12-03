@@ -9,7 +9,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # `reattach_tables_before_query_execution_probability` runs `DETACH` and `ATTACH` with full access,
-# so it must reattach only the tables that the user could reattach itself.
+# so it must reattach only the tables that the user could reattach itself: it requires `ALL ON *.*`.
 # A `GenerateRandom` table without a seed shows whether it was reattached: it chooses a new seed when it is attached.
 
 user="user_05617_${CLICKHOUSE_DATABASE}"
@@ -36,24 +36,26 @@ $CLICKHOUSE_CLIENT -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_quer
 after=$(sample)
 [ "$before" = "$after" ] && echo "default user: not reattached" || echo "default user: reattached"
 
-# `ATTACH` also requires `TABLE ENGINE` on the engine of the table (the test configuration has `table_engines_require_grant`).
+# `ATTACH` checks much more than the grants on the table itself (`TABLE ENGINE` on its engine, the grants on the targets
+# of a materialized view, ...), so only a user with `ALL ON *.*` gets the tables reattached.
 $CLICKHOUSE_CLIENT -q "
     DROP USER $user;
     CREATE USER $user IDENTIFIED WITH no_password;
     GRANT SELECT, DROP TABLE, DROP VIEW, CREATE TABLE, CREATE VIEW ON ${CLICKHOUSE_DATABASE}.* TO $user;
+    GRANT TABLE ENGINE ON GenerateRandom TO $user;
 "
 
 before=$(sample)
 $CLICKHOUSE_CLIENT --user "$user" -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1"
 after=$(sample)
-[ "$before" = "$after" ] && echo "user without TABLE ENGINE: not reattached" || echo "user without TABLE ENGINE: reattached"
+[ "$before" = "$after" ] && echo "user with grants on the database: not reattached" || echo "user with grants on the database: reattached"
 
-$CLICKHOUSE_CLIENT -q "GRANT TABLE ENGINE ON GenerateRandom TO $user"
+$CLICKHOUSE_CLIENT -q "GRANT ALL ON *.* TO $user"
 
 before=$(sample)
 $CLICKHOUSE_CLIENT --user "$user" -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1"
 after=$(sample)
-[ "$before" = "$after" ] && echo "user with TABLE ENGINE: not reattached" || echo "user with TABLE ENGINE: reattached"
+[ "$before" = "$after" ] && echo "user with ALL: not reattached" || echo "user with ALL: reattached"
 
 # A table defined with a table function is recreated by executing the function on `ATTACH`, which has its own access checks,
 # so it is not reattached even for the default user. `generateRandom` without a seed also chooses a new seed when it is attached.
@@ -67,7 +69,7 @@ function sample_func()
 before=$(sample_func)
 $CLICKHOUSE_CLIENT --user "$user" -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1"
 after=$(sample_func)
-[ "$before" = "$after" ] && echo "table function, restricted user: not reattached" || echo "table function, restricted user: reattached"
+[ "$before" = "$after" ] && echo "table function, user with ALL: not reattached" || echo "table function, user with ALL: reattached"
 
 before=$(sample_func)
 $CLICKHOUSE_CLIENT -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1"

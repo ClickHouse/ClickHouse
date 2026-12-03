@@ -8,8 +8,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # `reattach_tables_before_query_execution_probability` runs `DETACH` and `ATTACH` with full access,
-# so it must not reattach a table whose engine takes its configuration from a named collection
-# which the user has no access to: the user could not `ATTACH` such a table itself.
+# so it requires `ALL ON *.*`: it must not reattach a table whose engine takes its configuration from a named collection
+# which the user has no access to, because the user could not `ATTACH` such a table itself.
 
 user="user_05769_${CLICKHOUSE_DATABASE}"
 collection="collection_05769_${CLICKHOUSE_DATABASE}"
@@ -20,8 +20,8 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_url (x UInt64) ENGINE = URL($collection);
     DROP USER IF EXISTS $user;
     CREATE USER $user IDENTIFIED WITH no_password;
-    GRANT SELECT, DROP TABLE, DROP VIEW, CREATE TABLE, CREATE VIEW ON ${CLICKHOUSE_DATABASE}.* TO $user;
-    GRANT TABLE ENGINE ON URL TO $user;
+    GRANT ALL ON *.* TO $user;
+    REVOKE NAMED COLLECTION ON $collection FROM $user;
 "
 
 uuid=$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 't_url'")

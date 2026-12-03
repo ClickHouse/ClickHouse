@@ -9,6 +9,7 @@
 #include <Common/ThreadStatus.h>
 #include <Common/thread_local_rng.h>
 #include <Access/Common/AccessType.h>
+#include <Access/AccessRights.h>
 #include <Access/ContextAccess.h>
 #include <Core/Settings.h>
 #include <Databases/IDatabase.h>
@@ -21,8 +22,6 @@
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDropQuery.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageMaterializedView.h>
@@ -146,18 +145,21 @@ bool canBeReattached(const StoragePtr & table, const std::unordered_set<const IS
 }
 
 /// The internal queries run with full access, so require that the user could run them.
-/// It also checks `readonly` and `allow_ddl`. Whether the table is a view is not known for a table which is not loaded yet,
-/// so require the grants for both.
-/// `ATTACH` also requires `TABLE ENGINE` on the engine from the metadata (see `InterpreterCreateQuery`),
-/// so read the metadata as `ATTACH` does, which works for a table which is not loaded yet as well.
-/// The engine may take its configuration from a named collection, which requires `NAMED COLLECTION`
-/// on it (see `tryGetNamedCollectionWithOverrides`). The collection is referred to by the first argument of the engine
-/// if it is an identifier, so require the grant on such a name, even if the engine does not use named collections.
+/// Short `ATTACH` checks much more than `CREATE` on the table: `TABLE ENGINE` on the engine from the metadata,
+/// `NAMED COLLECTION` on the collection of the engine, the grants on the targets of a materialized view,
+/// the access to the tables read by its query, and the access of a table function. Instead of mirroring all of these
+/// checks, require full access: `ALL ON *.*` in the grants of the user (independently of the settings of the query,
+/// e.g. `allow_introspection_functions` does not matter). The grants for `DROP` and `CREATE` on the table are also
+/// checked with the settings of the query, which applies `readonly` and `allow_ddl`.
 /// A table defined with a table function is not reattached at all.
 bool isGrantedToReattach(const DatabasePtr & database, const String & table_name, const ContextPtr & context, const ContextPtr & query_context)
 {
     const String & database_name = database->getDatabaseName();
     const auto access = query_context->getAccess();
+
+    const auto access_rights = access->getAccessRights();
+    if (!access_rights || !access_rights->isGranted(AccessType::ALL))
+        return false;
 
     const AccessFlags flags = AccessFlags(AccessType::DROP_TABLE) | AccessType::DROP_VIEW | AccessType::CREATE_TABLE | AccessType::CREATE_VIEW;
     if (!access->isGranted(flags, database_name, table_name))
@@ -167,27 +169,10 @@ bool isGrantedToReattach(const DatabasePtr & database, const String & table_name
     if (!create_query)
         return false;
 
-    const auto & create = create_query->as<const ASTCreateQuery &>();
-
-    /// A table defined as `AS <table function>` is recreated by executing the table function on `ATTACH`,
-    /// which checks the access to the engine and the source of the function. The table function is not known
-    /// without parsing and resolving it, so such tables are never reattached.
-    if (create.as_table_function)
+    /// A table defined as `AS <table function>` is recreated by executing the table function on `ATTACH`
+    /// (e.g. `executable` runs a script), so such tables are never reattached.
+    if (create_query->as<const ASTCreateQuery &>().as_table_function)
         return false;
-
-    if (create.storage && create.storage->engine)
-    {
-        const auto & engine = *create.storage->engine;
-        if (!access->isGranted(AccessType::TABLE_ENGINE, engine.name))
-            return false;
-
-        if (engine.arguments && !engine.arguments->children.empty())
-        {
-            if (const auto * identifier = engine.arguments->children.front()->as<ASTIdentifier>();
-                identifier && !access->isGranted(AccessType::NAMED_COLLECTION, identifier->name()))
-                return false;
-        }
-    }
 
     return true;
 }
@@ -198,6 +183,11 @@ const Poco::Timespan probe_timeout(0, 1000);
 /// A table used by another query must not be reattached: `DETACH ... SYNC` would wait for that query to finish,
 /// and in an `Atomic` database it shuts the storage down under the running query.
 /// Another DDL on the table is excluded by the DDL guard held by the caller.
+/// This is a best-effort check: queries do not take the DDL guard, so a query can start using the table after the probe
+/// and before `DETACH`. It sees the same as with a concurrent `DETACH TABLE` by a user (an `Atomic` database lets it finish
+/// on the detached storage), and the table is attached back only after it stops using the table.
+/// Holding the probe lock until the `DETACH` would not help: the query would wait for it and then run on the detached storage,
+/// and `DETACH` from an `Ordinary` database takes the exclusive lock itself.
 bool isIdle(const StoragePtr & table, const ContextPtr & context)
 {
     /// The queries using a lazily loaded table lock the storage behind it, not the stand-in.
@@ -279,7 +269,7 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
 {
     auto log = getLogger("reattachRandomTables");
     const String & database_name = database->getDatabaseName();
-    const auto storages_with_action_locks = getStoragesWithActionLocks(context);
+    const auto action_locks_manager = context->getActionLocksManager();
 
     for (const auto & table_name : table_names)
     {
@@ -288,8 +278,9 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         /// The DDL guard is held from the checks until the table is detached,
         /// so that a concurrent `RENAME` or `EXCHANGE` cannot replace the checked table.
         DDLGuardPtr ddl_guard;
+        StoragePtr table;
         {
-            auto table = database->tryGetTable(table_name, context);
+            table = database->tryGetTable(table_name, context);
             if (!table)
                 continue;
 
@@ -302,11 +293,17 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
             if (database->tryGetTable(table_name, context) != table)
                 continue;
 
+            /// Collected for each table separately, right before its `DETACH`, so that it does not miss the action locks
+            /// added while the previous tables were reattached. `SYSTEM STOP ...` does not take the DDL guard.
             if (!isGrantedToReattach(database, table_name, context, query_context)
-                || !canBeReattached(table, storages_with_action_locks)
+                || !canBeReattached(table, getStoragesWithActionLocks(context))
                 || !isIdle(table, context))
                 continue;
         }
+
+        /// The action locks added to the table after the check above, e.g. by a concurrent `SYSTEM STOP MERGES`
+        /// which found the table before it was detached. They are carried over to the reattached table.
+        VectorWithMemoryTracking<StorageActionBlockType> late_action_types;
 
         FailPointInjection::pauseFailPoint(FailPoints::reattach_tables_pause_before_detach);
 
@@ -318,6 +315,11 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         {
             const UUID uuid = detachLocked(database, table_name, context, query_context);
             ddl_guard.reset();
+
+            /// The detached table cannot be found by name anymore, so only a query which already holds it can add a lock.
+            late_action_types = action_locks_manager->getActionTypes(table);
+            /// Otherwise the wait below would never finish.
+            table.reset();
 
             /// As `DETACH ... SYNC` does. The outer query can be cancelled while waiting.
             if (uuid != UUIDHelpers::Nil)
@@ -339,6 +341,7 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         {
             /// `ATTACH` takes the DDL guard itself.
             ddl_guard.reset();
+            table.reset();
 
             /// The metadata of a detached table stays in the database, the metadata of a dropped table does not.
             if (database->isTableExist(table_name, context) || !database->getDisk()->existsFile(database->getObjectMetadataPath(table_name)))
@@ -358,6 +361,15 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         {
             e.addMessage("While attaching table {} back (reattach_tables_before_query_execution_probability)", quoted_name);
             throw;
+        }
+
+        if (!late_action_types.empty())
+        {
+            if (auto reattached_table = database->tryGetTable(table_name, context))
+            {
+                for (const auto action_type : late_action_types)
+                    action_locks_manager->add(reattached_table, action_type);
+            }
         }
 
         LOG_TEST(log, "Reattached table {}", quoted_name);

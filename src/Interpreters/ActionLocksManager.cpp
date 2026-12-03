@@ -112,6 +112,23 @@ bool ActionLocksManager::hasAny(const StoragePtr & table) const
     return false;
 }
 
+VectorWithMemoryTracking<StorageActionBlockType> ActionLocksManager::getActionTypes(const StoragePtr & table) const
+{
+    VectorWithMemoryTracking<StorageActionBlockType> result;
+    const auto * key = lockKey(table);
+    std::lock_guard lock(mutex);
+
+    auto it = storage_locks.find(key);
+    if (it == storage_locks.end())
+        return result;
+
+    for (const auto & [action_type, action_lock] : it->second)
+        if (!action_lock.expired())
+            result.push_back(action_type);
+
+    return result;
+}
+
 bool ActionLocksManager::hasAny() const
 {
     std::lock_guard lock(mutex);

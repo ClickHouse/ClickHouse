@@ -4,6 +4,7 @@
 #include <Interpreters/StorageID.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/ActionLock.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <mutex>
@@ -30,6 +31,9 @@ public:
 
     /// Returns true if there is a non-expired lock of any type for a table
     bool hasAny(const StoragePtr & table) const;
+
+    /// Returns the types of the non-expired locks for a table
+    VectorWithMemoryTracking<StorageActionBlockType> getActionTypes(const StoragePtr & table) const;
 
     /// Returns true if there is a non-expired lock of any type for any table
     bool hasAny() const;

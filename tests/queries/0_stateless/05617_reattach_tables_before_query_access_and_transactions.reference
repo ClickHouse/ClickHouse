@@ -1,8 +1,8 @@
 restricted user: not reattached
 default user: reattached
-user without TABLE ENGINE: not reattached
-user with TABLE ENGINE: reattached
-table function, restricted user: not reattached
+user with grants on the database: not reattached
+user with ALL: reattached
+table function, user with ALL: not reattached
 table function, default user: not reattached
 transactions	[1]
 implicit transaction	1
