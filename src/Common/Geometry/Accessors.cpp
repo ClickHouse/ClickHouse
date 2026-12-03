@@ -448,6 +448,32 @@ void envelopeAsGeometry(const GeometryView & geometry, Geometry & result)
     boxToGeometry(box, result);
 }
 
+bool extentAsGeometry(std::span<const GeometryView> geometries, Geometry & result)
+{
+    Box extent;
+    bool has_points = false;
+    for (const GeometryView & geometry : geometries)
+    {
+        Box box;
+        if (!boundingBox(geometry, box))
+            continue;
+        if (!has_points)
+        {
+            extent = box;
+            has_points = true;
+            continue;
+        }
+        extent.min_corner.x = std::min(extent.min_corner.x, box.min_corner.x);
+        extent.min_corner.y = std::min(extent.min_corner.y, box.min_corner.y);
+        extent.max_corner.x = std::max(extent.max_corner.x, box.max_corner.x);
+        extent.max_corner.y = std::max(extent.max_corner.y, box.max_corner.y);
+    }
+    if (!has_points)
+        return false;
+    boxToGeometry(extent, result);
+    return true;
+}
+
 void boundingDiagonal(const GeometryView & geometry, Geometry & result)
 {
     result.clear(GeometryType::LineString);

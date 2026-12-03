@@ -413,6 +413,29 @@ Use `expandEnvelope` with the size 0 to get the box as a polygon in every case.
         values);
     registerPostGISAliases(factory, "envelope", {"ST_Envelope"});
 
+    registerGeometryFunction<&Geo::extentAsGeometry>(
+        factory,
+        "geometryExtent",
+        geometryFunctionDocumentation(
+            R"(
+Returns the bounding box of all the geometries of an array as a geometry. `ST_Extent` of PostGIS is an aggregate function that returns a value of the type `box2d`; here the function takes an array, so it is called as `geometryExtent(groupArray(geometry))`, and the result is the geometry that PostGIS makes of the box when it is used as a geometry.
+
+It is the polygon `(xmin ymin, xmin ymax, xmax ymax, xmax ymin, xmin ymin)`, which goes clockwise. If the box has no width or no height, it is a `LineString` of two points, and if it is a single point, it is a `Point`.
+
+The `NULL` elements of the array and the geometries without points are skipped. The result is `NULL` if no geometry has a point.
+)",
+            "geometryExtent(geometries)",
+            {{"geometries", "An array of geometries.", {"Array(Geometry)", "Array(String)"}}},
+            {"The bounding box: a `Polygon`, a `LineString` or a `Point`.", {"Geometry"}},
+            {{"A point and a line",
+              "SELECT asText(geometryExtent(['POINT(1 2)', 'LINESTRING(3 0,5 7)']))",
+              "POLYGON((1 0,1 7,5 7,5 0,1 0))"},
+             {"The box of the points of a table",
+              "SELECT asText(geometryExtent(groupArray(p))) FROM (SELECT makePoint(number, number * 2) AS p FROM numbers(4))",
+              "POLYGON((0 0,0 6,3 6,3 0,0 0))"}}),
+        values);
+    registerPostGISAliases(factory, "geometryExtent", {"ST_Extent"});
+
     GeometryFunctionOptions diagonal = values;
     diagonal.result_kind = GeometryKind::LineString;
     registerGeometryFunction<&Geo::boundingDiagonal, &Geo::boundingDiagonalFits>(

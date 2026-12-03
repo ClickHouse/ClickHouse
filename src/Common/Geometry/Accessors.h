@@ -3,6 +3,7 @@
 #include <Common/Geometry/Geometry.h>
 
 #include <optional>
+#include <span>
 #include <string_view>
 
 /** Accessors of geometries: the functions of PostGIS that read the structure and the coordinates of a geometry
@@ -118,6 +119,10 @@ void boxToGeometry(const Box & box, Geometry & result);
 
 /// `ST_Envelope`: the bounding box as a geometry (see `boxToGeometry`). An empty geometry is returned as it is.
 void envelopeAsGeometry(const GeometryView & geometry, Geometry & result);
+
+/// `ST_Extent`, which is an aggregate function in PostGIS: the bounding box of all the geometries as a geometry
+/// (see `boxToGeometry`). The geometries without points do not count; false if no geometry has a point.
+bool extentAsGeometry(std::span<const GeometryView> geometries, Geometry & result);
 
 /// `ST_BoundingDiagonal`: the line from the minimum to the maximum corner of the bounding box; an empty line
 /// for an empty geometry.

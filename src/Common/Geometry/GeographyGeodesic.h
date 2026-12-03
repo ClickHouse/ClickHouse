@@ -12,9 +12,9 @@
   * of the 6-th order. PostGIS calculates on the spheroid with the same library, so the results are the ones of PostGIS
   * up to the last bits.
   *
-  * This is not `Geodesic.h`: that one reproduces Boost.Geometry bit for bit, with its deviations from GeographicLib
-  * (a shorter series along the meridians, no result for some nearly antipodal points), and has only the distance.
-  * Here the solution is complete and accurate (about 15 nanometers) for all pairs of points.
+  * The solution is complete and accurate (about 15 nanometers) for all pairs of points. It is not the one of
+  * Boost.Geometry with `strategy::karney`, which has a shorter series along the meridians (an error of up to
+  * 2.5 micrometers) and no result for some nearly antipodal points.
   *
   * Angles are in degrees, distances in meters, areas in square meters. A longitude can be any finite number;
   * a latitude must be in [-90, 90], otherwise the results are NaN. No function loops without a bound.
