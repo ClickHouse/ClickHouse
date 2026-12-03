@@ -5,7 +5,6 @@
 #include <Parsers/ASTOptimizeQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionListParsers.h>
-#include <Parsers/parseDatabaseAndTableName.h>
 
 
 namespace DB
@@ -36,6 +35,8 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     ParserKeyword s_cleanup(Keyword::CLEANUP);
     ParserKeyword s_manifest(Keyword::MANIFEST);
     ParserKeyword s_by(Keyword::BY);
+    ParserToken s_dot(TokenType::Dot);
+    ParserIdentifier name_p(true);
     ParserPartition partition_p;
 
     ASTPtr database;
@@ -52,8 +53,15 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     if (!s_optimize_table.ignore(pos, expected))
         return false;
 
-    if (!parseDatabaseAndTableAsAST(pos, expected, database, table))
+    if (!name_p.parse(pos, table, expected))
         return false;
+
+    if (s_dot.ignore(pos, expected))
+    {
+        database = table;
+        if (!name_p.parse(pos, table, expected))
+            return false;
+    }
 
     if (ParserKeyword{Keyword::ON}.ignore(pos, expected) && !ASTQueryWithOnCluster::parse(pos, cluster_str, expected))
         return false;
@@ -212,8 +220,6 @@ ORDER BY name;
 ## BY expression {#by-expression}
 
 If you want to perform deduplication on custom set of columns rather than on all, you can specify list of columns explicitly or use any combination of [`*`](/reference/statements/select/index#asterisk), [`COLUMNS`](/reference/statements/select/index#select-clause) or [`EXCEPT`](/reference/statements/select/except_modifier) expressions. The explicitly written or implicitly expanded list of columns must include all columns specified in row ordering expression (both primary and sorting keys) and partitioning expression (partitioning key).
-
-`DEDUPLICATE` requires the `SELECT` privilege on the columns it compares: all columns without `BY`, otherwise the listed columns after `*` and `COLUMNS` are expanded. With `ON CLUSTER`, it requires `SELECT` on the whole table, unless the hosts run the query as the user. They do when the server setting `distributed_ddl_use_initial_user_and_roles` is enabled on every host and `distributed_ddl_entry_format_version` is at least 8.
 
 <Note>
 Notice that `*` behaves just like in `SELECT`: [MATERIALIZED](/reference/statements/create/view#materialized-view) and [ALIAS](/reference/statements/create/table#alias) columns are not used for expansion.

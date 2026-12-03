@@ -13,22 +13,13 @@
 
 
 #include "Poco/RandomStream.h"
-#include "Poco/Error.h"
-#include "Poco/Exception.h"
-#include <algorithm>
-#include <cerrno>
+#include "Poco/Random.h"
+#include "Poco/SHA1Engine.h"
+#if   defined(POCO_OS_FAMILY_UNIX)
+#include <fcntl.h>
 #include <unistd.h>
-#if defined(__linux__)
-#include <sys/syscall.h>
-#else
-#include <sys/random.h>
 #endif
-#if defined(__has_feature)
-#if __has_feature(memory_sanitizer)
-#include <sanitizer/msan_interface.h>
-#define POCO_RANDOM_STREAM_MSAN 1
-#endif
-#endif
+#include <ctime>
 
 
 namespace Poco {
@@ -46,37 +37,52 @@ RandomBuf::~RandomBuf()
 
 int RandomBuf::readFromDevice(char* buffer, std::streamsize length)
 {
-	std::size_t n = 0;
-	const std::size_t size = static_cast<std::size_t>(length);
-	while (n < size)
+	int n = 0;
+
+	#if defined(POCO_OS_FAMILY_UNIX)
+	int fd = open("/dev/urandom", O_RDONLY, 0);
+	if (fd >= 0)
 	{
-#if defined(__linux__)
-		/// Old glibc (e.g. the ppc64le sysroot) has no `getrandom` and `getentropy`, so make the system call directly.
-		const long res = ::syscall(SYS_getrandom, buffer + n, size - n, 0);
-		if (res < 0)
-		{
-			if (errno == EINTR)
-				continue;
-			throw SystemException("Cannot get random bytes with getrandom: " + Error::getMessage(errno), errno);
-		}
-#if defined(POCO_RANDOM_STREAM_MSAN)
-		/// MemorySanitizer does not know that a direct system call writes the buffer.
-		__msan_unpoison(buffer + n, static_cast<std::size_t>(res));
-#endif
-		n += static_cast<std::size_t>(res);
-#else
-		/// `getentropy` returns at most 256 bytes at once.
-		const std::size_t chunk = std::min<std::size_t>(size - n, 256);
-		if (::getentropy(buffer + n, chunk) != 0)
-		{
-			if (errno == EINTR)
-				continue;
-			throw SystemException("Cannot get random bytes with getentropy: " + Error::getMessage(errno), errno);
-		}
-		n += chunk;
-#endif
+		n = read(fd, buffer, length);
+		close(fd);
 	}
-	return static_cast<int>(n);
+	#endif
+	if (n <= 0)
+	{
+		// x is here as a source of randomness, so it does not make
+		// much sense to protect it with a Mutex.
+		static UInt32 x = 0;
+		Random rnd1(256);
+		Random rnd2(64);
+		x += rnd1.next();
+
+		n = 0;
+		SHA1Engine engine;
+		UInt32 t = (UInt32) std::time(NULL);
+		engine.update(&t, sizeof(t));
+		void* p = this;
+		engine.update(&p, sizeof(p));
+		engine.update(buffer, length);
+		UInt32 junk[32];
+		engine.update(junk, sizeof(junk));
+		while (n < length)
+		{
+			for (int i = 0; i < 100; ++i)
+			{
+				UInt32 r = rnd2.next();
+				engine.update(&r, sizeof(r));
+				engine.update(&x, sizeof(x));
+				x += rnd1.next();
+			}
+			DigestEngine::Digest d = engine.digest();
+			for (DigestEngine::Digest::const_iterator it = d.begin(); it != d.end() && n < length; ++it, ++n)
+			{
+				engine.update(*it);
+				*buffer++ = *it++;
+			}
+		}
+	}
+	return n;
 }
 
 
@@ -100,9 +106,6 @@ RandomBuf* RandomIOS::rdbuf()
 RandomInputStream::RandomInputStream(): std::istream(&_buf)
 {
 	poco_ios_init(&_buf);
-	/// Without it, `std::istream` swallows an exception of the stream buffer and only sets `badbit`,
-	/// so a caller would get no random bytes without noticing.
-	exceptions(std::ios::badbit);
 }
 
 

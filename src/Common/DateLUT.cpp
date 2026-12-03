@@ -1,19 +1,19 @@
 #include <Common/DateLUT.h>
-#include <Common/ServerOwnedMemory.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
 
 #include <Interpreters/Context.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/DateLUTImpl.h>
-#include <Common/Exception.h>
 #include <Common/filesystemHelpers.h>
-#include <Common/SipHash.h>
 #include <Core/Settings.h>
-#include <IO/ReadBufferFromFile.h>
 
+#include <Poco/DigestStream.h>
 #include <Poco/Exception.h>
+#include <Poco/SHA1Engine.h>
 
 #include <filesystem>
+#include <fstream>
 
 namespace DB
 {
@@ -21,26 +21,22 @@ namespace Setting
 {
     extern const SettingsTimezone session_timezone;
 }
-namespace ErrorCodes
-{
-    extern const int BAD_ARGUMENTS;
-}
 }
 
 namespace
 {
 
-/// A fingerprint of the contents of a file, to find the file with the same contents in the time zone database.
-UInt128 calcFileHash(const std::string & path)
+Poco::DigestEngine::Digest calcSHA1(const std::string & path)
 {
-    DB::ReadBufferFromFile in(path);
-    SipHash hash;
-    while (!in.eof())
-    {
-        hash.update(in.position(), in.available());
-        in.position() = in.buffer().end();
-    }
-    return hash.get128();
+    std::ifstream stream(path);
+    if (!stream)
+        throw Poco::Exception("Error while opening file: '" + path + "'.");
+    Poco::SHA1Engine digest_engine;
+    Poco::DigestInputStream digest_stream(digest_engine, stream);
+    digest_stream.ignore(std::numeric_limits<std::streamsize>::max());
+    if (!stream.eof())
+        throw Poco::Exception("Error while reading file: '" + path + "'.");
+    return digest_engine.digest();
 }
 
 
@@ -165,7 +161,7 @@ std::string determineDefaultTimeZone()
         /// and try to find the file with exact same contents in the database.
 
         size_t tzfile_size = fs::file_size(tz_file_path);
-        const UInt128 tzfile_hash = calcFileHash(tz_file_path.string());
+        Poco::SHA1Engine::Digest tzfile_sha1 = calcSHA1(tz_file_path.string());
 
         fs::recursive_directory_iterator begin(tz_database_path);
         fs::recursive_directory_iterator end;
@@ -183,7 +179,7 @@ std::string determineDefaultTimeZone()
             if (!fs::is_regular_file(*candidate_it) || path.filename() == "localtime")
                 continue;
 
-            if (fs::file_size(path) == tzfile_size && calcFileHash(path.string()) == tzfile_hash)
+            if (fs::file_size(path) == tzfile_size && calcSHA1(path.string()) == tzfile_sha1)
                 return path.lexically_relative(tz_database_path).string();
         }
     }
@@ -203,6 +199,8 @@ std::string determineDefaultTimeZone()
 
 const DateLUTImpl & DateLUT::instance()
 {
+    const auto & date_lut = getInstance();
+
     std::optional<std::string> timezone_from_context;
     if (DB::CurrentThread::isInitialized())
     {
@@ -222,7 +220,7 @@ const DateLUTImpl & DateLUT::instance()
     }
 
     if (timezone_from_context.has_value() && !timezone_from_context->empty())
-        return instance(*timezone_from_context);
+        return date_lut.getImplementation(*timezone_from_context);
 
     return serverTimezoneInstance();
 }
@@ -244,35 +242,35 @@ DateLUT::DateLUT()
               "`Fixed/UTC±HH:MM:SS`.");
 
     default_impl.store(&getImplementation(default_time_zone), std::memory_order_release);
-    utc_impl = &getImplementation("UTC");
 }
 
 
 const DateLUTImpl & DateLUT::getImplementation(std::string_view time_zone) const
 {
-    std::string name(time_zone);
+    std::lock_guard lock(mutex);
+
+    auto [it, inserted] = impls.emplace(time_zone, nullptr);
+    if (inserted)
     {
-        std::lock_guard lock(mutex);
-        if (auto it = impls.find(name); it != impls.end())
-            return *it->second;
+        /// Lives as long as the process, not the query that first named this time zone.
+        MemoryTrackerBlockerInThread not_charged_to_the_query;
+
+        try
+        {
+            it->second = std::unique_ptr<DateLUTImpl>(new DateLUTImpl(time_zone));
+        }
+        catch (...)
+        {
+            /// `DateLUTImpl` construction throws for an unknown time zone. Erase the just-inserted
+            /// empty slot; otherwise a stream of distinct invalid time zone names (which can come from
+            /// untrusted input, e.g. binary type decoding or `toDateTime(x, '<garbage>')`) would grow
+            /// this cache without bound, since entries are never evicted.
+            impls.erase(it);
+            throw;
+        }
     }
 
-    if (!DateLUTImpl::isSupportedTimeZoneName(time_zone))
-        throw DB::Exception(
-            DB::ErrorCodes::BAD_ARGUMENTS,
-            "Time zone {} is not supported. Use a name from `system.time_zones`, or a fixed UTC offset "
-            "spelled `Fixed/UTC±HH:MM:SS`, which has to be a whole number of quarters of an hour, no "
-            "further from UTC than 14 hours",
-            time_zone);
-
-    /// Lives as long as the process, not the query that first named this time zone.
-    ServerOwnedMemoryScope not_charged_to_the_query;
-    /// Built without `mutex`, so that lookups of other time zones do not wait for it.
-    DateLUTImplPtr impl(new DateLUTImpl(time_zone));
-
-    std::lock_guard lock(mutex);
-    /// If another thread has built the same time zone meanwhile, its table is kept and `impl` is freed.
-    return *impls.try_emplace(std::move(name), std::move(impl)).first->second;
+    return *it->second;
 }
 
 DateLUT & DateLUT::getInstance()

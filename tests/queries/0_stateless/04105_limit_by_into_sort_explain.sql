@@ -5,8 +5,6 @@ SET explain_query_plan_default = 'legacy';
 -- This test inspects the pipeline shape of the LIMIT BY into sort optimization; the primary-key-range
 -- sharding of the `full_sorting_merge` join below would split it into per-range merge joins.
 SET query_plan_join_shard_by_pk_ranges = 0;
--- The pipeline width must stay `max_threads`; the free-memory limiter lowers it under load.
-SET max_threads_min_free_memory_per_thread = 0;
 
 -- { echo }
 
