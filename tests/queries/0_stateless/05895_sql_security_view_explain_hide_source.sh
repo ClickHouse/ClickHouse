@@ -69,7 +69,8 @@ for view in definer_view none_view; do
         "EXPLAIN ESTIMATE SELECT * FROM $db.$view" \
         "EXPLAIN WHATIF SELECT * FROM $db.$view WHERE x = 1" \
         "EXPLAIN actions = 1 SELECT * FROM $db.$view WHERE hasToken(s, 'a')" \
-        "EXPLAIN actions = 1 SELECT * FROM $db.$view WHERE hasToken(s, 'a') SETTINGS optimize_move_to_prewhere = 0"; do
+        "EXPLAIN actions = 1 SELECT * FROM $db.$view WHERE hasToken(s, 'a') SETTINGS optimize_move_to_prewhere = 0" \
+        "EXPLAIN SELECT count() FROM $db.$view WHERE hasToken(s, 'a')"; do
         leaks "$reader" "$query"
     done
 

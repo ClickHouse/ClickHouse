@@ -10,6 +10,7 @@
 0
 0
 0
+0
 -- definer_view: the exception about a forced projection names no projection
 PROJECTION_NOT_USED
 0
@@ -21,6 +22,7 @@ definer_view
 1	a
 a	1
 -- none_view: the reader sees no private name
+0
 0
 0
 0
