@@ -5,7 +5,6 @@
 #include <Backups/BackupIO.h>
 #include <Backups/IBackupEntry.h>
 #include <Backups/BackupIO_S3.h>
-#include <Backups/getBackupDataFileName.h>
 #include <Backups/findCharacterNotPreservedByXML.h>
 #include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
@@ -75,6 +74,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int NO_BASE_BACKUP;
     extern const int WRONG_BASE_BACKUP;
+    extern const int BACKUP_ENTRY_ALREADY_EXISTS;
     extern const int BACKUP_ENTRY_NOT_FOUND;
     extern const int BACKUP_IS_EMPTY;
     extern const int CANNOT_RESTORE_TO_NONENCRYPTED_DISK;
@@ -222,8 +222,6 @@ BackupImpl::BackupImpl(
     , archive_params(archive_params_)
     , open_mode(OpenMode::WRITE)
     , writer(std::move(writer_))
-    , data_file_name_generator(params.data_file_name_generator)
-    , data_file_name_prefix_length(params.data_file_name_prefix_length)
     , coordination(params.backup_coordination)
     , uuid(params.backup_uuid)
     , backup_id(params.backup_id)
@@ -431,6 +429,9 @@ std::shared_ptr<const IBackup> BackupImpl::getBaseBackupUnlocked() const
         }
 
         BackupFactory::CreateParams base_params = params.getCreateParamsForBaseBackup(std::move(effective_base_backup_info), archive_params.password);
+        /// A backup being written only looks up the sizes and checksums of the files of its base, to skip the files the base
+        /// already has. For a base of millions of files, the rest of the information about its files takes gigabytes.
+        base_params.for_file_lookups_only = (open_mode == OpenMode::WRITE);
         base_backup = BackupFactory::instance().createBackup(base_params);
 
         if ((open_mode == OpenMode::READ) && (base_backup_uuid != base_backup->getUUID()))
@@ -569,8 +570,8 @@ void BackupImpl::writeBackupMetadata()
     *out << "<uuid>" << toString(*uuid) << "</uuid>";
     if (!backup_id.empty())
         *out << "<backup_id>" << xml << xml_string("backup_id", backup_id) << "</backup_id>";
-    if (data_file_name_generator != BackupDataFileNameGeneratorType::FirstFileName)
-        *out << "<data_file_name_generator>" << SettingFieldBackupDataFileNameGeneratorTypeTraits::toString(data_file_name_generator)
+    if (params.data_file_name_generator != BackupDataFileNameGeneratorType::FirstFileName)
+        *out << "<data_file_name_generator>" << SettingFieldBackupDataFileNameGeneratorTypeTraits::toString(params.data_file_name_generator)
              << "</data_file_name_generator>";
 
     /// Iterate in place instead of copying all file infos (a backup can contain millions).
@@ -625,8 +626,8 @@ void BackupImpl::writeBackupMetadata()
 
     num_files = num_all_file_infos;
     total_size = 0;
-    num_entries = 0;
-    size_of_entries = 0;
+    num_entries = coordination->getNumEntries();
+    size_of_entries = coordination->getSizeOfEntries();
 
     *out << "<contents>";
     coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & info)
@@ -662,15 +663,6 @@ void BackupImpl::writeBackupMetadata()
         }
 
         total_size += info.size;
-        bool has_entry = !params.deduplicate_files
-            || (info.size && (info.size != info.base_size)
-                && (info.data_file_name.empty()
-                    || info.data_file_name == getBackupDataFileName(info, data_file_name_generator, data_file_name_prefix_length)));
-        if (has_entry)
-        {
-            ++num_entries;
-            size_of_entries += info.size - info.base_size;
-        }
 
         *out << "</file>";
     });
@@ -694,22 +686,13 @@ void BackupImpl::recalculateMetadataCounters()
 {
     num_files = 0;
     total_size = 0;
-    num_entries = 0;
-    size_of_entries = 0;
+    num_entries = coordination->getNumEntries();
+    size_of_entries = coordination->getSizeOfEntries();
 
     coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & info)
     {
         ++num_files;
         total_size += info.size;
-        const bool has_entry = !params.deduplicate_files
-            || (info.size && info.size != info.base_size
-                && (info.data_file_name.empty()
-                    || info.data_file_name == getBackupDataFileName(info, data_file_name_generator, data_file_name_prefix_length)));
-        if (has_entry)
-        {
-            ++num_entries;
-            size_of_entries += info.size - info.base_size;
-        }
     });
 
     uncompressed_size = size_of_entries + writer->getFileSize(METADATA_FILE_NAME);
@@ -746,6 +729,8 @@ void BackupImpl::readBackupMetadata()
     size_of_entries = 0;
 
     bool contents_seen = false;
+    /// Absent in manifests written before the setting existed, when every backup was deduplicated.
+    bool deduplicate_files = true;
 
     /// Strict parsers: reject trailing garbage / unknown boolean text (fail closed with BACKUP_DAMAGED)
     /// instead of DB::parse's lenient truncation (e.g. <size>12x34</size> read as 12).
@@ -760,7 +745,7 @@ void BackupImpl::readBackupMetadata()
                 ErrorCodes::BACKUP_DAMAGED, "Backup {}: Cannot parse <{}> value {}", backup_name_for_logging, key, quoteString(value));
         return result;
     };
-    auto to_bool = [&](const String & value, const String & key) -> bool
+    auto to_bool = [&](const String & value, std::string_view key) -> bool
     {
         if (value == "true" || value == "1")
             return true;
@@ -774,7 +759,7 @@ void BackupImpl::readBackupMetadata()
 
     handler.on_header = [&](const BackupMetadataHandler::Fields & h)
     {
-        auto req = [&](const String & key) -> const String &
+        auto req = [&](const Poco::XML::XMLString & key) -> const String &
         {
             auto it = h.find(key);
             if (it == h.end())
@@ -796,6 +781,9 @@ void BackupImpl::readBackupMetadata()
 
         if (h.contains("backup_id"))
             backup_id = req("backup_id");
+
+        if (h.contains("deduplicate_files"))
+            deduplicate_files = to_bool(req("deduplicate_files"), "deduplicate_files");
 
         if (h.contains("base_backup") && !base_backup_info)
         {
@@ -819,12 +807,24 @@ void BackupImpl::readBackupMetadata()
         contents_seen = true;
     };
 
+    /// Many files of a backup have the same size and checksum (e.g. `columns.txt` of the parts of a table), so the keys
+    /// are deduplicated while they are read, whenever their number doubles since the previous time: this keeps the vector
+    /// at about twice the number of distinct keys, however many duplicates there are.
+    static constexpr size_t min_num_sizes_and_checksums_to_deduplicate = 65536;
+    size_t num_sizes_and_checksums_after_deduplication = 0;
+    auto deduplicate_sizes_and_checksums = [&]() TSA_NO_THREAD_SAFETY_ANALYSIS
+    {
+        std::ranges::sort(sizes_and_checksums);
+        sizes_and_checksums.erase(std::ranges::unique(sizes_and_checksums).begin(), sizes_and_checksums.end());
+        num_sizes_and_checksums_after_deduplication = sizes_and_checksums.size();
+    };
+
     /// `readBackupMetadata` runs under `mutex` (TSA_REQUIRES), and `on_file` is invoked synchronously from
-    /// `parseMemoryNP` below while that lock is held, so the guarded members are safe to touch here. TSA cannot
+    /// `parse` below while that lock is held, so the guarded members are safe to touch here. TSA cannot
     /// see through the lambda boundary, hence the explicit suppression.
     handler.on_file = [&](const BackupMetadataHandler::Fields & f) TSA_NO_THREAD_SAFETY_ANALYSIS
     {
-        auto req = [&](const String & key) -> const String &
+        auto req = [&](const Poco::XML::XMLString & key) -> const String &
         {
             auto it = f.find(key);
             if (it == f.end())
@@ -832,12 +832,12 @@ void BackupImpl::readBackupMetadata()
                     ErrorCodes::BACKUP_DAMAGED, "Backup {}: Cannot read <{}> of a file from metadata", backup_name_for_logging, key);
             return it->second;
         };
-        auto opt = [&](const String & key, const String & def) -> String
+        auto opt = [&](const Poco::XML::XMLString & key, const String & def) -> String
         {
             auto it = f.find(key);
             return it == f.end() ? def : it->second;
         };
-        auto get_bool = [&](const String & key, bool def)
+        auto get_bool = [&](const Poco::XML::XMLString & key, bool def)
         {
             auto it = f.find(key);
             return it == f.end() ? def : to_bool(it->second, key);
@@ -889,7 +889,7 @@ void BackupImpl::readBackupMetadata()
         /// Update counters before `info` is moved below.
         ++num_files;
         total_size += info.size;
-        bool has_entry = !params.deduplicate_files || (info.size && (info.size != info.base_size) && (info.data_file_name.empty() || info.data_file_name == info.file_name));
+        bool has_entry = !deduplicate_files || (info.size && (info.size != info.base_size) && (info.data_file_name.empty() || info.data_file_name == info.file_name));
         if (has_entry)
         {
             ++num_entries;
@@ -919,7 +919,17 @@ void BackupImpl::readBackupMetadata()
         {
             file_names.emplace(info.file_name, size_and_checksum);
             if (info.size)
-                file_infos.try_emplace(size_and_checksum, std::move(info));
+            {
+                if (params.for_file_lookups_only)
+                {
+                    sizes_and_checksums.push_back(size_and_checksum);
+                    if (sizes_and_checksums.size()
+                        >= std::max(min_num_sizes_and_checksums_to_deduplicate, 2 * num_sizes_and_checksums_after_deduplication))
+                        deduplicate_sizes_and_checksums();
+                }
+                else
+                    file_infos.try_emplace(size_and_checksum, std::move(info));
+            }
         }
     };
 
@@ -960,6 +970,9 @@ void BackupImpl::readBackupMetadata()
     /// unset - and must be rejected instead of being treated as an empty backup.
     if (!contents_seen)
         throw Exception(ErrorCodes::BACKUP_DAMAGED, "Backup {}: Metadata has no <contents>", backup_name_for_logging);
+
+    deduplicate_sizes_and_checksums();
+    sizes_and_checksums.shrink_to_fit();
 
     uncompressed_size = size_of_entries + metadata_in.count();
 
@@ -1326,6 +1339,8 @@ bool BackupImpl::fileExists(const SizeAndChecksum & size_and_checksum) const
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
 
     std::lock_guard lock{mutex};
+    if (params.for_file_lookups_only)
+        return std::ranges::binary_search(sizes_and_checksums, size_and_checksum);
     return file_infos.contains(size_and_checksum);
 }
 
@@ -1387,6 +1402,9 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
 {
     if (open_mode == OpenMode::WRITE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
+
+    if (params.for_file_lookups_only)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup {}: Opened only to look up its files, it can't be read from", backup_name_for_logging);
 
     // Zero-sized files are not inserted into `file_infos` during metadata load,
     // but they are present in `file_names`. Short-circuit them here and return
@@ -1565,6 +1583,9 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
     if (open_mode == OpenMode::WRITE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
 
+    if (params.for_file_lookups_only)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup {}: Opened only to look up its files, it can't be read from", backup_name_for_logging);
+
     if (size_and_checksum.first == 0)
     {
         /// Entry's data is empty.
@@ -1668,6 +1689,52 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
 }
 
 
+void BackupImpl::checkDataFileNamesDoNotCollideIgnoringCase()
+{
+    /// The checksum generator names data files in lowercase hex.
+    if (params.deduplicate_files && (params.data_file_name_generator == BackupDataFileNameGeneratorType::Checksum))
+        return;
+
+    if (!writer->isCaseInsensitive())
+        return;
+
+    std::vector<std::string_view> names;
+    coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & info)
+    {
+        /// Files with an object key are not written to the destination.
+        if (!info.object_key.empty())
+            return;
+        if (!info.data_file_name.empty())
+            names.emplace_back(info.data_file_name);
+        for (const auto & data_file_copy : info.data_file_copies)
+            names.emplace_back(data_file_copy);
+    });
+
+    auto less_ignoring_case = [](std::string_view lhs, std::string_view rhs)
+    {
+        return std::lexicographical_compare(
+            lhs.begin(), lhs.end(), rhs.begin(), rhs.end(), [](char x, char y) { return toLowerASCII(x) < toLowerASCII(y); });
+    };
+    std::sort(names.begin(), names.end(), less_ignoring_case);
+
+    /// Equal names belong to deduplicated files, which share one data file.
+    auto it = std::adjacent_find(
+        names.begin(), names.end(), [](std::string_view lhs, std::string_view rhs) { return (lhs != rhs) && equalsCaseInsensitive(lhs, rhs); });
+    if (it == names.end())
+        return;
+
+    throw Exception(
+        ErrorCodes::BACKUP_ENTRY_ALREADY_EXISTS,
+        "Cannot write backup {} to a case-insensitive destination: its files {} and {} differ only in case, so one would overwrite "
+        "the other. Use {}",
+        backup_name_for_logging,
+        quoteString(*it),
+        quoteString(*std::next(it)),
+        params.deduplicate_files ? "the setting data_file_name_generator = 'checksum', an archive, or a case-sensitive destination"
+                                 : "an archive or a case-sensitive destination");
+}
+
+
 void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
 {
     /// we don't write anything for reference files
@@ -1696,11 +1763,14 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
     bool from_immutable_file = entry->isFromImmutableFile();
     String src_file_desc = src_file_path.empty() ? "memory buffer" : ("file " + src_file_path);
 
-    if (info.data_file_name.empty())
+    if (!info.hasDataToWrite())
     {
         LOG_TRACE(log, "Writing backup for file {} from {}: skipped, {}", info.data_file_name, src_file_desc, !info.size ? "empty" : "base backup has it");
         return;
     }
+
+    if (!use_archive)
+        callOnce(data_file_names_check_once, [this] { checkDataFileNamesDoNotCollideIgnoringCase(); });
 
     if (!coordination->startWritingFile(info.data_file_index))
     {
@@ -1723,7 +1793,12 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
         if (src_disk && from_immutable_file)
         {
             LOG_TRACE(log, "Writing backup for file {} from {} (disk {}): data file #{}", info.data_file_name, src_file_desc, src_disk->getName(), info.data_file_index);
-            writer->copyFileFromDisk(info.data_file_name, src_disk, src_file_path, info.encrypted_by_disk, info.base_size, info.size - info.base_size);
+            if (!writer->copyFileFromDiskNatively(
+                    info.data_file_name, src_disk, src_file_path, info.encrypted_by_disk, info.base_size, info.size - info.base_size))
+            {
+                writer->copyFileFromDiskWithFallback(
+                    info.data_file_name, src_disk, src_file_path, info.encrypted_by_disk, info.base_size, info.size - info.base_size);
+            }
         }
         else
         {
@@ -1773,6 +1848,7 @@ void BackupImpl::finalizeWriting()
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_before_writing_metadata is triggered");
         });
+        started_writing_metadata = true;
 #if CLICKHOUSE_CLOUD && USE_SSL
         if (!use_archive)
             uncompressed_size += encryption_sidecar->write();
@@ -1877,7 +1953,7 @@ bool BackupImpl::setIsCorrupted() noexcept
 
         if (writing_finalized)
         {
-            LOG_WARNING(log, "An error happened after the backup was completed successfully, the backup must be correct!");
+            LOG_WARNING(log, "An error happened after the backup was completed successfully, the backup must be correct");
             return false;
         }
 
@@ -1955,6 +2031,28 @@ bool BackupImpl::tryRemoveAllFiles() noexcept
     catch (...)
     {
         DB::tryLogCurrentException(log, "Caught exception while removing files of a corrupted backup");
+        return false;
+    }
+}
+
+
+bool BackupImpl::tryRemoveLockFileIfNothingWritten() noexcept
+{
+    try
+    {
+        std::lock_guard lock{mutex};
+        if (!corrupted || use_archive || lock_file_before_first_file_checked || started_writing_metadata)
+            return false;
+
+        LOG_INFO(log, "Removing the lock file of backup {}, nothing else was written", backup_name_for_logging);
+        if (!tryRemoveOwnLockFile())
+            return false;
+        writer->removeEmptyRootDirectory();
+        return true;
+    }
+    catch (...)
+    {
+        DB::tryLogCurrentException(log, "Caught exception while removing the lock file of a corrupted backup");
         return false;
     }
 }
