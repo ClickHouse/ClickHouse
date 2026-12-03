@@ -6700,20 +6700,49 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
 namespace
 {
 
-/// A backup entry of a file of a `leader_election` table: `check_leadership` runs before every access to the file.
+/// A backup entry of a file of a `leader_election` table: the file is read only in the leadership epoch that has
+/// admitted the backup.
 ///
 /// The entries address the files of the parts by path, and the backup reads them long after the entries were
 /// made. The files of a part do not change while this node is the leader that has admitted the backup. After a
 /// leadership change another node may remove the part, and the name of the part may be given to another part
 /// (the block numbers are counted from the beginning after the table is emptied and a leader restarts). Once this
 /// node has refreshed what it knows about the disk, the path leads to the files of that other part, and the
-/// backup would store them under the sizes and the checksums of the original one. So the backup fails as soon
-/// as it comes to a file in another leadership epoch.
+/// backup would store them under the sizes and the checksums of the original one.
+///
+/// So `check_leadership` runs before the path is resolved to the blobs of the file and once more after that (see
+/// `inAdmissionEpoch`). A node that is the writable leader of the admission epoch after the resolution has been
+/// that leader all the time since the admission, whatever the thread has waited for in between: the epoch is
+/// incremented at every acquisition. So the blobs are the ones of the original file. What is read from them
+/// later is the original content, or the read fails: the key of a blob is not given to other content. The same
+/// holds for the small files that an entry has read into memory when it was made, after the admission.
+///
+/// The entry gives no disk. With a disk the backup copies the file by its path on its own, natively or through
+/// the buffers of the disk (see `BackupImpl::writeFile`): it resolves the path outside of the entry, after it has
+/// waited for the destination. Without a disk every byte goes through `getReadBuffer`, so a backup of such a table
+/// to an object storage of the same kind is not copied on the side of the object storage.
 class BackupEntryFencedByLeadership final : public IBackupEntry
 {
 public:
     using CheckLeadership = std::shared_ptr<const std::function<void()>>;
 
+private:
+    BackupEntryPtr entry;
+    /// One for all the entries of a backup of a table.
+    CheckLeadership check_leadership;
+
+    /// Runs `access`, which resolves the path of the file, and makes sure that the node has been the writable
+    /// leader of the admission epoch when the path was resolved.
+    template <typename Access>
+    auto inAdmissionEpoch(Access && access) const
+    {
+        (*check_leadership)();
+        auto result = access();
+        (*check_leadership)();
+        return result;
+    }
+
+public:
     BackupEntryFencedByLeadership(BackupEntryPtr entry_, CheckLeadership check_leadership_)
         : entry(std::move(entry_))
         , check_leadership(std::move(check_leadership_))
@@ -6722,37 +6751,39 @@ public:
 
     [[nodiscard]] std::unique_ptr<SeekableReadBuffer> getReadBuffer(const ReadSettings & read_settings) const override
     {
-        (*check_leadership)();
-        return entry->getReadBuffer(read_settings);
+        return inAdmissionEpoch([&] { return entry->getReadBuffer(read_settings); });
     }
 
     [[nodiscard]] std::unique_ptr<SeekableReadBuffer> getReadBufferForEncryptionHeader(const ReadSettings & read_settings) const override
     {
-        (*check_leadership)();
-        return entry->getReadBufferForEncryptionHeader(read_settings);
+        return inAdmissionEpoch([&] { return entry->getReadBufferForEncryptionHeader(read_settings); });
     }
 
+    /// The checksums are calculated from the content of the file, and all of it is read inside the call.
     [[nodiscard]] UInt128 getChecksum(const ReadSettings & read_settings) const override
     {
-        (*check_leadership)();
-        return entry->getChecksum(read_settings);
+        return inAdmissionEpoch([&] { return entry->getChecksum(read_settings); });
     }
 
     [[nodiscard]] std::optional<UInt128> getPartialChecksum(UInt64 limit, const ReadSettings & read_settings) const override
     {
-        (*check_leadership)();
-        return entry->getPartialChecksum(limit, read_settings);
+        return inAdmissionEpoch([&] { return entry->getPartialChecksum(limit, read_settings); });
     }
 
-    /// The backup takes the disk of an entry right before it copies the file from the disk by its path, without
-    /// a read buffer (see `BackupImpl::writeFile`), so this is the access to the file on that way.
-    [[nodiscard]] DiskPtr getDisk() const override
+    /// The size is asked from the disk by the path if the part has not recorded it.
+    [[nodiscard]] UInt64 getSize() const override
     {
-        (*check_leadership)();
-        return entry->getDisk();
+        return inAdmissionEpoch([&] { return entry->getSize(); });
     }
 
-    [[nodiscard]] UInt64 getSize() const override { return entry->getSize(); }
+    [[nodiscard]] String getRemotePath() const override
+    {
+        return inAdmissionEpoch([&] { return entry->getRemotePath(); });
+    }
+
+    /// See the comment of the class.
+    [[nodiscard]] DiskPtr getDisk() const override { return nullptr; }
+
     [[nodiscard]] DataSourceDescription getDataSourceDescription() const override { return entry->getDataSourceDescription(); }
     [[nodiscard]] bool isEncryptedByDisk() const override { return entry->isEncryptedByDisk(); }
     [[nodiscard]] bool isFromFile() const override { return entry->isFromFile(); }
@@ -6762,15 +6793,9 @@ public:
     [[nodiscard]] bool isNativeCopyAllowed() const override { return entry->isNativeCopyAllowed(); }
     [[nodiscard]] String getEndpointURI() const override { return entry->getEndpointURI(); }
     [[nodiscard]] String getNamespace() const override { return entry->getNamespace(); }
-    [[nodiscard]] String getRemotePath() const override { return entry->getRemotePath(); }
     [[nodiscard]] String getFilePath() const override { return entry->getFilePath(); }
     [[nodiscard]] bool isReference() const override { return entry->isReference(); }
     [[nodiscard]] String getReferenceTarget() const override { return entry->getReferenceTarget(); }
-
-private:
-    BackupEntryPtr entry;
-    /// One for all the entries of a backup of a table.
-    CheckLeadership check_leadership;
 };
 
 }
