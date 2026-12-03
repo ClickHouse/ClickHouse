@@ -1453,7 +1453,7 @@ private:
             ReadBufferFromMemory buf(dynamic.getSharedVariant().getDataAt(variant.offsetAt(row)));
             const DataTypePtr value_type = decodeDataType(buf);
             auto value_column = value_type->createColumn();
-            value_type->getDefaultSerialization()->deserializeBinary(*value_column, buf, FormatSettings{});
+            value_type->getDefaultSerialization()->deserializeBinary(*value_column, buf, getDefaultFormatSettings());
             encode(*value_column, *value_type, 0, out);
             return;
         }

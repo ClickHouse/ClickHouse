@@ -128,6 +128,8 @@ public:
 protected:
     void loadConfiguration();
 
+    void initializeImpl(Poco::Util::Application & self);
+
     virtual void logRevision() const;
 
     void onTerminateRequestSignal();

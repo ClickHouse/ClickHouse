@@ -5,6 +5,7 @@
 #include <Common/ConcurrencyControl.h>
 #include <Common/CurrentThread.h>
 #include <Common/Scheduler/CPULeaseAllocation.h>
+#include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 
@@ -49,6 +50,9 @@ SlotAllocationPtr allocateCPUSlots(size_t num_threads, bool lazy_allocation, boo
                 cpu_link = query_context->getWorkloadClassifier()->get(cpu_resource_name);
                 workload_cpu_scheduling_is_enabled = true;
             }
+            // A link of another unit comes from a resource being recreated with another cost unit: it is not scheduled
+            if (cpu_link.unit != CostUnit::CPUNanosecond)
+                cpu_link.reset();
         }
     }
 
