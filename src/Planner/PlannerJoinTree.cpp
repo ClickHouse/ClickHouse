@@ -59,6 +59,7 @@
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/AggregationUtils.h>
 
@@ -3197,8 +3198,11 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             {
                 /// Create step which reads from empty source if storage has no data.
                 const auto & column_names = table_expression_data.getColumnNames();
-                auto source_header = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names));
-                auto read_nothing = std::make_unique<ReadNothingStep>(source_header);
+                auto source_header = storage_snapshot->getSampleBlockForColumns(column_names);
+                if (const auto time_attribute = tryGetStreamColumnSource(table_expression, StreamColumn::TimeAttribute))
+                    source_header.insert({time_attribute->type->createColumn(), time_attribute->type, getStreamColumnName(StreamColumn::TimeAttribute)});
+
+                auto read_nothing = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(std::move(source_header)));
                 read_nothing->setStepDescription("Read from NullSource");
                 query_plan.addStep(std::move(read_nothing));
                 query_plan.setMaxThreads(max_threads_execute_query);
@@ -3297,6 +3301,12 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             }
             else
             {
+                if (is_single_table_expression && output_node->result_name == getStreamColumnName(StreamColumn::TimeAttribute))
+                {
+                    updated_actions_dag_outputs.push_back(output_node);
+                    continue;
+                }
+
                 const auto * column_identifier = table_expression_data.getColumnIdentifierOrNull(output_node->result_name);
                 if (!column_identifier)
                 {

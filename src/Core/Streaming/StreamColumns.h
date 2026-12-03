@@ -17,7 +17,4 @@ String getStreamColumnName(StreamColumn column);
 /// Returns the name of the function that reads the column in a query.
 String getStreamColumnAccessorName(StreamColumn column);
 
-/// Returns whether a column of a query plan with this name is a stream column.
-bool isStreamColumnName(const String & name);
-
 }

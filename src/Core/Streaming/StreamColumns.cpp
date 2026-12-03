@@ -1,9 +1,5 @@
 #include <Core/Streaming/StreamColumns.h>
 
-#include <base/EnumReflection.h>
-
-#include <algorithm>
-
 namespace DB
 {
 
@@ -23,11 +19,6 @@ String getStreamColumnAccessorName(StreamColumn column)
         case StreamColumn::TimeAttribute:
             return "timeAttribute";
     }
-}
-
-bool isStreamColumnName(const String & name)
-{
-    return std::ranges::any_of(magic_enum::enum_values<StreamColumn>(), [&](StreamColumn column) { return getStreamColumnName(column) == name; });
 }
 
 }
