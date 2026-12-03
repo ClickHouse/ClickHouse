@@ -137,18 +137,20 @@ Exception::MessageMasked::MessageMasked(const std::string & msg_, std::string fo
     : msg(msg_)
     , format_string(std::move(format_string_))
 {
-    maskSecretsInText(msg);
+    /// The configured rules first: they may match text that the built-in masking would change.
     if (auto masker = SensitiveDataMasker::getInstance())
         masker->wipeSensitiveData(msg);
+    maskSecretsInText(msg);
 }
 
 Exception::MessageMasked::MessageMasked(std::string && msg_, std::string format_string_)
     : msg(std::move(msg_))
     , format_string(std::move(format_string_))
 {
-    maskSecretsInText(msg);
+    /// The configured rules first: they may match text that the built-in masking would change.
     if (auto masker = SensitiveDataMasker::getInstance())
         masker->wipeSensitiveData(msg);
+    maskSecretsInText(msg);
 }
 
 const Exception::ThreadFramePointersBase Exception::dummy_frame_pointers = {};

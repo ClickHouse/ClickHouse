@@ -415,17 +415,23 @@ std::optional<std::string> maskURLsInText(std::string_view text)
         if (begin == separator)
             continue;
 
-        /// An apostrophe is valid in the userinfo, but also quotes a URL in a message, and can be escaped with '\\':
-        /// the URL runs on over them when its authority has an '@' after them.
-        size_t authority_end = position;
-        while (authority_end < text.size() && !std::string_view("/?#").contains(text[authority_end])
-               && (text[authority_end] == '\'' || text[authority_end] == '\\' || !isEndOfURLInText(text[authority_end])))
-            ++authority_end;
-        const size_t at_sign = text.substr(0, authority_end).rfind('@');
-        size_t end = at_sign != std::string_view::npos && at_sign >= position ? at_sign : position;
-        while (end < text.size() && !isEndOfURLInText(text[end]))
+        /// An apostrophe is valid in a URL, but also quotes one: it ends the URL only when the URL is quoted with it.
+        /// The escapes `\'` and `\\` of a literal do not end it.
+        const bool quoted = begin > 0 && text[begin - 1] == '\'';
+        size_t end = position;
+        while (end < text.size())
+        {
+            const char c = text[end];
+            if (c == '\\' && end + 1 < text.size() && (text[end + 1] == '\'' || text[end + 1] == '\\'))
+            {
+                end += 2;
+                continue;
+            }
+            if (c == '\'' ? quoted : isEndOfURLInText(c))
+                break;
             ++end;
-        while (end > position && std::string_view("),;.:").contains(text[end - 1]))
+        }
+        while (end > position && std::string_view("),;.:'").contains(text[end - 1]))
             --end;
         position = end;
 

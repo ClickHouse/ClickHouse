@@ -15,7 +15,18 @@ SELECT throwIf(1, 'apostrophe https://o\'connor:SECRET_06017_17@example.invalid/
 -- Out of scope, stays visible: a path segment, a parameter name that is not a credential name.
 SELECT throwIf(1, 'https://host/visible_06017_7/x?mytkn=visible_06017_8'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 
+-- A quoted URL ends at its closing quote: the next literal is not taken for its userinfo.
+SELECT 'https://example.invalid', 'help@example.invalid' FORMAT Null;
+-- `formatted_query` is masked like `query`.
+SELECT 'formatted http://u:SECRET_06017_18@h/' FORMAT Null SETTINGS log_formatted_queries = 1;
+
 SYSTEM FLUSH LOGS query_log, text_log;
+
+SELECT 'adjacent_literals', countIf(query NOT LIKE '%HIDDEN%') FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND query LIKE '%help@example.invalid%';
+
+SELECT 'formatted_query_leaks', count() FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND formatted_query LIKE '%SECRET\_06017\_%';
 
 SELECT 'exception', extract(exception, 'DB::Exception: (.*?): while executing')
 FROM system.query_log

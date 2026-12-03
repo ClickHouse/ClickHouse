@@ -72,7 +72,8 @@ bool maskURICredentials(std::string & url);
 
 /** Hides credentials in free text, like an exception message or a log line, wherever the text came from:
   *   - every URL in it with `maskURICredentials`. A URL starts at its scheme and ends at whitespace, a control
-  *     character, a quote, `<`, `>` or `\`, without a trailing `)`, `,`, `;`, `.` or `:`;
+  *     character, `"`, `` ` ``, `<`, `>` or `\`, or at `'` when it is quoted with `'`, without a trailing `)`, `,`, `;`,
+  *     `.`, `:` or `'`. The escapes `\'` and `\\` do not end it. A URL inside it, like a failover option, is masked too;
   *   - the values of Azure `AccountKey=` and `SharedAccessSignature=`, up to `;` or the same terminators;
   *   - the values the query of the current thread hides in its text (`CurrentThread::attachQuerySecrets`), where they
   *     are not part of a longer word.

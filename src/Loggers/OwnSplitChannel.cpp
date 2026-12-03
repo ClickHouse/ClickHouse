@@ -37,8 +37,8 @@ extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
 }
 
-/// Hides credentials with `maskSecretsInText`, then applies `query_masking_rules`. Runs in the thread that logs, which
-/// has the secrets of its query.
+/// Applies `query_masking_rules`, then hides credentials with `maskSecretsInText`: the configured rules may match text
+/// that the built-in masking would change. Runs in the thread that logs, which has the secrets of its query.
 static void maskLogMessage(Poco::Message & msg)
 {
     /// The arguments of the format string go to `text_log`.
@@ -50,15 +50,18 @@ static void maskLogMessage(Poco::Message & msg)
         msg.setFormatStringArgs(args);
     }
 
-    std::optional<std::string> text = maskSecretsInText(std::string_view(msg.getText()));
+    std::optional<std::string> wiped;
     if (const auto & masker = SensitiveDataMasker::getInstance())
     {
-        std::string wiped = text.value_or(msg.getText());
-        if (masker->wipeSensitiveDataThrow(wiped) > 0)
-            text = std::move(wiped);
+        std::string text = msg.getText();
+        if (masker->wipeSensitiveDataThrow(text) > 0)
+            wiped = std::move(text);
     }
-    if (text)
-        msg.setText(*text);
+    std::optional<std::string> masked = maskSecretsInText(wiped ? std::string_view(*wiped) : std::string_view(msg.getText()));
+    if (masked)
+        msg.setText(*masked);
+    else if (wiped)
+        msg.setText(*wiped);
 }
 
 void OwnSplitChannel::open()
