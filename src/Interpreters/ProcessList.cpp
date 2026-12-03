@@ -224,7 +224,7 @@ ProcessList::EntryPtr ProcessList::insert(
         if (!query_slot && !query_resource_name.empty())
         {
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name))
-                query_slot = std::make_unique<QuerySlot>(link, admission_deadline);
+                query_slot = std::make_shared<QuerySlot>(link, admission_deadline);
         }
         String memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
         if (!memory_reservation_resource_name.empty())

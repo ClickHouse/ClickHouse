@@ -1,11 +1,11 @@
 #pragma once
 
 #include <base/types.h>
-#include <boost/core/noncopyable.hpp>
 
 #include <Common/Scheduler/ResourceLink.h>
 #include <Common/Scheduler/ResourceRequest.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/ISlotControl.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -22,18 +22,12 @@ namespace DB
 // the resource scheduler before query execution and hold it until query is finished.
 // Specified link should point to a queue of some workload within the resource created with:
 //   CREATE RESOURCE query (QUERY)
-class IQuerySlot
-{
-public:
-    virtual ~IQuerySlot() = default;
-};
-
-using QuerySlotPtr = std::unique_ptr<IQuerySlot>;
-
-/// Common accounting for synchronous and asynchronous query admission.
-class QuerySlotBase : public IQuerySlot, protected ResourceRequest, public boost::noncopyable
+// The slot is held while the object exists. A query has a single slot, so `slot_id` is always 0.
+class QuerySlotBase : public IAcquiredSlot, protected ResourceRequest
 {
 protected:
+    QuerySlotBase() : IAcquiredSlot(0) {}
+
     void acquired();
     /// Call while the classifier keeping the scheduler constraints alive still exists.
     void release();
@@ -66,5 +60,7 @@ private:
     bool granted = false;
     std::exception_ptr exception;
 };
+
+using QuerySlotPtr = AcquiredSlotPtr;
 
 }
