@@ -68,7 +68,10 @@ for _ in $(seq 1 120); do
   [ "$(docker inspect -f '{{.State.Running}}' "$cid")" = true ] || { echo "the container stopped" >&2; exit 1; }
   sleep 1
 done
-docker logs "$cid" 2>&1 | grep -F 'initdb.sql' > /dev/null
+if ! docker logs "$cid" 2>&1 | grep -F 'initdb.sql' > /dev/null; then
+  echo "the init script did not start" >&2
+  exit 1
+fi
 
 # The port of the protocol, the native port on `listen_host`, the interserver port on `interserver_listen_host`, and
 # the streaming exchange port on `streaming_exchange_listen_host`.
@@ -96,8 +99,14 @@ docker exec "$cid" clickhouse-client --query 'CREATE TABLE default.initdb_checke
   --tries 20 \
   --sleep "$CLICKHOUSE_TEST_SLEEP" \
   networkQuery SELECT 1
-portOpen 9009
-remoteQuery 'SELECT 1' > /dev/null
+if ! portOpen 9009; then
+  echo "the server does not listen on the interserver port after the initialization" >&2
+  exit 1
+fi
+if ! remoteQuery 'SELECT 1' > /dev/null; then
+  echo "the server does not accept connections from another container after the initialization" >&2
+  exit 1
+fi
 # And the main process is the server now: the check of the initialization above can tell the two apart.
 if initializing; then
   echo "the main process of the container is not the server after the initialization" >&2

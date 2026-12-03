@@ -104,6 +104,11 @@ declare -A users=(
 )
 declare -A passwords=([password]=listen_test_password [protected]=listen_test_password)
 
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
 localQuery() {
   local name="$1"
   shift
@@ -156,7 +161,8 @@ checkPorts() {
 
 for name in none user mounted user_overridden methods password protected; do
   waitForServer "$name"
-  [ "$(localQuery "$name" 'SELECT currentUser()')" = "${users[$name]}" ]
+  [ "$(localQuery "$name" 'SELECT currentUser()')" = "${users[$name]}" ] \
+    || fail "$name: a local client is not the user ${users[$name]}"
 done
 
 # The native, HTTP and interserver ports: the listeners are restricted all together.
@@ -168,11 +174,14 @@ done
 checkPorts protected open 9000
 
 # The mounted file is still in effect.
-[ "$(localQuery mounted "SELECT value FROM system.settings WHERE name = 'readonly'")" = 1 ]
+[ "$(localQuery mounted "SELECT value FROM system.settings WHERE name = 'readonly'")" = 1 ] \
+  || fail "mounted: the mounted users file is not in effect"
 
 # The password is needed, and it is enough.
-[ "$(networkClient password --user default --password listen_test_password --query 'SELECT 1')" = 1 ]
-[ "$(networkClient protected --user listen_test_user --password listen_test_password --query 'SELECT 1')" = 1 ]
+[ "$(networkClient password --user default --password listen_test_password --query 'SELECT 1')" = 1 ] \
+  || fail "password: a client with a non-local address is not let in with the password"
+[ "$(networkClient protected --user listen_test_user --password listen_test_password --query 'SELECT 1')" = 1 ] \
+  || fail "protected: a client with a non-local address is not let in with the password"
 for name in password protected; do
   if networkClient "$name" --user default --password '' --query 'SELECT 1' > /dev/null 2>&1; then
     echo "$name: the server lets a client in without a password or a one-time password" >&2
@@ -200,7 +209,7 @@ for name in alternate several main_config; do
   done
   if running "$name"; then
     # The server is up: otherwise the check below would pass for a server that is not ready yet.
-    localQueryWithAnyPassword "$name"
+    localQueryWithAnyPassword "$name" || fail "$name: the server does not answer a local client"
     if networkClient "$name" --password '' --query 'SELECT 1' > /dev/null 2>&1; then
       echo "$name: the server lets a client with a non-local address in without a password" >&2
       exit 1
@@ -209,13 +218,18 @@ for name in alternate several main_config; do
 done
 
 # The same from another container, once for a server without a password and once for a protected one: the checks
-# above connect to the address that another container connects to.
+# above connect to the address that another container connects to. The standard error has the error of the client,
+# and it may have a warning of `docker run` about `--link`, so the output is searched, not compared as a whole.
 fromAnotherContainer() {
   timeout 60 docker run --rm --link "${cids[$1]}":clickhouse "$image" \
     clickhouse-client --host clickhouse --password "${passwords[$1]:-}" --connect_timeout 2 --query 'SELECT 1' 2>&1 || true
 }
-grep -F 'Connection refused' > /dev/null <<< "$(fromAnotherContainer none)"
-[ "$(fromAnotherContainer password)" = 1 ]
+out="$(fromAnotherContainer none)"
+grep -F 'Connection refused' > /dev/null <<< "$out" \
+  || fail "none: a connection from another container is not refused: $out"
+out="$(fromAnotherContainer password)"
+grep -F -x 1 > /dev/null <<< "$out" \
+  || fail "password: another container is not let in with the password: $out"
 
 docker restart "${cids[none]}" > /dev/null
 waitForServer none
