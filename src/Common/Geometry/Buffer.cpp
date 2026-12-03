@@ -213,6 +213,17 @@ Box boxOf(PointsView points)
     return box;
 }
 
+/// Whether the points are one point for the buffer: the distance between them is zero. These are equal points, and also
+/// points so close that the square of the distance is rounded to zero (closer than 1e-162 or so, which only numbers
+/// next to zero can be). The offset of a segment divides by its length, so such a segment cannot be left in the input,
+/// and PostGIS tells the points of the input apart in this way too.
+bool isSamePoint(const Point & a, const Point & b)
+{
+    const Float64 dx = a.x - b.x;
+    const Float64 dy = a.y - b.y;
+    return dx * dx + dy * dy == 0.0;
+}
+
 bool isSpace(char c)
 {
     return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
@@ -516,7 +527,7 @@ PointsView BufferEngine::Impl::clean(PointsView points)
     bool has_repeated = false;
     for (size_t i = 1; i < points.size(); ++i)
     {
-        if (points[i] == points[i - 1])
+        if (isSamePoint(points[i], points[i - 1]))
         {
             has_repeated = true;
             break;
@@ -525,9 +536,10 @@ PointsView BufferEngine::Impl::clean(PointsView points)
     if (!has_repeated)
         return points;
 
+    /// A point is compared with the previous point that is left, not with the previous point of the input.
     clean_points.clear();
     for (const Point & point : points)
-        if (clean_points.empty() || !(clean_points.back() == point))
+        if (clean_points.empty() || !isSamePoint(clean_points.back(), point))
             clean_points.push_back(point);
     return PointsView(clean_points.data(), clean_points.size());
 }

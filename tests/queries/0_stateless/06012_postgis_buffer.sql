@@ -288,6 +288,16 @@ SELECT ST_AsText(ST_OffsetCurve('MULTIPOLYGON EMPTY', -1, 'join=mitre'), 9);
 SELECT ST_AsText(ST_OffsetCurve('LINESTRING EMPTY', 1, 'bogus=1'), 9);
 SELECT ST_AsText(ST_OffsetCurve('POINT EMPTY', 1, 'join=bogus'), 9);
 
+-- Points that are so close that the square of the distance between them is rounded to zero (closer than 1e-162 or so) are one point.
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,1e-170 0,5 5)', 1, 2), 9);
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,1e-162 1e-162)', 1, 'quad_segs=2 endcap=square'), 9);
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,1e-162 1e-162,2e-162 2e-162)', 1, 'quad_segs=2 endcap=square'), 9);
+SELECT ST_AsText(ST_Buffer('POLYGON((0 0,1e-170 0,0 1e-170,0 0))', 1, 2), 9);
+SELECT ST_AsText(ST_Buffer('POLYGON((0 0,10 0,10 10,0 10,1e-170 1e-170,0 0))', 0), 9);
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,1e-170 0,5 5)', 1, 'quad_segs=2 side=left'), 9);
+SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0,1e-170 0,5 5)', 1, 'quad_segs=2'), 9);
+SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0,1e-170 0)', 1), 9);
+
 -- The queries of ClickHouse only: the data types, the names, values of the geometry data types, rings that are not closed,
 -- arguments that are not constants, NULL, the differences from PostGIS, errors.
 
