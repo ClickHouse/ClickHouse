@@ -7,6 +7,7 @@
 #include <Poco/Logger.h>
 #include <Common/HashTable/HashTableTraits.h>
 #include <Common/MemoryTracker.h>
+#include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 
 #include <bit>

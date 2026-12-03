@@ -14,6 +14,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/JSONBuilder.h>
 #include <Core/Settings.h>
+#include <IO/Operators.h>
 
 namespace DB
 {
