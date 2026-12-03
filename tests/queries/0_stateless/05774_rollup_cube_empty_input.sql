@@ -81,6 +81,16 @@ SELECT grouping('k'), count() FROM t_dist_empty GROUP BY ROLLUP('k') ORDER BY AL
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1,
          distributed_plan_fallback_to_local_execution = 0,
          empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+
+-- A Variant constant key serializes through its column path, like any other key.
+CREATE TABLE t_variant_key (n UInt64) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_variant_key VALUES (1);
+SELECT count() FROM t_variant_key
+GROUP BY ROLLUP(CAST(toUInt64(1), 'Variant(UInt64, String)')) ORDER BY ALL
+SETTINGS allow_suspicious_types_in_group_by = 1,
+         make_distributed_plan = 1, distributed_plan_execute_locally = 1,
+         distributed_plan_fallback_to_local_execution = 0;
+DROP TABLE t_variant_key;
 DROP TABLE t_dist_empty;
 
 -- Regression: constant-only grouping keys honor the constant-keys suppression setting.

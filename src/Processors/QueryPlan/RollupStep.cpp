@@ -138,10 +138,10 @@ void RollupStep::serialize(Serialization & ctx) const
         flags |= 2;
     if (use_nulls)
         flags |= 4;
-    /// The removable constant GROUP BY keys ride flag bit 8, gated on the wire version so an
-    /// older peer never sees the payload after the aggregate descriptions.
-    const bool has_constant_key_values = !constant_key_values.empty()
-        && ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_MODIFIER_CONSTANT_KEYS;
+    /// The removable constant GROUP BY keys ride flag bit 8. Step version 1 (registered below)
+    /// carries the payload: a peer that does not list version 1 refuses the step up front and
+    /// never mistakes the payload for the next step's name.
+    const bool has_constant_key_values = !constant_key_values.empty() && ctx.step_version >= 1;
     if (has_constant_key_values)
         flags |= 8;
     writeIntBinary(flags, ctx.out);
@@ -174,8 +174,13 @@ void RollupStep::serialize(Serialization & ctx) const
             writeIntBinary(has_value, ctx.out);
             if (has_value)
             {
-                auto serialization = input_header.getByName(params.keys[key_index]).type->getDefaultSerialization();
-                serialization->serializeBinary(value, ctx.out, format_settings);
+                /// Through a one-row column: some serializations (Variant, AggregateFunction) do
+                /// not implement the Field overload of serializeBinary.
+                const auto & type = input_header.getByName(params.keys[key_index]).type;
+                auto serialization = type->getDefaultSerialization();
+                auto column = type->createColumn();
+                column->insert(value);
+                serialization->serializeBinary(*column, 0, ctx.out, format_settings);
             }
         }
     }
@@ -214,9 +219,9 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
     std::unordered_map<String, Field> constant_key_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS
     if (has_constant_key_values)
     {
-        if (ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_MODIFIER_CONSTANT_KEYS)
+        if (ctx.step_version < 1)
             throw Exception(ErrorCodes::INCORRECT_DATA,
-                "RollupStep carries constant GROUP BY keys, but the plan was written with version {}", ctx.version);
+                "RollupStep carries constant GROUP BY keys, but the step was written with version {}", ctx.step_version);
 
         UInt64 num_constant_keys = 0;
         readVarUInt(num_constant_keys, ctx.in);
@@ -239,8 +244,11 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
             Field value;
             if (has_value)
             {
-                auto serialization = input_header.getByName(keys[key_index]).type->getDefaultSerialization();
-                serialization->deserializeBinary(value, ctx.in, format_settings);
+                const auto & type = input_header.getByName(keys[key_index]).type;
+                auto serialization = type->getDefaultSerialization();
+                auto column = type->createColumn();
+                serialization->deserializeBinary(*column, 0, ctx.in, format_settings);
+                value = (*column)[0];
             }
             constant_key_values.emplace(keys[key_index], std::move(value));
         }
@@ -274,7 +282,10 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
 void registerRollupStep(QueryPlanStepRegistry & registry);
 void registerRollupStep(QueryPlanStepRegistry & registry)
 {
-    registry.registerStep("Rollup", RollupStep::deserialize);
+    /// Step version 1 carries the constant GROUP BY keys payload (flag bit 8); a reader without
+    /// version 1 in its table refuses the step instead of misparsing the payload.
+    registry.registerStep("Rollup", RollupStep::deserialize,
+        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_MODIFIER_CONSTANT_KEYS}});
 }
 
 }
