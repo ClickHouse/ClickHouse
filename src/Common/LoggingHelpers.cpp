@@ -250,6 +250,7 @@ void LogMessageWriter::writeImpl(
     }
     catch (...)
     {
+        /// Ok: the exception has no message to show, so only the place of the call is written.
         writeToStderr(message_for_exception, {});
     }
 
