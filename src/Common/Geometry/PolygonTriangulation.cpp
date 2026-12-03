@@ -1,6 +1,7 @@
 #include <Common/Geometry/PolygonTriangulation.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/TriangulationPredicates.h>
 
@@ -1093,6 +1094,7 @@ private:
 
         while (true)
         {
+            checkInterrupt();
             bool is_changed = false;
             const bool is_convex = sideExact(ring_point[corner0], ring_point[corner1], ring_point[corner2]) < 0;
             if (!is_convex)
@@ -1177,6 +1179,7 @@ private:
 
         while (vertex_size >= 3)
         {
+            checkInterrupt();
             if (head == ear_queue.size())
             {
                 /// A corner can become an ear without a change of its sides only in a ring that touches itself.
@@ -1390,6 +1393,7 @@ private:
             size_t flips = 0;
             for (size_t triangle = 0; triangle + 1 < triangle_count; ++triangle)
             {
+                checkInterrupt();
                 for (size_t edge = 0; edge < 3; ++edge)
                 {
                     const UInt32 other = neighbors[3 * triangle + edge];

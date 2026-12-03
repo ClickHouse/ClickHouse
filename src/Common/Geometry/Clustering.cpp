@@ -4,6 +4,7 @@
 #include <Common/Geometry/Centroid.h>
 #include <Common/Geometry/DistanceOps.h>
 #include <Common/Geometry/Geometry.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Relation.h>
 
 #include <algorithm>
@@ -112,6 +113,7 @@ public:
 
             Element element;
             element.position = static_cast<UInt32>(position);
+            checkInterrupt(geometry.parts.size() + 1);
 
             const size_t parts_begin = parts.size();
             bool has_box = false;
@@ -326,6 +328,7 @@ private:
     {
         const UInt32 id = static_cast<UInt32>(nodes.size());
         nodes.emplace_back();
+        checkInterrupt(end - begin);
 
         Box box = elements[order[begin]].box;
         bool all_points = true;
@@ -458,6 +461,8 @@ private:
     /// Stops when `count` reaches `limit`.
     void countNear(UInt32 node_id, UInt32 element_id, size_t limit, size_t & count) const
     {
+        /// A search visits many nodes when many geometries are near each other, and a leaf compares its geometries.
+        checkInterrupt(leaf_size);
         const Node & node = nodes[node_id];
         const Element & element = elements[element_id];
         if (minBoxDistance(node.box, element.box) > eps)
@@ -523,6 +528,7 @@ private:
     /// Joins the cluster of the core geometry with the clusters of the core geometries of the node that are near it.
     void uniteNear(UInt32 node_id, UInt32 element_id)
     {
+        checkInterrupt(leaf_size);
         Node & node = nodes[node_id];
         if (node.representative == none)
             return;
@@ -580,6 +586,7 @@ private:
     /// Joins the cluster of the core geometry with the clusters of all core geometries of the node.
     void uniteWholeNode(UInt32 node_id, UInt32 element_id)
     {
+        checkInterrupt(leaf_size);
         Node & node = nodes[node_id];
         if (node.representative == none)
             return;
@@ -607,6 +614,7 @@ private:
     /// Finds the first core geometry that is near the geometry and is before `best`.
     void findFirstCore(UInt32 node_id, UInt32 element_id, UInt32 & best) const
     {
+        checkInterrupt(leaf_size);
         const Node & node = nodes[node_id];
         if (node.first_core >= best)
             return;
@@ -710,6 +718,7 @@ void initialCentres(const Vector<Point> & points, size_t k, Vector<Point> & cent
 
             while (centres.size() < k)
             {
+                checkInterrupt(count);
                 size_t candidate = count;
                 Float64 candidate_distance = -1;
                 for (size_t i = 0; i < count; ++i)
@@ -756,6 +765,8 @@ void adjustClusters(const Vector<Point> & points, Vector<Point> & centres, Vecto
         bool changed = false;
         for (size_t i = 0; i < count; ++i)
         {
+            /// Every point looks at every centre in every iteration.
+            checkInterrupt(k);
             UInt32 nearest = 0;
             Float64 nearest_distance = squaredDistance(points[i], centres[0]);
             for (size_t centre = 1; centre < k; ++centre)

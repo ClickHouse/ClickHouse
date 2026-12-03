@@ -5,6 +5,7 @@
 #include <Common/Geometry/Centroid.h>
 #include <Common/Geometry/ConvexHull.h>
 #include <Common/Geometry/InscribedCircle.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/TopologyOverlay.h>
 
@@ -737,6 +738,7 @@ void scanChain(const Box & query_box, Chain & chain, bool query_is_first, Search
     }
     else
     {
+        checkInterrupt(count);
         for (size_t index = 0; index < count; ++index)
         {
             /// An element whose box is farther than what has been found is not nearer: that is known without
@@ -772,6 +774,7 @@ void scanChains(Chain & outer, Chain & inner, bool outer_is_first, Search & sear
     const size_t count = outer.elementCount();
     for (size_t index = 0; index < count; ++index)
     {
+        checkInterrupt();
         scanChain(Query(outer, index), inner, outer_is_first, search);
         if (search.done())
             return;
@@ -815,6 +818,7 @@ int pointInRing(const Point & point, Chain & ring)
     else
     {
         const size_t count = ring.elementCount();
+        checkInterrupt(count);
         for (size_t index = 0; index < count && !on_boundary; ++index)
             pass(index);
     }
@@ -936,6 +940,8 @@ inline bool isTooFar(const Box & a, const Box & b, const Search & search)
 /// A point of the first (or of the second) geometry against an element of the other one.
 void pointUnit(const Point & point, Prepared & geometry, const Unit & unit, bool point_is_first, Search & search)
 {
+    /// A search of a tree, and there is one for every point of a geometry and every element of the other one.
+    checkInterrupt();
     if (isTooFar(Box(point, point), unit.box, search))
         return;
 
@@ -979,6 +985,7 @@ void searchNearest(Prepared & a, Prepared & b, Search & search)
                 continue;
             }
 
+            checkInterrupt();
             if (isTooFar(unit_a.box, unit_b.box, search))
                 continue;
 
@@ -1848,8 +1855,13 @@ Float64 directedHausdorff(const GeometryView & from, Prepared & to, size_t sub_s
 {
     Float64 res = 0;
     for (const Part & part : from.parts)
+    {
         for (size_t i = 0; i < part.size; ++i)
+        {
+            checkInterrupt();
             res = std::max(res, distanceToBoundary(part.data[i], to, slack));
+        }
+    }
 
     if (sub_segments > 1 && from.dimension != Dimension::Pointlike)
     {
@@ -1862,6 +1874,7 @@ Float64 directedHausdorff(const GeometryView & from, Prepared & to, size_t sub_s
                 const Point & p1 = part.data[i];
                 const Float64 step_x = (p1.x - p0.x) / parts;
                 const Float64 step_y = (p1.y - p0.y) / parts;
+                checkInterrupt(sub_segments);
                 for (size_t k = 1; k < sub_segments; ++k)
                 {
                     const Float64 factor = static_cast<Float64>(k);
@@ -2099,6 +2112,9 @@ private:
             }
             previous_end_b = index_b;
 
+            /// The cells of the two runs.
+            checkInterrupt(index_a - start_a + index_b - start_b);
+
             if (cells > max_cells)
                 throw Exception(
                     ErrorCodes::TOO_LARGE_ARRAY_SIZE,
@@ -2152,6 +2168,8 @@ private:
                 current_cells.push_back(static_cast<UInt32>(index_b));
             };
 
+            /// The cells of a row: up to the size of the other line in the worst case.
+            checkInterrupt(columns.size() + (row_end[index_a] > first_b ? row_end[index_a] - first_b : 0) + 1);
             for (UInt32 column : columns)
                 process(column);
             for (size_t index_b = first_b; index_b < row_end[index_a]; ++index_b)
@@ -2206,6 +2224,7 @@ void findMinimumClearance(const GeometryView & geometry, Search & search)
     {
         for (size_t i = 0; i < part.size; ++i)
         {
+            checkInterrupt();
             const Point & vertex = part.data[i];
             const Box box(vertex, vertex);
             for (Chain & chain : prepared.usedChains())

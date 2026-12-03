@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Types.h>
 
 #include <algorithm>
@@ -139,6 +140,9 @@ public:
             const Float64 cy = (box.min_corner.y * 0.25 + box.max_corner.y * 0.25 - min_y * 0.5) * scale_y;
             keys[i] = (static_cast<UInt64>(PackedBoxTreeDetail::hilbert(cell(cx), cell(cy))) << 32) | static_cast<UInt64>(i);
         }
+        /// The index of the pieces of noded lines has tens of millions of boxes, and every pass over them takes
+        /// a part of a second: the query is looked at between the passes.
+        checkInterrupt(count);
         sortKeys();
 
         ids.resize(count);
@@ -146,6 +150,8 @@ public:
         level_offsets.push_back(0);
         for (size_t i = 0; i < count; ++i)
         {
+            /// The boxes are taken in the order of the curve, from all over the memory.
+            checkInterrupt();
             ids[i] = static_cast<UInt32>(keys[i] & 0xFFFFFFFFULL);
             nodes.push_back(boxes[ids[i]]);
         }
@@ -155,6 +161,7 @@ public:
         while (level_count > 1)
         {
             level_offsets.push_back(nodes.size());
+            checkInterrupt(level_count);
             const size_t next_count = (level_count + node_size - 1) / node_size;
             for (size_t i = 0; i < next_count; ++i)
             {
@@ -248,6 +255,7 @@ public:
         {
             const NodePair pair = join_stack.back();
             join_stack.pop_back();
+            checkInterrupt(node_size);
 
             const size_t child_level = pair.level - 1;
             const size_t child_count = level_offsets[child_level + 1] - level_offsets[child_level];
@@ -389,6 +397,7 @@ private:
             for (size_t i = 0; i < count; ++i)
                 to[pass_starts[(from[i] >> shift) & radix_mask]++] = from[i];
             std::swap(from, to);
+            checkInterrupt(count);
         }
         /// After three passes the sorted keys are in the buffer.
         keys.swap(keys_buffer);

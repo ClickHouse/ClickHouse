@@ -1,6 +1,7 @@
 #include <Common/Geometry/BufferCurves.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/NodingIntersection.h>
 
 #include <algorithm>
@@ -233,6 +234,8 @@ public:
 
     void addNextSegment(const Point & p, bool add_start_point)
     {
+        /// A segment of the line, with the points of the join before it.
+        checkInterrupt(8);
         s0 = s1;
         s1 = s2;
         s2 = p;
@@ -627,6 +630,8 @@ void CurveBuilder::simplify(PointsView input, Float64 tolerance, Vector<Point> &
     bool is_changed = true;
     while (is_changed)
     {
+        /// There can be as many passes as there are vertices.
+        checkInterrupt(size);
         is_changed = false;
         /// The first two vertices stay, of a ring as well (JTS deletes now the second vertex of a ring).
         size_t index = 1;

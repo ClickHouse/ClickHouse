@@ -1,6 +1,7 @@
 #include <Common/Geometry/Noding.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/NodingIntersection.h>
 #include <Common/Geometry/TopologyGraph.h>
 #include <Common/Geometry/TopologyScaling.h>
@@ -51,6 +52,7 @@ void mergeLines(const TopologyGraph & graph, Vector<UInt32> & degree, Vector<UIn
         do
         {
             const PointsView edge_points = graph.edgePoints(current >> 1);
+            checkInterrupt(edge_points.size());
             const bool is_first = merged.points.size() == begin;
             if (TopologyGraph::isForward(current))
             {
@@ -81,6 +83,7 @@ void mergeLines(const TopologyGraph & graph, Vector<UInt32> & degree, Vector<UIn
 
     auto build_lines_from = [&](size_t node)
     {
+        checkInterrupt();
         const UInt32 first = graph.node_first[node];
         UInt32 half_edge = first;
         do
@@ -158,6 +161,7 @@ void LineNodingWorkspace::node(const GeometryView & geometry, Geometry & result)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The coordinates of a geometry must be finite numbers");
             magnitude = std::max({magnitude, std::abs(point.x), std::abs(point.y)});
         }
+        checkInterrupt(part.size);
         input.add(part.points(), 0);
     }
 
@@ -216,18 +220,25 @@ void LineNodingWorkspace::node(const GeometryView & geometry, Geometry & result)
     ends.clear();
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         if (part.size == 0)
             continue;
         ends.emplace_back(part.data[0].x + 0.0, part.data[0].y + 0.0);
         ends.emplace_back(part.data[part.size - 1].x + 0.0, part.data[part.size - 1].y + 0.0);
     }
-    std::sort(ends.begin(), ends.end(), lessPoint);
+    /// The argument can have millions of lines: the query is looked at from the comparison.
+    std::sort(ends.begin(), ends.end(), [](const Point & a, const Point & b)
+    {
+        checkInterrupt();
+        return lessPoint(a, b);
+    });
     ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
 
     result.clear(GeometryType::MultiLineString);
     for (size_t i = 0; i < merged.lineCount(); ++i)
     {
         const PointsView line = merged.line(i);
+        checkInterrupt(line.size());
         result.add(line[0]);
         for (size_t j = 1; j < line.size(); ++j)
         {

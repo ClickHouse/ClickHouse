@@ -9,6 +9,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Common/Geometry/Formats.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Measures.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeArray.h>
@@ -817,6 +818,11 @@ public:
         if (resolution.has_null_literal)
             return result_type->createColumn()->cloneResized(input_rows_count);
 
+        /// The functions of an expression are executed one after another for a block, and the query is not looked at
+        /// between them. So a function looks at it before it starts: a chain of functions of a large geometry stops
+        /// at the next function when the query is cancelled. The long loops of the kernel look at the query themselves.
+        Geo::checkInterruptNow();
+
         /// The arguments.
         VectorWithMemoryTracking<std::unique_ptr<GeometryArgument>> geometry_arguments(arity);
         VectorWithMemoryTracking<std::unique_ptr<GeometryArrayArgument>> array_arguments(arity);
@@ -1018,6 +1024,10 @@ public:
         /// The value of a number for a row without a result, where the result cannot be NULL.
         const Float64 no_float64 = nullable ? 0 : std::numeric_limits<Float64>::quiet_NaN();
 
+        /// The steps of the work that are not given to `Geo::checkInterrupt` yet: a row is a step,
+        /// and a geometry of many parts is as many steps.
+        size_t pending_steps = 0;
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             bool has_result = !always_null;
@@ -1031,6 +1041,13 @@ public:
                 has_result = geometry_arguments[position]->get(i, views[position])
                     && (masks[position] & kindMask(views[position].type));
                 srids[position] = geometry_arguments[position]->getSRID();
+                pending_steps += views[position].parts.size();
+            }
+
+            if (++pending_steps >= 1024)
+            {
+                Geo::checkInterrupt(pending_steps);
+                pending_steps = 0;
             }
 
             if (has_result)
@@ -1063,8 +1080,13 @@ public:
                     break;
                 case GeometryFunctionResult::GeometryArray:
                     if (has_result)
+                    {
                         for (const Geo::Geometry & geometry : result_geometries)
+                        {
                             geometry_column->add(geometry);
+                            pending_steps += geometry.part_ends.size() + 1;
+                        }
+                    }
                     array_offsets->insertValue((i == 0 ? 0 : array_offsets->getData().back()) + (has_result ? result_geometries.size() : 0));
                     break;
                 case GeometryFunctionResult::Float64:

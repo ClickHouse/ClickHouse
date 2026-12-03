@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/ConvexHull.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <base/defines.h>
 
@@ -395,6 +396,8 @@ bool geometricMedian(
 
     for (Int64 iteration = 0; iteration < max_iterations; ++iteration)
     {
+        /// The number of the iterations is an argument, and every iteration goes through all the points.
+        checkInterrupt(count);
         Point next;
         if (!search.next(current, next))
         {

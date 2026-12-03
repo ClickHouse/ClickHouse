@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/ConcaveHullOfPolygons.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/Triangulation.h>
 
@@ -296,6 +297,7 @@ void erodeBorder(HullTriangles & triangles, Float64 target_length)
 
     while (!queue.empty())
     {
+        checkInterrupt();
         const UInt32 triangle = queue.pop();
         if (triangles.sizes[triangle] < target_length)
             break;
@@ -330,6 +332,7 @@ void erodeHoles(HullTriangles & triangles, Float64 target_length)
         queue.push(start);
         while (!queue.empty())
         {
+            checkInterrupt();
             const UInt32 triangle = queue.pop();
             if (triangle != start && triangles.sizes[triangle] < target_length)
                 break;

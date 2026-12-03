@@ -1,6 +1,7 @@
 #include <Common/Geometry/TopologyOverlay.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/NodingIntersection.h>
 #include <Common/Geometry/TopologyGraph.h>
 #include <Common/Geometry/TopologyScaling.h>
@@ -654,12 +655,18 @@ void OverlayEngine::Impl::addEdges(const GeometryView & geometry, int index, con
     if (geometry.dimension == Dimension::Areal)
     {
         for (const Part & part : geometry.parts)
+        {
+            checkInterrupt(part.size);
             addRing(part.points(), !part.starts_polygon, index, clip);
+        }
     }
     else if (geometry.dimension == Dimension::Linear)
     {
         for (const Part & part : geometry.parts)
+        {
+            checkInterrupt(part.size);
             addLine(part.points(), index, clip);
+        }
     }
 }
 
@@ -846,12 +853,18 @@ bool OverlayEngine::Impl::edgeOverlay(
         return false;
     }
 
+    /// The steps after the noding are about linear in the number of the points of the noded lines, and an overlay
+    /// is one step of many for a union of many polygons: the query is looked at between the steps.
+    const size_t noded_size = noded.points.size();
+    checkInterrupt(noded_size);
+
     bool has_edges[2];
     if (!graph.buildOverlayEdges(noded, has_edges))
     {
         failure = graph.failure;
         return false;
     }
+    checkInterrupt(noded_size);
 
     for (int index = 0; index < 2; ++index)
     {
@@ -869,10 +882,12 @@ bool OverlayEngine::Impl::edgeOverlay(
         failure = graph.failure;
         return false;
     }
+    checkInterrupt(noded_size);
     graph.markResultArea(operation);
 
     if (!extractResult(operation, input, area_only, result))
         return false;
+    checkInterrupt(noded_size);
 
     if (!attempt.is_fixed && b && (result.type == GeometryType::Polygon || result.type == GeometryType::MultiPolygon)
         && !isResultAreaConsistent(areaOf(a), areaOf(*b), operation, areaOf(result)))
@@ -1164,6 +1179,7 @@ void OverlayEngine::Impl::cascadedUnion(Float64 scale, Geometry & result)
     /// has them: sorted by the centres of the envelopes along `x`, cut into vertical slices, each sorted along `y`.
     /// Polygons that are near to each other are united first, so the intermediate results stay small.
     const size_t count = polygon_items.size();
+    checkInterrupt(count);
     tree_boxes.clear();
     for (const PolygonItem & item : polygon_items)
         tree_boxes.emplace_back(Point(item.extent.min_x, item.extent.min_y), Point(item.extent.max_x, item.extent.max_y));
@@ -1184,6 +1200,7 @@ void OverlayEngine::Impl::unionAll(std::span<const GeometryView> geometries, Flo
 
     for (const GeometryView & geometry : geometries)
     {
+        checkInterrupt(geometry.parts.size() + 1);
         max_dimension = std::max(max_dimension, dimensionNumber(geometry));
         switch (geometry.dimension)
         {

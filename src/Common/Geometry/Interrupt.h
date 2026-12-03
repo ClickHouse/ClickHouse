@@ -1,0 +1,40 @@
+#pragma once
+
+#include <base/types.h>
+
+namespace DB::Geo
+{
+
+/** One call of the kernel can run for a long time: the union of a million polygons, the noding of lines with
+  * millions of intersections, a triangulation of a million points. A query is looked at between its blocks,
+  * not inside a call of a function, so nothing but the kernel itself can stop such a call when the query is
+  * cancelled or its time limit is exceeded.
+  *
+  * The loops of the kernel that are not linear in the size of the input, or that do much work for an element,
+  * call `checkInterrupt` for every step. Once in `interrupt_period` steps it asks the query of the current thread,
+  * and the exception of the cancellation is thrown out of the kernel if the query has to stop.
+  * It is thrown from the places where the loop is between two steps, and the kernel is ready for an exception
+  * anyway: every allocation can throw the one of the memory limit. Outside of a query nothing is thrown.
+  */
+
+/// The number of steps between two looks at the query. A step is from a few nanoseconds to a few microseconds
+/// of work, so the query is looked at many times in a second, and the look itself (tens of nanoseconds) costs nothing.
+inline constexpr UInt32 interrupt_period = 1 << 14;
+
+/// The steps that are left until the next look at the query.
+extern thread_local constinit UInt32 interrupt_countdown;
+
+/// Throws if the query of the current thread is cancelled, and starts the count of the steps again.
+void checkInterruptNow();
+
+/// `steps` is the amount of work since the previous call: one for a step of a loop, or the number of elements
+/// that a loop without a call of its own has gone through.
+inline void checkInterrupt(size_t steps = 1)
+{
+    if (steps < interrupt_countdown) [[likely]]
+        interrupt_countdown -= static_cast<UInt32>(steps);
+    else
+        checkInterruptNow();
+}
+
+}

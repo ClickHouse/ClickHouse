@@ -1,5 +1,7 @@
 #include <Common/Geometry/Snap.h>
 
+#include <Common/Geometry/Interrupt.h>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -130,6 +132,8 @@ private:
             if (isFar(snap_point))
                 continue;
 
+            /// Every snap point looks at every vertex: the time is the product of the two numbers.
+            checkInterrupt(count);
             size_t closest = no_index;
             Float64 limit = tolerance;
             for (size_t i = 0; i < count; ++i)
@@ -162,6 +166,7 @@ private:
             if (isFar(snap_point))
                 continue;
 
+            checkInterrupt(size);
             size_t closest = no_index;
             Float64 closest_fraction = 0;
             Float64 limit = tolerance;

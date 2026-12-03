@@ -1,6 +1,7 @@
 #include <Common/Geometry/Polygonize.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Noding.h>
 #include <Common/Geometry/NodingIndex.h>
 #include <Common/Geometry/TopologyGraph.h>
@@ -175,6 +176,7 @@ void Polygonizer::add(const GeometryView & geometry)
     {
         if (part.size == 0)
             continue;
+        checkInterrupt(part.size);
         const PointsView points = part.points();
         for (const Point & point : points)
             if (!std::isfinite(point.x) || !std::isfinite(point.y))
@@ -231,6 +233,7 @@ void Polygonizer::deleteDangles()
 
     while (!stack.empty())
     {
+        checkInterrupt();
         const UInt32 node = stack.back();
         stack.pop_back();
         if (node_degree[node] != 1)
@@ -262,6 +265,7 @@ void Polygonizer::computeNext()
     /// `computeNextCWEdges` of JTS. For the edges that are not deleted, `next` is a permutation of the half-edges.
     for (const UInt32 first : graph.node_first)
     {
+        checkInterrupt();
         UInt32 start = none;
         UInt32 previous = none;
         UInt32 half_edge = first;
@@ -296,6 +300,7 @@ void Polygonizer::labelRings()
         UInt32 half_edge = start;
         do
         {
+            checkInterrupt();
             label[half_edge] = ring_label;
             half_edge = next[half_edge];
         } while (half_edge != start);
@@ -330,6 +335,7 @@ void Polygonizer::convertMaximalToMinimalRings()
         UInt32 half_edge = start;
         do
         {
+            checkInterrupt();
             const UInt32 node = graph.node_of[half_edge];
             if (visit_label[node] != ring_label)
             {
@@ -429,6 +435,7 @@ void Polygonizer::buildRings()
         {
             ring_of[half_edge] = ring;
             const PointsView edge_points = graph.edgePoints(half_edge >> 1);
+            checkInterrupt(edge_points.size());
             const bool is_forward = TopologyGraph::isForward(half_edge);
             for (size_t j = 0; j < edge_points.size(); ++j)
             {
@@ -554,6 +561,7 @@ void Polygonizer::assignHoles()
                 if (intersects(shell_boxes[position], hole_box))
                     candidates.push_back(static_cast<UInt32>(position));
         }
+        checkInterrupt(candidates.size() + 1);
         std::sort(candidates.begin(), candidates.end(), [&](UInt32 a, UInt32 b) { return shell_rank[a] < shell_rank[b]; });
 
         /// The shell with the smallest envelope of the ones the hole is inside of (`findEdgeRingContaining` of JTS).
@@ -630,6 +638,7 @@ void Polygonizer::selectByAncestors(Vector<UInt8> & is_selected)
     for (size_t position = 0; position < shell_count; ++position)
     {
         const PointsView shell = ringPoints(shells[position]);
+        checkInterrupt(shell.size());
         const size_t lowest = lowest_point(shell);
         position_of_ring[shells[position]] = static_cast<UInt32>(position);
         shell_keys.push_back(ShellKey{shell[lowest], shell[lowest + 1], static_cast<UInt32>(position), static_cast<UInt32>(lowest)});
@@ -650,6 +659,7 @@ void Polygonizer::selectByAncestors(Vector<UInt8> & is_selected)
             continue;
         const UInt32 outer = position_of_ring[ring_shell[hole]];
         const PointsView hole_points = ringPoints(hole);
+        checkInterrupt(hole_points.size());
         const size_t count = hole_points.size() - 1;
         const size_t lowest = lowest_point(hole_points);
         const ShellKey key{hole_points[lowest], hole_points[lowest == 0 ? count - 1 : lowest - 1], 0, 0};
@@ -744,7 +754,11 @@ void PolygonizeWorkspace::polygonize(std::span<const GeometryView> geometries, V
 
     result.resize(polygonizer.shellCount());
     for (size_t i = 0; i < result.size(); ++i)
+    {
         polygonizer.writePolygon(i, result[i]);
+        /// A polygon of the result is a geometry with its own memory.
+        checkInterrupt(result[i].points.size() + 64);
+    }
 }
 
 void PolygonizeWorkspace::buildArea(OverlayEngine & engine, const GeometryView & geometry, Geometry & result)
@@ -769,11 +783,14 @@ void PolygonizeWorkspace::buildArea(OverlayEngine & engine, const GeometryView &
     /// and of their holes depends on it.
     Vector<UInt32> & selected = impl->selected;
     selected.clear();
+    checkInterrupt(polygonizer.shellCount());
     for (size_t i = 0; i < polygonizer.shellCount(); ++i)
         if (impl->is_selected[i])
             selected.push_back(static_cast<UInt32>(i));
     std::sort(selected.begin(), selected.end(), [&](UInt32 a, UInt32 b)
     {
+        /// Linework that crosses itself has millions of faces: the query is looked at from the comparison.
+        checkInterrupt();
         const Float64 area_a = polygonizer.envelopeArea(a);
         const Float64 area_b = polygonizer.envelopeArea(b);
         if (area_a != area_b)
@@ -788,6 +805,7 @@ void PolygonizeWorkspace::buildArea(OverlayEngine & engine, const GeometryView &
     part_ends.clear();
     for (const UInt32 position : selected)
     {
+        checkInterrupt();
         polygonizer.addPolygonParts(position, parts);
         part_ends.push_back(parts.size());
     }
@@ -799,6 +817,7 @@ void PolygonizeWorkspace::buildArea(OverlayEngine & engine, const GeometryView &
     Vector<GeometryView> & faces = impl->faces;
     faces.clear();
     faces.reserve(part_ends.size());
+    checkInterrupt(part_ends.size());
     for (size_t i = 0; i < part_ends.size(); ++i)
     {
         const size_t begin = i == 0 ? 0 : part_ends[i - 1];

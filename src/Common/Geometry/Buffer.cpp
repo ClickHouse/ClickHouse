@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/Geometry/BufferImpl.h>
 #include <Common/Geometry/BufferSort.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/NodingIntersection.h>
 #include <Common/Geometry/TopologyScaling.h>
 
@@ -670,14 +671,23 @@ void BufferEngine::Impl::addCurves(const GeometryView & geometry)
         case Dimension::Pointlike:
         {
             for (const Part & part : geometry.parts)
+            {
                 for (size_t i = 0; i < part.size; ++i)
+                {
+                    /// The curve of a point is a circle of many points.
+                    checkInterrupt(64);
                     addPoint(part.data[i]);
+                }
+            }
             break;
         }
         case Dimension::Linear:
         {
             for (const Part & part : geometry.parts)
+            {
+                checkInterrupt(part.size);
                 addLineString(part.points());
+            }
             break;
         }
         case Dimension::Areal:
@@ -688,6 +698,8 @@ void BufferEngine::Impl::addCurves(const GeometryView & geometry)
                 size_t end = begin + 1;
                 while (end < count && !geometry.parts[end].starts_polygon)
                     ++end;
+                for (size_t ring = begin; ring < end; ++ring)
+                    checkInterrupt(geometry.parts[ring].size);
                 addPolygon(geometry.parts.data() + begin, end - begin);
                 begin = end;
             }

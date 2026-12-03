@@ -1,6 +1,7 @@
 #include <Common/Geometry/BufferPolygons.h>
 
 #include <Common/Geometry/BufferSort.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/NodingIntersection.h>
 
 #include <base/defines.h>
@@ -153,6 +154,8 @@ void PolygonAssembler::mergeEdges(const SegmentStrings & noded)
     for (size_t i = 0; i < noded.size(); ++i)
     {
         const PointsView line = noded.string(i);
+        checkInterrupt(line.size());
+
         /// A piece without a length tells nothing.
         if (line.size() < 2 || (line.size() == 2 && line[0] == line[1]))
             continue;
@@ -228,6 +231,7 @@ void PolygonAssembler::findSubgraphs()
             if (visited[node])
                 continue;
             visited[node] = 1;
+            checkInterrupt();
 
             const UInt32 first = graph.node_first[node];
             UInt32 half_edge = first;
@@ -277,6 +281,7 @@ void PolygonAssembler::buildChunkTree()
     for (size_t edge = 0; edge < edge_count; ++edge)
     {
         const PointsView points = graph.edgePoints(edge);
+        checkInterrupt(points.size());
         for (size_t begin = 0; begin + 1 < points.size(); begin += segments_per_chunk)
         {
             const size_t end = std::min(points.size(), begin + segments_per_chunk + 1);
@@ -313,6 +318,8 @@ Int32 PolygonAssembler::outsideDepth(UInt32 rank, const Point & point)
     stabbed.clear();
     chunk_tree.query(Box(point, Point(std::max(max_x, point.x), point.y)), [&](UInt32 chunk)
     {
+        /// The ray of every part can meet a large part of the segments of the parts before it.
+        checkInterrupt(segments_per_chunk);
         const UInt32 edge = chunk_edge[chunk];
         if (edge_rank[edge] >= rank)
             return;
@@ -414,6 +421,7 @@ bool PolygonAssembler::computeDepths(const Subgraph & subgraph, Int32 outside_de
     {
         const UInt32 node = stack.back();
         stack.pop_back();
+        checkInterrupt();
 
         const UInt32 first = graph.node_first[node];
         UInt32 known = none;
@@ -462,6 +470,7 @@ void PolygonAssembler::linkResultEdges()
     const size_t node_count = graph.node_first.size();
     for (size_t node = 0; node < node_count; ++node)
     {
+        checkInterrupt();
         const UInt32 first = graph.node_first[node];
         UInt32 first_out = none;
         UInt32 incoming = none;
@@ -511,6 +520,7 @@ bool PolygonAssembler::addRing(UInt32 start, Next && next, UInt32 & ring)
         if (half_edge == none)
             return false;
         const PointsView points = graph.edgePoints(half_edge >> 1);
+        checkInterrupt(points.size());
         if (TopologyGraph::isForward(half_edge))
         {
             for (size_t i = is_first ? 0 : 1; i < points.size(); ++i)
@@ -599,6 +609,7 @@ bool PolygonAssembler::linkMinimalEdges(UInt32 node, UInt32 ring)
 
 bool PolygonAssembler::buildSubgraph(const Subgraph & subgraph)
 {
+    checkInterrupt(subgraph.end - subgraph.begin);
     simple_rings.clear();
     const size_t free_holes_before = free_holes.size();
 
@@ -617,6 +628,7 @@ bool PolygonAssembler::buildSubgraph(const Subgraph & subgraph)
         {
             if (half_edge == none || max_ring_of[half_edge] != none)
                 return false;
+            checkInterrupt();
             max_ring_of[half_edge] = max_ring;
             max_ring_edges.push_back(half_edge);
             const UInt32 node = graph.node_of[half_edge];
@@ -759,6 +771,7 @@ bool PolygonAssembler::placeFreeHoles()
             if (id < shell_limit)
                 candidates.push_back(id);
         });
+        checkInterrupt(candidates.size() + 1);
         std::sort(candidates.begin(), candidates.end());
 
         /// The smallest shell that contains the hole (`PolygonBuilder.findEdgeRingContaining` of JTS).
@@ -878,6 +891,7 @@ bool PolygonAssembler::build(const SegmentStrings & noded, Geometry & result)
     for (size_t rank = 0; rank < subgraph_count; ++rank)
     {
         const Subgraph & subgraph = subgraphs[subgraph_order[rank]];
+        checkInterrupt(subgraph.end - subgraph.begin);
         const Point rightmost = graph.edgePoints(subgraph.rightmost_half_edge >> 1)[subgraph.rightmost_index];
         const Int32 outside_depth = rank == 0 ? 0 : outsideDepth(static_cast<UInt32>(rank), rightmost);
         if (!computeDepths(subgraph, outside_depth))

@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/Geometry/ConvexHull.h>
 #include <Common/Geometry/Geometry.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Predicates.h>
 
 #include <algorithm>
@@ -1156,6 +1157,7 @@ void searchLargestEmptyCircle(
     size_t iteration = 0;
     while (!queue.empty() && iteration < max_iterations)
     {
+        checkInterrupt();
         ++iteration;
         const Cell cell = queue.pop();
         if (cell.distance > farthest.distance)
@@ -1259,6 +1261,7 @@ bool maximumInscribedCircle(const GeometryView & geometry, Point & center, Point
     size_t iteration = 0;
     while (!queue.empty() && iteration < max_iterations)
     {
+        checkInterrupt();
         ++iteration;
         const Cell cell = queue.pop();
         if (cell.distance > farthest.distance)

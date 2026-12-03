@@ -1,6 +1,7 @@
 #include <Common/Geometry/Noding.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/NodingIntersection.h>
 
 #include <base/defines.h>
@@ -74,6 +75,7 @@ void Noder::buildChains(const SegmentStrings & strings, Float64 tolerance)
             while (last < end && quadrant(points[last - 1], points[last]) == chain_quadrant)
                 ++last;
             const size_t chain_end = last - 1;
+            checkInterrupt(chain_end - start);
 
             chains.push_back(Chain{static_cast<UInt32>(start), static_cast<UInt32>(chain_end), static_cast<UInt32>(string)});
             const Point & a = points[start];
@@ -114,6 +116,10 @@ void Noder::forEachCandidatePair(const SegmentStrings & strings, Float64 toleran
     {
         const Chain chain0 = chains[i];
         const Chain chain1 = chains[j];
+
+        /// The search of two chains is about linear in their sizes, and the number of the pairs is not bounded
+        /// by the size of the lines: the query is looked at here.
+        checkInterrupt(chain0.end - chain0.begin + chain1.end - chain1.begin);
 
         size_t stack_size = 0;
         stack[stack_size++] = Range{chain0.begin, chain0.end, chain1.begin, chain1.end};
@@ -181,6 +187,7 @@ void Noder::addEndpointsAndCollapses(const SegmentStrings & strings)
     {
         const size_t begin = strings.begin(string);
         const size_t end = strings.end(string);
+        checkInterrupt(end - begin);
         if (end - begin < 2)
             continue;
         nodes.push_back(Node{static_cast<UInt32>(begin), points[begin]});
@@ -205,6 +212,10 @@ void Noder::sortNodes(const SegmentStrings & strings)
         /// of the segment. Nodes at one place of one segment are one node.
         std::sort(nodes.begin(), nodes.end(), [&](const Node & a, const Node & b)
         {
+            /// Lines with millions of crossings have as many nodes, and their sort takes seconds:
+            /// the query is looked at from the comparison.
+            checkInterrupt();
+
             if (a.segment != b.segment)
                 return a.segment < b.segment;
             if (a.point == b.point)
@@ -250,6 +261,7 @@ void Noder::sortNodes(const SegmentStrings & strings)
             }
             ++position;
         }
+        checkInterrupt(position - first + 1);
     }
 
     if (!collapse_nodes.empty())
@@ -286,6 +298,8 @@ void Noder::writeSplitStrings(const SegmentStrings & strings, SegmentStrings & o
             }
             ++position;
         }
+        /// The points of the line and its nodes were copied.
+        checkInterrupt(end - strings.begin(string) + position - first + 1);
     }
 }
 
@@ -684,7 +698,14 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
         pixel_points.push_back(pixel_points[i]);
     for (const Point & point : input.points)
         pixel_points.push_back(roundToGrid(point, grid));
-    std::sort(pixel_points.begin(), pixel_points.end(), lessPoint);
+    checkInterrupt(pixel_points.size());
+    std::sort(pixel_points.begin(), pixel_points.end(), [](const Point & a, const Point & b)
+    {
+        /// There are as many pixels as points and crossings: the query is looked at from the comparison.
+        checkInterrupt();
+        return lessPoint(a, b);
+    });
+    checkInterrupt(pixel_points.size());
 
     size_t pixel_count = 0;
     for (size_t i = 0; i < pixel_points.size();)
@@ -764,6 +785,7 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
             /// A segment that is rounded to a point is no segment of the rounded line.
             const Point p0 = noded_line[i];
             const Point p1 = noded_line[i + 1];
+            checkInterrupt();
             if (roundToGrid(p1, grid) == rounded.points[rounded_index])
                 continue;
 
@@ -807,6 +829,7 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
         const size_t end = rounded.end(string);
         for (size_t i = begin + 1; i + 1 < end; ++i)
         {
+            checkInterrupt();
             const Point & point = rounded.points[i];
             auto it = std::lower_bound(pixel_points.begin(), pixel_points.end(), point, lessPoint);
             if (it != pixel_points.end() && *it == point && pixel_is_node[it - pixel_points.begin()])
@@ -823,6 +846,7 @@ void Noder::node(const SegmentStrings & input, const NodingOptions & options, Se
 {
     output.clear();
     checkSize(input);
+    checkInterrupt(input.points.size());
     switch (options.method)
     {
         case NodingMethod::Floating:

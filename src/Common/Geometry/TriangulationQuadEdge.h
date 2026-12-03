@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/TriangulationPredicates.h>
 #include <Common/Geometry/Types.h>
@@ -118,7 +119,10 @@ public:
         divideSitesIntoGroups();
 
         for (UInt32 site = 0; site < site_count; ++site)
+        {
+            checkInterrupt();
             insertSite(site);
+        }
     }
 
     /// Navigation: the names of the operations are the ones of the paper.
@@ -342,6 +346,9 @@ private:
         {
             if (++steps > max_steps)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot triangulate: cannot locate the point ({}, {})", p.x, p.y);
+            /// A walk from the frame is as long as the triangulation is wide.
+            if ((steps & 255) == 0)
+                checkInterrupt(256);
 
             if (p == vertices[orig(e)] || p == vertices[dest(e)])
                 break;

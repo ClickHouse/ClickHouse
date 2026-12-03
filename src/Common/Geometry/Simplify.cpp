@@ -1,5 +1,7 @@
 #include <Common/Geometry/Simplify.h>
 
+#include <Common/Geometry/Interrupt.h>
+
 #include <Common/Exception.h>
 
 #include <algorithm>
@@ -124,6 +126,8 @@ void appendDouglasPeucker(PointsView points, Float64 tolerance, size_t min_point
         if (j - i < 2)
             continue;
 
+        /// Every range is searched for its farthest point, and the ranges can shrink by one point at a time.
+        checkInterrupt(j - i);
         const Point & a = points[i];
         const Point & b = points[j];
         const Float64 bax = b.x - a.x;
@@ -394,6 +398,7 @@ void calculateEffectiveAreas(PointsView points, size_t min_points, EffectiveArea
     size_t remaining = n;
     while (!heap.empty() && remaining > min_points)
     {
+        checkInterrupt();
         const size_t point = heap.pop();
         /// An end point is the smallest: only the triangles of the largest area are left.
         if (point == 0 || point == n - 1)

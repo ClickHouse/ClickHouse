@@ -1,5 +1,6 @@
 #include <Common/Geometry/LineMerge.h>
 
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Predicates.h>
 
 #include <algorithm>
@@ -63,6 +64,7 @@ void lineMergeImpl(const GeometryView & geometry, bool directed, Geometry & resu
     for (size_t part_index = 0; part_index < geometry.parts.size(); ++part_index)
     {
         const Part & part = geometry.parts[part_index];
+        checkInterrupt();
         if (part.size < 2)
             continue;
         const Point & first = part.data[0];
@@ -101,6 +103,9 @@ void lineMergeImpl(const GeometryView & geometry, bool directed, Geometry & resu
         out_edges[i] = i;
     std::sort(out_edges.begin(), out_edges.end(), [&](size_t a, size_t b)
     {
+        /// The sort of the ends of millions of lines takes seconds: the query is looked at from the comparison.
+        checkInterrupt();
+
         const Point & p = edges[a].from;
         const Point & q = edges[b].from;
         if (p.x != q.x)
@@ -121,8 +126,11 @@ void lineMergeImpl(const GeometryView & geometry, bool directed, Geometry & resu
 
     /// Counterclockwise around every node. The sort is stable: edges of the same direction stay in the order of the lines.
     for (size_t node = 0; node < node_count; ++node)
+    {
+        checkInterrupt(node_begin[node + 1] - node_begin[node]);
         std::stable_sort(out_edges.begin() + node_begin[node], out_edges.begin() + node_begin[node + 1],
             [&](size_t a, size_t b) { return isBeforeAroundNode(edges[a], edges[b]); });
+    }
 
     auto is_forward = [](size_t edge) { return (edge & 1) == 0; };
     auto to_node = [&](size_t edge) { return edges[edge ^ 1].from_node; };
@@ -158,6 +166,7 @@ void lineMergeImpl(const GeometryView & geometry, bool directed, Geometry & resu
         {
             is_line_used[edge / 2] = 1;
             const Part & part = geometry.parts[edges[edge].part];
+            checkInterrupt(part.size);
             if (is_forward(edge))
             {
                 ++forward_count;

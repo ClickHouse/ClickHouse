@@ -1,5 +1,7 @@
 #include <Common/Geometry/GeographyGeodesic.h>
 
+#include <Common/Geometry/Interrupt.h>
+
 #include <array>
 #include <cmath>
 #include <limits>
@@ -820,6 +822,9 @@ inline void reducedLatitude(Float64 latitude, Float64 & sbet, Float64 & cbet)
 
 void inverse(Float64 lon1, Float64 lat1, Float64 lon2, Float64 lat2, bool need_area, GeodesicInverse & result)
 {
+    /// A geodesic is a lot of work, and there is one for every segment of a geometry (or more).
+    checkInterrupt(32);
+
     /// The longitude difference in [-180, 180] and its rounding error.
     Float64 lon12s = 0;
     Float64 lon12 = angleDifference(lon1, lon2, lon12s);
@@ -1139,6 +1144,7 @@ GeodesicLine::GeodesicLine(Float64 longitude1, Float64 latitude1, Float64 sin_az
 
 void GeodesicLine::init(Float64 longitude1, Float64 latitude1, Float64 salp1, Float64 calp1)
 {
+    checkInterrupt(32);
     lon1 = longitude1;
 
     Float64 sbet1 = 0;

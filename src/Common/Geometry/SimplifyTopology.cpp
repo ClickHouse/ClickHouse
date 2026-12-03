@@ -1,6 +1,7 @@
 #include <Common/Geometry/SimplifyTopology.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/SimplifyTopologyBoxTree.h>
 
@@ -472,6 +473,9 @@ private:
             const UInt32 to = stack.back().to;
             const UInt32 depth = stack.back().depth + 1;
             stack.pop_back();
+
+            /// Every section is searched for its farthest point, and the sections can shrink by one point at a time.
+            checkInterrupt(to - from);
 
             /// A section of one segment stays as it is.
             if (from + 1 == to)

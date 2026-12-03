@@ -1,5 +1,6 @@
 #include <Common/Geometry/Relation.h>
 
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/RelationGeometry.h>
 #include <Common/Geometry/RelationNode.h>
 #include <Common/Geometry/RelationPredicate.h>
@@ -209,6 +210,7 @@ private:
         size_t matched = 0;
         for (const Point & point : unique_b)
         {
+            checkInterrupt();
             if (std::binary_search(unique_a.begin(), unique_a.end(), point, lessXY))
             {
                 ++matched;
@@ -258,6 +260,7 @@ private:
         {
             for (size_t i = 0; i < part.size; ++i)
             {
+                checkInterrupt();
                 const int location = target.locate(part.data[i]);
                 update(source_is_a, location_interior, location, 0);
 
@@ -295,6 +298,7 @@ private:
         {
             if (part.size == 0)
                 continue;
+            checkInterrupt();
 
             if (only_zero_length && !isZeroLengthPart(part))
                 continue;
@@ -350,6 +354,7 @@ private:
         {
             if (part.size == 0)
                 continue;
+            checkInterrupt();
 
             const int location = target.locate(part.data[0]);
             if (location == location_exterior)
@@ -436,6 +441,9 @@ private:
     /// The boxes of the segments intersect.
     void processPair(UInt32 segment_a, UInt32 segment_b)
     {
+        /// The number of the pairs is not bounded by the size of the geometries: the query is looked at here.
+        checkInterrupt();
+
         const Point & a0 = points_a[segment_a];
         const Point & a1 = points_a[segment_a + 1];
         const Point & b0 = points_b[segment_b];
@@ -656,6 +664,7 @@ private:
             for (size_t i = 0; i < proper.size(); ++i)
             {
                 const PairRecord pair = proper[i];
+                checkInterrupt();
                 Point node;
                 if (findVertexOfCrossing(pair, count_a, count_b, node))
                 {
@@ -700,6 +709,7 @@ private:
             size_t end = begin + 1;
             while (end < records.size() && records[end].node == point)
                 ++end;
+            checkInterrupt(end - begin);
 
             node.sections.clear();
             for (size_t i = begin; i < end; ++i)
@@ -720,6 +730,7 @@ private:
         bool plain_crossing_done = false;
         for (const PairRecord & pair : proper)
         {
+            checkInterrupt();
             node.sections.clear();
             if (has_overlaps)
             {

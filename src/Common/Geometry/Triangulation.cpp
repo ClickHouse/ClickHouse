@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Envelope.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/TriangulationPredicates.h>
 #include <Common/Geometry/TriangulationQuadEdge.h>
 
@@ -95,6 +96,7 @@ void visitTriangles(const QuadEdgeSubdivision & subdivision, Traversal & travers
         if (visited[Traversal::slot(edge)])
             continue;
 
+        checkInterrupt();
         Edge triangle_edges[3];
         size_t count = 0;
         bool is_frame = false;
@@ -137,6 +139,7 @@ void visitPrimaryEdges(const QuadEdgeSubdivision & subdivision, Traversal & trav
         if (visited[Traversal::slot(edge)])
             continue;
 
+        checkInterrupt();
         const Edge opposite = QuadEdgeSubdivision::sym(edge);
         if (!subdivision.isFrameEdge(edge))
         {

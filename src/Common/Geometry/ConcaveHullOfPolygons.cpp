@@ -1,6 +1,7 @@
 #include <Common/Geometry/ConcaveHullOfPolygons.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/PolygonTriangulation.h>
 #include <Common/Geometry/Predicates.h>
 
@@ -590,6 +591,7 @@ private:
     {
         while (!border_stack.empty())
         {
+            checkInterrupt();
             const UInt32 triangle = border_stack.back();
             border_stack.pop_back();
             if (!alive[triangle])

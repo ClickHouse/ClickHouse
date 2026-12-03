@@ -1,6 +1,7 @@
 #include <Common/Geometry/PolygonHull.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/SimplifyTopologyBoxTree.h>
 
@@ -461,6 +462,7 @@ private:
 
         while (!queue.empty() && ring.size > 3)
         {
+            checkInterrupt();
             const Corner corner = queue.pop();
             /// A corner is not what it was if a neighbour of it was removed.
             if (prev[corner.index] != corner.prev || next[corner.index] != corner.next)
