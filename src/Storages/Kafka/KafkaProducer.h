@@ -68,6 +68,7 @@ public:
     void start(const ContextPtr &) override {}
     void finish() override;
     void cancel() noexcept override;
+    void interrupt() noexcept override;
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -92,6 +93,8 @@ private:
     Clock::time_point batch_started_at{};
 
     std::atomic<bool> & shutdown_called;
+    /// The query is cancelled, see `interrupt`.
+    std::atomic<bool> interrupted = false;
 
     std::optional<size_t> key_column_index;
     std::optional<size_t> timestamp_column_index;

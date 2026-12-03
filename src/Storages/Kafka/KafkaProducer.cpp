@@ -26,6 +26,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ABORTED;
+    extern const int QUERY_WAS_CANCELLED;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
 }
 
@@ -172,6 +173,8 @@ void KafkaProducer::waitFor(Step && step)
         if (shutdown_called)
             throw Exception(ErrorCodes::ABORTED, "Table is detached");
         CurrentThread::checkIfNotCancelled();
+        if (interrupted)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "The query was cancelled while it wrote to Kafka topic '{}'", topic);
 
         try
         {
@@ -180,6 +183,10 @@ void KafkaProducer::waitFor(Step && step)
         }
         catch (const Kafka::Exception & e)
         {
+            /// The wait for the brokers was interrupted, see `interrupt`: the checks above throw.
+            if (e.getKind() == Kafka::ErrorKind::Wakeup)
+                continue;
+
             /// A timeout only says that the brokers did not answer during this wait, or that they
             /// are not reachable at the moment: nothing is lost, and the client continues from the
             /// same place. Messages that cannot be delivered for longer than `message.timeout.ms`
@@ -224,6 +231,15 @@ void KafkaProducer::finish()
     /// Delivery is confirmed only by this drain succeeding.
     waitFor([&] { producer.flush(options.poll_timeout); });
     ProfileEvents::increment(ProfileEvents::KafkaProducerFlushes);
+}
+
+void KafkaProducer::interrupt() noexcept
+{
+    /// A wait for the brokers that is in progress ends at once. A wait that starts after this moment
+    /// is not interrupted, but the call of the client that it belongs to is the last one: `waitFor`
+    /// looks at the flag between the calls.
+    interrupted = true;
+    client.wakeup();
 }
 
 void KafkaProducer::cancel() noexcept

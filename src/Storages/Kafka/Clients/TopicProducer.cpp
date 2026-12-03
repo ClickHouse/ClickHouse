@@ -64,6 +64,8 @@ struct TopicProducer::Impl
     /// PartitionProducer is neither copyable nor movable; try_emplace
     /// constructs it in place inside the map node.
     std::map<Int32, PartitionProducer> producers;
+    /// The partition that a round of `run` starts with: the one that the previous call did not get to.
+    Int32 round_start = 0;
     StickyPartitioner sticky;
     size_t sticky_bytes_since_stick = 0;
     /// Acks drained from the per-partition producers and not returned yet;
@@ -230,21 +232,45 @@ struct TopicProducer::Impl
         if (!unrouted.empty())
             resolve(deadline);
 
+        /// A call makes at least one step, also when it has no time at all.
+        bool stepped = false;
         while (true)
         {
             size_t unfinished = 0;
             /// A partition that has nothing to do and cannot wait for it either: another round
             /// would not give it anything.
             bool cannot_wait = false;
+            bool out_of_time = false;
             String last_timeout;
-            for (auto & [partition, producer] : producers)
+
+            /// The round starts where the previous call stopped, so that every partition gets its
+            /// turn, also when one of them takes all the time of a call.
+            auto it = producers.lower_bound(round_start);
+            for (size_t visited = 0; visited < producers.size(); ++visited, ++it)
             {
+                if (it == producers.end())
+                    it = producers.begin();
+                const Int32 partition = it->first;
+                auto & producer = it->second;
+
                 if (isDone(producer, until_acknowledged))
                 {
                     if (until_acknowledged)
                         collect(partition, producer.poll());
                     continue;
                 }
+
+                /// The time of the call is over. A step is not cut short by it: connecting to a leader
+                /// that does not answer takes as long as the connection timeout. So the partitions
+                /// that are left wait for the next call, and the caller gets the control back after
+                /// one such step, not after one for every partition: it has a query to cancel.
+                if (stepped && deadline.expired())
+                {
+                    round_start = partition;
+                    out_of_time = true;
+                    break;
+                }
+                stepped = true;
 
                 const auto slice = deadline.remainingClamped(time_slice);
                 const auto started = std::chrono::steady_clock::now();
@@ -267,9 +293,17 @@ struct TopicProducer::Impl
                 }
             }
 
+            if (out_of_time)
+            {
+                unfinished = static_cast<size_t>(
+                    std::ranges::count_if(producers, [&](const auto & entry) { return !isDone(entry.second, until_acknowledged); }));
+                if (last_timeout.empty())
+                    last_timeout = "the time of the call is over";
+            }
+
             if (!unfinished)
                 return;
-            if (cannot_wait || deadline.expired())
+            if (out_of_time || cannot_wait || deadline.expired())
                 throw Exception(
                     ErrorKind::Timeout,
                     "Producing to topic '{}' is not finished in time for {} partition(s): {}",

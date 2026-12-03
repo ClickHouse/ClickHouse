@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 
 using namespace DB::Kafka;
 using namespace DB::Kafka::Protocol;
@@ -498,6 +499,71 @@ TEST(KafkaClientTopicProducer, ATimeoutOfSendKeepsTheRecords)
     EXPECT_EQ(acks[0].record_count, 2u);
     EXPECT_EQ(acks[1].base_offset, 12);
     EXPECT_EQ(acks[1].record_count, 3u);
+}
+
+TEST(KafkaClientTopicProducer, ACallWithoutTimeMakesOneStepAndTheNextCallsGetToTheOtherPartitions)
+{
+    constexpr Int32 partition_count = 3;
+    const std::vector<String> keys = {"k1", "k2", "k3"};
+    std::set<Int32> partitions;
+    for (const auto & key : keys)
+        partitions.insert(partitionForKey(key, partition_count));
+    ASSERT_EQ(partitions.size(), 3u);
+
+    /// The connection for the metadata and one connection to the leader for every partition.
+    Rig rig({
+        {apiVersionsFrame(), metadataFrame(2, partition_count)},
+        {apiVersionsFrame()},
+        {apiVersionsFrame()},
+        {apiVersionsFrame()},
+    });
+
+    TopicProducer producer(rig.cluster, "t", {});
+    std::vector<Record> records;
+    for (const auto & key : keys)
+    {
+        Record record;
+        record.key = key;
+        record.value = key + "-v";
+        record.timestamp_ms = 1'000;
+        records.push_back(record);
+    }
+
+    const auto no_time = std::chrono::milliseconds::zero();
+    auto times_out = [&](auto && call)
+    {
+        try
+        {
+            call();
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Timeout);
+            return true;
+        }
+        return false;
+    };
+
+    /// A step of a partition is to connect to its leader, which can take as long as the connection
+    /// timeout. A call whose time is over makes one step, not one for every partition, so the
+    /// caller gets the control back and can look whether its query is cancelled.
+    EXPECT_TRUE(times_out([&] { producer.send(records, no_time); }));
+    EXPECT_EQ(rig.pending->size(), 2u);
+    /// The next calls start with the partitions that did not get their turn.
+    EXPECT_TRUE(times_out([&] { producer.pump(no_time); }));
+    EXPECT_EQ(rig.pending->size(), 1u);
+    EXPECT_TRUE(times_out([&] { producer.pump(no_time); }));
+    EXPECT_EQ(rig.pending->size(), 0u);
+    EXPECT_EQ(producer.inFlight(), 0u);
+
+    /// The same for sending: one partition in a call, every one in its turn.
+    EXPECT_TRUE(times_out([&] { producer.pump(no_time); }));
+    EXPECT_EQ(producer.inFlight(), 1u);
+    EXPECT_TRUE(times_out([&] { producer.pump(no_time); }));
+    EXPECT_EQ(producer.inFlight(), 2u);
+    EXPECT_FALSE(times_out([&] { producer.pump(no_time); }));
+    EXPECT_EQ(producer.inFlight(), 3u);
+    EXPECT_EQ(producer.queued(), 0u);
 }
 
 TEST(KafkaClientTopicProducer, AnExcludedTopicIsRefused)
