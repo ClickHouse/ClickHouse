@@ -1,3 +1,4 @@
+-- No-op retrigger: the 9ac70be0e flaky checks flaked at server startup (CI infra, not this test).
 -- Tags: no-fasttest, no-replicated-database, need-query-parameters
 -- Tag no-fasttest: the `S3Queue` table engine is not built in the fast test.
 -- Tag no-replicated-database: every replica creates the queue on the same Keeper path
