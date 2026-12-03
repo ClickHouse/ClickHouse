@@ -152,10 +152,11 @@ protected:
 
     Float64 relative_accuracy;
     Float64 gamma;
-    Float64 min_possible;
-    Float64 max_possible;
+    /// These three are set by `updateBounds`
+    Float64 min_possible = 0;
+    Float64 max_possible = 0;
     /// The lowest key `key` returns
-    Float64 min_key;
+    Float64 min_key = 0;
     Float64 multiplier;
     Float64 offset;
 };
