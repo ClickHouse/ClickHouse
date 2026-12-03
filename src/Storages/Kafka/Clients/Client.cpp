@@ -9,11 +9,19 @@ using Net::Deadline;
 
 struct Client::Impl
 {
-    explicit Impl(ClientConfig config) : cluster(std::move(config)) { }
+    explicit Impl(ClientConfig config, TransportFactory transport_factory = {})
+        : cluster(std::move(config), std::move(transport_factory))
+    {
+    }
     Cluster cluster;
 };
 
 Client::Client(ClientConfig config) : impl(std::make_unique<Impl>(std::move(config)))
+{
+}
+
+Client::Client(ClientConfig config, std::function<std::unique_ptr<Net::Transport>()> transport_factory)
+    : impl(std::make_unique<Impl>(std::move(config), std::move(transport_factory)))
 {
 }
 

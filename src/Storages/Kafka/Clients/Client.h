@@ -5,6 +5,7 @@
 #include <Storages/Kafka/Clients/Types.h>
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -15,6 +16,12 @@ namespace DB::Kafka
 class Cluster;
 
 class PartitionProducer;
+class PartitionReader;
+
+namespace Net
+{
+class Transport;
+}
 
 struct BrokerMetadata
 {
@@ -61,6 +68,9 @@ struct FetchSpec
     Int32 min_bytes = 1;
     /// Per-partition byte cap for one response.
     Int32 max_bytes = 1 << 20;
+    /// The replica to fetch from instead of the leader: the one that the leader named in
+    /// `FetchResult::preferred_read_replica`. -1: the leader.
+    Int32 read_replica = -1;
 };
 
 struct FetchResult
@@ -79,6 +89,14 @@ struct FetchResult
     /// Offsets below this are decided (committed or aborted); under
     /// read_committed consumption effectively ends here. -1 when unknown.
     Int64 last_stable_offset = -1;
+    /// KIP-392: the leader sent no records and named the replica in the rack of the client that
+    /// the fetches have to go to. -1 otherwise.
+    Int32 preferred_read_replica = -1;
+    /// The fetch went to `FetchSpec::read_replica`, and the replica could not serve it (it is
+    /// behind, or it is not a replica anymore): the error code of the broker. It is not an
+    /// exception, because the leader knows better, also whether the offset is really out of
+    /// range: the next fetch has to go to the leader.
+    Int16 read_replica_error = 0;
 };
 
 /// Synchronous Kafka client. Zero background threads: every operation runs on
@@ -89,6 +107,8 @@ class Client
 {
 public:
     explicit Client(ClientConfig config);
+    /// Test hook: the connections to the brokers are made by `transport_factory`.
+    Client(ClientConfig config, std::function<std::unique_ptr<Net::Transport>()> transport_factory);
     ~Client();
     Client(const Client &) = delete;
     Client & operator=(const Client &) = delete;
@@ -148,6 +168,7 @@ public:
 
 private:
     friend class PartitionProducer;
+    friend class PartitionReader;
     friend class TopicProducer;
     /// Internal: shared cluster state (metadata cache, pools, wakeup).
     Cluster & getCluster();

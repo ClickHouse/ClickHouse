@@ -144,6 +144,10 @@ struct ClientConfig
 
     IsolationLevel isolation_level = IsolationLevel::ReadCommitted;
 
+    /// The rack of this client. It is sent with the fetches, so that the leader of a partition can
+    /// name a replica in the same rack to read from (KIP-392). Empty: the fetches go to the leader.
+    String client_rack;
+
     std::chrono::milliseconds connect_timeout{10'000};
     /// Default per-operation deadline when the caller passes none.
     std::chrono::milliseconds request_timeout{30'000};

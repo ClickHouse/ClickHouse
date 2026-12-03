@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <Storages/Kafka/Clients/Ops.h>
+#include <Storages/Kafka/Clients/PartitionReader.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Fetch.h>
@@ -81,12 +82,18 @@ MetadataResponse metadataResponse(Int32 leader_id, size_t partition_count = 1)
     return response;
 }
 
-String fetchFrame(Int32 correlation_id, Int16 partition_error, Int64 base_offset, const std::vector<String> & values)
+String fetchFrame(
+    Int32 correlation_id,
+    Int16 partition_error,
+    Int64 base_offset,
+    const std::vector<String> & values,
+    Int32 preferred_read_replica = -1)
 {
     FetchResponse response;
     FetchPartitionResponse partition;
     partition.partition_index = 0;
     partition.error_code = partition_error;
+    partition.preferred_read_replica = preferred_read_replica;
     partition.high_watermark = base_offset + static_cast<Int64>(values.size());
     partition.log_start_offset = 0;
     /// `records` is a view — the blob must outlive the encode below.
@@ -153,6 +160,50 @@ struct Rig
         return transport;
     }
 };
+
+/// The same for a `Client`, which is what a `PartitionReader` reads through.
+struct ClientRig
+{
+    std::shared_ptr<std::deque<std::unique_ptr<ScriptedTransport>>> pending;
+    std::vector<ScriptedTransport *> transports;
+    Client client;
+
+    ClientRig(std::vector<std::vector<String>> scripts, ClientConfig config)
+        : pending(std::make_shared<std::deque<std::unique_ptr<ScriptedTransport>>>())
+        , client(std::move(config), [queue = pending]() -> std::unique_ptr<Net::Transport>
+          {
+              if (queue->empty())
+                  throw Exception(ErrorKind::Connection, "Test scripted no further connections");
+              auto transport = std::move(queue->front());
+              queue->pop_front();
+              return transport;
+          })
+    {
+        for (auto & frames : scripts)
+        {
+            auto transport = std::make_unique<ScriptedTransport>();
+            for (auto & frame : frames)
+                transport->script(std::move(frame));
+            transports.push_back(transport.get());
+            pending->push_back(std::move(transport));
+        }
+    }
+};
+
+/// The fetch requests that were written to a connection, after the handshake.
+std::vector<FetchRequest> fetchRequests(const ScriptedTransport & transport)
+{
+    std::vector<FetchRequest> requests;
+    const auto frames = transport.writtenFrames();
+    for (size_t i = 1; i < frames.size(); ++i)
+    {
+        Reader r(frames[i]);
+        const auto header = RequestHeader::decode(r, true);
+        if (header.api_key == toWire(APIKey::Fetch))
+            requests.push_back(FetchRequest::decode(r, header.api_version));
+    }
+    return requests;
+}
 
 }
 
@@ -553,4 +604,157 @@ TEST(KafkaClientCluster, MetadataLeaderAndCoordinatorResolveAgainstAKafka22Broke
         auto lease = rig.cluster.acquireCoordinator("g", forever);
         EXPECT_EQ(lease->getHost(), "host-one");
     }
+}
+
+TEST(KafkaClientCluster, FetchSendsTheRackAndReportsThePreferredReadReplica)
+{
+    auto config = Rig::makeConfig();
+    config.client_rack = "rack-2";
+    Rig rig(
+        {
+            {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+            /// KIP-392: the leader sends no records, only the replica that is in the rack of the client.
+            {apiVersionsFrame(), fetchFrame(2, 0, 0, {}, 2)},
+        },
+        config);
+
+    FetchSpec spec;
+    spec.topic = "t";
+    spec.partition = 0;
+    spec.offset = 0;
+    const auto result = Ops::fetch(rig.cluster, spec, forever);
+
+    EXPECT_TRUE(result.records.empty());
+    EXPECT_EQ(result.preferred_read_replica, 2);
+    EXPECT_EQ(result.read_replica_error, BrokerError::NONE);
+    EXPECT_EQ(result.next_offset, 0);
+
+    const auto requests = fetchRequests(*rig.transports[1]);
+    ASSERT_EQ(requests.size(), 1);
+    EXPECT_EQ(requests[0].rack_id, "rack-2");
+}
+
+TEST(KafkaClientCluster, FetchWithoutARackSendsNoRack)
+{
+    Rig rig({
+        {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+        {apiVersionsFrame(), fetchFrame(2, 0, 0, {"a"})},
+    });
+
+    FetchSpec spec;
+    spec.topic = "t";
+    spec.partition = 0;
+    spec.offset = 0;
+    const auto result = Ops::fetch(rig.cluster, spec, forever);
+
+    EXPECT_EQ(result.records.size(), 1);
+    EXPECT_EQ(result.preferred_read_replica, -1);
+
+    const auto requests = fetchRequests(*rig.transports[1]);
+    ASSERT_EQ(requests.size(), 1);
+    EXPECT_EQ(requests[0].rack_id, "");
+}
+
+TEST(KafkaClientCluster, FetchFromAReadReplicaThatCannotServeItIsNotAnException)
+{
+    Rig rig({
+        {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+        /// The replica, node 2: it is behind. The fetch is not sent again, neither to it nor to the leader.
+        {apiVersionsFrame(), fetchFrame(2, BrokerError::OFFSET_NOT_AVAILABLE, 0, {})},
+    });
+
+    FetchSpec spec;
+    spec.topic = "t";
+    spec.partition = 0;
+    spec.offset = 7;
+    spec.read_replica = 2;
+    const auto result = Ops::fetch(rig.cluster, spec, forever);
+
+    EXPECT_EQ(rig.transports[1]->connected_host, "host-two");
+    EXPECT_TRUE(result.records.empty());
+    EXPECT_EQ(result.read_replica_error, BrokerError::OFFSET_NOT_AVAILABLE);
+    EXPECT_EQ(result.next_offset, 7);
+    EXPECT_TRUE(rig.pending->empty());
+}
+
+TEST(KafkaClientCluster, FetchFromAReadReplicaThatIsNotInTheMetadataThrows)
+{
+    Rig rig({
+        {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+        /// The node 7 is not in the list of brokers, also after the metadata is requested again
+        /// (from a broker of the cluster, on a new control connection).
+        {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+    });
+
+    FetchSpec spec;
+    spec.topic = "t";
+    spec.partition = 0;
+    spec.offset = 0;
+    spec.read_replica = 7;
+    try
+    {
+        Ops::fetch(rig.cluster, spec, forever);
+        FAIL() << "the fetch from an unknown replica did not throw";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Broker) << e.message();
+        EXPECT_EQ(e.getBrokerCode(), BrokerError::BROKER_NOT_AVAILABLE);
+    }
+    EXPECT_TRUE(rig.pending->empty());
+}
+
+TEST(KafkaClientCluster, PartitionReaderFollowsThePreferredReadReplica)
+{
+    auto config = Rig::makeConfig();
+    config.client_rack = "rack-2";
+    ClientRig rig(
+        {
+            {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+            /// The leader, node 1: it names the replica 2 and sends no records. Later it serves a fetch itself.
+            {apiVersionsFrame(), fetchFrame(2, 0, 0, {}, 2), fetchFrame(3, 0, 2, {"c"})},
+            /// The replica, node 2: two records, and then it is behind.
+            {apiVersionsFrame(),
+             fetchFrame(2, 0, 0, {"a", "b"}),
+             fetchFrame(3, BrokerError::OFFSET_NOT_AVAILABLE, 0, {})},
+        },
+        config);
+
+    PartitionReader reader(rig.client, {"t", 0}, 0);
+    const std::chrono::milliseconds max_wait{100};
+
+    /// One poll: the leader names the replica, and the records come from the replica.
+    auto records = reader.poll(max_wait);
+    ASSERT_EQ(records.size(), 2);
+    EXPECT_EQ(records[0].value, Bytes{"a"});
+    EXPECT_EQ(records[1].value, Bytes{"b"});
+    EXPECT_EQ(reader.position(), 2);
+    EXPECT_EQ(rig.transports[1]->connected_host, "host-one");
+    EXPECT_EQ(rig.transports[2]->connected_host, "host-two");
+
+    /// The next fetch goes to the replica at once. It cannot serve it, which is not an error of the poll.
+    records = reader.poll(max_wait);
+    EXPECT_TRUE(records.empty());
+    EXPECT_EQ(reader.position(), 2);
+
+    /// So the leader is asked again.
+    records = reader.poll(max_wait);
+    ASSERT_EQ(records.size(), 1);
+    EXPECT_EQ(records[0].value, Bytes{"c"});
+    EXPECT_EQ(reader.position(), 3);
+
+    const auto to_leader = fetchRequests(*rig.transports[1]);
+    const auto to_replica = fetchRequests(*rig.transports[2]);
+    ASSERT_EQ(to_leader.size(), 2);
+    ASSERT_EQ(to_replica.size(), 2);
+    for (const auto & request : {to_leader[0], to_leader[1], to_replica[0], to_replica[1]})
+    {
+        EXPECT_EQ(request.rack_id, "rack-2");
+        /// A consumer, not a broker that replicates the partition.
+        EXPECT_EQ(request.replica_id, -1);
+    }
+    EXPECT_EQ(to_leader[0].topics[0].partitions[0].fetch_offset, 0);
+    EXPECT_EQ(to_replica[0].topics[0].partitions[0].fetch_offset, 0);
+    EXPECT_EQ(to_replica[1].topics[0].partitions[0].fetch_offset, 2);
+    EXPECT_EQ(to_leader[1].topics[0].partitions[0].fetch_offset, 2);
 }

@@ -58,6 +58,8 @@ inline constexpr Int16 GROUP_ID_NOT_FOUND = 69;
 inline constexpr Int16 FENCED_LEADER_EPOCH = 74;
 inline constexpr Int16 UNKNOWN_LEADER_EPOCH = 75;
 inline constexpr Int16 UNSUPPORTED_COMPRESSION_TYPE = 76;
+/// A replica that is asked for an offset that it does not have yet (KIP-392).
+inline constexpr Int16 OFFSET_NOT_AVAILABLE = 78;
 inline constexpr Int16 MEMBER_ID_REQUIRED = 79;
 inline constexpr Int16 GROUP_MAX_SIZE_REACHED = 81;
 inline constexpr Int16 FENCED_INSTANCE_ID = 82;

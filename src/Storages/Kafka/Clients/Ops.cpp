@@ -51,78 +51,132 @@ auto withLeaderRetries(Cluster & cluster, const TopicPartition & tp, const Deadl
     }
 }
 
+/// The address of the replica that the leader named for the fetches (KIP-392).
+BrokerAddress readReplicaAddress(Cluster & cluster, const TopicPartition & tp, Int32 node_id, const Deadline & deadline)
+{
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        const auto known = cluster.knownBrokers();
+        for (const auto & broker : known.brokers)
+            if (broker.node_id == node_id)
+                return {broker.host, static_cast<UInt16>(broker.port)};
+        /// The replica is not in the metadata yet: refresh it once.
+        if (attempt == 0)
+            cluster.topicMetadata(tp.topic, deadline, /* force_refresh = */ true);
+    }
+    throw Exception(
+        BrokerCode{BrokerError::BROKER_NOT_AVAILABLE},
+        "The replica {} to read {}[{}] from is not in the list of brokers",
+        node_id,
+        tp.topic,
+        tp.partition);
+}
+
+/// One fetch from the node `node_id`, which is the leader of the partition or one of its replicas.
+FetchResult fetchFrom(
+    Cluster & cluster,
+    const FetchSpec & spec,
+    const LeaderRef & leader,
+    Int32 node_id,
+    const BrokerAddress & address,
+    const Deadline & deadline)
+{
+    const bool from_replica = node_id != leader.node_id;
+    auto lease = cluster.acquire(node_id, address, deadline);
+    /// v13+ routes by topic UUID, v4-v12 by name. Decide once per call so
+    /// the response matcher agrees with the request shape. Fields that the
+    /// negotiated version lacks (the leader epoch below v9, the session
+    /// below v7, ...) are skipped by the codec.
+    const Int16 fetch_version = lease->negotiateVersion(
+        Protocol::APIKey::Fetch, Protocol::FetchRequest::min_version, Protocol::FetchRequest::max_version);
+    const bool by_id = Protocol::FetchRequest::usesTopicIds(fetch_version);
+    if (by_id && leader.topic_id.isZero())
+        throw Exception(ErrorKind::Protocol, "Broker speaks Fetch v13+ but metadata carried no topic id for '{}'", spec.topic);
+
+    const bool read_committed = cluster.getConfig().isolation_level == IsolationLevel::ReadCommitted;
+
+    Protocol::FetchRequest request;
+    /// The broker holds the request for up to max_wait_ms; keep a margin
+    /// inside the caller deadline so the response still arrives in time.
+    const auto max_wait_budget = deadline.remainingClamped(std::chrono::milliseconds{spec.max_wait_ms});
+    request.max_wait_ms = static_cast<Int32>(std::max<Int64>(0, max_wait_budget.count() - 50));
+    request.min_bytes = spec.min_bytes;
+    request.max_bytes = std::max(spec.max_bytes, 1);
+    request.isolation_level = read_committed ? 1 : 0;
+    /// It is on the wire since v11; the codec skips it below.
+    request.rack_id = cluster.getConfig().client_rack;
+    Protocol::FetchPartition partition;
+    partition.partition = spec.partition;
+    partition.current_leader_epoch = leader.leader_epoch;
+    partition.fetch_offset = spec.offset;
+    partition.partition_max_bytes = spec.max_bytes;
+    Protocol::FetchTopic topic_entry;
+    topic_entry.topic_id = leader.topic_id;
+    topic_entry.name = spec.topic;
+    topic_entry.partitions = {partition};
+    request.topics = {std::move(topic_entry)};
+
+    const auto response = lease->call(request, deadline);
+    if (response.error_code != BrokerError::NONE)
+        throw Exception(BrokerCode{response.error_code}, "Fetch failed");
+
+    const Protocol::FetchPartitionResponse * p = nullptr;
+    for (const auto & topic : response.responses)
+        if (by_id ? topic.topic_id == leader.topic_id : topic.name == spec.topic)
+            for (const auto & part : topic.partitions)
+                if (part.partition_index == spec.partition)
+                    p = &part;
+    if (!p)
+        throw Exception(ErrorKind::Protocol, "Fetch response misses the requested partition");
+    if (p->error_code != BrokerError::NONE)
+    {
+        if (from_replica)
+        {
+            FetchResult result;
+            result.next_offset = spec.offset;
+            result.read_replica_error = p->error_code;
+            return result;
+        }
+        throw Exception(BrokerCode{p->error_code}, "Fetch {}[{}] failed", spec.topic, spec.partition);
+    }
+
+    FetchResult result;
+    if (p->preferred_read_replica >= 0 && p->preferred_read_replica != node_id)
+        result.preferred_read_replica = p->preferred_read_replica;
+    result.high_watermark = p->high_watermark;
+    result.log_start_offset = p->log_start_offset;
+    result.last_stable_offset = p->last_stable_offset;
+    result.next_offset = spec.offset;
+    if (p->records && !p->records->empty())
+    {
+        std::vector<Protocol::AbortedTransactionRange> aborted;
+        if (read_committed && p->aborted_transactions)
+            for (const auto & txn : *p->aborted_transactions)
+                aborted.push_back({txn.producer_id, txn.first_offset});
+        auto assembled = Protocol::assembleFetchedRecords(*p->records, spec.offset, read_committed, std::move(aborted));
+        result.records = std::move(assembled.records);
+        result.next_offset = assembled.next_offset;
+        result.truncated_tail = assembled.truncated;
+    }
+    return result;
+}
+
 }
 
 FetchResult fetch(Cluster & cluster, const FetchSpec & spec, const Deadline & deadline)
 {
     const TopicPartition tp{spec.topic, spec.partition};
 
+    if (spec.read_replica >= 0)
+    {
+        /// No retries: when the replica cannot serve the fetch, the caller goes back to the leader.
+        const LeaderRef leader = cluster.leaderFor(tp, deadline);
+        return fetchFrom(cluster, spec, leader, spec.read_replica, readReplicaAddress(cluster, tp, spec.read_replica, deadline), deadline);
+    }
+
     return withLeaderRetries(cluster, tp, deadline, [&](const LeaderRef & leader)
     {
-        auto lease = cluster.acquire(leader.node_id, leader.address, deadline);
-        /// v13+ routes by topic UUID, v4-v12 by name. Decide once per call so
-        /// the response matcher agrees with the request shape. Fields that the
-        /// negotiated version lacks (the leader epoch below v9, the session
-        /// below v7, ...) are skipped by the codec.
-        const Int16 fetch_version = lease->negotiateVersion(
-            Protocol::APIKey::Fetch, Protocol::FetchRequest::min_version, Protocol::FetchRequest::max_version);
-        const bool by_id = Protocol::FetchRequest::usesTopicIds(fetch_version);
-        if (by_id && leader.topic_id.isZero())
-            throw Exception(ErrorKind::Protocol, "Broker speaks Fetch v13+ but metadata carried no topic id for '{}'", spec.topic);
-
-        const bool read_committed = cluster.getConfig().isolation_level == IsolationLevel::ReadCommitted;
-
-        Protocol::FetchRequest request;
-        /// The broker holds the request for up to max_wait_ms; keep a margin
-        /// inside the caller deadline so the response still arrives in time.
-        const auto max_wait_budget = deadline.remainingClamped(std::chrono::milliseconds{spec.max_wait_ms});
-        request.max_wait_ms = static_cast<Int32>(std::max<Int64>(0, max_wait_budget.count() - 50));
-        request.min_bytes = spec.min_bytes;
-        request.max_bytes = std::max(spec.max_bytes, 1);
-        request.isolation_level = read_committed ? 1 : 0;
-        Protocol::FetchPartition partition;
-        partition.partition = spec.partition;
-        partition.current_leader_epoch = leader.leader_epoch;
-        partition.fetch_offset = spec.offset;
-        partition.partition_max_bytes = spec.max_bytes;
-        Protocol::FetchTopic topic_entry;
-        topic_entry.topic_id = leader.topic_id;
-        topic_entry.name = spec.topic;
-        topic_entry.partitions = {partition};
-        request.topics = {std::move(topic_entry)};
-
-        const auto response = lease->call(request, deadline);
-        if (response.error_code != BrokerError::NONE)
-            throw Exception(BrokerCode{response.error_code}, "Fetch failed");
-
-        const Protocol::FetchPartitionResponse * p = nullptr;
-        for (const auto & topic : response.responses)
-            if (by_id ? topic.topic_id == leader.topic_id : topic.name == spec.topic)
-                for (const auto & part : topic.partitions)
-                    if (part.partition_index == spec.partition)
-                        p = &part;
-        if (!p)
-            throw Exception(ErrorKind::Protocol, "Fetch response misses the requested partition");
-        if (p->error_code != BrokerError::NONE)
-            throw Exception(BrokerCode{p->error_code}, "Fetch {}[{}] failed", spec.topic, spec.partition);
-
-        FetchResult result;
-        result.high_watermark = p->high_watermark;
-        result.log_start_offset = p->log_start_offset;
-        result.last_stable_offset = p->last_stable_offset;
-        result.next_offset = spec.offset;
-        if (p->records && !p->records->empty())
-        {
-            std::vector<Protocol::AbortedTransactionRange> aborted;
-            if (read_committed && p->aborted_transactions)
-                for (const auto & txn : *p->aborted_transactions)
-                    aborted.push_back({txn.producer_id, txn.first_offset});
-            auto assembled = Protocol::assembleFetchedRecords(*p->records, spec.offset, read_committed, std::move(aborted));
-            result.records = std::move(assembled.records);
-            result.next_offset = assembled.next_offset;
-            result.truncated_tail = assembled.truncated;
-        }
-        return result;
+        return fetchFrom(cluster, spec, leader, leader.node_id, leader.address, deadline);
     });
 }
 

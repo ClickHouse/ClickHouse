@@ -1641,6 +1641,8 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
         = std::max(static_cast<Int32>(properties.getInt("fetch.max.bytes", group.fetch_max_bytes)), group.max_partition_fetch_bytes);
 
     group.client_rack = properties.getString("client.rack");
+    /// The engine that keeps the offsets in Keeper reads without a consumer group, with this part of the configuration.
+    res.client.client_rack = group.client_rack;
     group.allow_auto_create_topics = properties.getBool("allow.auto.create.topics", false);
 
     res.statistics_interval = std::chrono::milliseconds(properties.getInt("statistics.interval.ms", 0));

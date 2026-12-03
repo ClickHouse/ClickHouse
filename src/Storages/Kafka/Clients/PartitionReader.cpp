@@ -1,6 +1,13 @@
 #include <Storages/Kafka/Clients/PartitionReader.h>
 
+#include <Storages/Kafka/Clients/Cluster.h>
+#include <Storages/Kafka/Clients/Error.h>
+#include <Storages/Kafka/Clients/Protocol/BrokerError.h>
+
+#include <Common/logger_useful.h>
+
 #include <algorithm>
+#include <utility>
 
 namespace DB::Kafka
 {
@@ -60,13 +67,53 @@ std::vector<Record> PartitionReader::poll(std::chrono::milliseconds max_wait, si
     spec.offset = pos;
     spec.max_wait_ms = static_cast<Int32>(max_wait.count());
     spec.max_bytes = fetch_max_bytes;
-    /// Margin on top of the broker-side long poll for the round trip itself.
-    auto result = client.fetch(spec, max_wait + std::chrono::milliseconds{5'000});
 
-    high_watermark = result.high_watermark;
-    fetched_next_offset = result.next_offset;
-    buffer = std::move(result.records);
-    buffer_pos = 0;
+    /// The leader that names a replica to read from sends no records, so the fetch is repeated
+    /// once, to that replica: a poll does not come back empty only because of the redirection.
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        /// The choice of the replica is forgotten unless this fetch confirms it: after a fetch
+        /// that throws (the replica is not reachable) the next one goes to the leader.
+        const auto source = std::exchange(read_replica, std::nullopt);
+        spec.read_replica = source && Clock::now() < source->expires_at ? source->node_id : -1;
+
+        /// Margin on top of the broker-side long poll for the round trip itself.
+        auto result = client.fetch(spec, max_wait + std::chrono::milliseconds{5'000});
+
+        if (result.read_replica_error != BrokerError::NONE)
+        {
+            LOG_DEBUG(
+                client.getCluster().getLogger(),
+                "{}[{}]: the fetch from the replica {} was answered with {}, going back to the leader",
+                tp.topic,
+                tp.partition,
+                spec.read_replica,
+                brokerErrorName(result.read_replica_error));
+            return out;
+        }
+
+        if (result.preferred_read_replica >= 0)
+        {
+            LOG_DEBUG(
+                client.getCluster().getLogger(),
+                "{}[{}]: the leader prefers the fetches to go to the replica {}",
+                tp.topic,
+                tp.partition,
+                result.preferred_read_replica);
+            read_replica
+                = ReadReplica{result.preferred_read_replica, Clock::now() + client.getCluster().getConfig().metadata_max_age};
+            if (result.records.empty() && attempt == 0)
+                continue;
+        }
+        else if (spec.read_replica >= 0)
+            read_replica = source;
+
+        high_watermark = result.high_watermark;
+        fetched_next_offset = result.next_offset;
+        buffer = std::move(result.records);
+        buffer_pos = 0;
+        break;
+    }
     serve(out, max_records);
     return out;
 }

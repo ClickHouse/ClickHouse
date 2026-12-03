@@ -3,6 +3,7 @@
 #include <Storages/Kafka/Clients/Client.h>
 
 #include <chrono>
+#include <optional>
 #include <vector>
 
 namespace DB::Kafka
@@ -37,6 +38,15 @@ public:
     void setFetchMaxBytes(Int32 max_bytes) { fetch_max_bytes = max_bytes; }
 
 private:
+    using Clock = std::chrono::steady_clock;
+
+    /// The replica that the leader named for the fetches of this partition (KIP-392).
+    struct ReadReplica
+    {
+        Int32 node_id = -1;
+        Clock::time_point expires_at{};
+    };
+
     void serve(std::vector<Record> & out, size_t max_records);
 
     Client & client;
@@ -49,6 +59,8 @@ private:
     std::vector<Record> buffer;
     size_t buffer_pos = 0;
     Int64 fetched_next_offset = -1;
+    /// Where the fetches go instead of the leader, until the replica fails or the choice gets old.
+    std::optional<ReadReplica> read_replica;
 };
 
 }
