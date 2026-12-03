@@ -507,12 +507,15 @@ TEST(MySQLBinaryJSON, DamagedTemporal)
     {
         return ((((((year * 13 + month) << 5) | day) << 17) | (hour << 12) | (minute << 6) | second) << 24) | microsecond;
     };
+    /// A negative value is the two's complement of the number: it is calculated so that nothing overflows,
+    /// as the tests run with the check of the overflows of the unsigned numbers.
+    auto negate = [](UInt64 value) { return ~value + 1; };
 
-    /// The edges of the ranges of the servers. A negative value is the negated number.
+    /// The edges of the ranges of the servers.
     EXPECT_EQ(convert(ColumnType::Time, pack_time(838, 59, 59, 0)), "\"838:59:59.000000\"");
-    EXPECT_EQ(convert(ColumnType::Time, 0 - pack_time(838, 59, 59, 0)), "\"-838:59:59.000000\"");
+    EXPECT_EQ(convert(ColumnType::Time, negate(pack_time(838, 59, 59, 0))), "\"-838:59:59.000000\"");
     EXPECT_EQ(convert(ColumnType::Time, pack_time(23, 59, 59, 999999)), "\"23:59:59.999999\"");
-    EXPECT_EQ(convert(ColumnType::Time, 0 - pack_time(0, 0, 0, 1)), "\"-00:00:00.000001\"");
+    EXPECT_EQ(convert(ColumnType::Time, negate(pack_time(0, 0, 0, 1))), "\"-00:00:00.000001\"");
     EXPECT_EQ(convert(ColumnType::DateTime, pack_date_time(9999, 12, 31, 23, 59, 59, 999999)), "\"9999-12-31 23:59:59.999999\"");
     EXPECT_EQ(convert(ColumnType::DateTime, 0), "\"0000-00-00 00:00:00.000000\"");
     EXPECT_EQ(convert(ColumnType::Timestamp, pack_date_time(2038, 1, 19, 3, 14, 7, 999999)), "\"2038-01-19 03:14:07.999999\"");
@@ -539,8 +542,8 @@ TEST(MySQLBinaryJSON, DamagedTemporal)
     EXPECT_THROW(convert(ColumnType::DateTime, pack_date_time(2024, 1, 1, 0, 0, 0, 1000000)), Exception);
     EXPECT_THROW(convert(ColumnType::Timestamp, pack_date_time(2024, 1, 1, 0, 0, 63, 0)), Exception);
     /// Only `TIME` is negative.
-    EXPECT_THROW(convert(ColumnType::DateTime, 0 - pack_date_time(2024, 1, 1, 0, 0, 0, 0)), Exception);
-    EXPECT_THROW(convert(ColumnType::Date, 0 - pack_date_time(2024, 1, 1, 0, 0, 0, 0)), Exception);
+    EXPECT_THROW(convert(ColumnType::DateTime, negate(pack_date_time(2024, 1, 1, 0, 0, 0, 0))), Exception);
+    EXPECT_THROW(convert(ColumnType::Date, negate(pack_date_time(2024, 1, 1, 0, 0, 0, 0))), Exception);
     /// A date is a date with a zero time.
     EXPECT_THROW(convert(ColumnType::Date, pack_date_time(2024, 1, 1, 1, 0, 0, 0)), Exception);
     EXPECT_THROW(convert(ColumnType::Date, pack_date_time(2024, 1, 1, 0, 0, 0, 1)), Exception);
