@@ -58,8 +58,14 @@ SELECT k, count() FROM t_rollup_enum GROUP BY CUBE(k);
 DROP TABLE t_rollup_enum;
 
 -- Regression: serialized distributed plans must honor empty_result_for_aggregation_by_empty_set.
+-- The pins mirror 04901: a distributed aggregation cannot enforce a global max_rows_to_group_by,
+-- and stable statistics/bucket counts keep the plan shape deterministic.
 DROP TABLE IF EXISTS t_dist_empty;
 CREATE TABLE t_dist_empty (k UInt64) ENGINE = MergeTree ORDER BY k;
+SET max_rows_to_group_by = 0;
+SET use_statistics = 0;
+SET enable_parallel_replicas = 0, distributed_plan_default_shuffle_join_bucket_count = 3,
+    distributed_plan_default_reader_bucket_count = 3;
 SELECT k, count() FROM t_dist_empty GROUP BY ROLLUP(k)
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1,
          distributed_plan_fallback_to_local_execution = 0,
