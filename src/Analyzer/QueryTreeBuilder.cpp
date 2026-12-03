@@ -218,6 +218,23 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectOrUnionExpression(
     return query_node;
 }
 
+/// True if a setting other than `allow_push_predicate_ast_for_distributed_subqueries` has another value in `after` than in `before`.
+bool settingValuesDiffer(const Settings & before, const Settings & after)
+{
+    for (const auto * settings : {&before, &after})
+        for (const auto & change : settings->changes())
+        {
+            /// It decides whether a filter is pushed, not what a pushed filter computes.
+            if (change.name == "allow_push_predicate_ast_for_distributed_subqueries")
+                continue;
+            Field before_value;
+            Field after_value;
+            if (!before.tryGet(change.name, before_value) || !after.tryGet(change.name, after_value) || before_value != after_value)
+                return true;
+        }
+    return false;
+}
+
 /// Apply a (sub)query's own query-level `SETTINGS` clause to `updated_context` and append what was
 /// applied to `settings_changes` / `default_settings` / `query_parameters`, so that it can be
 /// persisted on the query tree node it belongs to (and therefore survive cloning and the conversion
@@ -230,6 +247,8 @@ void applyQueryLevelSettings(
     std::vector<String> & default_settings,
     NameToNameVector & query_parameters)
 {
+    const Settings settings_before = updated_context->getSettingsCopy();
+
     /// The parser accepts `SETTINGS name` without a value for any setting - it does not know the
     /// settings schema - so the shorthand has to be rejected here, against the schema, before
     /// `limit` and `offset` are dropped below. For a nested subquery this is the first place the
@@ -275,6 +294,10 @@ void applyQueryLevelSettings(
     auto effective_changes = updated_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
     settings_changes.insert(settings_changes.end(), effective_changes.begin(), effective_changes.end());
     default_settings.insert(default_settings.end(), set_query.default_settings.begin(), set_query.default_settings.end());
+
+    /// Filters of the enclosing scopes were built with the settings before this clause.
+    if (settingValuesDiffer(settings_before, updated_context->getSettingsRef()))
+        updated_context->setSettingsDifferFromEnclosingScope(true);
 
     if (!set_query.query_parameters.empty())
     {

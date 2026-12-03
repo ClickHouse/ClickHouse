@@ -566,7 +566,8 @@ static bool addFilters(
         return false;
 
     const auto & settings = rewrite_context->getSettingsRef();
-    if (!settings[Setting::allow_push_predicate_ast_for_distributed_subqueries])
+    /// A filter pushed from an enclosing scope may have been built with other settings than the remote query runs with.
+    if (!settings[Setting::allow_push_predicate_ast_for_distributed_subqueries] || rewrite_context->settingsDifferFromEnclosingScope())
         return false;
 
     /// A replica plans an IN with a subquery without parallel replicas if the setting forbids it, reading the whole table.
