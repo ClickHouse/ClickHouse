@@ -710,7 +710,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         UInt64 estimated_rows = snapshot_data.rows;
         String table_display_name = reading->getStorage()->getName();
         const bool rows_exact = !filter && !reading->getFilterActionsDAG() && !reading->getPrewhereInfo() && !reading->getRowLevelFilter()
-            && !mayStopReadingEarly(reading->getQueryInfo())
+            && !reading->getQueryInfo().mayStopReadingEarly()
             && reading->getStorage()->supportsTrivialCountOptimization(reading->getStorageSnapshot(), reading->getContext());
         return RelationStats{
             .estimated_rows = estimated_rows,
