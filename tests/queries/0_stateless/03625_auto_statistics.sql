@@ -64,7 +64,7 @@ SET allow_suspicious_low_cardinality_types = 1;
 DROP TABLE IF EXISTS test_basic_auto;
 CREATE TABLE test_basic_auto (
     a Nullable(Int64) STATISTICS(tdigest),     -- explicit tdigest, auto adds basic + uniq
-    b Nullable(Float64),                       -- only auto types, gets basic (no uniq for Float, see auto_statistics_assume_floats_distinct)
+    b Nullable(Float64),                       -- only auto types, gets basic (no uniq for Float)
     c Int64,                                   -- non-Nullable numeric, gets basic + uniq
     d LowCardinality(Nullable(Int64)),         -- LC(Nullable), gets basic + uniq
     s String                                   -- String, gets basic + uniq

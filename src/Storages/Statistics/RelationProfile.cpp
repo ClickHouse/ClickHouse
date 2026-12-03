@@ -18,12 +18,10 @@ std::optional<UInt64> ColumnStats::distinctCount(DistinctCountGuarantee guarante
     switch (guarantee)
     {
         case DistinctCountGuarantee::Exact:
-            /// An assumed distinct count deliberately errs upward, so it is not exact.
             if (!measured)
                 return {};
             break;
         case DistinctCountGuarantee::UpperBound:
-            /// Like a measured distinct count, an assumed one describes the rows it counts, see `ColumnStatsOrigin::AssumedDistinct`.
             if (!measured && origin != ColumnStatsOrigin::AssumedDistinct)
                 return {};
             kept_by = RowSubset | NDVBoundExpression;

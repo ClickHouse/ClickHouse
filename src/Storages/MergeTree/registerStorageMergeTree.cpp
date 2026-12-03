@@ -1088,7 +1088,6 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         String statistics_types_str = (*storage_settings)[MergeTreeSetting::auto_statistics_types];
 
-        /// The columns of `CREATE TABLE ... AS` carry the implicit statistics of the source table.
         removeImplicitStatistics(metadata.columns);
         if (!statistics_types_str.empty() && args.table_id.database_name != DatabaseCatalog::SYSTEM_DATABASE)
         {

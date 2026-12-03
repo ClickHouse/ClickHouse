@@ -367,7 +367,6 @@ void StorageSystemPartsColumns::processNextStorage(
                 {
                     const auto & estimate = estimate_it->second;
                     cardinality = estimate.estimated_cardinality;
-                    /// Without a sketch, show the cardinality the optimizer assumes, if it does.
                     if (!cardinality && assume_floats_distinct && estimate.types.contains(StatisticsType::Basic))
                         cardinality = estimateAssumedDistinctCardinality(
                             column.type,

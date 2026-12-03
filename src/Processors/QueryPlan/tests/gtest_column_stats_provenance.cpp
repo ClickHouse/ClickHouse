@@ -364,7 +364,6 @@ TEST(ColumnStatsProvenance, GuaranteesRequireTheirOrigins)
         bool exact_distinct_count;
         bool distinct_count_upper_bound;
     };
-    /// `AssumedDistinct` deliberately errs upward, so it gives no exact count, but it keeps the upper bound.
     const std::vector<Case> cases{
         {ColumnStatsOrigin::Unknown, false, false},
         {ColumnStatsOrigin::SyntheticFallback, false, false},

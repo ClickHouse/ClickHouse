@@ -47,12 +47,8 @@ enum class ColumnStatsOrigin : UInt8
     /// A fact from test-only statistics hints or randomization. A distinct count of this origin is trusted as if
     /// measured; a value range of this origin gives no guarantee, so only readers that ignore provenance use it.
     SyntheticOverride,
-    /// A distinct count assumed by the table policy (`auto_statistics_assume_floats_distinct`) in place of a uniq sketch:
-    /// the non-NULL values are assumed to be distinct, capped using `basic` (see
-    /// `ColumnStatistics::estimateAssumedDistinctCardinality`). Like a measured distinct count, it describes the rows it
-    /// counts, but it deliberately errs upward, so it keeps `UpperBound` and gives no `Exact`. Like a sketch, it can still
-    /// be below the distinct count of its rows: the cap for equal minimum and maximum misses NaNs, which the minimum and
-    /// maximum skip, and `-0.0`, which compares equal to `0.0`.
+    /// A distinct count assumed in place of a uniq sketch, see `estimateAssumedDistinctCardinality`. It deliberately errs
+    /// upward, so it is not `Exact`.
     AssumedDistinct,
 };
 
@@ -90,12 +86,10 @@ struct ColumnStatsProvenance
 
 /// What a consumer requires of `ColumnStats::num_distinct_values`. Both guarantees refer to the rows the distinct count
 /// was measured or assumed for, not to its numerical error: a sketch can underestimate the distinct count of the rows it
-/// covers (e.g. `uniq_v2` above 256 distinct values), so can an assumed one (see `ColumnStatsOrigin::AssumedDistinct`),
-/// and NULLs are not counted.
+/// covers (e.g. `uniq_v2` above 256 distinct values), and NULLs are not counted.
 enum class DistinctCountGuarantee : UInt8
 {
-    /// Measured on exactly the rows the relation produces. An assumed distinct count deliberately errs upward, so it gives
-    /// none.
+    /// Measured on exactly the rows the relation produces.
     Exact,
     /// Measured on or assumed for a superset of the rows the relation produces, so the rows dropped since cannot make it
     /// too small.

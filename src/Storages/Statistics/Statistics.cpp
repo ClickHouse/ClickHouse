@@ -468,7 +468,6 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
         if (auto estimate = it->second->estimateEqual(val))
             return estimate;
 
-    /// Also an assumed cardinality: it errs upward, so if it is below 2048, so is the real one.
     const std::optional<UInt64> cardinality = tryEstimateCardinality();
     if (stats_desc.data_type->isValueRepresentedByNumber() && cardinality && stats.contains(StatisticsType::TDigest))
     {
@@ -488,7 +487,7 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
     {
         if (*cardinality == 0 || rows == 0)
             return 0;
-        /// Both a counted and an assumed cardinality ignore NULLs, so divide non-NULL row count by distinct values.
+        /// The cardinality excludes NULLs, so divide non-NULL row count by distinct values.
         /// `getNonNullRowCount` returns `rows` when null-count tracking is absent.
         return static_cast<Float64>(getNonNullRowCount()) / static_cast<Float64>(*cardinality);
     }
@@ -565,18 +564,16 @@ std::optional<UInt64> estimateAssumedDistinctCardinality(
     if (!canAssumeAllDistinctByType(data_type))
         return std::nullopt;
 
-    /// Without `Basic` the NULLs are not counted, so they count as distinct values: still an upper bound.
     const UInt64 null_rows = null_count.value_or(0);
     UInt64 cardinality = null_rows <= rows ? rows - null_rows : 0;
     if (cardinality == 0)
         return 0;
 
-    /// For a Nullable column the default count of `Basic` is the number of NULLs, which are already excluded.
+    /// `null_count` is set only for a Nullable column, whose default count is the number of NULLs.
     if (const UInt64 default_rows = null_count ? 0 : std::min(default_count.value_or(0), cardinality))
         cardinality = cardinality - default_rows + 1;
 
-    /// NaN is skipped by min/max unless every value is NaN, and it compares unequal to itself, so don't draw conclusions
-    /// from it. A NULL bound means there is no non-NULL value.
+    /// Don't draw conclusions from NaN bounds: min and max skip NaNs unless all values are NaN.
     if (min && max && !min->isNull() && !max->isNull() && !isNaNField(*min) && !isNaNField(*max) && *min == *max)
         return 1;
 
@@ -587,7 +584,6 @@ UInt64 ColumnStatistics::estimateCardinality() const
 {
     if (auto cardinality = tryEstimateCardinality())
         return *cardinality;
-    /// Neither counted nor assumed: a placeholder fraction of the row count.
     return UInt64(static_cast<Float64>(rows) * ConditionSelectivityEstimator::default_cardinality_ratio);
 }
 
@@ -1261,7 +1257,6 @@ void addImplicitStatistics(ColumnsDescription & columns, const String & statisti
         stats_desc.types_to_desc = stats_ast_map;
         stats_desc = factory.cloneWithSupportedStatistics(stats_desc, column.type);
 
-        /// Only with `basic`, which the assumption needs.
         if (assume_floats_distinct && canAssumeAllDistinctByType(column.type) && stats_desc.types_to_desc.contains(StatisticsType::Basic))
         {
             stats_desc.types_to_desc.erase(StatisticsType::Uniq);
@@ -1294,7 +1289,6 @@ bool canAssumeAllDistinctByType(const DataTypePtr & type)
     if (!type)
         return false;
 
-    /// Accept Float32, Float64 with or without Nullable and reject LowCardinality or BFloat16
     return WhichDataType(removeNullable(type)).isNativeFloat();
 }
 

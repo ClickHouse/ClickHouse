@@ -1547,13 +1547,11 @@ TEST(Statistics, DeserializeV4BoundsOfAnotherType)
 namespace
 {
 
-/// The statistics declared for a column, implicit ones are marked with `(auto)`, e.g. `basic(auto),uniq_v2`.
 String declaredStatistics(const ColumnsDescription & columns, const String & column_name)
 {
     return columns.get(column_name).statistics.getNameForLogs();
 }
 
-/// Columns of every type the Float rule distinguishes, plus a Float64 column with an explicit `uniq_v2`.
 ColumnsDescription createColumnsForImplicitStatistics()
 {
     const std::vector<std::pair<String, String>> name_and_types{
@@ -1580,8 +1578,6 @@ ColumnsDescription createColumnsForImplicitStatistics()
     return columns;
 }
 
-/// Builds statistics of `types` over a column of `type_name` with `values`, converted to the column type
-/// (a NULL Field inserts NULL).
 ColumnStatisticsPtr buildStats(const std::vector<StatisticsType> & types, const String & type_name, const std::vector<Field> & values)
 {
     auto data_type = DataTypeFactory::instance().get(type_name);
@@ -1593,7 +1589,6 @@ ColumnStatisticsPtr buildStats(const std::vector<StatisticsType> & types, const 
     return stats;
 }
 
-/// `count` distinct non-zero values `1, 2, ..., count`.
 std::vector<Field> distinctFloats(size_t count)
 {
     std::vector<Field> values;
@@ -1602,8 +1597,6 @@ std::vector<Field> distinctFloats(size_t count)
     return values;
 }
 
-/// The number of distinct values the estimator reports to the planner, e.g. for join reordering.
-/// 0 if the estimator has no statistics of the column.
 UInt64 ndvOf(const ConditionSelectivityEstimatorPtr & estimator, const String & column_name)
 {
     const auto profile = estimator->estimateRelationProfile(/*metadata=*/nullptr);
@@ -1615,7 +1608,6 @@ UInt64 ndvOf(const ConditionSelectivityEstimatorPtr & estimator, const String & 
 
 TEST(Statistics, AddImplicitStatisticsAssumeFloatsDistinct)
 {
-    /// `basic, uniq_v2`: the implicit `uniq_v2` is left out for Float32 / Float64 (also Nullable) only.
     {
         auto columns = createColumnsForImplicitStatistics();
         addImplicitStatistics(columns, "basic, uniq_v2", /*assume_floats_distinct=*/true);
@@ -1627,11 +1619,9 @@ TEST(Statistics, AddImplicitStatisticsAssumeFloatsDistinct)
         EXPECT_EQ(declaredStatistics(columns, "lcf64"), "basic(auto),uniq_v2(auto)");
         EXPECT_EQ(declaredStatistics(columns, "u64"), "basic(auto),uniq_v2(auto)");
         EXPECT_EQ(declaredStatistics(columns, "s"), "basic(auto),uniq_v2(auto)");
-        /// The explicit statistic is untouched.
         EXPECT_EQ(declaredStatistics(columns, "f64_explicit"), "basic(auto),uniq_v2");
     }
 
-    /// The older `uniq` is left out as well, but only with `basic`, which the assumption needs.
     {
         auto columns = createColumnsForImplicitStatistics();
         addImplicitStatistics(columns, "basic, uniq", /*assume_floats_distinct=*/true);
@@ -1643,7 +1633,6 @@ TEST(Statistics, AddImplicitStatisticsAssumeFloatsDistinct)
         EXPECT_EQ(declaredStatistics(columns_without_basic, "f64"), "uniq_v2(auto)");
     }
 
-    /// The setting is off: nothing is left out.
     for (const String & types : {"basic, uniq_v2", "uniq"})
     {
         auto columns = createColumnsForImplicitStatistics();
@@ -1655,7 +1644,6 @@ TEST(Statistics, AddImplicitStatisticsAssumeFloatsDistinct)
         EXPECT_EQ(declaredStatistics(columns, "f64_explicit"), types == "uniq" ? "Uniq(auto),uniq_v2" : "basic(auto),uniq_v2");
     }
 
-    /// Statistics other than uniq are not affected.
     {
         auto columns = createColumnsForImplicitStatistics();
         addImplicitStatistics(columns, "basic, tdigest, uniq", /*assume_floats_distinct=*/true);
@@ -1669,11 +1657,9 @@ TEST(Statistics, AssumedDistinctCardinality)
     using Source = ColumnStatistics::CardinalitySource;
     const Float64 placeholder_ratio = 0.1; /// `ConditionSelectivityEstimator::default_cardinality_ratio`
 
-    /// 1000 distinct non-zero values.
     {
         auto stats = buildStats({StatisticsType::Basic}, "Float64", distinctFloats(1000));
 
-        /// Without the flag, nothing is assumed: the placeholder.
         EXPECT_EQ(stats->getCardinalitySource(), Source::Unknown);
         EXPECT_FALSE(stats->tryEstimateCardinality().has_value());
         EXPECT_EQ(stats->estimateCardinality(), static_cast<UInt64>(1000 * placeholder_ratio));
@@ -1683,20 +1669,16 @@ TEST(Statistics, AssumedDistinctCardinality)
         EXPECT_EQ(stats->getCardinalitySource(), Source::AssumedDistinct);
         EXPECT_EQ(stats->tryEstimateCardinality(), 1000u);
         EXPECT_EQ(stats->estimateCardinality(), 1000u);
-        /// An assumption is not a measurement.
         EXPECT_FALSE(stats->hasCardinality());
 
-        /// The uniform equality estimate: every value has one row.
         auto equal = stats->estimateEqual(Field(Float64(10)));
         ASSERT_TRUE(equal.has_value());
         EXPECT_NEAR(*equal, 1.0, 1e-9);
-        /// `basic` still answers for the default value.
         EXPECT_EQ(stats->estimateEqual(Field(Float64(0))), 0.0);
 
         EXPECT_FALSE(stats->getEstimate().estimated_cardinality.has_value());
     }
 
-    /// Nullable with NULLs: the non-NULL rows.
     {
         std::vector<Field> values;
         for (size_t i = 0; i < 1000; ++i)
@@ -1711,7 +1693,7 @@ TEST(Statistics, AssumedDistinctCardinality)
         EXPECT_NEAR(*equal, 1.0, 1e-9);
     }
 
-    /// Nullable(Float32) with zeros: for a Nullable column the default is NULL, so zeros are not capped.
+    /// For a Nullable column the default is NULL, so zeros are not capped.
     {
         std::vector<Field> values;
         for (size_t i = 0; i < 100; ++i)
@@ -1721,7 +1703,6 @@ TEST(Statistics, AssumedDistinctCardinality)
         EXPECT_EQ(stats->estimateCardinality(), 100u);
     }
 
-    /// Zeros in a non-Nullable column count as one value.
     {
         std::vector<Field> values(600, Field(Float64(0)));
         for (const auto & value : distinctFloats(400))
@@ -1736,7 +1717,6 @@ TEST(Statistics, AssumedDistinctCardinality)
         EXPECT_EQ(only_zeros->estimateCardinality(), 1u);
     }
 
-    /// `min == max`: one value.
     {
         auto stats = buildStats({StatisticsType::Basic}, "Float64", std::vector<Field>(100, Field(Float64(7.5))));
         stats->setAssumeAllDistinct(true);
@@ -1756,14 +1736,12 @@ TEST(Statistics, AssumedDistinctCardinality)
         EXPECT_EQ(stats->estimateCardinality(), 100u);
     }
 
-    /// No rows.
     {
         auto stats = buildStats({StatisticsType::Basic}, "Float64", {});
         stats->setAssumeAllDistinct(true);
         EXPECT_EQ(stats->estimateCardinality(), 0u);
     }
 
-    /// Without `basic` nothing is assumed.
     tryRegisterAggregateFunctions();
     for (auto type : {StatisticsType::TDigest, StatisticsType::MinMax})
     {
@@ -1779,7 +1757,6 @@ TEST(Statistics, EstimatorAllDistinctAssumption)
     tryRegisterAggregateFunctions();
     using Source = ColumnStatistics::CardinalitySource;
 
-    /// Every column gets `basic` only, as if no part had a sketch.
     const std::vector<std::pair<String, String>> columns{
         {"f64", "Float64"}, {"nf64", "Nullable(Float64)"}, {"lcf64", "LowCardinality(Float64)"}, {"u64", "UInt64"}};
     auto build_estimator = [&](bool assume_floats_distinct)
@@ -1795,35 +1772,30 @@ TEST(Statistics, EstimatorAllDistinctAssumption)
         auto estimator = build_estimator(/*assume_floats_distinct=*/true);
         EXPECT_EQ(ndvOf(estimator, "f64"), 1000u);
         EXPECT_EQ(ndvOf(estimator, "nf64"), 1000u);
-        /// The type doesn't qualify: the placeholder.
         for (const String & column_name : {"lcf64", "u64"})
             EXPECT_EQ(ndvOf(estimator, column_name), 100u) << column_name;
 
-        /// The assumed distinct count is an upper bound, not an exact count, and it is marked as such.
         const auto f64_profile = estimator->estimateRelationProfile(/*metadata=*/nullptr).column_stats.at("f64");
         EXPECT_EQ(f64_profile.ndv_provenance.origin, ColumnStatsOrigin::AssumedDistinct);
         EXPECT_EQ(f64_profile.distinctCount(DistinctCountGuarantee::UpperBound), std::optional<UInt64>(1000));
         EXPECT_FALSE(f64_profile.distinctCount(DistinctCountGuarantee::Exact).has_value());
-        /// The placeholder of a column without an assumption is not an upper bound either.
         const auto placeholder_profile = estimator->estimateRelationProfile(/*metadata=*/nullptr).column_stats.at("u64");
         EXPECT_EQ(placeholder_profile.ndv_provenance.origin, ColumnStatsOrigin::SyntheticFallback);
         EXPECT_FALSE(placeholder_profile.distinctCount(DistinctCountGuarantee::UpperBound).has_value());
 
-        /// The equality estimate uses the assumed cardinality.
         NamesAndTypesList names_and_types{{"f64", std::make_shared<DataTypeFloat64>()}, {"u64", std::make_shared<DataTypeUInt64>()}};
         EXPECT_EQ(estimateRowsFor(estimator, "f64 = 10", names_and_types), 1u);
         /// `default_cond_equal_factor` (0.01) of the rows without an estimate.
         EXPECT_EQ(estimateRowsFor(estimator, "u64 = 10", names_and_types), 10u);
     }
 
-    /// The setting is off: nothing is assumed.
     {
         auto estimator = build_estimator(/*assume_floats_distinct=*/false);
         for (const auto & [column_name, _] : columns)
             EXPECT_EQ(ndvOf(estimator, column_name), 100u) << column_name;
     }
 
-    /// The statistics passed in may come from the statistics cache: the flag is set only on the estimator's own copy.
+    /// The flag is set only on the estimator's copy, not on the possibly cached statistics passed in.
     {
         ConditionSelectivityEstimatorBuilder builder(getContext().context, /*assume_floats_distinct=*/true);
         auto stats = buildStats({StatisticsType::Basic}, "Float64", distinctFloats(10));
@@ -1834,7 +1806,6 @@ TEST(Statistics, EstimatorAllDistinctAssumption)
         EXPECT_EQ(stats->getCardinalitySource(), Source::Unknown);
     }
 
-    /// A part with a sketch (e.g. built before the uniq was left out) is used instead.
     std::vector<Field> values;
     for (size_t i = 0; i < 1000; ++i)
         values.emplace_back(static_cast<Float64>(i % 10 + 1));
