@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <AggregateFunctions/Combinators/AggregateFunctionIf.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnNullable.h>
@@ -77,6 +78,12 @@ private:
     /// The key column is `Nullable` when the factory did not wrap this function into the `Null`
     /// combinator (nested functions with `is_window_function` set). Rows with a `NULL` key are skipped.
     bool key_is_nullable;
+
+    /// The position of the condition among the arguments of this function if the nested function is `-If`
+    /// (`groupBitAndIfSparkbar`), -1 otherwise. A row whose condition is false does not reach the nested state,
+    /// so it must not mark its bucket as occupied: an untouched nested state does not necessarily produce zero
+    /// (`groupBitAnd` returns all ones), and an occupied bucket with it would be rendered and change the scale.
+    ssize_t nested_if_argument_pos;
 
     size_t align_of_data;
     size_t size_of_data;
@@ -208,6 +215,14 @@ private:
         return {&nullable->getNestedColumn(), nullable->getNullMapData().data()};
     }
 
+    /// The condition of the nested `-If` or nullptr if the nested function is not `-If`.
+    const UInt8 * nestedConditionFlags(const IColumn ** columns) const
+    {
+        if (nested_if_argument_pos < 0)
+            return nullptr;
+        return assert_cast<const ColumnUInt8 &>(*columns[nested_if_argument_pos]).getData().data();
+    }
+
     /// Maps a key to UInt64 preserving the order, so that the difference of two ordered keys is computed
     /// without an overflow: a signed key is shifted by 2^63 (flipping the sign bit) instead of being
     /// reinterpreted as unsigned, where a negative key would wrap around.
@@ -271,12 +286,14 @@ private:
             return;
 
         const UInt8 * flags = if_argument_pos >= 0 ? assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data() : nullptr;
+        const UInt8 * nested_flags = nestedConditionFlags(columns);
         const auto [key_column, key_null_map] = unwrapKeyColumn(columns[0]);
 
         /// Returns the place of the bucket of the row, or nullptr if the row is skipped.
         const auto route = [&](size_t row) -> AggregateDataPtr
         {
-            if ((flags && !flags[row]) || (null_map && null_map[row]) || (key_null_map && key_null_map[row]))
+            if ((flags && !flags[row]) || (nested_flags && !nested_flags[row]) || (null_map && null_map[row])
+                || (key_null_map && key_null_map[row]))
                 return nullptr;
 
             size_t pos = 0;
@@ -331,6 +348,8 @@ public:
         , end_x{end_x_}
         , key_multiplier{key_multiplier_}
         , key_is_nullable{arguments[0]->isNullable()}
+        , nested_if_argument_pos{typeid_cast<const AggregateFunctionIf *>(nested_function.get())
+              ? static_cast<ssize_t>(arguments.size()) - 1 : -1}
         , align_of_data{nested_function->alignOfData()}
         , size_of_data{(nested_function->sizeOfData() + align_of_data - 1) / align_of_data * align_of_data}
     {
@@ -407,6 +426,9 @@ public:
     {
         const auto [key_column, key_null_map] = unwrapKeyColumn(columns[0]);
         if (key_null_map && key_null_map[row_num])
+            return;
+
+        if (const UInt8 * nested_flags = nestedConditionFlags(columns); nested_flags && !nested_flags[row_num])
             return;
 
         size_t pos = 0;

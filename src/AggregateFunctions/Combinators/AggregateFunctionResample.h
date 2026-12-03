@@ -41,6 +41,10 @@ private:
 
     size_t last_col;
 
+    /// The key is a bare `NULL`: no row belongs to any interval. Usually the `Null` adapter skips these rows,
+    /// but the factory does not add it for nested functions with `is_window_function` (`anyRespectNulls`).
+    bool key_is_only_null;
+
     Key begin;
     Key end;
     size_t step;
@@ -60,6 +64,7 @@ public:
         : IAggregateFunctionHelper<AggregateFunctionResample<Key>>{arguments, params, createResultType(nested_function_)}
         , nested_function{nested_function_}
         , last_col{arguments.size() - 1}
+        , key_is_only_null{arguments.back()->onlyNull()}
         , begin{begin_}
         , end{end_}
         , step{step_}
@@ -172,6 +177,9 @@ public:
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
+        if (key_is_only_null)
+            return;
+
         Key key;
 
         if constexpr (static_cast<Key>(-1) < 0)

@@ -189,8 +189,9 @@ public:
 
         if (which.isNativeUInt() || which.isDate() || which.isDateTime())
         {
-            const UInt64 begin_x = params[n - 2].safeGet<UInt64>();
-            const UInt64 end_x   = params[n - 1].safeGet<UInt64>();
+            /// Not `safeGet<UInt64>`: it would reinterpret a negative `Int64` bound (`-1` as `2^64 - 1`).
+            const UInt64 begin_x = getSignedBound<UInt64>(params[n - 2], "begin_x", *key_type, getName());
+            const UInt64 end_x   = getSignedBound<UInt64>(params[n - 1], "end_x", *key_type, getName());
 
             return std::make_shared<AggregateFunctionSparkbar<UInt64>>(
                 nested_function, width, begin_x, end_x, /*key_multiplier=*/1, arguments, params);
@@ -207,13 +208,27 @@ public:
             const auto & begin_dec = params[n - 2].safeGet<DecimalField<DateTime64>>();
             const auto & end_dec   = params[n - 1].safeGet<DecimalField<DateTime64>>();
 
-            /// Bucket entirely at the finest scale among the column and the two bounds. Working
-            /// at the common-finest scale means `begin_x`, `end_x`, and the rescaled keys are
-            /// always in the same unit and obtained by exact multiplication (never division or
-            /// rounding). A range that is valid at fine scale therefore can never collapse to
+            /// The coarsest scale at which the bound is represented exactly: `toDateTime64('2024-01-01', 9)` is
+            /// a whole number of seconds, so it does not need nanoseconds, and does not force them on the other bound.
+            const auto exact_scale = [](const DecimalField<DateTime64> & dec)
+            {
+                Int64 ticks = static_cast<Int64>(dec.getValue());
+                UInt32 scale = dec.getScale();
+                while (scale > 0 && ticks % 10 == 0)
+                {
+                    ticks /= 10;
+                    --scale;
+                }
+                return scale;
+            };
+
+            /// Bucket entirely at the finest scale among the column and the exact scales of the two bounds.
+            /// Working at the common-finest scale means `begin_x`, `end_x`, and the rescaled keys are
+            /// always in the same unit and obtained exactly (by multiplication, or by division of a bound
+            /// without a remainder). A range that is valid at fine scale therefore can never collapse to
             /// `begin_x >= end_x` after conversion to a coarser column scale, and sub-tick or
             /// single-tick ranges are bucketed correctly instead of throwing.
-            const UInt32 result_scale = std::max({col_scale, begin_dec.getScale(), end_dec.getScale()});
+            const UInt32 result_scale = std::max({col_scale, exact_scale(begin_dec), exact_scale(end_dec)});
 
             const auto rescale = [result_scale](const DecimalField<DateTime64> & dec) -> Int64
             {
@@ -221,6 +236,8 @@ public:
                 const UInt32 scale = dec.getScale();
                 if (scale == result_scale)
                     return ticks;
+                if (scale > result_scale)
+                    return ticks / static_cast<Int64>(DecimalUtils::scaleMultiplier<Int64>(scale - result_scale));
                 const Int64 multiplier = static_cast<Int64>(DecimalUtils::scaleMultiplier<Int64>(result_scale - scale));
                 Int64 result = 0;
                 if (common::mulOverflow(ticks, multiplier, result))
