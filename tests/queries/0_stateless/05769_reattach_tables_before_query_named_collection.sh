@@ -20,7 +20,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_url (x UInt64) ENGINE = URL($collection);
     DROP USER IF EXISTS $user;
     CREATE USER $user IDENTIFIED WITH no_password;
-    GRANT ALL ON *.* TO $user;
+    GRANT CURRENT GRANTS ON *.* TO $user;
     REVOKE NAMED COLLECTION ON $collection FROM $user;
 "
 

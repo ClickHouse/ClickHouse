@@ -50,7 +50,7 @@ $CLICKHOUSE_CLIENT --user "$user" -q "SELECT 1 FORMAT Null SETTINGS reattach_tab
 after=$(sample)
 [ "$before" = "$after" ] && echo "user with grants on the database: not reattached" || echo "user with grants on the database: reattached"
 
-$CLICKHOUSE_CLIENT -q "GRANT ALL ON *.* TO $user"
+$CLICKHOUSE_CLIENT -q "GRANT CURRENT GRANTS ON *.* TO $user"
 
 before=$(sample)
 $CLICKHOUSE_CLIENT --user "$user" -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1"

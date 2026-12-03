@@ -149,8 +149,10 @@ bool canBeReattached(const StoragePtr & table, const std::unordered_set<const IS
 /// `NAMED COLLECTION` on the collection of the engine, the grants on the targets of a materialized view,
 /// the access to the tables read by its query, and the access of a table function. Instead of mirroring all of these
 /// checks, require full access: `ALL ON *.*` in the grants of the user (independently of the settings of the query,
-/// e.g. `allow_introspection_functions` does not matter). The grants for `DROP` and `CREATE` on the table are also
-/// checked with the settings of the query, which applies `readonly` and `allow_ddl`.
+/// e.g. `allow_introspection_functions` does not matter). `ACCESS MANAGEMENT` and `SHOW NAMED COLLECTIONS SECRETS`
+/// are not required: `ATTACH` does not check them, and the `default` user does not have them in some configurations.
+/// The grants for `DROP` and `CREATE` on the table are also checked with the settings of the query,
+/// which applies `readonly` and `allow_ddl`.
 /// A table defined with a table function is not reattached at all.
 bool isGrantedToReattach(const DatabasePtr & database, const String & table_name, const ContextPtr & context, const ContextPtr & query_context)
 {
@@ -158,7 +160,8 @@ bool isGrantedToReattach(const DatabasePtr & database, const String & table_name
     const auto access = query_context->getAccess();
 
     const auto access_rights = access->getAccessRights();
-    if (!access_rights || !access_rights->isGranted(AccessType::ALL))
+    const AccessFlags full_access = AccessFlags::allFlags() - AccessType::ACCESS_MANAGEMENT - AccessType::SHOW_NAMED_COLLECTIONS_SECRETS;
+    if (!access_rights || !access_rights->isGranted(full_access))
         return false;
 
     const AccessFlags flags = AccessFlags(AccessType::DROP_TABLE) | AccessType::DROP_VIEW | AccessType::CREATE_TABLE | AccessType::CREATE_VIEW;
