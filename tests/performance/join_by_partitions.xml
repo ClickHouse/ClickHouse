@@ -1,8 +1,5 @@
 <test>
     <settings>
-        <!-- A join which may spill to disk is not executed partition by partition. -->
-        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
-        <max_bytes_before_external_join>0</max_bytes_before_external_join>
         <!-- The tables are not ordered by the join keys, the other sharding does not apply to them anyway. -->
         <query_plan_join_shard_by_pk_ranges>0</query_plan_join_shard_by_pk_ranges>
     </settings>

@@ -3805,15 +3805,11 @@ void registerStorageURL(StorageFactory & factory)
 
             const bool use_object_storage = config.http_method.empty() && urlPathHasListableGlobs(config.url);
 
-            /// A user-supplied definition, as opposed to metadata written by an earlier `CREATE`.
-            const bool is_new_definition = args.mode <= LoadingStrictnessLevel::CREATE
-                || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax);
-
             if (!use_object_storage)
             {
                 /// Reached with wildcards only when `http_method` disabled the expansion above; reject that
                 /// combination explicitly instead of silently reading the literal `*` resource.
-                if (is_new_definition && config.inline_http_method)
+                if (isFreshDefinition(args.mode) && config.inline_http_method)
                     checkIndexPageWildcardsNotCombinedWithHTTPMethod(config.url, config.http_method);
 
                 return std::make_shared<StorageURL>(
@@ -3834,7 +3830,7 @@ void registerStorageURL(StorageFactory & factory)
                     is_replayed_definition);
             }
 
-            if (is_new_definition)
+            if (isFreshDefinition(args.mode))
                 checkExperimentalURLWildcardFromIndexPages(context);
 
             /// `getConfiguration` resolves `config.url` through `url_base`, but `engine_args[0]`
