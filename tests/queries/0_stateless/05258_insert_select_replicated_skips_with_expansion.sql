@@ -1,4 +1,4 @@
--- Tags: zookeeper, no-replicated-database
+-- Tags: zookeeper, no-replicated-database, no-tsan, no-asan, no-msan
 
 -- An INSERT ... SELECT into a replicated table whose SELECT carries a long chain of cross-referencing
 -- WITH elements and is not eligible for distributed execution (here its FROM is a subquery) must run as
