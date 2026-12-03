@@ -900,7 +900,10 @@ bool manageClickHouseUser(
     const bool default_has_no_password = password.empty()
         && (extract_from_users("users.default.password", /* ignore_missing = */ false).first == 0
             || extract_from_users("users.default.no_password", /* ignore_missing = */ false).first == 0);
-    if (default_has_no_password)
+    if (default_has_no_password && has_password)
+        std::cerr << "docker-init: user 'default' has no password, although CLICKHOUSE_PASSWORD is set: the configuration "
+                     "overrides the user written to " << default_user_xml << ". The server listens only on localhost\n";
+    else if (default_has_no_password)
         std::cerr << "docker-init: user 'default' has no password: the server listens only on localhost. "
                      "Set CLICKHOUSE_PASSWORD to accept connections from other hosts, "
                      "or CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users\n";

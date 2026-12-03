@@ -227,8 +227,22 @@ EOT
     # The server accepts connections from other hosts only if `default` has a password after the setup above, with the
     # mounted files merged, or does not exist. It is checked in the configuration as the server reads it, not assumed
     # from the environment: a mounted file can define `default` again, after the user written above.
+    # The server arguments can select another users file (`-- --user_directories.users_xml.path=...`), and this script
+    # does not read the configuration with them: the users checked here are then not the ones of the server.
+    local ARG
+    for ARG in "$@"; do
+        if [[ "$ARG" == --user_directories* ]]; then
+            echo "$0: the server arguments change user_directories, so the users of the server cannot be checked:" \
+                "the server listens only on localhost. Set CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users"
+            return
+        fi
+    done
     check_default_user_password
-    if [ "$CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD" == "1" ]; then
+    if [ "$CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD" == "1" ] && [ -n "$CLICKHOUSE_PASSWORD" ]; then
+        echo "$0: user 'default' has no password, although CLICKHOUSE_PASSWORD is set: the configuration overrides" \
+            "or does not use the user written to /etc/clickhouse-server/users.d/default-user.xml." \
+            "The server listens only on localhost"
+    elif [ "$CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD" == "1" ]; then
         echo "$0: user 'default' has no password: the server listens only on localhost." \
             "Set CLICKHOUSE_PASSWORD to accept connections from other hosts," \
             "or CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users"
@@ -356,7 +370,7 @@ if [[ $# -lt 1 ]] || [[ "$1" == "--"* ]]; then
     # inspired by postgres, mariadb etc. entrypoints
     # It is necessary to pass the docker library consistency test
     manage_clickhouse_directories
-    manage_clickhouse_user
+    manage_clickhouse_user "$@"
     init_clickhouse_db
 
     if [ "$CLICKHOUSE_LISTEN_ALL" == "1" ]; then
