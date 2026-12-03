@@ -934,6 +934,13 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         }
     }
 
+    /// These rows are sorted with the offset of a row in its part as the last column, which is the virtual column
+    /// `_part_offset`. A column of the table with this name hides it, and sorting by its values would silently change
+    /// which of the rows with equal keys the merge keeps. A definition with such a column is refused when the table
+    /// is created, attached with the whole definition or altered, so it is not expected here: it is the last line of defense.
+    if (global_ctx->some_source_parts_need_sorting)
+        MergeTreeData::checkNoColumnHidesPartOffsetForPreviousSortingKeys(*global_ctx->metadata_snapshot);
+
     /// Merging text indexes maps rows to source parts by the `_part_index` virtual column, which a table column of that name shadows.
     /// It also relies on the rows of a source part being merged in the order they are stored.
     global_ctx->rebuild_text_indexes = global_ctx->merge_may_reduce_rows

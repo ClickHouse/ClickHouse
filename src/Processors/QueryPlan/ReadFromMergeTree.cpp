@@ -3213,6 +3213,11 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
 
                     /// The offset of a row in its part is the last column to sort by, as it is in a merge that
                     /// sorts the same part (see `MergeTask`): the rows with the same key keep the order they have in the part.
+                    /// It is the virtual column: a column of the table with this name would hide it and change which row
+                    /// is chosen, so such a table is refused here as well, although its definition is not accepted.
+                    if (need_sorting)
+                        MergeTreeData::checkNoColumnHidesPartOffsetForPreviousSortingKeys(*storage_snapshot->metadata);
+
                     static constexpr auto part_offset_column_name = "_part_offset";
                     Names column_names_for_part = column_names;
                     const bool add_part_offset = need_sorting

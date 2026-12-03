@@ -801,8 +801,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         if (args.storage_def->previous_keys)
         {
             metadata.setPreviousSortingKeysFromAST(args.storage_def->previous_keys->ptr(), context);
-            /// Not for a table that is being loaded: it has to be possible to drop the column.
-            if (args.mode == LoadingStrictnessLevel::CREATE)
+            /// For a definition that the user writes now: `CREATE`, and also `ATTACH` with the whole definition or `RESTORE`.
+            /// Not for a table that is being loaded from its stored definition: it has to be possible to drop the column.
+            if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
                 MergeTreeData::checkNoColumnHidesPartOffsetForPreviousSortingKeys(metadata);
         }
 
