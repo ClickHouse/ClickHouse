@@ -79,8 +79,8 @@ public:
     {
     }
 
-    explicit TarArchiveReader(std::string path_to_archive, const ReadArchiveFunction & archive_read_function)
-        : LibArchiveReader("tar", /*lock_on_reading_=*/true, std::move(path_to_archive), archive_read_function)
+    explicit TarArchiveReader(std::string path_to_archive, const ReadArchiveFunction & archive_read_function, size_t archive_size = 0)
+        : LibArchiveReader("tar", /*lock_on_reading_=*/true, std::move(path_to_archive), archive_read_function, archive_size)
     {
     }
 };
