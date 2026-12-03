@@ -217,7 +217,7 @@ void updateHashWithConstantIdentity(const IColumn & column, const IDataType & ty
         updateHashWithLambda(
             hash_state,
             function_expression->getCapture(),
-            function_expression->getAcionsDAG(),
+            function_expression->getActionsDAGForSemanticAnalysis(),
             /*input_header=*/nullptr,
             /*with_variable_size_constant_values=*/false,
             /*for_autopr_plan_matching=*/true);
