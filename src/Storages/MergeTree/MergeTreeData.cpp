@@ -17139,7 +17139,8 @@ static NameSet getStorageColumnsRequiredForSortingKey(const StorageInMemoryMetad
 static std::optional<String> findKeyColumnChangedByMutation(
     const NameSet & key_columns,
     const MaterializedColumnDependencies & materialized_dependencies,
-    const MutationCommands & mutation_commands)
+    const MutationCommands & mutation_commands,
+    const StorageInMemoryMetadata & metadata)
 {
     for (const auto & mutation_command : mutation_commands)
     {
@@ -17161,6 +17162,11 @@ static std::optional<String> findKeyColumnChangedByMutation(
                 changed_columns.insert(mutation_command.column_name);
                 changed_columns.insert(mutation_command.rename_to);
                 break;
+            /// The TTL of a column replaces its expired values with the default ones.
+            case MutationCommand::MATERIALIZE_TTL:
+                for (const auto & [name, _] : metadata.column_ttls_by_name)
+                    changed_columns.insert(name);
+                break;
             default:
                 break;
         }
@@ -17177,13 +17183,22 @@ static std::optional<String> findKeyColumnChangedByMutation(
 }
 
 std::optional<String> MergeTreeData::getReasonWhyAlterAffectsPreviousSortingKeys(
-    const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata) const
+    const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata,
+    const std::set<UInt32> * versions_of_parts) const
 {
+    auto is_version_of_parts = [&](size_t version)
+    {
+        return !versions_of_parts || versions_of_parts->contains(static_cast<UInt32>(version));
+    };
+
     /// An ALTER of a column that a previous sorting key depends on replaces the key with an empty one, see `AlterCommands::apply`.
     auto is_empty = [](const KeyDescription & key) { return key.column_names.size() <= key.additional_columns.size(); };
 
     for (size_t version = 0; version < std::min(old_metadata.previous_sorting_keys.size(), new_metadata.previous_sorting_keys.size()); ++version)
     {
+        if (!is_version_of_parts(version))
+            continue;
+
         const KeyDescription & old_key = old_metadata.previous_sorting_keys[version].sorting_key;
         if (!is_empty(old_key) && is_empty(new_metadata.previous_sorting_keys[version].sorting_key))
             return fmt::format("Cannot ALTER a column that the previous sorting key ({}) of the table depends on", fmt::join(old_key.column_names, ", "));
@@ -17192,8 +17207,9 @@ std::optional<String> MergeTreeData::getReasonWhyAlterAffectsPreviousSortingKeys
     if (!new_metadata.column_ttls_by_name.empty())
     {
         NameSet columns_of_previous_keys;
-        for (const auto & previous_key : old_metadata.previous_sorting_keys)
-            addStorageColumnsRequiredForKey(columns_of_previous_keys, previous_key.sorting_key, old_metadata.columns);
+        for (size_t version = 0; version < old_metadata.previous_sorting_keys.size(); ++version)
+            if (is_version_of_parts(version))
+                addStorageColumnsRequiredForKey(columns_of_previous_keys, old_metadata.previous_sorting_keys[version].sorting_key, old_metadata.columns);
 
         for (const auto & name : columns_of_previous_keys)
             if (new_metadata.column_ttls_by_name.contains(name) && !old_metadata.column_ttls_by_name.contains(name))
@@ -17219,7 +17235,7 @@ void MergeTreeData::checkUnfinishedMutationsDoNotAffectSortingKey(
 
     for (const auto & [mutation_name, mutation_commands] : unfinished_mutations)
     {
-        if (const auto name = findKeyColumnChangedByMutation(new_key_columns, materialized_dependencies, mutation_commands))
+        if (const auto name = findKeyColumnChangedByMutation(new_key_columns, materialized_dependencies, mutation_commands, new_metadata))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot change the sorting key: it would depend on column {} that is affected by mutation with ID '{}' "
                 "which is not finished yet. Wait this mutation, or KILL it with command "
@@ -17250,7 +17266,7 @@ void MergeTreeData::checkMutationDoesNotAffectSortingKey(
 
     MaterializedColumnDependencies materialized_dependencies(metadata.columns, local_context);
 
-    if (const auto name = findKeyColumnChangedByMutation(key_columns, materialized_dependencies, commands))
+    if (const auto name = findKeyColumnChangedByMutation(key_columns, materialized_dependencies, commands, metadata))
         throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
             "Cannot assign a mutation that changes column {}: the sorting key of the table, or a previous sorting key "
             "that some of its data parts still have, depends on it. "
@@ -17265,7 +17281,7 @@ void MergeTreeData::checkMutationDoesNotAffectSortingKey(
     for (const auto & previous_key : metadata.previous_sorting_keys)
         addStorageColumnsRequiredForKey(columns_of_previous_keys, previous_key.sorting_key, metadata.columns);
 
-    if (const auto name = findKeyColumnChangedByMutation(columns_of_previous_keys, materialized_dependencies, commands))
+    if (const auto name = findKeyColumnChangedByMutation(columns_of_previous_keys, materialized_dependencies, commands, metadata))
         throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
             "Cannot assign a mutation that changes column {}: a previous sorting key of the table depends on it, "
             "and this replica does not have all the data parts of the table yet, or some data parts are being inserted, "

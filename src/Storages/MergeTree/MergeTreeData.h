@@ -977,8 +977,10 @@ public:
     /// for it, while the table has data parts with that key. It looks at the data parts that the table has.
     /// This is for a replica that does not know all the data parts of the table: what such an ALTER would do
     /// to a column of any previous sorting key, or nothing if it does not touch them.
+    /// With `versions_of_parts`, only the previous sorting keys of these versions are looked at.
     std::optional<String> getReasonWhyAlterAffectsPreviousSortingKeys(
-        const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata) const;
+        const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata,
+        const std::set<UInt32> * versions_of_parts = nullptr) const;
 
     /// Metadata mutations (RENAME/DROP COLUMN) are applied to a part on read, as alter conversions derived from the
     /// table's own mutation history, which a clone into another table leaves behind. Call on the SOURCE table of a

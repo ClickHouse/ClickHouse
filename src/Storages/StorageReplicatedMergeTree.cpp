@@ -315,6 +315,7 @@ namespace ErrorCodes
     extern const int ALL_REPLICAS_LOST;
     extern const int REPLICA_STATUS_CHANGED;
     extern const int CANNOT_ASSIGN_ALTER;
+    extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
     extern const int DIRECTORY_ALREADY_EXISTS;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int UNKNOWN_POLICY;
@@ -7505,14 +7506,20 @@ void StorageReplicatedMergeTree::alter(
         /// of these parts. It has looked at the parts that this replica has. The parts that are being inserted, and the parts
         /// that this replica has to get from other replicas, can have any of the previous sorting keys, so such an ALTER
         /// waits for them, as a mutation of such a column does (see `mutate`).
+        std::optional<String> reason_why_alter_affects_previous_sorting_keys;
         if (current_metadata->hasPreviousSortingKeys())
+            reason_why_alter_affects_previous_sorting_keys = getReasonWhyAlterAffectsPreviousSortingKeys(future_metadata, *current_metadata);
+
+        auto throw_because_of_unknown_data_parts = [&]()
         {
-            if (const auto reason = getReasonWhyAlterAffectsPreviousSortingKeys(future_metadata, *current_metadata);
-                reason && hasDataPartsWithUnknownSortingKeys(zookeeper))
-                throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
-                    "{}: this replica does not have all the data parts of the table yet, or some data parts are being inserted, "
-                    "so it does not know whether some of them are sorted by that key. Try again later", *reason);
-        }
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                "{}: this replica does not have all the data parts of the table yet, or some data parts are being inserted, "
+                "so it does not know whether some of them are sorted by that key. Try again later",
+                *reason_why_alter_affects_previous_sorting_keys);
+        };
+
+        if (reason_why_alter_affects_previous_sorting_keys && hasDataPartsWithUnknownSortingKeys(zookeeper))
+            throw_because_of_unknown_data_parts();
 
         /// See below. Held until the metadata is written, like the block numbers of the mutation of ALTER.
         std::optional<EphemeralLocksInPartitions> sorting_key_change_barrier;
@@ -7727,6 +7734,41 @@ void StorageReplicatedMergeTree::alter(
 
             mutation_entry.block_numbers = partition_block_numbers_holder.getBlockNumbers();
             mutation_entry.create_time = time(nullptr);
+
+            /// The columns of the previous sorting keys were checked above and in `checkAlterIsPossible`, before the mutation
+            /// could wait (see `delayMutationOrThrowIfNeeded`) and before it has got its block numbers. It covers the parts
+            /// with lower block numbers, and such a part could appear since then: a replica that has not applied a change
+            /// of the keys yet writes parts with a previous sorting key. So the parts are looked at again, as `mutate` does:
+            /// the inserts in progress with lower block numbers, the parts that this replica has to get, and the parts that it has.
+            if (reason_why_alter_affects_previous_sorting_keys)
+            {
+                const auto block_numbers = std::make_shared<PartitionIdToMaxBlock>(mutation_entry.block_numbers.begin(), mutation_entry.block_numbers.end());
+
+                std::optional<PartitionIdsHint> partition_ids_hint;
+                zkutil::ZooKeeperPtr zookeeper_to_get_blocks = zookeeper;
+                const auto committing_blocks = getCommittingBlocks(zookeeper_to_get_blocks, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
+                if (haveCommittingOps(committing_blocks, block_numbers, {CommittingBlock::Op::NewPart}))
+                    throw_because_of_unknown_data_parts();
+
+                queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
+
+                ReplicatedMergeTreeQueue::LogEntriesData queue_entries;
+                queue.getEntries(queue_entries);
+                const bool has_parts_to_get = std::ranges::any_of(queue_entries, [](const ReplicatedMergeTreeLogEntryData & entry)
+                {
+                    return entry.type == LogEntry::GET_PART || entry.type == LogEntry::ATTACH_PART
+                        || entry.type == LogEntry::REPLACE_RANGE || entry.type == LogEntry::CLONE_PART_FROM_SHARD;
+                });
+                if (has_parts_to_get)
+                    throw_because_of_unknown_data_parts();
+
+                const auto versions_of_parts = getSortingKeyVersionsOfParts();
+                if (const auto reason = getReasonWhyAlterAffectsPreviousSortingKeys(future_metadata, *current_metadata, &versions_of_parts))
+                    throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "{}, because the table has data parts that are sorted by that key. "
+                        "They are rewritten with the current sorting key by merges, "
+                        "run OPTIMIZE TABLE ... FINAL to rewrite all of them, and then repeat the ALTER", *reason);
+            }
 
             ops.emplace_back(zkutil::makeSetRequest(mutations_path, String(), mutations_version));
             mutation_path_idx = ops.size();
