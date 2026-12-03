@@ -1184,6 +1184,9 @@ void RefreshTask::doScheduling(bool is_shutdown)
                     execution.znode.last_attempt_time = std::chrono::floor<std::chrono::seconds>(currentTime());
                     execution.znode.last_attempt_error = "cancelled";
                     execution.znode.refresh_running = false;
+                    /// Consume the dependency refreshes as a failed `executeRefresh` does.
+                    if (retriesExhausted(execution.znode))
+                        execution.znode.last_success_dependencies = std::move(execution.dependencies);
                     execution.state = ExecutionState::State::Finished;
                     scheduling_task->schedule();
                 }

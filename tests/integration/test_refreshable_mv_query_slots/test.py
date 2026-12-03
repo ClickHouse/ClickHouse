@@ -39,6 +39,7 @@ def cleanup():
     for instance in (node, legacy):
         instance.query("DROP DATABASE IF EXISTS rmv_slots SYNC")
         instance.query("DROP TABLE IF EXISTS mv SYNC")
+        instance.query("DROP TABLE IF EXISTS dep SYNC")
         instance.query("DROP TABLE IF EXISTS queued SYNC")
         instance.query("DROP WORKLOAD IF EXISTS updated")
         instance.query("DROP WORKLOAD IF EXISTS original")
@@ -448,6 +449,29 @@ def test_refresh_does_not_take_memory_reservation():
     node.query("SYSTEM WAIT VIEW mv", timeout=30)
     assert node.query("SELECT x FROM mv") == "1\n"
     wait_metric(node, "MemoryReservationDemand", 0)
+
+
+def test_cancel_queued_dependent_refresh_without_retries():
+    create_workload(node)
+    node.query(
+        "CREATE MATERIALIZED VIEW dep REFRESH EVERY 1 YEAR APPEND "
+        "(x UInt64) ENGINE Memory EMPTY AS SELECT toUInt64(1) AS x"
+    )
+    node.query(
+        "CREATE MATERIALIZED VIEW mv REFRESH DEPENDS ON dep "
+        "SETTINGS refresh_retries=0 APPEND (x UInt64) ENGINE Memory EMPTY "
+        "AS SELECT toUInt64(1) AS x SETTINGS workload='all'"
+    )
+    with occupied_slot(node):
+        node.query("SYSTEM REFRESH VIEW dep")
+        node.query("SYSTEM WAIT VIEW dep", timeout=30)
+        wait_status(node, "WaitingForResource")
+        node.query("SYSTEM CANCEL VIEW mv")
+        # The cancelled attempt consumed the dependency refresh, so no new attempt waits for the slot.
+        wait_status(node, "WaitingForDependencies")
+        wait_metric(node, "ConcurrentQueryScheduled", 0)
+    wait_metric(node, "ConcurrentQueryAcquired", 0)
+    assert node.query("SELECT count() FROM mv") == "0\n"
 
 
 def test_stop_replicated_cancels_queued_admission():
