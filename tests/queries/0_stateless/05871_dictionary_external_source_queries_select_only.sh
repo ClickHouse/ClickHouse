@@ -135,7 +135,7 @@ function create_as_user()
     [ -n "$on_cluster" ] && db="$atomic_db"
     $CLICKHOUSE_CLIENT --user "$user" --distributed_ddl_output_mode=none --query "
         ${statement} ${db}.dict_nc ${on_cluster} (id UInt64, value String) PRIMARY KEY id
-            SOURCE(MYSQL(NAME ${name} TABLE 't')) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 1)" 2>&1 \
+            SOURCE(MYSQL(NAME ${name})) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 1)" 2>&1 \
         | grep -qE "necessary to have the grant NAMED COLLECTION ON \`?${nc}\`?\." && echo 1 || echo 0
     $CLICKHOUSE_CLIENT --multiquery --query "
         SELECT count() FROM system.tables WHERE database = '${db}' AND name = 'dict_nc';

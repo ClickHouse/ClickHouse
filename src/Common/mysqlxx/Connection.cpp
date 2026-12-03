@@ -237,6 +237,16 @@ void Connection::connect(const char* db,
             throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
     }
 
+    /// ClickHouse writes string literals for MySQL with backslash escapes (dictionary lookups, the pushdown of the `MySQL`
+    /// engine and table function). With `NO_BACKSLASH_ESCAPES` a backslash is a plain character, so a value could end its
+    /// literal and be read as SQL. The init command turns the mode off in every session: the driver runs it on connect and
+    /// again when it reconnects by itself, also if the first session did not have the mode. It changes nothing when the mode
+    /// is off. If it fails, connecting fails. The `@@` form is what the MySQL interface of ClickHouse accepts and ignores.
+    static constexpr auto disable_no_backslash_escapes
+        = "SET @@SESSION.sql_mode = TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @@SESSION.sql_mode, ','), ',NO_BACKSLASH_ESCAPES,', ','))";
+    if (mysql_options(driver.get(), MYSQL_INIT_COMMAND, disable_no_backslash_escapes))
+        throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
+
     {
         ScopedCancellationAwareIoWait io_wait_guard(driver.get());
 
@@ -247,6 +257,10 @@ void Connection::connect(const char* db,
         if (mysql_set_character_set(driver.get(), "utf8mb4"))
             throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
     }
+
+    /// The server reports the mode in every response.
+    if (driver->server_status & SERVER_STATUS_NO_BACKSLASH_ESCAPES)
+        throw ConnectionFailed("Cannot turn off NO_BACKSLASH_ESCAPES in sql_mode of the MySQL session", 0);
 
     is_connected = true;
 }

@@ -16,6 +16,9 @@
 #include <Parsers/parseQuery.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/SettingsChanges.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+
+#include <boost/algorithm/string/predicate.hpp>
 
 namespace DB
 {
@@ -63,6 +66,15 @@ ASTPtr parseDictionaryQueryAsSelect(const String & query, const String & descrip
         throw Exception(ErrorCodes::INCORRECT_QUERY, "{}", error_message);
 
     return ast;
+}
+
+/// The number of times each name is an alias in the query.
+void countAliases(const IAST & ast, UnorderedMapWithMemoryTracking<String, size_t> & aliases)
+{
+    if (const String alias = ast.tryGetAlias(); !alias.empty())
+        ++aliases[alias];
+    for (const auto & child : ast.children)
+        countAliases(*child, aliases);
 }
 
 bool hasSettings(const IAST & ast)
@@ -146,6 +158,55 @@ void checkExternalDictionaryLoadQueryIsSelect(const String & load_all_query, con
 {
     checkExternalDictionaryQueryIsSelect(
         load_all_query, "Query for " + source_name + " dictionary", "Only SELECT query can be used as a dictionary source");
+}
+
+void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const String & source_description)
+{
+    const String description = source_description
+        + " (checked as a ClickHouse SELECT query, see the server setting `dictionaries_external_source_queries_select_only`)";
+
+    /// How many times each name is written after `AS`.
+    UnorderedMapWithMemoryTracking<String, size_t> names_written_after_as;
+    std::string_view previous_bare_word;
+
+    Lexer lexer(query.data(), query.data() + query.size());
+    for (Token token = lexer.nextToken(); !token.isEnd() && !token.isError(); token = lexer.nextToken())
+    {
+        if (token.type == TokenType::OpeningSquareBracket || token.type == TokenType::ClosingSquareBracket)
+            throw Exception(
+                ErrorCodes::INCORRECT_QUERY,
+                "{} cannot contain square brackets, because the database may read them as quoted identifiers: at position {}",
+                description,
+                positionInQuery(query, token.begin));
+
+        if (!token.isSignificant())
+            continue;
+
+        const std::string_view text(token.begin, token.size());
+        if (boost::iequals(previous_bare_word, "AS"))
+        {
+            if (token.type == TokenType::BareWord)
+                ++names_written_after_as[String(text)];
+            else if (token.type == TokenType::QuotedIdentifier && text.size() >= 2)
+                ++names_written_after_as[String(text.substr(1, text.size() - 2))];
+        }
+        previous_bare_word = token.type == TokenType::BareWord ? text : std::string_view{};
+    }
+
+    /// ClickHouse reads a word after an expression as its alias. It is a best effort, counted on the tokens: `AS` in
+    /// `CAST(x AS T)` counts too. The alias is not shown, because the query can come from a named collection.
+    const ASTPtr ast = parseDictionaryQueryAsSelect(query, description, "Only SELECT query can be used as a dictionary source");
+    UnorderedMapWithMemoryTracking<String, size_t> aliases;
+    countAliases(*ast, aliases);
+    for (const auto & [alias, count] : aliases)
+    {
+        const auto it = names_written_after_as.find(alias);
+        if (it == names_written_after_as.end() || it->second < count)
+            throw Exception(
+                ErrorCodes::INCORRECT_QUERY,
+                "{} must write every alias with AS, because the database may read an alias without AS as another statement",
+                description);
+    }
 }
 
 /// For simple key
