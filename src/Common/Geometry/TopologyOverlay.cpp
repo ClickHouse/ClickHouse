@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/NodingIntersection.h>
 #include <Common/Geometry/TopologyGraph.h>
 #include <Common/Geometry/TopologyScaling.h>
@@ -167,7 +168,8 @@ bool lessPoint(const Point & a, const Point & b)
 
 void sortAndDeduplicate(Vector<Point> & points)
 {
-    std::sort(points.begin(), points.end(), lessPoint);
+    /// Equivalent points are equal.
+    interruptibleSort(points.begin(), points.end(), lessPoint);
     points.erase(std::unique(points.begin(), points.end()), points.end());
 }
 

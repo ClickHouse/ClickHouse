@@ -6,6 +6,7 @@
 #include <Common/Geometry/ConvexHull.h>
 #include <Common/Geometry/InscribedCircle.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/TopologyOverlay.h>
 
@@ -136,13 +137,14 @@ public:
         for (size_t i = 0; i < count; ++i)
             keyed[i] = Keyed{center_x(static_cast<UInt32>(i)), static_cast<UInt32>(i)};
 
-        std::sort(keyed.begin(), keyed.end(), less);
+        /// No two items are equivalent, so the order does not depend on how the sort is done.
+        interruptibleSort(keyed.begin(), keyed.end(), less);
         for (size_t begin = 0; begin < count; begin += slice_size)
         {
             const size_t end = std::min(count, begin + slice_size);
             for (size_t i = begin; i < end; ++i)
                 keyed[i].key = center_y(keyed[i].id);
-            std::sort(keyed.begin() + begin, keyed.begin() + end, less);
+            interruptibleSort(keyed.begin() + begin, keyed.begin() + end, less);
         }
 
         ids.resize(count);
@@ -185,6 +187,7 @@ public:
 
         std::array<Entry, stack_capacity> stack;
         size_t stack_size = 0;
+        size_t opened = 0;
         const size_t top_level = level_offsets.size() - 2;
         stack[stack_size++] = Entry{top_level, 0, boxDistanceSquared(query, nodes[level_offsets[top_level]])};
 
@@ -208,6 +211,7 @@ public:
 
             if (stack_size + node_size > stack_capacity)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "The tree of boxes is too deep");
+            checkOpenedNodes(++opened);
 
             /// The nearest one is taken first, so that the limit decreases as soon as possible; of the nodes at the same
             /// distance, the first one. Every node is put into its place among the ones before it (there are at most
@@ -245,6 +249,7 @@ public:
 
         std::array<Entry, stack_capacity> stack;
         size_t stack_size = 0;
+        size_t opened = 0;
         const size_t top_level = level_offsets.size() - 2;
         stack[stack_size++] = Entry{top_level, 0, farthest(nodes[level_offsets[top_level]])};
 
@@ -268,6 +273,7 @@ public:
 
             if (stack_size + node_size > stack_capacity)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "The tree of boxes is too deep");
+            checkOpenedNodes(++opened);
 
             /// The farthest one is taken first, so that the limit increases as soon as possible; of the nodes at the same
             /// distance, the first one. They are put into their places one by one, as in `visitNear`.
@@ -297,6 +303,7 @@ public:
 
         std::array<Entry, stack_capacity> stack;
         size_t stack_size = 0;
+        size_t opened = 0;
         const size_t top_level = level_offsets.size() - 2;
         if (meets(nodes[level_offsets[top_level]]))
             stack[stack_size++] = Entry{top_level, 0, 0};
@@ -318,6 +325,7 @@ public:
 
             if (stack_size + node_size > stack_capacity)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "The tree of boxes is too deep");
+            checkOpenedNodes(++opened);
 
             for (size_t i = begin; i < end; ++i)
                 if (meets(nodes[level_begin + i]))
@@ -335,6 +343,16 @@ private:
 
     /// A node pushes at most `node_size` children and one of them is expanded next; 2^32 items make 11 levels.
     static constexpr size_t stack_capacity = 128;
+
+    /// A visit that cannot leave anything out goes through the whole tree: all items are as near as the nearest one
+    /// (equal points, the points of a circle around the query) or as far as the farthest one. So a visit counts
+    /// the nodes that it opens, and tells of them in batches: a visit of a few nodes is left to the loop of the caller.
+    static void checkOpenedNodes(size_t opened)
+    {
+        constexpr size_t batch = 64;
+        if ((opened & (batch - 1)) == 0)
+            checkInterrupt(batch * node_size);
+    }
 
     Vector<Box> nodes;
     Vector<UInt32> ids;
@@ -707,6 +725,9 @@ inline void comparePair(const Query & query, const Chain & chain, size_t index, 
 template <typename Compare>
 void scanChain(const Box & query_box, Chain & chain, bool query_is_first, Search & search, Compare && compare)
 {
+    /// A geometry of many parts has many chains, and a query goes through all of them: a chain that is far
+    /// from the query is a step too.
+    checkInterrupt();
     const size_t count = chain.elementCount();
     if (count == 0 || !(boxDistanceSquared(query_box, chain.box) <= search.limitSquared(search.best)))
         return;
@@ -774,7 +795,6 @@ void scanChains(Chain & outer, Chain & inner, bool outer_is_first, Search & sear
     const size_t count = outer.elementCount();
     for (size_t index = 0; index < count; ++index)
     {
-        checkInterrupt();
         scanChain(Query(outer, index), inner, outer_is_first, search);
         if (search.done())
             return;
@@ -788,6 +808,8 @@ int pointInRing(const Point & point, Chain & ring)
     if (ring.is_points)
         return ring.data[0] == point ? 0 : -1;
 
+    /// A polygon of many holes: a point is compared with the box of every one of them.
+    checkInterrupt();
     if (!coveredBy(point, ring.box))
         return -1;
 
@@ -1204,6 +1226,7 @@ bool findFarthest(HullSide & side_a, HullSide & side_b, FarthestPair & res)
 
     for (const Point & from : outer)
     {
+        checkInterrupt();
         Float64 best = res.distance;
         size_t best_index = npos;
         tree.visitFar(from, limit_squared(best), [&](size_t index)
@@ -1348,6 +1371,7 @@ public:
         intervals.clear();
         for (Chain & chain : geometry.usedChains())
         {
+            checkInterrupt();
             if (!(boxDistanceSquared(box, chain.box) <= limit_squared))
                 continue;
 

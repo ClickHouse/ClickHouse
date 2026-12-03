@@ -2,6 +2,8 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Geometry.h>
+#include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
 
 #include <base/defines.h>
@@ -622,6 +624,7 @@ private:
     template <typename F>
     bool queryNode(size_t node, const Box & box, F && f) const /// NOLINT(misc-no-recursion)
     {
+        checkInterrupt();
         for (Index child = first_child[node]; child < end_child[node]; ++child)
         {
             if (!boxesIntersect(boxes[child], box))
@@ -642,6 +645,8 @@ private:
     template <typename F>
     bool pairsOfLeaf(Index leaf, const Box & box, size_t node, F && f) const /// NOLINT(misc-no-recursion)
     {
+        /// The boxes of the teeth of a comb or of a star intersect the boxes of thousands of other teeth.
+        checkInterrupt();
         const Index end = end_child[node];
         Index child = first_child[node];
         if (child < leaf_count)
@@ -673,7 +678,7 @@ private:
         if (is_sorted)
             return;
 
-        std::sort(keys.begin(), keys.end(), [](const SortKey & a, const SortKey & b)
+        interruptibleSort(keys.begin(), keys.end(), [](const SortKey & a, const SortKey & b)
         {
             return a.key < b.key || (a.key == b.key && a.position < b.position);
         });
@@ -1108,6 +1113,10 @@ private:
         if (!segmentBoxesIntersect(points[start0], points[end0], points[start1], points[end1]))
             return;
 
+        /// Two chains that go along each other are halved down to all pairs of their segments. The four calls
+        /// below are counted here, and not in each of them: most of them return at once.
+        checkInterrupt(4);
+
         const Index mid0 = start0 + (end0 - start0) / 2;
         const Index mid1 = start1 + (end1 - start1) / 2;
 
@@ -1368,7 +1377,7 @@ private:
                 stab_segments.push_back(segment);
         index.end = static_cast<Index>(stab_segments.size());
 
-        std::sort(stab_segments.begin() + index.begin, stab_segments.end(), [&](Index a, Index b)
+        interruptibleSort(stab_segments.begin() + index.begin, stab_segments.end(), [&](Index a, Index b)
         {
             const Float64 low_a = lowY(a);
             const Float64 low_b = lowY(b);
@@ -1386,6 +1395,8 @@ private:
     {
         while (begin < end)
         {
+            /// The line of a point can go through the ranges of most of the segments.
+            checkInterrupt();
             const size_t mid = begin + (end - begin) / 2;
             if (stab_max[mid] < y)
                 return;
@@ -1435,6 +1446,7 @@ private:
         {
             if (!coveredBy(point, rings[ring].box))
                 continue;
+            checkInterrupt(rings[ring].end - rings[ring].begin);
             for (Index segment = rings[ring].begin; segment + 1 < rings[ring].end; ++segment)
             {
                 counter.countSegment(points[segment + 1], points[segment]);
@@ -1480,6 +1492,7 @@ private:
             return res;
         }
 
+        checkInterrupt(ring.end - ring.begin);
         for (Index segment = ring.begin; segment + 1 < ring.end; ++segment)
             if (isOnSegment(point, points[segment], points[segment + 1]))
                 return segment;
@@ -1670,7 +1683,7 @@ private:
             node_order.resize(self_nodes.size());
             for (size_t i = 0; i < node_order.size(); ++i)
                 node_order[i] = static_cast<Index>(i);
-            std::sort(node_order.begin(), node_order.end(), [&](Index a, Index b)
+            interruptibleSort(node_order.begin(), node_order.end(), [&](Index a, Index b)
             {
                 return self_nodes[a].ring < self_nodes[b].ring || (self_nodes[a].ring == self_nodes[b].ring && a < b);
             });

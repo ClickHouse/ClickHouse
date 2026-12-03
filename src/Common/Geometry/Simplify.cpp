@@ -1,6 +1,7 @@
 #include <Common/Geometry/Simplify.h>
 
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 
 #include <Common/Exception.h>
 
@@ -294,7 +295,7 @@ public:
         for (size_t i = 0; i < n; ++i)
             heap[i] = i;
         /// The same order as of a stable sort by area. The areas are not NaN.
-        std::sort(heap.begin(), heap.end(), [&](size_t a, size_t b) { return area[a] < area[b] || (area[a] == area[b] && a < b); });
+        interruptibleSort(heap.begin(), heap.end(), [&](size_t a, size_t b) { return area[a] < area[b] || (area[a] == area[b] && a < b); });
         for (size_t i = 0; i < n; ++i)
             position[heap[i]] = i;
         size = n;
@@ -474,8 +475,12 @@ void smoothLine(const Vector<Point> & in, Vector<Point> & out)
         return;
     }
     out.push_back(in[0]);
+    /// Every iteration doubles the number of the points. A long line looks at the query in its loop;
+    /// the short lines of a geometry of many lines are counted.
+    checkInterrupt(n & (interrupt_period - 1));
     for (size_t i = 0; i + 1 < n; ++i)
     {
+        checkInterruptAtStep(i);
         const Point & a = in[i];
         const Point & b = in[i + 1];
         if (i != 0)
@@ -496,8 +501,10 @@ void smoothRing(const Vector<Point> & in, Vector<Point> & out)
         out.insert(out.end(), in.begin(), in.end());
         return;
     }
+    checkInterrupt(n & (interrupt_period - 1));
     for (size_t i = 0; i + 1 < n; ++i)
     {
+        checkInterruptAtStep(i);
         const Point & a = in[i];
         const Point & b = in[i + 1];
         out.emplace_back(a.x + 0.25 * (b.x - a.x), a.y + 0.25 * (b.y - a.y));
@@ -540,6 +547,8 @@ void chaikinSmoothingImpl(const GeometryView & geometry, Int64 iterations, bool 
             buffer.swap(other_buffer);
         }
         result.add(PointsView(buffer.data(), buffer.size()));
+        /// The copy of a line that five iterations have made 32 times longer.
+        checkInterrupt(buffer.size());
     };
 
     switch (geometry.type)

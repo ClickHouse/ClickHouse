@@ -1,6 +1,7 @@
 #include <Common/Geometry/RandomPoints.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/PolygonTriangulation.h>
 #include <Common/Geometry/Predicates.h>
 
@@ -233,6 +234,7 @@ bool generatePoints(const GeometryView & polygon, Int64 point_count, UInt64 seed
     Float64 total = 0;
     for (size_t i = 0; i + 2 < triangle_vertex_indexes.size(); i += 3)
     {
+        checkInterruptAtStep(i / 3);
         Triangle triangle;
         triangle.a = vertices[triangle_vertex_indexes[i]];
         triangle.b = vertices[triangle_vertex_indexes[i + 1]];
@@ -276,7 +278,10 @@ bool generatePoints(const GeometryView & polygon, Int64 point_count, UInt64 seed
 
     RandomGenerator generator(seed);
     for (Int64 i = 0; i < point_count; ++i)
+    {
+        checkInterrupt();
         result.add(choosePoint(triangles[table.choose(generator)], generator));
+    }
     return true;
 }
 

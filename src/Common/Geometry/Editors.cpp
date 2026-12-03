@@ -2,6 +2,8 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Accessors.h>
+#include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
 
 #include <algorithm>
@@ -434,7 +436,7 @@ void markNearPoints(
 
     Vector<size_t> & by_across = scratch.by_across;
     by_across.assign(order.begin(), order.end());
-    std::sort(by_across.begin(), by_across.end(), [&](size_t a, size_t b)
+    interruptibleSort(by_across.begin(), by_across.end(), [&](size_t a, size_t b)
     {
         return across(a) != across(b) ? across(a) < across(b) : a < b;
     });
@@ -459,6 +461,7 @@ void markNearPoints(
 
     for (size_t index : order)
     {
+        checkInterrupt();
         const Point & point = points[index];
         auto is_near_kept = [&](size_t strip)
         {
@@ -533,14 +536,15 @@ void removeRepeatedPointsOfMultiPoint(const GeometryView & geometry, Float64 tol
         if (std::isfinite(points[i].x) && std::isfinite(points[i].y))
             order.push_back(i);
 
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
+    /// No two elements are equivalent in the sorts here, so their results do not depend on how the sort is done.
+    interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
     {
         return points[a].y != points[b].y ? points[a].y < points[b].y : a < b;
     });
     markNearPoints(points, order, true, tolerance, scratch, removed, removed_count);
 
     std::erase_if(order, [&](size_t index) { return removed[index] != 0; });
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
+    interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
     {
         if (points[a].x != points[b].x)
             return points[a].x < points[b].x;
@@ -556,7 +560,7 @@ void removeRepeatedPointsOfMultiPoint(const GeometryView & geometry, Float64 tol
     for (size_t i = 0; i < count; ++i)
         if (!removed[i])
             order.push_back(i);
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
+    interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
     {
         const int by_point = comparePoints(points[a], points[b]);
         return by_point != 0 ? by_point < 0 : a < b;
@@ -849,7 +853,7 @@ void normalize(const GeometryView & geometry, Geometry & result)
             result.assign(geometry);
             /// Descending. Equal points can differ by the signs of zeros: the order of the bits makes the result
             /// independent of the algorithm of sorting.
-            std::sort(result.points.begin(), result.points.end(), [](const Point & a, const Point & b)
+            interruptibleSort(result.points.begin(), result.points.end(), [](const Point & a, const Point & b)
             {
                 if (const int by_point = comparePoints(a, b))
                     return by_point > 0;
@@ -882,7 +886,7 @@ void normalize(const GeometryView & geometry, Geometry & result)
             Vector<size_t> & order = scratch.order;
             order.resize(lines.partCount());
             std::iota(order.begin(), order.end(), size_t(0));
-            std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
+            interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
             {
                 const int by_points = compareSequences(lines.part(a), lines.part(b));
                 return by_points != 0 ? by_points > 0 : a < b;
@@ -918,7 +922,7 @@ void normalize(const GeometryView & geometry, Geometry & result)
             /// Descending; the empty polygons are the last.
             Vector<size_t> order(polygons.polygonCount());
             std::iota(order.begin(), order.end(), size_t(0));
-            std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
+            interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
             {
                 const int by_rings = comparePolygons(polygons, a, b);
                 return by_rings != 0 ? by_rings > 0 : a < b;
@@ -1031,6 +1035,7 @@ bool segmentize(const GeometryView & geometry, Float64 max_segment_length, Geome
                     throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
                         "Too many points are needed to make the segments not longer than {}: the maximum is {}",
                         max_segment_length, max_segmentize_points);
+                checkInterrupt(count);
 
                 const Float64 divisor = static_cast<Float64>(count);
                 for (UInt64 j = 1; j < count; ++j)

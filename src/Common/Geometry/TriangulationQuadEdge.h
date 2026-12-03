@@ -427,6 +427,9 @@ private:
         {
             if (++steps > max_steps)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot triangulate: cannot insert the point ({}, {})", p.x, p.y);
+            /// A point that is on one circle with many sites is connected to all of them, and all these edges are examined.
+            if ((steps & 63) == 0)
+                checkInterrupt(64);
         };
 
         /// Connect the new point to the vertices of the face it is in.

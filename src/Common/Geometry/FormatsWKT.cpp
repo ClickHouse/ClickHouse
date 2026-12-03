@@ -1,6 +1,7 @@
 #include <Common/Geometry/Formats.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <fast_float/fast_float.h>
 
@@ -170,6 +171,7 @@ private:
 
     Float64 readNumber()
     {
+        checkInterrupt();
         Float64 value = 0;
         if (tryKeyword("NAN"))
         {

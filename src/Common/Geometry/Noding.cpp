@@ -129,6 +129,8 @@ void Noder::forEachCandidatePair(const SegmentStrings & strings, Float64 toleran
             const Range range = stack[--stack_size];
             if (range.end0 - range.begin0 == 1 && range.end1 - range.begin1 == 1)
             {
+                /// Two chains that go along each other have as many pairs of segments as the product of their sizes.
+                checkInterrupt();
                 if (on_segments(chain0.string, range.begin0, chain1.string, range.begin1))
                     return true;
                 continue;
@@ -420,6 +422,8 @@ Point Noder::snap(const Point & point, Float64 tolerance)
     if (!(tolerance > 0))
         return point;
 
+    /// Every vertex of the input is snapped before the pairs of the segments are looked at.
+    checkInterrupt();
     if (snap_heads.empty())
         snap_heads.assign(1024, std::numeric_limits<UInt32>::max());
 

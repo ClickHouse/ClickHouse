@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Formats.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <fast_float/fast_float.h>
 #include <fmt/format.h>
@@ -964,6 +965,7 @@ private:
 
     Float64 readCoordinate()
     {
+        checkInterrupt();
         switch (peek())
         {
             case '"':
@@ -1209,6 +1211,8 @@ private:
 
 bool parseNumberOfC(std::string_view text, Float64 & value, bool & is_overflow)
 {
+    /// The readers of GML and of KML read every coordinate here.
+    checkInterrupt();
     is_overflow = false;
 
     bool is_negative = false;

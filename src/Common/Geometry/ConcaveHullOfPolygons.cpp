@@ -183,6 +183,8 @@ private:
     {
         if (begin >= count || !(tree[node] >= value))
             return false;
+        /// All the intervals can have the value inside: the polygons of one column of a grid.
+        checkInterrupt();
         if (width == 1)
             return f(begin);
         return visit(2 * node, begin, width / 2, value, count, f) || visit(2 * node + 1, begin + width / 2, width / 2, value, count, f);
@@ -410,9 +412,12 @@ private:
             {
                 const UInt32 other = by_min_x[i];
                 const Box & other_box = boxes[other];
-                return is_outer[other] && other_box.min_corner.x <= box.min_corner.x && other_box.max_corner.x >= box.max_corner.x
-                    && other_box.min_corner.y <= box.min_corner.y && other_box.max_corner.y >= box.max_corner.y
-                    && ringCovers(shellOf(other), p);
+                if (!(is_outer[other] && other_box.min_corner.x <= box.min_corner.x && other_box.max_corner.x >= box.max_corner.x
+                    && other_box.min_corner.y <= box.min_corner.y && other_box.max_corner.y >= box.max_corner.y))
+                    return false;
+                const PointsView ring = shellOf(other);
+                checkInterrupt(ring.size());
+                return ringCovers(ring, p);
             });
 
             if (!is_covered)

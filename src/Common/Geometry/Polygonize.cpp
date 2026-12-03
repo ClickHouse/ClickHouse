@@ -436,7 +436,6 @@ void Polygonizer::buildRings()
         {
             ring_of[half_edge] = ring;
             const PointsView edge_points = graph.edgePoints(half_edge >> 1);
-            checkInterrupt(edge_points.size());
             const bool is_forward = TopologyGraph::isForward(half_edge);
             for (size_t j = 0; j < edge_points.size(); ++j)
             {
@@ -451,6 +450,10 @@ void Polygonizer::buildRings()
                 break;
             }
         } while (half_edge != start);
+
+        /// The steps of the walk are counted after it and not in its loop: with a call in the loop, the size
+        /// of `ring_points` is read from the memory for every point instead of being kept in a register.
+        checkInterrupt(ring_points.size() - begin + 1);
 
         ring_ends.push_back(static_cast<UInt32>(ring_points.size()));
         ring_first.push_back(start);

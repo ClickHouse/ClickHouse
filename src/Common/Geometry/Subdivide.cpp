@@ -2,6 +2,8 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/ClipByBox.h>
+#include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
 
 #include <algorithm>
@@ -134,6 +136,9 @@ public:
 
         for (const bool keep_greater : {false, true})
         {
+            /// Every level of the division goes through all points: a polygon of millions of points is divided for seconds.
+            checkInterrupt(polygon.points.size());
+
             bool can_touch_in_half = can_touch;
             {
                 Level & level = levels[depth];
@@ -234,6 +239,7 @@ public:
     {
         if (line.empty())
             return;
+        checkInterrupt(line.size());
 
         Cut cut;
         if (line.size() <= max_vertices || depth >= max_depth || !findMiddleCut(line, cut))
@@ -310,10 +316,7 @@ public:
     /// of the coordinates, and a piece of one point is a point. No coordinate is NaN, so the order is an order.
     void dividePoints(Vector<Point> & points)
     {
-        std::sort(points.begin(), points.end(), [](const Point & a, const Point & b)
-        {
-            return a.x < b.x || (a.x == b.x && a.y < b.y);
-        });
+        interruptibleSort(points.begin(), points.end(), [](const Point & a, const Point & b) { return isLess(a, b); });
         points.erase(std::unique(points.begin(), points.end()), points.end());
 
         dividePoints(points.data(), points.size(), 0);
@@ -324,6 +327,7 @@ public:
     {
         if (count == 0)
             return;
+        checkInterrupt(count);
 
         /// The first division is done even if without the repeated points the set is not too big: PostGIS does so.
         const bool fits = depth != 0 && count <= max_vertices;
@@ -421,7 +425,7 @@ private:
                     repeated_points.insert(repeated_points.end(), polygon.points.begin() + begin, polygon.points.begin() + end - 1);
                 begin = end;
             }
-            std::sort(repeated_points.begin(), repeated_points.end(), isLess);
+            interruptibleSort(repeated_points.begin(), repeated_points.end(), [](const Point & a, const Point & b) { return isLess(a, b); });
 
             size_t count = 0;
             size_t i = 0;
@@ -683,6 +687,7 @@ void subdivide(const GeometryView & geometry, Int64 max_vertices, Vector<Geometr
                 size_t count = 0;
                 for (size_t i = begin; i < end; ++i)
                     count += parts[i].size;
+                checkInterrupt(count + 1);
 
                 if (count != 0 && count <= limit)
                 {

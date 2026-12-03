@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/TriangulationPredicates.h>
 
@@ -163,6 +164,10 @@ private:
             return false;
         if (!boxesIntersect(bounds[index], box))
             return false;
+
+        /// A box that is as large as the polygon has all the items inside: the test of one ear of a star
+        /// looks at every vertex of it.
+        checkInterrupt();
 
         const size_t begin = node * node_size;
         if (level == 0)
@@ -658,7 +663,7 @@ private:
         }
 
         /// The nodes of a segment in the order along it.
-        std::sort(nodes.begin(), nodes.end(), [&](const Node & a, const Node & b)
+        interruptibleSort(nodes.begin(), nodes.end(), [&](const Node & a, const Node & b)
         {
             if (a.segment != b.segment)
                 return a.segment < b.segment;
@@ -716,7 +721,7 @@ private:
         const size_t count = points.size();
         order.resize(count);
         std::iota(order.begin(), order.end(), 0);
-        std::sort(order.begin(), order.end(), [&](UInt32 a, UInt32 b) { return lessXY(points[a], points[b]); });
+        interruptibleSort(order.begin(), order.end(), [&](UInt32 a, UInt32 b) { return lessXY(points[a], points[b]); });
 
         unique_points.clear();
         point_id.resize(count);
@@ -1268,6 +1273,8 @@ private:
 
         for (size_t triangle = 0; triangle < triangle_count; ++triangle)
         {
+            /// Three lookups in a hash table that does not fit into the cache.
+            checkInterrupt();
             for (size_t edge = 0; edge < 3; ++edge)
             {
                 const UInt32 from = triangles[3 * triangle + edge];

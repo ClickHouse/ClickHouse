@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/Geometry/GeographyGeodesic.h>
 #include <Common/Geometry/GeographySphere.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <cmath>
 #include <optional>
@@ -193,6 +194,8 @@ public:
             lengths.reserve(points.size() - 1);
             for (size_t i = 1; i < points.size(); ++i)
             {
+                /// The distance on the sphere or on the spheroid: from tens to hundreds of nanoseconds.
+                checkInterrupt();
                 lengths.push_back(distanceBetweenPoints(surface, points[i - 1], points[i]));
                 total += lengths.back();
             }
@@ -338,7 +341,10 @@ bool lineInterpolatePointsOn(Surface surface, const GeometryView & geometry, Flo
     const size_t point_count = static_cast<size_t>(count);
     result.points.reserve(point_count);
     for (size_t i = 1; i <= point_count; ++i)
+    {
+        checkInterrupt();
         result.add(walker.at(std::min(1.0, fraction * static_cast<Float64>(i)) * line.length()));
+    }
     return true;
 }
 
@@ -366,6 +372,7 @@ std::optional<Float64> lineLocatePointOn(Surface surface, const GeometryView & g
     Vec3 previous = toVector(line.point(0));
     for (size_t i = 0; i < line.segmentCount(); ++i)
     {
+        checkInterrupt();
         const Vec3 current = toVector(line.point(i + 1));
         Vec3 nearest;
         size_t vertex = npos;
@@ -531,6 +538,7 @@ void segmentizeSphere(const GeometryView & geometry, Float64 max_segment_length,
         Vec3 previous = toVector(part.data[0]);
         for (size_t i = 1; i < part.size; ++i)
         {
+            checkInterrupt();
             const Point & to = part.data[i];
             /// PostGIS skips a point that is equal to the previous one, but a line of two points keeps both.
             if (part.size > 2 && to == part.data[i - 1])
@@ -562,6 +570,7 @@ void segmentizeSphere(const GeometryView & geometry, Float64 max_segment_length,
                             "Too many points are needed to make the segments not longer than {}: the maximum is {}",
                             max_segment_length, max_geography_result_points);
                 }
+                checkInterrupt(count);
                 addArcPoints(previous, current, depth, result);
             }
 

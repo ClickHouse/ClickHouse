@@ -1,6 +1,7 @@
 #include <Common/Geometry/Formats.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <algorithm>
 #include <cmath>
@@ -455,6 +456,7 @@ private:
 
     Int64 readCoordinate(Int64 & last)
     {
+        checkInterrupt();
         const Int64 difference = unZigZag(readVarint());
         if (difference > 0 ? last > std::numeric_limits<Int64>::max() - difference : last < std::numeric_limits<Int64>::min() - difference)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read TWKB: the coordinate that ends at position {} is too large", pos);

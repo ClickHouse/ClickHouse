@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Types.h>
 
 #include <algorithm>
@@ -124,6 +125,7 @@ private:
         if (level == 0)
             return callback(segments[index]);
 
+        checkInterrupt();
         const size_t child_begin = index * fanout;
         const size_t child_end = std::min(levelSize(level - 1), child_begin + fanout);
         const Box * children = boxes.data() + level_begin[level - 1];
@@ -142,6 +144,9 @@ template <typename Callback>
 bool visit(
     const SegmentTree & a, size_t level_a, size_t index_a, const SegmentTree & b, size_t level_b, size_t index_b, Callback & callback)
 {
+    /// The boxes of the teeth of a comb or of a star intersect the boxes of thousands of other teeth:
+    /// the number of the pairs is far from linear then.
+    checkInterrupt();
     if (level_a == 0 && level_b == 0)
         return callback(a.segments[index_a], b.segments[index_b]);
 

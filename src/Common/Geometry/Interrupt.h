@@ -37,4 +37,14 @@ inline void checkInterrupt(size_t steps = 1)
         checkInterruptNow();
 }
 
+/// For a loop over the elements of a large array whose step is a few instructions, so that the count of the steps
+/// in a thread-local variable would cost as much as the step: `index` is the number of the step, and the query is
+/// looked at when `interrupt_period` steps are done. A loop of less steps does not look at the query at all:
+/// where there can be many such loops in one call, their steps are counted by `checkInterrupt` before the loop.
+inline void checkInterruptAtStep(size_t index)
+{
+    if ((index & (interrupt_period - 1)) == interrupt_period - 1) [[unlikely]]
+        checkInterruptNow();
+}
+
 }

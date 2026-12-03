@@ -4,6 +4,7 @@
 #include <Common/Geometry/BufferImpl.h>
 #include <Common/Geometry/BufferSort.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/NodingIntersection.h>
 #include <Common/Geometry/TopologyScaling.h>
 
@@ -553,6 +554,8 @@ void BufferEngine::Impl::finishCurve(size_t start, UInt32 tag)
     size_t end = start;
     for (size_t i = start; i < points.size(); ++i)
     {
+        /// The curve of a line of millions of points.
+        checkInterruptAtStep(i - start);
         const Point point(points[i].x + 0.0, points[i].y + 0.0);
         if (end == start || !(points[end - 1] == point))
             points[end++] = point;
@@ -712,8 +715,12 @@ bool BufferEngine::Impl::tryConvexCurves(Geometry & result)
 {
     const size_t count = curves.size();
     for (size_t i = 0; i < count; ++i)
+    {
+        /// The circles of a million points.
+        checkInterrupt(curves.string(i).size());
         if (curves.tags[i] != tag_buffer_on_right || !isConvexClockwise(curves.string(i)))
             return false;
+    }
 
     if (count == 1)
     {
@@ -725,7 +732,10 @@ bool BufferEngine::Impl::tryConvexCurves(Geometry & result)
     /// Convex curves whose boxes have no common points are the polygons of the result.
     boxes.resize(count);
     for (size_t i = 0; i < count; ++i)
+    {
+        checkInterrupt(curves.string(i).size());
         boxes[i] = boxOf(curves.string(i));
+    }
     box_tree.build(boxes);
     if (box_tree.selfJoin([](UInt32, UInt32) { return true; }))
         return false;
@@ -735,7 +745,8 @@ bool BufferEngine::Impl::tryConvexCurves(Geometry & result)
     order.resize(count);
     for (size_t i = 0; i < count; ++i)
         order[i] = static_cast<UInt32>(i);
-    std::sort(order.begin(), order.end(), [&](UInt32 a, UInt32 b)
+    /// No two elements are equivalent.
+    interruptibleSort(order.begin(), order.end(), [&](UInt32 a, UInt32 b)
     {
         const Point & start_a = curves.points[curves.begin(a)];
         const Point & start_b = curves.points[curves.begin(b)];
@@ -753,6 +764,7 @@ bool BufferEngine::Impl::tryConvexCurves(Geometry & result)
     result.clear(GeometryType::MultiPolygon);
     for (const UInt32 index : order)
     {
+        checkInterrupt(curves.string(index).size());
         result.addPart(curves.string(index));
         result.endPolygon();
     }
@@ -793,11 +805,14 @@ bool BufferEngine::Impl::assembleWithReducedPrecision(const GeometryView & geome
         curve_builder.setPrecisionScale(0);
 
         scaled_curves.clear();
+        size_t step = 0;
         for (size_t i = 0; i < curves.size(); ++i)
         {
             const size_t begin = scaled_curves.points.size();
             for (const Point & point : curves.string(i))
             {
+                /// The curves of a line of millions of points.
+                checkInterruptAtStep(step++);
                 const Point scaled(BufferDetail::roundHalfUp(point.x * scale), BufferDetail::roundHalfUp(point.y * scale));
                 if (scaled_curves.points.size() == begin || !(scaled_curves.points.back() == scaled))
                     scaled_curves.points.push_back(scaled);

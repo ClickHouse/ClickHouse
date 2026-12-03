@@ -2,6 +2,8 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Centroid.h>
+#include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Noding.h>
 #include <Common/Geometry/NodingIndex.h>
 #include <Common/Geometry/Polygonize.h>
@@ -210,6 +212,8 @@ bool splitByPoint(PointsView line, const Point & point, Geometry & first, Geomet
     if (line.size() < 2)
         return false;
 
+    /// Every point of a blade of many points goes through the piece that it is in the box of.
+    checkInterrupt(line.size());
     size_t segment = npos;
     for (size_t i = 0; i + 1 < line.size(); ++i)
     {
@@ -326,8 +330,11 @@ struct SegmentIndex
         /// The snapping of the overlay, which is its last resort, can move a piece away from its segment:
         /// then it is the nearest segment.
         if (nearest == npos)
+        {
+            checkInterrupt(boxes.size());
             for (size_t id = 0; id < boxes.size(); ++id)
                 consider(static_cast<UInt32>(id));
+        }
         const size_t chosen = first != npos ? first : nearest;
         if (chosen == npos)
             return 0;
@@ -541,6 +548,8 @@ void TopologySplitter::Impl::splitLineByPoints(PointsView line, const GeometryVi
         for (size_t i = 0; i < part.size; ++i)
         {
             const Point & point = part.data[i];
+            /// A point is compared with the box of every piece, and every point that is on the line adds a piece.
+            checkInterrupt(count - base);
             /// The pieces that the point makes are at the end of the list and are looked at too, as in PostGIS;
             /// the point is at the end of one of them and at the start of the other, so they are not cut again.
             for (size_t j = base; j < count; ++j)
@@ -600,6 +609,7 @@ void TopologySplitter::Impl::splitLineByLines(
         collectBladePoints(blade_view);
         for (const Point & point : blade_points)
         {
+            checkInterrupt(crossing.points.size() + vertices.size());
             bool is_new = std::find(crossing.points.begin(), crossing.points.end(), point) == crossing.points.end();
             for (size_t i = 0; i + 1 < vertices.size() && is_new; ++i)
             {
@@ -681,9 +691,12 @@ void TopologySplitter::Impl::findOccurrences()
             occurrences.push_back(occurrence);
         };
 
+        /// A line and a blade of millions of points have millions of common points, and every one is a search.
+        checkInterrupt();
         const Box probe(Point(point.x - tolerance, point.y - tolerance), Point(point.x + tolerance, point.y + tolerance));
         tree.query(probe, [&](UInt32 segment)
         {
+            checkInterrupt();
             const Projection projection = project(point, vertices[segment], vertices[segment + 1]);
             if (projection.distance2 <= tolerance2)
                 add(segment, projection.t);
@@ -693,6 +706,7 @@ void TopologySplitter::Impl::findOccurrences()
         {
             /// The snapping of the overlay, which is its last resort, can move a point away from the line:
             /// then its place is the nearest one.
+            checkInterrupt(vertices.size());
             size_t best = 0;
             Projection best_projection = project(point, vertices[0], vertices[1]);
             for (size_t segment = 1; segment + 1 < vertices.size(); ++segment)
@@ -724,10 +738,14 @@ bool TopologySplitter::Impl::hasInteriorIntersection(const GeometryView & blade)
         blade_vertices.clear();
         for (const Part & part : blade.parts)
             blade_vertices.insert(blade_vertices.end(), part.data, part.data + part.size);
-        std::sort(blade_vertices.begin(), blade_vertices.end(), isLess);
+        /// Equivalent points are equal.
+        interruptibleSort(blade_vertices.begin(), blade_vertices.end(), isLess);
         for (const Point & point : crossing.points)
+        {
+            checkInterrupt();
             if (!std::binary_search(blade_vertices.begin(), blade_vertices.end(), point, isLess))
                 return true;
+        }
     }
 
     /// The blade with itself: a new point inside a segment makes the count of the points grow more than the count of the lines.
@@ -817,7 +835,8 @@ void TopologySplitter::Impl::emitPiecesOfSimpleLine(PointsView line, Vector<Geom
     for (size_t i = 0; i < occurrences.size(); ++i)
         if (occurrences[i].t > 0)
             order.push_back(static_cast<UInt32>(i));
-    std::sort(order.begin(), order.end(), [&](UInt32 a, UInt32 b)
+    /// No two elements are equivalent.
+    interruptibleSort(order.begin(), order.end(), [&](UInt32 a, UInt32 b)
     {
         if (isBefore(occurrences[a], occurrences[b]))
             return true;
@@ -853,6 +872,8 @@ void TopologySplitter::Impl::emitPiecesOfSimpleLine(PointsView line, Vector<Geom
     size_t next = 0;
     for (size_t vertex = 0; vertex <= last; ++vertex)
     {
+        /// A piece is a geometry of its own: a cut is an allocation, and a run that is cut is cut in all its points.
+        checkInterrupt(runLength(vertex));
         for (size_t i = run_begin[vertex]; i < run_begin[vertex + 1]; ++i)
         {
             result[count - 1].add(line[i]);
@@ -861,6 +882,7 @@ void TopologySplitter::Impl::emitPiecesOfSimpleLine(PointsView line, Vector<Geom
         }
         for (; next < order.size() && occurrences[order[next]].vertex == vertex; ++next)
         {
+            checkInterrupt();
             const Occurrence & occurrence = occurrences[order[next]];
             if (next != 0 && isSamePlace(occurrences[order[next - 1]], occurrence))
                 continue;
@@ -890,7 +912,8 @@ void TopologySplitter::Impl::chooseCuts()
     order.resize(occurrences.size());
     for (size_t i = 0; i < order.size(); ++i)
         order[i] = static_cast<UInt32>(i);
-    std::sort(order.begin(), order.end(), [&](UInt32 a, UInt32 b)
+    /// No two elements are equivalent.
+    interruptibleSort(order.begin(), order.end(), [&](UInt32 a, UInt32 b)
     {
         if (isBefore(occurrences[a], occurrences[b]))
             return true;
@@ -923,6 +946,7 @@ void TopologySplitter::Impl::chooseCuts()
     {
         const size_t begin = group_begin[group];
         const size_t end = group_begin[group + 1];
+        checkInterrupt(1 + end - begin);
         decisions.clear();
         for (size_t i = begin; i < end; ++i)
         {
@@ -1059,6 +1083,8 @@ void TopologySplitter::Impl::addLinework(PointsView line, UInt32 tag)
 
     for (size_t i = 0; i < line.size(); ++i)
     {
+        /// Every segment is compared with every point of the blade.
+        checkInterrupt(1 + blade_points.size());
         const Point & point = line[i];
         if (i == 0)
         {
@@ -1168,7 +1194,8 @@ void TopologySplitter::Impl::makeLinework()
     piece_order.resize(noded.size());
     for (size_t i = 0; i < piece_order.size(); ++i)
         piece_order[i] = static_cast<UInt32>(i);
-    std::sort(piece_order.begin(), piece_order.end(), [&](UInt32 a, UInt32 b)
+    /// No two elements are equivalent.
+    interruptibleSort(piece_order.begin(), piece_order.end(), [&](UInt32 a, UInt32 b)
     {
         const int comparison = compare(a, b);
         return comparison != 0 ? comparison < 0 : a < b;
@@ -1229,6 +1256,7 @@ void TopologySplitter::Impl::splitPolygon(
     Float64 area_of_pieces = 0;
     for (Geometry & face : faces)
     {
+        checkInterrupt(face.points.size());
         Point inside;
         if (!pointOnSurfaceOf(face.view(face_parts), inside) || polygon_locator.locateInArea(inside) != LocationInterior)
             continue;
@@ -1271,6 +1299,7 @@ void TopologySplitter::Impl::sharedPaths(
 
     for (size_t number = 0; number < crossing.partCount(); ++number)
     {
+        checkInterrupt();
         const PointsView path = crossing.part(number);
         if (path.size() < 2)
             continue;

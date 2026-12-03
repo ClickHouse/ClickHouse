@@ -1,6 +1,7 @@
 #include <Common/Geometry/Projections.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/ProjectionDatum.h>
 #include <Common/Geometry/ProjectionDefinition.h>
 #include <Common/Geometry/ProjectionMath.h>
@@ -532,6 +533,7 @@ struct CoordinateTransformation::Impl
     {
         for (size_t i = 0; i < count; ++i)
         {
+            checkInterruptAtStep(i);
             Point & point = points[i];
             if (!(std::isfinite(point.x) && std::isfinite(point.y)))
             {
@@ -573,6 +575,7 @@ struct CoordinateTransformation::Impl
         for (size_t offset = 0; offset < count; offset += chunk_size)
         {
             const size_t size = std::min(chunk_size, count - offset);
+            checkInterrupt(size);
             Point * chunk = points + offset;
             bool any_special = false;
             for (size_t i = 0; i < size; ++i)

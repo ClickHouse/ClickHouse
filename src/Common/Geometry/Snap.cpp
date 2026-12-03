@@ -1,6 +1,7 @@
 #include <Common/Geometry/Snap.h>
 
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 
 #include <algorithm>
 #include <cmath>
@@ -127,6 +128,9 @@ private:
     {
         /// The end point of a closed sequence follows its first point.
         const size_t count = is_closed ? points.size() - 1 : points.size();
+        /// Every sequence looks at every snap point, if only to find that it is far: the points of a multi-point
+        /// are sequences, and there can be a million of them.
+        checkInterrupt(snap_points.size());
         for (const Point & snap_point : snap_points)
         {
             if (isFar(snap_point))
@@ -158,6 +162,7 @@ private:
 
     void snapSegments(Vector<Point> & points, bool is_closed)
     {
+        checkInterrupt(snap_points.size());
         for (const Point & snap_point : snap_points)
         {
             const size_t size = points.size();
@@ -252,7 +257,8 @@ void collectDistinctPoints(const GeometryView & geometry, Vector<Point> & distin
     Vector<size_t> order(points.size());
     for (size_t i = 0; i < order.size(); ++i)
         order[i] = i;
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
+    /// No two elements are equivalent.
+    interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
     {
         const Point & p = points[a];
         const Point & q = points[b];

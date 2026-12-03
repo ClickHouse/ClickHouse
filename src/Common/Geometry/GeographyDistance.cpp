@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/Geometry/GeographyGeodesic.h>
 #include <Common/Geometry/GeographySphere.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <algorithm>
 #include <bit>
@@ -209,6 +210,7 @@ public:
         size_t count = 0;
         for (const Part & part : geometry.parts)
             count += part.size + 1;
+        checkInterrupt(count);
         vertices.reserve(count);
         coordinates.reserve(count);
         ends_edge_run.reserve(count);
@@ -294,6 +296,8 @@ public:
     {
         if (dimension != Dimension::Areal)
             return false;
+        /// It is called for a point of every part of the other geometry, and it looks at every ring.
+        checkInterrupt(rings.size());
         bool inside = false;
         bool is_first = true;
         for (Ring & ring : rings)
@@ -320,6 +324,7 @@ public:
             return;
 
         const size_t count = vertices.size();
+        checkInterrupt(count);
         nodes.reserve(count + count / (fanout - 1) + 2);
         level_offsets.push_back(0);
         for (size_t i = 0; i < count; ++i)
@@ -436,6 +441,7 @@ private:
         ring.is_prepared = true;
         if (ring.end - ring.begin < 2)
             return;
+        checkInterrupt(ring.end - ring.begin);
 
         /// The middle of the ring: the direction of the sum of its points.
         Vec3 sum;
@@ -514,6 +520,7 @@ private:
         size_t count = 0;
         const size_t level_size = levelSize(level);
         const size_t end = level == topLevel() ? level_size : std::min(level_size, index + fanout);
+        checkInterrupt(end - index);
         for (size_t i = index; i < end; ++i)
         {
             const size_t first_edge = i * span;
@@ -536,6 +543,7 @@ private:
         if (use_tree && ring.end - ring.begin > 2 * fanout)
             return countCrossingsInTree(ring, topLevel(), 0, p, q, normalized(normal));
 
+        checkInterrupt(ring.end - ring.begin);
         size_t count = 0;
         for (size_t i = ring.begin; i + 1 < ring.end; ++i)
             count += edgeCrossesArc(i, p, q, normal);
@@ -601,6 +609,10 @@ struct TreeSearch
     /// The nodes of two trees: the depth of the recursion is not more than the sum of the heights of the trees.
     void visit(size_t level_a, size_t index_a, size_t level_b, size_t index_b)
     {
+        /// The search looks at all pairs of the edges that are not farther from each other than the nearest ones:
+        /// at every pair of the points of two sets of equal points, for example.
+        checkInterrupt();
+
         const SphereGeometry::Cap & cap_a = a.node(level_a, index_a);
         const SphereGeometry::Cap & cap_b = b.node(level_b, index_b);
 

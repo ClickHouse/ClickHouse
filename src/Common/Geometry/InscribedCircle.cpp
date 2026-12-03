@@ -4,6 +4,7 @@
 #include <Common/Geometry/ConvexHull.h>
 #include <Common/Geometry/Geometry.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
 
 #include <algorithm>
@@ -171,12 +172,14 @@ public:
         Float64 best_bound = infinity;
         UInt64 best_id = std::numeric_limits<UInt64>::max();
         size_t best_position = 0;
+        size_t opened = 0;
 
         while (stack_size != 0)
         {
             const Entry entry = stack[--stack_size];
             if (entry.distance_squared > best_bound)
                 continue;
+            checkOpenedNodes(++opened);
 
             if (entry.level == 0)
             {
@@ -250,9 +253,11 @@ public:
             stack[stack_size++] = Entry{0.0, level_offsets.size() - 2, 0};
 
         size_t crossings = 0;
+        size_t opened = 0;
         while (stack_size != 0)
         {
             const Entry entry = stack[--stack_size];
+            checkOpenedNodes(++opened);
             if (entry.level == 0)
             {
                 const Leaf & leaf = leaves[entry.index];
@@ -326,6 +331,16 @@ private:
     /// A tree of 2^32 leaves has 11 levels, and at most `node_size` nodes are added for one that is taken.
     static constexpr size_t stack_capacity = 12 * node_size;
 
+    /// A search can go through a large part of the tree: the ray of `locate` crosses the boxes of all the teeth of
+    /// a comb or of a star, and all facets can be as near as the nearest one. So a search counts the nodes that it
+    /// opens, and tells of them in batches: a search of a few nodes is left to the loop of the caller.
+    static void checkOpenedNodes(size_t opened)
+    {
+        constexpr size_t batch = 64;
+        if ((opened & (batch - 1)) == 0)
+            checkInterrupt(batch * node_size);
+    }
+
     Vector<Leaf> leaves;
     /// The points that are not in the geometry as they are needed: the points of a point-like geometry in the order of
     /// the curve, with their numbers in `own_ids`, and the ends of the closing segments of the rings that are not closed.
@@ -386,7 +401,7 @@ private:
             const UInt32 y = cell_of(box.min_corner.y, box.max_corner.y, bounds.min_corner.y, scale_y);
             keys[i] = (static_cast<UInt64>(hilbertIndex(x, y)) << 32) | i;
         }
-        std::sort(keys.begin(), keys.end());
+        interruptibleSort(keys.begin(), keys.end(), [](UInt64 left, UInt64 right) { return left < right; });
         return keys;
     }
 

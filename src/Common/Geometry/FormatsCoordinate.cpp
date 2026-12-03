@@ -1,5 +1,7 @@
 #include <Common/Geometry/Formats.h>
 
+#include <Common/Geometry/Interrupt.h>
+
 #include <charconv>
 #include <cmath>
 
@@ -174,6 +176,9 @@ void appendExponential(Decimal & decimal, int max_decimal_digits, bool is_negati
 
 void writeCoordinate(Float64 value, int max_decimal_digits, String & out)
 {
+    /// Every text format writes its numbers here: the text of a geometry of millions of points takes a second.
+    checkInterrupt();
+
     if (std::isnan(value))
     {
         out += "NaN";

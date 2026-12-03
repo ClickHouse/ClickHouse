@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Envelope.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <algorithm>
 #include <bit>
@@ -1064,6 +1065,8 @@ void dumpPointsAsArray(const GeometryView & geometry, Vector<Geometry> & result)
     result.reserve(elements.points.size());
     for (const Point & point : elements.points)
     {
+        /// Every element is a geometry with its own memory.
+        checkInterrupt();
         Geometry & element = result.emplace_back();
         element.clear(GeometryType::Point);
         element.add(point);
@@ -1087,6 +1090,7 @@ void dumpSegmentsAsArray(const GeometryView & geometry, Vector<Geometry> & resul
     result.reserve(elements.size());
     for (size_t i = 0; i < elements.size(); ++i)
     {
+        checkInterrupt();
         Geometry & element = result.emplace_back();
         element.clear(GeometryType::LineString);
         element.add(elements.points[i * 2]);

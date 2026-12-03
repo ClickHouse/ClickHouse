@@ -65,9 +65,15 @@ What is different from the first part:
 - a call that can run for a long time stops when the query is cancelled or its time limit is exceeded: the loops
   whose length is not linear in the size of the input and the passes over all elements of the working data of
   an operation call `checkInterrupt` (`Interrupt.h`) with the amount of the work as the number of steps; once in
-  many steps it looks at the query and throws the exception of the cancellation. Such data is sorted by
-  `interruptibleSort` (`InterruptibleSort.h`), not by `std::sort` with a call in the comparison, which costs
-  a noticeable part of the sort (only the stable sorts of the boxes in `sortTileRecursiveOrder`, a small part
+  many steps it looks at the query and throws the exception of the cancellation. A loop over a large array whose
+  step is a few instructions calls `checkInterruptAtStep`, which counts nothing. A search in a tree of boxes
+  counts the nodes that it opens: a search that cannot leave anything out goes through the whole tree (all elements
+  are as near as the nearest one; the ray of a point crosses the boxes of all the teeth of a star; the box of
+  a long thin triangle has most of the vertices inside), and a loop of such searches is quadratic. A test of
+  an element against a part of a geometry is a step even when the part is far and is left out by its box:
+  a geometry can have a hundred thousand parts, and every point of the other geometry goes through them.
+  The working data of millions of elements is sorted by `interruptibleSort` (`InterruptibleSort.h`), not by `std::sort` with a call in the comparison, which
+  costs a noticeable part of the sort (only the stable sorts of the boxes in `sortTileRecursiveOrder`, a small part
   of the operations that use them, have the call in the comparison). A geometry of millions of points is where
   it matters: no stretch of an operation longer than a part of a second should be left without a call.
 

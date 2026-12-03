@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/Geometry/Envelope.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/TriangulationPredicates.h>
 #include <Common/Geometry/TriangulationQuadEdge.h>
 
@@ -46,7 +47,7 @@ void collectSites(const GeometryView & geometry, Vector<Point> & sites)
     for (const Point & point : sites)
         if (!std::isfinite(point.x) || !std::isfinite(point.y))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot triangulate points with coordinates that are not finite");
-    std::sort(sites.begin(), sites.end(), lessByCoordinates);
+    interruptibleSort(sites.begin(), sites.end(), [](const Point & a, const Point & b) { return lessByCoordinates(a, b); });
     sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
 }
 
@@ -560,6 +561,7 @@ void writeMergedLines(const Vector<Point> & segments, const Box & box, Geometry 
     {
         for (size_t i = 0; i < count; ++i)
         {
+            checkInterruptAtStep(i);
             result.add(segments[2 * i]);
             result.add(segments[2 * i + 1]);
             result.endPart();
@@ -588,6 +590,7 @@ void writeMergedLines(const Vector<Point> & segments, const Box & box, Geometry 
             end = next;
         }
         const bool is_forward = (start_end & 1) == 0;
+        checkInterrupt(line.size());
         for (size_t i = 0; i < line.size(); ++i)
             result.add(line[is_forward ? i : line.size() - 1 - i]);
         result.endPart();
@@ -768,6 +771,7 @@ void voronoiImpl(
     const size_t quartet_count = subdivision.quartetCount();
     for (size_t quartet = 0; quartet < quartet_count; ++quartet)
     {
+        checkInterrupt();
         if (!subdivision.isAlive(quartet))
             continue;
         for (const Edge edge : {static_cast<Edge>(4 * quartet), static_cast<Edge>(4 * quartet + 2)})

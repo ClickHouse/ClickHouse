@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/Types.h>
 
@@ -317,6 +318,8 @@ void mergeSort(T * first, T * last, Vector<T> & buffer, Less && less)
                 to[out++] = from[right++];
         }
         std::swap(from, to);
+        /// Between two passes the range has all its elements, in the order of an earlier pass.
+        checkInterrupt(size);
     }
 
     if (from != first)

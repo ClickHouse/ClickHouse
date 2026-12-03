@@ -2,6 +2,8 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/BoxIndex.h>
+#include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
 
 #include <algorithm>
@@ -434,6 +436,8 @@ bool Detail::insertTouchPoints(ClipRings & rings)
             /// The calls of the index return false: all rings and all edges are looked at.
             [[maybe_unused]] const bool is_stopped = ring_index.anyOfBoxesContaining(point.x, point.y, [&](size_t other)
             {
+                /// A point can be in the boxes of many rings: of all rings, if they are one inside another.
+                checkInterrupt();
                 if (other == ring)
                     return false;
                 const size_t other_begin = other == 0 ? 0 : rings.ring_ends[other - 1];
@@ -457,7 +461,7 @@ bool Detail::insertTouchPoints(ClipRings & rings)
 
     /// The points of an edge in the order from its start: the coordinates are compared as they are, so the order
     /// is an order.
-    std::sort(touches.begin(), touches.end(), [&](const Touch & left, const Touch & right)
+    interruptibleSort(touches.begin(), touches.end(), [&](const Touch & left, const Touch & right)
     {
         if (left.edge != right.edge)
             return left.edge < right.edge;
@@ -527,6 +531,7 @@ void Detail::appendOrientedRing(PointsView ring, bool is_exterior, ClipRings & r
 Detail::ClipOutcome Detail::RingClipper::clip(const ClipRings & input, const ClipHalfPlane & half_plane, ClipRings & output)
 {
     checkPointCount(input);
+    checkInterrupt(input.points.size());
     const LineFrame frame(half_plane);
     ClipOutcome outcome;
 
@@ -627,7 +632,7 @@ Detail::ClipOutcome Detail::RingClipper::clip(const ClipRings & input, const Cli
     /// becomes a part of the ring around it, and a hole that touches the line in two points divides the polygon.
     ///
     /// The directions are compared as numbers: the order of the events must be an order whatever the coordinates are.
-    std::sort(events.begin(), events.end(), [](const Event & a, const Event & b)
+    interruptibleSort(events.begin(), events.end(), [](const Event & a, const Event & b)
     {
         if (a.position != b.position)
             return a.position < b.position;
@@ -707,6 +712,7 @@ Detail::ClipOutcome Detail::RingClipper::clip(const ClipRings & input, const Cli
 bool Detail::normalizeRings(const ClipRings & input, bool keep_touch_points, ClipRings & output)
 {
     checkPointCount(input);
+    checkInterrupt(input.points.size());
     output.clear();
 
     /// The points of all rings, without the points that repeat the previous one and without the last points of the rings;
@@ -746,7 +752,7 @@ bool Detail::normalizeRings(const ClipRings & input, bool keep_touch_points, Cli
     Vector<UInt32> order(count);
     for (size_t i = 0; i < count; ++i)
         order[i] = static_cast<UInt32>(i);
-    std::sort(order.begin(), order.end(), [&](UInt32 a, UInt32 b)
+    interruptibleSort(order.begin(), order.end(), [&](UInt32 a, UInt32 b)
     {
         if (points[a].x != points[b].x)
             return points[a].x < points[b].x;
@@ -789,7 +795,8 @@ bool Detail::normalizeRings(const ClipRings & input, bool keep_touch_points, Cli
             }
             ++group_count;
 
-            std::sort(rays.begin(), rays.end(), [](const Ray & a, const Ray & b)
+            /// All rings can go through one point.
+            interruptibleSort(rays.begin(), rays.end(), [](const Ray & a, const Ray & b)
             {
                 if (a.angle != b.angle)
                     return a.angle < b.angle;
@@ -917,6 +924,8 @@ void Detail::assemblePolygons(const ClipRings & rings, Geometry & result)
         {
             const PointsView hole = rings.ring(holes[i]);
             const Box hole_box = boxOf(hole);
+            /// Every hole is compared with the boxes of all exterior rings.
+            checkInterrupt(hole.size() + exteriors.size());
 
             /// The holes of valid polygons are inside exterior rings, so if the hole is in the box of one exterior ring
             /// only, it is the ring: the look at the ring itself, which takes time, is not needed.
@@ -940,6 +949,7 @@ void Detail::assemblePolygons(const ClipRings & rings, Geometry & result)
                 /// Of the exterior rings around the hole (a polygon can be in a hole of another one) the smallest one.
                 if (exterior_of_hole[i] != none && areas[exteriors[j]] >= areas[exteriors[exterior_of_hole[i]]])
                     continue;
+                checkInterrupt(rings.ring(exteriors[j]).size());
                 if (isHoleInRing(hole, rings.ring(exteriors[j])))
                     exterior_of_hole[i] = static_cast<UInt32>(j);
             }

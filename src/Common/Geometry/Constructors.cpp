@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Accessors.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <algorithm>
 #include <cmath>
@@ -468,6 +469,7 @@ void hexagonGrid(Float64 size, const GeometryView & bounds, GridCells & result, 
         const Int64 last_row = static_cast<Int64>(odd ? odd_row_max : even_row_max);
         for (Int64 j = first_row; j <= last_row; ++j)
         {
+            checkInterrupt();
             addHexagon(result.points, size, i, j, Point(0, 0));
             result.i.push_back(i);
             result.j.push_back(j);
@@ -500,6 +502,7 @@ void squareGrid(Float64 size, const GeometryView & bounds, GridCells & result, U
     {
         for (Int64 j = first_row; j <= last_row; ++j)
         {
+            checkInterrupt();
             addSquare(result.points, size, i, j, Point(0, 0));
             result.i.push_back(i);
             result.j.push_back(j);
@@ -516,6 +519,7 @@ void cellsToPolygons(const GridCells & cells, Vector<Geometry> & result)
     result.reserve(cells.size());
     for (size_t i = 0; i < cells.size(); ++i)
     {
+        checkInterrupt();
         Geometry & polygon = result.emplace_back();
         polygon.clear(GeometryType::Polygon);
         polygon.addPart(cells.cell(i));

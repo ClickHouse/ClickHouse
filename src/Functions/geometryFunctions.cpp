@@ -1081,10 +1081,11 @@ public:
                 case GeometryFunctionResult::GeometryArray:
                     if (has_result)
                     {
+                        /// The points or the segments of a long line are as many geometries as the line has points.
                         for (const Geo::Geometry & geometry : result_geometries)
                         {
                             geometry_column->add(geometry);
-                            pending_steps += geometry.part_ends.size() + 1;
+                            Geo::checkInterrupt(geometry.part_ends.size() + 1);
                         }
                     }
                     array_offsets->insertValue((i == 0 ? 0 : array_offsets->getData().back()) + (has_result ? result_geometries.size() : 0));

@@ -397,6 +397,8 @@ private:
     template <typename Callback>
     [[nodiscard]] bool anyVertexInBox(size_t level, size_t node, size_t begin, size_t end, const Box & box, Callback & callback) const
     {
+        /// The box of a corner of a star has most of the vertices of the star inside.
+        checkInterrupt();
         if (level == 0)
         {
             const size_t first = std::max(node * node_size, begin);
