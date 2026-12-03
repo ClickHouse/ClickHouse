@@ -76,24 +76,9 @@ static constexpr size_t MAX_COMPACTION_RETRIES = 100;
 
 using namespace DB;
 
-struct ManifestFilePlan
-{
-    Iceberg::IcebergPathFromMetadata path;
-    std::vector<Iceberg::IcebergPathFromMetadata> manifest_lists_path;
-
-    Iceberg::IcebergPathFromMetadata patched_path;
-};
-
-struct DataFileManifestMembership
-{
-    std::shared_ptr<ManifestFilePlan> manifest;
-    Int64 added_snapshot_id = 0;
-};
-
 struct DataFilePlan
 {
     IcebergDataObjectInfoPtr data_object_info;
-    std::vector<DataFileManifestMembership> manifests;
     std::shared_ptr<const Iceberg::PartitionSpecification> partition_specification;
 
     Iceberg::IcebergPathFromMetadata patched_path;
@@ -103,12 +88,26 @@ struct DataFilePlan
     Iceberg::PositionDeleteMatchKey match_key; /// positionDeleteMatchKey of the data file path
 };
 
+struct ManifestFilePlan
+{
+    struct Entry
+    {
+        std::shared_ptr<DataFilePlan> data_file;
+        Int64 added_snapshot_id = 0;
+        size_t partition_index = 0;
+    };
+
+    Iceberg::IcebergPathFromMetadata path;
+    std::vector<Entry> entries;
+};
+
 /// Compaction plan: all data files, the delete files applied to them, and prior metadata.
 struct Plan
 {
     bool need_optimize = false;
     using PartitionPlan = std::vector<std::shared_ptr<DataFilePlan>>;
     std::vector<PartitionPlan> partitions;
+    std::vector<ManifestFilePlan> data_manifests;
     IcebergHistory history;
     std::unordered_map<Iceberg::IcebergPathFromMetadata, Int64> manifest_file_to_first_snapshot;
     /// Original manifest-list entry lineage per manifest path: `added_snapshot_id` of the
@@ -265,7 +264,7 @@ static Plan getPlan(
     /// A snapshot's manifest list also lists the manifests of the earlier snapshots.
     std::vector<ProcessedManifestFileEntryPtr> all_positional_delete_files;
     std::unordered_set<String> seen_position_delete_files;
-    std::unordered_map<Iceberg::IcebergPathFromMetadata, std::shared_ptr<ManifestFilePlan>> manifest_files;
+    std::unordered_map<Iceberg::IcebergPathFromMetadata, size_t> data_manifest_indexes;
     for (const auto & snapshot : snapshots_info)
     {
         auto manifest_list = getManifestList(object_storage, persistent_table_components, context, snapshot.manifest_list_path, log);
@@ -281,12 +280,9 @@ static Plan getPlan(
             auto files_handle = getManifestFileEntriesHandle(
                 object_storage, persistent_table_components, context, log, manifest_file, static_cast<Int32>(current_schema_id));
 
-            if (!manifest_files.contains(manifest_file.manifest_file_path))
-            {
-                manifest_files[manifest_file.manifest_file_path] = std::make_shared<ManifestFilePlan>();
-                manifest_files[manifest_file.manifest_file_path]->path = manifest_file.manifest_file_path;
-            }
-            manifest_files[manifest_file.manifest_file_path]->manifest_lists_path.push_back(snapshot.manifest_list_path);
+            ManifestFilePlan * new_data_manifest = nullptr;
+            if (data_manifest_indexes.emplace(manifest_file.manifest_file_path, plan.data_manifests.size()).second)
+                new_data_manifest = &plan.data_manifests.emplace_back(ManifestFilePlan{.path = manifest_file.manifest_file_path});
             for (const auto & pos_delete_file : files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE))
                 if (seen_position_delete_files
                         .insert(persistent_table_components.path_resolver.storageIdentity(pos_delete_file->parsed_entry->file_path_key))
@@ -315,15 +311,11 @@ static Plan getPlan(
                 /// from the compacted table. The map still deduplicates the same data file
                 /// referenced from multiple snapshots' manifest lists.
                 const auto & data_file_path = data_file->parsed_entry->file_path_key;
-                DataFileManifestMembership membership{
-                    .manifest = manifest_files[manifest_file.manifest_file_path],
-                    .added_snapshot_id = data_file->parsed_entry->parsed_snapshot_id.value_or(manifest_file.added_snapshot_id)};
                 std::shared_ptr<DataFilePlan> data_file_ptr;
                 if (!plan.path_to_data_file.contains(data_file_path))
                 {
                     data_file_ptr = std::make_shared<DataFilePlan>(DataFilePlan{
                         .data_object_info = data_object_info,
-                        .manifests = {std::move(membership)},
                         .partition_specification = data_file->common_partition_specification,
                         .patched_path = plan.generator.generateDataFileName(),
                         .statistics = DataFileStatistics(current_schema),
@@ -334,10 +326,12 @@ static Plan getPlan(
                 else
                 {
                     data_file_ptr = plan.path_to_data_file[data_file_path];
-                    if (std::ranges::none_of(
-                            data_file_ptr->manifests, [&](const auto & existing) { return existing.manifest == membership.manifest; }))
-                        data_file_ptr->manifests.push_back(std::move(membership));
                 }
+                if (new_data_manifest)
+                    new_data_manifest->entries.push_back(
+                        {.data_file = data_file_ptr,
+                         .added_snapshot_id = data_file->parsed_entry->parsed_snapshot_id.value_or(manifest_file.added_snapshot_id),
+                         .partition_index = partition_index});
                 plan.snapshot_id_to_data_files[snapshot.snapshot_id].push_back(data_file_ptr);
             }
         }
@@ -1071,23 +1065,6 @@ static bool writeMetadataFiles(
     std::unordered_map<Iceberg::IcebergPathFromMetadata, Iceberg::ManifestListEntry> rewritten_manifests;
 
     {
-        /// Per source manifest: its rewritten data files with the partition index of each, since one manifest may hold several partitions.
-        struct ManifestMember
-        {
-            const DataFilePlan * data_file = nullptr;
-            Int64 added_snapshot_id = 0;
-            size_t partition_index = 0;
-        };
-        std::unordered_map<std::shared_ptr<ManifestFilePlan>, std::vector<ManifestMember>> grouped_by_manifest_files_result;
-
-        for (size_t i = 0; i < plan.partitions.size(); ++i)
-        {
-            const auto & partition = plan.partitions[i];
-            for (const auto & data_file : partition)
-                for (const auto & membership : data_file->manifests)
-                    grouped_by_manifest_files_result[membership.manifest].push_back({data_file.get(), membership.added_snapshot_id, i});
-        }
-
         auto partition_spec_id = initial_metadata_object->getValue<Int32>(f_default_spec_id);
         auto partitions_specs = initial_metadata_object->getArray(f_partition_specs);
         Poco::JSON::Object::Ptr partititon_spec;
@@ -1111,12 +1088,14 @@ static bool writeMetadataFiles(
         const auto partition_types
             = ChunkPartitioner(fields_from_partition_spec, current_schema->getArray(Iceberg::f_fields), context, sample_block_).getResultTypes();
 
-        for (auto & [manifest_entry, data_files_with_partitions] : grouped_by_manifest_files_result)
+        for (const auto & data_manifest : plan.data_manifests)
         {
-            manifest_entry->patched_path = plan.generator.generateManifestEntryName();
-            manifest_file_renamings[manifest_entry->path] = manifest_entry->patched_path;
+            if (data_manifest.entries.empty())
+                continue;
+            const auto patched_path = plan.generator.generateManifestEntryName();
+            manifest_file_renamings[data_manifest.path] = patched_path;
 
-            auto snapshot_id = plan.manifest_file_to_first_snapshot[manifest_entry->path];
+            auto snapshot_id = plan.manifest_file_to_first_snapshot[data_manifest.path];
             auto snapshot = snapshot_id_to_snapshot[snapshot_id];
             /// Fail closed rather than skip: a live manifest can have no rewritten snapshot for
             /// its first retained reference when that reference is a delete-only snapshot
@@ -1132,11 +1111,11 @@ static bool writeMetadataFiles(
                     "Iceberg compaction does not support this table history: live manifest {} is first referenced "
                     "by snapshot {} which produced no rewritten snapshot (e.g. a delete-only snapshot). "
                     "The table is left unchanged.",
-                    manifest_entry->path.serialize(),
+                    data_manifest.path.serialize(),
                     snapshot_id);
 
             Iceberg::Manifest manifest(
-                manifest_entry->patched_path,
+                patched_path,
                 Iceberg::FileContentType::DATA,
                 Iceberg::ManifestPartitioning{
                     .spec_id = partition_spec_id, .spec = partititon_spec, .columns = partition_columns, .types = partition_types},
@@ -1148,7 +1127,7 @@ static bool writeMetadataFiles(
             /// snapshot that actually added the manifest may already be expired from table
             /// metadata, in which case `plan.manifest_file_to_first_snapshot` (first *retained*
             /// snapshot referencing the manifest) would wrongly re-attribute it.
-            const auto manifest_lineage = plan.manifest_file_lineage[manifest_entry->path];
+            const auto manifest_lineage = plan.manifest_file_lineage[data_manifest.path];
 
             /// The rewritten history is renumbered by generateNextMetadata (sequence numbers
             /// restart from 1), so the source sequence number must be remapped onto the new
@@ -1171,7 +1150,7 @@ static bool writeMetadataFiles(
             const Int64 remapped_sequence_number = remap_sequence_number(manifest_lineage.added_snapshot_id);
 
             /// An entry that an `INSERT` merged into this manifest was added by an earlier snapshot, so it stays `EXISTING` with that snapshot's lineage.
-            for (const auto & member : data_files_with_partitions)
+            for (const auto & member : data_manifest.entries)
             {
                 Iceberg::ManifestEntry entry{
                     .path = member.data_file->patched_path,
@@ -1201,7 +1180,7 @@ static bool writeMetadataFiles(
             list_entry.added_snapshot_id = manifest_lineage.added_snapshot_id;
             list_entry.sequence_number = remapped_sequence_number;
             list_entry.min_sequence_number = std::min(remapped_sequence_number, list_entry.min_sequence_number.value_or(remapped_sequence_number));
-            rewritten_manifests.emplace(manifest_entry->patched_path, std::move(list_entry));
+            rewritten_manifests.emplace(patched_path, std::move(list_entry));
         }
     }
 
