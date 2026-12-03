@@ -231,8 +231,8 @@ void buildSystem(
                 "Invalid value of the parameter `axis` of a projection: `{}`, must be three letters such as `enu` or `wsu`", axis);
         /// The coordinates come in the order of the axes, except that PostGIS turns the northing and the easting
         /// into the easting and the northing.
-        system.sign_x = axis.find('w') != std::string_view::npos ? -1 : 1;
-        system.sign_y = axis.find('s') != std::string_view::npos ? -1 : 1;
+        system.sign_x = axis.contains('w') ? -1 : 1;
+        system.sign_y = axis.contains('s') ? -1 : 1;
         const size_t vertical_position = axis.find_first_of("ns");
         const size_t horizontal_position = axis.find_first_of("ew");
         system.swap_axes = vertical_position < horizontal_position && !(axis[0] == 'n' && axis[1] == 'e');
@@ -331,9 +331,9 @@ void buildSystemByText(std::string_view definition, System & system)
         return;
     }
 
-    if (text.find("proj=") == std::string_view::npos)
+    if (!text.contains("proj="))
     {
-        if (text.front() == '{' || text.find('[') != std::string_view::npos)
+        if (text.front() == '{' || text.contains('['))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "A coordinate reference system in the form of WKT or PROJJSON is not supported: "
                 "give an EPSG code such as `EPSG:4326` or a PROJ string such as `+proj=utm +zone=33 +datum=WGS84`");
