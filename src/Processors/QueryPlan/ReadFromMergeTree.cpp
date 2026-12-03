@@ -3188,8 +3188,8 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
 
             if (some_parts_have_previous_sorting_key)
             {
-                /// Reading in order is not requested when there are such parts, see `requestReadingInOrder`. A read that
-                /// is coordinated with other replicas is an exception to that. A table with FINAL is not read with parallel
+                /// Reading in reverse order is not requested when there are such parts, see `requestReadingInOrder`. A read
+                /// that is coordinated with other replicas is an exception to that. A table with FINAL is not read with parallel
                 /// replicas, and a distributed plan does not read it in order, so such a read does not get here today.
                 /// The parts are read forward below, so a read in reverse order is refused, not given in a wrong order.
                 if (read_in_reverse)
@@ -5156,9 +5156,14 @@ bool ReadFromMergeTree::requestReadingInOrder(size_t prefix_size, int direction,
     /// every one of them has: the coordination mode of parallel replicas is derived from it, and a distributed plan
     /// passes the order that the coordinator has chosen.
     const bool is_coordinated_with_other_replicas = is_parallel_reading_from_replicas || distributed_read_bucket_count > 0;
-    /// FINAL reads such parts in its own way (see `spreadMarkRangesAmongStreamsFinal`), whether they are sorted or not.
-    if (!is_coordinated_with_other_replicas
-        && (hasPartsNotSortedBySortingKey() || (isQueryWithFinal() && hasPartsWithPreviousSortingKey())))
+    if (!is_coordinated_with_other_replicas && hasPartsNotSortedBySortingKey())
+        return false;
+
+    /// FINAL reads the parts with a previous version of the keys in its own way (see `spreadMarkRangesAmongStreamsFinal`):
+    /// they cannot be compared with the others by their primary index, so every part gives one stream, and the streams
+    /// are merged. The parts that are still sorted by the sorting key of the table are read in order there,
+    /// so the result is in order as well, but only forward.
+    if (!is_coordinated_with_other_replicas && direction != 1 && isQueryWithFinal() && hasPartsWithPreviousSortingKey())
         return false;
 
     /// The prefix indexes this snapshot's sorting key, and a clone of its expression list is resized
