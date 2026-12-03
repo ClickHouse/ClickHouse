@@ -57,7 +57,7 @@ namespace
         nested = std::move(temporary->getDataPtr());
     }
 
-    /// Elements of an empty tuple, of a tuple of them, or of a dummy column hold no data: they all compare equal and add nothing to a hash.
+    /// Elements of an empty tuple, of a tuple of them, or of a dummy column hold no data: they compare equal, have no size and add nothing to a hash.
     bool elementsHoldNoData(const IColumn & data)
     {
         if (data.isDummy())
@@ -923,6 +923,8 @@ size_t ColumnArray::byteSizeAt(size_t n) const
     size_t end = offsets_data[n];
 
     size_t res = sizeof(offsets_data[0]);
+    if (elementsHoldNoData(getData()))
+        return res;
     const size_t array_size = end - pos;
     /// Avoid the additional virtual call for short arrays.
     if (array_size > 4 && pos < end && getData().isFixedAndContiguous())
