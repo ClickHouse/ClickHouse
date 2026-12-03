@@ -37,6 +37,7 @@ Otherwise the result is `Nullable` (or `Geometry`, which has `NULL`), and it is 
 - There is no type for a collection of geometries of different types (`GEOMETRYCOLLECTION`). The functions that return a set of rows or a collection in PostGIS return an array, and a function whose result would need a collection of geometries of different dimensions throws an exception or returns the parts of the highest dimension, as its description says.
 - The functions that are aggregate functions in PostGIS take an array of geometries: `ST_Collect(groupArray(geometry))`.
 - The functions with the suffix `Cartesian` calculate in the plane, as the functions of PostGIS do for the `geometry` type.
+- There is no `geography` data type. What PostGIS calculates for it is in separate functions, whose arguments are geometries with the longitude and the latitude in degrees: the functions with the suffix `Spheroid` calculate on the WGS 84 spheroid, as PostGIS does for `geography` by default, and the functions with the suffix `Spherical` calculate on the sphere, as PostGIS does with `use_spheroid = false`. For example, `ST_Distance(a::geography, b::geography)` of PostGIS is `distanceSpheroid(a, b)`.
 
 ## Exceptions {#exceptions}
 

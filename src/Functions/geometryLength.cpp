@@ -2,7 +2,7 @@
 #include <Functions/geometryConverters.h>
 #include <Functions/geometry.h>
 
-#include <Common/Geometry/Geodesic.h>
+#include <Common/Geometry/GeographyGeodesic.h>
 #include <Common/Geometry/Measures.h>
 
 #include <cmath>
@@ -13,6 +13,18 @@ namespace DB
 
 namespace
 {
+
+/// The sum of the lengths of the geodesics between the consecutive points of the lines. The longitudes are in [-180, 180]
+/// and the latitudes in [-90, 90]. It is the solver of the functions on the spheroid (`distanceSpheroid` and the others),
+/// so the length of a line of two points is the distance between them, which `distanceSpheroid` rounds to 1e-8 m.
+Float64 geodesicLengthOf(std::span<const Geo::Part> lines)
+{
+    Float64 length = 0;
+    for (const Geo::Part & line : lines)
+        for (size_t i = 1; i < line.size; ++i)
+            length += Geo::geodesicInverseDistance(line.data[i - 1].x, line.data[i - 1].y, line.data[i].x, line.data[i].y);
+    return length;
+}
 
 /// The length in meters of lines on the WGS84 spheroid (the model of the Earth used by GPS); the points are longitude and
 /// latitude in degrees. Karney's algorithm for geodesics, as in GeographicLib: accurate for any pair of points,
@@ -37,7 +49,7 @@ Float64 lengthOnSpheroid(std::span<const Geo::Part> lines)
         return std::numeric_limits<Float64>::quiet_NaN();
 
     if (!needs_wrap)
-        return Geo::geodesicLength(lines);
+        return geodesicLengthOf(lines);
 
     /// The conversion of longitudes to radians and back loses precision for large values,
     /// so bring them to [-180, 180] first: `std::remainder` is exact.
@@ -51,7 +63,7 @@ Float64 lengthOnSpheroid(std::span<const Geo::Part> lines)
         for (const Geo::Point & point : line.points())
             wrapped_points.emplace_back(std::remainder(point.x, 360.0), point.y);
     }
-    return Geo::geodesicLength(std::span<const Geo::Part>(wrapped_lines.data(), wrapped_lines.size()));
+    return geodesicLengthOf(std::span<const Geo::Part>(wrapped_lines.data(), wrapped_lines.size()));
 }
 
 /// The length of the lines in a geometry, like `ST_Length`: points and areas have no length.

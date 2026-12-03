@@ -19,7 +19,7 @@ for the data that ClickHouse has:
 | Files | What |
 |---|---|
 | `Types.h`, `Math.h`, `Side.h`, `Predicates.h`, `SphericalTrig.h` | Points, geometries and views; the tolerant comparisons; the side of a point relative to a segment. |
-| `Measures.h`, `Geodesic.h`, `Envelope.h`, `ConvexHull.h` | Area, perimeter, length, correction of rings; lengths on the spheroid; bounding boxes; the convex hull. |
+| `Measures.h`, `Envelope.h`, `ConvexHull.h` | Area, perimeter, length, correction of rings; bounding boxes; the convex hull. |
 | `Overlay.h` and `Turns.h`, `Enrich.h`, `Traverse.h`, `RingAssembly.h` | Union, intersection, difference and symmetric difference of polygons, and their stages: the turns (where the boundaries meet), their enrichment, the traversal of the boundaries and the assembly of the rings. |
 | `Relate.h`, `RelateAreal.h`, `Distance.h`, `PointInGeometry.h`, `Validity.h` | `intersects`, `within`, `coveredBy`, `equals`, `distance`, a point in a geometry, the validity check. |
 | `BoxIndex.h`, `BoxPredicates.h`, `ClipLines.h` | A packed index of boxes; a box against a geometry; clipping of lines by a box. |
@@ -77,9 +77,11 @@ The algorithms, the formulas, the tolerances and many of the names follow Boost.
     ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
     DEALINGS IN THE SOFTWARE.
 
-The solution of the inverse geodesic problem in `Geodesic.cpp` follows the one of Boost.Geometry, which is converted
-from GeographicLib (https://geographiclib.sourceforge.io):
+The solution of the geodesic problems on the spheroid in `GeographyGeodesic.cpp` (the distance, the azimuths,
+the point at a distance, the area of a polygon) follows GeographicLib, the implementation by the author of
+the algorithms (C. F. F. Karney, "Algorithms for geodesics", Journal of Geodesy 87, 2013): `geodesic.c` of
+https://github.com/geographiclib/geographiclib-c. `lengthSpheroid` uses it as well:
 
-    Copyright (c) Charles Karney (2008-2017) <charles@karney.com> and licensed
+    Copyright (c) Charles Karney (2012-2025) <karney@alum.mit.edu> and licensed
     under the MIT/X11 License. For more information, see
-    https://geographiclib.sourceforge.io
+    https://geographiclib.sourceforge.io/
