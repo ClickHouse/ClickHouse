@@ -43,13 +43,19 @@ String compress(const String & data)
     return res;
 }
 
-/// An event of the type `type` with the body `body`, without a checksum.
-String makeEventWithBody(EventType type, const String & body)
+/// An event of the type `type` with the body `body`, without a checksum. The type is a number: also of a type
+/// which is not known.
+String makeEventWithBody(UInt8 type, const String & body)
 {
     String res(EventHeader::size, '\0');
     res[4] = static_cast<char>(type);
     unalignedStoreLittleEndian<UInt32>(res.data() + 9, static_cast<UInt32>(EventHeader::size + body.size()));
     return res + body;
+}
+
+String makeEventWithBody(EventType type, const String & body)
+{
+    return makeEventWithBody(static_cast<UInt8>(type), body);
 }
 
 /// Parses an event as a parser does it after the format description event of a server which does not write checksums.
@@ -71,11 +77,16 @@ String makeFormatDescription()
 /// which the tests parse is kept here, in a container which does not move its elements.
 DequeWithMemoryTracking<String> data_of_parsed_events;
 
-Event parseEvent(EventType type, const String & body)
+Event parseEvent(UInt8 type, const String & body)
 {
     EventParser parser;
     parser.parse(makeEventWithBody(EventType::FormatDescription, makeFormatDescription()));
     return parser.parse(data_of_parsed_events.emplace_back(makeEventWithBody(type, body)));
+}
+
+Event parseEvent(EventType type, const String & body)
+{
+    return parseEvent(static_cast<UInt8>(type), body);
 }
 
 String fromHex(std::string_view hex)
@@ -293,14 +304,13 @@ TEST(MySQLEventParser, EventsOfUnknownTypes)
 {
     /// The events which are known not to change the tables.
     for (const UInt8 type : {UInt8(5), UInt8(14), UInt8(29), UInt8(160), UInt8(161), UInt8(163)})
-        EXPECT_NO_THROW(parseEvent(static_cast<EventType>(type), "any")) << static_cast<int>(type);
+        EXPECT_NO_THROW(parseEvent(type, "any")) << static_cast<int>(type);
 
     /// An event of a type which is not known: it is skipped only if the server marks it as one which can be skipped.
-    EXPECT_THROW(parseEvent(static_cast<EventType>(200), "any"), Exception);
-    EXPECT_THROW(parseEvent(static_cast<EventType>(43), "any"), Exception);
-    EXPECT_THROW(parseEvent(static_cast<EventType>(171), "any"), Exception);
+    for (const UInt8 type : {UInt8(200), UInt8(43), UInt8(171)})
+        EXPECT_THROW(parseEvent(type, "any"), Exception) << static_cast<int>(type);
     {
-        String event = makeEventWithBody(static_cast<EventType>(200), "any");
+        String event = makeEventWithBody(UInt8(200), "any");
         event[17] = static_cast<char>(0x80);
         EventParser parser;
         parser.parse(makeEventWithBody(EventType::FormatDescription, makeFormatDescription()));
