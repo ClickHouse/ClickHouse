@@ -2308,6 +2308,11 @@ def test_commit_schema_evolution(started_cluster):
     # Send the old schema again. The table already has it, so `-1` has no schema to refer to.
     assert_schema_rejected(old_schema)
 
+    # Schema 1 has `age` as `int`. Data files can store `age` as `long` now, so schema 1 cannot become current again.
+    response = commit_table(ns, "events", [], [set_current_schema(1)], expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+    assert schema_state() == (2, [0, 1, 2], 3)
+
     # Select the old schema by its id. The catalog does not add it again, and `last-column-id` does not decrease.
     commit_table(ns, "events", [], [add_schema(old_schema), set_current_schema(0)])
     assert schema_state() == (0, [0, 1, 2], 3)

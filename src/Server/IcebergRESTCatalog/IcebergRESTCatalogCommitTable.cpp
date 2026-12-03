@@ -611,15 +611,21 @@ void TableUpdater::setCurrentSchema(const Poco::JSON::Object & update)
         schema_id = *last_added_schema_id;
     }
 
-    /// Check schema exists.
-    bool exists = false;
+    /// Find schema.
+    Poco::JSON::Object::Ptr selected_schema;
     for (const auto & schema : *getArray(metadata, f_schemas))
     {
-        if (getInteger(*schema.extract<Poco::JSON::Object::Ptr>(), f_schema_id) == schema_id)
-            exists = true;
+        const auto & existing_schema = schema.extract<Poco::JSON::Object::Ptr>();
+        if (getInteger(*existing_schema, f_schema_id) == schema_id)
+            selected_schema = existing_schema;
     }
-    if (!exists)
+    if (!selected_schema)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot set current schema: schema {} does not exist", schema_id);
+
+    /// `addSchema` validated schema added in this commit. An older schema can be incompatible with current one.
+    /// For example, it has a required column that is optional now, and data files have nulls in it.
+    if (schema_id != last_added_schema_id)
+        validateSchemaEvolution(metadata, *selected_schema);
 
     metadata.set(f_current_schema_id, schema_id);
 }
