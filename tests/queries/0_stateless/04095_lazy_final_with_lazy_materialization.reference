@@ -29,11 +29,13 @@ Expression (((Project names + (Before ORDER BY + Projection) [lifted up part]) +
                 Filter
                   JoinLazyColumnsStep
                     LazyReadReplacingFinal
-                      Expression
-                        Aggregating
-                          Expression
+                      Filter (Newest rows that pass the predicates)
+                        Expression
+                          Aggregating
                             Expression
-                              ReadFromMergeTree (default.t_lazy_both)
+                              Expression
+                                Expression (Predicates for the newest rows)
+                                  ReadFromMergeTree (default.t_lazy_both)
                     LazilyReadFromMergeTree
                 ReadFromMergeTree (default.t_lazy_both)
               ReadFromMergeTree (default.t_lazy_both)

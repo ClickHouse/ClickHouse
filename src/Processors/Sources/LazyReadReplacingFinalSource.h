@@ -31,11 +31,14 @@ public:
 
     /// Build the aggregation plan (sorting key expr + tiebreaker + argMax + rename + is_deleted filter)
     /// on top of a ReadFromMergeTree step. Used both for execution and EXPLAIN.
+    /// With `filter_dag` (see `LazyFinalSharedState::filter_dag`), the plan also drops the newest rows
+    /// that do not pass the predicates of the query.
     static QueryPlan buildPlanFromReadingStep(
         std::unique_ptr<ReadFromMergeTree> reading,
         const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeData & data,
-        ContextPtr query_context);
+        ContextPtr query_context,
+        const ActionsDAG * filter_dag);
 
 private:
     OutputPort * pipeline_output = nullptr;

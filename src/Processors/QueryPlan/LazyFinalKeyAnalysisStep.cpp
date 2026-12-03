@@ -56,7 +56,7 @@ std::unique_ptr<ReadFromMergeTree> LazyFinalKeyAnalysisStep::buildReadingStep() 
 {
     return LazyFinalKeyAnalysisTransform::buildReadingStep(
         metadata_snapshot, mutations_snapshot, storage_snapshot,
-        data_settings, data, max_block_numbers_to_read, ranges, query_context);
+        data_settings, data, max_block_numbers_to_read, ranges, query_context, shared_state->filter_dag.get());
 }
 
 }

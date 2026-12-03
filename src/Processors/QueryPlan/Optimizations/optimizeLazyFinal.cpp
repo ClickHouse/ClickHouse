@@ -1,6 +1,9 @@
 #include <Columns/ColumnConst.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
@@ -27,6 +30,8 @@
 #include <Processors/Transforms/LazyMaterializingTransform.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
+
+#include <functional>
 
 namespace DB
 {
@@ -403,6 +408,98 @@ static SplitResult trySplitNonIntersectingParts(
     return {.non_intersecting_plan = std::make_unique<QueryPlan>(std::move(*plan))};
 }
 
+/// Build the conjunction of the row policy, `PREWHERE` and `WHERE` predicates as one DAG from storage columns
+/// to the `UInt8` column `LazyFinalSharedState::filter_column_name`, see `LazyFinalSharedState::filter_dag`.
+/// The predicates stay in the plan as well: this DAG only lets the lazy FINAL plan drop rows earlier.
+/// Returns null if there is a predicate that cannot be calculated for every row before FINAL is applied.
+static std::shared_ptr<const ActionsDAG> buildFilterForNewestRows(
+    const ReadFromMergeTree & reading_step,
+    const FilterStep * filter_step,
+    const NameSet & filter_derived_inputs,
+    const std::function<bool(const String &)> & is_storage_column,
+    const ContextPtr & context)
+{
+    /// In the order in which the read applies them: a later predicate can use a column that an earlier one calculates.
+    std::optional<ActionsDAG> dag;
+    Names filter_column_names;
+    auto add_predicate = [&](ActionsDAG predicate, const String & column_name)
+    {
+        dag = dag ? ActionsDAG::merge(std::move(*dag), std::move(predicate)) : std::move(predicate);
+        filter_column_names.push_back(column_name);
+    };
+
+    const auto & query_info = reading_step.getQueryInfo();
+    if (const auto & row_level_filter = query_info.row_level_filter)
+    {
+        auto predicate = cloneFilterSubDAG(row_level_filter->actions, row_level_filter->column_name);
+        exposeNodesAsDAGOutputs(predicate, filter_derived_inputs);
+        add_predicate(std::move(predicate), row_level_filter->column_name);
+    }
+    if (const auto & prewhere_info = query_info.prewhere_info)
+    {
+        auto predicate = cloneFilterSubDAG(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name);
+        exposeNodesAsDAGOutputs(predicate, filter_derived_inputs);
+        add_predicate(std::move(predicate), prewhere_info->prewhere_column_name);
+    }
+    if (filter_step)
+        add_predicate(cloneFilterSubDAG(filter_step->getExpression(), filter_step->getFilterColumnName()), filter_step->getFilterColumnName());
+
+    if (!dag)
+        return nullptr;
+
+    ActionsDAG::NodeRawConstPtrs predicates;
+    bool has_nullable = false;
+    for (const auto & name : filter_column_names)
+    {
+        const auto * node = dag->tryFindInOutputs(name);
+        if (!node)
+            return nullptr;
+
+        const auto type = removeLowCardinalityAndNullable(node->result_type);
+        if (!WhichDataType(type).isUInt8())
+            return nullptr;
+
+        has_nullable |= isNullableOrLowCardinalityNullable(node->result_type);
+        predicates.push_back(node);
+    }
+
+    const auto * result = predicates.front();
+    if (predicates.size() > 1)
+        result = &dag->addFunction(FunctionFactory::instance().get("and", context), std::move(predicates), {});
+
+    auto zero_type = std::make_shared<DataTypeUInt8>();
+    const auto * zero = &dag->addColumn(zero_type->createColumnConst(0, Field(UInt8(0))), zero_type, "__lazy_final_filter_zero");
+
+    /// A filter drops a row with NULL.
+    if (has_nullable)
+        result = &dag->addFunction(FunctionFactory::instance().get("ifNull", context), {result, zero}, {});
+
+    /// The value is packed into an integer as one bit, so it must be 0 or 1 (a filter keeps a row with any value
+    /// that is not zero), and exactly `UInt8`, e.g. not `LowCardinality(UInt8)`.
+    result = &dag->addFunction(FunctionFactory::instance().get("notEquals", context), {result, zero}, {});
+    if (!WhichDataType(result->result_type).isUInt8())
+        result = &dag->addCast(*result, std::make_shared<DataTypeUInt8>(), {}, context);
+
+    result = &dag->addAlias(*result, LazyFinalSharedState::filter_column_name);
+    dag->getOutputs() = {result};
+    dag->removeUnusedActions();
+
+    /// Every row gets a value here, and the plan calculates the predicates one more time for the rows of the result.
+    if (dag->hasArrayJoin() || dag->hasNonDeterministicOrStatefulFunctions())
+        return nullptr;
+
+    for (const auto * input : dag->getInputs())
+    {
+        if (!is_storage_column(input->result_name))
+            return nullptr;
+
+        /// Keep the columns for the steps above, e.g. the columns of the sorting key.
+        dag->getOutputs().push_back(input);
+    }
+
+    return std::make_shared<const ActionsDAG>(std::move(*dag));
+}
+
 void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::Nodes & nodes [[maybe_unused]], const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// Match ReadFromMergeTree at the bottom of the stack.
@@ -775,6 +872,7 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
 
     /// Shared state between LazyFinalKeyAnalysisTransform and LazyReadReplacingFinalSource.
     auto shared_state = std::make_shared<LazyFinalSharedState>();
+    shared_state->filter_dag = buildFilterForNewestRows(*reading_step, filter_step, filter_derived_inputs, is_storage_column, context);
 
     /// Builds the ReadFromMergeTree step with IN-set filter, runs index analysis,
     /// checks if enough marks were filtered, and signals.
