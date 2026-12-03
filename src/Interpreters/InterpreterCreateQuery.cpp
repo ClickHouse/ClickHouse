@@ -819,7 +819,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
 
         column_names_and_types.emplace_back(
             col_decl.name,
-            getColumnType(col_decl, make_columns_nullable, pin_current_state_version, mode >= LoadingStrictnessLevel::SECONDARY_CREATE));
+            getColumnType(col_decl, make_columns_nullable, pin_current_state_version, mode != LoadingStrictnessLevel::CREATE));
 
         /// add column to postprocessing if there is a default_expression specified
         getDefaultExpressionInfoInto(col_decl, column_names_and_types.back().type, default_expr_info);
@@ -1560,7 +1560,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     else if (create.is_dictionary)
     {
         /// The dictionary reads its attribute types with `getStoredDataType`, so reject the legacy spellings here, like `getColumnType`.
-        if (mode < LoadingStrictnessLevel::SECONDARY_CREATE && create.dictionary_attributes_list)
+        if (mode == LoadingStrictnessLevel::CREATE && create.dictionary_attributes_list)
             for (const auto & attribute : create.dictionary_attributes_list->children)
                 (void)DataTypeFactory::instance().get(attribute->as<ASTDictionaryAttributeDeclaration &>().type);
 
