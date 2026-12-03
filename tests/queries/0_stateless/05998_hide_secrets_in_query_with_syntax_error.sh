@@ -78,6 +78,13 @@ run "SELECT * FROM remote('127.0.0.1', 'db', 'tbl', 'user, 'qwerty_05998_25') --
 # A heredoc with a tag is not closed: the lexer takes it for a word.
 run "SELECT * FROM remote('127.0.0.1', 'db', 'tbl', 'user', \$pw\$qwerty_05998_26\$pw) WHERE"
 
+# A secret without quotes is not necessarily one token: it is hidden up to the next whitespace.
+run "CREATE USER u_05998 IDENTIFIED BY abc-qwerty_05998_27 HOST LOCAL"
+run "CREATE USER u_05998 IDENTIFIED BY @qwerty_05998_28"
+run "CREATE NAMED COLLECTION c_05998 AS password = abc-qwerty_05998_29, port = 9000 x"
+# What the lexer takes for a comment is a part of such a secret too.
+run "CREATE USER u_05998 IDENTIFIED BY abc--qwerty_05998_30 HOST LOCAL"
+
 # A query gets to the logs after the response to it is sent (https://github.com/ClickHouse/ClickHouse/issues/84364),
 # so the logs are flushed until all the queries are there.
 for _ in {1..120}; do

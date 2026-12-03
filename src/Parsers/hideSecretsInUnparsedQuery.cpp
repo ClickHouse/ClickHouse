@@ -107,18 +107,6 @@ bool equalsCaseInsensitive(std::string_view lhs, std::string_view rhs)
         && std::equal(lhs.begin(), lhs.end(), rhs.begin(), [](char a, char b) { return toUpperIfAlphaASCII(a) == toUpperIfAlphaASCII(b); });
 }
 
-/// Whether the significant token that begins at `pos` or after it is `(`.
-bool isFollowedByOpeningRoundBracket(const char * pos, const char * end)
-{
-    Lexer lexer(pos, end);
-    while (true)
-    {
-        const Token token = lexer.nextToken();
-        if (token.isSignificant())
-            return token.type == TokenType::OpeningRoundBracket;
-    }
-}
-
 }
 
 
@@ -137,12 +125,19 @@ String hideSecretsInUnparsedQuery(
     /// The first token with a quote, and the size of `res` when the lexer gets to it.
     const char * first_quote = nullptr;
     size_t size_before_first_quote = 0;
+    bool first_quote_is_in_hidden_value = false;
 
     /// The context of the values that are not string literals.
     bool has_identified = false;                    /// IDENTIFIED is somewhere before in the statement.
     bool after_identified_by = false;
     bool after_name_of_secret = false;              /// password "qwerty"
     bool after_name_of_secret_and_equals = false;   /// password = qwerty
+
+    /// A value that is not in quotes has no end of its own, and it is not necessarily one token:
+    /// `IDENTIFIED BY abc-qwerty`, `password = @qwerty`. So it is hidden as a whole, up to the next whitespace.
+    /// A comment does not end it: it is what the lexer makes of the rest of `abc--qwerty`.
+    bool in_value_without_quotes = false;
+    bool value_without_quotes_is_in_result = false;
 
     QuotePairing quote_pairing;
 
@@ -160,6 +155,7 @@ String hideSecretsInUnparsedQuery(
         {
             first_quote = token.begin;
             size_before_first_quote = res.size();
+            first_quote_is_in_hidden_value = in_value_without_quotes && value_without_quotes_is_in_result;
         }
 
         if (quotes_are_not_paired)
@@ -179,32 +175,44 @@ String hideSecretsInUnparsedQuery(
                 /// Everything from the first quote is hidden.
                 /// If that quote is before the returned part, nothing of the part is returned yet.
                 res.resize(size_before_first_quote);
-                res += HIDDEN_SECRET;
+                /// If that quote continues a value that is hidden already, the placeholder of the value stands for it too.
+                if (!first_quote_is_in_hidden_value)
+                    res += HIDDEN_SECRET;
                 hidden = true;
             }
             break;
         }
 
+        if (token.type == TokenType::Whitespace)
+            in_value_without_quotes = false;
+
         bool hide = false;
-        switch (token.type)
+        if (in_value_without_quotes)
         {
-            case TokenType::StringLiteral:
-            case TokenType::HereDoc:
-                hide = true;
-                break;
-            case TokenType::QuotedIdentifier:
-                hide = hide_quoted_identifiers || after_identified_by || after_name_of_secret || after_name_of_secret_and_equals;
-                break;
-            case TokenType::BareWord:
-                /// A function is not a value: `password_hash = hex(...)`.
-                hide = (after_identified_by || after_name_of_secret_and_equals) && !isFollowedByOpeningRoundBracket(token.end, end);
-                break;
-            case TokenType::Number:
-            case TokenType::ErrorWrongNumber:
-                hide = after_identified_by || after_name_of_secret_and_equals;
-                break;
-            default:
-                break;
+            hide = true;
+        }
+        else
+        {
+            const bool is_value = after_identified_by || after_name_of_secret_and_equals;
+            switch (token.type)
+            {
+                case TokenType::StringLiteral:
+                case TokenType::HereDoc:
+                    hide = true;
+                    break;
+                case TokenType::QuotedIdentifier:
+                    hide = hide_quoted_identifiers || is_value || after_name_of_secret;
+                    break;
+                default:
+                    /// Whatever the value begins with: a word, a number, punctuation, or what the lexer takes for a comment.
+                    if (is_value && token.type != TokenType::Whitespace)
+                    {
+                        hide = true;
+                        in_value_without_quotes = true;
+                        value_without_quotes_is_in_result = false;
+                    }
+                    break;
+            }
         }
 
         if (in_result && (!max_size || res.size() < max_size))
@@ -212,6 +220,13 @@ String hideSecretsInUnparsedQuery(
             if (!hide)
             {
                 res.append(token.begin, token.end);
+            }
+            else if (in_value_without_quotes)
+            {
+                /// All the tokens of the value are replaced with one placeholder.
+                if (!value_without_quotes_is_in_result)
+                    res += HIDDEN_SECRET;
+                value_without_quotes_is_in_result = true;
             }
             else if (token.type == TokenType::QuotedIdentifier)
             {
@@ -221,13 +236,9 @@ String hideSecretsInUnparsedQuery(
                 res += HIDDEN_SECRET;
                 res.append(token.end - quote_size, quote_size);
             }
-            else if (token.type == TokenType::StringLiteral || token.type == TokenType::HereDoc)
-            {
-                res += HIDDEN_SECRET_LITERAL;
-            }
             else
             {
-                res += HIDDEN_SECRET;
+                res += HIDDEN_SECRET_LITERAL;
             }
 
             hidden |= hide;
@@ -240,6 +251,10 @@ String hideSecretsInUnparsedQuery(
         after_identified_by = false;
         after_name_of_secret = false;
         after_name_of_secret_and_equals = false;
+
+        /// The next statement, even if the semicolon is taken for a part of a value.
+        if (token.type == TokenType::Semicolon)
+            has_identified = false;
 
         /// A hidden value says nothing about what follows it.
         if (hide)
@@ -266,9 +281,6 @@ String hideSecretsInUnparsedQuery(
             }
             case TokenType::Equals:
                 after_name_of_secret_and_equals = was_after_name_of_secret;
-                break;
-            case TokenType::Semicolon:
-                has_identified = false;
                 break;
             default:
                 break;
@@ -304,8 +316,8 @@ bool carriesValue(TokenType type, bool is_formatted_query)
   * of the text that the query is formatted to: `'a''b'`, `'a\'b'` and `$$a'b$$` are the same string,
   * `0x10` and `16` are the same number.
   *
-  * A name is the same as a string literal with this text. The parser takes a name for a string in some places
-  * (`CREATE NAMED COLLECTION c AS password = qwerty`), and the AST has no trace of how the value was written.
+  * A name is the same as a string literal with this text. A value can be written as a name in some places
+  * (`PASSWORD qwerty` in the source of a dictionary), and it is formatted with quotes then, as every name is here.
   */
 String valueOfToken(const Token & token)
 {

@@ -21,9 +21,11 @@ namespace DB
   *   some quote, heredoc or multiline comment is not closed, or a word touches a quote.
   *   It is unknown then where the string literals are
   *   (in `SELECT 'a FROM t WHERE password = 'qwerty'` the lexer takes `qwerty` for a name);
-  * - a value that is not a string literal (a name, a quoted name or a number), if it is assigned to
-  *   a name that speaks of a secret (`password = "qwerty"`, `secret_access_key = qwerty`),
-  *   and what follows `IDENTIFIED BY`;
+  * - a value that is not a string literal, if it is assigned to a name that speaks of a secret
+  *   (`password = "qwerty"`, `secret_access_key = qwerty`) or follows `IDENTIFIED BY`.
+  *   A value without quotes has no end of its own, and it is not necessarily one token,
+  *   so it is hidden up to the next whitespace: `IDENTIFIED BY abc-qwerty`, `password = @qwerty`,
+  *   and `abc--qwerty`, the rest of which is a comment for the lexer;
   * - every name in double quotes or backticks, if `hide_quoted_identifiers` is set. It is for the
   *   dialects other than SQL, which quote string literals this way.
   *
