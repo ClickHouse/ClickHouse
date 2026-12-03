@@ -1763,7 +1763,7 @@ The setting changes the results of week functions called without `mode` or `orig
 In stored expressions, pass `mode` or `origin` explicitly. `toRelativeWeekNum` and `dateDiff` with the `week` unit take neither argument, so don't use them in stored expressions if this setting can change. Expressions stored by earlier versions can also contain such calls: for example, `EXTRACT(ISODOW FROM d)` used to be stored as `toDayOfWeek(d)`.
 </Warning>
 )", IMPORTANT, \
-        {"26.11", "auto", "auto", "New setting: the day a week starts on for week functions called without an explicit `mode`. `auto` keeps the previous behavior, so `compatibility` must not change it."}) \
+        {"26.12", "auto", "auto", "New setting: the day a week starts on for week functions called without an explicit `mode`. `auto` keeps the previous behavior, so `compatibility` must not change it."}) \
     DECLARE(WeekFunctionsRange, week_functions_range, WeekFunctionsRange::AUTO, R"(
 The range of week numbers returned by `toWeek` and `dateName('week', ...)` called without an explicit `mode` argument.
 
@@ -1777,7 +1777,7 @@ Possible values:
 
 An explicit `mode` argument always takes precedence, and the parts of the mode that aren't set keep their defaults. See [week_functions_starting_day](#week_functions_starting_day) for the details and for the caveat about stored expressions such as table keys.
 )", IMPORTANT, \
-        {"26.11", "auto", "auto", "New setting: the range of week numbers for week functions called without an explicit `mode`. `auto` keeps the previous behavior, so `compatibility` must not change it."}) \
+        {"26.12", "auto", "auto", "New setting: the range of week numbers for week functions called without an explicit `mode`. `auto` keeps the previous behavior, so `compatibility` must not change it."}) \
     DECLARE(WeekFunctionsFirstWeekOfYear, week_functions_first_week_of_year, WeekFunctionsFirstWeekOfYear::AUTO, R"(
 Which week of the year is week 1 for `toWeek`, `toYearWeek` and `dateName('week', ...)` called without an explicit `mode` argument.
 
@@ -1790,7 +1790,7 @@ Possible values:
 
 An explicit `mode` argument always takes precedence, and the parts of the mode that aren't set keep their defaults. See [week_functions_starting_day](#week_functions_starting_day) for the details and for the caveat about stored expressions such as table keys.
 )", IMPORTANT, \
-        {"26.11", "auto", "auto", "New setting: which week is week 1 for week functions called without an explicit `mode`. `auto` keeps the previous behavior, so `compatibility` must not change it."}) \
+        {"26.12", "auto", "auto", "New setting: which week is week 1 for week functions called without an explicit `mode`. `auto` keeps the previous behavior, so `compatibility` must not change it."}) \
     DECLARE(Bool, to_start_of_interval_preserves_argument_type, true, R"(
 Makes the function `toStartOfInterval` (and its aliases `time_bucket` and `date_bin`) return a value of the same type as its first argument:
 `Date` for `Date`, `Date32` for `Date32`, `DateTime` for `DateTime` and `DateTime64` with the same scale for `DateTime64`, regardless of the interval unit.
