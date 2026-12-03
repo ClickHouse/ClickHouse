@@ -83,6 +83,7 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/InterpreterSelectQuery.h>
+#include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -174,6 +175,7 @@
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/LocalDate.h>
 #include <Common/LocalDateTime.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/ProfileEventsScope.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/StackTrace.h>
@@ -181,6 +183,7 @@
 #include <Common/StringUtils.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
@@ -512,6 +515,7 @@ namespace ErrorCodes
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
     extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
     extern const int INFINITE_LOOP;
+    extern const int CANNOT_UPDATE_COLUMN;
 }
 
 namespace FailPoints
@@ -520,6 +524,8 @@ namespace FailPoints
     /// transient error (e.g. temporary disk unavailability). Used to test that the refresh task
     /// reschedules itself after such an error instead of stopping permanently.
     extern const char merge_tree_refresh_parts_throw_once[];
+    /// Throws once in the refresh of a read-only table after a new part is added to the commit transaction.
+    extern const char merge_tree_refresh_parts_commit_throw_once[];
     /// Pauses a commit after the covering parts are durable and before the covered parts get their removal TID.
     extern const char merge_tree_commit_pause_before_removing_covered_parts[];
     /// Throws a retryable error (`MEMORY_LIMIT_EXCEEDED`) while loading every outdated part in the
@@ -4212,11 +4218,10 @@ catch (...)
     refresh_parts_task->scheduleAfter(interval_milliseconds);
 }
 
-/// Re-scan the data directory once: reload disk metadata and add parts that appeared since the
-/// last scan (it does not detect parts that vanished from disk; `grabOldParts` only cleans up
-/// parts already marked outdated). Shared by the background refresh task (which reschedules
-/// itself afterwards) and by `SYSTEM RESTART DISK` (an explicit, one-shot refresh). The two
-/// callers are serialized so they cannot load the same new part concurrently.
+/// Re-scan the data directory once: reload disk metadata, load the parts that appeared since the last scan and
+/// forget the parts whose directory is gone, so that the set of parts follows the listing. Shared by the background
+/// refresh task (which reschedules itself afterwards) and by `SYSTEM RESTART DISK` (an explicit, one-shot refresh).
+/// The two callers are serialized so they cannot load the same new part concurrently.
 void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
 {
     std::lock_guard refresh_lock(refresh_parts_mutex);
@@ -4237,6 +4242,7 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
 
     auto disks = getStoragePolicy()->getDisks();
     PartLoadingTree::PartLoadingInfos parts_to_load;
+    UnorderedSetWithMemoryTracking<String> scanned_disks;
 
     for (const auto & disk_ptr : disks)
     {
@@ -4256,17 +4262,94 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
             if (auto part_info = MergeTreePartInfo::tryParsePartName(it->name(), format_version))
                 parts_to_load.emplace_back(*part_info, it->name(), disk_ptr);
         }
+        scanned_disks.insert(disk_ptr->getName());
+    }
+
+    /// The disks each listed part is on.
+    MapWithMemoryTracking<MergeTreePartInfo, UnorderedSetWithMemoryTracking<String>> listed_parts;
+    ActiveDataPartSet top_listed_parts(format_version);
+    for (const auto & part : parts_to_load)
+    {
+        listed_parts[part.info].insert(part.disk->getName());
+        std::ignore = top_listed_parts.tryAdd(part.name);
     }
 
     auto loading_tree = PartLoadingTree::build(std::move(parts_to_load), relative_data_path);
 
+    auto is_unlisted = [&](const IMergeTreeDataPart & part)
+    {
+        const auto disk_name = part.getDataPartStorage().getDiskName();
+        auto listed = listed_parts.find(part.info);
+        return scanned_disks.contains(disk_name) && (listed == listed_parts.end() || !listed->second.contains(disk_name));
+    };
+
+    /// Unlisted parts are erased: `seed` never reloads a part that is still known, even `Outdated`, when it is listed again.
+    auto forget_unlisted_parts = [&](const auto & should_forget)
+    {
+        DataPartsVector gone_parts;
+        {
+            auto part_lock = lockParts();
+            DataPartsVector unlisted_parts;
+            /// A `Deleting` part that nobody holds was left by `grabOldParts` below: nothing removes it on read-only disks.
+            for (auto state : {DataPartState::Active, DataPartState::Outdated, DataPartState::Deleting})
+                for (const auto & part : getDataPartsStateRange(state))
+                {
+                    if (is_unlisted(*part) && should_forget(*part) && (state != DataPartState::Deleting || isSharedPtrUnique(part)))
+                        unlisted_parts.push_back(part);
+                }
+
+            outdateRemovedPartsLocally(unlisted_parts, part_lock);
+
+            for (const auto & part : unlisted_parts)
+            {
+                /// As in `grabOldParts`: its delete bitmaps may hold the kills of another part.
+                if (isPinnedByDeleteBitmap(*part, part_lock))
+                    continue;
+                modifyPartState(part, DataPartState::Deleting, part_lock);
+                gone_parts.push_back(part);
+            }
+        }
+
+        if (!gone_parts.empty())
+            LOG_INFO(log, "Forgetting {} parts whose directories are gone: [{}]", gone_parts.size(), fmt::join(getPartsNames(gone_parts), ", "));
+        /// Not left to the destructor, which a query holding the part delays: a part loaded under the same name would read these entries.
+        for (const auto & part : gone_parts)
+            asMutableDeletingPart(part)->clearCaches();
+        removePartsFinally(gone_parts);
+        return !gone_parts.empty();
+    };
+
+    /// The parts forgotten by name reuse (below) may still be held by a running query, which can write their columns cache
+    /// entries after `clearCaches`: `removeTable` advances the invalidation generation of the table, so such a deferred write is
+    /// dropped and a part loaded later under the same name cannot read it. The query condition cache has no such stamp per table.
+    auto invalidate_caches_of_reused_names = [&]
+    {
+        if (!getStorageID().hasUUID())
+            return;
+        getContext()->clearQueryConditionCache();
+        if (auto columns_cache = getContext()->getColumnsCache())
+            columns_cache->removeTable(getStorageID().uuid);
+    };
+
+    /// Forgotten before loading: a part no listed part covers, so it does not cover its replacements, and an inactive part listed only
+    /// on another disk, which would shadow that copy in `seed`. A writer can then reuse their names (block numbers restart from the
+    /// parts on disk), and the query condition cache still holds verdicts for them.
+    auto forget_first = [&](const IMergeTreeDataPart & part)
+    {
+        return (part.getState() != DataPartState::Active && listed_parts.contains(part.info))
+            || top_listed_parts.getContainingPart(part.info).empty();
+    };
+    if (forget_unlisted_parts(forget_first))
+        invalidate_caches_of_reused_names();
+
     PartLoadingTreeNodes parts_to_add;
 
-    /// Only an already-indexed active part shadows its subtree. Must be called with the parts lock held.
+    /// Only an already-indexed active part shadows its subtree, unless it is listed only on another disk (moved there).
+    /// Must be called with the parts lock held.
     std::function<void(const PartLoadingTree::NodePtr &)> seed = [&](const auto & node)
     {
         auto it = data_parts_by_info.find(node->info);
-        if (it == data_parts_by_info.end())
+        if (it == data_parts_by_info.end() || ((*it)->getState() == DataPartState::Active && is_unlisted(**it)))
         {
             parts_to_add.emplace_back(node);
             return;
@@ -4291,10 +4374,27 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
     {
         /// NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
         auto my_part = parts_to_add[i];
-        auto res = loadDataPartWithRetries(
-            my_part->info, my_part->name, my_part->disk, /*part_loading_node=*/nullptr,
-            DataPartState::PreActive, data_parts_mutex, loading_parts_initial_backoff_ms,
-            loading_parts_max_backoff_ms, loading_parts_max_tries);
+        auto load = [&]
+        {
+            return loadDataPartWithRetries(
+                my_part->info, my_part->name, my_part->disk, /*part_loading_node=*/nullptr,
+                DataPartState::PreActive, data_parts_mutex, loading_parts_initial_backoff_ms,
+                loading_parts_max_backoff_ms, loading_parts_max_tries);
+        };
+        LoadPartResult res;
+        try
+        {
+            res = load();
+        }
+        catch (const Exception & e)
+        {
+            /// Other contents under the name of an `Active` part listed only on another disk: forget that part first.
+            if (e.code() != ErrorCodes::DUPLICATE_DATA_PART
+                || !forget_unlisted_parts([&](const IMergeTreeDataPart & part) { return part.info == my_part->info; }))
+                throw;
+            invalidate_caches_of_reused_names();
+            res = load();
+        }
 
         /// A part loaded `Outdated` (e.g. rolled back) must not be committed: that would reset it to `PreActive`.
         if (res.is_broken || res.part->getState() == DataPartState::Outdated)
@@ -4319,7 +4419,7 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
             {
                 tryLogCurrentException(log,
                     fmt::format("The new data part {} has no usable UNIQUE KEY dense index - skip loading", res.part->name));
-                if (res.part->getState() == DataPartState::PreActive)
+                if (res.part->getState() == DataPartState::PreActive && !res.part->is_duplicate)
                 {
                     removePartsFromWorkingSetImmediatelyAndSetTemporaryState({res.part});
                     /// This removal skips `removePartsFinally`, so it owes the reclaim itself:
@@ -4329,10 +4429,51 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
                 continue;
             }
 
+            if (res.part->is_duplicate)
             {
+                /// The copy of a part listed only on another disk (moved there) replaces it under the same lock, so its rows stay
+                /// visible. Its unique key links stay: they are keyed by the part info, which the copy shares. Its contents are the
+                /// same (same checksums), so the serialization hints do not change.
                 auto part_lock = lockParts();
+                fiu_do_on(FailPoints::merge_tree_refresh_parts_commit_throw_once,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure into the commit of part {} in MergeTreeData::refreshDataPartsOnce", res.part->name);
+                });
+                auto it = data_parts_by_info.find(res.part->info);
+                if (it == data_parts_by_info.end() || (*it)->getState() != DataPartState::Active)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "The part replaced by the copy of {} is not active", res.part->name);
+                DataPartsVector moved_parts{*it};
+
+                /// Everything that can throw is done above: an exception between removing the moved part and adding its copy
+                /// would leave neither of them active.
+                NOEXCEPT_SCOPE({
+                    outdateRemovedPartsLocally(moved_parts, part_lock);
+                    modifyPartState(moved_parts.front(), DataPartState::Deleting, part_lock);
+                    data_parts_indexes.erase(it);
+
+                    res.part->is_duplicate = false;
+                    res.part->is_temp = false;
+                    res.part->setState(DataPartState::PreActive);
+                    auto part_it = data_parts_indexes.insert(res.part).first;
+                    modifyPartState(part_it, DataPartState::Active, part_lock);
+                    addPartContributionToColumnAndSecondaryIndexSizes(res.part);
+                    addPartContributionToUncompressedBytesInPatches(res.part);
+                    addPartContributionToDataVolume(res.part);
+                });
+                /// As for a forgotten part: a part created later under this name on the old disk must not read its cache entries.
+                asMutableDeletingPart(moved_parts.front())->clearCaches();
+                invalidate_caches_of_reused_names();
+            }
+            else
+            {
+                /// Declared before the lock: on an exception its destructor rolls back under `lockParts`.
                 Transaction transaction(*this, nullptr);
+                auto part_lock = lockParts();
                 preparePartForCommit(res.part, transaction, part_lock, false, false);
+                fiu_do_on(FailPoints::merge_tree_refresh_parts_commit_throw_once,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure into the commit of part {} in MergeTreeData::refreshDataPartsOnce", res.part->name);
+                });
                 transaction.commit(part_lock);
             }
 
@@ -4346,6 +4487,9 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
     has_non_adaptive_index_granularity_parts = have_non_adaptive_parts;
     has_lightweight_delete_parts = have_lightweight_in_parts;
     transactions_enabled = have_parts_with_version_metadata;
+
+    /// The rest are covered by a listed part. Forgotten only after it is committed, so their rows stay visible meanwhile.
+    forget_unlisted_parts([](const IMergeTreeDataPart &) { return true; });
 
     auto old_parts = grabOldParts(true);
 
@@ -5873,18 +6017,16 @@ size_t MergeTreeData::clearEmptyParts()
         }
     }
 
-    for (auto & name : parts_names_to_drop)
-    {
+    for (const auto & name : parts_names_to_drop)
         LOG_TRACE(log, "Will drop empty part {}", name);
-        dropPartNoWaitNoThrow(name);
-    }
+    dropPartsNoWaitNoThrow(parts_names_to_drop);
 
     return parts_names_to_drop.size();
 }
 
 size_t MergeTreeData::clearUnusedPatchParts()
 {
-    if (!supportsLightweightUpdate() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
+    if (!supportsPatchParts() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
         return 0;
 
     auto patch_parts = getPatchPartsVectorForInternalUsage();
@@ -5916,10 +6058,8 @@ size_t MergeTreeData::clearUnusedPatchParts()
     }
 
     for (const auto & name : patch_names_to_drop)
-    {
         LOG_INFO(log, "Will drop unused patch part {}", name);
-        dropPartNoWaitNoThrow(name);
-    }
+    dropPartsNoWaitNoThrow(patch_names_to_drop);
 
     return patch_names_to_drop.size();
 }
@@ -6295,6 +6435,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
         return {};
 
     auto analysis_context = Context::createCopy(context);
+    /// Column and TTL expressions are stored SQL: read table names in them as written.
+    analysis_context->setAllowCompoundTableIdentifierQualification(false);
     auto expression = buildQueryTree(ast, analysis_context);
 
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns);
@@ -6725,19 +6867,20 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 if (command.type == AlterCommand::RENAME_COLUMN && !command.ignore)
                     renames.push_back({command.column_name, command.rename_to});
 
+            /// Whether `new_ast` is `old_ast` up to the column renames of this ALTER.
+            auto is_kept = [&](const ASTPtr & old_ast, const ASTPtr & new_ast)
+            {
+                if (!old_ast || !new_ast)
+                    return false;
+                ASTPtr renamed = old_ast->clone();
+                for (auto & rename : renames)
+                    RenameColumnVisitor(rename).visit(renamed);
+                return renamed->getTreeHash(/*ignore_aliases=*/ false) == new_ast->getTreeHash(/*ignore_aliases=*/ false);
+            };
             auto check = [&](const ASTPtr & old_ast, const ASTPtr & new_ast, std::string_view clause)
             {
-                if (!new_ast)
-                    return;
-                if (old_ast)
-                {
-                    ASTPtr renamed = old_ast->clone();
-                    for (auto & rename : renames)
-                        RenameColumnVisitor(rename).visit(renamed);
-                    if (renamed->getTreeHash(/*ignore_aliases=*/ false) == new_ast->getTreeHash(/*ignore_aliases=*/ false))
-                        return;
-                }
-                KeyDescription::checkNoAlias(new_ast.get(), clause);
+                if (new_ast && !is_kept(old_ast, new_ast))
+                    KeyDescription::checkNoAlias(new_ast.get(), clause);
             };
             check(old_metadata.sorting_key.definition_ast, new_metadata.sorting_key.definition_ast, "ORDER BY");
             check(old_metadata.sampling_key.definition_ast, new_metadata.sampling_key.definition_ast, "SAMPLE BY");
@@ -6795,6 +6938,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 auto it = old_names.find(column.name);
                 const auto * old_column = it != old_names.end() && it->second ? old_metadata.columns.tryGet(*it->second) : nullptr;
                 check(old_column ? old_column->ttl : nullptr, column.ttl, "TTL");
+
+                if (column.ttl && !new_metadata.columns.hasPhysical(column.name)
+                    && !(old_column && !old_metadata.columns.hasPhysical(old_column->name) && is_kept(old_column->ttl, column.ttl)))
+                    throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot set TTL for {} column {}: it is not stored",
+                        toString(column.default_desc.kind), backQuote(column.name));
             }
         }
 
@@ -10304,13 +10452,21 @@ void MergeTreeData::addPartContributionToColumnAndSecondaryIndexSizes(const Data
     addPartContributionToColumnAndSecondaryIndexSizesUnlocked(part);
 }
 
+/// Modular like the subtraction in `removePartContributionToColumnAndSecondaryIndexSizes`, so a total it wrapped is restored.
+static void addSizeModular(ColumnSize & total, const ColumnSize & size)
+{
+    total.marks = common::addIgnoreOverflow(total.marks, size.marks);
+    total.data_compressed = common::addIgnoreOverflow(total.data_compressed, size.data_compressed);
+    total.data_uncompressed = common::addIgnoreOverflow(total.data_uncompressed, size.data_uncompressed);
+}
+
 void MergeTreeData::addPartContributionToColumnAndSecondaryIndexSizesUnlocked(const DataPartPtr & part) const
 {
     for (const auto & column : part->getColumns())
     {
         ColumnSize & total_column_size = column_sizes[column.name];
         ColumnSize part_column_size = part->getColumnSize(column.name);
-        total_column_size.add(part_column_size);
+        addSizeModular(total_column_size, part_column_size);
     }
 
     const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
@@ -10319,7 +10475,7 @@ void MergeTreeData::addPartContributionToColumnAndSecondaryIndexSizesUnlocked(co
     {
         IndexSize & total_secondary_index_size = secondary_index_sizes[index.name];
         IndexSize part_index_size = part->getSecondaryIndexSize(index.name);
-        total_secondary_index_size.add(part_index_size);
+        addSizeModular(total_secondary_index_size, part_index_size);
     }
 
     primary_index_size.add(part->getIndexSizeFromFile());
@@ -10513,7 +10669,11 @@ void MergeTreeData::checkAlterPartitionIsPossible(
                 }
                 else
                 {
-                    String partition_id = getPartitionIDFromQuery(command.partition, local_context);
+                    /// The partition of `ATTACH PARTITION ... FROM` is a partition of the source table.
+                    const auto source_table = tryGetSourceTableWithDifferentPartitionKey(command, local_context);
+                    const MergeTreeData & table_of_partition = source_table ? *source_table : *this;
+
+                    String partition_id = table_of_partition.getPartitionIDFromQuery(command.partition, local_context);
                     if (command.type == PartitionCommand::FORGET_PARTITION)
                     {
                         DataPartsSharedLock lock = readLockParts();
@@ -10854,6 +11014,9 @@ Pipe MergeTreeData::alterPartition(
                 break;
 
             case PartitionCommand::FORGET_PARTITION:
+                /// New parts of the partition get the names of the dropped ones, whose query condition cache entries may still exist.
+                /// Cleared first: the Keeper removal in `forgetPartition` can take effect even when it throws.
+                getContext()->clearQueryConditionCache();
                 forgetPartition(command.partition, query_context);
                 break;
 
@@ -10891,7 +11054,14 @@ Pipe MergeTreeData::alterPartition(
 
             case PartitionCommand::REPLACE_PARTITION:
             {
-                assertNotPatchPartition(*this, command.partition, query_context, command.replace ? "REPLACE PARTITION" : "ATTACH PARTITION FROM");
+                {
+                    /// The partition of `ATTACH PARTITION ... FROM` is a partition of the source table.
+                    const auto source_table = tryGetSourceTableWithDifferentPartitionKey(command, query_context);
+                    const MergeTreeData & table_of_partition = source_table ? *source_table : *this;
+                    assertNotPatchPartition(
+                        table_of_partition, command.partition, query_context, command.replace ? "REPLACE PARTITION" : "ATTACH PARTITION FROM");
+                }
+
                 if (command.replace)
                     checkPartitionCanBeDropped(command.partition, query_context);
 
@@ -11533,9 +11703,8 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(cons
 }
 
 /// The date part of a string that a conversion to `Date` or `Date32` reads, such as `toDate` or `CAST`. Like
-/// `ConvertThroughParsing::isAllRead`, they ignore what follows the date, without checking it, if it starts with a space
-/// or `T` and the string has the length of `YYYY-MM-DD hh:mm:ss`, optionally followed by a fraction of a second. So
-/// `toDate('2024-02-29 25:00:00')` is `2024-02-29`, while `toDate('2024-02-2/')` is an error.
+/// `ConvertThroughParsing::isAllRead`, they ignore the time of day after a space or `T` if the whole string is a
+/// `DateTime64`. So `toDate('2024-02-29 25:00:00')` is `2024-02-29`, while `toDate('2024-02-2/')` is an error.
 static std::string_view getDatePartOfDateText(std::string_view text)
 {
     LocalDate date;
@@ -11543,12 +11712,8 @@ static std::string_view getDatePartOfDateText(std::string_view text)
     if (!tryReadDateText(date, in) || in.eof() || (*in.position() != ' ' && *in.position() != 'T'))
         return text;
 
-    const size_t date_size = in.count();
-    if (text.size() == strlen("YYYY-MM-DD hh:mm:ss"))
-        return text.substr(0, date_size);
-    if (text.size() >= strlen("YYYY-MM-DD hh:mm:ss.x") && text[19] == '.'
-        && std::all_of(text.begin() + 20, text.end(), [](char c) { return isNumericASCII(c); }))
-        return text.substr(0, date_size);
+    if (isDateTimeText(text))
+        return text.substr(0, in.count());
     return text;
 }
 
@@ -11609,7 +11774,7 @@ static Field convertPartitionFieldToType(const Field & value, const DataTypePtr 
     auto column = nested_type->createColumn();
     column->insert(converted);
     WriteBufferFromOwnString parsed_text;
-    nested_type->getDefaultSerialization()->serializeText(*column, 0, parsed_text, {});
+    nested_type->getDefaultSerialization()->serializeText(*column, 0, parsed_text, getDefaultFormatSettings());
 
     bool spells_parsed_value = true;
     if (which.isDateOrDate32())
@@ -12301,6 +12466,8 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
         /// `discardSharedStorageSnapshot` before reading, see `StorageReplicatedMergeTree::updateLightweight`.
         execution_context = Context::createCopy(query_context);
     }
+    /// Read table names as written, like `MutationsInterpreter` does for the commands.
+    execution_context->setAllowCompoundTableIdentifierQualification(false);
 
     /// The predicate comes from a serialized mutation command that was re-parsed, so its set
     /// operations (`UNION`/`INTERSECT`/`EXCEPT`) are not normalized yet and the analyzer would
@@ -13276,6 +13443,108 @@ bool MergeTreeData::assertNoPatchesForParts(const DataPartsVector & parts, const
     }
 
     return true;
+}
+
+void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
+    const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot, std::string_view command) const
+{
+    if (parts.empty())
+        return;
+
+    auto parts_info = getPartsSnapshotInfo(parts);
+
+    IMutationsSnapshot::Params params
+    {
+        .metadata_version = metadata_snapshot->getMetadataVersion(),
+        .min_part_metadata_version = parts_info.min_metadata_version,
+        .min_part_data_versions = std::move(parts_info.min_data_versions),
+        .max_mutation_versions = nullptr,
+        .need_data_mutations = false,
+        .need_alter_mutations = false,
+        .need_patch_parts = false,
+        .has_lightweight_delete_parts = parts_info.has_lightweight_delete_parts,
+    };
+
+    std::vector<MutationsSnapshotPtr> mutations_snapshots{getMutationsSnapshot(params)};
+
+    /// Under a concurrent `ALTER` neither view of the schema is authoritative: the caller's snapshot can
+    /// predate a rename this mutation list already has, and the live one can already have dropped its
+    /// target. A name in either view is one some reader still resolves, so ask about their union.
+    auto live_metadata = getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ true);
+
+    /// A replicated source reports conversions only up to this bound, so the version its readers are at
+    /// gives a second list. Dropping a rename's target erases that rename, so neither list dominates.
+    if (live_metadata->getMetadataVersion() > params.metadata_version)
+    {
+        params.metadata_version = live_metadata->getMetadataVersion();
+        mutations_snapshots.push_back(getMutationsSnapshot(params));
+    }
+
+    if (std::ranges::none_of(mutations_snapshots, [](const auto & snapshot) { return snapshot->hasMetadataMutations(); }))
+        return;
+
+    auto table_columns = metadata_snapshot->getColumns().getAllPhysical().getNameSet();
+    for (const auto & column : live_metadata->getColumns().getAllPhysical())
+        table_columns.insert(column.name);
+
+    for (const auto & part : parts)
+    {
+        for (const auto & mutations_snapshot : mutations_snapshots)
+        {
+            auto commands = mutations_snapshot->getOnFlyMutationCommandsForPart(part);
+            if (commands.empty())
+                continue;
+
+            /// A lost conversion matters only where it changes which column of the part a column of the table
+            /// reads, so these are a reader's own lookups: the `Nested` sharing that decides whether dropping
+            /// `n` also drops the part's `n.a`, and the marker that stands in for a column skipped on insert.
+            AlterConversions conversions(commands, PatchPartsForReader{}, getContext());
+            bool share_nested = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+            auto part_columns = part->getColumns().getNameSet();
+            const auto & serialization_infos = part->getSerializationInfos();
+
+            bool reads_differently = std::ranges::any_of(table_columns, [&](const auto & column_name)
+            {
+                auto name_in_part = conversions.isColumnRenamed(column_name)
+                    ? conversions.getColumnOldName(column_name)
+                    : column_name;
+
+                bool dropped_in_part = conversions.isColumnDropped(name_in_part, share_nested);
+                /// A marker is invalidated by a drop of the name the table has now as well.
+                bool marker_dropped = dropped_in_part || conversions.isColumnDropped(column_name, share_nested);
+
+                bool read_in_source = (part_columns.contains(name_in_part) && !dropped_in_part)
+                    || (serialization_infos.isMissingColumn(name_in_part) && !marker_dropped);
+                bool read_in_clone = part_columns.contains(column_name) || serialization_infos.isMissingColumn(column_name);
+
+                return read_in_source != read_in_clone || (read_in_source && name_in_part != column_name);
+            });
+
+            if (!reads_differently)
+                continue;
+
+            const auto & partition_id = part->info.getPartitionId();
+            auto table_name = getStorageID().getFullTableName();
+
+            /// A merge does replace a cleared column's values with defaults, but leaves the command pending,
+            /// so only the mutation itself discharges a `CLEAR COLUMN`.
+            bool any_clear = std::ranges::any_of(commands, [](const auto & mutation_command) { return mutation_command.clear; });
+            auto materialize_step = any_clear
+                ? fmt::format("1. Wait for the pending CLEAR COLUMN mutation of table {} to complete.", table_name)
+                : fmt::format("1. Run query \"OPTIMIZE TABLE {} PARTITION ID '{}' FINAL\" to materialize them into the parts.",
+                    table_name, partition_id);
+
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Cannot execute command \"{}\" because part {} of table {} has {} unapplied metadata mutation command(s). "
+                "They are applied while reading from {}, but a part cloned into another table records that table's "
+                "metadata version, whose mutation history does not contain them, so the affected columns would read "
+                "as default (or as stale pre-drop data) with no error.\n"
+                "To execute it you need to:\n"
+                "{}\n"
+                "2. Retry command \"{}\"",
+                command, part->name, table_name, commands.size(), table_name, materialize_step, command);
+        }
+    }
 }
 
 namespace
@@ -14405,7 +14674,42 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
     LOG_ERROR(log, "Table definition is incorrect. {}. It may lead to corruption of data or crashes. You need to resolve it manually", message);
 }
 
-MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(IStorage & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot) const
+bool MergeTreeData::hasSamePartitionKey(const StorageInMemoryMetadata & lhs, const StorageInMemoryMetadata & rhs)
+{
+    /// The definitions are compared as text, so the text must not depend on whether the user has
+    /// written redundant parentheses: `PARTITION BY (a)` and `PARTITION BY a` are the same key.
+    auto query_to_string = [] (const ASTPtr & ast)
+    {
+        return ast ? ast->formatIgnoringRedundantParentheses() : "";
+    };
+
+    return query_to_string(lhs.getPartitionKeyAST()) == query_to_string(rhs.getPartitionKeyAST());
+}
+
+std::shared_ptr<const MergeTreeData> MergeTreeData::tryGetSourceTableWithDifferentPartitionKey(const PartitionCommand & command, ContextPtr local_context) const
+{
+    if (command.type != PartitionCommand::REPLACE_PARTITION || command.replace)
+        return nullptr;
+
+    auto source_table_id = local_context->tryResolveStorageID({command.from_database, command.from_table});
+    if (!source_table_id)
+        return nullptr;
+
+    auto source_data = castStorage<MergeTreeData>(DatabaseCatalog::instance().tryGetTable(source_table_id, local_context), DeferredTable::Load);
+    if (!source_data)
+        return nullptr;
+
+    const auto source_metadata_snapshot = source_data->getInMemoryMetadataPtr(local_context, false);
+    const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+    if (hasSamePartitionKey(*source_metadata_snapshot, *metadata_snapshot))
+        return nullptr;
+
+    return source_data;
+}
+
+MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
+    IStorage & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
+    bool allow_different_partition_key) const
 {
     /// NOLINT(storage-cast): a reference, and the `StoragePtr` overload below resolves the proxy.
     MergeTreeData * src_data = dynamic_cast<MergeTreeData *>(&source_table);
@@ -14427,11 +14731,14 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(IStorage & sour
     if (query_to_string(my_snapshot->getSortingKeyAST()) != query_to_string(src_snapshot->getSortingKeyAST()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different ordering");
 
-    if (query_to_string(my_snapshot->getPartitionKeyAST()) != query_to_string(src_snapshot->getPartitionKeyAST()))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different partition key");
-
     if (format_version != src_data->format_version)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different format_version");
+
+    /// A part of a table with a different partition key is adopted with another partition, which the caller has to find.
+    /// It is not possible for the tables with the old syntax: the names of their parts have the range of dates.
+    if (!hasSamePartitionKey(*my_snapshot, *src_snapshot)
+        && (!allow_different_partition_key || format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different partition key");
 
     if (query_to_string(my_snapshot->getPrimaryKey().expression_list_ast)
         != query_to_string(src_snapshot->getPrimaryKey().expression_list_ast))
@@ -14465,9 +14772,10 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(IStorage & sour
 }
 
 MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
-    const StoragePtr & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot) const
+    const StoragePtr & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
+    bool allow_different_partition_key) const
 {
-    return checkStructureAndGetMergeTreeData(*resolveStorageProxyLoading(source_table), src_snapshot, my_snapshot);
+    return checkStructureAndGetMergeTreeData(*resolveStorageProxyLoading(source_table), src_snapshot, my_snapshot, allow_different_partition_key);
 }
 
 /// must_on_same_disk=false is used only when attach partition; Both for same disk and different disk.
@@ -14479,9 +14787,15 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::cloneAn
     const IDataPartStorage::ClonePartParams & params,
     const ReadSettings & read_settings,
     const WriteSettings & write_settings,
-    bool must_on_same_disk)
+    bool must_on_same_disk,
+    const MergeTreePartition * adopted_partition)
 {
     chassert(!isStaticStorage());
+
+    /// The files of the partition are written anew for an adopted part, so they are not shared with the source part.
+    if (adopted_partition && params.hardlinked_files)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Cannot track the hardlinked files of part {}, which is cloned with another partition", src_part->name);
 
     /// Check that the storage policy contains the disk where the src_part is located.
     bool on_same_disk = false;
@@ -14525,6 +14839,14 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::cloneAn
 
     /// A clone that rewrites the archive of a packed part buffers the whole part, the same as writing a new part.
     params_with_invalidated_columns.max_bytes_to_buffer_for_packed_part = (*getSettings())[MergeTreeSetting::max_bytes_to_buffer_for_packed_part];
+
+    /// The clone of an adopted part writes these files anew (see below), so they must not be hardlinks:
+    /// writing over a hardlink would change the file of the source part.
+    if (adopted_partition)
+    {
+        params_with_invalidated_columns.files_to_copy_instead_of_hardlinks.insert("partition.dat");
+        params_with_invalidated_columns.files_to_copy_instead_of_hardlinks.insert("checksums.txt");
+    }
 
     /// `freeze` rejects a non-empty destination, so reclaim the leftover here, once the destination disk
     /// is known (the claim itself was taken above).
@@ -14577,6 +14899,60 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::cloneAn
         out_metadata->finalize();
         if ((*getSettings())[MergeTreeSetting::fsync_after_insert])
             out_metadata->sync();
+    }
+
+    if (adopted_partition)
+    {
+        /// The part comes from a table with a different partition key. The clone has the files of the source part,
+        /// and the ones that depend on the partition key are replaced here, before the part is loaded:
+        /// - `partition.dat` has the partition of this table;
+        /// - the min-max index keeps the columns of the partition key of this table. They are columns of the partition key
+        ///   of the source table as well (see `getPartitionOfAdoptedParts`), and the index of its other columns is removed;
+        /// - `checksums.txt` lists the files above.
+        /// The files that are written here are copies (see above), and the other ones are only removed.
+        if (!dst_part_storage->hasActiveTransaction())
+        {
+            dst_part_storage->beginTransaction();
+            /// A packed part rewrites the whole archive on commit of this transaction.
+            if (params_with_invalidated_columns.max_bytes_to_buffer_for_packed_part)
+                dst_part_storage->setTemporaryDataForTransaction(params.temporary_data, params_with_invalidated_columns.max_bytes_to_buffer_for_packed_part);
+        }
+
+        const bool sync = (*getSettings())[MergeTreeSetting::fsync_after_insert];
+        MergeTreeDataPartChecksums checksums = src_part->checksums;
+
+        const auto src_minmax_columns = getMinMaxColumns(
+            *src_part->getMetadataSnapshot(), src_part->storage.getSettings(), MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
+        const auto minmax_columns = getMinMaxColumns(*metadata_snapshot, getSettings(), MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY).getNameSet();
+
+        for (const auto & column : src_minmax_columns)
+        {
+            if (minmax_columns.contains(column.name))
+                continue;
+
+            const String file_name = "minmax_" + MergeTreePartMinMaxIndex::getFileColumnName(column.name, src_part->checksums) + ".idx";
+            dst_part_storage->removeFileIfExists(file_name);
+            checksums.files.erase(file_name);
+        }
+
+        checksums.files.erase("partition.dat");
+        if (auto out_partition = adopted_partition->store(metadata_snapshot, getContext(), *dst_part_storage, checksums))
+        {
+            out_partition->finalize();
+            if (sync)
+                out_partition->sync();
+        }
+        else
+        {
+            /// This table has no partition key.
+            dst_part_storage->removeFileIfExists("partition.dat");
+        }
+
+        auto out_checksums = dst_part_storage->writeFile("checksums.txt", 4096, write_settings);
+        checksums.write(*out_checksums);
+        out_checksums->finalize();
+        if (sync)
+            out_checksums->sync();
     }
 
     LOG_DEBUG(log, "Clone{} part {} to {}{}",
@@ -15499,6 +15875,7 @@ AlterConversionsPtr MergeTreeData::getAlterConversionsForPart(
             .source_data_version = patch.source_data_version,
             .perform_alter_conversions = patch.perform_alter_conversions,
             .sorting_key = std::move(patch.sorting_key),
+            .sorted_by_identity_within_keys = patch.sorted_by_identity_within_keys,
             .stored_sorting_key_columns = std::move(patch.stored_sorting_key_columns),
         });
     }
@@ -15567,20 +15944,23 @@ PatchPartMetadata MergeTreeData::getPatchPartMetadata(const IMergeTreeDataPart &
     return patch_metadata;
 }
 
-std::shared_ptr<const KeyDescription> MergeTreeData::getPatchPartSortingKey(const IMergeTreeDataPart & patch_part) const
+std::pair<std::shared_ptr<const KeyDescription>, bool> MergeTreeData::getPatchPartSortingKey(const IMergeTreeDataPart & patch_part) const
 {
     auto patch_metadata = getPatchPartMetadata(patch_part, getContext());
+    const auto & patch_sorting_key = patch_metadata.metadata->getSortingKey();
 
     std::lock_guard lock(patch_parts_sorting_keys_mutex);
     auto main_metadata = getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
-    size_t effective_key_size = getEffectivePatchSortingKeySize(patch_metadata.metadata->getSortingKey(), main_metadata);
+    size_t effective_key_size = getEffectivePatchSortingKeySize(patch_sorting_key, main_metadata);
 
     auto & sorting_key = patch_parts_sorting_keys_cache[effective_key_size];
 
     if (!sorting_key)
         sorting_key = getEffectivePatchSortingKey(effective_key_size, main_metadata);
 
-    return sorting_key;
+    /// A patch part is sorted by (<stored key>, _block_number, _block_offset).
+    bool sorted_by_identity_within_keys = effective_key_size + 2 == patch_sorting_key.column_names.size();
+    return {sorting_key, sorted_by_identity_within_keys};
 }
 
 MergeTreeData::MergingParams MergeTreeData::getMergingParamsForPatchParts()
@@ -15591,7 +15971,7 @@ MergeTreeData::MergingParams MergeTreeData::getMergingParamsForPatchParts()
     return params;
 }
 
-std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() const
 {
     /// TODO(unique-key): support lightweight updates.
     if (auto uk_metadata = getInMemoryMetadataPtr(getContext(), false); uk_metadata->hasUniqueKey())
@@ -15620,6 +16000,60 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
     return {};
 }
 
+std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+{
+    if (auto supports = supportsPatchParts(); !supports)
+        return supports;
+
+    /// Patch parts read these virtual columns by name, so a table column with the same name hides them.
+    const auto metadata = getInMemoryMetadataPtr(getContext(), false);
+    const auto & columns = metadata->getColumns();
+    for (const auto & column : getAllPatchPartSystemColumns())
+    {
+        if (columns.has(column.name))
+            return std::unexpected(PreformattedMessage::create(
+                "Lightweight updates are not supported for tables with a column named {}, "
+                "because lightweight updates use the virtual column with this name. "
+                "Rename the column to use lightweight updates",
+                backQuote(column.name)));
+    }
+
+    return {};
+}
+
+std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdateOfColumns(
+    const StorageInMemoryMetadata & metadata, const NameSet & updated_columns, const ContextPtr & query_context)
+{
+    if (updated_columns.empty() || !metadata.hasAnyTTL())
+        return {};
+
+    /// A lightweight update also writes the MATERIALIZED columns it recalculates into the patch.
+    NameSet changed_columns = updated_columns;
+    const auto & columns = metadata.getColumns();
+    MaterializedColumnDependencies materialized_dependencies(columns, query_context);
+    for (const auto & column : columns.getMaterialized())
+    {
+        if (!materialized_dependencies.findColumnsToRecalculate(column.name, updated_columns).empty())
+            changed_columns.insert(column.name);
+    }
+
+    auto ttl_only = [](const String &, ColumnDependency::Kind) { return false; };
+    std::set<String> ttl_columns;
+    for (const auto & dependency : metadata.getColumnDependencies(changed_columns, /*include_ttl_target=*/ false, ttl_only))
+    {
+        if (dependency.kind == ColumnDependency::TTL_EXPRESSION && changed_columns.contains(dependency.column_name))
+            ttl_columns.insert(backQuote(dependency.column_name));
+    }
+
+    if (ttl_columns.empty())
+        return {};
+
+    return std::unexpected(PreformattedMessage::create(
+        "Cannot execute a lightweight update of columns {}, because a TTL expression depends on them "
+        "and a lightweight update does not recalculate TTL. Use ALTER TABLE ... UPDATE with alter_update_mode = 'heavy' instead",
+        fmt::join(ttl_columns, ", ")));
+}
+
 MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(const MutationCommands & commands, ContextPtr query_context)
 {
     auto it = std::ranges::find_if(commands, [](const auto & cmd) { return cmd.type != MutationCommand::UPDATE; });
@@ -15631,6 +16065,9 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
     NamesAndTypesList system_columns;
     MutationCommands commands_to_run;
     const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
+    if (auto supports = supportsLightweightUpdateOfColumns(*metadata_snapshot, commands.getAllUpdatedColumns(), query_context); !supports)
+        throw Exception(std::move(supports.error()), ErrorCodes::CANNOT_UPDATE_COLUMN);
+
     const MergeTreePatchPartsVersion patch_parts_version = (*getSettings())[MergeTreeSetting::patch_parts_version];
 
     switch (patch_parts_version)
@@ -16315,8 +16752,14 @@ void MergeTreeData::discardSharedStorageSnapshot(const ContextPtr & query_contex
     if (!query_metadata_cache)
         return;
 
-    auto [cache, lock] = query_metadata_cache->getStorageSnapshotCache();
-    cache->erase(this);
+    {
+        auto [cache, lock] = query_metadata_cache->getStorageSnapshotCache();
+        cache->erase(this);
+    }
+    {
+        auto [cache, lock] = query_metadata_cache->getStorageMetadataCache();
+        cache->erase(this);
+    }
 }
 
 StorageSnapshotPtr
