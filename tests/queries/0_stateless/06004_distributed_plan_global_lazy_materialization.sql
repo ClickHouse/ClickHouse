@@ -11,6 +11,8 @@ DROP TABLE IF EXISTS t_dp_glm_final;
 DROP TABLE IF EXISTS t_dp_glm_key_name;
 DROP TABLE IF EXISTS t_dp_glm_default;
 DROP TABLE IF EXISTS t_dp_glm_default_dep;
+DROP TABLE IF EXISTS t_dp_glm_mutation;
+DROP TABLE IF EXISTS t_dp_glm_conversion;
 
 CREATE TABLE t_dp_glm (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
@@ -117,6 +119,37 @@ SETTINGS make_distributed_plan = 1;
 SELECT 'distributed dependency', count(), countIf(e != 0) FROM (SELECT id, e, payload FROM t_dp_glm_default_dep WHERE e = 0 ORDER BY k, id LIMIT 20)
 SETTINGS make_distributed_plan = 1;
 
+SELECT '-- mutations and conversions';
+-- A data mutation applied on the fly whose predicate reads a column filled from a non-deterministic default deletes other
+-- rows in each read.
+CREATE TABLE t_dp_glm_mutation (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi';
+INSERT INTO t_dp_glm_mutation SELECT number, (number * 7919) % 1000003, repeat('x', 200) FROM numbers(20000);
+SYSTEM STOP MERGES t_dp_glm_mutation;
+ALTER TABLE t_dp_glm_mutation ADD COLUMN r UInt64 DEFAULT rand64() % 2;
+ALTER TABLE t_dp_glm_mutation DELETE WHERE r = 0 SETTINGS mutations_sync = 0;
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, payload FROM t_dp_glm_mutation ORDER BY k, id LIMIT 100 SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 1);
+SELECT 'distributed on the fly', count() FROM (SELECT id, payload FROM t_dp_glm_mutation ORDER BY k, id LIMIT 100)
+SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 1;
+-- Not applied on the fly, the mutation does not change the reads.
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, payload FROM t_dp_glm_mutation ORDER BY k, id LIMIT 100 SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 0);
+-- A part that has a column with another type converts it, which can throw for a row the filters drop: the query evaluates
+-- them again.
+CREATE TABLE t_dp_glm_conversion (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_dp_glm_conversion VALUES (0, 0, '7'), (1, 1, 'bad'), (2, 2, '7'), (3, 3, 'bad');
+SYSTEM STOP MERGES t_dp_glm_conversion;
+ALTER TABLE t_dp_glm_conversion MODIFY COLUMN payload UInt64 SETTINGS alter_sync = 0, mutations_sync = 0;
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%') > 0, countIf(explain LIKE '%Prewhere filter column%')
+FROM (EXPLAIN actions = 1 SELECT id, payload FROM t_dp_glm_conversion PREWHERE id % 2 = 0 ORDER BY k LIMIT 1
+    SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 0);
+SELECT 'distributed conversion', id, payload FROM t_dp_glm_conversion PREWHERE id % 2 = 0 ORDER BY k LIMIT 1
+SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 0;
+-- `LIMIT` and `OFFSET` that overflow their sum are above the limit for lazy materialization.
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 18446744073709551615 OFFSET 1 SETTINGS make_distributed_plan = 1);
+
 SELECT '-- part starting offsets';
 -- Every task numbers the rows like the initiator, in a bucketed read and in a read that is not split into buckets: the
 -- global row indexes of the table are 0 to 59999, whatever its parts are.
@@ -164,3 +197,5 @@ DROP TABLE t_dp_glm_final;
 DROP TABLE t_dp_glm_key_name;
 DROP TABLE t_dp_glm_default;
 DROP TABLE t_dp_glm_default_dep;
+DROP TABLE t_dp_glm_mutation;
+DROP TABLE t_dp_glm_conversion;

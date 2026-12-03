@@ -5673,6 +5673,15 @@ Names ReadFromMergeTree::getLazilyReadColumns(const NameSet & required_outputs) 
     return columns_to_remove;
 }
 
+NameSet ReadFromMergeTree::getColumnsFilledFromNonDeterministicDefaults(const Names & column_names) const
+{
+    return getNonDeterministicDefaults(
+        column_names, storage_snapshot->metadata->getColumns(), [&](const String & column)
+        {
+            return isFilledFromDefaultInSomePart(column, getParts(), storage_snapshot->metadata, mutations_snapshot, context);
+        }, context);
+}
+
 std::unique_ptr<LazilyReadFromMergeTree> ReadFromMergeTree::keepOnlyRequiredColumnsAndCreateLazyReadStep(const NameSet & required_outputs)
 {
     if (output_header == nullptr)

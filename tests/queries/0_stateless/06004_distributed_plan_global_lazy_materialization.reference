@@ -27,6 +27,13 @@ distributed	5	16948845366463731598
 0
 distributed subcolumn	20	0
 distributed dependency	20	0
+-- mutations and conversions
+0
+distributed on the fly	100
+1
+1	2
+distributed conversion	0	7
+0
 -- part starting offsets
 local	60000	60000	0	59999	1799970000
 distributed	60000	60000	0	59999	1799970000

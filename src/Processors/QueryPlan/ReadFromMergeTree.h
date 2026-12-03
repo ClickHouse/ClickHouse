@@ -734,6 +734,9 @@ public:
     /// The columns `keepOnlyRequiredColumnsAndCreateLazyReadStep` would move to the lazy read, without moving
     /// them: the read keeps more than it is asked to, such as the inputs of PREWHERE and virtual columns.
     Names getLazilyReadColumns(const NameSet & required_outputs) const;
+    /// Of `column_names`, the ones some part fills from a non-deterministic default, so that two reads of a row give
+    /// different values (see `getNonDeterministicDefaults`).
+    NameSet getColumnsFilledFromNonDeterministicDefaults(const Names & column_names) const;
 
     /// The output positions a lazy read can read, after `removeUnusedColumns` with `unneeded_output_positions`: the
     /// storage columns that are not virtual, and that no part fills from a non-deterministic default. Some of them the

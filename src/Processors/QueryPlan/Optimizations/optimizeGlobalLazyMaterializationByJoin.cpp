@@ -7,8 +7,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinOperator.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
@@ -20,6 +18,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <base/arithmeticOverflow.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
@@ -62,33 +61,6 @@ bool isDeterministic(const ActionsDAG & dag)
     return !dag.hasNonDeterministicOrStatefulFunctions();
 }
 
-/// Conservative: a function that is not a known deterministic function, such as a user-defined one, is not deterministic.
-bool isDeterministic(const IAST & ast, const ContextPtr & context)
-{
-    if (const auto * function = ast.as<ASTFunction>())
-    {
-        const auto resolver = FunctionFactory::instance().tryGet(function->name, context);
-        if (!resolver || !resolver->isDeterministic())
-            return false;
-    }
-    return std::ranges::all_of(ast.children, [&](const auto & child) { return isDeterministic(*child, context); });
-}
-
-/// The names of the identifiers in an expression.
-VectorWithMemoryTracking<String> getIdentifierNames(const IAST & ast)
-{
-    VectorWithMemoryTracking<String> names;
-    auto collect = [&](const auto & self, const IAST & node) -> void
-    {
-        if (const auto * identifier = node.as<ASTIdentifier>())
-            names.push_back(identifier->name());
-        for (const auto & child : node.children)
-            self(self, *child);
-    };
-    collect(collect, ast);
-    return names;
-}
-
 std::optional<Chain> matchChain(QueryPlan::Node & limit_node, const QueryPlanOptimizationSettings & settings)
 {
     const auto * limit_step = typeid_cast<const LimitStep *>(limit_node.step.get());
@@ -102,9 +74,10 @@ std::optional<Chain> matchChain(QueryPlan::Node & limit_node, const QueryPlanOpt
     };
 
     const size_t max_limit = settings.max_limit_for_lazy_materialization;
-    const size_t limit_with_offset = limit_step->getLimit() + limit_step->getOffset();
+    size_t limit_with_offset = 0;
+    const bool overflows = common::addOverflow(limit_step->getLimit(), limit_step->getOffset(), limit_with_offset);
     if (limit_step->withTies() || limit_step->alwaysReadTillEnd() || limit_step->getLimit() == 0
-        || (max_limit && limit_with_offset > max_limit))
+        || overflows || (max_limit && limit_with_offset > max_limit))
         return reject("WITH TIES, a read till the end, or above the limit for lazy materialization");
 
     Chain chain;
@@ -146,6 +119,9 @@ std::optional<Chain> matchChain(QueryPlan::Node & limit_node, const QueryPlanOpt
     /// `STREAM`, sampling, patch parts and columns that shadow the part offset virtual columns.
     if (!canUseLazyMaterializationForReadingStep(read))
         return reject("the read does not support lazy materialization");
+    /// `GraphiteMergeTree`.
+    if (!read->canRemoveUnusedColumns())
+        return reject("the read cannot remove unused columns");
 
     /// The bucket of a `FINAL` read is a primary key range, and the read is not pruned by the runtime filter.
     if (read->isQueryWithFinal())
@@ -174,39 +150,31 @@ std::optional<Chain> matchChain(QueryPlan::Node & limit_node, const QueryPlanOpt
         || std::ranges::any_of(chain.steps, [&](const auto * step_node) { return has_key_name(*step_node->step->getOutputHeader()); }))
         return reject("a column has the name of a key of the join");
 
-    /// A part written before a column was added evaluates the default expression of the column when it is read. The two
-    /// reads must give a row the same value, and the query must not evaluate the default for rows its filters drop, which
-    /// the read without them would do (for example, a default that throws for such a row).
-    /// A default can refer to other columns, which take their own defaults, and a subcolumn takes the default of its column.
+    /// The two reads must give a row the same values: no column of the read may be filled from a non-deterministic default
+    /// in some part, and the read must not compute columns again with one, as a data mutation applied on the fly does.
+    if (const auto non_deterministic = read->getColumnsFilledFromNonDeterministicDefaults(read->getAllColumnNames()); !non_deterministic.empty())
+        return reject(fmt::format("column {} is filled from a non-deterministic default", *non_deterministic.begin()));
+    if (read->recomputesColumnsNonDeterministically())
+        return reject("the read computes columns again with a non-deterministic expression");
+
+    /// Without the filters, the query would compute for the rows they drop what the read with them does not: the default of
+    /// a column a part lacks, the conversion of one it has with another type, a mutation applied on the fly. Each can throw.
     const auto & columns = read->getStorageMetadata()->getColumns();
-    auto get_name_in_storage = [&](const String & name) -> std::optional<String>
-    {
-        if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
-            return column->getNameInStorage();
-        return std::nullopt;
-    };
-    VectorWithMemoryTracking<String> to_check;
-    UnorderedSetWithMemoryTracking<String> checked;
+    if (const auto mutations = read->getMutationsSnapshot(); mutations && (mutations->hasDataMutations() || mutations->hasAlterMutations()))
+        chain.keep_filters = true;
     for (const auto & name : read->getAllColumnNames())
     {
-        if (auto name_in_storage = get_name_in_storage(name); name_in_storage && checked.insert(*name_in_storage).second)
-            to_check.push_back(std::move(*name_in_storage));
-    }
-    while (!to_check.empty())
-    {
-        const String name = std::move(to_check.back());
-        to_check.pop_back();
-        const auto column_default = columns.getDefault(name);
-        if (!column_default || !column_default->expression)
+        if (chain.keep_filters)
+            break;
+        const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        if (!column)
             continue;
-        if (!isDeterministic(*column_default->expression, read->getContext()))
-            return reject(fmt::format("the default expression of column {} is not deterministic", name));
-        chain.keep_filters = true;
-        for (const auto & identifier : getIdentifierNames(*column_default->expression))
+        const auto column_in_table = columns.getPhysical(column->getNameInStorage());
+        chain.keep_filters = std::ranges::any_of(read->getParts(), [&](const RangesInDataPart & part)
         {
-            if (auto name_in_storage = get_name_in_storage(identifier); name_in_storage && checked.insert(*name_in_storage).second)
-                to_check.push_back(std::move(*name_in_storage));
-        }
+            const auto column_in_part = part.data_part->tryGetColumn(column_in_table.name);
+            return !column_in_part || !column_in_part->type->equals(*column_in_table.type);
+        });
     }
 
     /// Analyzed here, before the copy for the subquery, which then has the same parts and ranges.
