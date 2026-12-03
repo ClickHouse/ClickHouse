@@ -1702,36 +1702,39 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     size_t evicted_size = 0;
     size_t evicted_elements = 0;
 
+    auto finalize_batch = [&](const EvictionBatchPtr & batch)
+    {
+        /// Subtract the full footprint, failures included: at this point we know what failed, and
+        /// those bytes are still in `current_size` (their queue entries were never invalidated),
+        /// so dropping them from `in_flight` puts them back into the projection and the next pass
+        /// re-targets them. While a batch is in flight its failures are unknown, so the projection
+        /// is optimistic for at most one iteration; the periodic reschedule self-corrects.
+        in_flight_size -= batch->candidates->bytes();
+        in_flight_elements -= batch->candidates->size();
+        try
+        {
+            batch->candidates->afterEvictWrite();
+            batch->candidates->afterEvictState(cache_state_guard.lock());
+
+            /// Per-segment eviction metrics are updated in `onSegmentEvictedInTheBackground`.
+            /// Here we only sum the actually removed amount (failures excluded) for the log.
+            const auto failed = batch->candidates->getFailedCandidates();
+            evicted_size += batch->candidates->bytes() - failed.total_cache_size;
+            evicted_elements += batch->candidates->size() - failed.total_cache_elements;
+        }
+        catch (...)
+        {
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
+            tryLogCurrentException(log, "Failed to finalize evicted file segments");
+            chassert(false);
+        }
+    };
+
     auto finalize_removed = [&](bool blocking)
     {
         EvictionBatchPtr batch;
         while (blocking ? pending_finalization_queue.pop(batch) : pending_finalization_queue.tryPop(batch))
-        {
-            /// Subtract the full footprint, failures included: at this point we know what failed, and
-            /// those bytes are still in `current_size` (their queue entries were never invalidated),
-            /// so dropping them from `in_flight` puts them back into the projection and the next pass
-            /// re-targets them. While a batch is in flight its failures are unknown, so the projection
-            /// is optimistic for at most one iteration; the periodic reschedule self-corrects.
-            in_flight_size -= batch->candidates->bytes();
-            in_flight_elements -= batch->candidates->size();
-            try
-            {
-                batch->candidates->afterEvictWrite();
-                batch->candidates->afterEvictState(cache_state_guard.lock());
-
-                /// Per-segment eviction metrics are updated in `onSegmentEvictedInTheBackground`.
-                /// Here we only sum the actually removed amount (failures excluded) for the log.
-                const auto failed = batch->candidates->getFailedCandidates();
-                evicted_size += batch->candidates->bytes() - failed.total_cache_size;
-                evicted_elements += batch->candidates->size() - failed.total_cache_elements;
-            }
-            catch (...)
-            {
-                ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
-                tryLogCurrentException(log, "Failed to finalize evicted file segments");
-                chassert(false);
-            }
-        }
+            finalize_batch(batch);
     };
 
     try
@@ -1820,6 +1823,15 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
             const size_t batch_size = batch->candidates->size();
             if (batch_size == 0)
             {
+                /// Entries of a key locked by a remover are skipped while collecting,
+                /// so retry once a removal in flight is finalized.
+                EvictionBatchPtr removed_batch;
+                if (in_flight_elements && pending_finalization_queue.pop(removed_batch))
+                {
+                    finalize_batch(removed_batch);
+                    continue;
+                }
+
                 /// Eviction was required (`eviction_info` was non-null) but nothing could be
                 /// collected: the cache is still above the target with no releasable candidates.
                 /// Report CANNOT_EVICT so the final log line does not claim the target was drained.
