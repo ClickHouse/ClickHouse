@@ -1360,6 +1360,9 @@ std::expected<IcebergRESTCatalogService::PreparedTableCommit, IcebergRESTRespons
 
     try
     {
+        /// Requirements and updates read optional fields without a check.
+        fillOptionalTableMetadataFields(*prepared.metadata);
+
         if (const auto result = checkTableRequirements(*prepared.metadata, requirements); !result)
             return std::unexpected(makeConflictError("CommitFailedException", result.error()));
 

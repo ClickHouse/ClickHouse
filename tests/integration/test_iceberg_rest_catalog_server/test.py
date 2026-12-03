@@ -1926,6 +1926,21 @@ def test_register_and_unregister_table(started_cluster):
     second = commit_table(ns, "t2", assert_main_at(100), append_updates(fake_snapshot(200, 2))).json()
     assert second["metadata"]["current-snapshot-id"] == 200
 
+    # Other writers omit optional fields or write null, as Iceberg Java does for the current snapshot of an empty table.
+    foreign = create_table(ns, "foreign").json()
+    unregister_table(ns, "foreign")
+    metadata = foreign["metadata"]
+    metadata["current-snapshot-id"] = None
+    for key in ["properties", "snapshots", "snapshot-log", "metadata-log", "refs"]:
+        del metadata[key]
+    data = json.dumps(metadata).encode()
+    foreign_location = f"{metadata['location']}/metadata/00000-{uuid.uuid4()}.metadata.json"
+    cluster.minio_client.put_object(BUCKET, metadata_key(foreign_location), io.BytesIO(data), len(data))
+    register_table(ns, "foreign", foreign_location)
+    committed = commit_table(ns, "foreign", assert_main_at(None), append_updates(fake_snapshot(300, 1))).json()
+    assert committed["metadata"]["current-snapshot-id"] == 300
+    assert committed["metadata"]["metadata-log"][0]["metadata-file"] == foreign_location
+
     response = unregister_table(ns, "missing", expected_code=404)
     assert_error_shape(response, "NoSuchTableException")
 
