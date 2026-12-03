@@ -210,10 +210,17 @@ void CompressedReadBufferFromFile::seek(size_t offset_in_compressed_file, size_t
         /// The seek is within the pending block: move the position in it.
         if (offset_in_compressed_file == file_in.getPosition() - size_compressed && offset_in_decompressed_block <= fsst_block.decoded_size)
         {
-            fsst_block.start_offset = offset_in_decompressed_block;
-            fsst_block.start_cursor = {};
+            /// A forward seek continues from the current position, so that a sequence of increasing seeks
+            /// within one block (e.g. many small ranges of marks) walks over its codes only once.
+            if (offset_in_decompressed_block < fsst_block.start_offset)
+            {
+                fsst_block.start_offset = 0;
+                fsst_block.start_cursor = {};
+            }
             const auto & encoded = fsst_block.encoded;
-            FSST::skip(encoded.table, encoded.codes, encoded.codes_size, fsst_block.start_cursor, offset_in_decompressed_block, encoded.error_code);
+            FSST::skip(encoded.table, encoded.codes, encoded.codes_size, fsst_block.start_cursor,
+                offset_in_decompressed_block - fsst_block.start_offset, encoded.error_code);
+            fsst_block.start_offset = offset_in_decompressed_block;
             return;
         }
 

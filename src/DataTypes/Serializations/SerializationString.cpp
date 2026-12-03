@@ -462,7 +462,10 @@ public:
             const auto & needle = condition.needle;
             if (needle.size() == 1)
                 addGram({static_cast<UInt8>(needle[0]), 0, false});
-            for (size_t i = 0; i + 1 < needle.size(); ++i)
+            /// Any gram of a needle is a necessary condition, so only the grams of its beginning are considered:
+            /// a long needle must not make the construction expensive (it is done for every read).
+            const size_t num_positions = std::min(needle.size(), MAX_NEEDLE_POSITIONS + 1);
+            for (size_t i = 0; i + 1 < num_positions && grams.size() < MAX_GRAMS; ++i)
                 addGram({static_cast<UInt8>(needle[i]), static_cast<UInt8>(needle[i + 1]), true});
         }
     }
@@ -628,6 +631,8 @@ private:
 
     /// The masks of the grams are 32-bit, so more grams are not considered: it is a necessary condition anyway.
     static constexpr size_t MAX_GRAMS = 32;
+    /// The number of the bigrams of a needle that are considered (see the constructor).
+    static constexpr size_t MAX_NEEDLE_POSITIONS = 256;
 
     void addGram(const Gram & gram)
     {
@@ -796,8 +801,9 @@ static NO_INLINE void deserializeBinaryFilteredFromFSST(
     /// The values that may match are decoded and checked one by one.
     size_t values_checked_individually = 0;
 
-    FSSTBlockExactConditions exact_conditions(filter);
-    FSSTBlockScanner scanner(filter);
+    /// Constructed at the first block encoded by `FSST`: a read of a column with another codec must not pay for them.
+    std::optional<FSSTBlockExactConditions> exact_conditions;
+    std::optional<FSSTBlockScanner> scanner;
     std::vector<UInt32> candidate_codes;
 
     /// The values that are too short for a needle (or not of its size, for `Equals`) are rejected by their size.
@@ -846,6 +852,12 @@ static NO_INLINE void deserializeBinaryFilteredFromFSST(
             if (!block || !block->encoded.aligned)
                 break;
 
+            if (!scanner)
+            {
+                exact_conditions.emplace(filter);
+                scanner.emplace(filter);
+            }
+
             const auto & encoded = block->encoded;
             const auto & table = encoded.table;
 
@@ -860,7 +872,7 @@ static NO_INLINE void deserializeBinaryFilteredFromFSST(
             /// The codes that can be in an occurrence of a needle, and whether a value has one of them (for the values in order).
             candidate_codes.clear();
             size_t next_candidate_code = 0;
-            if (!scanner.empty())
+            if (!scanner->empty())
             {
                 /// Scan only the codes of the values requested by this read that end in this block: the rest of the block
                 /// stays pending and is scanned by the next read, so scanning it here would make small reads quadratic.
@@ -879,8 +891,8 @@ static NO_INLINE void deserializeBinaryFilteredFromFSST(
                     const size_t scan_end = last_boundary < boundaries.size() ? boundaries[last_boundary] : encoded.codes_size;
                     if (scan_end > cursor.code_pos)
                     {
-                        scanner.build(table, encoded.codes, encoded.codes_size);
-                        scanner.findCandidateCodes(encoded, cursor.code_pos, scan_end, candidate_codes);
+                        scanner->build(table, encoded.codes, encoded.codes_size);
+                        scanner->findCandidateCodes(encoded, cursor.code_pos, scan_end, candidate_codes);
                     }
                 }
             }
@@ -925,9 +937,9 @@ static NO_INLINE void deserializeBinaryFilteredFromFSST(
                 /// An empty string never matches the filter.
                 if (value_size == 0 || value_size < min_size || (exact_size && value_size != *exact_size))
                     decision = Decision::REJECT;
-                else if (!exact_conditions.empty() && !exact_conditions.match(encoded, begin, end, value_size))
+                else if (!exact_conditions->empty() && !exact_conditions->match(encoded, begin, end, value_size))
                     decision = Decision::REJECT;
-                else if (exact_conditions.decideFilter())
+                else if (exact_conditions->decideFilter())
                     decision = Decision::ACCEPT;
                 else if (!has_candidate_code(begin, end))
                     decision = Decision::REJECT;
