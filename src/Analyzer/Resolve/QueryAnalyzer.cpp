@@ -49,6 +49,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Settings.h>
+#include <Core/Streaming/PaneGrid.h>
 
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -1092,6 +1093,20 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression result type {} does not match column '{}' type {}", expression_type->getName(), watermark.time_attribute_column, column->type->getName());
 }
 
+[[maybe_unused]] static void validateWindowSettings(
+    const StreamSettings & stream_settings,
+    const StorageSnapshotPtr & storage_snapshot)
+{
+    if (!stream_settings.watermark)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are supported only for a stream with WATERMARK");
+
+    if (!stream_settings.subscribe_for_updates)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are not supported for a BOUNDED stream");
+
+    const auto time_attribute = storage_snapshot->getColumn(GetColumnsOptions::AllPhysical, stream_settings.watermark->time_attribute_column);
+    PaneGrid::create(*stream_settings.window, *time_attribute.type);
+}
+
 void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope)
 {
     auto * table_node = table_expression_node->as<TableNode>();
@@ -1142,6 +1157,11 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
                         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK is not supported for UNORDERED streams");
 
                     validateWatermarkSettings(*stream_settings->watermark, storage_snapshot, scope);
+                }
+
+                if (stream_settings->window)
+                {
+                    validateWindowSettings(*stream_settings, storage_snapshot);
                 }
             }
         }

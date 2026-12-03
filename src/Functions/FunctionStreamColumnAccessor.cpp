@@ -126,4 +126,29 @@ ORDER BY x;
     factory.registerAlias("rowTime", getStreamColumnAccessorName(StreamColumn::TimeAttribute));
 }
 
+REGISTER_FUNCTION(Window)
+{
+    FunctionDocumentation::Description description = R"(
+Returns the window of the current row of a stream: a tuple of its start and its end.
+The start belongs to the window and the end does not.
+
+A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
+Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+    )";
+    FunctionDocumentation::Syntax syntax = "window()";
+    FunctionDocumentation::Arguments arguments = {};
+    FunctionDocumentation::ReturnedValue returned_value = {
+        "Returns the window of the current row as a tuple with the elements `start` and `end`, both of the type of the `WATERMARK FOR` column.",
+        {"Tuple(T, T)"}};
+    FunctionDocumentation::Examples examples = {};
+    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
+
+    factory.registerFunction(
+        getStreamColumnAccessorName(StreamColumn::Window),
+        [](ContextPtr) -> FunctionPtr { return std::make_shared<FunctionStreamColumnAccessor>(StreamColumn::Window, nullptr); },
+        documentation);
+}
+
 }
