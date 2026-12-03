@@ -115,6 +115,7 @@ namespace FailPoints
     extern const char mt_throw_after_renaming_empty_parts[];
     extern const char mt_alter_settings_pause_before_metadata_commit[];
     extern const char mt_alter_pause_before_sorting_key_change[];
+    extern const char mt_mutation_pause_before_block_allocation[];
     extern const char mt_alter_readonly_pause_after_metadata_commit[];
     extern const char mt_move_partition_pause_before_commit[];
     extern const char mt_drop_partition_pause_after_merges_stopped[];
@@ -180,6 +181,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int CANNOT_ASSIGN_ALTER;
+    extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
     extern const int CANNOT_ASSIGN_OPTIMIZE;
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNKNOWN_POLICY;
@@ -921,7 +923,23 @@ void StorageMergeTree::alter(
                 checkMetadataProperties(new_metadata, old_metadata, local_context);
 
                 if (!maybe_mutation_commands.empty())
+                {
                     prepared.emplace(prepareMutationEntry(maybe_mutation_commands, local_context));
+
+                    /// `checkAlterIsPossible` does not let ALTER change a column that a previous sorting key depends on,
+                    /// or set a TTL for it, while the table has data parts with that key. It has looked at the parts before
+                    /// the mutation of this ALTER has got its version, and a part with that key and a lower block number
+                    /// could appear since then, see `mutate`. So the parts are looked at again.
+                    if (old_metadata.hasPreviousSortingKeys() && isInitialAlterQuery(local_context))
+                    {
+                        const auto versions_of_parts = getSortingKeyVersionsOfParts();
+                        if (const auto reason = getReasonWhyAlterAffectsPreviousSortingKeys(new_metadata, old_metadata, &versions_of_parts))
+                            throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                                "{}, because the table has data parts that are sorted by that key. "
+                                "They are rewritten with the current sorting key by merges, "
+                                "run OPTIMIZE TABLE ... FINAL to rewrite all of them, and then repeat the ALTER", *reason);
+                    }
+                }
 
                 /// Not under `currently_processing_in_background_mutex`: `alterTable` takes
                 /// `DatabaseAtomic::mutex`, which would invert lock order with the
@@ -1301,6 +1319,10 @@ StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     resolvePartitionIdsOfScopedCommands(commands_with_partitions, query_context);
 
     MergeTreeMutationEntry entry(std::move(commands_with_partitions), disk, relative_data_path, insert_increment.get(), current_tid, getContext()->getWriteSettings());
+
+    /// Here the mutation was checked against the data parts of the table, but it does not have its version yet.
+    FailPointInjection::pauseFailPoint(FailPoints::mt_mutation_pause_before_block_allocation);
+
     auto block_holder = allocateBlockNumber(CommittingBlock::Op::Mutation);
 
     Int64 version = block_holder->block.number;
@@ -1598,6 +1620,15 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
         checkMutationDoesNotAffectSortingKey(commands, *metadata_snapshot, query_context);
 
         prepared.emplace(prepareMutationEntry(commands, query_context));
+
+        /// A data part with a previous sorting key can still appear in the table: an INSERT writes a part with the keys
+        /// that the table had when the INSERT started, and ATTACH brings a detached part back. Neither of them waits for
+        /// the lock above. The check above was made before the mutation has got its version, so such a part could
+        /// appear after it with a lower block number, and the mutation would have to change a column of its sorting key,
+        /// which it cannot do: it would never finish. A new part gets its block number and becomes visible under
+        /// one lock of the data parts, so now every part that the mutation covers is in the table, and the parts
+        /// are looked at again. If the mutation is refused, the entry that is not registered removes its file.
+        checkMutationDoesNotAffectSortingKey(commands, *metadata_snapshot, query_context);
 
         /// ALTER that takes the lock after this mutation has to see it, although it is not registered yet.
         prepared_mutation_file_name = prepared->entry.file_name;

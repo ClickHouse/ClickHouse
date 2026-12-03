@@ -2015,6 +2015,17 @@ static bool keysOfGroupByTTLsArePrefixesOfSortingKey(const StorageInMemoryMetada
     });
 }
 
+/// Whether a column that the keys of the metadata are calculated from has a TTL. Such a TTL cannot be applied, see `TTLTransform`.
+static bool hasKeyColumnWithTTL(const StorageInMemoryMetadata & metadata)
+{
+    const auto & column_ttls = metadata.getColumnTTLs();
+    if (column_ttls.empty())
+        return false;
+
+    const NameSet key_columns = metadata.getStorageColumnsRequiredForKeys();
+    return std::ranges::any_of(column_ttls, [&](const auto & column_ttl) { return key_columns.contains(column_ttl.first); });
+}
+
 static ColumnsStatistics getStatisticsToRecalculate(const StorageMetadataPtr & metadata_snapshot, const NameSet & materialized_stats)
 {
     ColumnsStatistics stats_to_recalc;
@@ -5819,9 +5830,14 @@ bool MutateTask::prepare()
     /// The TTL keeps the result sorted by the sorting key that it is given, which is the one of the part.
     /// Otherwise the TTL is only recalculated for the part: a merge applies it, after it has sorted the rows
     /// by the sorting key of the table.
+    ///
+    /// A column of a previous sorting key can have a TTL, which cannot be set while the table has parts with that key:
+    /// but an INSERT that started with that key, or ATTACH of a detached part, can add such a part later. The TTL would
+    /// replace the values of a key column of the part, so it is not applied to the part either, only recalculated.
     if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL
         && ctx->source_part->getSortingKeyVersion() != ctx->metadata_snapshot->previous_sorting_keys.size()
-        && !MutationHelpers::keysOfGroupByTTLsArePrefixesOfSortingKey(*ctx->metadata_snapshot))
+        && (!MutationHelpers::keysOfGroupByTTLsArePrefixesOfSortingKey(*ctx->metadata_snapshot)
+            || MutationHelpers::hasKeyColumnWithTTL(*ctx->metadata_snapshot)))
         ctx->execute_ttl_type = ExecuteTTLType::RECALCULATE;
 
     /// As a merge does, drop the stored TTL applied times without the setting, but only if `ttl.txt` is written again.

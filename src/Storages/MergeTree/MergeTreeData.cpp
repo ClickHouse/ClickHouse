@@ -17392,7 +17392,8 @@ void MergeTreeData::checkMutationDoesNotAffectSortingKey(
         throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
             "Cannot assign a mutation that changes column {}: the sorting key of the table, or a previous sorting key "
             "that some of its data parts still have, depends on it. "
-            "The sorting key has been changed by ALTER after the mutation was checked",
+            "The sorting key has been changed by ALTER, or a data part with a previous sorting key has appeared, "
+            "after the mutation was checked",
             backQuoteIfNeed(*name));
 
     if (!with_all_previous_sorting_keys)
