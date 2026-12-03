@@ -228,6 +228,7 @@ struct QueryPlanOptimizationSettings
     bool distributed_aggregation_memory_efficient = true; /// Is the memory-saving mode of distributed aggregation enabled
     bool distributed_plan_prefer_replicas_over_workers = false; /// Use ReadFromMergeTree with catalog access over ReadFromMergeTreeAtWorker
     bool distributed_plan_join_runtime_filters = false; /// Send join runtime filters between stages of a distributed query plan
+    bool distributed_plan_global_lazy_materialization = false; /// Two-pass ORDER BY ... LIMIT joined on the global row index
     bool exact_rows_before_limit = false; /// LIMIT must read its input to the end so rows_before_limit_at_least is exact
 
     /// ------------------------------------------------------
