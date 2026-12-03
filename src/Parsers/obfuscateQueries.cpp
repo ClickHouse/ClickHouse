@@ -1149,11 +1149,9 @@ void obfuscateLiteral(
             {
                 /// 0xE1..0xEC and 0xEE..0xEF. 0xE0 and 0xED would impose constraints on the next byte.
                 uint64_t offset = hash % 14;
-                char c;
-                if (offset < 12)
-                    c = static_cast<char>(0xE1 + offset);
-                else
-                    c = static_cast<char>(0xEE + offset - 12);
+                char c = offset < 12
+                    ? static_cast<char>(0xE1 + offset)
+                    : static_cast<char>(0xEE + offset - 12);
                 result.write(c);
             }
             else
