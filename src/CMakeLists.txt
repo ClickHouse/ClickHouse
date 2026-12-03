@@ -180,6 +180,10 @@ if (TARGET ch_contrib::sz3)
     target_link_libraries (clickhouse_compression PUBLIC ch_contrib::sz3)
 endif()
 
+if (TARGET ch_contrib::misa77)
+    target_link_libraries (clickhouse_compression PRIVATE ch_contrib::misa77)
+endif()
+
 add_headers_and_sources(dbms Disks/IO)
 add_headers_and_sources(dbms Disks/DiskObjectStorage)
 add_headers_and_sources(dbms Disks/DiskObjectStorage/Replication)

@@ -2917,6 +2917,23 @@ High compression levels are useful for asymmetric scenarios, like compress once,
 This codec is in beta and requires `SET enable_zxc_codec = 1` to use.
 </Note>
 
+### MISA77 {#misa77}
+
+<ExperimentalBadge/>
+
+`MISA77[(level)]` — [`misa77` compression algorithm](https://github.com/welcome-to-the-sunny-side/misa77) with configurable `level`. Possible levels: \[1, 6\] and \[11, 13\]. Default level: 3.
+
+`MISA77` is a codec for the compress-once, decompress-many pattern, like `ZXC`: it spends more CPU time on compression to decompress faster. The two ranges of levels are two kinds of compressors, and within a range a higher level compresses better and slower:
+
+- Levels 1 to 6 are pure LZ, like `LZ4` and `LZ4HC`. With levels 1 to 5, a match is at most 32 bytes long, so the data cannot become more than about 10 times smaller, however repetitive it is. Columns of long runs of equal values are compressed worse than with `LZ4`. Level 6 does not have this limit, and it is the slowest one to compress.
+- Levels 11 to 13 add entropy coding, like `ZSTD`.
+
+Compression allocates its working memory for every block: about 1 MiB with levels 1 to 3, and tens of megabytes with levels 5, 6 and 11 to 13.
+
+<Note>
+This codec is experimental and requires `SET enable_misa77_codec = 1` to use. The `misa77` library does not promise a stable format of the compressed data before its version 1.0. The codec is not available in builds for big-endian platforms.
+</Note>
+
 ### GDeflate {#gdeflate}
 
 <ExperimentalBadge/>
