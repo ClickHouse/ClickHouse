@@ -794,7 +794,7 @@ int ColumnArray::compareAtImpl(size_t n, size_t m, const IColumn & rhs_, int nan
     /// Suboptimal
     size_t lhs_size = sizeAt(n);
     size_t rhs_size = rhs.sizeAt(m);
-    size_t min_size = std::min(lhs_size, rhs_size);
+    size_t min_size = elementsHoldNoData(getData()) ? 0 : std::min(lhs_size, rhs_size);
     for (size_t i = 0; i < min_size; ++i)
     {
         int res = 0;
