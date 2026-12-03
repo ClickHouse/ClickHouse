@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BuzzHouse: INSERT with SAMPLE and OFFSET should not use FROM-first syntax
+# BuzzHouse: in INSERT ... SELECT with SAMPLE and a query-level OFFSET, the OFFSET must not be read back as the SAMPLE offset
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -21,7 +21,7 @@ format_query() {
 # SAMPLE + standalone OFFSET (no LIMIT) + WHERE triggers FROM-first syntax
 format_query "INSERT INTO dest SELECT * FROM src SAMPLE 0.1 WHERE x > 0 OFFSET 3"
 
-# Nested subquery with WHERE: inner SELECT should not be affected by disable_from_first_syntax
+# Nested subquery with WHERE: the inner SELECT uses FROM-first syntax as well
 format_query "INSERT INTO t SELECT * FROM (SELECT x FROM src SAMPLE 0.1 WHERE x > 0 OFFSET 3)"
 
 # Nested subquery without WHERE: ensure SAMPLE + standalone OFFSET remains reparsable and idempotent

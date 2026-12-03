@@ -107,6 +107,21 @@ void formatLimitFirstExpression(const IAST & expression, WriteBuffer & ostr, con
         formatLimitExpression(expression, range_keywords, ostr, s, state, frame);
 }
 
+/// Whether the last table of the FROM clause ends with a `SAMPLE` ratio, which takes a following `OFFSET n` as its sample offset.
+bool lastTableEndsWithSampleRatio(const ASTSelectQuery & select)
+{
+    if (!select.tables() || select.tables()->children.empty())
+        return false;
+    const auto & element = select.tables()->children.back()->as<ASTTablesInSelectQueryElement &>();
+    if (!element.table_expression)
+        return false;
+    if (const auto * join = element.table_join ? element.table_join->as<ASTTableJoin>() : nullptr;
+        join && (join->on_expression || join->using_expression_list))
+        return false;
+    const auto & table_expression = element.table_expression->as<ASTTableExpression &>();
+    return table_expression.sample_size && !table_expression.sample_offset && !table_expression.stream_settings;
+}
+
 }
 
 
@@ -189,18 +204,12 @@ void ASTSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Fo
         ostr << s.nl_or_ws;
     }
 
-    /// When the table has a SAMPLE clause and the query has a standalone OFFSET
+    /// When a table has a SAMPLE clause and the query has a standalone OFFSET
     /// (without LIMIT), use FROM-first syntax so that SELECT separates SAMPLE
     /// from OFFSET.  Otherwise, the formatted "... SAMPLE r OFFSET n ..." is
     /// ambiguous: the parser would consume OFFSET as the SAMPLE offset instead
     /// of a query-level OFFSET.
-    /// Note: FROM-first syntax is disabled for SELECTs inside INSERT to avoid
-    /// parsing ambiguity with INSERT ... FROM INFILE syntax.
-    bool format_from_first = sampleSize() && limitOffset() && !limitLength() && !frame.disable_from_first_syntax;
-
-    /// Reset the flag so that nested subqueries in the FROM clause can make their own decision
-    /// about FROM-first formatting (they might need it for SAMPLE + standalone OFFSET).
-    frame.disable_from_first_syntax = false;
+    bool format_from_first = (sampleSize() || lastTableEndsWithSampleRatio(*this)) && limitOffset() && !limitLength();
 
     if (format_from_first && tables())
     {

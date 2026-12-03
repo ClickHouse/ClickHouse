@@ -11,3 +11,14 @@ SelectWithUnionQuery (children 1)
    Literal UInt64_10
 FROM system.one\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10
 SELECT 1\nFROM system.one\nSAMPLE 5 / 10 OFFSET 10
+insert	INSERT INTO t (a) FROM system.one\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+insert from-first	INSERT INTO t FROM system.one\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+union operand	INSERT INTO t SELECT 1\nUNION ALL\nFROM system.one\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+except operand	INSERT INTO t (\n    FROM system.one\n    SAMPLE 5 / 10\n    SELECT 1\n    OFFSET 10\n)\nEXCEPT\n(\n    SELECT 2\n)	1
+with	INSERT INTO t WITH\n    1 AS y\nFROM system.one\nSAMPLE 5 / 10\nSELECT y\nOFFSET 10	1
+select settings	INSERT INTO t\nSETTINGS max_threads = 1\nFROM system.one\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10\nSETTINGS max_threads = 1	1
+comma join	FROM system.one AS a, system.one AS b\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+cross join	FROM system.one AS a\nCROSS JOIN system.one AS b\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+view comma join	CREATE VIEW v\nAS FROM system.one AS a, system.one AS b\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+infile table	INSERT INTO t FROM infile\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+INSERT INTO t SELECT 1\nFROM infile
