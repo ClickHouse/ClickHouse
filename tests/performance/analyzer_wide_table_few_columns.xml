@@ -1,4 +1,5 @@
-<test>
+<test iceberg="0">
+    <!-- Not on Iceberg tables: they cannot have ALIAS columns. -->
     <!-- Analysis of a query that reads one column of a table with 2048 ALIAS columns, the shape of the default system.metric_log. -->
     <substitutions>
         <substitution>
