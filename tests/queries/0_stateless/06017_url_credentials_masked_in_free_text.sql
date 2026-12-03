@@ -27,3 +27,6 @@ FROM system.text_log
 WHERE event_date >= yesterday()
     AND query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase())
     AND arrayExists(x -> x LIKE '%SECRET\_06017\_%', [message, value1, value2, value3, value4, value5, value6, value7, value8, value9, value10]);
+
+-- `EXPLAIN` output, unless the user can see secrets.
+SELECT 'explain', explain FROM (EXPLAIN SYNTAX SELECT 'see http://u:SECRET_06017_11@h/?token=SECRET_06017_12') SETTINGS format_display_secrets_in_show_and_select = 0;

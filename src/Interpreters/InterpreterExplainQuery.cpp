@@ -76,6 +76,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
+#include <Common/maskURIPassword.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
@@ -1601,10 +1602,16 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     buf.finalize();
     if (insert_buf)
     {
+        /// The visitors above hide declared secrets. Credentials anywhere else, like in a URL
+        /// that a plan step prints, are hidden like in an exception message.
+        std::optional<std::string> masked;
+        if (!canDisplaySecrets(query_context))
+            masked = maskSecretsInText(std::string_view(buf.str()));
+        const std::string & text = masked ? *masked : buf.str();
         if (single_record)
-            res_columns[0]->insertData(buf.str().data(), buf.str().size());
+            res_columns[0]->insertData(text.data(), text.size());
         else
-            fillColumn(*res_columns[0], buf.str());
+            fillColumn(*res_columns[0], text);
     }
 
     return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(sample_block.cloneWithColumns(std::move(res_columns)))));

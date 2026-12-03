@@ -13,6 +13,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/thread_local_rng.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/FieldVisitorToString.h>
@@ -923,6 +924,7 @@ static void writeQueryPlanError(String & query_plan, String reason)
 {
     /// The reason can be the message of any exception thrown while rendering the plan, which may
     /// quote what it was rendering.
+    maskSecretsInText(reason);
     if (auto masker = SensitiveDataMasker::getInstance())
         masker->wipeSensitiveData(reason);
 
