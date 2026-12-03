@@ -4,6 +4,7 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/ServerOwnedMemory.h>
 #include <base/defines.h>
+#include <boost/noncopyable.hpp>
 
 #include <chrono>
 #include <optional>
@@ -15,7 +16,7 @@ namespace DB
 /// A cache whose entries expire when they have not been accessed for `expiration_time`. Not thread-safe.
 /// Its memory is the server's: it is allocated and freed in a `ServerOwnedMemoryScope`.
 template <typename Key, typename Value>
-class ExpireAfterAccessCache
+class ExpireAfterAccessCache : private boost::noncopyable
 {
 public:
     using Clock = std::chrono::steady_clock;
@@ -66,7 +67,7 @@ public:
             return;
         }
 
-        /// Everything that can throw happens before the cache is changed.
+        /// Everything that can throw happens before `entries` and `index` get the new entry.
         Entries new_entry;
         new_entry.emplace_back(key, value, now);
         index.emplace(key, new_entry.begin());
