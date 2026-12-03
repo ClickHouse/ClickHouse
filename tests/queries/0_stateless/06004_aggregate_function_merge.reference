@@ -14,6 +14,7 @@ Combinators
 AggregateFunction(sum, UInt64)	19900	AggregateFunction(quantilesExact(0.5, 0.9), UInt64)	[100,180]
 \N	0	Nullable(UInt64)
 39800	[19900,19900]
+(19900,200,7)	Tuple(UInt64, UInt64, UInt64)	1
 Window
 0	4900
 1	9850
@@ -36,4 +37,8 @@ The setting aggregate_functions_null_for_empty
 AggregateFunction(count)	AggregateFunction(count)	AggregateFunction(sum, UInt64)	AggregateFunction(sum, UInt64)	Nullable(UInt64)	Nullable(UInt64)
 200	19900	200	4950
 0	\N
+(0,0)	(0,0)	Tuple(UInt64, UInt64)	Tuple(UInt64, UInt64)	\N	\N	Nullable(Tuple(UInt64, UInt64))	Nullable(Tuple(UInt64, UInt64))
+Tuple(AggregateFunction(count), AggregateFunction(count))	Tuple(AggregateFunction(count), AggregateFunction(count))	Nullable(Tuple(AggregateFunction(sum, UInt64), AggregateFunction(sum, UInt64)))	Nullable(Tuple(AggregateFunction(sum, UInt64), AggregateFunction(sum, UInt64)))
+\N	Nullable(Tuple(UInt64, UInt64))
+(400,400)	(400,39800)
 Errors

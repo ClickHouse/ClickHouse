@@ -19,6 +19,10 @@ Combinators
 \N	0	Nullable(UInt64)
 AggregateFunction(sum, UInt64)	19900	AggregateFunction(quantileExact(0.9), UInt64)	180
 {0:7,1:7,2:7,3:7}	7	9900	Map(UInt8, AggregateFunction(1, uniq, UInt8))
+(19900,19900)	(19900,19900)	(200,200)	(4950,4950)	(4950,5000)	Tuple(AggregateFunction(sum, UInt64), AggregateFunction(sum, UInt64))
+\N	(0,0)	Nullable(Tuple(UInt64, UInt64))	Nullable(Tuple(UInt64, UInt64))	Tuple(UInt64, UInt64)
+(39800,39800)	(400,400)
+(8,8)	(8,8)
 4950	4950	0	0	0	0
 The names of the functions are rewritten as with the -Merge combinator
 10	10

@@ -57,6 +57,8 @@ SELECT mergeIf(s, k = 1), mergeIf(u, k > 100) FROM states;
 SELECT toTypeName(mergeState(s)), finalizeAggregation(mergeState(s)), toTypeName(mergeState(q)), finalizeAggregation(mergeState(q)) FROM states;
 SELECT mergeOrNull(s), mergeOrDefault(s), toTypeName(mergeOrNull(s)) FROM states WHERE k > 100;
 SELECT mergeArray([s, s]), mergeForEach([s, s]) FROM states;
+-- Every element of the tuple has its own function.
+SELECT mergeTuple((s, c, u)), toTypeName(mergeTuple((s, c, u))), mergeTuple((s, c)) = (sumMerge(s), countMerge(c)) FROM states;
 
 SELECT 'Window';
 SELECT k, merge(s) OVER (ORDER BY k) FROM (SELECT k, mergeState(s) AS s FROM states GROUP BY k) ORDER BY k;
@@ -77,6 +79,14 @@ SELECT toTypeName(mergeState(c)), toTypeName(countMergeState(c)), toTypeName(mer
 FROM states SETTINGS aggregate_functions_null_for_empty = 1;
 SELECT merge(c), merge(s), finalizeAggregation(mergeState(c)), mergeIf(s, k = 1) FROM states SETTINGS aggregate_functions_null_for_empty = 1;
 SELECT merge(c), merge(s) FROM remote('127.0.0.{1,2}', currentDatabase(), states) WHERE k > 100 SETTINGS aggregate_functions_null_for_empty = 1;
+-- Under a combinator with several nested functions: -OrNull is not added if every function returns the default value.
+SELECT mergeTuple((c, c)), countMergeTuple((c, c)), toTypeName(mergeTuple((c, c))), toTypeName(countMergeTuple((c, c))),
+    mergeTuple((s, s)), sumMergeTuple((s, s)), toTypeName(mergeTuple((s, s))), toTypeName(sumMergeTuple((s, s)))
+FROM states WHERE k > 100 SETTINGS aggregate_functions_null_for_empty = 1;
+SELECT toTypeName(mergeStateTuple((c, c))), toTypeName(countMergeStateTuple((c, c))), toTypeName(mergeStateTuple((s, s))), toTypeName(sumMergeStateTuple((s, s)))
+FROM states SETTINGS aggregate_functions_null_for_empty = 1;
+SELECT mergeTuple((c, s)), toTypeName(mergeTuple((c, s))) FROM states WHERE k > 100 SETTINGS aggregate_functions_null_for_empty = 1;
+SELECT mergeTuple((c, c)), mergeTuple((c, s)) FROM remote('127.0.0.{1,2}', currentDatabase(), states) SETTINGS aggregate_functions_null_for_empty = 1;
 
 SELECT 'Errors';
 SELECT merge(1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

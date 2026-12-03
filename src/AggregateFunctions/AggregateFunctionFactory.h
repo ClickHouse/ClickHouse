@@ -87,13 +87,16 @@ public:
     [[nodiscard]] std::optional<AggregateFunctionProperties> tryGetProperties(String name, NullsAction action) const;
 
     /// The properties of the function called with the arguments of these types. They differ from the properties by the name
-    /// for the function `merge`, also under combinators: it has the properties of the function of the states that it merges.
+    /// for the function `merge`, also under combinators: it has the properties of the function of the states that it merges,
+    /// or of all such functions under a combinator with several nested functions (`mergeTuple`).
     [[nodiscard]] std::optional<AggregateFunctionProperties>
     tryGetProperties(const String & name, NullsAction action, const DataTypes & argument_types) const;
 
     /// If the function is called with a single argument that is a state of the same function (`AggregateFunction(...)`),
     /// returns the name of the function that merges the states, which is the name with the -Merge combinator:
     /// `sumMerge` for `sum(state)`, and `sumMergeIf` for `sumIf(state, cond)`, where the nested function gets the state.
+    /// Under a combinator with several nested functions, every nested function must get a state of the function:
+    /// `sumMergeTuple` for `sumTuple((state1, state2))`.
     /// Otherwise, returns nothing: the function is not called with a state, or it is a state of another function.
     ///
     /// It is for the functions written in a query, if the states are merged implicitly there. It is not for the functions
@@ -131,15 +134,21 @@ private:
         String name;
         /// The combinators applied to the function, as they are written in the name.
         String combinators;
-        /// The type of the argument, `DataTypeAggregateFunction`.
-        DataTypePtr state_type;
+        /// The types of the states, `DataTypeAggregateFunction`. There is one state, or one state for every nested function
+        /// of a combinator with several nested functions (ex: the elements of the tuple of -Tuple).
+        DataTypes state_types;
     };
 
     /// Goes from the function `name` to the functions nested in it under combinators, and returns the first function
     /// that gets a state as its single argument and for which `predicate(name, state_type)` is true.
+    /// Under a combinator with several nested functions (-Tuple), every nested function must be such a function.
     template <typename Predicate>
     std::optional<FunctionOfState>
     tryFindFunctionOfState(const String & name, NullsAction action, const DataTypes & argument_types, Predicate && predicate) const;
+
+    template <typename Predicate>
+    std::optional<FunctionOfState>
+    tryFindFunctionOfStateImpl(const String & name, NullsAction action, DataTypes types, Predicate & predicate) const;
 
     /// The name under which the function `name` with `action` is registered, with the aliases resolved and the case normalized,
     /// also under the combinator suffixes. It is the name that the created function returns from `IAggregateFunction::getName`,

@@ -6926,7 +6926,7 @@ Note that this is a compatibility setting for the analyzer to allow running some
     DECLARE(Bool, implicit_merge_of_aggregate_function_states, true, R"(
 If an aggregate function is called with a single argument that is a state of the same aggregate function (a value of type [`AggregateFunction`](/reference/data-types/aggregatefunction)), the function merges the states, as if it was called with the [`-Merge`](/reference/functions/aggregate-functions/combinators#-merge) combinator: `sum(state)` is the same as `sumMerge(state)`.
 
-It also applies under other combinators: `sumIf(state, cond)` is the same as `sumMergeIf(state, cond)`, and `sumState(state)` is the same as `sumMergeState(state)`.
+It also applies under other combinators: `sumIf(state, cond)` is the same as `sumMergeIf(state, cond)`, and `sumState(state)` is the same as `sumMergeState(state)`. Under the `-Tuple` combinator, the states are merged if every element of the tuple is a state of the function: `sumTuple((state1, state2))` is the same as `sumMergeTuple((state1, state2))`.
 
 The state must be compatible with the function, as for the `-Merge` combinator: `quantile(0.9)(state)` merges states of type `AggregateFunction(quantile(0.5), UInt64)`, while `uniqCombined(12)(state)` throws an exception for a state of type `AggregateFunction(uniqCombined(17), String)`.
 A state of another aggregate function is not merged: it is processed as an ordinary value by the functions that support it, or the query fails.

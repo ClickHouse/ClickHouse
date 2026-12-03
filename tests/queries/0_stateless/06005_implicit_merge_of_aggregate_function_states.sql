@@ -82,6 +82,13 @@ SELECT sumOrNull(s), sumOrDefault(s), toTypeName(sumOrNull(s)) FROM states WHERE
 SELECT toTypeName(sumState(s)), finalizeAggregation(sumState(s)), toTypeName(quantileExactState(0.9)(q)), finalizeAggregation(quantileExactState(0.9)(q)) FROM states;
 -- The combinators that transform the arguments pass the states to the nested function.
 SELECT uniqMap(map(k, u)), uniqDistinct(u), sumArrayIf([s, s], k = 1), toTypeName(uniqStateMap(map(k, u))) FROM states;
+-- Under a combinator with several nested functions, the states are merged if every nested function gets a state of the function.
+SELECT sumTuple((s, s)), sumMergeTuple((s, s)), countTuple((c, c)), sumTupleIf((s, s), k = 1), sumIfTuple((s, s), (k = 1, k = 2)), toTypeName(sumStateTuple((s, s))) FROM states;
+SELECT sumTuple((s, s)), countTuple((c, c)), toTypeName(sumTuple((s, s))), toTypeName(sumMergeTuple((s, s))), toTypeName(countTuple((c, c))) FROM states WHERE k > 100 SETTINGS aggregate_functions_null_for_empty = 1;
+SELECT sumTuple((s, s)), countTuple((c, c)) FROM remote('127.0.0.{1,2}', currentDatabase(), states);
+-- The nested functions share the name, so the states are ordinary values if only some of the elements are states of the function.
+SELECT countTuple((c, k)), countTuple((c, s)) FROM states;
+SELECT sumTuple((s, k)) FROM states; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 -- The arguments of the combinators are processed as usual: the condition can be `Nullable` or NULL.
 SELECT sumIf(s, toNullable(k = 1)), sumMergeIf(s, toNullable(k = 1)), sumIf(s, k = 1 AND NULL), sumMergeIf(s, k = 1 AND NULL), sumIf(s, NULL), sumMergeIf(s, NULL) FROM states;
 -- The exceptions about the combinators are the same as without the states.
