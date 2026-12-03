@@ -177,19 +177,18 @@ struct CPUSlotHolder : boost::noncopyable
 {
     CPUSlotHolder(AcquiredSlotPtr slot_, bool preemptible)
         : slot(std::move(slot_))
-        , previous_lease(getCurrentCPULease())
+        , previous_lease(getCurrentCPUSlot())
     {
         if (auto * lease = dynamic_cast<ISlotLease *>(slot.get()))
         {
             lease->startConsumption();
-            if (lease->isParkingEnabled())
-                setCurrentCPULease(lease);
+            setCurrentCPUSlot(lease);
             if (preemptible)
                 renewable_lease = lease;
         }
     }
 
-    ~CPUSlotHolder() { setCurrentCPULease(previous_lease); }
+    ~CPUSlotHolder() { setCurrentCPUSlot(previous_lease); }
 
     /// Reports the CPU time spent to the workload scheduler, which can preempt the thread in return.
     /// Returns false if it did: the slot is lost, and the thread has to stop.
@@ -1793,6 +1792,16 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
     {
         num_threads = std::min<size_t>(num_threads, settings[Setting::max_threads_for_indexes]);
     }
+
+    /// Nothing to search in any part: taking the ranges of a part is cheaper than starting a thread.
+    /// A condition that becomes useful only after partition constants folding is searched in one thread too.
+    auto is_useless = [](const ConditionTemplate<KeyCondition>::Ptr & condition)
+    {
+        return !condition || condition->generateUnsubstituted().alwaysUnknownOrTrue();
+    };
+
+    if (is_useless(key_condition) && is_useless(part_offset_condition) && is_useless(total_offset_condition) && skip_indexes.empty())
+        num_threads = 1;
 
     bool use_skip_indexes_for_disjunctions = useSkipIndexesForDisjunctions(
         use_skip_indexes_for_disjunctions_, use_skip_indexes_on_data_read_, key_condition_rpn_template.get(), settings);
