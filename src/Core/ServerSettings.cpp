@@ -2503,6 +2503,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "macros",
         "interserver_http_credentials",
         "replica_group_name",
+        "is_shadow_replica",
 
         /// Storage
         "storage_configuration",
