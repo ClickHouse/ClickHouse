@@ -12,14 +12,17 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/evaluateConstantExpression.h>
-#include <Interpreters/SecretArgumentsSpec.h>
+#include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Storages/Kafka/Kafka_fwd.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/IStorage.h>
+#include <Storages/Kafka/KafkaConfigLoader.h>
 #include <Storages/Kafka/KafkaSettings.h>
 #include <Storages/Kafka/StorageKafka.h>
 #include <Storages/Kafka/StorageKafka2.h>
@@ -46,6 +49,7 @@
 
 #include <cppkafka/cppkafka.h>
 #include <librdkafka/rdkafka.h>
+#include <Databases/IDatabase.h>
 
 #if USE_KRB5
 #    include <Access/KerberosInit.h>
@@ -118,14 +122,21 @@ void registerStorageKafka(StorageFactory & factory)
 
         auto kafka_settings = std::make_unique<KafkaSettings>();
         String collection_name;
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+        auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
-            args.storage_def->settings))
+            args.storage_def->settings);
+        if (named_collection)
         {
+            /// Only for a statement of the user: a replayed definition must stay loadable, and consumers and producers check the collection again.
+            const auto local_context = args.getLocalContext();
+            if (!isLoadingFromExistingMetadata(args.mode) && !isSecondaryDDLReplay(local_context)
+                && !local_context->isRecoveryFromStoredMetadata())
+                KafkaConfigLoader::checkNamedCollection(*named_collection);
+
             kafka_settings->loadFromNamedCollection(named_collection);
             collection_name = assert_cast<const ASTIdentifier *>(args.engine_args[0].get())->name();
         }
@@ -212,8 +223,7 @@ void registerStorageKafka(StorageFactory & factory)
 
         /// The limit depends on the local CPU count, so a definition read back from metadata may have been
         /// accepted on a bigger server. Validate only a freshly introduced one, so existing tables stay loadable.
-        const bool is_fresh_definition = args.mode <= LoadingStrictnessLevel::CREATE
-            || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax);
+        const bool is_fresh_definition = isFreshDefinition(args.mode);
 
         if (is_fresh_definition
             && !args.getLocalContext()->getSettingsRef()[Setting::kafka_disable_num_consumers_limit] && num_consumers > max_consumers)
@@ -299,7 +309,7 @@ void registerStorageKafka(StorageFactory & factory)
                 args.table_id, args.getContext(), args.columns, args.comment, std::move(kafka_settings), collection_name);
         }
 
-        if (args.mode <= LoadingStrictnessLevel::CREATE
+        if (isFreshDefinition(args.mode)
             && !args.getLocalContext()->getSettingsRef()[Setting::allow_kafka_offsets_storage_in_keeper])
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
@@ -319,11 +329,13 @@ void registerStorageKafka(StorageFactory & factory)
         // - with Atomic database only with ON CLUSTER queries, otherwise it is easy to misuse: each replica would have separate uuid generated.
         // - with Replicated database
         // - with attach queries, as those are used on server startup
-        const auto allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.attach;
+        // - on RESTORE, which assigns the UUID of the table itself
+        const auto allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.attach // STYLE_CHECK_ALLOW_ATTACH_FLAG
+            || args.mode == LoadingStrictnessLevel::RESTORE;
 
         auto context = args.getContext();
         // Unfold {database} and {table} macro on table creation, so table can be renamed.
-        if (args.mode < LoadingStrictnessLevel::ATTACH)
+        if (!expectsExistingState(args.mode))
         {
             Macros::MacroExpansionInfo info;
             /// NOTE: it's not recursive
@@ -331,18 +343,32 @@ void registerStorageKafka(StorageFactory & factory)
             info.table_id = args.table_id;
             // We could probably unfold UUID here too, but let's keep it similar to ReplicatedMergeTree, which doesn't do the unfolding.
             info.table_id.uuid = UUIDHelpers::Nil;
-            (*kafka_settings)[KafkaSetting::kafka_keeper_path].value = context->getMacros()->expand((*kafka_settings)[KafkaSetting::kafka_keeper_path].value, info);
+            /// Only an unfolded value is stored; the next load checks it as an override of the named collection.
+            auto store_unfolded = [&](const String & name, String & value)
+            {
+                auto unfolded = context->getMacros()->expand(value, info);
+                if (unfolded == value)
+                    return;
+                if (named_collection && named_collection->has(name) && !named_collection->isOverridable(name, /* default_value= */ true))
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "The value of `{}` in the named collection `{}` contains the `{{database}}` or `{{table}}` macro and must be stored "
+                        "in the table definition, but the collection does not allow overriding `{}`",
+                        name, collection_name, name);
+                value = std::move(unfolded);
+                if (!args.storage_def->settings)
+                {
+                    auto settings_ast = make_intrusive<ASTSetQuery>();
+                    settings_ast->is_standalone = false;
+                    args.storage_def->set(args.storage_def->settings, settings_ast);
+                }
+                args.storage_def->settings->changes.setSetting(name, value);
+            };
+            store_unfolded("kafka_keeper_path", (*kafka_settings)[KafkaSetting::kafka_keeper_path].value);
 
             info.level = 0;
-            (*kafka_settings)[KafkaSetting::kafka_replica_name].value = context->getMacros()->expand((*kafka_settings)[KafkaSetting::kafka_replica_name].value, info);
+            store_unfolded("kafka_replica_name", (*kafka_settings)[KafkaSetting::kafka_replica_name].value);
         }
-
-
-        auto * settings_query = args.storage_def->settings;
-        chassert(has_settings && "Unexpected settings query in StorageKafka");
-
-        settings_query->changes.setSetting("kafka_keeper_path", (*kafka_settings)[KafkaSetting::kafka_keeper_path].value);
-        settings_query->changes.setSetting("kafka_replica_name", (*kafka_settings)[KafkaSetting::kafka_replica_name].value);
 
         // Expand other macros (such as {replica}). We do not expand them on previous step to make possible copying metadata files between replicas.
         // Disable expanding {shard} macro, because it can lead to incorrect behavior and it doesn't make sense to shard Kafka tables.
@@ -372,8 +398,22 @@ void registerStorageKafka(StorageFactory & factory)
         SecretArgumentsSpec{
             /// Kafka(named_collection, kafka_sasl_password = '...'); the legacy positional form carries no
             /// secret and makes the collection name optional, so a named argument can be the first one.
-            .secret_settings = Kafka::SETTINGS_TO_HIDE,
+            .secret_settings = Kafka::settingsToHide(),
             .settings_as_arguments = true,
+            .custom = [](FunctionSecretArgumentsFinder & finder)
+            {
+                for (size_t i = 0; i < finder.function->arguments->size(); ++i)
+                {
+                    const auto arg = finder.function->arguments->at(i)->getFunction();
+                    if (!arg || arg->name() != "equals" || !arg->arguments || arg->arguments->size() != 2)
+                        continue;
+
+                    String key;
+                    if (FunctionSecretArgumentsFinder::tryGetStringFromArgument(*arg->arguments->at(0), &key)
+                        && KafkaConfigLoader::isSensitiveNamedCollectionKey(key))
+                        finder.markSecretArgument(i, /* argument_is_named= */ true);
+                }
+            },
         },
         StorageFactory::StorageFeatures{
             .supports_settings = true,
@@ -491,17 +531,36 @@ For `ENGINE = Kafka(named_collection)`:
 
 When a named collection is used, **the global server `<kafka>` block in `config.xml` is not merged**. Each collection must include every extended property the table needs (including TLS files and `security.protocol` when it is not set via non-empty table `SETTINGS`).
 
-A common layout for `SASL_SSL` with client certificates: store TLS paths and `ssl.key.password` in the named collection; set `kafka_broker_list`, `kafka_topic_list`, `kafka_group_name`, `kafka_format`, and optionally `kafka_sasl_username` / `kafka_sasl_password` in the table `SETTINGS` clause. Both `kafka.security_protocol` and `kafka_security_protocol` set `security.protocol`, and the non-empty table setting wins. If the collection already stores that property, the table setting is a named collection override: it requires `SHOW NAMED COLLECTIONS SECRETS` on the collection, and it fails with `Override not allowed` if the key is `NOT OVERRIDABLE`. The same applies to `kafka_sasl_mechanism`, `kafka_sasl_username`, and `kafka_sasl_password`.
+A named collection created with `CREATE NAMED COLLECTION` accepts only `librdkafka` properties on the [allowlist](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp). The allowlist has all properties of `librdkafka` except the ones that use a resource of the ClickHouse server:
 
-Example (certificate paths must exist on every ClickHouse server that runs consumers for the table):
+- Paths of files, libraries, and commands, such as `ssl.ca.location`, `sasl.kerberos.keytab`, `sasl.oauthbearer.assertion.file`, and `plugin.library.paths`.
+- `offset.store.method`, which selects a local file to store offsets.
+- `sasl.oauthbearer.metadata.authentication.type`, which sends the token of the cloud instance of the server to the broker.
+- `internal.termination.signal` and `log.queue`.
+
+If a table uses a collection with one of these properties, ClickHouse returns `BAD_ARGUMENTS`. To use them, define the collection in the server configuration file. This restriction also applies to properties added with `ALTER NAMED COLLECTION` after the table was created.
+
+The host of `sasl.oauthbearer.token.endpoint.url` in a named collection created with SQL must be allowed by [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts), like the brokers.
+
+In a named collection created with SQL, pass the contents of the file instead of its path: `ssl.key.pem`, `ssl.certificate.pem`, `ssl.ca.pem`, `https.ca.pem`, and `sasl.oauthbearer.assertion.private.key.pem`. The value `probe` of `ssl.ca.location` and `https.ca.location` is also accepted, because it is not a path.
+
+A common layout for `SASL_SSL` with client certificates: store the certificates, the private key, and `ssl.key.password` in the named collection; set `kafka_broker_list`, `kafka_topic_list`, `kafka_group_name`, `kafka_format`, and optionally `kafka_sasl_username` / `kafka_sasl_password` in the table `SETTINGS` clause. Both `kafka.security_protocol` and `kafka_security_protocol` set `security.protocol`, and the non-empty table setting wins. If the collection already stores that property, the table setting is a named collection override: it requires `SHOW NAMED COLLECTIONS SECRETS` on the collection, and it fails with `Override not allowed` if the key is `NOT OVERRIDABLE`. The same applies to `kafka_sasl_mechanism`, `kafka_sasl_username`, and `kafka_sasl_password`.
+
+Example with a named collection created with SQL, which contains the certificates and the private key in the PEM format:
 
 ```sql
 CREATE NAMED COLLECTION kafka_mtls AS
     kafka.security_protocol = 'SASL_SSL',
     kafka.sasl_mechanism = 'PLAIN',
-    kafka.ssl_ca_location = '/etc/clickhouse/certs/ca.pem',
-    kafka.ssl_certificate_location = '/etc/clickhouse/certs/client.pem',
-    kafka.ssl_key_location = '/etc/clickhouse/certs/client.key',
+    kafka.ssl_ca_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_certificate_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_key_pem = '-----BEGIN ENCRYPTED PRIVATE KEY-----
+...
+-----END ENCRYPTED PRIVATE KEY-----',
     kafka.ssl_key_password = 'secret';
 
 CREATE TABLE queue (
@@ -517,7 +576,7 @@ SETTINGS
     kafka_sasl_password = 'password';
 ```
 
-The same extended settings in an XML-defined collection:
+The same extended settings in an XML-defined collection, which can refer to the files instead (the files must exist on every ClickHouse server that runs consumers for the table):
 
 ```xml
 <clickhouse>
@@ -642,6 +701,24 @@ Example, using [named collections](/concepts/features/configuration/server-confi
   SELECT level, sum(total) FROM daily GROUP BY level;
 ```
 To improve performance, received messages are grouped into blocks the size of [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size). If the block wasn't formed within [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms) milliseconds, the data will be flushed to the table regardless of the completeness of the block.
+
+The following table settings control how often the consumed data is written to the materialized views:
+
+- `kafka_max_block_size` — a block is flushed as soon as it has this many rows. Default: `max_insert_block_size` divided by `kafka_num_consumers`.
+- `kafka_flush_interval_ms` — a block is flushed after this time even if it is not full. Default: [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms) (7500 ms). Decrease it to reduce the delay between producing a message and seeing it in the target table.
+- `kafka_consumer_reschedule_ms` — when there are no new messages, the engine waits this long before polling again. Default: `500` ms.
+
+These are settings of the Kafka table, set in its `SETTINGS` clause. They cannot be set in the `<kafka>` section of the server configuration file: every key there is passed to librdkafka as a property (see [Configuration](#configuration)), so for example `<flush_interval_ms>` is not a ClickHouse setting there.
+
+```sql
+CREATE TABLE queue (timestamp UInt64, level String, message String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group1',
+         kafka_format = 'JSONEachRow',
+         kafka_flush_interval_ms = 1000;
+```
 
 To stop receiving topic data or to change the conversion logic, detach the materialized view:
 

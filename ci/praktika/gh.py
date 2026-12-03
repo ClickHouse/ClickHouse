@@ -127,7 +127,7 @@ class GH:
                 # head ref. Falling back to `repos/{repo}/commits/{sha}` would
                 # reintroduce the 300-entry cap this branch exists to avoid, so a
                 # large PR could silently lose changed test files and turn the
-                # merge-queue flaky check into a false green. Fail closed instead:
+                # merge-queue targeted checks into a false green. Fail closed instead:
                 # a merge-queue run always corresponds to exactly one PR, so a
                 # missing linked PR number is a real fault, not a skip condition.
                 raise RuntimeError(
@@ -1525,6 +1525,43 @@ class GH:
 
         cmd = f"gh pr diff {pr} --repo {repo}"
         return Shell.get_output(cmd, verbose=True)
+
+    @classmethod
+    def get_change_diff(cls, pr, head_sha="", repo=None) -> Dict[str, str]:
+        """The change of pull request `pr` up to `head_sha`, as GitHub compares it with
+        the base branch. An empty `head_sha` is the current head of the pull request.
+
+        Returns the unified diff as `diff` and the commits it is between: `head_sha`,
+        `base_sha` (the base branch commit of the pull request) and `merge_base_sha`
+        (the commit the diff starts from). Raises if GitHub does not return them.
+        """
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        metadata = json.loads(
+            cls.get_output_with_retries(f"gh api repos/{repo}/pulls/{pr}", strict=True)
+        )
+        base_sha = metadata["base"]["sha"]
+        head_sha = head_sha or metadata["head"]["sha"]
+        compare = f"gh api repos/{repo}/compare/{base_sha}...{head_sha}"
+        merge_base_sha = cls.get_output_with_retries(
+            f"{compare} --jq .merge_base_commit.sha", strict=True
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            # Written to a file, so that the diff is not stripped as the output is.
+            diff_path = Path(tmp_dir) / "change.diff"
+            # GitHub generates a large diff in the background for a later request.
+            cls.get_output_with_retries(
+                f"{compare} -H 'Accept: application/vnd.github.diff' > {shlex.quote(str(diff_path))}",
+                strict=True,
+                retries=6,
+            )
+            diff = diff_path.read_text(encoding="utf8", errors="replace")
+        return {
+            "head_sha": head_sha,
+            "base_sha": base_sha,
+            "merge_base_sha": merge_base_sha,
+            "diff": diff,
+        }
 
     @classmethod
     def update_pr_body(cls, new_body=None, body_file=None, pr=None, repo=None):
