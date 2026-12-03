@@ -697,7 +697,7 @@ Supported input geometry types are `Point`, `MultiPoint`, `LineString`, `MultiLi
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     factory.registerFunction<FunctionMVTEncodeGeom>(documentation);
-    factory.registerAlias("ST_AsMVTGeom", FunctionMVTEncodeGeom::name);
+    factory.registerAlias("ST_AsMVTGeom", FunctionMVTEncodeGeom::name, FunctionFactory::Case::Insensitive);
 }
 
 }

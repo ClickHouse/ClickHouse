@@ -1,0 +1,598 @@
+#pragma once
+
+#include <Functions/FunctionFactory.h>
+#include <Functions/geometryConverters.h>
+
+#include <Columns/IColumn.h>
+#include <Common/Geometry/Geometry.h>
+
+#include <array>
+#include <concepts>
+#include <memory>
+#include <optional>
+#include <source_location>
+#include <span>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+
+/** The functions of geometries of any type: the common part.
+  *
+  * A function is written as a plain function of the geometries and the other arguments of one row, for example
+  *
+  *     Float64 azimuth(const Geo::GeometryView & from, const Geo::GeometryView & to);
+  *     bool centroid(const Geo::GeometryView & geometry, Geo::Point & result);
+  *     void buffer(const Geo::GeometryView & geometry, Float64 distance, std::string_view parameters, Geo::Geometry & result);
+  *
+  * and is registered with `registerGeometryFunction`. The types of its parameters say what the SQL function takes
+  * and what it returns:
+  *
+  *     const Geo::GeometryView &   a geometry: a value of a geometry data type (`Point`, ... `MultiPolygon`), of `Geometry`,
+  *                                 or a `String` with WKT, EWKT, WKB, EWKB or hexadecimal EWKB;
+  *     std::span<const Geo::GeometryView>   an array of geometries (the NULL elements are skipped, or are empty points
+  *                                 with the option `null_elements_as_empty`);
+  *     GeometrySRID                (right after a geometry) not an argument of the SQL function: the spatial reference
+  *                                 identifier of that geometry, which only a string with EWKT or EWKB has;
+  *     State &                     (`State` is a class derived from `GeometryFunctionState`) not an argument of the SQL
+  *                                 function: an object that the function keeps between the rows, see `GeometryFunctionState`;
+  *     Float64, Int64, UInt64, bool, std::string_view   a number (a `UInt64` only takes an unsigned one), a Bool, a String;
+  *     Geo::Geometry &             (the last parameter) the function returns a geometry;
+  *     Geo::Point &                (the last parameter) the function returns a point;
+  *     Geo::Vector<Geo::Geometry> &   (the last parameter) the function returns an array of geometries;
+  *     String &                    (the last parameter) the function returns a String;
+  *     IColumn &                   (the last parameter) the function appends one value of its own result type.
+  *
+  * A function without such a last parameter returns a number or a Bool: its return value. With `std::optional`
+  * of it, or with `bool` for a function that has the last parameter for the result, the function can return no result
+  * for a row.
+  *
+  * NULLs and types follow one rule for all functions:
+  * - If no geometry argument is `Geometry` or `String` and no argument is `Nullable`, the types of the geometries
+  *   are known from the query and no row is NULL. Then a number is returned as it is, and a row without a result gets
+  *   NaN, zero or an empty value. A geometry is returned as the data type the function declares (`result_kind`),
+  *   and as `Geometry` if the type depends on the data.
+  * - Otherwise a row can be NULL and can hold a geometry of any type, so the result is `Nullable` (or `Geometry`,
+  *   which has NULL): it is NULL for a NULL argument and for a row without a result, as in PostGIS.
+  * An array of geometries is returned as an array in both cases: it is empty for a row without a result.
+  *
+  * Several functions can be registered under one name if they differ by the number or the types of the arguments.
+  */
+
+namespace DB
+{
+
+/// The kinds of geometries as a bit mask, to say which ones an argument can be.
+namespace GeometryKinds
+{
+    constexpr UInt8 Point = 1 << static_cast<UInt8>(GeometryKind::Point);
+    constexpr UInt8 MultiPoint = 1 << static_cast<UInt8>(GeometryKind::MultiPoint);
+    constexpr UInt8 LineString = 1 << static_cast<UInt8>(GeometryKind::LineString);
+    constexpr UInt8 MultiLineString = 1 << static_cast<UInt8>(GeometryKind::MultiLineString);
+    constexpr UInt8 Ring = 1 << static_cast<UInt8>(GeometryKind::Ring);
+    constexpr UInt8 Polygon = 1 << static_cast<UInt8>(GeometryKind::Polygon);
+    constexpr UInt8 MultiPolygon = 1 << static_cast<UInt8>(GeometryKind::MultiPolygon);
+
+    constexpr UInt8 Pointlike = Point | MultiPoint;
+    constexpr UInt8 Linear = LineString | MultiLineString;
+    constexpr UInt8 Areal = Ring | Polygon | MultiPolygon;
+    constexpr UInt8 Any = Pointlike | Linear | Areal;
+}
+
+enum class GeometryFunctionArgument : UInt8
+{
+    Geometry,
+    GeometryArray,
+    Float64,
+    Int64,
+    UInt64,
+    Bool,
+    String,
+};
+
+enum class GeometryFunctionResult : UInt8
+{
+    Geometry,
+    Point,
+    GeometryArray,
+    Float64,
+    Int64,
+    UInt64,
+    Bool,
+    String,
+    Custom,
+};
+
+/// The spatial reference identifier of a geometry: zero if it has none. Geometries do not keep it, so only
+/// a geometry that is given as a string with EWKT or EWKB (`SRID=4326;POINT(1 2)`) has one.
+struct GeometrySRID
+{
+    Int32 value = 0;
+};
+
+/// What a function with a state is told before the rows of a block.
+struct GeometryFunctionBlock
+{
+    /// By the position of the argument: the geometry of an argument that has the same geometry in every row of the block
+    /// (a constant), and a null pointer for the other arguments. The views are valid until the end of the block.
+    std::span<const Geo::GeometryView * const> constant_geometries;
+};
+
+/** What a function keeps between the rows: the memory it works in, so that it is not allocated for every row,
+  * and what it prepares for a constant argument, such as an index of a polygon that every row is compared with.
+  * A function gets it as a parameter `State &`, where `State` is a class that is derived from this one and has
+  * a default constructor.
+  *
+  * A state is created for every thread that calls the function, and is used for many blocks of a query, one at a time.
+  * An argument that is a constant in one block can have another value in the next one, so `beginBlock`
+  * must check that what it has prepared is for the same geometry.
+  */
+class GeometryFunctionState
+{
+public:
+    GeometryFunctionState() = default;
+    GeometryFunctionState(const GeometryFunctionState &) = delete;
+    GeometryFunctionState & operator=(const GeometryFunctionState &) = delete;
+    virtual ~GeometryFunctionState() = default;
+
+    /// Called before the rows of every block.
+    virtual void beginBlock(const GeometryFunctionBlock & /*block*/) {}
+};
+
+/// The arguments of one row and the place for its result: what a registered function is called with.
+struct GeometryFunctionRow
+{
+    /// By the position of the argument; only the positions of geometries are filled.
+    const Geo::GeometryView * geometries = nullptr;
+    /// By the position of the argument; only the positions of geometries are filled.
+    const Int32 * srids = nullptr;
+    /// By the position of the argument; only the positions of arrays of geometries are filled.
+    const std::span<const Geo::GeometryView> * geometry_arrays = nullptr;
+    /// By the position of the argument: the columns of the other arguments, to be asked for the value of `row`.
+    const IColumn * const * columns = nullptr;
+    size_t row = 0;
+    /// The state of the function, if it has one.
+    GeometryFunctionState * state = nullptr;
+
+    Geo::Geometry * result_geometry = nullptr;
+    Geo::Vector<Geo::Geometry> * result_geometries = nullptr;
+    Geo::Point result_point;
+    String * result_string = nullptr;
+    IColumn * result_column = nullptr;
+    Float64 result_float64 = 0;
+    Int64 result_int64 = 0;
+    UInt64 result_uint64 = 0;
+    bool result_bool = false;
+};
+
+struct GeometryFunctionOverload
+{
+    VectorWithMemoryTracking<GeometryFunctionArgument> arguments;
+    GeometryFunctionResult result = GeometryFunctionResult::Geometry;
+    /// Returns false if the row has no result.
+    bool (*invoke)(GeometryFunctionRow &) = nullptr;
+    /// Creates the state of the function, if it has one.
+    std::unique_ptr<GeometryFunctionState> (*create_state)() = nullptr;
+};
+
+struct GeometryFunctionOptions
+{
+    /// The rings of areal arguments: closed (`Close`), also oriented, the exterior rings clockwise (`Cartesian`),
+    /// or as they are stored (`None`).
+    RingCorrection correction = RingCorrection::Close;
+
+    /// Throw an exception if a coordinate is NaN or infinite. Without it the function must work with any values.
+    /// A point with a NaN coordinate is an empty point for every function.
+    bool check_finite = true;
+
+    /// The type of the geometries the function returns, if they all have one type: then the function returns this
+    /// data type, unless a row can be NULL. An array of geometries has elements of this type in any case.
+    std::optional<GeometryKind> result_kind;
+
+    /// The function returns a geometry of the type of this geometry argument (counting only the geometry arguments,
+    /// from zero), like a function that moves the points: then the result has the data type of the argument
+    /// if it is a geometry data type (a `Ring` stays a `Ring`: the function can return its polygon of one ring),
+    /// and it is `Geometry` if the argument is `Geometry` or a `String`, or if a row can be NULL.
+    std::optional<size_t> result_kind_of_argument;
+
+    /// For a function whose overloads return different types: `result_kind` of every overload, in the order
+    /// they are registered in, and nothing for an overload whose result type depends on the data (`Geometry`).
+    /// If it is not empty, `result_kind` and `result_kind_of_argument` are not used.
+    VectorWithMemoryTracking<std::optional<GeometryKind>> result_kind_of_overloads;
+
+    /// The kinds of geometries that the geometry arguments, in their order, can be: `GeometryKinds`.
+    /// For an argument of another data type the query is rejected, and for another geometry in a row of `Geometry`
+    /// the result is NULL. The elements of arrays of geometries are not checked.
+    std::array<UInt8, 4> kinds = {GeometryKinds::Any, GeometryKinds::Any, GeometryKinds::Any, GeometryKinds::Any};
+
+    /// An array of geometries keeps its NULL elements, as empty points, so that the function sees an element
+    /// for every element of the array: for the functions that return a value for each of them, in their order.
+    bool null_elements_as_empty = false;
+
+    /// An empty string is NULL and not a text that cannot be parsed. It is for the functions that leave `Nullable`
+    /// to the default implementation: when the result cannot be inside `Nullable` (it is `Geometry`), that gives
+    /// the function the default value, an empty string, in place of NULL.
+    bool empty_string_is_null = false;
+
+    /// The data type of the result of a function that writes it to `IColumn &`.
+    DataTypePtr (*custom_result_type)() = nullptr;
+
+    bool is_deterministic = true;
+};
+
+struct GeometryFunctionDefinition
+{
+    String name;
+    VectorWithMemoryTracking<GeometryFunctionOverload> overloads;
+    GeometryFunctionOptions options;
+};
+
+namespace GeometryFunctionDetail
+{
+
+template <typename T>
+struct IsOptional : std::false_type {};
+
+template <typename T>
+struct IsOptional<std::optional<T>> : std::true_type {};
+
+/// What a parameter of a registered function is: an argument of the SQL function or the place for the result.
+template <typename T>
+struct Parameter;
+
+template <>
+struct Parameter<const Geo::GeometryView &>
+{
+    static constexpr bool is_argument = true;
+    static constexpr bool is_result = false;
+    static constexpr auto argument = GeometryFunctionArgument::Geometry;
+    static const Geo::GeometryView & get(GeometryFunctionRow & row, size_t position) { return row.geometries[position]; }
+};
+
+template <>
+struct Parameter<GeometrySRID>
+{
+    static constexpr bool is_argument = false;
+    static constexpr bool is_result = false;
+    /// `position` is the position of the next argument: the geometry is the one before it.
+    static GeometrySRID get(GeometryFunctionRow & row, size_t position) { return GeometrySRID{row.srids[position - 1]}; }
+};
+
+template <typename State>
+    requires std::derived_from<State, GeometryFunctionState>
+struct Parameter<State &>
+{
+    static constexpr bool is_argument = false;
+    static constexpr bool is_result = false;
+    static State & get(GeometryFunctionRow & row, size_t) { return static_cast<State &>(*row.state); }
+    static std::unique_ptr<GeometryFunctionState> create() { return std::make_unique<State>(); }
+};
+
+template <>
+struct Parameter<std::span<const Geo::GeometryView>>
+{
+    static constexpr bool is_argument = true;
+    static constexpr bool is_result = false;
+    static constexpr auto argument = GeometryFunctionArgument::GeometryArray;
+    static std::span<const Geo::GeometryView> get(GeometryFunctionRow & row, size_t position) { return row.geometry_arrays[position]; }
+};
+
+template <>
+struct Parameter<Float64>
+{
+    static constexpr bool is_argument = true;
+    static constexpr bool is_result = false;
+    static constexpr auto argument = GeometryFunctionArgument::Float64;
+    static Float64 get(GeometryFunctionRow & row, size_t position) { return row.columns[position]->getFloat64(row.row); }
+};
+
+template <>
+struct Parameter<Int64>
+{
+    static constexpr bool is_argument = true;
+    static constexpr bool is_result = false;
+    static constexpr auto argument = GeometryFunctionArgument::Int64;
+    static Int64 get(GeometryFunctionRow & row, size_t position) { return row.columns[position]->getInt(row.row); }
+};
+
+template <>
+struct Parameter<UInt64>
+{
+    static constexpr bool is_argument = true;
+    static constexpr bool is_result = false;
+    static constexpr auto argument = GeometryFunctionArgument::UInt64;
+    static UInt64 get(GeometryFunctionRow & row, size_t position) { return row.columns[position]->getUInt(row.row); }
+};
+
+template <>
+struct Parameter<bool>
+{
+    static constexpr bool is_argument = true;
+    static constexpr bool is_result = false;
+    static constexpr auto argument = GeometryFunctionArgument::Bool;
+    static bool get(GeometryFunctionRow & row, size_t position) { return row.columns[position]->getBool(row.row); }
+};
+
+template <>
+struct Parameter<std::string_view>
+{
+    static constexpr bool is_argument = true;
+    static constexpr bool is_result = false;
+    static constexpr auto argument = GeometryFunctionArgument::String;
+    static std::string_view get(GeometryFunctionRow & row, size_t position) { return row.columns[position]->getDataAt(row.row); }
+};
+
+template <>
+struct Parameter<Geo::Geometry &>
+{
+    static constexpr bool is_argument = false;
+    static constexpr bool is_result = true;
+    static constexpr auto result = GeometryFunctionResult::Geometry;
+    static Geo::Geometry & get(GeometryFunctionRow & row, size_t) { return *row.result_geometry; }
+};
+
+template <>
+struct Parameter<Geo::Point &>
+{
+    static constexpr bool is_argument = false;
+    static constexpr bool is_result = true;
+    static constexpr auto result = GeometryFunctionResult::Point;
+    static Geo::Point & get(GeometryFunctionRow & row, size_t) { return row.result_point; }
+};
+
+template <>
+struct Parameter<Geo::Vector<Geo::Geometry> &>
+{
+    static constexpr bool is_argument = false;
+    static constexpr bool is_result = true;
+    static constexpr auto result = GeometryFunctionResult::GeometryArray;
+    static Geo::Vector<Geo::Geometry> & get(GeometryFunctionRow & row, size_t) { return *row.result_geometries; }
+};
+
+template <>
+struct Parameter<String &>
+{
+    static constexpr bool is_argument = false;
+    static constexpr bool is_result = true;
+    static constexpr auto result = GeometryFunctionResult::String;
+    static String & get(GeometryFunctionRow & row, size_t) { return *row.result_string; }
+};
+
+template <>
+struct Parameter<IColumn &>
+{
+    static constexpr bool is_argument = false;
+    static constexpr bool is_result = true;
+    static constexpr auto result = GeometryFunctionResult::Custom;
+    static IColumn & get(GeometryFunctionRow & row, size_t) { return *row.result_column; }
+};
+
+/// The result that a function returns by value.
+template <typename T>
+struct ReturnValue;
+
+template <>
+struct ReturnValue<Float64>
+{
+    static constexpr auto result = GeometryFunctionResult::Float64;
+    static void set(GeometryFunctionRow & row, Float64 value) { row.result_float64 = value; }
+};
+
+template <>
+struct ReturnValue<Int64>
+{
+    static constexpr auto result = GeometryFunctionResult::Int64;
+    static void set(GeometryFunctionRow & row, Int64 value) { row.result_int64 = value; }
+};
+
+template <>
+struct ReturnValue<UInt64>
+{
+    static constexpr auto result = GeometryFunctionResult::UInt64;
+    static void set(GeometryFunctionRow & row, UInt64 value) { row.result_uint64 = value; }
+};
+
+template <>
+struct ReturnValue<bool>
+{
+    static constexpr auto result = GeometryFunctionResult::Bool;
+    static void set(GeometryFunctionRow & row, bool value) { row.result_bool = value; }
+};
+
+template <auto function, typename Signature = decltype(function)>
+struct Thunk;
+
+template <auto function, typename Return, typename... Parameters>
+struct Thunk<function, Return (*)(Parameters...)>
+{
+    static constexpr size_t parameter_count = sizeof...(Parameters);
+    static constexpr bool has_result_parameter = (... || Parameter<Parameters>::is_result);
+
+    /// The positions of the SQL arguments that the parameters take.
+    static constexpr std::array<size_t, parameter_count> positions = []
+    {
+        std::array<size_t, parameter_count> res{};
+        const std::array<bool, parameter_count> is_argument{Parameter<Parameters>::is_argument...};
+        size_t position = 0;
+        for (size_t i = 0; i < parameter_count; ++i)
+        {
+            res[i] = position;
+            position += is_argument[i];
+        }
+        return res;
+    }();
+
+    template <size_t... I>
+    static bool call(GeometryFunctionRow & row, std::index_sequence<I...>)
+    {
+        if constexpr (std::is_void_v<Return>)
+        {
+            function(Parameter<Parameters>::get(row, positions[I])...);
+            return true;
+        }
+        else if constexpr (has_result_parameter)
+        {
+            static_assert(std::is_same_v<Return, bool>, "A geometry function with a parameter for the result returns void or bool");
+            return function(Parameter<Parameters>::get(row, positions[I])...);
+        }
+        else if constexpr (IsOptional<Return>::value)
+        {
+            const Return value = function(Parameter<Parameters>::get(row, positions[I])...);
+            if (!value)
+                return false;
+            ReturnValue<typename Return::value_type>::set(row, *value);
+            return true;
+        }
+        else
+        {
+            ReturnValue<Return>::set(row, function(Parameter<Parameters>::get(row, positions[I])...));
+            return true;
+        }
+    }
+
+    static bool invoke(GeometryFunctionRow & row) { return call(row, std::index_sequence_for<Parameters...>{}); }
+
+    static GeometryFunctionOverload describe()
+    {
+        GeometryFunctionOverload overload;
+        overload.invoke = &invoke;
+
+        auto add_parameter = [&]<typename T>(std::type_identity<T>)
+        {
+            if constexpr (Parameter<T>::is_argument)
+                overload.arguments.push_back(Parameter<T>::argument);
+            else if constexpr (Parameter<T>::is_result)
+                overload.result = Parameter<T>::result;
+            else if constexpr (requires { Parameter<T>::create; })
+                overload.create_state = &Parameter<T>::create;
+        };
+        (add_parameter(std::type_identity<Parameters>{}), ...);
+
+        if constexpr (!has_result_parameter)
+        {
+            if constexpr (IsOptional<Return>::value)
+                overload.result = ReturnValue<typename Return::value_type>::result;
+            else
+                overload.result = ReturnValue<Return>::result;
+        }
+        return overload;
+    }
+};
+
+}
+
+/// Registers the SQL function `name` that calls one of `functions` for every row: the one that takes the arguments
+/// of the query. If several of them do, the first one is called.
+void registerGeometryFunction(FunctionFactory & factory, GeometryFunctionDefinition definition, FunctionDocumentation documentation);
+
+template <auto... functions>
+void registerGeometryFunction(
+    FunctionFactory & factory, const String & name, FunctionDocumentation documentation, GeometryFunctionOptions options = {})
+{
+    GeometryFunctionDefinition definition;
+    definition.name = name;
+    definition.options = options;
+    (definition.overloads.push_back(GeometryFunctionDetail::Thunk<functions>::describe()), ...);
+    registerGeometryFunction(factory, std::move(definition), std::move(documentation));
+}
+
+/// Registers the names of PostGIS for a function, in any letter case, as PostgreSQL does not tell the case of
+/// function names: `ST_Area`, `st_area`, `ST_AREA`.
+void registerPostGISAliases(FunctionFactory & factory, const String & name, std::initializer_list<const char *> aliases);
+
+/// The documentation of a function of this family: the version and the category are the same for all of them.
+/// `source` is the file of the caller, as in `FunctionDocumentation`.
+FunctionDocumentation geometryFunctionDocumentation(
+    FunctionDocumentation::Description description,
+    FunctionDocumentation::Syntax syntax,
+    FunctionDocumentation::Arguments arguments,
+    FunctionDocumentation::ReturnedValue returned_value,
+    FunctionDocumentation::Examples examples,
+    const char * source = std::source_location::current().file_name());
+
+
+/** The geometries of the rows of an argument of any type that holds geometries: a geometry data type, `Geometry`
+  * (or another `Variant` of geometry data types), or `String` with a text or a binary representation of a geometry.
+  */
+class GeometryArgument
+{
+public:
+    /// What a data type is as an argument: nothing if it does not hold geometries.
+    struct Type
+    {
+        /// The kind of every geometry, if it is known from the type.
+        std::optional<GeometryKind> kind;
+        /// A row can be NULL (the type is a `Variant` or `Nullable`).
+        bool can_be_null = false;
+        /// The geometries are parsed from strings.
+        bool is_text = false;
+    };
+
+    static std::optional<Type> classify(const DataTypePtr & type);
+
+    /// `rows` is the number of rows of the block (a constant column has one value for all of them).
+    GeometryArgument(const ColumnWithTypeAndName & argument, const GeometryFunctionOptions & options, size_t rows, const String & function_name);
+    ~GeometryArgument();
+
+    GeometryArgument(const GeometryArgument &) = delete;
+    GeometryArgument & operator=(const GeometryArgument &) = delete;
+
+    /// The geometry of the row: false if the row is NULL. The view is valid until the next call.
+    bool get(size_t row, Geo::GeometryView & view);
+
+    /// The spatial reference identifier of the geometry that the last call returned: zero if it has none.
+    [[nodiscard]] Int32 getSRID() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+/// Reads a geometry from a text or a binary representation, whichever the string is:
+/// WKT or EWKT (`SRID=4326;POINT(1 2)`), WKB or EWKB, or one of the latter in hexadecimal digits.
+/// Z and M coordinates are skipped. The spatial reference identifier is written to `srid` if it is not null
+/// (zero if the string has none).
+void readGeometryFromString(std::string_view data, Geo::Geometry & geometry, Int32 * srid = nullptr);
+
+
+/** The column of the results of a function that returns geometries: a column of `Geometry`,
+  * or of one geometry data type.
+  */
+/// Whether the data type is `String` or `Nullable(String)`: an argument of a geometry function with WKT or WKB.
+bool isGeometryText(const DataTypePtr & type);
+
+/// The geometries of an argument with WKT or WKB (see `isGeometryText`) as a column of `Geometry` of `rows` rows,
+/// with NULL for a NULL string and for an empty one (see `empty_string_is_null`): for the functions that work
+/// with the columns of the geometry data types themselves.
+/// The rings are as they are written, and the coordinates are not checked.
+ColumnPtr parseGeometryColumn(const ColumnWithTypeAndName & argument, size_t rows, const String & function_name);
+
+class GeometryResultColumn
+{
+public:
+    /// With `kind` the column has this geometry data type; without, it is `Geometry`.
+    explicit GeometryResultColumn(std::optional<GeometryKind> kind);
+    ~GeometryResultColumn();
+
+    GeometryResultColumn(const GeometryResultColumn &) = delete;
+    GeometryResultColumn & operator=(const GeometryResultColumn &) = delete;
+
+    static DataTypePtr getDataType(std::optional<GeometryKind> kind);
+
+    /// NULL in a column of `Geometry`; an empty geometry in a column of a geometry data type (for `Point`,
+    /// which cannot be empty, it is the point with NaN coordinates).
+    void addNull();
+
+    /// A geometry of the type of the column; a column of a multi-geometry type also takes its single counterpart
+    /// (a column of `MultiPolygon` takes a `Polygon`), and every column takes an empty geometry of any type.
+    void add(const Geo::Geometry & geometry);
+
+    void addPoint(const Geo::Point & point);
+
+    ColumnPtr finalize();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+}

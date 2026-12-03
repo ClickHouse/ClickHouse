@@ -32,7 +32,7 @@ REGISTER_FUNCTION(Perimeter)
 {
     {
         FunctionDocumentation::Description description = R"(
-    Returns the perimeter of the object. For a `LineString` or a `MultiLineString`, returns its length.
+Returns the perimeter of the object. For a `LineString` or a `MultiLineString`, returns its length, while `ST_Perimeter` of PostGIS returns `0` for lines.
         )";
         FunctionDocumentation::Syntax syntax = "perimeterCartesian(object)";
         FunctionDocumentation::Arguments arguments = {
@@ -49,6 +49,7 @@ REGISTER_FUNCTION(Perimeter)
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
         factory.registerFunction<FunctionPerimeter<Geo::Cartesian>>(documentation);
+        registerPostGISAliases(factory, FunctionPerimeter<Geo::Cartesian>::name, {"ST_Perimeter", "ST_Perimeter2D"});
     }
     {
             FunctionDocumentation::Description description = R"(

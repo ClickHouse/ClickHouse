@@ -140,6 +140,17 @@ VectorWithMemoryTracking<Sequence> convertSequences(const ColumnPtr & col)
 /// (there must be room for it). Returns the new number of points.
 size_t correctRingInPlace(Geo::Point * ring, size_t size, bool is_exterior, RingCorrection correction)
 {
+    if (correction == RingCorrection::Close)
+    {
+        /// A ring of one or two points is left as is, as the other corrections do.
+        if (size > 2 && !(ring[0].x == ring[size - 1].x && ring[0].y == ring[size - 1].y))
+        {
+            ring[size] = ring[0];
+            ++size;
+        }
+        return size;
+    }
+
     const Geo::PointsView view(ring, size);
     const Geo::RingCorrection decision = correction == RingCorrection::Cartesian
         ? Geo::ringCorrection<Geo::Cartesian>(view, is_exterior)

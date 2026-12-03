@@ -43,11 +43,13 @@ void checkGeometryArgumentsAreNotPoints(GeometryKind left, GeometryKind right, c
 /// How the rings of areal geometries are brought to the form the algorithms expect: closed, the exterior rings clockwise
 /// and the interior ones counterclockwise. The orientation of a ring is found from the sign of its area,
 /// which depends on the coordinate system.
+/// With `Close` the rings are only closed and keep their orientation: for the algorithms that take rings of any orientation.
 enum class RingCorrection : UInt8
 {
     None,
     Cartesian,
     Spherical,
+    Close,
 };
 
 template <typename CoordinateSystem>

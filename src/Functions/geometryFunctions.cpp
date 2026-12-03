@@ -1,0 +1,1386 @@
+#include <Functions/geometryFunctions.h>
+
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/Exception.h>
+#include <Common/Geometry/Formats.h>
+#include <Common/Geometry/Measures.h>
+#include <Common/typeid_cast.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <Functions/IFunction.h>
+#include <Functions/geometry.h>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <mutex>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int LOGICAL_ERROR;
+    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+}
+
+namespace
+{
+
+constexpr size_t geometry_kind_count = 7;
+
+/// The names of the geometry data types, by `GeometryKind`.
+constexpr std::array<const char *, geometry_kind_count> geometry_kind_names
+    = {"Point", "MultiPoint", "LineString", "MultiLineString", "Ring", "Polygon", "MultiPolygon"};
+
+/// The kinds of the alternatives of `Geometry`, by their discriminators.
+constexpr std::array<GeometryKind, geometry_kind_count> geometry_variant_order
+    = {GeometryKind::LineString, GeometryKind::MultiLineString, GeometryKind::MultiPolygon, GeometryKind::Point,
+       GeometryKind::Polygon, GeometryKind::Ring, GeometryKind::MultiPoint};
+
+constexpr size_t no_row = static_cast<size_t>(-1);
+
+const char * kindName(GeometryKind kind)
+{
+    const size_t index = static_cast<size_t>(kind);
+    if (index >= geometry_kind_count)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A box is not a geometry data type");
+    return geometry_kind_names[index];
+}
+
+UInt8 kindMask(GeometryKind kind)
+{
+    return static_cast<UInt8>(1U << static_cast<UInt8>(kind));
+}
+
+/// `Point, LineString or Polygon`.
+String describeKinds(UInt8 mask)
+{
+    VectorWithMemoryTracking<const char *> names;
+    for (size_t i = 0; i < geometry_kind_count; ++i)
+        if (mask & (1U << i))
+            names.push_back(geometry_kind_names[i]);
+
+    String res;
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        if (i != 0)
+            res += i + 1 == names.size() ? " or " : ", ";
+        res += names[i];
+    }
+    return res;
+}
+
+std::optional<GeometryKind> kindOfDataType(const DataTypePtr & type)
+{
+    if (const auto column_type = getGeometryColumnTypeFromDataType(type))
+        return toGeometryKind(*column_type);
+    return {};
+}
+
+bool isNaNPoint(const Geo::Point & point)
+{
+    return std::isnan(point.x) || std::isnan(point.y);
+}
+
+[[noreturn]] void throwNotFinite()
+{
+    throw Exception(ErrorCodes::BAD_ARGUMENTS, "A coordinate of a geometry must not be NaN or infinite");
+}
+
+/// Brings a geometry that was read from a string to the form the geometries of columns are given in:
+/// a point with a NaN coordinate is an empty point, the coordinates are finite, the rings are corrected.
+/// `buffer` is the memory for the corrected geometry.
+void prepareParsedGeometry(Geo::Geometry & geometry, Geo::Geometry & buffer, RingCorrection correction, bool check_finite)
+{
+    if (geometry.type == GeometryKind::Point && !geometry.points.empty() && isNaNPoint(geometry.points[0]))
+        geometry.points.clear();
+
+    if (check_finite)
+    {
+        bool all_finite = true;
+        for (const Geo::Point & point : geometry.points)
+            all_finite &= std::isfinite(point.x) && std::isfinite(point.y);
+        if (!all_finite)
+            throwNotFinite();
+    }
+
+    if (correction == RingCorrection::None || !isAreal(geometry.type) || geometry.points.empty())
+        return;
+
+    buffer.clear(geometry.type);
+    buffer.points.reserve(geometry.points.size() + geometry.partCount());
+
+    auto copy_ring = [&](size_t begin, size_t end, bool is_exterior)
+    {
+        const Geo::PointsView ring(geometry.points.data() + begin, end - begin);
+
+        Geo::RingCorrection decision;
+        if (correction == RingCorrection::Close)
+            decision.append_first = ring.size() > 2 && !(ring.front() == ring.back());
+        else if (correction == RingCorrection::Cartesian)
+            decision = Geo::ringCorrection<Geo::Cartesian>(ring, is_exterior);
+        else
+            decision = Geo::ringCorrection<Geo::Spherical>(ring, is_exterior);
+
+        const size_t start = buffer.points.size();
+        buffer.add(ring);
+        if (decision.append_first)
+            buffer.add(ring.front());
+        if (decision.reverse)
+            std::reverse(buffer.points.begin() + start, buffer.points.end());
+    };
+
+    if (geometry.type == GeometryKind::Ring)
+    {
+        copy_ring(0, geometry.points.size(), true);
+    }
+    else
+    {
+        const size_t polygon_count = geometry.polygonCount();
+        for (size_t polygon = 0; polygon < polygon_count; ++polygon)
+        {
+            const size_t ring_begin = geometry.polygonBegin(polygon);
+            const size_t ring_end = geometry.polygonEnd(polygon);
+            for (size_t ring = ring_begin; ring < ring_end; ++ring)
+            {
+                copy_ring(geometry.partBegin(ring), geometry.partEnd(ring), ring == ring_begin);
+                buffer.endPart();
+            }
+            if (geometry.type == GeometryKind::MultiPolygon)
+                buffer.endPolygon();
+        }
+    }
+
+    std::swap(geometry, buffer);
+}
+
+}
+
+
+std::optional<GeometryArgument::Type> GeometryArgument::classify(const DataTypePtr & type)
+{
+    Type res;
+    res.can_be_null = type->isNullable();
+    const DataTypePtr nested = removeNullable(type);
+
+    if (isString(nested))
+    {
+        res.is_text = true;
+        return res;
+    }
+
+    if (const auto * variant = typeid_cast<const DataTypeVariant *>(nested.get()))
+    {
+        if (variant->getVariants().empty())
+            return {};
+        for (const DataTypePtr & alternative : variant->getVariants())
+            if (!kindOfDataType(alternative))
+                return {};
+        res.can_be_null = true;
+        return res;
+    }
+
+    res.kind = kindOfDataType(nested);
+    if (!res.kind)
+        return {};
+    return res;
+}
+
+struct GeometryArgument::Impl
+{
+    RingCorrection correction = RingCorrection::None;
+    bool check_finite = true;
+    bool empty_string_is_null = false;
+
+    /// The column without `ColumnConst` and `ColumnNullable` around it.
+    ColumnPtr column;
+    ColumnPtr nullable_holder;
+    const NullMap * null_map = nullptr;
+    bool is_const = false;
+
+    /// A geometry data type.
+    std::optional<ColumnGeometries> geometries;
+
+    /// A `Variant` of geometry data types: its alternatives by the global discriminator.
+    const ColumnVariant * variant = nullptr;
+    VectorWithMemoryTracking<GeometryKind> alternative_kinds;
+    VectorWithMemoryTracking<std::unique_ptr<ColumnGeometries>> alternatives;
+
+    /// Strings.
+    const ColumnString * strings = nullptr;
+    Geo::Geometry parsed;
+    Geo::Geometry buffer;
+    Geo::Vector<Geo::Part> parsed_parts;
+    Geo::GeometryView parsed_view;
+    Int32 parsed_srid = 0;
+    size_t parsed_row = no_row;
+
+    /// The only part of an empty point.
+    Geo::Part empty_part;
+
+    /// The row of a column whose coordinates were checked last: a constant is checked once.
+    /// The coordinates of a column are checked here and not while the column is converted,
+    /// so that the exception is the same for every form of a geometry argument.
+    size_t checked_row = no_row;
+};
+
+GeometryArgument::GeometryArgument(
+    const ColumnWithTypeAndName & argument, const GeometryFunctionOptions & options, size_t rows, const String & function_name)
+    : impl(std::make_unique<Impl>())
+{
+    const auto type = classify(argument.type);
+    if (!type)
+        throw Exception(
+            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+            "An argument of function {} must be a geometry: a value of a geometry data type, of Geometry, "
+            "or a String with WKT or WKB, got {}",
+            function_name,
+            argument.type->getName());
+
+    Impl & state = *impl;
+    state.correction = options.correction;
+    state.check_finite = options.check_finite;
+    state.empty_string_is_null = options.empty_string_is_null;
+
+    state.column = argument.column;
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(state.column.get()))
+    {
+        state.is_const = true;
+        state.column = column_const->getDataColumnPtr();
+    }
+    if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(state.column.get()))
+    {
+        state.nullable_holder = state.column;
+        state.null_map = &column_nullable->getNullMapData();
+        state.column = column_nullable->getNestedColumnPtr();
+    }
+
+    /// A constant of an empty block is not looked at, so that an invalid constant does not throw
+    /// when there is nothing to calculate.
+    if (state.is_const && rows == 0)
+        return;
+
+    const DataTypePtr nested_type = removeNullable(argument.type);
+
+    if (type->is_text)
+    {
+        state.strings = &typeid_cast<const ColumnString &>(*state.column);
+    }
+    else if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(nested_type.get()))
+    {
+        state.variant = &typeid_cast<const ColumnVariant &>(*state.column);
+        for (const DataTypePtr & alternative : variant_type->getVariants())
+            state.alternative_kinds.push_back(*kindOfDataType(alternative));
+        state.alternatives.resize(state.alternative_kinds.size());
+    }
+    else
+    {
+        state.geometries.emplace(state.column, *type->kind, state.correction, state.column->size(), false);
+    }
+}
+
+GeometryArgument::~GeometryArgument() = default;
+
+bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
+{
+    Impl & state = *impl;
+
+    if (state.is_const)
+        row = 0;
+    if (state.null_map && (*state.null_map)[row])
+        return false;
+
+    if (state.strings)
+    {
+        if (state.empty_string_is_null && state.strings->getDataAt(row).empty())
+            return false;
+
+        if (row != state.parsed_row)
+        {
+            state.parsed_row = no_row;
+            readGeometryFromString(state.strings->getDataAt(row), state.parsed, &state.parsed_srid);
+            prepareParsedGeometry(state.parsed, state.buffer, state.correction, state.check_finite);
+            state.parsed_view = state.parsed.view(state.parsed_parts);
+            state.parsed_row = row;
+        }
+        view = state.parsed_view;
+        return true;
+    }
+
+    if (state.variant)
+    {
+        const auto discriminator = state.variant->globalDiscriminatorAt(row);
+        if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+            return false;
+        if (discriminator >= state.alternatives.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown type of geometry {}", static_cast<UInt32>(discriminator));
+
+        auto & alternative = state.alternatives[discriminator];
+        if (!alternative)
+        {
+            /// An alternative is a column of its own with only the rows of this alternative:
+            /// its geometries are prepared when the first row of the alternative is met.
+            const GeometryKind kind = state.alternative_kinds[discriminator];
+            const ColumnPtr & column = state.variant->getVariantPtrByGlobalDiscriminator(discriminator);
+            alternative = std::make_unique<ColumnGeometries>(column, kind, state.correction, column->size(), false);
+        }
+        view = alternative->get(state.variant->offsetAt(row));
+    }
+    else
+    {
+        view = state.geometries->get(row);
+    }
+
+    if (view.type == GeometryKind::Point)
+    {
+        const Geo::Point & point = view.parts[0].data[0];
+        if (isNaNPoint(point))
+            view.parts = std::span<const Geo::Part>(&state.empty_part, 1);
+        else if (state.check_finite && !(std::isfinite(point.x) && std::isfinite(point.y)))
+            throwNotFinite();
+    }
+    else if (state.check_finite && row != state.checked_row)
+    {
+        bool all_finite = true;
+        for (const Geo::Part & part : view.parts)
+            for (size_t i = 0; i < part.size; ++i)
+                all_finite &= std::isfinite(part.data[i].x) && std::isfinite(part.data[i].y);
+        if (!all_finite)
+            throwNotFinite();
+        state.checked_row = row;
+    }
+    return true;
+}
+
+
+Int32 GeometryArgument::getSRID() const
+{
+    return impl->strings ? impl->parsed_srid : 0;
+}
+
+
+void readGeometryFromString(std::string_view data, Geo::Geometry & geometry, Int32 * srid)
+{
+    /// WKB starts with the byte order: 0 or 1. Neither the hexadecimal form of it nor these bytes
+    /// can start a text: it starts with the name of a type or with `SRID`.
+    if (!data.empty() && (data[0] == '\0' || data[0] == '\1'))
+        Geo::readGeometryWKB(data, geometry, srid);
+    else if (data.size() >= 2 && data[0] == '0' && (data[1] == '0' || data[1] == '1'))
+        Geo::readGeometryHexWKB(data, geometry, srid);
+    else
+        Geo::readGeometryWKT(data, geometry, srid);
+}
+
+
+namespace
+{
+
+/// Builds a column of one geometry data type from geometries.
+class GeometryColumnBuilder
+{
+public:
+    explicit GeometryColumnBuilder(GeometryKind kind_)
+        : kind(kind_)
+        , x(ColumnFloat64::create())
+        , y(ColumnFloat64::create())
+    {
+        switch (kind)
+        {
+            case GeometryKind::Point:
+                depth = 0;
+                break;
+            case GeometryKind::MultiPoint:
+            case GeometryKind::LineString:
+            case GeometryKind::Ring:
+                depth = 1;
+                break;
+            case GeometryKind::MultiLineString:
+            case GeometryKind::Polygon:
+                depth = 2;
+                break;
+            case GeometryKind::MultiPolygon:
+                depth = 3;
+                break;
+            case GeometryKind::Box:
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "A box is not a geometry data type");
+        }
+        for (size_t level = 0; level < depth; ++level)
+            offsets[level] = ColumnArray::ColumnOffsets::create();
+    }
+
+    /// An empty geometry; the point with NaN coordinates for `Point`, which has no empty value.
+    void addEmpty()
+    {
+        if (depth == 0)
+            addPoint(Geo::Point(std::numeric_limits<Float64>::quiet_NaN(), std::numeric_limits<Float64>::quiet_NaN()));
+        else
+            endElement(depth - 1);
+    }
+
+    void addPoint(const Geo::Point & point)
+    {
+        if (depth != 0)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A point is not a {}", kindName(kind));
+        x->insertValue(point.x);
+        y->insertValue(point.y);
+    }
+
+    void add(const Geo::Geometry & geometry)
+    {
+        const GeometryKind type = geometry.type;
+
+        if (geometry.points.empty())
+        {
+            addEmpty();
+            return;
+        }
+
+        if (!accepts(type))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A geometry of type {} is not a {}", kindName(type), kindName(kind));
+
+        const size_t point_count = geometry.points.size();
+        const size_t ring_count = geometry.part_ends.size();
+        const bool has_parts = geometry.hasParts();
+
+        if (kind == GeometryKind::Ring && type == GeometryKind::Polygon && ring_count != 1)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A polygon of {} rings is not a Ring", ring_count);
+
+        if ((depth == 0 && point_count != 1)
+            || (has_parts && (ring_count == 0 || geometry.part_ends.back() != point_count))
+            || (type == GeometryKind::MultiPolygon && (geometry.polygon_ends.empty() || geometry.polygon_ends.back() != ring_count)))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A geometry of type {} is not finished", kindName(type));
+
+        const size_t point_base = x->size();
+        auto & x_data = x->getData();
+        auto & y_data = y->getData();
+        x_data.resize(point_base + point_count);
+        y_data.resize(point_base + point_count);
+        for (size_t i = 0; i < point_count; ++i)
+        {
+            x_data[point_base + i] = geometry.points[i].x;
+            y_data[point_base + i] = geometry.points[i].y;
+        }
+
+        if (depth == 0)
+            return;
+
+        if (depth >= 2)
+        {
+            /// The lines or the rings.
+            auto & point_offsets = offsets[0]->getData();
+            const size_t ring_base = point_offsets.size();
+            if (has_parts)
+            {
+                for (const UInt64 end : geometry.part_ends)
+                    point_offsets.push_back(point_base + end);
+            }
+            else
+            {
+                point_offsets.push_back(point_base + point_count);
+            }
+
+            if (depth == 3)
+            {
+                /// The polygons.
+                auto & ring_offsets = offsets[1]->getData();
+                if (type == GeometryKind::MultiPolygon)
+                {
+                    for (const UInt64 end : geometry.polygon_ends)
+                        ring_offsets.push_back(ring_base + end);
+                }
+                else
+                {
+                    ring_offsets.push_back(point_offsets.size());
+                }
+            }
+        }
+
+        endElement(depth - 1);
+    }
+
+    MutableColumnPtr finalize()
+    {
+        MutableColumns coordinates;
+        coordinates.push_back(std::move(x));
+        coordinates.push_back(std::move(y));
+        MutableColumnPtr column = ColumnTuple::create(std::move(coordinates));
+        for (size_t level = 0; level < depth; ++level)
+            column = ColumnArray::create(std::move(column), std::move(offsets[level]));
+        return column;
+    }
+
+private:
+    GeometryKind kind;
+    /// The number of arrays above the points; `offsets` are from the innermost to the outermost.
+    size_t depth = 0;
+    ColumnFloat64::MutablePtr x;
+    ColumnFloat64::MutablePtr y;
+    std::array<ColumnArray::ColumnOffsets::MutablePtr, 3> offsets;
+
+    /// Finishes an array of the level with all the elements that are below it by now.
+    void endElement(size_t level)
+    {
+        const size_t size_below = level == 0 ? x->size() : offsets[level - 1]->size();
+        offsets[level]->insertValue(size_below);
+    }
+
+    /// A column of a multi-geometry also takes its single counterpart.
+    [[nodiscard]] bool accepts(GeometryKind type) const
+    {
+        if (type == kind)
+            return true;
+        switch (kind)
+        {
+            case GeometryKind::MultiPoint: return type == GeometryKind::Point;
+            case GeometryKind::MultiLineString: return type == GeometryKind::LineString;
+            /// A polygon of one ring, which is what a function returns for a `Ring`.
+            case GeometryKind::Ring: return type == GeometryKind::Polygon;
+            case GeometryKind::Polygon: return type == GeometryKind::Ring;
+            case GeometryKind::MultiPolygon: return type == GeometryKind::Polygon || type == GeometryKind::Ring;
+            default: return false;
+        }
+    }
+};
+
+}
+
+struct GeometryResultColumn::Impl
+{
+    std::optional<GeometryKind> kind;
+    /// One builder, or the builders of the alternatives of `Geometry` by their discriminators.
+    VectorWithMemoryTracking<GeometryColumnBuilder> builders;
+    ColumnVariant::ColumnDiscriminators::MutablePtr discriminators;
+    std::array<UInt8, geometry_kind_count> discriminator_of_kind{};
+
+    void addToAlternative(GeometryKind type)
+    {
+        const size_t index = static_cast<size_t>(type);
+        if (index >= geometry_kind_count)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A box is not a geometry data type");
+        discriminators->insertValue(discriminator_of_kind[index]);
+    }
+};
+
+GeometryResultColumn::GeometryResultColumn(std::optional<GeometryKind> kind)
+    : impl(std::make_unique<Impl>())
+{
+    impl->kind = kind;
+    if (kind)
+    {
+        impl->builders.emplace_back(*kind);
+    }
+    else
+    {
+        impl->discriminators = ColumnVariant::ColumnDiscriminators::create();
+        impl->builders.reserve(geometry_kind_count);
+        for (size_t discriminator = 0; discriminator < geometry_kind_count; ++discriminator)
+        {
+            impl->builders.emplace_back(geometry_variant_order[discriminator]);
+            impl->discriminator_of_kind[static_cast<size_t>(geometry_variant_order[discriminator])] = static_cast<UInt8>(discriminator);
+        }
+    }
+}
+
+GeometryResultColumn::~GeometryResultColumn() = default;
+
+DataTypePtr GeometryResultColumn::getDataType(std::optional<GeometryKind> kind)
+{
+    return DataTypeFactory::instance().get(kind ? kindName(*kind) : "Geometry");
+}
+
+void GeometryResultColumn::addNull()
+{
+    if (impl->kind)
+        impl->builders[0].addEmpty();
+    else
+        impl->discriminators->insertValue(ColumnVariant::NULL_DISCRIMINATOR);
+}
+
+void GeometryResultColumn::add(const Geo::Geometry & geometry)
+{
+    if (impl->kind)
+    {
+        impl->builders[0].add(geometry);
+    }
+    else
+    {
+        impl->addToAlternative(geometry.type);
+        impl->builders[impl->discriminator_of_kind[static_cast<size_t>(geometry.type)]].add(geometry);
+    }
+}
+
+void GeometryResultColumn::addPoint(const Geo::Point & point)
+{
+    if (impl->kind)
+    {
+        impl->builders[0].addPoint(point);
+    }
+    else
+    {
+        impl->addToAlternative(GeometryKind::Point);
+        impl->builders[impl->discriminator_of_kind[static_cast<size_t>(GeometryKind::Point)]].addPoint(point);
+    }
+}
+
+ColumnPtr GeometryResultColumn::finalize()
+{
+    if (impl->kind)
+        return impl->builders[0].finalize();
+
+    MutableColumns variants;
+    variants.reserve(geometry_kind_count);
+    for (GeometryColumnBuilder & builder : impl->builders)
+        variants.push_back(builder.finalize());
+    return ColumnVariant::create(std::move(impl->discriminators), std::move(variants));
+}
+
+
+namespace
+{
+
+/// The geometries of the arrays of the rows of an argument that is an array of geometries.
+class GeometryArrayArgument
+{
+public:
+    GeometryArrayArgument(
+        const ColumnWithTypeAndName & argument, const GeometryFunctionOptions & options, size_t rows, const String & function_name)
+    {
+        ColumnPtr column = argument.column;
+        if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
+        {
+            is_const = true;
+            column = column_const->getDataColumnPtr();
+        }
+        holder = column;
+
+        const auto & array = typeid_cast<const ColumnArray &>(*column);
+        offsets = &array.getOffsets();
+
+        null_elements_as_empty = options.null_elements_as_empty;
+
+        const auto & array_type = typeid_cast<const DataTypeArray &>(*argument.type);
+        /// For a constant of an empty block the elements are not looked at, as for a geometry.
+        elements.emplace(
+            ColumnWithTypeAndName(array.getDataPtr(), array_type.getNestedType(), argument.name),
+            options,
+            is_const && rows == 0 ? 0 : array.getData().size(),
+            function_name);
+        if (is_const && rows == 0)
+            converted_row = 0;
+    }
+
+    /// The views are valid until the next call for another row.
+    std::span<const Geo::GeometryView> get(size_t row)
+    {
+        if (is_const)
+            row = 0;
+        if (row != converted_row)
+            convert(row);
+        return std::span<const Geo::GeometryView>(views.data(), size);
+    }
+
+private:
+    ColumnPtr holder;
+    bool is_const = false;
+    bool null_elements_as_empty = false;
+    const IColumn::Offsets * offsets = nullptr;
+    std::optional<GeometryArgument> elements;
+
+    /// The geometries of the row: an element is a view into memory that the next one reuses, so they are copied.
+    size_t converted_row = no_row;
+    size_t size = 0;
+    Geo::Vector<Geo::Geometry> copies;
+    Geo::Vector<Geo::Vector<Geo::Part>> parts;
+    Geo::Vector<Geo::GeometryView> views;
+
+    void convert(size_t row)
+    {
+        const size_t begin = row == 0 ? 0 : (*offsets)[row - 1];
+        const size_t end = (*offsets)[row];
+
+        converted_row = no_row;
+        if (copies.size() < end - begin)
+        {
+            copies.resize(end - begin);
+            parts.resize(end - begin);
+            views.resize(end - begin);
+        }
+
+        size = 0;
+        Geo::GeometryView view;
+        for (size_t i = begin; i < end; ++i)
+        {
+            if (elements->get(i, view))
+                copies[size].assign(view);
+            else if (null_elements_as_empty)
+                copies[size].clear(GeometryKind::Point);
+            else
+                continue;
+            views[size] = copies[size].view(parts[size]);
+            ++size;
+        }
+        converted_row = row;
+    }
+};
+
+/// `(geometry, Float64, String)`.
+String describeOverload(const GeometryFunctionOverload & overload)
+{
+    String res = "(";
+    for (size_t i = 0; i < overload.arguments.size(); ++i)
+    {
+        if (i != 0)
+            res += ", ";
+        switch (overload.arguments[i])
+        {
+            case GeometryFunctionArgument::Geometry: res += "geometry"; break;
+            case GeometryFunctionArgument::GeometryArray: res += "Array(geometry)"; break;
+            case GeometryFunctionArgument::Float64: res += "Float64"; break;
+            case GeometryFunctionArgument::Int64: res += "Int64"; break;
+            case GeometryFunctionArgument::UInt64: res += "UInt64"; break;
+            case GeometryFunctionArgument::Bool: res += "Bool"; break;
+            case GeometryFunctionArgument::String: res += "String"; break;
+        }
+    }
+    res += ")";
+    return res;
+}
+
+class FunctionGeometryGeneric final : public IFunction
+{
+public:
+    explicit FunctionGeometryGeneric(std::shared_ptr<const GeometryFunctionDefinition> definition_)
+        : definition(std::move(definition_))
+    {
+    }
+
+    [[nodiscard]] String getName() const override { return definition->name; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+
+    [[nodiscard]] bool isDeterministic() const override { return definition->options.is_deterministic; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return definition->options.is_deterministic; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    /// A function that is not deterministic returns a value of its own for every row.
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return definition->options.is_deterministic; }
+    [[nodiscard]] bool canBeExecutedOnLowCardinalityDictionary() const override { return definition->options.is_deterministic; }
+
+    /// NULLs are handled here: the result for a NULL argument is NULL of `Geometry`, which `Nullable` cannot hold,
+    /// and a string of a NULL row must not be parsed. `Geometry` is a `Variant` that is handled here as well.
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return getResultType(resolve(arguments));
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        const Resolution resolution = resolve(arguments);
+        const GeometryFunctionOverload & overload = *resolution.overload;
+        const GeometryFunctionOptions & options = definition->options;
+        const size_t arity = arguments.size();
+
+        /// The NULL literal: every row is NULL (or has the value of a row without a result).
+        if (resolution.has_null_literal)
+            return result_type->createColumn()->cloneResized(input_rows_count);
+
+        /// The arguments.
+        VectorWithMemoryTracking<std::unique_ptr<GeometryArgument>> geometry_arguments(arity);
+        VectorWithMemoryTracking<std::unique_ptr<GeometryArrayArgument>> array_arguments(arity);
+        VectorWithMemoryTracking<Geo::GeometryView> views(arity);
+        VectorWithMemoryTracking<std::span<const Geo::GeometryView>> arrays(arity);
+        VectorWithMemoryTracking<Int32> srids(arity, 0);
+        VectorWithMemoryTracking<const IColumn *> columns(arity, nullptr);
+        VectorWithMemoryTracking<const NullMap *> null_maps(arity, nullptr);
+        VectorWithMemoryTracking<UInt8> masks(arity, GeometryKinds::Any);
+        Columns holders;
+
+        VectorWithMemoryTracking<size_t> geometry_positions;
+        VectorWithMemoryTracking<size_t> array_positions;
+        VectorWithMemoryTracking<size_t> nullable_positions;
+        bool always_null = false;
+
+        for (size_t position = 0; position < arity; ++position)
+        {
+            if (overload.arguments[position] == GeometryFunctionArgument::Geometry)
+            {
+                if (geometry_positions.size() < options.kinds.size())
+                    masks[position] = options.kinds[geometry_positions.size()];
+                geometry_positions.push_back(position);
+                geometry_arguments[position] = std::make_unique<GeometryArgument>(arguments[position], options, input_rows_count, getName());
+                continue;
+            }
+
+            if (overload.arguments[position] == GeometryFunctionArgument::GeometryArray)
+            {
+                array_positions.push_back(position);
+                array_arguments[position] = std::make_unique<GeometryArrayArgument>(arguments[position], options, input_rows_count, getName());
+                continue;
+            }
+
+            /// A number, a Bool or a String: the column is asked for the value of a row.
+            ColumnPtr column = arguments[position].column;
+            bool is_const = false;
+            if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
+            {
+                is_const = true;
+                column = column_const->getDataColumnPtr();
+            }
+            if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
+            {
+                holders.push_back(column);
+                const NullMap & null_map = column_nullable->getNullMapData();
+                column = column_nullable->getNestedColumnPtr();
+                if (!is_const)
+                {
+                    null_maps[position] = &null_map;
+                    nullable_positions.push_back(position);
+                }
+                else if (null_map[0])
+                {
+                    always_null = true;
+                }
+            }
+            if (is_const)
+                column = ColumnConst::create(column, input_rows_count);
+            holders.push_back(column);
+            columns[position] = column.get();
+        }
+
+        /// The state of the function, which is told the arguments that are the same in every row.
+        /// The views of the constants are valid until the end of the block: a constant argument is converted once.
+        std::unique_ptr<GeometryFunctionState> state;
+        VectorWithMemoryTracking<Geo::GeometryView> constant_views;
+        VectorWithMemoryTracking<const Geo::GeometryView *> constant_geometries;
+        if (overload.create_state && input_rows_count != 0)
+        {
+            state = takeState(overload);
+
+            constant_views.resize(arity);
+            constant_geometries.resize(arity, nullptr);
+            for (const size_t position : geometry_positions)
+            {
+                if (isColumnConst(*arguments[position].column)
+                    && geometry_arguments[position]->get(0, constant_views[position])
+                    && (masks[position] & kindMask(constant_views[position].type)))
+                    constant_geometries[position] = &constant_views[position];
+            }
+
+            GeometryFunctionBlock block;
+            block.constant_geometries = constant_geometries;
+            state->beginBlock(block);
+        }
+
+        /// The result.
+        const GeometryFunctionResult result_kind = overload.result;
+        const bool nullable = result_type->isNullable();
+
+        std::optional<GeometryResultColumn> geometry_column;
+        MutableColumnPtr result_column;
+        ColumnUInt8::MutablePtr null_map_column;
+        ColumnArray::ColumnOffsets::MutablePtr array_offsets;
+
+        ColumnFloat64::Container * float64_data = nullptr;
+        ColumnInt64::Container * int64_data = nullptr;
+        ColumnUInt64::Container * uint64_data = nullptr;
+        ColumnUInt8::Container * bool_data = nullptr;
+        ColumnString * string_column = nullptr;
+
+        switch (result_kind)
+        {
+            case GeometryFunctionResult::Geometry:
+                geometry_column.emplace(getResultGeometryKind(resolution));
+                break;
+            case GeometryFunctionResult::Point:
+                geometry_column.emplace(resolution.nullable ? std::optional<GeometryKind>() : GeometryKind::Point);
+                break;
+            case GeometryFunctionResult::GeometryArray:
+                geometry_column.emplace(options.result_kind);
+                array_offsets = ColumnArray::ColumnOffsets::create();
+                array_offsets->reserve(input_rows_count);
+                break;
+            case GeometryFunctionResult::Float64:
+            {
+                auto column = ColumnFloat64::create();
+                float64_data = &column->getData();
+                float64_data->reserve(input_rows_count);
+                result_column = std::move(column);
+                break;
+            }
+            case GeometryFunctionResult::Int64:
+            {
+                auto column = ColumnInt64::create();
+                int64_data = &column->getData();
+                int64_data->reserve(input_rows_count);
+                result_column = std::move(column);
+                break;
+            }
+            case GeometryFunctionResult::UInt64:
+            {
+                auto column = ColumnUInt64::create();
+                uint64_data = &column->getData();
+                uint64_data->reserve(input_rows_count);
+                result_column = std::move(column);
+                break;
+            }
+            case GeometryFunctionResult::Bool:
+            {
+                auto column = ColumnUInt8::create();
+                bool_data = &column->getData();
+                bool_data->reserve(input_rows_count);
+                result_column = std::move(column);
+                break;
+            }
+            case GeometryFunctionResult::String:
+            {
+                auto column = ColumnString::create();
+                string_column = column.get();
+                result_column = std::move(column);
+                break;
+            }
+            case GeometryFunctionResult::Custom:
+                result_column = removeNullable(result_type)->createColumn();
+                break;
+        }
+
+        if (nullable)
+        {
+            null_map_column = ColumnUInt8::create();
+            null_map_column->reserve(input_rows_count);
+        }
+
+        Geo::Geometry result_geometry;
+        Geo::Vector<Geo::Geometry> result_geometries;
+        String result_string;
+
+        GeometryFunctionRow row;
+        row.geometries = views.data();
+        row.srids = srids.data();
+        row.geometry_arrays = arrays.data();
+        row.columns = columns.data();
+        row.result_geometry = &result_geometry;
+        row.result_geometries = &result_geometries;
+        row.result_string = &result_string;
+        row.result_column = result_column.get();
+        row.state = state.get();
+
+        /// The value of a number for a row without a result, where the result cannot be NULL.
+        const Float64 no_float64 = nullable ? 0 : std::numeric_limits<Float64>::quiet_NaN();
+
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            bool has_result = !always_null;
+
+            for (const size_t position : nullable_positions)
+                has_result &= !(*null_maps[position])[i];
+
+            for (size_t j = 0; has_result && j < geometry_positions.size(); ++j)
+            {
+                const size_t position = geometry_positions[j];
+                has_result = geometry_arguments[position]->get(i, views[position])
+                    && (masks[position] & kindMask(views[position].type));
+                srids[position] = geometry_arguments[position]->getSRID();
+            }
+
+            if (has_result)
+            {
+                for (const size_t position : array_positions)
+                    arrays[position] = array_arguments[position]->get(i);
+
+                row.row = i;
+                if (result_kind == GeometryFunctionResult::GeometryArray)
+                    result_geometries.clear();
+                else if (result_kind == GeometryFunctionResult::String)
+                    result_string.clear();
+
+                has_result = overload.invoke(row);
+            }
+
+            switch (result_kind)
+            {
+                case GeometryFunctionResult::Geometry:
+                    if (has_result)
+                        geometry_column->add(result_geometry);
+                    else
+                        geometry_column->addNull();
+                    break;
+                case GeometryFunctionResult::Point:
+                    if (has_result)
+                        geometry_column->addPoint(row.result_point);
+                    else
+                        geometry_column->addNull();
+                    break;
+                case GeometryFunctionResult::GeometryArray:
+                    if (has_result)
+                        for (const Geo::Geometry & geometry : result_geometries)
+                            geometry_column->add(geometry);
+                    array_offsets->insertValue((i == 0 ? 0 : array_offsets->getData().back()) + (has_result ? result_geometries.size() : 0));
+                    break;
+                case GeometryFunctionResult::Float64:
+                    float64_data->push_back(has_result ? row.result_float64 : no_float64);
+                    break;
+                case GeometryFunctionResult::Int64:
+                    int64_data->push_back(has_result ? row.result_int64 : 0);
+                    break;
+                case GeometryFunctionResult::UInt64:
+                    uint64_data->push_back(has_result ? row.result_uint64 : 0);
+                    break;
+                case GeometryFunctionResult::Bool:
+                    bool_data->push_back(has_result && row.result_bool);
+                    break;
+                case GeometryFunctionResult::String:
+                    if (has_result)
+                        string_column->insertData(result_string.data(), result_string.size());
+                    else
+                        string_column->insertDefault();
+                    break;
+                case GeometryFunctionResult::Custom:
+                    if (!has_result)
+                        result_column->insertDefault();
+                    if (result_column->size() != i + 1)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Function {} must add one value to its result for a row", getName());
+                    break;
+            }
+
+            if (nullable)
+                null_map_column->getData().push_back(!has_result);
+        }
+
+        /// After an exception the state is not used again: what it holds may be half-done.
+        if (state)
+            returnState(overload, std::move(state));
+
+        switch (result_kind)
+        {
+            case GeometryFunctionResult::Geometry:
+            case GeometryFunctionResult::Point:
+                return geometry_column->finalize();
+            case GeometryFunctionResult::GeometryArray:
+                return ColumnArray::create(geometry_column->finalize(), std::move(array_offsets));
+            default:
+                break;
+        }
+
+        if (nullable)
+            return ColumnNullable::create(std::move(result_column), std::move(null_map_column));
+        return result_column;
+    }
+
+private:
+    std::shared_ptr<const GeometryFunctionDefinition> definition;
+
+    /// The states that are not in use now. A thread takes one for a block and puts it back, so there are as many
+    /// states as there are threads that call the function at the same time.
+    mutable std::mutex states_mutex;
+    mutable VectorWithMemoryTracking<std::pair<const GeometryFunctionOverload *, std::unique_ptr<GeometryFunctionState>>> states;
+
+    [[nodiscard]] std::unique_ptr<GeometryFunctionState> takeState(const GeometryFunctionOverload & overload) const
+    {
+        {
+            std::lock_guard lock(states_mutex);
+            for (size_t i = states.size(); i > 0; --i)
+            {
+                if (states[i - 1].first == &overload)
+                {
+                    std::unique_ptr<GeometryFunctionState> state = std::move(states[i - 1].second);
+                    states.erase(states.begin() + static_cast<std::ptrdiff_t>(i - 1));
+                    return state;
+                }
+            }
+        }
+        return overload.create_state();
+    }
+
+    void returnState(const GeometryFunctionOverload & overload, std::unique_ptr<GeometryFunctionState> state) const
+    {
+        std::lock_guard lock(states_mutex);
+        states.emplace_back(&overload, std::move(state));
+    }
+
+    /// The function that takes the arguments, and what follows from their types.
+    struct Resolution
+    {
+        const GeometryFunctionOverload * overload = nullptr;
+        /// A row can be NULL or hold a geometry of a type that is not known from the query.
+        bool nullable = false;
+        /// An argument is the NULL literal.
+        bool has_null_literal = false;
+        /// The types of the geometry arguments, in their order, that are known from the query.
+        std::array<std::optional<GeometryKind>, 4> geometry_kinds;
+    };
+
+    [[nodiscard]] Resolution resolve(const ColumnsWithTypeAndName & arguments) const
+    {
+        const GeometryFunctionOptions & options = definition->options;
+
+        bool arity_matches = false;
+        /// A geometry of a type that an overload does not take, to say it in the message.
+        size_t wrong_kind_position = no_row;
+        UInt8 wrong_kind_mask = 0;
+
+        for (const GeometryFunctionOverload & overload : definition->overloads)
+        {
+            if (overload.arguments.size() != arguments.size())
+                continue;
+            arity_matches = true;
+
+            Resolution res;
+            res.overload = &overload;
+
+            bool matches = true;
+            size_t geometry_index = 0;
+            for (size_t position = 0; matches && position < arguments.size(); ++position)
+            {
+                const DataTypePtr & type = arguments[position].type;
+                const GeometryFunctionArgument expected = overload.arguments[position];
+
+                const size_t index = geometry_index;
+                if (expected == GeometryFunctionArgument::Geometry)
+                    ++geometry_index;
+
+                if (type->onlyNull())
+                {
+                    res.nullable = true;
+                    res.has_null_literal = true;
+                    continue;
+                }
+
+                if (type->isNullable())
+                    res.nullable = true;
+                const DataTypePtr nested = removeNullable(type);
+
+                switch (expected)
+                {
+                    case GeometryFunctionArgument::Geometry:
+                    {
+                        const auto geometry_type = GeometryArgument::classify(type);
+                        if (!geometry_type)
+                        {
+                            matches = false;
+                        }
+                        else if (!geometry_type->kind)
+                        {
+                            res.nullable = true;
+                        }
+                        else if (index < options.kinds.size() && !(options.kinds[index] & kindMask(*geometry_type->kind)))
+                        {
+                            matches = false;
+                            wrong_kind_position = position;
+                            wrong_kind_mask = options.kinds[index];
+                        }
+                        else if (index < res.geometry_kinds.size())
+                        {
+                            res.geometry_kinds[index] = geometry_type->kind;
+                        }
+                        break;
+                    }
+                    case GeometryFunctionArgument::GeometryArray:
+                    {
+                        /// A geometry data type is an array with a name: it is one geometry, not an array of them.
+                        const auto * array = typeid_cast<const DataTypeArray *>(type.get());
+                        matches = array && !type->hasCustomName() && GeometryArgument::classify(array->getNestedType());
+                        break;
+                    }
+                    case GeometryFunctionArgument::Float64:
+                        matches = isNativeNumber(nested);
+                        break;
+                    case GeometryFunctionArgument::Int64:
+                        matches = isNativeInteger(nested);
+                        break;
+                    case GeometryFunctionArgument::UInt64:
+                        matches = isNativeUInt(nested);
+                        break;
+                    case GeometryFunctionArgument::Bool:
+                        matches = isUInt8(nested);
+                        break;
+                    case GeometryFunctionArgument::String:
+                        matches = isString(nested);
+                        break;
+                }
+            }
+
+            if (matches)
+                return res;
+        }
+
+        if (wrong_kind_position != no_row)
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "The argument {} of function {} must be {}, got {}",
+                wrong_kind_position + 1,
+                getName(),
+                describeKinds(wrong_kind_mask),
+                arguments[wrong_kind_position].type->getName());
+
+        String taken;
+        for (const GeometryFunctionOverload & overload : definition->overloads)
+        {
+            if (!taken.empty())
+                taken += ", ";
+            taken += describeOverload(overload);
+        }
+
+        String given = "(";
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            if (i != 0)
+                given += ", ";
+            given += arguments[i].type->getName();
+        }
+        given += ")";
+
+        throw Exception(
+            arity_matches ? ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT : ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+            "Function {} does not take the arguments {}. It takes {}, where a geometry is a value of a geometry data type, "
+            "of Geometry, or a String with WKT or WKB",
+            getName(),
+            given,
+            taken);
+    }
+
+    /// The type of the geometries of the result column: nothing if it is `Geometry`.
+    [[nodiscard]] std::optional<GeometryKind> getResultGeometryKind(const Resolution & resolution) const
+    {
+        const GeometryFunctionOptions & options = definition->options;
+        if (resolution.nullable)
+            return {};
+        if (!options.result_kind_of_overloads.empty())
+        {
+            const size_t index = resolution.overload - definition->overloads.data();
+            if (index >= options.result_kind_of_overloads.size())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Function {} does not say the type of the result of every overload", getName());
+            return options.result_kind_of_overloads[index];
+        }
+        if (options.result_kind)
+            return options.result_kind;
+        if (options.result_kind_of_argument && *options.result_kind_of_argument < resolution.geometry_kinds.size())
+            return resolution.geometry_kinds[*options.result_kind_of_argument];
+        return {};
+    }
+
+    [[nodiscard]] DataTypePtr getResultType(const Resolution & resolution) const
+    {
+        const GeometryFunctionOptions & options = definition->options;
+
+        auto scalar = [&](DataTypePtr type) -> DataTypePtr
+        {
+            if (resolution.nullable && type->canBeInsideNullable())
+                return std::make_shared<DataTypeNullable>(type);
+            return type;
+        };
+
+        switch (resolution.overload->result)
+        {
+            case GeometryFunctionResult::Geometry:
+                return GeometryResultColumn::getDataType(getResultGeometryKind(resolution));
+            case GeometryFunctionResult::Point:
+                return GeometryResultColumn::getDataType(resolution.nullable ? std::optional<GeometryKind>() : GeometryKind::Point);
+            case GeometryFunctionResult::GeometryArray:
+                return std::make_shared<DataTypeArray>(GeometryResultColumn::getDataType(options.result_kind));
+            case GeometryFunctionResult::Float64:
+                return scalar(std::make_shared<DataTypeFloat64>());
+            case GeometryFunctionResult::Int64:
+                return scalar(std::make_shared<DataTypeInt64>());
+            case GeometryFunctionResult::UInt64:
+                return scalar(std::make_shared<DataTypeUInt64>());
+            case GeometryFunctionResult::Bool:
+                return scalar(std::make_shared<DataTypeUInt8>());
+            case GeometryFunctionResult::String:
+                return scalar(std::make_shared<DataTypeString>());
+            case GeometryFunctionResult::Custom:
+                if (!options.custom_result_type)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Function {} does not say the type of its result", getName());
+                return scalar(options.custom_result_type());
+        }
+        UNREACHABLE();
+    }
+};
+
+}
+
+bool isGeometryText(const DataTypePtr & type)
+{
+    return isString(removeNullable(type));
+}
+
+ColumnPtr parseGeometryColumn(const ColumnWithTypeAndName & argument, size_t rows, const String & function_name)
+{
+    GeometryFunctionOptions options;
+    options.correction = RingCorrection::None;
+    options.check_finite = false;
+    options.empty_string_is_null = true;
+
+    GeometryArgument geometries(argument, options, rows, function_name);
+    GeometryResultColumn result{std::optional<GeometryKind>()};
+
+    Geo::GeometryView view;
+    Geo::Geometry geometry;
+    for (size_t i = 0; i < rows; ++i)
+    {
+        if (geometries.get(i, view))
+        {
+            geometry.assign(view);
+            result.add(geometry);
+        }
+        else
+        {
+            result.addNull();
+        }
+    }
+    return result.finalize();
+}
+
+void registerGeometryFunction(FunctionFactory & factory, GeometryFunctionDefinition definition, FunctionDocumentation documentation)
+{
+    auto shared_definition = std::make_shared<const GeometryFunctionDefinition>(std::move(definition));
+    const String name = shared_definition->name;
+    factory.registerFunction(
+        name,
+        [shared_definition](ContextPtr) -> FunctionPtr { return std::make_shared<FunctionGeometryGeneric>(shared_definition); },
+        std::move(documentation));
+}
+
+void registerPostGISAliases(FunctionFactory & factory, const String & name, std::initializer_list<const char *> aliases)
+{
+    for (const char * alias : aliases)
+        factory.registerAlias(alias, name, FunctionFactory::Case::Insensitive);
+}
+
+FunctionDocumentation geometryFunctionDocumentation(
+    FunctionDocumentation::Description description,
+    FunctionDocumentation::Syntax syntax,
+    FunctionDocumentation::Arguments arguments,
+    FunctionDocumentation::ReturnedValue returned_value,
+    FunctionDocumentation::Examples examples,
+    const char * source)
+{
+    FunctionDocumentation documentation{
+        std::move(description),
+        std::move(syntax),
+        std::move(arguments),
+        {},
+        std::move(returned_value),
+        std::move(examples),
+        {26, 12},
+        FunctionDocumentation::Category::GeoPostGIS};
+    documentation.source = source;
+    return documentation;
+}
+
+}

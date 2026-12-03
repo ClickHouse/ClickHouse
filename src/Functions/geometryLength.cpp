@@ -178,7 +178,7 @@ If a coordinate is NaN or infinite, or a latitude is outside [-90, 90], the resu
         factory.registerFunction<FunctionGeometryLength<Geo::Geographic>>(documentation);
     }
 
-    factory.registerAlias("ST_Length", FunctionGeometryLength<Geo::Cartesian>::name);
+    registerPostGISAliases(factory, FunctionGeometryLength<Geo::Cartesian>::name, {"ST_Length", "ST_Length2D"});
 }
 
 }
