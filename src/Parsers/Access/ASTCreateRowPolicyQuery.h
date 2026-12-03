@@ -42,11 +42,14 @@ public:
 
     std::optional<bool> is_restrictive;
     /// `nullptr` means set to NONE. The expressions are among `children` as well, so add a filter with `addFilter`.
-    /// A filter is stored, and is evaluated later in the context of the query reading the table. A pass that
-    /// rewrites a query for the context of the query being executed has to skip the filters,
-    /// see `AddDefaultDatabaseVisitor::visitDDL`.
+    /// A filter is stored, and is evaluated later in the context of the query reading the table.
+    /// The settings of the query that creates the policy fix the meaning of the expression, as they do for
+    /// every stored expression (the division of integers, the mode of `UNION`). But a pass that replaces
+    /// something with its value in the session of that query has to skip the filters: `currentDatabase`
+    /// in a filter is the database of the reader. See `AddDefaultDatabaseVisitor::visitDDLWithParent`.
     std::vector<std::pair<RowPolicyFilterType, ASTPtr>> filters;
 
+    /// Sets the filter of the type. There is one filter per type: a filter set earlier is replaced.
     void addFilter(RowPolicyFilterType filter_type, ASTPtr expression);
 
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;

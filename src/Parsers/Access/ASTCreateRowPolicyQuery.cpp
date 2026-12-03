@@ -140,6 +140,18 @@ ASTPtr ASTCreateRowPolicyQuery::clone() const
 
 void ASTCreateRowPolicyQuery::addFilter(RowPolicyFilterType filter_type, ASTPtr expression)
 {
+    /// A query can set the filter of one type more than once (`USING a, USING b`), and the last one is in effect:
+    /// `InterpreterCreateRowPolicyQuery` applies them in order. Only that one is kept, so a filter without
+    /// an effect is not a part of the tree, and the formatted query, which has every filter once, is parsed
+    /// into the same tree.
+    const auto previous = std::find_if(filters.begin(), filters.end(), [&](const auto & elem) { return elem.first == filter_type; });
+    if (previous != filters.end())
+    {
+        if (previous->second)
+            children.erase(std::find(children.begin(), children.end(), previous->second));
+        filters.erase(previous);
+    }
+
     if (expression)
     {
         /// One clause can define the filters of several commands, and every filter is a child of its own.
