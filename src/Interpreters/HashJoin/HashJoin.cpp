@@ -1686,7 +1686,6 @@ HashJoin::RightTableData::~RightTableData()
 HashJoin::Halving HashJoin::estimateHalvingHashTables() const
 {
     Halving halving;
-    size_t largest_new_bucket_bytes = 0;
     for (const auto & table : data->tables)
     {
         for (size_t bucket = 0; bucket < NUM_HASH_TABLE_BUCKETS; ++bucket)
@@ -1694,10 +1693,9 @@ HashJoin::Halving HashJoin::estimateHalvingHashTables() const
             /// The new buffer has half the cells, so it is as large as the bytes freed.
             const size_t freed = table->bytesFreedByHalvingBucket(bucket);
             halving.freed_bytes += freed;
-            largest_new_bucket_bytes = std::max(largest_new_bucket_bytes, freed);
+            halving.peak_bytes = std::max(halving.peak_bytes, freed);
         }
     }
-    halving.peak_bytes = getMaxBuildThreads() * largest_new_bucket_bytes;
     return halving;
 }
 

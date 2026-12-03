@@ -157,7 +157,7 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
     /// configured cap.
     const auto reaches_threshold
         = [this](size_t bytes) { return JoinGrowthBudget::reachesSpillThreshold(bytes, max_bytes_before_external_join); };
-    if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold))
+    if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold, getMaxBuildThreads()))
         switchToExternalJoin(context);
 
     /// Re-check: we may have just switched.
@@ -241,7 +241,7 @@ bool fitsInMemory(size_t bytes)
 
 }
 
-bool SpillingHashJoin::stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> reaches_threshold)
+bool SpillingHashJoin::stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> reaches_threshold, size_t num_threads)
 {
     {
         std::unique_lock halving_lock(halving_mutex);
@@ -270,7 +270,7 @@ bool SpillingHashJoin::stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> rea
         return true;
 
     const auto halving = hash_join->estimateHalvingHashTables();
-    if (!halving.freed_bytes || reaches_threshold(total_bytes - halving.freed_bytes) || !fitsInMemory(halving.peak_bytes))
+    if (!halving.freed_bytes || reaches_threshold(total_bytes - halving.freed_bytes) || !fitsInMemory(num_threads * halving.peak_bytes))
         return false;
 
     Stopwatch watch;
@@ -440,8 +440,9 @@ void SpillingHashJoin::onBuildPhaseFinish()
         /// fires only on subsequent calls. If the very last block pushed total bytes past
         /// `max_bytes_before_external_join` without a follow-up insert to trigger the switch,
         /// halve the hash tables here if that is enough, or switch to the external join, so the configured cap is honored.
+        /// The last build thread runs this, so it halves alone.
         const auto reaches_threshold = [this](size_t bytes) { return bytes >= max_bytes_before_external_join; };
-        if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold))
+        if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold, /*num_threads=*/1))
         {
             switchToExternalJoin(JoinBuildContext::serial());
         }
