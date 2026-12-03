@@ -7,6 +7,7 @@ runs `fast_test_darwin.sh`, returns `ci/tmp` to the host for praktika to report,
 
 import os
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -44,6 +45,15 @@ def main():
     guest = darwin_tart.Tart.clone(golden, f"job-ft-{int(time.time())}")
     guest.start()
     imds = "http://169.254.169.254/latest"
+    probe = (
+        f"id=$(curl -s -m 5 -w ' http=%{{http_code}}' {imds}/meta-data/instance-id); echo \"v1 instance-id rc=$? [$id]\"; "
+        f"t=$(curl -s -m 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' {imds}/api/token); echo \"v2 token rc=$? length=${{#t}}\"; "
+        f"id=$(curl -s -m 5 -w ' http=%{{http_code}}' -H \"X-aws-ec2-metadata-token: $t\" {imds}/meta-data/instance-id); echo \"v2 instance-id rc=$? [$id]\""
+    )
+    darwin_tart.log("IMDS probe on the host:")
+    subprocess.run(["bash", "-c", probe], check=False)
+    darwin_tart.log("IMDS probe in the VM:")
+    guest.ssh(probe, check=False)
     # Without `-f` any HTTP answer, a `401` of IMDSv2 included, exits 0; 7 and 28 are the only "no connection" codes.
     rc = guest.ssh(f"curl -s -m 5 -o /dev/null {imds}/meta-data/", check=False)
     assert rc in (7, 28), f"curl in the VM to the EC2 instance metadata at {imds} exited with {rc}, not with 7 or 28 (no connection)"
