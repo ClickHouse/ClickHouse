@@ -432,6 +432,15 @@ public:
             source_numbers.emplace(merged.sources[source].plan_node, source);
         for (const auto & [padded_side, source] : mask_sources)
             sources_with_mask.insert(source);
+
+        top_down_nodes = collectNodes();
+        for (auto * node : top_down_nodes)
+        {
+            if (source_numbers.contains(node))
+                continue;
+            for (const auto * child : node->children)
+                parent_of.emplace(child, node);
+        }
     }
 
     bool prepare()
@@ -453,7 +462,7 @@ public:
         if (!collectCarriedValues(sort_key_nodes, kept_by_read))
             return false;
 
-        if (!keepColumnsThePruningKeeps(findUnneededColumns(collectNodes()), kept_by_read))
+        if (!keepColumnsThePruningKeeps(findUnneededColumns(), kept_by_read))
             return false;
 
         if (!collectCarriedValues(sort_key_nodes, kept_by_read))
@@ -467,15 +476,34 @@ public:
     /// sorting needs. In the order of the merged DAG, so that the copies
     /// are numbered and cross the `LIMIT` the same way every time.
     ///
-    /// Each value crosses as a copy of its own, made where it is computed: of the column the step there outputs, or of a
-    /// value an expression or a filter computes without outputting it, which that step outputs then. Every step above
-    /// passes the copy through.
+    /// Each value crosses as a copy of its own, made as high as the plan has it as a column: at the last node of the run of
+    /// nodes from where it is computed up that output it, so that below that node it goes through the steps under its own
+    /// name, as in the plan, once also where something below the `LIMIT` needs it. A value an expression or a filter
+    /// computes without outputting it is copied there, and that step outputs it then. Every step above the copy passes it
+    /// through.
     bool collectCarriedValues(const NodeSet & sort_key_nodes, const NodeSet & kept_by_read)
     {
         for (const auto & carrying : carried)
             added_names.erase(carrying.name);
         carried.clear();
         carried_from.clear();
+
+        /// The position of `value` in the header of `plan_node`. An alias has the values of what it names, so the step
+        /// outputting an alias of the value outputs the value, as an `ARRAY JOIN` does its elements; but not an output with
+        /// a name clash, which is a value of its own of its join, see `MergedPlanDAG::name_clash_outputs`.
+        const auto find_position = [&](const QueryPlan::Node * plan_node, const ActionsDAG::Node * value) -> std::optional<size_t>
+        {
+            const auto & values = merged.step_outputs.at(plan_node);
+            for (size_t position = 0; position < values.size(); ++position)
+            {
+                const auto * output = values[position];
+                while (output != value && output->type == ActionsDAG::ActionType::ALIAS && !merged.name_clash_outputs.contains(output))
+                    output = output->children.front();
+                if (output == value)
+                    return position;
+            }
+            return {};
+        };
 
         for (const auto & node : merged.getDAG().getNodes())
         {
@@ -487,17 +515,21 @@ public:
 
             const auto & origin = merged.getOrigin(value);
             Carrying carrying{.value = value, .name = makeCarriedName(carried.size())};
-            /// An alias has the values of what it names, so the step outputting an alias of the value outputs the value,
-            /// as an `ARRAY JOIN` does its elements.
-            const auto & values = merged.step_outputs.at(origin.plan_node);
-            const auto output_it = std::ranges::find_if(values, [value](const auto * output)
+            QueryPlan::Node * carried_node = origin.plan_node;
+            if (const auto position = find_position(origin.plan_node, value))
             {
-                while (output != value && output->type == ActionsDAG::ActionType::ALIAS)
-                    output = output->children.front();
-                return output == value;
-            });
-            if (output_it != values.end())
-                carrying.position = output_it - values.begin();
+                carrying.position = *position;
+
+                /// Up while the node above outputs it as well.
+                for (auto parent_it = parent_of.find(carried_node); parent_it != parent_of.end(); parent_it = parent_of.find(carried_node))
+                {
+                    const auto parent_position = find_position(parent_it->second, value);
+                    if (!parent_position)
+                        break;
+                    carried_node = parent_it->second;
+                    carrying.position = *parent_position;
+                }
+            }
             else if (origin.step_node
                 && (typeid_cast<const ExpressionStep *>(origin.plan_node->step.get())
                     || typeid_cast<const FilterStep *>(origin.plan_node->step.get())))
@@ -506,7 +538,7 @@ public:
                 return false;
 
             added_names.insert(carrying.name);
-            carried_from[origin.plan_node].push_back(carried.size());
+            carried_from[carried_node].push_back(carried.size());
             carried.push_back(std::move(carrying));
         }
 
@@ -791,13 +823,13 @@ private:
     /// left to right.
     [[nodiscard]] VectorWithMemoryTracking<QueryPlan::Node *> collectNodes() const
     {
-        VectorWithMemoryTracking<QueryPlan::Node *> top_down_nodes;
+        VectorWithMemoryTracking<QueryPlan::Node *> found;
         VectorWithMemoryTracking<QueryPlan::Node *> stack{chain_top};
         while (!stack.empty())
         {
             auto * node = stack.back();
             stack.pop_back();
-            top_down_nodes.push_back(node);
+            found.push_back(node);
 
             if (source_numbers.contains(node))
                 continue;
@@ -805,7 +837,7 @@ private:
             for (auto * child : node->children)
                 stack.push_back(child);
         }
-        return top_down_nodes;
+        return found;
     }
 
     /// Picks the columns each source reads lazily. A column the frontier wants read lazily that something below the `LIMIT`
@@ -1017,7 +1049,7 @@ private:
     /// What each node between `chain_top` and the sources, `top_down_nodes`, need not output, top-down, as `assemble`
     /// prunes them: what the step above does not need of it, less the columns values are carried from. The chain hands
     /// over the sort keys and the copies of the values crossing the `LIMIT`; its header is the outputs of the merged DAG.
-    [[nodiscard]] UnorderedMapWithMemoryTracking<const QueryPlan::Node *, VectorWithMemoryTracking<size_t>> findUnneededColumns(const VectorWithMemoryTracking<QueryPlan::Node *> & top_down_nodes) const
+    [[nodiscard]] UnorderedMapWithMemoryTracking<const QueryPlan::Node *, VectorWithMemoryTracking<size_t>> findUnneededColumns() const
     {
         VectorWithMemoryTracking<size_t> chain_top_unneeded;
         auto next_sort_key = sort_key_positions.begin();
@@ -1054,8 +1086,7 @@ private:
     /// the joins pass through, and prunes a step once its children are built, with their real headers.
     Assembled assemble(QueryPlan::Nodes & nodes)
     {
-        const auto top_down_nodes = collectNodes();
-        const auto unneeded_of = findUnneededColumns(top_down_nodes);
+        const auto unneeded_of = findUnneededColumns();
 
         UnorderedMapWithMemoryTracking<const QueryPlan::Node *, Assembled> assembled;
         for (auto * node : top_down_nodes | std::views::reverse)
@@ -1321,6 +1352,10 @@ private:
     QueryPlan::Node * const chain_top;
     const VectorWithMemoryTracking<size_t> & sort_key_positions;
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, size_t> source_numbers;
+    /// The nodes of `collectNodes`, and the node above each of them but `chain_top`. The rebuild changes the headers of
+    /// the steps, not which nodes are below which, so they are found once.
+    VectorWithMemoryTracking<QueryPlan::Node *> top_down_nodes;
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, QueryPlan::Node *> parent_of;
     MapWithMemoryTracking<size_t, LazySource> lazy_by_source;
 
     /// What a column of the block holds from the columns crossing the `LIMIT` on: a value of the merged DAG, the row index
