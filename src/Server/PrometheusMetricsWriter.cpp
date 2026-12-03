@@ -27,6 +27,11 @@ namespace CurrentMetrics
     extern const std::vector<Metric> keeper_metrics;
 }
 
+namespace HistogramMetrics
+{
+    const std::vector<MetricFamily *> & getKeeperHistograms();
+}
+
 namespace DimensionalMetrics
 {
     extern std::vector<MetricFamily *> keeper_dimensional_metrics;
