@@ -900,8 +900,7 @@ FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResol
 
     const auto stream_column = accessor->getStreamColumn();
     const auto * query_scope = scope.getNearestQueryScope();
-    const auto * query_node = query_scope ? query_scope->scope_node->as<QueryNode>() : nullptr;
-    const auto source = query_node && query_node->getJoinTreeNode() ? tryGetStreamColumnSource(query_node->getJoinTreeNodeTyped(), stream_column) : std::nullopt;
+    const auto source = query_scope ? tryGetStreamColumnSource(std::static_pointer_cast<ITableExpressionNode>(query_scope->scope_node), stream_column) : std::nullopt;
 
     if (!source)
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
