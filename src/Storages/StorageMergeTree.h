@@ -335,7 +335,17 @@ private:
     /// could be deleted from shared storage while the covered parts remain, letting the dropped
     /// data reappear and effectively undo the DDL. The committed empty parts already make the DDL
     /// effective, so on a stale lease the cleanup is simply left to the current leader.
-    void clearDataAfterPartitionDDL(std::string_view ddl_kind, bool with_mutations);
+    ///
+    /// `admission_epoch` is the leadership epoch that has admitted the command. If the epoch is another one, the node
+    /// has lost the leadership and acquired it again while the command was between its commit and this cleanup:
+    /// the cleanup is left to the cleanup thread, which works with the state of the current epoch.
+    void clearDataAfterPartitionDDL(std::string_view ddl_kind, bool with_mutations, UInt64 admission_epoch);
+
+    /// Whether this node is the leader that has finished the takeover synchronization of the given leadership epoch
+    /// (always true without `leader_election`). Then what the node has in memory was reconciled with the shared
+    /// storage in this epoch (the takeover reloads the parts and the mutations, see `loadMutations`), and only this
+    /// node has changed the storage since then.
+    bool isWritableLeaderAtEpoch(UInt64 epoch) const;
 
     /// Under `leader_election`, only the lease-holding leader may mutate shared object storage
     /// (delete stale mutation/dedup files, rotate the deduplication log, repair/detach/remove
@@ -525,7 +535,10 @@ private:
     /// where locking is unnecessary — see `loadMutations`).
     size_t markFinishedMutations(UInt64 first_just_completed_version = std::numeric_limits<UInt64>::max());
 
-    size_t clearOldMutations(bool truncate = false);
+    /// Removes the entries and the files of the finished mutations that are not kept (all of them with `truncate`).
+    /// `cleanup_epoch` is the leadership epoch that the cleanup belongs to: the one of the iteration of the cleanup
+    /// thread, or the one that has admitted the partition command. See the comment in the function.
+    size_t clearOldMutations(bool truncate, UInt64 cleanup_epoch);
 
     /// Delete irrelevant parts from memory and disk.
     /// If 'force' - don't wait for old_parts_lifetime.

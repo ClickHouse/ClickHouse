@@ -4267,20 +4267,30 @@ size_t StorageMergeTree::markFinishedMutations(UInt64 first_just_completed_versi
     return done_count;
 }
 
-size_t StorageMergeTree::clearOldMutations(bool truncate)
+size_t StorageMergeTree::clearOldMutations(bool truncate, UInt64 cleanup_epoch)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::clearOldMutations");
 
     size_t finished_mutations_to_keep = truncate ? 0 : (*getSettings())[MergeTreeSetting::finished_mutations_to_keep];
     std::vector<MergeTreeMutationEntry> mutations_to_delete;
-    /// Under `leader_election` the mutation files are on the shared storage, and a successor leader may reuse the
-    /// file name of a removed entry for its own new mutation (for example, after `TRUNCATE` resets the versions).
-    /// The lease and the epoch that selected the entries are re-checked before each file is removed, as in
-    /// `clearEmptyParts`: a stale leader must not remove a record that the next leader may already own.
-    /// The lease first, the epoch second: see the comment in `clearEmptyParts`.
-    if (!canRunDestructiveCleanup())
+    /// Under `leader_election` the mutation files are on the shared storage, and they are removed by name. A name is
+    /// reused: a leader that starts with an empty table counts the versions from the beginning (see `loadMutations`).
+    /// So the entries are selected, and their files are removed, only while this node is the leader that has finished
+    /// the takeover synchronization of `cleanup_epoch`:
+    ///  - A node that holds the lease but has not reloaded the mutations yet still has the entries of its previous
+    ///    leadership, and the files with their names may be the mutations of the leader in between. The lease alone
+    ///    is not enough for that reason, and neither is the epoch at the moment of the selection.
+    ///  - After the reload the entries are the files, and only this node changes the files while the epoch lasts.
+    /// It is checked again before every file, as in `dropPartsSelectedByCleanup`: this runs after a partition command
+    /// too, with none of its locks, so it can be suspended across a loss and a reacquisition of the leadership.
+    auto may_remove_mutation_files = [&]
+    {
+        return canRunDestructiveCleanup() && isWritableLeaderAtEpoch(cleanup_epoch);
+    };
+
+    if (!may_remove_mutation_files())
         return 0;
-    const UInt64 cleanup_epoch = currentLeadershipEpoch();
+
     {
         std::lock_guard lock(currently_processing_in_background_mutex);
 
@@ -4310,7 +4320,7 @@ size_t StorageMergeTree::clearOldMutations(bool truncate)
     size_t removed = 0;
     for (auto & mutation : mutations_to_delete)
     {
-        bool lease_went_stale = !canRunDestructiveCleanup() || currentLeadershipEpoch() != cleanup_epoch;
+        bool lease_went_stale = !may_remove_mutation_files();
         /// The test hook fires only after the first file was removed, so that the test sees the loop stop in the middle.
         if (removed > 0)
         {
@@ -4318,11 +4328,20 @@ size_t StorageMergeTree::clearOldMutations(bool truncate)
         }
         if (lease_went_stale)
         {
-            /// The entries are already removed from memory, but they are finished, and their waiters were notified via
-            /// `max_cleared_finished_mutation_version`. The files that are left are loaded again as finished mutations
-            /// and removed by the leader that owns the storage.
-            LOG_WARNING(log, "Stopping the removal of mutations after {} of {}: the leader lease is no longer fresh, "
-                "or the leadership epoch changed since they were selected (leader_election)", removed, mutations_to_delete.size());
+            LOG_WARNING(log, "Stopping the removal of mutations after {} of {}: this node is no longer the leader "
+                "of the leadership epoch they were selected in (leader_election)", removed, mutations_to_delete.size());
+
+            /// The files of the remaining entries stay, so the entries return to the memory. The node may still be
+            /// the leader of the same epoch (a heartbeat was late), and then nothing reloads the mutations: without
+            /// the entries, the files would stay until the next takeover or restart. If the leadership was lost,
+            /// the next takeover reconciles the entries with the files anyway (see `loadMutations`); an entry that
+            /// it has already loaded under the same version is kept.
+            std::lock_guard lock(currently_processing_in_background_mutex);
+            for (size_t i = removed; i < mutations_to_delete.size(); ++i)
+            {
+                const UInt64 version = mutations_to_delete[i].block_number;
+                current_mutations_by_version.try_emplace(version, std::move(mutations_to_delete[i]));
+            }
             break;
         }
 
@@ -5453,7 +5472,7 @@ void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
         }
     }
 
-    clearDataAfterPartitionDDL("TRUNCATE", /*with_mutations=*/ true);
+    clearDataAfterPartitionDDL("TRUNCATE", /*with_mutations=*/ true, admission_epoch);
 }
 
 void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPtr query_context)
@@ -5528,7 +5547,7 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
         }
     }
 
-    clearDataAfterPartitionDDL("DROP/DETACH PART", /*with_mutations=*/ false);
+    clearDataAfterPartitionDDL("DROP/DETACH PART", /*with_mutations=*/ false, admission_epoch);
 }
 
 void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, ContextPtr query_context)
@@ -5654,7 +5673,7 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
         }
     }
 
-    clearDataAfterPartitionDDL("DROP/DETACH PARTITION", /*with_mutations=*/ false);
+    clearDataAfterPartitionDDL("DROP/DETACH PARTITION", /*with_mutations=*/ false, admission_epoch);
 }
 
 void StorageMergeTree::dropPartsImpl(DataPartsVector && parts_to_remove, bool detach, ContextPtr query_context, UInt64 admission_epoch)
@@ -7049,7 +7068,18 @@ void StorageMergeTree::onPartsRefreshedFromSharedStorage(std::chrono::steady_clo
         leader_election_ptr->publishReaderView(view_time, std::move(parts_to_keep));
 }
 
-void StorageMergeTree::clearDataAfterPartitionDDL(std::string_view ddl_kind, bool with_mutations)
+bool StorageMergeTree::isWritableLeaderAtEpoch(UInt64 epoch) const
+{
+    if (!leader_election_ptr)
+        return true;
+
+    /// The state first, the epoch second: an acquisition increments the epoch before it publishes the leadership, and
+    /// it publishes the writable state only after the takeover synchronization. So if the node is the writable leader
+    /// because of a later acquisition, the epoch that is read after that is already another one.
+    return leader_election_ptr->isLeaderAndWritable() && leader_election_ptr->leadershipEpoch() == epoch;
+}
+
+void StorageMergeTree::clearDataAfterPartitionDDL(std::string_view ddl_kind, bool with_mutations, UInt64 admission_epoch)
 {
     /// See the comment in the header: under `leader_election` the lease freshness is re-checked
     /// before EACH destructive helper, because it may go stale between them; a stale lease must
@@ -7060,18 +7090,26 @@ void StorageMergeTree::clearDataAfterPartitionDDL(std::string_view ddl_kind, boo
         return;
     }
 
+    /// See the comment in the header. The lease first, the epoch second, as in `dropPartsSelectedByCleanup`.
+    if (currentLeadershipEpoch() != admission_epoch)
+    {
+        LOG_INFO(log, "Skipping synchronous cleanup after {}: the leadership epoch has changed since the command was admitted (leader_election)", ddl_kind);
+        return;
+    }
+
     /// Old parts are needed to be destroyed before clearing them from filesystem.
     if (with_mutations)
-        clearOldMutations(true);
+        clearOldMutations(/*truncate=*/ true, admission_epoch);
     clearOldPartsFromFilesystem();
 
     /// Test hook: deterministically simulate a lease that went stale inside the helpers above,
     /// after the first freshness check passed.
-    bool lease_went_stale = !canRunDestructiveCleanup();
+    bool lease_went_stale = !canRunDestructiveCleanup() || currentLeadershipEpoch() != admission_epoch;
     fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_before_clear_empty, { lease_went_stale = true; });
     if (lease_went_stale)
     {
-        LOG_INFO(log, "Skipping the rest of the synchronous cleanup after {}: the leadership lease went stale (leader_election)", ddl_kind);
+        LOG_INFO(log, "Skipping the rest of the synchronous cleanup after {}: the leadership lease went stale, "
+            "or the leadership epoch has changed since the command was admitted (leader_election)", ddl_kind);
         return;
     }
 
