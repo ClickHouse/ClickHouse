@@ -50,6 +50,6 @@ SELECT 1 FROM numbers(toUInt64(timeAttribute())); -- { serverError ILLEGAL_STREA
 
 -- The function takes no arguments, no parameters and no NULLS modifier.
 SELECT timeAttribute(ts) FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
-SELECT timeAttribute(1)() FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError FUNCTION_CANNOT_HAVE_PARAMETERS }
+SELECT timeAttribute(1)(ts) FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError FUNCTION_CANNOT_HAVE_PARAMETERS }
 SELECT timeAttribute() IGNORE NULLS FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError SYNTAX_ERROR }
 SELECT timeAttribute() RESPECT NULLS FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError SYNTAX_ERROR }
