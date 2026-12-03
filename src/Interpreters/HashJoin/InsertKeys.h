@@ -321,7 +321,8 @@ BuildResult HashJoinTable::insertTyped(
     if constexpr (PreparedKeyGetter<KeyGetter>)
         raw_skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer);
 
-    /// If the key getter can build its keys ahead and `arrive` did not run, the scatter builds them here once, for all slots.
+    /// If the key getter can build its keys ahead and `arrive` did not build them, the scatter builds them here once, for all slots.
+    const bool keys_built_ahead = arrived && !arrived->prebuilt_keys.empty();
     PaddedPODArray<UInt128> scattered_keys;
     VectorWithMemoryTracking<ScatteredBlock::Selector> scattered;
     std::span<const ScatteredBlock::Selector> per_slot(&rows.selector, 1);
@@ -334,7 +335,7 @@ BuildResult HashJoinTable::insertTyped(
         {
             if constexpr (!PreparedKeyGetter<KeyGetter>)
                 raw_skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer);
-            else if (!arrived)
+            else if (!keys_built_ahead)
                 key_getter.buildAllKeys(rows.selector, scattered_keys);
 
             UInt32 * bucket_rows_out = nullptr;
@@ -362,7 +363,7 @@ BuildResult HashJoinTable::insertTyped(
     else
         chassert(slots.size() == 1);
 
-    const PaddedPODArray<UInt128> & prebuilt_keys = arrived ? arrived->prebuilt_keys : scattered_keys;
+    const PaddedPODArray<UInt128> & prebuilt_keys = keys_built_ahead ? arrived->prebuilt_keys : scattered_keys;
 
     JoinBuild::InsertKeysArgs args{
         .rows = {},

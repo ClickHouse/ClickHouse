@@ -33,6 +33,8 @@ one key, grace_hash	1000000	499999500000
 one key, then NULL keys	1000000	499999500000	65409
 NULL keys, then one key	1000000	499999500000	934591
 NULL keys, then one key, left semi	1
+short String keys	1
+short String keys, no threshold	1
 serial_fits	0	0
 serial_spills	1	1
 serial_fits_near	0	0
@@ -64,6 +66,8 @@ new_key_after_repeated_blocks_grace	0	1
 one_key_then_nulls	0	1
 nulls_then_one_key	0	1
 nulls_then_one_key_semi	0	0
+short_string_keys	0	0
+short_string_keys_no_threshold	0	0
 serial_spills	1
 parallel_spills	1
 parallel16_spills	1
@@ -80,3 +84,4 @@ repeated_blocks_grace_fits	1
 repeated_blocks_parallel1_fits	1
 grace_splits	1
 grace_splits_key_only	1
+short_string_keys	1

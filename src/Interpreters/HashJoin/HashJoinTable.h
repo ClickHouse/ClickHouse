@@ -448,14 +448,18 @@ private:
     {
         if constexpr (PreparedKeyGetter<KeyGetter>)
         {
-            if (arrived.prebuilt_keys.size() != rows.num_rows)
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
-                    "{} join keys were built ahead for a block of {} rows",
-                    arrived.prebuilt_keys.size(),
-                    rows.num_rows);
-            if (rows.selector.size())
-                key_getter.usePrebuiltKeys(arrived.prebuilt_keys, rows.selector[0]);
+            /// Keys not built ahead are built from the key columns.
+            if (!arrived.prebuilt_keys.empty() || rows.key_columns.empty())
+            {
+                if (arrived.prebuilt_keys.size() != rows.num_rows)
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR,
+                        "{} join keys were built ahead for a block of {} rows",
+                        arrived.prebuilt_keys.size(),
+                        rows.num_rows);
+                if (rows.selector.size())
+                    key_getter.usePrebuiltKeys(arrived.prebuilt_keys, rows.selector[0]);
+            }
         }
         else
         {
@@ -589,10 +593,17 @@ private:
             KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
             if constexpr (prepared)
             {
-                key_getter.buildAllKeys(selector, arrived.prebuilt_keys);
-                /// The round reads only these keys, without the key columns.
-                if (num_rows)
-                    key_getter.checkPrebuiltKey(arrived.prebuilt_keys, selector[0]);
+                /// Only keys smaller than their columns are built ahead. Otherwise the block keeps the key columns.
+                size_t key_column_bytes = 0;
+                for (const auto * column : rows.key_columns)
+                    key_column_bytes += column->byteSize();
+                if (rows.num_rows * sizeof(UInt128) < key_column_bytes)
+                {
+                    key_getter.buildAllKeys(selector, arrived.prebuilt_keys);
+                    /// The round reads only these keys, without the key columns.
+                    if (num_rows)
+                        key_getter.checkPrebuiltKey(arrived.prebuilt_keys, selector[0]);
+                }
             }
 
             if constexpr (!keeps_hash && !with_sketch)

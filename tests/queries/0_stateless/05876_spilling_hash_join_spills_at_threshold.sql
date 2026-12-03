@@ -212,6 +212,20 @@ LEFT SEMI JOIN (SELECT if(number < 65409, NULL, toNullable(toUInt64(0))) AS k FR
 SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 3000000, enable_join_key_only_hash_tables = 1,
     log_comment = 'spill_at_threshold_nulls_then_one_key_semi';
 
+-- 1M short `String` keys in one block take less memory than their 16-byte keys, so the block keeps the key column and the
+-- keys are not built ahead.
+SELECT 'short String keys', count()
+FROM (SELECT toString(toUInt64(0)) AS k) AS l
+LEFT SEMI JOIN (SELECT toString(number % 100) AS k FROM numbers(1000000)) AS r USING (k)
+SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 1000000, max_bytes_before_external_join = 1000000000,
+    log_comment = 'spill_at_threshold_short_string_keys';
+
+SELECT 'short String keys, no threshold', count()
+FROM (SELECT toString(toUInt64(0)) AS k) AS l
+LEFT SEMI JOIN (SELECT toString(number % 100) AS k FROM numbers(1000000)) AS r USING (k)
+SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 1000000, max_bytes_before_external_join = 0,
+    log_comment = 'spill_at_threshold_short_string_keys_no_threshold';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT
@@ -261,3 +275,11 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 80000000 AS sized_after_split
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_grace_splits_key_only';
+
+-- 16-byte keys built ahead for each of the 1M rows would take the peak a third above that of the join without a threshold.
+WITH (SELECT memory_usage FROM system.query_log
+      WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+          AND log_comment = 'spill_at_threshold_short_string_keys_no_threshold') AS no_threshold_peak
+SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 1.15 * no_threshold_peak AS keys_not_built_ahead
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_short_string_keys';
