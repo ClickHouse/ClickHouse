@@ -567,7 +567,9 @@ void StorageAlias::mutate(const MutationCommands & commands, ContextPtr local_co
 
 QueryPipeline StorageAlias::updateLightweight(const MutationCommands & commands, ContextPtr local_context)
 {
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    /// A lazy stand-in of the target does not share its lock with the loaded table it forwards the update to,
+    /// so lock and update the loaded table itself.
+    auto target_storage = resolveStorageProxyLoading(getTargetTable(TargetAccess{local_context, AccessType::ALTER}));
     auto lock = target_storage->lockForShare(
         local_context->getCurrentQueryId(),
         local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
