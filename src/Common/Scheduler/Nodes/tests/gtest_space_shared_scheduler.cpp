@@ -12,6 +12,7 @@
 
 #include <barrier>
 #include <cstdlib>
+#include <functional>
 #include <future>
 #include <initializer_list>
 #include <stdexcept>
@@ -2022,6 +2023,160 @@ TEST(SchedulerSpaceShared, NoKillWhileDecreaseIsPending)
     ASSERT_EQ(b.killCount(), 0u);
     EXPECT_EQ(a.size(), 9000);
     EXPECT_EQ(b.size(), 0);
+}
+
+/// Approving a decrease can change which increase is processed next. The update that publishes the new
+/// increase must also carry the next queued decrease: while the approval descends, every ancestor has
+/// already cleared its decrease, so without it the limit evaluates the new increase as if no release were
+/// pending. Here approving `b`'s decrease makes `b`'s grow the next increase (its key drops below `a`'s);
+/// that grow overflows the limit until `d`'s queued decrease is applied, after which every grow fits.
+TEST(SchedulerSpaceShared, NoKillWhenDecreaseApprovalReselectsIncrease)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 10000);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    ManualAllocation a(queue, "a", 3500);
+    ManualAllocation b(queue, "b", 3500);
+    ManualAllocation d(queue, "d", 3000);
+
+    // Park the scheduler so all requests below arrive in one activation.
+    std::promise<void> entered;
+    std::promise<void> release;
+    t.scheduler.event_queue.enqueue([&] { entered.set_value(); release.get_future().get(); });
+    entered.get_future().get();
+
+    b.decreaseAsync(1500);
+    d.decreaseAsync(3000);
+    a.increaseAsync(1000); // key 4500: the next increase until `b`'s decrease is approved
+    b.increaseAsync(2000); // key 5500, then 4000 after `b`'s decrease: 8500 + 2000 > 10000 until `d` releases
+
+    release.set_value();
+
+    // After both decreases (5500) both grows fit (8500 <= 10000): nobody needs to be evicted.
+    a.waitSynced();
+    b.waitSynced();
+    d.waitSynced();
+    ASSERT_EQ(a.killCount(), 0u);
+    ASSERT_EQ(b.killCount(), 0u);
+    ASSERT_EQ(d.killCount(), 0u);
+    EXPECT_EQ(a.size(), 4500);
+    EXPECT_EQ(b.size(), 4000);
+    EXPECT_EQ(d.size(), 0);
+}
+
+
+/// A workload-settings callback can run before the activation of requests that query threads have already
+/// queued. When it publishes a newly selected increase, it must also publish the queued decrease; otherwise
+/// the limit evaluates the grow as if no release were pending. Here `b`'s queued decrease makes `a`'s grow fit.
+static void testNoKillWhenSettingsUpdatePublishesIncrease(std::function<void(AllocationQueue &)> settings_update)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 10000);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    ManualAllocation a(queue, "a", 7000);
+    ManualAllocation b(queue, "b", 3000);
+
+    // Park the scheduler, queue the settings callback first, then the requests (their activation runs after it).
+    std::promise<void> entered;
+    std::promise<void> release;
+    t.scheduler.event_queue.enqueue([&] { entered.set_value(); release.get_future().get(); });
+    entered.get_future().get();
+    t.scheduler.event_queue.enqueue([&] { settings_update(*queue); });
+
+    b.decreaseAsync(3000);
+    a.increaseAsync(2000); // 10000 + 2000 > 10000 until `b`'s decrease is applied
+
+    release.set_value();
+
+    a.waitSynced();
+    b.waitSynced();
+    ASSERT_EQ(a.killCount(), 0u);
+    ASSERT_EQ(b.killCount(), 0u);
+    EXPECT_EQ(a.size(), 9000);
+    EXPECT_EQ(b.size(), 0);
+}
+
+TEST(SchedulerSpaceShared, NoKillWhenSettingsUpdatePublishesIncrease)
+{
+    testNoKillWhenSettingsUpdatePublishesIncrease([](AllocationQueue & queue) { queue.updateQueueLimit(100); });
+    testNoKillWhenSettingsUpdatePublishesIncrease([](AllocationQueue & queue) { queue.updateMinMaxAllocated(10000); });
+}
+
+
+/// Two limits may select the same victim: the inner one for a request inside it, the outer one for a request
+/// outside. The victim is asked to be killed once.
+TEST(SchedulerSpaceShared, VictimOfNestedLimitsIsKilledOnce)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    AllocationLimit * outer = r.addLimit("/", 100);
+    FairAllocation * fair = r.addFair("/fair", outer);
+    AllocationLimit * inner = r.addLimit("/fair/inner", 60, fair);
+    AllocationQueue * inner_queue = r.addQueueUnder("/fair/inner/queue", inner);
+    AllocationQueue * outer_queue = r.addQueueUnder("/fair/queue", fair);
+    r.registerResource();
+
+    auto victim = std::make_unique<ManualAllocation>(inner_queue, "victim", 50);
+    ManualAllocation inside(inner_queue, "inside", 5);
+    ManualAllocation outside(outer_queue, "outside", 40);
+
+    auto wait_until = [](auto condition)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!condition() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+    };
+
+    inside.increaseAsync(10); // 55 + 10 > 60: the inner limit selects `victim`, which keeps its memory for now
+    wait_until([&] { return victim->killCount() > 0; });
+    ASSERT_EQ(victim->killCount(), 1u);
+
+    outside.increaseAsync(10); // 95 + 10 > 100: the outer limit descends into the larger inner workload, to `victim`
+    r.sync();
+    EXPECT_EQ(victim->killCount(), 1u) << "An allocation must be asked to be killed once";
+
+    victim.reset();
+    wait_until([&] { return inside.size() == 15 && outside.size() == 50; });
+    EXPECT_EQ(inside.size(), 15);
+    EXPECT_EQ(outside.size(), 50);
+    EXPECT_EQ(inside.killCount(), 0u);
+    EXPECT_EQ(outside.killCount(), 0u);
+}
+
+
+/// Dropping the workload of a victim frees its memory, so the blocked increase that selected it must be granted.
+TEST(SchedulerSpaceShared, BlockedIncreaseIsGrantedWhenVictimWorkloadIsDetached)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    AllocationLimit * limit = r.addLimit("/", 100);
+    FairAllocation * fair = r.addFair("/fair", limit);
+    AllocationQueue * queue = r.addQueueUnder("/fair/queue", fair);
+    AllocationQueue * other = r.addQueueUnder("/fair/other", fair);
+    r.registerResource();
+
+    ManualAllocation victim(other, "victim", 60);
+    ManualAllocation requester(queue, "requester", 30);
+
+    requester.increaseAsync(20); // 90 + 20 > 100: `victim` is selected and keeps its memory for now
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (victim.killCount() == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    ASSERT_EQ(victim.killCount(), 1u);
+
+    r.execute([&] { fair->removeChild(other); }); // destroys `other`, failing `victim`
+
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (requester.size() != 50 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    EXPECT_EQ(requester.size(), 50) << "The blocked increase must be re-evaluated after the victim's workload is detached";
+    EXPECT_EQ(requester.killCount(), 0u);
 }
 
 TEST(SchedulerSpaceShared, ExceptionInSchedulerThreadTerminates)
