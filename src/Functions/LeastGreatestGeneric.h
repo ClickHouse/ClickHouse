@@ -27,6 +27,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
@@ -36,6 +37,29 @@ enum class LeastGreatest : uint8_t
     Least,
     Greatest
 };
+
+inline DataTypePtr getLeastGreatestComparableSupertype(const DataTypes & types, const String & function_name)
+{
+    for (const auto & type : types)
+    {
+        if (!type->isComparable())
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of argument of function {}, because it is not comparable",
+                type->getName(),
+                function_name);
+    }
+
+    auto result_type = getLeastSupertype(types);
+    if (!result_type->isComparable())
+        throw Exception(
+            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+            "Common type {} of arguments of function {} is not comparable",
+            result_type->getName(),
+            function_name);
+
+    return result_type;
+}
 
 /// Whether `candidate` replaces `best` as the result: NaN loses against any number, and on ties `best` is kept.
 template <LeastGreatest kind, typename T>
@@ -82,7 +106,7 @@ private:
         if (types.empty())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} cannot be called without arguments", getName());
 
-        return getLeastSupertype(types);
+        return getLeastGreatestComparableSupertype(types, getName());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -379,7 +403,7 @@ public:
                 return SpecializedFunction::create(context)->getReturnTypeImpl(types);
         }
 
-        return getLeastSupertype(types);
+        return getLeastGreatestComparableSupertype(types, getName());
     }
 
     /// Bypass the DSL — the `(A1 : Any, ...) -> leastSupertype(A1, ...)` signature
