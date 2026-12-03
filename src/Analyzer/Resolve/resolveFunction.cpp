@@ -899,8 +899,7 @@ FunctionOverloadResolverPtr createStreamColumnAccessor(StreamColumn stream_colum
 
     if (!source)
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "Function {} needs an input whose rows have the column {}: a table has to be read as a stream with WATERMARK, "
-            "and a subquery has to select a call of the function. In scope {}",
+            "Function {} can be used only in a query that reads a table as a stream with WATERMARK: only such rows have the column {}. In scope {}",
             getStreamColumnAccessorName(stream_column),
             getStreamColumnName(stream_column),
             scope.scope_node->formatASTForErrorMessage());

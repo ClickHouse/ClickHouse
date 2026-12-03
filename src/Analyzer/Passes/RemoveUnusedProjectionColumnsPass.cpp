@@ -7,7 +7,6 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
-#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 
@@ -86,9 +85,7 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
     for (size_t i = 0; i < projection_nodes_size; ++i)
     {
         const auto & projection_node = projection_nodes[i];
-        if ((!query_node.hasGroupBy() && hasAggregateFunctionNodes(projection_node))
-            || hasFunctionNode(projection_node, "arrayJoin")
-            || tryGetStreamColumnOfFunctionNode(projection_node).has_value())
+        if ((!query_node.hasGroupBy() && hasAggregateFunctionNodes(projection_node)) || hasFunctionNode(projection_node, "arrayJoin"))
             used_projection_columns_indexes.insert(i);
     }
 }

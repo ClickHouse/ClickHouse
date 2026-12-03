@@ -56,17 +56,6 @@ std::optional<NameAndTypePair> tryGetStreamColumnSourceOfTableFunction(const Tab
     return tryGetStreamColumnSourceOfTable(table_expression, stream_column);
 }
 
-std::optional<NameAndTypePair> tryGetStreamColumnSourceOfQuery(const QueryNode & query_node, StreamColumn stream_column)
-{
-    const auto & projection = query_node.getProjection().getNodes();
-
-    for (size_t i = 0; i < projection.size(); ++i)
-        if (tryGetStreamColumnOfFunctionNode(projection[i]) == stream_column)
-            return query_node.getProjectionColumns().at(i);
-
-    return std::nullopt;
-}
-
 std::optional<NameAndTypePair> tryGetStreamColumnSourceOfFirst(const QueryTreeNodes & table_expressions, StreamColumn stream_column)
 {
     for (const auto & table_expression : table_expressions)
@@ -95,10 +84,10 @@ std::optional<NameAndTypePair> tryGetStreamColumnSource(const TableExpressionNod
         return tryGetStreamColumnSourceOfTable(table_expression, stream_column);
     else if (table_expression->as<TableFunctionNode>())
         return tryGetStreamColumnSourceOfTableFunction(table_expression, stream_column);
-    else if (const auto * query_node = table_expression->as<QueryNode>())
-        return tryGetStreamColumnSourceOfQuery(*query_node, stream_column);
-    else if (const auto * union_node = table_expression->as<UnionNode>())
-        return tryGetStreamColumnSourceOfFirst(union_node->getQueries().getNodes(), stream_column);
+    else if (table_expression->as<QueryNode>())
+        return std::nullopt;
+    else if (table_expression->as<UnionNode>())
+        return std::nullopt;
     else if (const auto * array_join_node = table_expression->as<ArrayJoinNode>())
         return tryGetStreamColumnSource(array_join_node->getTableExpressionNodeTyped(), stream_column);
     else if (const auto * join_node = table_expression->as<JoinNode>())
