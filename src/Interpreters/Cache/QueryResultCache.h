@@ -191,6 +191,12 @@ public:
         std::vector<UUID> current_user_roles;
         bool share_between_users = false;
         bool is_subquery = false;
+        /// The backends which serve the waiters (see `setQueryResultCacheHerdBackends`): only queries which read from and write
+        /// to the same backends can coalesce, otherwise a waiter could wait for an executor whose result it cannot read, e.g.
+        /// with different `enable_reads_from_query_cache` / `enable_writes_to_query_cache` / `query_cache_on_disk_cache_name`,
+        /// which do not contribute to `ast_hash`.
+        bool serve_from_memory = false;
+        String on_disk_cache_name; /// empty if the on-disk query result cache does not serve the waiters
 
         bool operator==(const CoalescingKey & other) const;
     };
@@ -406,9 +412,16 @@ public:
             release(/*succeeded=*/ false);
             cache = std::move(other.cache);
             key = std::move(other.key);
-            std::scoped_lock lock(mutex, other.mutex);
-            token = std::move(other.token);
-            other.token.reset();
+            /// Lock the mutexes one after another (not with `std::scoped_lock`, which the thread safety analysis does not understand):
+            /// moving is not thread-safe anyway, it happens only before the holder is shared.
+            QueryResultCache::HerdTokenPtr moved_token;
+            {
+                std::lock_guard other_lock(other.mutex);
+                moved_token = std::move(other.token);
+                other.token.reset();
+            }
+            std::lock_guard lock(mutex);
+            token = std::move(moved_token);
         }
         return *this;
     }
@@ -438,6 +451,10 @@ private:
     std::mutex mutex;
     QueryResultCache::HerdTokenPtr token TSA_GUARDED_BY(mutex);
 };
+
+/// Fills the backend identity of a herd key (`CoalescingKey::serve_from_memory` and `CoalescingKey::on_disk_cache_name`) with the
+/// backends which serve the waiters of the query, i.e. those which the query both reads from and writes to.
+void setQueryResultCacheHerdBackends(QueryResultCache::CoalescingKey & key, ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache);
 
 /// Runs the "thundering herd" avoidance protocol for a query (or a subquery) whose result is not in the query result cache:
 /// waits (up to `timeout` in total) while a concurrent, identical query computes the result, then calls `try_read_from_cache`.
