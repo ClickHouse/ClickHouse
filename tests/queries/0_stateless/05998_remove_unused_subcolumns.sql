@@ -7,11 +7,14 @@ DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_replacing;
 DROP TABLE IF EXISTS tab_summing;
 DROP TABLE IF EXISTS tab_mutated;
+DROP TABLE IF EXISTS tab_nested;
 DROP VIEW IF EXISTS v;
 
 CREATE TABLE tab (id UInt64, t Tuple(a UInt64, b String), data JSON, arr Array(UInt64)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tab SELECT number, (number, toString(number)), toJSONString(map('a', number)), range(number) FROM numbers(5);
 CREATE VIEW v AS SELECT * FROM tab;
+CREATE TABLE tab_nested (id UInt64, tt Tuple(x Tuple(a UInt64, b String), y UInt8)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tab_nested SELECT number, ((number, toString(number)), 1) FROM numbers(3);
 
 SELECT 'subquery';
 SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab)) WHERE explain LIKE '% Output: %';
@@ -59,13 +62,22 @@ SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT arr.size0 FROM (SELECT
 SELECT sum(arr.size0) FROM (SELECT arr, arrayJoin(arr) FROM tab);
 
 SELECT 'the subquery reads the subcolumn itself';
-SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab PREWHERE t.a > 2)) WHERE explain LIKE '% Output: %';
-SELECT t.a FROM (SELECT * FROM tab PREWHERE t.a > 2) ORDER BY ALL;
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a AS x, t.b AS y FROM (SELECT * FROM tab WHERE t.a > 2)) WHERE explain LIKE '% Output: %';
 SELECT t.a, t.b FROM (SELECT * FROM tab WHERE t.a > 2) ORDER BY ALL;
-
-SELECT 'a column with the name of the subcolumn';
-SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT getSubcolumn(t, 'a'), `t.a` FROM (SELECT t, t.a FROM tab)) WHERE explain LIKE '% Output: %';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.b AS y FROM (SELECT * FROM tab ORDER BY t.a DESC LIMIT 2)) WHERE explain LIKE '% Output: %';
+SELECT t.a, t.b FROM (SELECT * FROM tab ORDER BY t.a DESC LIMIT 2);
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT getSubcolumn(t, 'a') AS x, `t.a` AS y FROM (SELECT t, t.a FROM tab)) WHERE explain LIKE '% Output: %';
 SELECT getSubcolumn(t, 'a'), `t.a` FROM (SELECT t, t.a FROM tab) ORDER BY ALL;
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT getSubcolumn(tt, 'x') AS p, getSubcolumn(`tt.x`, 'a') AS q FROM (SELECT tt, tt.x FROM tab_nested)) WHERE explain LIKE '% Output: %';
+SELECT getSubcolumn(tt, 'x') AS p, getSubcolumn(`tt.x`, 'a') AS q FROM (SELECT tt, tt.x FROM tab_nested) ORDER BY ALL;
+
+SELECT 'PREWHERE reads the subcolumn and does not return it';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a AS x FROM (SELECT * FROM tab PREWHERE t.a > 2)) WHERE explain LIKE '% Output: %';
+SELECT t.a FROM (SELECT * FROM tab PREWHERE t.a > 2) ORDER BY ALL;
+
+SELECT 'another column with the name of the subcolumn';
+SELECT getSubcolumn(t, 'a'), `t.a` FROM (SELECT t, t.b AS `t.a` FROM tab) ORDER BY ALL;
+SELECT getSubcolumn(t, 'a'), `t.a` FROM (SELECT t, id + 10 AS `t.a` FROM tab WHERE t.a < 3) ORDER BY ALL;
 
 SELECT 'final';
 CREATE TABLE tab_replacing (id UInt64, t Tuple(a UInt64, b String)) ENGINE = ReplacingMergeTree ORDER BY id;
@@ -92,3 +104,4 @@ DROP TABLE tab;
 DROP TABLE tab_replacing;
 DROP TABLE tab_summing;
 DROP TABLE tab_mutated;
+DROP TABLE tab_nested;

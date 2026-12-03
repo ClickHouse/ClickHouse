@@ -64,18 +64,35 @@ Output: t
 Output: arr
 30
 the subquery reads the subcolumn itself
-Output: t
-3
-4
+Output: t.b, t.a
 3	3
 4	4
-a column with the name of the subcolumn
-Output: t, t.a
+Output: t.a, t.b
+4	4
+3	3
+Output: t.a
 0	0
 1	1
 2	2
 3	3
 4	4
+Output: tt.x
+(0,'0')	0
+(1,'1')	1
+(2,'2')	2
+PREWHERE reads the subcolumn and does not return it
+Output: t
+3
+4
+another column with the name of the subcolumn
+0	0
+1	1
+2	2
+3	3
+4	4
+0	10
+1	11
+2	12
 final
 Output: t.a
 Output: t
