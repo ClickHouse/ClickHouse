@@ -159,13 +159,8 @@ private:
     Strings manifest_entries_in_storage;
     /// Staged statistics eligible for cleanup before a commit or after a confirmed rejection.
     std::optional<String> statistics_file_path;
-    /// The manifests are written once and reused on commit retries. Only their manifest-list entries are kept, not the
-    /// entries of their data files.
+    /// The manifests of the current commit attempt. Only their manifest-list entries are kept, not the entries of their data files.
     std::vector<Iceberg::ManifestListEntry> written_manifests;
-    /// The manifests of the parent snapshot that the written manifests were merged with.
-    std::vector<Iceberg::IcebergPathFromMetadata> replaced_parent_manifests;
-    /// The written manifests were merged with the manifests of the parent snapshot, so a retry on top of another parent writes them again.
-    bool manifests_depend_on_parent = false;
 
     std::shared_ptr<DataLake::ICatalog> catalog;
     StorageID table_id;

@@ -45,10 +45,8 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestMerge.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestsByPartition.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/ObjectStorage/Utils.h>
@@ -867,8 +865,6 @@ void IcebergWriteSession::removeManifests()
         }
     }
     written_manifests.clear();
-    replaced_parent_manifests.clear();
-    manifests_depend_on_parent = false;
 }
 
 bool IcebergWriteSession::initializeMetadata()
@@ -926,43 +922,27 @@ bool IcebergWriteSession::initializeMetadata()
             }
         };
 
-        /// A commit conflict keeps the data files and manifests for the next attempt, but removes its manifest list and statistics,
-        /// and the manifests too if they were merged with the manifests of the parent snapshot.
+        /// A commit conflict keeps the data files for the next attempt, but removes its manifests, manifest list and statistics.
         /// The caller reads the latest metadata with `readLatestMetadata` before the next attempt.
         best_effort_remove(storage_manifest_list_name);
         if (statistics_file_path)
             best_effort_remove(*statistics_file_path);
-        if (manifests_depend_on_parent)
-            removeManifests();
+        removeManifests();
     };
 
     try
     {
-        /// On a retry the manifests are reused and only the manifest list is written, unless they were merged with the
-        /// manifests of the parent snapshot.
-        if (written_manifests.empty())
+        auto merge_append = Iceberg::MergeAppend::create(
+            metadata,
+            parent_snapshot,
+            static_cast<Int32>(partition_spec_id),
+            partitioner ? partitioner->getResultTypes() : DataTypes{},
+            static_cast<Int32>(current_schema_id),
+            write_format,
+            persistent_table_components,
+            object_storage,
+            context);
         {
-            const auto merge_settings = Iceberg::getManifestMergeSettings(metadata, context->getSettingsRef());
-            manifests_depend_on_parent = merge_settings.has_value();
-            ManifestFileCacheKeys parent_manifests;
-            if (merge_settings && parent_snapshot != -1)
-            {
-                std::optional<IcebergPathFromMetadata> parent_manifest_list;
-                auto snapshots = metadata->getArray(Iceberg::f_snapshots);
-                for (size_t i = 0; i < snapshots->size(); ++i)
-                {
-                    auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
-                    if (snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id) == parent_snapshot)
-                        parent_manifest_list = IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(Iceberg::f_manifest_list));
-                }
-                if (!parent_manifest_list)
-                    throw Exception(
-                        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Iceberg metadata has no snapshot with the current snapshot id {}", parent_snapshot);
-                parent_manifests = getManifestList(object_storage, persistent_table_components, context, *parent_manifest_list, log);
-            }
-            const Iceberg::ManifestsByPartition parent_manifests_by_partition(
-                parent_manifests, static_cast<Int32>(partition_spec_id), partitioner ? partitioner->getResultTypes() : DataTypes{});
-
             /// Several sinks may write the same partition: group their files, so the manifest of a partition holds all of them.
             std::unordered_map<ChunkPartitioner::PartitionKey, std::vector<const MultipleFileWriter *>, ChunkPartitioner::PartitionKeyHasher>
                 writers_per_partition;
@@ -985,22 +965,9 @@ bool IcebergWriteSession::initializeMetadata()
                     auto manifest = createManifest();
                     for (const auto * writer : writers)
                         addInsertedFileEntries(manifest, partition_key, *writer, data_file_sort_order_id);
-                    if (merge_settings)
-                    {
-                        auto merged = Iceberg::selectManifestsToMerge(
-                            *merge_settings,
-                            parent_manifests_by_partition.get(partition_key),
-                            partition_key,
-                            static_cast<Int32>(current_schema_id),
-                            write_format,
-                            persistent_table_components,
-                            object_storage,
-                            context);
-                        replaced_parent_manifests.insert(
-                            replaced_parent_manifests.end(), merged.manifest_paths.begin(), merged.manifest_paths.end());
-                        for (auto & entry : merged.entries)
+                    if (merge_append)
+                        for (auto & entry : merge_append->takeEntries(partition_key))
                             manifest.addEntry(std::move(entry));
-                    }
                     writeManifest(std::move(manifest), new_snapshot);
                 }
             }
@@ -1011,8 +978,10 @@ bool IcebergWriteSession::initializeMetadata()
             Iceberg::Snapshot snapshot(metadata, new_snapshot, manifest_list_path);
             for (const auto & manifest : written_manifests)
                 snapshot.addManifest(manifest);
-            snapshot.carryOverParentManifests();
-            snapshot.replaceParentManifests(replaced_parent_manifests);
+            if (merge_append)
+                snapshot.carryOverParentManifests(merge_append->getCarriedOverManifests());
+            else
+                snapshot.carryOverParentManifests();
             manifest_entries_in_storage.push_back(storage_manifest_list_name);
             snapshot.writeManifestListToObjectStorage(object_storage, resolver, context);
         }

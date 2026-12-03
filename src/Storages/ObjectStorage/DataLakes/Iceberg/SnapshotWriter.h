@@ -68,8 +68,6 @@ public:
 
     /// Also references the manifests of the parent snapshot: the ones with the serialized paths `paths`, all if unset.
     void carryOverParentManifests(std::optional<std::unordered_set<String>> paths = std::nullopt);
-    /// The manifests of the parent snapshot with the paths `paths` are not carried over, because the new manifests hold their files.
-    void replaceParentManifests(const std::vector<IcebergPathFromMetadata> & paths);
 
     /// For a table of format version 3, assigns the row ids of the added rows, which sets `added-rows` of the snapshot and
     /// `next-row-id` of the table.
@@ -91,7 +89,6 @@ private:
 
     bool carry_over_parent_manifests = false;
     std::optional<std::unordered_set<String>> carried_over_parent_manifests;
-    std::unordered_set<String> replaced_parent_manifests;
 };
 
 }

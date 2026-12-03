@@ -84,12 +84,6 @@ void Snapshot::carryOverParentManifests(std::optional<std::unordered_set<String>
     carried_over_parent_manifests = std::move(paths);
 }
 
-void Snapshot::replaceParentManifests(const std::vector<IcebergPathFromMetadata> & paths)
-{
-    for (const auto & path : paths)
-        replaced_parent_manifests.insert(path.serialize());
-}
-
 void Snapshot::writeManifestList(
     WriteBuffer & buf, const ObjectStoragePtr & object_storage, const IcebergPathResolver & path_resolver, const ContextPtr & context)
 {
@@ -234,8 +228,6 @@ void Snapshot::writeManifestList(
                         /// When a path filter is supplied, copy only the matching entries.
                         if (carried_over_parent_manifests
                             && !carried_over_parent_manifests->contains(old_manifest_path.value<std::string>()))
-                            return;
-                        if (replaced_parent_manifests.contains(old_manifest_path.value<std::string>()))
                             return;
                         avro::GenericDatum new_datum(schema.root());
                         avro::GenericRecord & new_entry = new_datum.value<avro::GenericRecord>();
