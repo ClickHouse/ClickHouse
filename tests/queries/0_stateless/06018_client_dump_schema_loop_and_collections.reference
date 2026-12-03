@@ -1,0 +1,42 @@
+CREATE DATABASE d_m
+CREATE TABLE d_m.base
+CREATE VIEW d_m.zzz_src
+CREATE MATERIALIZED VIEW d_m.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_c
+CREATE TABLE d_c.base
+CREATE VIEW d_c.zzz_src
+CREATE MATERIALIZED VIEW d_c.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_r
+CREATE TABLE d_r.base
+CREATE VIEW d_r.zzz_src
+CREATE MATERIALIZED VIEW d_r.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_n
+CREATE TABLE d_n.base
+CREATE VIEW d_n.zzz_src
+CREATE DICTIONARY d_n.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_w
+CREATE TABLE d_w.base
+CREATE VIEW d_w.zzz_src
+CREATE DICTIONARY d_w.aab
+CREATE MATERIALIZED VIEW d_w.aaa
+CREATE VIEW d_w.aac
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
