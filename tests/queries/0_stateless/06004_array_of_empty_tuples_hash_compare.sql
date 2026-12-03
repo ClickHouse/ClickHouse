@@ -12,6 +12,13 @@ WITH toUInt64(ignore(number)) AS z,
      arrayFlatten((SELECT replicate(a, arrayWithConstant(65537 + z, tuple())))) AS c
 SELECT length(c), c[number] FROM numbers(1);
 
+-- The join of the decorrelated subquery sums the sizes of the rows it outputs.
+WITH toUInt64(ignore(number)) AS z,
+     arrayWithConstant(42007935 + z, tuple()) AS a,
+     arrayFlatten((SELECT replicate(a, arrayWithConstant(65537 + z, tuple())))) AS c
+SELECT length(c), c[number] FROM numbers(1)
+SETTINGS joined_block_split_single_row = 1;
+
 WITH toUInt64(ignore(number)) AS z,
      arrayWithConstant(42007935 + z, tuple()) AS a,
      arrayFlatten(replicate(a, arrayWithConstant(65537 + z, tuple()))) AS b
