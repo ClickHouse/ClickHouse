@@ -830,7 +830,6 @@ bool Client::buzzHouse()
             {
                 session_reset = false;
                 gen.setInTransaction(false);
-                gen.setImplicitTransaction(false);
                 gen.clearHypotheticals();
                 gen.dropTemporaryObjects();
             }

@@ -209,7 +209,8 @@ private:
     PeerQuery peer_query = PeerQuery::None;
 
     bool in_transaction = false;
-    /// Set by a `SET implicit_transaction`, which runs every statement of the session in a transaction of its own
+    /// Set by a `SET implicit_transaction`, which runs every statement of the session in a transaction of its own.
+    /// The client keeps the settings of `SET` across reconnects, so a reconnect does not clear it
     bool implicit_transaction = false;
     bool inside_projection = false;
     bool allow_not_deterministic = true;
@@ -1143,7 +1144,6 @@ public:
 
     void updateGenerator(const SQLQuery & sq, ExternalIntegrations & ei, bool success);
     void setInTransaction(const bool value) { in_transaction = value; }
-    void setImplicitTransaction(const bool value) { implicit_transaction = value; }
     [[nodiscard]] bool isInTransaction() const { return in_transaction || implicit_transaction; }
     bool getAllowNotDetermistic() const { return allow_not_deterministic; }
 
