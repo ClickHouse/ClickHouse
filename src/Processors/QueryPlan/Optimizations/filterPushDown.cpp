@@ -468,13 +468,21 @@ static bool canComputeJoinKeyTwice(const JoinActionRef & key)
     return true;
 }
 
+/// An alias has the value of its child.
+static const ActionsDAG::Node * skipAliases(const ActionsDAG::Node * node)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.front();
+    return node;
+}
+
 /// A JOIN key that is an expression, such as `toDate(l.ts)`, is not an input of the filter above the JOIN:
 /// the filter computes it again, so no input has the key's name. Returns the nodes of `filter_dag` that
 /// compute such a key from `key_names`, with the name of that key.
 static UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> findJoinKeyExpressionsInFilter(
     const ActionsDAG & filter_dag,
     const JoinStepLogical & join_step,
-    const VectorWithMemoryTracking<JoinActionRefPair> & equivalent_expressions,
+    const std::vector<JoinActionRefPair> & equivalent_expressions,
     const NameSet & key_names)
 {
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> key_nodes;
@@ -520,17 +528,28 @@ static UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> findJoin
 
     auto reads_passed_through_inputs = [&](const ActionsDAG::Node * filter_node)
     {
-        return visitReachableNodes({filter_node}, [&](const ActionsDAG::Node * node)
+        std::unordered_set<const ActionsDAG::Node *> visited{filter_node};
+        ActionsDAG::NodeRawConstPtrs stack{filter_node};
+        while (!stack.empty())
         {
-            if (node->type != ActionsDAG::ActionType::INPUT)
-                return VisitResult::Continue;
+            const auto * node = stack.back();
+            stack.pop_back();
 
-            auto input_it = passed_through_inputs.find(node->result_name);
-            auto match_it = matches.find(node);
-            bool is_passed_through = input_it != passed_through_inputs.end() && input_it->second
-                && match_it != matches.end() && match_it->second.node == input_it->second;
-            return is_passed_through ? VisitResult::Continue : VisitResult::Stop;
-        });
+            if (node->type == ActionsDAG::ActionType::INPUT)
+            {
+                auto input_it = passed_through_inputs.find(node->result_name);
+                auto match_it = matches.find(node);
+                bool is_passed_through = input_it != passed_through_inputs.end() && input_it->second
+                    && match_it != matches.end() && match_it->second.node == input_it->second;
+                if (!is_passed_through)
+                    return false;
+            }
+
+            for (const auto * child : node->children)
+                if (visited.insert(child).second)
+                    stack.push_back(child);
+        }
+        return true;
     };
 
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> result;
