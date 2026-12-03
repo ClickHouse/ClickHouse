@@ -1,17 +1,13 @@
-#include "config.h"
-
-#if USE_LIBDEFLATE
-
-#include <IO/LibdeflateInflatingReadBuffer.h>
+#include <IO/ZlibInflatingReadBuffer.h>
 #include <IO/ZlibDeflatingWriteBuffer.h>
-#include <IO/Libdeflate.h>
+#include <IO/DeflateOneShot.h>
+#include <IO/Deflate/Deflate.h>
 #include <IO/CompressionMethod.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <IO/tests/zlib_api_helpers.h>
 
 #include <gtest/gtest.h>
-
-#include <libdeflate.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -66,7 +62,14 @@ private:
     size_t chunk;
 };
 
+/// The streams for the tests are made by the C API of zlib (it compresses a stream in parts, with the history),
+/// and also by the write buffer (it compresses independent chunks).
 std::string zlibCompress(const std::string & data, CompressionMethod method, int level)
+{
+    return ZlibAPIForTests::compress(data, method, level, 100'000, 3000);
+}
+
+std::string bufferCompress(const std::string & data, CompressionMethod method, int level)
 {
     std::string out;
     {
@@ -79,7 +82,7 @@ std::string zlibCompress(const std::string & data, CompressionMethod method, int
 
 std::string decompressViaBuffer(const std::string & compressed, CompressionMethod method, size_t nested_chunk, size_t buf_size)
 {
-    LibdeflateInflatingReadBuffer rb(std::make_unique<ChunkedReadBuffer>(compressed, nested_chunk), method, buf_size);
+    ZlibInflatingReadBuffer rb(std::make_unique<ChunkedReadBuffer>(compressed, nested_chunk), method, buf_size);
     std::string out;
     readStringUntilEOF(out, rb);
     return out;
@@ -87,27 +90,45 @@ std::string decompressViaBuffer(const std::string & compressed, CompressionMetho
 
 }
 
-class LibdeflateInflateTest : public ::testing::TestWithParam<CompressionMethod> {};
+class ZlibInflatingReadBufferTest : public ::testing::TestWithParam<CompressionMethod> {};
 
-TEST_P(LibdeflateInflateTest, RoundTripFromZlibNg)
+TEST_P(ZlibInflatingReadBufferTest, RoundTripFromZlibAPI)
 {
     const CompressionMethod method = GetParam();
     for (size_t size : {size_t(0), size_t(1), size_t(100), size_t(50000), size_t(1000000)})
     {
         const std::string data = makeData(size, static_cast<unsigned>(size + 1));
-        const std::string compressed = zlibCompress(data, method, 6);
-        for (size_t chunk : {size_t(1), size_t(13), size_t(4096), !compressed.empty() ? compressed.size() : size_t(1)})
-            for (size_t buf : {size_t(64), size_t(1 << 16)}) /* small buf forces NEED_OUTPUT/grow */
-                EXPECT_EQ(decompressViaBuffer(compressed, method, chunk, buf), data)
-                    << "size=" << size << " chunk=" << chunk << " buf=" << buf;
+        for (int level : {0, 1, 6, 9})
+        {
+            const std::string compressed = zlibCompress(data, method, level);
+            for (size_t chunk : {size_t(1), size_t(13), size_t(4096), !compressed.empty() ? compressed.size() : size_t(1)})
+                for (size_t buf : {size_t(64), size_t(1 << 16)}) /// A small buffer: the output is returned in many pieces.
+                    EXPECT_EQ(decompressViaBuffer(compressed, method, chunk, buf), data)
+                        << "size=" << size << " level=" << level << " chunk=" << chunk << " buf=" << buf;
+        }
     }
 }
 
-/// zlib-ng's deflate_quick path (compression level 1) opens a single static-Huffman block and
-/// never closes it until the end of the stream, so a multi-megabyte level-1 stream is the
-/// real-encoder version of the single-block shape of issue #114045; keep it large and the input
-/// chunks small so a decoder that re-decodes from the block start on every refill cannot hide.
-TEST_P(LibdeflateInflateTest, RoundTripFromZlibNgLevelOneLarge)
+TEST_P(ZlibInflatingReadBufferTest, RoundTripFromWriteBuffer)
+{
+    const CompressionMethod method = GetParam();
+    for (size_t size : {size_t(0), size_t(1), size_t(100), size_t(50000), size_t(3000000)})
+    {
+        const std::string data = makeData(size, static_cast<unsigned>(size + 2));
+        for (int level : {0, 1, 3, 12})
+        {
+            const std::string compressed = bufferCompress(data, method, level);
+            for (size_t chunk : {size_t(7), size_t(4096), size_t(1 << 20)})
+                for (size_t buf : {size_t(64), size_t(1 << 16)})
+                    EXPECT_EQ(decompressViaBuffer(compressed, method, chunk, buf), data)
+                        << "size=" << size << " level=" << level << " chunk=" << chunk << " buf=" << buf;
+        }
+    }
+}
+
+/// A large stream that is read in small pieces: a decoder that decodes again from the beginning of a block
+/// when the input ends inside it would take quadratic time (issue #114045).
+TEST_P(ZlibInflatingReadBufferTest, RoundTripLevelOneLarge)
 {
     const CompressionMethod method = GetParam();
     const std::string data = makeData(8 << 20, 3);
@@ -117,7 +138,7 @@ TEST_P(LibdeflateInflateTest, RoundTripFromZlibNgLevelOneLarge)
 }
 
 /// Two concatenated members must decode to the concatenation of their contents.
-TEST_P(LibdeflateInflateTest, MultiMember)
+TEST_P(ZlibInflatingReadBufferTest, MultiMember)
 {
     const CompressionMethod method = GetParam();
     const std::string a = makeData(20000, 1);
@@ -127,17 +148,17 @@ TEST_P(LibdeflateInflateTest, MultiMember)
         EXPECT_EQ(decompressViaBuffer(compressed, method, chunk, 4096), a + b) << "chunk=" << chunk;
 }
 
-/// Cross-check: decode a stream that libdeflate's own one-shot compressor produced.
-TEST_P(LibdeflateInflateTest, RoundTripFromLibdeflateOneShot)
+/// A stream from the function that compresses a whole buffer.
+TEST_P(ZlibInflatingReadBufferTest, RoundTripFromOneShot)
 {
     const CompressionMethod method = GetParam();
     const std::string data = makeData(123456, 7);
-    std::vector<char> buf(Libdeflate::compressBound(method, 9, data.size()));
-    const size_t csize = Libdeflate::compress(method, 9, data.data(), data.size(), buf.data(), buf.size());
+    std::vector<char> buf(DeflateOneShot::compressBound(method, data.size()));
+    const size_t csize = DeflateOneShot::compress(method, 9, data.data(), data.size(), buf.data(), buf.size());
     EXPECT_EQ(decompressViaBuffer(std::string(buf.data(), csize), method, 257, 8192), data);
 }
 
-TEST_P(LibdeflateInflateTest, MalformedThrows)
+TEST_P(ZlibInflatingReadBufferTest, MalformedThrows)
 {
     const CompressionMethod method = GetParam();
     const std::string garbage = "this is not a valid compressed stream at all, no really";
@@ -147,7 +168,7 @@ TEST_P(LibdeflateInflateTest, MalformedThrows)
 /// A corrupted gzip/zlib trailer (wrong CRC32/Adler32/ISIZE) must be rejected even when the caller
 /// reads exactly the uncompressed byte count with readStrict and never reaches EOF. The trailer is
 /// verified as the final DEFLATE block's output is produced, so the check cannot be skipped.
-TEST_P(LibdeflateInflateTest, CorruptTrailerRejectedOnExactRead)
+TEST_P(ZlibInflatingReadBufferTest, CorruptTrailerRejectedOnExactRead)
 {
     const CompressionMethod method = GetParam();
     const std::string data = makeData(10000, 5);
@@ -157,7 +178,7 @@ TEST_P(LibdeflateInflateTest, CorruptTrailerRejectedOnExactRead)
         /// Flip a bit in the last trailer byte: gzip ISIZE high byte, or zlib Adler32 low byte.
         compressed.back() ^= 0x01;
 
-        LibdeflateInflatingReadBuffer rb(std::make_unique<ChunkedReadBuffer>(compressed, 4096), method, buf);
+        ZlibInflatingReadBuffer rb(std::make_unique<ChunkedReadBuffer>(compressed, 4096), method, buf);
         std::vector<char> dest(data.size());
         EXPECT_ANY_THROW(rb.readStrict(dest.data(), dest.size())) << "buf=" << buf;
     }
@@ -165,21 +186,20 @@ TEST_P(LibdeflateInflateTest, CorruptTrailerRejectedOnExactRead)
 
 INSTANTIATE_TEST_SUITE_P(
     GzipAndZlib,
-    LibdeflateInflateTest,
+    ZlibInflatingReadBufferTest,
     ::testing::Values(CompressionMethod::Gzip, CompressionMethod::Zlib));
 
-/// Malformed headers that the zlib decoder rejects must also be rejected here (validation parity with
-/// ZlibInflatingReadBuffer): such streams must not silently decompress. These are format-specific, so
-/// they are plain tests rather than parameterized over both methods.
+/// Malformed headers must be rejected: such streams must not silently decompress.
+/// These are format-specific, so they are plain tests rather than parameterized over both methods.
 
-TEST(LibdeflateInflateHeaderValidation, RejectsReservedGzipFlags)
+TEST(ZlibInflatingReadBufferHeaderValidation, RejectsReservedGzipFlags)
 {
     /// 10-byte gzip header with reserved FLG bits (0xE0) set; rejected before the body is read.
     const std::string bad = std::string("\x1f\x8b\x08\xe0\x00\x00\x00\x00\x00\xff", 10) + "garbage";
     EXPECT_ANY_THROW(decompressViaBuffer(bad, CompressionMethod::Gzip, 4, 4096));
 }
 
-TEST(LibdeflateInflateHeaderValidation, RejectsZlibWindowTooLarge)
+TEST(ZlibInflatingReadBufferHeaderValidation, RejectsZlibWindowTooLarge)
 {
     /// zlib header with CINFO = 8 (window > 32 KiB, invalid). CMF=0x88, FLG=0x1c makes the 16-bit
     /// header a multiple of 31, so the check bits pass and only the CINFO check can reject it.
@@ -187,7 +207,7 @@ TEST(LibdeflateInflateHeaderValidation, RejectsZlibWindowTooLarge)
     EXPECT_ANY_THROW(decompressViaBuffer(bad, CompressionMethod::Zlib, 4, 4096));
 }
 
-TEST(LibdeflateInflateHeaderValidation, RejectsBadGzipHeaderCrc)
+TEST(ZlibInflatingReadBufferHeaderValidation, RejectsBadGzipHeaderCrc)
 {
     /// gzip header with the FHCRC flag set and a deliberately wrong header CRC16. The correct CRC16 of
     /// these 10 header bytes is 0xC990, so 0xC991 (little-endian 0x91 0xC9) must be rejected.
@@ -198,9 +218,9 @@ TEST(LibdeflateInflateHeaderValidation, RejectsBadGzipHeaderCrc)
 }
 
 /// Regression tests for issue #114045: a single DEFLATE block spanning the whole stream - the shape
-/// zlib-ng's deflate_quick path (compression level 1, the default of the official .NET SDK) emits -
-/// must decompress in linear time with bounded memory. No real encoder is available here, so the
-/// stream is crafted directly: a static-Huffman DEFLATE writer producing one block of arbitrary size.
+/// that zlib-ng emits at the compression level 1 (the default of the official .NET SDK) -
+/// must decompress in linear time with bounded memory. The stream is crafted directly:
+/// a static-Huffman DEFLATE writer producing one block of arbitrary size.
 
 namespace
 {
@@ -319,7 +339,7 @@ std::pair<std::string, std::string> craftSingleBlockMember(CompressionMethod met
     {
         member = std::string("\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff", 10);
         member += deflate;
-        const uint32_t crc = libdeflate_crc32(0, reference.data(), reference.size());
+        const uint32_t crc = Deflate::crc32(0, reference.data(), reference.size());
         const auto size32 = static_cast<uint32_t>(reference.size());
         for (int i = 0; i < 4; ++i)
             member.push_back(static_cast<char>(crc >> (8 * i)));
@@ -330,7 +350,7 @@ std::pair<std::string, std::string> craftSingleBlockMember(CompressionMethod met
     {
         member = std::string("\x78\x9c", 2);
         member += deflate;
-        const uint32_t adler = libdeflate_adler32(1, reference.data(), reference.size());
+        const uint32_t adler = Deflate::adler32(1, reference.data(), reference.size());
         for (int i = 3; i >= 0; --i)
             member.push_back(static_cast<char>(adler >> (8 * i)));
     }
@@ -341,7 +361,7 @@ std::pair<std::string, std::string> craftSingleBlockMember(CompressionMethod met
 
 /// The whole member is one DEFLATE block: decompression must be correct through the read buffer,
 /// including matches that cross the suspension points where the nested input chunks end.
-TEST_P(LibdeflateInflateTest, SingleDeflateBlockSpanningWholeMember)
+TEST_P(ZlibInflatingReadBufferTest, SingleDeflateBlockSpanningWholeMember)
 {
     const CompressionMethod method = GetParam();
     const auto [member, reference] = craftSingleBlockMember(method, 4 << 20, 8 << 20);
@@ -354,7 +374,7 @@ TEST_P(LibdeflateInflateTest, SingleDeflateBlockSpanningWholeMember)
 /// never re-feeds (and the decoder never re-decodes) more than a constant amount. Before the fix, a
 /// suspension rolled back to the block start: every call consumed nothing and re-decoded the whole
 /// fed prefix, making ingestion quadratic in the block's compressed size.
-TEST(LibdeflateSingleBlock, StreamingConsumesInputWithinBlock)
+TEST(DeflateSingleBlock, StreamingConsumesInputWithinBlock)
 {
     SingleBlockDeflateWriter writer;
     std::mt19937 rng(7); /// NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp) deterministic test data on purpose
@@ -363,9 +383,7 @@ TEST(LibdeflateSingleBlock, StreamingConsumesInputWithinBlock)
     const std::string reference = writer.reference;
     const std::string deflate = writer.finish();
 
-    libdeflate_decompressor * decompressor = libdeflate_alloc_decompressor();
-    ASSERT_NE(decompressor, nullptr);
-    libdeflate_deflate_decompress_stream_reset(decompressor);
+    Deflate::Decompressor decompressor;
 
     constexpr size_t window_max = 32768;
     constexpr size_t chunk = 64 * 1024;
@@ -380,10 +398,9 @@ TEST(LibdeflateSingleBlock, StreamingConsumesInputWithinBlock)
         const bool end_of_input = fed == deflate.size();
         size_t in_used = 0;
         size_t out_used = 0;
-        const libdeflate_result r = libdeflate_deflate_decompress_stream(
-            decompressor, end_of_input ? 1 : 0,
-            deflate.data() + consumed, fed - consumed,
-            out.data() + window, out.size() - window, window, &in_used, &out_used);
+        const Deflate::DecompressStatus status = decompressor.decompress(
+            reinterpret_cast<const UInt8 *>(deflate.data() + consumed), fed - consumed, end_of_input,
+            reinterpret_cast<UInt8 *>(out.data() + window), out.size() - window, window, in_used, out_used);
         result.append(out.data() + window, out_used);
         consumed += in_used;
 
@@ -392,21 +409,17 @@ TEST(LibdeflateSingleBlock, StreamingConsumesInputWithinBlock)
         memmove(out.data(), out.data() + (total - new_window), new_window);
         window = new_window;
 
-        if (r == LIBDEFLATE_SUCCESS)
+        if (status == Deflate::DecompressStatus::Success)
             break;
-        if (r == LIBDEFLATE_STREAM_NEED_INPUT)
+        if (status == Deflate::DecompressStatus::NeedInput)
         {
             ASSERT_FALSE(end_of_input);
-            /// The heart of the regression test: all but at most a suspended symbol plus the
-            /// refill lookahead must have been consumed.
+            /// The heart of the regression test: everything except a part of a symbol must have been consumed.
             ASSERT_LE(fed - consumed, 64u);
             fed = std::min(deflate.size(), fed + chunk);
             continue;
         }
-        ASSERT_EQ(r, LIBDEFLATE_STREAM_NEED_OUTPUT);
+        ASSERT_EQ(status, Deflate::DecompressStatus::NeedOutput);
     }
-    libdeflate_free_decompressor(decompressor);
     EXPECT_EQ(result, reference);
 }
-
-#endif
