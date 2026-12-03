@@ -1129,27 +1129,28 @@ void collectCompoundFirstParts(const ASTPtr & ast, NameSet & names)
         collectCompoundFirstParts(child, names);
 }
 
-/// Casts each identifier of a drifted column, and derives each subcolumn only its declared type has, unless its name is in
-/// `other_names` (an alias, a parameter or an alias of an enclosing lambda); subqueries are other scopes. Adds each result without
-/// an alias to `unnamed` with the name of its identifier.
+/// Casts each identifier of a drifted column, and derives each subcolumn only its declared type has, unless an alias or a lambda
+/// parameter binds its name in its scope (`scope_names`) or an enclosing one (`outer_names`); subqueries are other scopes. Adds each
+/// result without an alias to `unnamed` with the name of its identifier.
 void castDriftedIdentifiers(
     ASTPtr & ast,
     const DriftedColumnTypes & types,
     const ColumnsDescription & declared_columns,
     std::vector<std::pair<ASTPtr, String>> & unnamed,
-    const NameSet & other_names)
+    const NameSet & scope_names,
+    const NameSet & outer_names)
 {
-    /// The expression of an alias reads the column of that name.
-    if (auto alias = ast->tryGetAlias(); !alias.empty() && other_names.contains(alias))
+    /// In the expression of an alias, its name means what it means in the enclosing scopes.
+    if (auto alias = ast->tryGetAlias(); !alias.empty() && scope_names.contains(alias))
     {
-        NameSet names = other_names;
+        NameSet names = scope_names;
         names.erase(alias);
-        castDriftedIdentifiers(ast, types, declared_columns, unnamed, names);
+        castDriftedIdentifiers(ast, types, declared_columns, unnamed, names, outer_names);
         return;
     }
     if (auto * identifier = ast->as<ASTIdentifier>())
     {
-        if (other_names.contains(identifier->name_parts.front()))
+        if (scope_names.contains(identifier->name_parts.front()) || outer_names.contains(identifier->name_parts.front()))
             return;
         /// The alias of the identifier names the cast value.
         const String alias = identifier->tryGetAlias();
@@ -1188,11 +1189,13 @@ void castDriftedIdentifiers(
     if (isLambda(ast))
     {
         auto & lambda = ast->as<ASTFunction &>();
-        castDriftedIdentifiers(lambda.arguments->children[1], types, declared_columns, unnamed, namesInLambda(lambda, other_names));
+        NameSet names = outer_names;
+        names.insert(scope_names.begin(), scope_names.end());
+        castDriftedIdentifiers(lambda.arguments->children[1], types, declared_columns, unnamed, namesInLambda(lambda, {}), names);
         return;
     }
     for (auto & child : ast->children)
-        castDriftedIdentifiers(child, types, declared_columns, unnamed, other_names);
+        castDriftedIdentifiers(child, types, declared_columns, unnamed, scope_names, outer_names);
 }
 
 /// Gives each cast in `unnamed` the name of its column unless that name is bound in its scope (`names`: aliases, lambda parameters)
@@ -1425,7 +1428,7 @@ void StorageDistributed::read(
                 collectAliases(modified_query_info.additional_filter_ast, aliases);
             std::vector<std::pair<ASTPtr, String>> unnamed;
             castDriftedIdentifiers(
-                modified_query_info.additional_filter_ast, drifted_columns, storage_snapshot->metadata->getColumns(), unnamed, aliases);
+                modified_query_info.additional_filter_ast, drifted_columns, storage_snapshot->metadata->getColumns(), unnamed, aliases, {});
             /// A shard names function arguments (`formatRow`, a named `tuple`) by their text, so a cast gets the name of its column,
             /// unless that alias would capture another name of the filter. The condition itself cannot have an alias.
             std::unordered_map<const IAST *, String> unnamed_casts;

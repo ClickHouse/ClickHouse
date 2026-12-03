@@ -64,6 +64,8 @@ SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExi
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(x -> (x AS n) = 2 AND bitNot(n) = 253, [toUInt8(2)]) AND bitNot(n) = 65533'};
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(x -> (x AS n) = 2, [toUInt8(2)]) AND formatRowNoNewline(\'TSKV\', n, bitNot(n)) = \'n=1\\tbitNot(n)=65534\''}, serialize_query_plan = 0;
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(n -> n.x = 1, [CAST(tuple(1), \'Tuple(x UInt8)\')]) AND formatRowNoNewline(\'TSKV\', n, bitNot(n)) = \'n=1\\tbitNot(n)=65534\''}, serialize_query_plan = 0;
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(n -> arrayExists(x -> (bitNot(n) AS n) = 254, [1]), [toUInt8(k)])'};
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': '(toUInt8(k) AS n) = 1 AND arrayExists(x -> (bitNot(n) AS n) = 254, [1])'};
 
 SELECT 'argument names';
 SELECT k, formatRowNoNewline('TSKV', n, bitNot(n)), tupleElement(tuple(n), 'n') FROM d1 ORDER BY k SETTINGS enable_named_columns_in_function_tuple = 1, serialize_query_plan = 0;
