@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/TextIndexUtils.h>
 #include <Compression/CompressionFactory.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
@@ -44,6 +45,11 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int SUPPORT_IS_DISABLED;
     extern const int CORRUPTED_DATA;
+}
+
+namespace FailPoints
+{
+    extern const char merge_text_indexes_task_pause_before_reading_headers[];
 }
 
 namespace MergeTreeSetting
@@ -564,6 +570,8 @@ MergeTextIndexesTask::MergeTextIndexesTask(
             input_streams_holders.emplace_back(std::move(stream));
         }
     }
+
+    FailPointInjection::pauseFailPoint(FailPoints::merge_text_indexes_task_pause_before_reading_headers);
 
     /// Resolve each source part's codecs (postings + positions) from its own header.
     source_postings_serializations.reserve(segments.size());

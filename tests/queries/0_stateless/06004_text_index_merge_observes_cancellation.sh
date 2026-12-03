@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
+# Tags: no-parallel, no-fasttest
 # no-parallel: pauses a merge at a server-wide failpoint
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -7,12 +7,12 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/../shell_config.sh
 
 on_exit() {
-    ${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT merge_task_text_index_stage_pause" 2>/dev/null
+    ${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT merge_text_indexes_task_pause_before_reading_headers" 2>/dev/null
     ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.t_text_index_cancel" 2>/dev/null
 }
 trap on_exit EXIT
 
-${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT merge_task_text_index_stage_pause"
+${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT merge_text_indexes_task_pause_before_reading_headers"
 
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE ${CLICKHOUSE_DATABASE}.t_text_index_cancel
@@ -29,16 +29,16 @@ ${CLICKHOUSE_CLIENT} --query "INSERT INTO ${CLICKHOUSE_DATABASE}.t_text_index_ca
 
 optimize_output="${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_optimize_output.txt"
 
-${CLICKHOUSE_CLIENT} --query "SYSTEM ENABLE FAILPOINT merge_task_text_index_stage_pause"
+${CLICKHOUSE_CLIENT} --query "SYSTEM ENABLE FAILPOINT merge_text_indexes_task_pause_before_reading_headers"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM START MERGES ${CLICKHOUSE_DATABASE}.t_text_index_cancel"
 ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${CLICKHOUSE_DATABASE}.t_text_index_cancel FINAL" > "$optimize_output" 2>&1 &
 optimize_pid=$!
 
-${CLICKHOUSE_CLIENT} --query "SYSTEM WAIT FAILPOINT merge_task_text_index_stage_pause PAUSE"
+${CLICKHOUSE_CLIENT} --query "SYSTEM WAIT FAILPOINT merge_text_indexes_task_pause_before_reading_headers PAUSE"
 
-# The merge is paused in the text index stage: cancel it, then let it continue.
+# The merge is paused after it opened the segments: cancel it, then let it continue.
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES ${CLICKHOUSE_DATABASE}.t_text_index_cancel"
-${CLICKHOUSE_CLIENT} --query "SYSTEM NOTIFY FAILPOINT merge_task_text_index_stage_pause"
+${CLICKHOUSE_CLIENT} --query "SYSTEM NOTIFY FAILPOINT merge_text_indexes_task_pause_before_reading_headers"
 wait $optimize_pid
 
 echo "--- cancelled merge ---"
