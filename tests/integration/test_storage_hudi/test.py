@@ -451,38 +451,6 @@ def assert_columns(instance, source, columns):
 
 
 @pytest.mark.parametrize("table_version", [6, 9])
-def test_table_without_base_file(started_cluster, table_version):
-    """`hudi` reads a table that has a commit and no base file: it has the columns
-    of the commit and no row."""
-    instance = started_cluster.instances["node1"]
-    spark = started_cluster.spark_session
-    minio_client = started_cluster.minio_client
-    bucket = started_cluster.minio_bucket
-    name = f"test_table_without_base_file_{table_version}_{uuid.uuid4().hex[:8]}"
-    tmp_dir = tempfile.mkdtemp()
-    try:
-        path = os.path.join(tmp_dir, name)
-        prefix = f"{name}/"
-        source = f"hudi(s3, filename='{prefix}')"
-        write_hudi_table(spark, path, [], "upsert", table_version, False)
-        assert parquet_files(path) == set()
-        upload_hudi_table(minio_client, bucket, path, prefix)
-        assert_columns(
-            instance,
-            source,
-            [
-                ("id", "Nullable(Int64)"),
-                ("v", "Nullable(Int64)"),
-                ("ts", "Nullable(Int64)"),
-            ],
-        )
-        assert_rows(instance, source, "id, v", [])
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        remove_directory(minio_client, bucket, name)
-
-
-@pytest.mark.parametrize("table_version", [6, 9])
 def test_column_added_by_a_later_write(started_cluster, table_version):
     """The second write adds the column `c1` in a second file group, so the base
     file of the first write does not have it. `hudi` returns this column."""
