@@ -17,6 +17,7 @@ members = [
     "wasmtime-cmake",
     "delta-kernel-rs-cmake",
     "chdig-cmake",
+    "dwarf-cmake",
 ]
 # Path dependencies inside the workspace directory become members automatically; these are the libraries themselves, with
 # their own workspaces.
@@ -51,3 +52,14 @@ ipnet        = { git = "https://github.com/ClickHouse/ipnet", branch = "ClickHou
 # Builds only the `rlib`. Cargo builds every crate type of a dependency, and the unused shared library fails to link in
 # cross builds, see https://github.com/rust-lang/cargo/issues/11232
 crc-fast     = { git = "https://github.com/ClickHouse/crc-fast-rust", branch = "ClickHouse/1.10.0" }
+
+# Debug builds use Cargo's default `dev` profile (`opt-level = 0`); keep the DWARF parser and its
+# parsing dependencies at `opt-level = 2` so Debug stateless tests (`02896`, `03641`) do not time out.
+[profile.dev.package._ch_rust_dwarf]
+opt-level = 2
+[profile.dev.package.gimli]
+opt-level = 2
+[profile.dev.package.object]
+opt-level = 2
+[profile.dev.package.memchr]
+opt-level = 2
