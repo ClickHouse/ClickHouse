@@ -1,5 +1,7 @@
 -- A read that needs only the beginning of a ZSTD-compressed block decompresses only the ZSTD blocks of its frame up to
 -- the needed data; later reads of the same block continue the frame.
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
 
 SET max_threads = 1, use_uncompressed_cache = 0, use_query_condition_cache = 0, use_columns_cache = 0,
     enable_parallel_replicas = 0, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0;
