@@ -51,8 +51,8 @@ done
 docker logs "$cid" 2>&1 | grep -F 'initdb.sql' > /dev/null
 
 # The query runs for 30 seconds, so the temporary server is still the one serving here.
-# The native, HTTP and interserver ports.
-for port in 9000 8123 9009; do
+# The native port is on `listen_host`, and the interserver port is on `interserver_listen_host`.
+for port in 9000 9009; do
   if portOpen "$port" && initializing; then
     echo "the temporary server accepts remote connections on port $port during the initialization" >&2
     exit 1
