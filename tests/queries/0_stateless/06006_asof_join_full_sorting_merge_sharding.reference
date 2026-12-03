@@ -27,3 +27,5 @@ scatter nullable equality key	1
 scatter low cardinality equality key	1
 scatter float asof key	1
 scatter no equality key	1
+pk one key sharding	0
+pk one key	1

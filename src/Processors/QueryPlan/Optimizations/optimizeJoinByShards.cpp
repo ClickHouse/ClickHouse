@@ -359,6 +359,14 @@ static void apply(struct JoinsAndSourcesWithCommonPrimaryKeyPrefix & data)
     auto logger = getLogger("optimizeJoinByLayers");
     auto all_split = splitIntersectingPartsRangesIntoLayers(
         all_parts, data.sources.front()->getNumStreams(), data.common_prefix, data.is_reverse_order, logger);
+
+    /// Each layer is read by one stream, so with a single layer sharding gains no parallelism and loses the
+    /// multi-stream read of each side. An `ASOF` join is then left unsharded.
+    if (all_split.layers.size() < 2
+        && std::ranges::any_of(data.joins, [](const auto & join_and_sharding)
+            { return join_and_sharding.join->getJoin()->getTableJoin().strictness() == JoinStrictness::Asof; }))
+        return;
+
     VectorWithMemoryTracking<SplitPartsByRanges> splits(analysis_results.size());
     splits[0].borders = std::move(all_split.borders);
     splits[0].in_reverse_order = data.is_reverse_order;

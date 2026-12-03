@@ -7,6 +7,8 @@ DROP TABLE IF EXISTS asof_shard_r;
 DROP TABLE IF EXISTS asof_shard_lu;
 DROP TABLE IF EXISTS asof_shard_ru;
 DROP TABLE IF EXISTS asof_shard_c;
+DROP TABLE IF EXISTS asof_shard_l1;
+DROP TABLE IF EXISTS asof_shard_r1;
 
 CREATE TABLE asof_shard_l (k UInt64, t UInt64) ENGINE = MergeTree ORDER BY (k, t) SETTINGS index_granularity = 128;
 CREATE TABLE asof_shard_r (k UInt64, t UInt64, v UInt64) ENGINE = MergeTree ORDER BY (k, t) SETTINGS index_granularity = 128;
@@ -185,8 +187,26 @@ SELECT 'scatter no equality key',
   = (SELECT (count(), sum(cityHash64(l.t, r.t))) FROM asof_shard_lu AS l ASOF JOIN asof_shard_ru AS r ON l.t >= r.t
         SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1);
 
+-- With one value of the equality key, the primary-key split has one layer: sharding would read each side by one
+-- stream and still run one merge join, so the join is not sharded.
+CREATE TABLE asof_shard_l1 (k UInt64, t UInt64) ENGINE = MergeTree ORDER BY (k, t) SETTINGS index_granularity = 128;
+CREATE TABLE asof_shard_r1 (k UInt64, t UInt64, v UInt64) ENGINE = MergeTree ORDER BY (k, t) SETTINGS index_granularity = 128;
+INSERT INTO asof_shard_r1 SELECT 1, number * 3, number FROM numbers(20000);
+INSERT INTO asof_shard_l1 SELECT 1, (number * 7) % 65000 FROM numbers(30000);
+
+SELECT 'pk one key sharding', countIf(explain ILIKE '%Sharding:%')
+FROM (EXPLAIN actions = 1 SELECT count() FROM asof_shard_l1 AS l ASOF JOIN asof_shard_r1 AS r ON l.k = r.k AND l.t >= r.t
+    SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 4, query_plan_join_shard_by_pk_ranges = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0);
+
+SELECT 'pk one key',
+    (SELECT (count(), sum(cityHash64(l.k, l.t, r.t))) FROM asof_shard_l1 AS l ASOF JOIN asof_shard_r1 AS r ON l.k = r.k AND l.t >= r.t
+        SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 4, query_plan_join_shard_by_pk_ranges = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1)
+  = (SELECT (count(), sum(cityHash64(l.k, l.t, r.t))) FROM asof_shard_l1 AS l ASOF JOIN asof_shard_r1 AS r ON l.k = r.k AND l.t >= r.t SETTINGS join_algorithm = 'hash');
+
 DROP TABLE asof_shard_l;
 DROP TABLE asof_shard_r;
 DROP TABLE asof_shard_lu;
 DROP TABLE asof_shard_ru;
 DROP TABLE asof_shard_c;
+DROP TABLE asof_shard_l1;
+DROP TABLE asof_shard_r1;
