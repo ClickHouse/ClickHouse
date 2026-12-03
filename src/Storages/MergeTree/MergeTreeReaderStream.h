@@ -74,10 +74,10 @@ public:
 private:
     /// The counted ranges of a shard, all in one vector: a file takes nothing besides its ranges, 24 bytes each. They are
     /// appended and merged in bulk, which is several times faster than keeping them in a tree.
-    /// A file is cut into stretches of `stretch_bits`, and the stretches are spread over the shards by their hash. The
-    /// readers of several threads mostly read different stretches, even of one part, so a reader rarely waits for
-    /// another. A range is split at the stretch boundaries, so each byte is in one shard only. Wider stretches mean
-    /// fewer splits, narrower ones spread a small read wider.
+    /// A file is cut into stretches of `stretch_bits`, which go to the shards in turn, starting from one that depends on
+    /// the key of the file. The readers of several threads mostly read different stretches, even of one part, so a
+    /// reader rarely waits for another. A range is split at the stretch boundaries, so each byte is in one shard only.
+    /// Wider stretches mean fewer splits, narrower ones spread a small read wider.
     static constexpr size_t stretch_bits = 20;
 
     struct alignas(CH_CACHE_LINE_SIZE) Shard

@@ -408,8 +408,7 @@ void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
         {
             const size_t stretch = file_ranges[range_index].first >> stretch_bits;
             const size_t stretch_end = (stretch + 1) << stretch_bits;
-            /// Consecutive stretches of a file go to different shards.
-            auto & shard = shards[(file->file + stretch * 0x9E3779B97F4A7C15ULL) % shards.size()];
+            auto & shard = shards[(file->file + stretch) % shards.size()];
             /// The ranges grow only within the limit. Past it, they are counted and freed before going on.
             bool over_limit = false;
             {

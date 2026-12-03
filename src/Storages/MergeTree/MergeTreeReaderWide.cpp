@@ -1201,6 +1201,9 @@ void MergeTreeReaderWide::FileStreams::attachRangesSinks(UInt64 part_hash)
 
 CompressedBlockRanges * MergeTreeReaderWide::FileStreams::getRangesSink(const String & stream_name)
 {
+    /// Room for the new sink first: a sink in the map but not in the list would never be registered.
+    if (ranges_read_list.size() == ranges_read_list.capacity())
+        ranges_read_list.reserve(std::max<size_t>(16, 2 * ranges_read_list.size()));
     auto [it, inserted] = ranges_read.try_emplace(stream_name);
     if (inserted)
     {
