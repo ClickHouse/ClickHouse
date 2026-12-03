@@ -1725,7 +1725,7 @@ BlockIO InterpreterInsertQuery::execute()
             else if (!AsynchronousInsertQueue::isAsyncInsertRequested(context, table))
                 reason = "async_insert is disabled for this query and table";
             /// Before the guards that only downgrade the query, as its transaction check may throw.
-            else if (auto shared_reason = AsynchronousInsertQueue::getReasonToInsertSynchronously(query, context); !shared_reason.empty())
+            else if (auto shared_reason = AsynchronousInsertQueue::getReasonToInsertSynchronously(query, table, context); !shared_reason.empty())
                 reason = shared_reason;
             /// `StorageAlias::isMergeTree` delegates to its target, so the alias needs no unwrapping.
             else if (!table->isMergeTree())

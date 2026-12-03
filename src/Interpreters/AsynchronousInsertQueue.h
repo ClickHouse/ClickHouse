@@ -81,8 +81,9 @@ public:
     /// `table` may be null.
     static bool isAsyncInsertRequested(const ContextPtr & query_context, const StoragePtr & table);
 
-    /// The reasons shared by every route into the queue; empty if the insert may be queued.
-    static std::string_view getReasonToInsertSynchronously(const ASTInsertQuery & query, const ContextPtr & query_context);
+    /// The reasons shared by every route into the queue; empty if the insert may be queued. `table` may be null.
+    static std::string_view getReasonToInsertSynchronously(
+        const ASTInsertQuery & query, const StoragePtr & table, const ContextPtr & query_context);
 
     /// Force flush the whole queue.
     void flushAll();

@@ -31,6 +31,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/InsertDeduplication.h>
+#include <Interpreters/InsertDependenciesBuilder.h>
 #include <Interpreters/StorageID.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
@@ -1052,7 +1053,8 @@ bool AsynchronousInsertQueue::isAsyncInsertRequested(const ContextPtr & query_co
     return query_context->getSettingsRef()[Setting::async_insert] || (table && table->areAsynchronousInsertsEnabled());
 }
 
-std::string_view AsynchronousInsertQueue::getReasonToInsertSynchronously(const ASTInsertQuery & query, const ContextPtr & query_context)
+std::string_view AsynchronousInsertQueue::getReasonToInsertSynchronously(
+    const ASTInsertQuery & query, const StoragePtr & table, const ContextPtr & query_context)
 {
     if (!query_context->tryGetAsynchronousInsertQueue())
         return "asynchronous insert queue is not configured";
@@ -1060,6 +1062,10 @@ std::string_view AsynchronousInsertQueue::getReasonToInsertSynchronously(const A
         return "the query has RETURNING";
     if (checkInsideTransaction(query_context))
         return "query runs inside a transaction";
+    /// A flush writes many inserts as one block, and a block must not repeat a UNIQUE KEY value.
+    if (table && InsertDependenciesBuilder::insertReachesDestination(
+            table, query_context, [](const StoragePtr & destination) { return destination->hasUniqueKey(); }))
+        return "the insert reaches a table with a UNIQUE KEY";
     return {};
 }
 

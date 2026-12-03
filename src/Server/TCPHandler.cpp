@@ -1640,7 +1640,7 @@ void TCPHandler::processInsertQuery(QueryState & state)
     bool async_insert = false;
     if (!insert_query.select && AsynchronousInsertQueue::isAsyncInsertRequested(state.query_context, insert_table))
     {
-        const auto reason = AsynchronousInsertQueue::getReasonToInsertSynchronously(insert_query, state.query_context);
+        const auto reason = AsynchronousInsertQueue::getReasonToInsertSynchronously(insert_query, insert_table, state.query_context);
         if (reason.empty())
             async_insert = true;
         else
