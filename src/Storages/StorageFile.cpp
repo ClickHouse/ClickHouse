@@ -2915,7 +2915,7 @@ Chunk StorageFileSource::generate()
             /// same predicate, and the TopK key of this query (see `TopKQueryConditionCacheKey`), whose
             /// entries only a previous run of the same TopN over the same file set could have written.
             /// A row group may be skipped iff either verdict excludes it.
-            /// A statistics-only TopN read (`filter_rows = false`) is a plain read for the cache.
+            /// A statistics-only TopN read (`filter_rows = false`) consults the plain predicate key even with the setting off.
             FileBucketInfoPtr buckets_to_read;
             std::optional<UInt64> plain_condition_hash;
             if (format_filter_info && format_filter_info->condition_hash
@@ -2924,6 +2924,7 @@ Chunk StorageFileSource::generate()
                 plain_condition_hash = format_filter_info->condition_hash;
 
             std::optional<UInt64> top_k_condition_hash = getTopKConditionHashForCurrentFile();
+            current_file_skipped_by_top_k_entry = false;
 
             QueryConditionCachePtr query_condition_cache;
             /// For a split file, the cache was consulted once for all buckets (see `ReadFromFile::trySplitSingleFile`).
@@ -2980,6 +2981,7 @@ Chunk StorageFileSource::generate()
                             && expected == State::Invalidated)
                             marks.reset();
                     }
+                    current_file_skipped_by_top_k_entry = marks.has_value();
                     merge_matching_marks(std::move(marks));
                 }
                 ProfileEvents::increment(matching_marks ? ProfileEvents::QueryConditionCacheHits : ProfileEvents::QueryConditionCacheMisses);
@@ -3248,16 +3250,22 @@ Chunk StorageFileSource::generate()
             {
                 auto buckets_opt = input_format->getMatchedBuckets();
                 const String cache_file_key = QueryConditionCache::makeFilePartName(current_path, *current_file_cache_version);
-                if (buckets_opt.has_value() && format_filter_info->top_k_filter && format_filter_info->top_k_filter->filter_rows)
+                if (buckets_opt.has_value() && getTopKConditionHashForCurrentFile())
                 {
-                    if (getTopKConditionHashForCurrentFile())
+                    /// Unlike `buckets_opt`, without the row groups a statistics-only threshold skipped.
+                    if (auto top_k_buckets_opt = input_format->getTopKMatchedBuckets())
                         pending_top_k_query_condition_cache_entries.push_back(PendingTopKQueryConditionCacheEntry{
                             .cache_file_key = cache_file_key,
-                            .total_row_groups = buckets_opt->second,
-                            .matched_row_groups = std::move(buckets_opt->first),
+                            .total_row_groups = top_k_buckets_opt->second,
+                            .matched_row_groups = std::move(top_k_buckets_opt->first),
                             .best_values = input_format->getTopKBestValuesOfBuckets()});
                 }
-                else if (buckets_opt.has_value() && format_filter_info->condition_hash)
+
+                /// A read that filters rows by the threshold writes no entry of the predicate, nor does a statistics-only
+                /// TopN read that the TopK entries made skip row groups that the predicate alone would not.
+                if (buckets_opt.has_value() && format_filter_info->condition_hash
+                    && !(format_filter_info->top_k_filter && format_filter_info->top_k_filter->filter_rows)
+                    && !current_file_skipped_by_top_k_entry)
                 {
                     writeQueryConditionCacheEntry(
                         query_condition_cache_table_id,
@@ -3689,9 +3697,6 @@ StorageFileSource::TopKQueryConditionCacheKeyPtr ReadFromFile::makeTopKQueryCond
     if (!top_k_filter || !settings[Setting::use_query_condition_cache] || !settings[Setting::use_query_condition_cache_for_top_k])
         return {};
 
-    if (!top_k_filter->filter_rows)
-        return {};
-
     /// Only plain local files have version tokens. A table without a UUID (the `file` table function, or a
     /// `File` table in a database without UUIDs) keeps its entries under a synthetic `table_id`
     /// (see `QueryConditionCache::getTableIdForFileEntries`), which partitions the TopK entries as well.
@@ -3928,7 +3933,8 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     format_filter_info->keep_filter_column_statistics = filter_actions_dag && !storage->use_table_fd && !storage->archive_info
         && ctx->getSettingsRef()[Setting::use_parquet_metadata_cache];
     auto top_k_query_condition_cache_key = makeTopKQueryConditionCacheKey();
-    if (top_k_query_condition_cache_key)
+    /// A statistics-only threshold compares no rows: its entries drop only the row groups it skipped.
+    if (top_k_query_condition_cache_key && top_k_filter->filter_rows)
     {
         /// The verdicts written under the key also cover row groups whose rows were all returned
         /// before the threshold got tight enough to drop them.

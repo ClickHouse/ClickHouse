@@ -185,6 +185,9 @@ public:
     virtual void prefetch() {}
 
     virtual std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBuckets() const { return std::nullopt; }
+    /// For an entry of the TopK key: unlike in `getMatchedBuckets`, a bucket skipped by a statistics-only TopN threshold
+    /// does not match, since it holds no row of the result although its rows were never checked against the filter.
+    virtual std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getTopKMatchedBuckets() const { return getMatchedBuckets(); }
 
     /// TopN dynamic filtering with `FormatTopKFilterInfo::track_row_group_best_values`: for the buckets
     /// which returned rows, the best value of the sort column among these rows, in the query's order.

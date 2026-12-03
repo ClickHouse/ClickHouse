@@ -342,7 +342,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     auto format_filter_info = make_format_filter_info();
     format_filter_info->top_k_filter = top_k_filter;
     auto top_k_query_condition_cache_key = makeTopKQueryConditionCacheKey();
-    if (top_k_query_condition_cache_key)
+    /// A statistics-only threshold compares no rows: its entries drop only the row groups it skipped.
+    if (top_k_query_condition_cache_key && top_k_filter->filter_rows)
     {
         /// The verdicts written under the key also cover row groups whose rows were all returned
         /// before the threshold got tight enough to drop them. Tracking the best values costs work
@@ -490,9 +491,6 @@ std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageSt
     const auto & settings = getContext()->getSettingsRef();
     if (!top_k_filter || !allow_top_k_query_condition_cache
         || !settings[Setting::use_query_condition_cache] || !settings[Setting::use_query_condition_cache_for_top_k])
-        return {};
-
-    if (!top_k_filter->filter_rows)
         return {};
 
     /// Only a table with a UUID has cache entries. With distributed processing each worker reads a
