@@ -118,9 +118,8 @@ void CompressionCodecFactory::validateCodec(
 
     if (level)
     {
-        auto literal = make_intrusive<ASTLiteral>(static_cast<UInt64>(*level));
         validateCodecAndGetPreprocessedAST(
-            makeASTFunction("CODEC", makeASTFunction(family_name, literal)), {}, validation_settings);
+            makeASTFunction("CODEC", makeASTFunction(family_name, makeLevelLiteral(*level))), {}, validation_settings);
     }
     else
     {

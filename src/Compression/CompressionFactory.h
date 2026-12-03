@@ -128,6 +128,12 @@ public:
     /// For backward compatibility with config settings
     [[nodiscard]] CompressionCodecPtr get(const String & family_name, std::optional<int> level) const;
 
+    /// The argument of a codec for a level that is given as a number (in the `compression` section of the server
+    /// configuration, in a setting) and not parsed from a codec expression. The literal has the type that the parser
+    /// gives it, `Int64` for a negative number and `UInt64` for the others, so that a codec with negative levels,
+    /// such as `MinLZ(-1)`, reads them the same way from both.
+    [[nodiscard]] static ASTPtr makeLevelLiteral(int level);
+
     /// Get codec by name with optional params. Example: LZ4, ZSTD(3)
     [[nodiscard]] CompressionCodecPtr get(const String & compression_codec) const;
 
