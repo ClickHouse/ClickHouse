@@ -196,8 +196,9 @@ private:
     MultiVersion<AzureBlobStorage::ContainerClient> client;
     MultiVersion<AzureBlobStorage::RequestSettings> settings;
     /// Republished with the client when `applyNewSettings` rebuilds it from the configuration. `cloneImpl` and
-    /// `getClientAndNamespace` read both under `client_inputs_mutex`; other readers can briefly see the new location
-    /// with the old client.
+    /// `getClientAndNamespace` read both under `client_inputs_mutex`; other readers can pair the new location with the
+    /// old client during a reload. A disk may be pointed only at a location that holds the same objects under the
+    /// same keys, since its metadata keeps referring to them, so such a reader still reads the same bytes.
     MultiVersion<ObjectsLocation> objects_location;
 
     const String common_key_prefix;
