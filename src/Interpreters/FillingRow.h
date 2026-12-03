@@ -78,6 +78,9 @@ public:
 private:
     Row row;
     Row constraints;
+    /// Whether the constraint of a column is a STALENESS border that does not advance the value it was derived from
+    /// (an infinite or NaN value, or a staleness below the float precision of the value): it generates nothing.
+    VectorWithMemoryTracking<bool> constraint_is_stalled_border;
     /// The value and the constraint of each column whose walk towards its constraint in `next` was last checked
     /// by `checkFillingTowardsConstraintFitsColumnType`, so that the check runs once per walk, not once per step.
     Row checked_walk_cursor;
